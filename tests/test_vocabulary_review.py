@@ -412,6 +412,8 @@ def test_proposal_references_use_the_complete_live_registry(tmp_path, family, re
             "label": "Workshop",
             "aliases": [],
             "capture_guidance": "A recurring practical activity.",
+            "optional_frontmatter": ["decision_status"],
+            "frontmatter_values": {"decision_status": ["active"]},
         }
         canonical, reference = "legacy-workshop", "workshop"
         proposed = existing | {

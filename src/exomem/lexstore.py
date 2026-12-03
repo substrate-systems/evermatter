@@ -285,6 +285,13 @@ def store_rows_serve(vault_root: Path) -> bool:
     return backend() != "python" and find_corpus.store_serves(vault_root)
 
 
+def file_rows_serve(vault_root: Path) -> bool:
+    """Whether the file catalogue serves recall. The Python backend uses neither catalogue."""
+    from . import find_corpus
+
+    return _catalog_usable() and not find_corpus.store_serves(vault_root)
+
+
 def bind_admitted_catalog(vault_root: Path, checkpoints: Mapping[str, object]) -> None:
     """Bind only checkpoints already admitted by this recall's policy proof."""
     root = Path(vault_root).resolve()
@@ -1417,7 +1424,8 @@ def _selected_axis_labels(vault_root: Path, conn: sqlite3.Connection) -> Selecte
 #: is rebuilt from canonical pages, which also derives the terms of every picture that exists.
 #: 22: `name_mention_fts` indexes the name-mention terms of each page's prose. A v21 catalogue is rebuilt from
 #: canonical pages, which also derives the terms of every page that exists.
-SCHEMA_VERSION = 22
+#: 23: the capture day and source can come from the original's saved day. Rebuild those projections on either version change.
+SCHEMA_VERSION = 23
 
 #: FTS5 tokenizer for every pre-stemmed full-text column. Tokens arrive
 #: already NFKC-casefolded and stemmed; unicode61 must store each one verbatim:
@@ -6218,7 +6226,8 @@ def upsert_after_write(vault_root: Path, written_paths: list[Path]) -> bool:
     the lexical lanes run on lean installs. Best-effort: a lexical miss must
     never fail a write; sync-on-first-use heals whatever a miss leaves behind.
     No-ops (beyond its own gates) when the sidecar doesn't exist yet — the
-    first search builds it whole.
+    first search builds it whole. The database owns the lexical rows in store
+    mode, even when startup replays a receipt created in file mode.
     """
     if not _catalog_usable():
         return True
@@ -6226,6 +6235,8 @@ def upsert_after_write(vault_root: Path, written_paths: list[Path]) -> bool:
     if not md or not lexical_path(vault_root).exists():
         return True
     try:
+        if store_rows_serve(vault_root):
+            return True
         get_store(vault_root).upsert_paths(md)
     except Exception as e:  # noqa: BLE001
         log.warning("lexical sidecar upsert skipped (%s)", e)
@@ -6245,6 +6256,8 @@ def apply_watcher_batch(
     if not (md or removed_rel_paths) or not lexical_path(vault_root).exists():
         return True
     try:
+        if store_rows_serve(vault_root):
+            return True
         return get_store(vault_root).apply_watcher_batch(md, removed_rel_paths)
     except Exception as e:  # noqa: BLE001
         log.warning("lexical watcher batch skipped (%s)", e)
@@ -6258,6 +6271,8 @@ def delete_after_remove(vault_root: Path, removed_rel_paths: list[str]) -> bool:
     if not removed_rel_paths or not lexical_path(vault_root).exists():
         return True
     try:
+        if store_rows_serve(vault_root):
+            return True
         # A deferred delete schedules its repair but leaves the rows in place until then.
         return get_store(vault_root).delete_rel_paths(removed_rel_paths) is not False
     except Exception as e:  # noqa: BLE001
@@ -6552,7 +6567,8 @@ def _custody_apply(
     that, because a degraded component is precisely the case where a stale row
     would otherwise survive under a receipt that says it did not.
     """
-    if not _custody_catalogue_live(vault_root):
+    # The store owns both its current rows and any pending derivation.
+    if not _custody_catalogue_live(vault_root) or store_rows_serve(vault_root):
         return
     # One query for the whole batch, then one decision per path: a receipt
     # naming a hundred paths must not cost a hundred connections to the store
@@ -6620,7 +6636,7 @@ def _corpus_custody_verify(
     `holds_content_identities` is the exact probe: it compares every value the
     catalogue derives from a page's bytes and then serves.
     """
-    if not _custody_catalogue_live(vault_root):
+    if not _custody_catalogue_live(vault_root) or store_rows_serve(vault_root):
         return ()
     expected: dict[str, str | None] = {}
     for rel in rel_paths:
@@ -6647,8 +6663,11 @@ def _catalogue_custody_verify(
     So the comparison is against `_eligibility_columns` over the page's current
     frontmatter — the same derivation `_insert_page` writes, so it inherits
     `canonicalize_axis_value` and the members/scalar split exactly.
+
+    Store-mode custody belongs to the store's writer and its derivation queue.
+    An inherited file receipt cannot prove a pending store row stale.
     """
-    if not _custody_catalogue_live(vault_root):
+    if not _custody_catalogue_live(vault_root) or store_rows_serve(vault_root):
         return ()
     held = page_eligibility_rows(vault_root, list(rel_paths))
     type_basis = catalogue_type_basis(vault_root)
@@ -6706,7 +6725,7 @@ def holds_content_identities(
 
 def purge_exact_persisted_rows(
     vault_root: Path, values: list[str], *, connection_path: Path | None = None
-) -> int:
+) -> int | Literal[False]:
     """Purge untrusted stored identities without converting them to paths."""
     target = connection_path if connection_path is not None else lexical_path(vault_root)
     if not values or not target.exists():
@@ -6849,6 +6868,13 @@ def stamp_catalogue_schema(conn: sqlite3.Connection) -> None:
         "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         (str(SCHEMA_VERSION),),
+    )
+
+
+def clear_incompatible_catalogue_stamp(conn: sqlite3.Connection) -> None:
+    """In the row writer's transaction, clear a stamp that a rollback could mistake for current."""
+    conn.execute(
+        "DELETE FROM meta WHERE key = 'schema_version' AND value <> ?", (str(SCHEMA_VERSION),),
     )
 
 
@@ -10121,17 +10147,19 @@ class LexicalStore:
 
     def purge_exact_persisted_rows(
         self, values: list[str], *, connection_path: Path | None = None
-    ) -> int:
+    ) -> int | Literal[False]:
         """Delete exact sidecar values while keeping FTS companions coherent.
 
         Unlike :meth:`delete_rel_paths`, these values are quarantined persisted
         spellings.  They must never be joined to ``vault_root`` or used to build
-        a freshness witness.
+        a freshness witness. False reports a purge that did not complete.
         """
         raw_values = sorted({value for value in values if isinstance(value, str)})
         target = connection_path if connection_path is not None else self.path
-        if not raw_values or not target.exists() or self._failed:
+        if not raw_values or not target.exists():
             return 0
+        if self._failed:
+            return False
         from .vault import VaultLockError
 
         try:
@@ -10168,8 +10196,9 @@ class LexicalStore:
                     conn.close()
         except (VaultLockError, sqlite3.Error) as e:
             log.info("lexical exact-row purge deferred (%s)", e)
-            _schedule_repair(self.vault_root)
-            return 0
+            if _catalog_usable() and not _file_repair_is_moot(self.vault_root):
+                _schedule_repair(self.vault_root)
+            return False
 
     def _delete_rel_paths_locked(self, rel_paths: list[str]) -> bool:
         """`delete_rel_paths` body with the publication barrier already held."""

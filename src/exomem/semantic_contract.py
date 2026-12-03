@@ -11,6 +11,7 @@ import logging
 import operator
 import os
 import re
+import sqlite3
 import stat
 import threading
 import time
@@ -37,6 +38,7 @@ from . import (
     memory_schema,
     metrics,
     note_types,
+    page_fields,
     relation_endpoints,
     relation_registry,
     request_budget,
@@ -2364,17 +2366,16 @@ class LinkSnapshot:
 
 @dataclass(frozen=True, slots=True)
 class PublishedCorpusSnapshot:
-    """Proved resident pages; a store revision covers only store-owned paths."""
+    """Proved resident pages; ``store_revision`` is the store revision that their facts cover.
+
+    It is None for a vault in file mode, where no store revision covers a page.
+    """
 
     _corpus: SemanticCorpusContext = field(repr=False)
     census: tuple
     checkpoint: freshness.FreshnessCheckpoint | None
     _owns: Callable[[str], bool] | None = field(default=None, repr=False)
-
-    @property
-    def store_revision(self) -> int | None:
-        """The canonical store revision that the published page facts cover."""
-        return _store_census_revision(self.census) if self._owns is not None else None
+    store_revision: int | None = None
 
     def pages(self, *, path_prefix: str = "") -> Iterator[tuple[str, SemanticPageState]]:
         """Expose only pages covered by this publication's proof."""
@@ -2446,9 +2447,11 @@ def _store_resident_entry(
 ) -> tuple[tuple, SemanticCorpusContext] | None:
     """In store mode, the resident entry when the store and the disk both stand where it was built.
 
-    The store's revision and its recorded registry revisions are in the configuration census, and
-    every commit moves them, so a census that holds them equal needs no row of the store: the stored
-    pages are those that the entry was built or advanced from (``advance_corpus_for_store_commit``).
+    The store's point and its recorded registry revisions are in the configuration census, and every
+    commit moves the point, so a census that holds them equal needs no row of the store: the stored
+    pages are those that the entry was built or advanced from. The point is the store revision with
+    the S1 switch off (``advance_corpus_for_store_commit``), and the audit log's last row on its
+    arm (``advance_corpus_to_audit_point``), which a derivation batch does not move.
     The files that the store does not own have no such revision, so a walk proves them. This needs no
     freshness registry: a store-mode watcher seeds none. A file's entry holds what its build reads of it
     besides its bytes (``_file_entry``), so a chmod or a new hard link fails the proof as an edit does.
@@ -2507,7 +2510,20 @@ def borrow_published_corpus(vault_root: Path) -> PublishedCorpusSnapshot | None:
             or owned is None and _CORPUS_CONTEXT_EVENT_CHECKPOINTS.get(cache_key) != caption
         ):
             return None
-    if _config_census(root) != _stored_config_census(entry[0]):
+    revision = None
+    if owned is None or not _worker_writes():
+        config = _config_census(root)
+        if owned is not None:
+            # With the switch off the census's point is the store revision that it proves.
+            revision = _store_census_point(entry[0])
+    else:
+        from .vault_store import read
+
+        # On the S1 arm the census's point is the audit log's, so the snapshot gives the revision.
+        with read.snapshot(root) as view:
+            config = _configuration_entries(root, owned, view)
+            revision = view.revision
+    if config != _stored_config_census(entry[0]):
         return None
     # Check after the cache identity: a publisher can advance events before replacing its entry.
     if owned is None:
@@ -2516,7 +2532,7 @@ def borrow_published_corpus(vault_root: Path) -> PublishedCorpusSnapshot | None:
             or freshness.consumer_checkpoint(root, "vault") != checkpoint
         ):
             return None
-    return PublishedCorpusSnapshot(entry[1], entry[0], checkpoint, owned)
+    return PublishedCorpusSnapshot(entry[1], entry[0], checkpoint, owned, revision)
 
 
 def borrow_capture_inventory(vault_root: Path):
@@ -3200,8 +3216,23 @@ def _is_page_entry(entry: tuple) -> bool:
     return kind == "f" or kind.startswith(_STORED_PAGE_KIND)
 
 
-def _without_store_revision(entries: tuple) -> tuple:
-    return tuple(entry for entry in entries if entry[0] != _STORE_CENSUS_MARKER)
+def _worker_writes() -> bool:
+    """Whether this process runs the S1 arm (``runtime.worker_writes_enabled``)."""
+    from .collection_store import runtime
+
+    return runtime.worker_writes_enabled()
+
+
+def _without_commit_point(entries: tuple) -> tuple:
+    """The census without the store's point, to compare the other inputs.
+
+    With the S1 switch off it drops the whole store entry, as before the change. On the S1 arm it
+    keeps the store's lineage in that entry, so another store's census never compares equal.
+    """
+    if not _worker_writes():
+        return tuple(entry for entry in entries if entry[0] != _STORE_CENSUS_MARKER)
+    return tuple((*entry[:2], 0, *entry[3:]) if entry[0] == _STORE_CENSUS_MARKER else entry
+                 for entry in entries)
 
 
 def _stored_identity_member(kb_prefix: str, rel: str) -> bool:
@@ -3256,9 +3287,10 @@ def _stored_page_census(root: Path, view: Any) -> list[tuple[str, str, int, int]
 def _config_census(root: Path) -> tuple[tuple[str, str, int, int], ...] | None:
     """O(1) freshness stamp for non-Markdown semantic inputs.
 
-    In store mode it also holds the store's revision, so a commit that a file event never reports
+    In store mode it also holds the store's point, so a commit that a file event never reports
     still retires a cached context, and the two ``store_meta`` revisions that an overlay change and
-    a finished registry pass move.
+    a finished registry pass move. The point is the store revision with the S1 switch off, and the
+    audit log's last row with the store's lineage on the S1 arm (``_configuration_entries``).
     """
     owned = _store_census_owns(root)
     if owned is None:
@@ -3277,7 +3309,16 @@ def _configuration_entries(
     if view is not None:
         from .vault_store import rederive
 
-        entries.append((_STORE_CENSUS_MARKER, "r", view.revision, 0))
+        if _worker_writes():
+            from .collection_store.views import store_identity
+
+            # A derivation batch moves the revision and writes no audit row. Every commit that
+            # changes a page's bytes writes one, whichever writer of this store made it.
+            store = store_identity(view.connection)
+            lineage = f"r:{store['store_id']}:{store['instance_id']}"
+            entries.append((_STORE_CENSUS_MARKER, lineage, view.audit_point(), 0))
+        else:
+            entries.append((_STORE_CENSUS_MARKER, "r", view.revision, 0))
         recorded = rederive.recorded_revisions(view.connection)
         for key in sorted(recorded):
             value = recorded[key]
@@ -3329,6 +3370,9 @@ class StoreIdentity:
     of the review files."""
 
     entries: tuple
+    #: The store revision itself. On the S1 arm the entries hold the audit point, which a derivation
+    #: batch does not move, so the stamp keeps the revision to stay as strict as before.
+    revision: int
 
 
 def entry_store_identity(root: Path) -> StoreIdentity | None:
@@ -3339,14 +3383,17 @@ def entry_store_identity(root: Path) -> StoreIdentity | None:
     which leaves the write the stamp that the commit generation guards.
     """
     from .collection_store import connection
+    from .vault_store import read
 
-    if _store_census_owns(root) is None:
+    owned = _store_census_owns(root)
+    if owned is None:
         return None
     try:
-        entries = _config_census(root)
+        with read.snapshot(root) as view:
+            entries = _configuration_entries(root, owned, view)
+            return None if entries is None else StoreIdentity(entries, view.revision)
     except (connection.CollectionStoreError, OSError, ValueError):
         return None
-    return None if entries is None else StoreIdentity(entries)
 
 
 def _store_identity_current(root: Path, identity: StoreIdentity) -> bool:
@@ -3362,7 +3409,10 @@ def _store_identity_current(root: Path, identity: StoreIdentity) -> bool:
     try:
         # Not the request's own snapshot: that one stands at the preflight's revision.
         with read.snapshot(root, join_request=False) as view:
-            return _configuration_entries(root, owned, view) == identity.entries
+            return (
+                view.revision == identity.revision
+                and _configuration_entries(root, owned, view) == identity.entries
+            )
     except (connection.CollectionStoreError, OSError, ValueError):
         return False
 
@@ -3442,8 +3492,8 @@ def _markdown_census_delta(before: tuple, after: tuple) -> tuple[str, ...] | Non
     moved is none either: a delta reads bytes, and cannot tell whether the walk still admits the file
     or whether the process can still read it, as the build from nothing does.
     """
-    before_by_path = {str(entry[0]): entry for entry in _without_store_revision(before)}
-    after_by_path = {str(entry[0]): entry for entry in _without_store_revision(after)}
+    before_by_path = {str(entry[0]): entry for entry in _without_commit_point(before)}
+    after_by_path = {str(entry[0]): entry for entry in _without_commit_point(after)}
     changed = tuple(
         sorted(
             path
@@ -3931,7 +3981,7 @@ def _patch_corpus_files_changed_locked(
     # Not the store revision: these events name the pages they changed, and the patched census keeps
     # the old revision, so a commit that no event named still fails the next event-hit proof.
     config = _config_census(root)
-    if config is None or _without_store_revision(config) != _without_store_revision(
+    if config is None or _without_commit_point(config) != _without_commit_point(
         _stored_config_census(entry[0])
     ):
         with _CORPUS_CONTEXT_CACHE_LOCK:
@@ -4023,18 +4073,325 @@ def _patch_corpus_files_changed_locked(
     return _CORPUS_PATCH_APPLIED
 
 
-def _store_census_revision(census: tuple) -> int | None:
-    """The store revision that a census stands at, from its ``<store>`` entry."""
+def _store_census_point(census: tuple) -> int | None:
+    """The store point that a census stands at, from its ``<store>`` entry.
+
+    It is the store revision with the S1 switch off, and the audit log's last row on its arm.
+    """
     for entry in census:
         if entry[0] == _STORE_CENSUS_MARKER:
             return entry[2]
     return None
 
 
+def publish_store_corpus(vault_root: Path, *, wait: bool = False) -> bool:
+    """Publish the background build at its proved point, unless another publisher won."""
+    root = Path(vault_root)
+    key = _corpus_cache_key(root)
+    registry = relation_registry.core_registry()
+    language = semantic_language_registry.core_registry()
+    if _store_resident_entry(root, key, registry, language) is not None:
+        return True
+    flight, owns_flight = _claim_corpus_context_flight(key, None, registry, language)
+    if not owns_flight:
+        if not wait:
+            return False
+        # Only a warm waits here (`warm_corpus_context` at startup, at standby promotion or on the
+        # link-index thread), never a request, so it joins the build's whole lifetime.
+        with foreground_priority.awaiting_bulk():
+            flight.done.wait()
+        return _store_resident_entry(root, key, registry, language) is not None
+    try:
+        with _CORPUS_CONTEXT_CACHE_LOCK:
+            previous = _CORPUS_CONTEXT_CACHE.get(key)
+        built = collect_store_corpus(root)
+        if built is None:
+            return False
+        point = _store_census_point(built.census)
+        with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
+            live = _config_census(root)
+            latest = None if live is None else _store_census_point(live)
+            recorded = _stored_config_census(built.census)
+            if (
+                point is None
+                or latest is None
+                or latest < point
+                or _without_commit_point(live) != _without_commit_point(recorded)
+            ):
+                return False
+            with _CORPUS_CONTEXT_CACHE_LOCK:
+                if _CORPUS_CONTEXT_CACHE.get(key) is not previous:
+                    return False
+                _CORPUS_CONTEXT_CACHE[key] = (built.census, built.context)
+                _CORPUS_CONTEXT_LANGUAGE_HASHES[key] = built.language_hash
+                _drop_corpus_caption_locked(key)
+                _trim_corpus_cache_locked(key)
+        flight.result = built.context
+        flight.census = built.census
+        return True
+    finally:
+        flight.discarded = flight.result is None
+        _finish_corpus_context_flight(key, flight)
+
+
+@dataclass(frozen=True, slots=True)
+class StoreCorpusBuild:
+    """A detached corpus and the census of the last canonical snapshot it read."""
+
+    context: SemanticCorpusContext
+    census: tuple
+    language_hash: str
+
+
+# A snapshot holds at most one window of bodies while the background builder reads them.
+_CORPUS_BUILD_BATCH_SIZE = 64
+# Rounds of re-reading the pages that changed during a build before the builder gives up. A
+# performance bound only: each round re-reads more than a page delta, and the next wake retries.
+_CORPUS_BUILD_ROUNDS = 8
+
+
+def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
+    """Collect a canonical corpus for publication, without opening a long store snapshot.
+
+    S1 arm only. Every window can read a later commit than the previous one. Rounds then re-read
+    the pages that the audit log names since the last round's point, including pages the keyset
+    scan missed or saw twice. The last round reads at most a page delta in one snapshot and
+    publishes at its point. A file that the store does not own and that changed during the build
+    is left to the first reader's patch. A log that cannot name the pages, a store that changed
+    lineage or configuration, or ``_CORPUS_BUILD_ROUNDS`` rounds that never came within a page
+    delta leave the caller to start over at a later point.
+    """
+    from . import capture_inventory, state_migration
+    from .collection_store import connection
+    from .collection_store.views import store_identity
+    from .vault_store import mode, ownership, read
+
+    if not _worker_writes():
+        return None
+
+    root = Path(vault_root)
+    kb_prefix = vault.kb_root(root).relative_to(root).as_posix() + "/"
+    owned = ownership.page_classifier()
+    relation_definitions = relation_registry.core_registry()
+    language = semantic_language_registry.core_registry()
+    owner_type_basis = note_types.Basis(root, owner_local=True)
+    states: dict[str, SemanticPageState] = {}
+    identities: dict[str, StableIdentityEntry] = {}
+    reference_only: dict[str, StableIdentityEntry] = {}
+    unparsed: dict[str, str | None] = {}
+    raw_inputs: dict[str, capture_inventory.CaptureInput] = {}
+    stored_entries: dict[str, tuple[str, str, int, int]] = {}
+
+    def consume(rel: str, source: str, *, identity: bool, member: bool) -> None:
+        if identity:
+            identities[rel] = StableIdentityEntry(rel, _strict_page_identity(rel, source))
+        if member:
+            states[rel] = _parse_page_state(
+                root, rel, source,
+                relation_registry=relation_definitions,
+                language_registry=language,
+                owner_type_basis=owner_type_basis,
+                retain_candidates=False,
+            )
+
+    def include_stored(rel: str) -> bool:
+        return _stored_page_is_input(kb_prefix, rel) or capture_inventory.raw_path(root, rel)
+
+    def consume_stored(page: read.StoredPage) -> None:
+        rel = page.meta.path
+        if _stored_page_is_input(kb_prefix, rel):
+            stored_entries[rel] = _stored_page_entry(page.meta)
+        if _is_reference_only_path(rel):
+            owner = memory_refs.reference_owner_from_bytes(root, rel, page.body)
+            if owner is not None:
+                reference_only[rel] = StableIdentityEntry(rel, owner)
+        identity = _stored_identity_member(kb_prefix, rel)
+        member = read.corpus_member(rel, "vault")
+        if identity:
+            try:
+                source = page.body.decode("utf-8")
+            except UnicodeDecodeError as error:
+                raise _unreadable_identity_page(root, rel, root / rel) from error
+            consume(rel, source, identity=True, member=member)
+        elif member:
+            unparsed[rel] = vault.display_title_from_bytes(page.body, rel)
+        if capture_inventory.raw_path(root, rel):
+            raw_inputs[rel] = capture_inventory.input_from_bytes(root, rel, page.body)
+
+    def read_config(view: read.StoreSnapshot) -> tuple | None:
+        with read.pinned(root, view):
+            return _configuration_entries(root, owned, view)
+
+    def reread(view: read.StoreSnapshot, rels: Iterable[str]) -> dict[str, read.StoredPage | None]:
+        wanted = tuple(rel for rel in rels if owned(rel) and include_stored(rel))
+        view.prefetch_pages(wanted)
+        return {rel: view.page(rel) for rel in wanted}
+
+    def replace_pages(pages: Mapping[str, read.StoredPage | None]) -> None:
+        for rel, page in pages.items():
+            states.pop(rel, None)
+            identities.pop(rel, None)
+            reference_only.pop(rel, None)
+            unparsed.pop(rel, None)
+            raw_inputs.pop(rel, None)
+            stored_entries.pop(rel, None)
+            if page is not None:
+                consume_stored(page)
+
+    try:
+        if not mode.store_mode_active(root):
+            return None
+        policy = access.bounded_policy_state(root)
+        if policy is None:
+            return None
+        with access.bind_bounded_policy(root, policy):
+            with read.snapshot(root, join_request=False, holder="store-corpus-build") as view:
+                lineage = store_identity(view.connection)
+                if len(lineage) != 2 or not all(lineage.values()):
+                    return None
+                initial = read_config(view)
+                revision = view.revision
+            if initial is None or (start := _store_census_point(initial)) is None:
+                return None
+            owner_type_basis.loaded_dependency()
+            capture_type_dependency = note_types.Basis(root).loaded_dependency()
+
+            after = ""
+            while True:
+                with read.snapshot(root, join_request=False, holder="store-corpus-build") as view:
+                    if view.revision < revision or store_identity(view.connection) != lineage:
+                        return None
+                    revision = view.revision
+                    metas = view.pages_after(after=after, limit=_CORPUS_BUILD_BATCH_SIZE)
+                    bodies = view.bodies(meta.path for meta in metas if include_stored(meta.path))
+                foreground_priority.yield_to_foreground()
+                for meta in metas:
+                    if meta.path in bodies:
+                        if not owned(meta.path):
+                            return None
+                        consume_stored(read.StoredPage(bodies[meta.path], meta))
+                if len(metas) < _CORPUS_BUILD_BATCH_SIZE:
+                    break
+                after = metas[-1].path
+
+            # The walk comes before every read of a file, so the census can only be older than
+            # the bytes read. A file changed after the walk fails each proof of the published
+            # entry, and the reader patches it as it patches any outside edit (task 2.5).
+            disk = _disk_page_census(root)
+            if disk is None:
+                return None
+            listings: dict[Path, frozenset[str] | None] = {}
+            for rel, *_metadata in disk:
+                foreground_priority.check_cancelled()
+                path = root / rel
+                member = vault.walk_vault_md_admits(root, path, listings)
+                identity = _stored_identity_member(kb_prefix, rel)
+                if identity:
+                    source = _identity_guarded_delta_source(root, rel)
+                    if source is None:
+                        # Deleted since the walk: the census still names it, so no proof passes.
+                        continue
+                elif member:
+                    if rel.startswith(kb_prefix):
+                        unparsed[rel] = vault.WikilinkResolver.read_title(path)
+                        continue
+                    source = _read_loose_page(root, rel, path)
+                    if source is None:
+                        unparsed[rel] = vault.WikilinkResolver.read_title(path)
+                        continue
+                else:
+                    continue
+                consume(rel, source, identity=identity, member=member)
+                if capture_inventory.raw_path(root, rel):
+                    raw_inputs[rel] = capture_inventory.input_from_bytes(
+                        root, rel, source.encode("utf-8")
+                    )
+
+            point = start
+            for _round in range(_CORPUS_BUILD_ROUNDS):
+                with read.snapshot(root, join_request=False, holder="store-corpus-build") as view:
+                    if view.revision < revision or store_identity(view.connection) != lineage:
+                        return None
+                    final = read_config(view)
+                    delta = view.pages_changed_since(point)
+                    if (
+                        final is None or delta is None
+                        or _without_commit_point(final) != _without_commit_point(initial)
+                    ):
+                        return None
+                    revision = view.revision
+                    point, changed = delta
+                    converged = len(changed) <= _PAGE_DELTA_LIMIT
+                    pages = reread(view, sorted(changed)) if converged else {}
+                foreground_priority.yield_to_foreground()
+                replace_pages(pages)
+                if converged:
+                    break
+                # More pages changed than one delta holds. Re-read them in windows, each at or after
+                # this round's point, and look again from it: whatever changed since is in the next.
+                ordered = sorted(changed)
+                for first in range(0, len(ordered), _CORPUS_BUILD_BATCH_SIZE):
+                    window = ordered[first:first + _CORPUS_BUILD_BATCH_SIZE]
+                    with read.snapshot(
+                        root, join_request=False, holder="store-corpus-build"
+                    ) as view:
+                        if view.revision < revision or store_identity(view.connection) != lineage:
+                            return None
+                        revision = view.revision
+                        pages = reread(view, window)
+                    foreground_priority.yield_to_foreground()
+                    replace_pages(pages)
+            else:
+                return None
+
+            context = _context_from_state_map(
+                root, states, _copy_registry(relation_definitions),
+                StableIdentityCensus(tuple(identities.values()), tuple(reference_only.values())),
+            )
+            inventory = capture_inventory.CaptureInventory.build(
+                root,
+                raw_inputs,
+                store_identity=(lineage["store_id"], lineage["instance_id"], revision),
+            )
+        if (
+            inventory.type_dependency != capture_type_dependency
+            or access.bounded_policy_state(root) != policy
+            or not _registries_match_disk(root, relation_definitions, language)
+            or not mode.store_mode_active(root)
+        ):
+            return None
+        # Detached parsing may finish after another commit. Verify configuration and lineage
+        # again, while retaining the point whose canonical bytes the replay actually read.
+        with read.snapshot(root, join_request=False, holder="store-corpus-build") as view:
+            if view.revision < revision or store_identity(view.connection) != lineage:
+                return None
+            checked = read_config(view)
+            if checked is None or _without_commit_point(checked) != _without_commit_point(final):
+                return None
+            checked_point = _store_census_point(checked)
+            if checked_point is None or checked_point < point:
+                return None
+    except (
+        connection.CollectionStoreError,
+        state_migration.StateMigrationManifestError,
+        sqlite3.Error,
+        OSError,
+    ):
+        return None
+
+    context = replace(
+        context, capture_inventory=inventory, unparsed_titles=MappingProxyType(unparsed)
+    )
+    census = tuple(sorted((*disk, *stored_entries.values(), *final)))
+    return StoreCorpusBuild(context, census, f"{language.schema_version}:{language.content_hash}")
+
+
 def advance_corpus_for_store_commit(
     vault_root: Path, before_revision: int, after_revision: int, paths: Iterable[str]
 ) -> bool:
     """Move the resident corpus context across one store commit, so the next save's build is a hit.
+
+    The commit hook's advance with the S1 switch off (``advance_corpus_to_audit_point`` on its arm).
 
     A commit evicts nothing by itself, but it moves the store revision that the census holds, so the
     next reader walked and reconciled every page to learn what the commit's own paths already say.
@@ -4059,7 +4416,7 @@ def advance_corpus_for_store_commit(
         with _CORPUS_CONTEXT_CACHE_LOCK:
             entry = _CORPUS_CONTEXT_CACHE.get(cache_key)
             language_hash = _CORPUS_CONTEXT_LANGUAGE_HASHES.get(cache_key)
-        if entry is None or _store_census_revision(entry[0]) != before_revision:
+        if entry is None or _store_census_point(entry[0]) != before_revision:
             return False
         relation_definitions = relation_registry.core_registry()
         language = semantic_language_registry.core_registry()
@@ -4074,9 +4431,9 @@ def advance_corpus_for_store_commit(
             config = _config_census(root)
             if (
                 config is None
-                or _store_census_revision(config) != after_revision
-                or _without_store_revision(config)
-                != _without_store_revision(_stored_config_census(entry[0]))
+                or _store_census_point(config) != after_revision
+                or _without_commit_point(config)
+                != _without_commit_point(_stored_config_census(entry[0]))
             ):
                 return False
             if changed:
@@ -4108,6 +4465,110 @@ def advance_corpus_for_store_commit(
             # files the store does not own. The next reader proves them (`_store_resident_entry`).
             _drop_corpus_caption_locked(cache_key)
     return True
+
+
+def advance_corpus_to_audit_point(vault_root: Path, *, for_reader: bool = False) -> bool:
+    """Advance the resident corpus to a pinned audit point by the pages the log names since its own.
+
+    The S1 arm's advance. A commit's hook reads the latest point and leaves the files that the
+    store does not own to the next reader. A reader whose store-hit missed (``for_reader``) advances
+    to its own pin, never past it, and also patches each of those files that its walk finds
+    changed, so that it pays a page delta where it would otherwise reconcile every stored page
+    (task 2.4). The log names a commit by any writer of this store, this release or another. Any
+    other change is left to the builder: more than ``_PAGE_DELTA_LIMIT`` Markdown pages, a log that
+    cannot name them (``read.StoreSnapshot.pages_changed_since``), or a changed registry, overlay,
+    policy or store lineage.
+    """
+    from .vault_store import read
+
+    if not corpus_context_cache_enabled():
+        return False
+    root = Path(vault_root)
+    cache_key = _corpus_cache_key(root)
+    moved: tuple[str, ...] = ()
+    if for_reader:
+        # The walk runs before the update lock, so that a commit's hook never waits for it.
+        with _CORPUS_CONTEXT_CACHE_LOCK:
+            walked = _CORPUS_CONTEXT_CACHE.get(cache_key)
+        if walked is None or (found := _moved_unowned_pages(root, walked[0])) is None:
+            return False
+        moved = found
+    with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
+        with _CORPUS_CONTEXT_CACHE_LOCK:
+            entry = _CORPUS_CONTEXT_CACHE.get(cache_key)
+            language_hash = _CORPUS_CONTEXT_LANGUAGE_HASHES.get(cache_key)
+        if entry is None or (point := _store_census_point(entry[0])) is None:
+            return False
+        if for_reader and entry is not walked:
+            return False
+        relation_definitions = relation_registry.core_registry()
+        language = semantic_language_registry.core_registry()
+        if language_hash != f"{language.schema_version}:{language.content_hash}" or (
+            entry[1].registry.core_version, entry[1].registry.extension_hash,
+        ) != (relation_definitions.core_version, relation_definitions.extension_hash):
+            return False
+        # A commit's hook reads past its caller's preflight pin, which can predate the commit.
+        with read.snapshot(root, join_request=for_reader) as view, read.pinned(root, view):
+            named = view.pages_changed_since(point)
+            config = _config_census(root)
+            if (
+                named is None or config is None
+                or _without_commit_point(config)
+                != _without_commit_point(_stored_config_census(entry[0]))
+            ):
+                return False
+            delta = set(named[1])
+            delta.update(moved)
+            if len(delta) > _PAGE_DELTA_LIMIT:
+                return False
+            changed = tuple(sorted(delta))
+            if changed:
+                context = _reconcile_markdown_delta(
+                    root, entry[1], changed,
+                    relation_definitions=relation_definitions, language=language, patch_only=True,
+                )
+            else:
+                # Derivation changes the inventory's raw revision witness while its inputs stay
+                # the same.
+                context = entry[1]
+                inventory = context.capture_inventory
+                if (inventory is not None and inventory.store_identity is not None
+                        and inventory.store_identity[2] != view.revision):
+                    context = replace(
+                        context, capture_inventory=_inventory_at_store_snapshot(root, inventory)
+                    )
+                if context is entry[1] and config == _stored_config_census(entry[0]):
+                    return True
+            if context is None:
+                return False
+            patched = _patch_markdown_census(
+                root, entry[0], changed_paths=changed, deleted_paths=()
+            )
+        census = tuple(sorted((*(item for item in patched if _is_page_entry(item)), *config)))
+        with _CORPUS_CONTEXT_CACHE_LOCK:
+            if _CORPUS_CONTEXT_CACHE.get(cache_key) is not entry:
+                return False
+            _CORPUS_CONTEXT_CACHE[cache_key] = (census, context)
+            # A store-mode vault's registry never sees a file event (the watcher seeds none), so a
+            # kept caption always matches and every build would be an event hit that never proves
+            # the files the store does not own. The next reader proves them
+            # (`_store_resident_entry`).
+            _drop_corpus_caption_locked(cache_key)
+    return True
+
+
+def _moved_unowned_pages(root: Path, census: tuple) -> tuple[str, ...] | None:
+    """The files that the store does not own whose walk entry differs from ``census``.
+
+    None when the walk cannot be trusted, or when a change is one that no page delta applies
+    (``_markdown_census_delta``). The walk costs a stat of each such file, as a store-hit's proof
+    does.
+    """
+    disk = _disk_page_census(root)
+    if disk is None:
+        return None
+    walked = tuple((*(item for item in census if item[1] != "f"), *disk))
+    return _markdown_census_delta(census, walked)
 
 
 def _trim_corpus_cache_locked(keep: tuple[str, str]) -> None:
@@ -4351,6 +4812,16 @@ def warm_corpus_context(vault_root: Path) -> None:
     reader to confirm with a census walk, which spares that reader the build.
     """
     root = Path(vault_root)
+    from .collection_store import runtime
+
+    if (
+        runtime.worker_writes_enabled()
+        and corpus_context_cache_enabled()
+        and _store_census_owns(root) is not None
+    ):
+        if publish_store_corpus(root, wait=True):
+            return
+        raise _store_corpus_warming(root)
     held_before = cached_corpus_census(root)
     _context, census = _build_corpus_context_with_census(root, warm=True)
     if corpus_context_cache_enabled() and census is None:
@@ -4367,6 +4838,16 @@ def warm_corpus_context(vault_root: Path) -> None:
     witness = capture_inventory.raw_witness(root)
     if witness is not None and witness.live:
         publish_capture_inventory(root, witness, census=not witness.seeded)
+
+
+def _store_corpus_warming(root: Path) -> OpError:
+    from .collection_store.runtime import request_corpus_warm
+
+    request_corpus_warm(root)
+    return OpError(
+        "MUTATION_WARMING", "the store's semantic corpus is warming; retry the same save",
+        details={"status": "retryable", "committed": False, "retry_after_ms": 750},
+    )
 
 
 def warm_writer_enrichment(vault_root: Path) -> None:
@@ -4583,20 +5064,30 @@ def _event_miss_reason(
     relation_definitions: relation_registry.RelationRegistry,
     language: semantic_language_registry.SemanticLanguageRegistry,
 ) -> str:
-    """Name why the event-hit proof failed, for the walk's log line; reads only."""
-    if checkpoint.triple is None:
-        return "registry_not_live"
+    """Name why the event-hit proof failed, for the walk's log line; reads only.
+
+    On the S1 arm a store-mode vault is proved by the store, not by events, and its freshness
+    registry is live only after a warm-up seeds it, so its miss is named by the store proof that
+    failed (``_store_resident_entry``). Naming it by the registry called every such miss
+    ``registry_not_live``. With the switch off every miss keeps its label from before the change.
+    """
+    store_mode = _worker_writes() and _store_census_owns(root) is not None
     with _CORPUS_CONTEXT_CACHE_LOCK:
         entry = _CORPUS_CONTEXT_CACHE.get(cache_key)
         caption = _CORPUS_CONTEXT_EVENT_CHECKPOINTS.get(cache_key)
         language_hash = _CORPUS_CONTEXT_LANGUAGE_HASHES.get(cache_key)
+    if not store_mode and checkpoint.triple is None:
+        return "registry_not_live"
     if entry is None:
         return "cache_cold"
-    if caption is None:
-        return "caption_none"
-    if caption != checkpoint:
-        bridge = freshness.delta_since(root, "vault", caption)
-        return "caption_behind_bridge_complete" if bridge.complete else "caption_behind_bridge_incomplete"
+    if not store_mode:
+        if caption is None:
+            return "caption_none"
+        if caption != checkpoint:
+            bridge = freshness.delta_since(root, "vault", caption)
+            if bridge.complete:
+                return "caption_behind_bridge_complete"
+            return "caption_behind_bridge_incomplete"
     if language_hash != f"{language.schema_version}:{language.content_hash}":
         return "language_registry_changed"
     if (entry[1].registry.core_version, entry[1].registry.extension_hash) != (
@@ -4605,15 +5096,18 @@ def _event_miss_reason(
     ):
         return "relation_registry_changed"
     config = _config_census(root)
+    if config is None:
+        return "config_unreadable" if store_mode else "config_changed"
     recorded = _stored_config_census(entry[0])
-    if (
-        config is not None
-        and config != recorded
-        and _without_store_revision(config) == _without_store_revision(recorded)
-    ):
-        # A store commit, which no file event reports: the census walk names its pages.
+    if _without_commit_point(config) != _without_commit_point(recorded):
+        # An access policy, overlay or registry pass input moved, or on the S1 arm the store's
+        # lineage (a takeover writes a new instance): a rebuild by design.
+        return "config_changed"
+    if config != recorded:
+        # A store commit, which no file event reports, that no advance has reached.
         return "store_changed"
-    return "config_changed"
+    # Every input above holds, so in store mode the walk of the files that it does not own failed.
+    return "unowned_files_changed" if store_mode else "config_changed"
 
 
 def _record_store_thread_corpus_work(root: Path, counter: str) -> None:
@@ -4653,6 +5147,14 @@ def _build_corpus_context_with_census(
     root = Path(vault_root)
     relation_definitions = registry or relation_registry.core_registry()
     language = language_registry or semantic_language_registry.core_registry()
+    from .collection_store import runtime
+
+    # With the cache off nothing is ever resident and no builder runs, so the build stays here.
+    forbid_store_build = (
+        runtime.worker_writes_enabled()
+        and corpus_context_cache_enabled()
+        and runtime.on_store_thread(root)
+    )
 
     census: tuple | None = None
     cache_key: tuple[str, str] | None = None
@@ -4673,11 +5175,20 @@ def _build_corpus_context_with_census(
         store_entry = _store_resident_entry(
             root, cache_key, relation_definitions, language, writer_proof=writer_proof
         )
+        if (
+            store_entry is None
+            and runtime.worker_writes_enabled()
+            and _store_census_owns(root) is not None
+            and advance_corpus_to_audit_point(root, for_reader=True)
+        ):
+            store_entry = _store_resident_entry(root, cache_key, relation_definitions, language)
         if store_entry is not None:
             log.info(
                 "semantic corpus context store-hit pages=%d", len(store_entry[1].pages)
             )
             return store_entry[1], store_entry[0]
+        if forbid_store_build:
+            raise _store_corpus_warming(root)
         miss_reason = _event_miss_reason(
             root, cache_key, event_checkpoint, relation_definitions, language
         )
@@ -4770,6 +5281,8 @@ def _build_corpus_context_with_census(
             else:
                 census = None
 
+    if forbid_store_build:
+        raise _store_corpus_warming(root)
     flight: _CorpusContextFlight | None = None
     if census is not None and cache_key is not None:
         registry_identity = (
@@ -7131,7 +7644,7 @@ def _disposition_finding(
             ("Add a qualifying typed relation. " + relation_review_stable_id_remediation())
             if existing and page.identity_kind == "path"
             else (
-                f"Link a related page (even with {relation_registry.link_relation_key()}), or "
+                "Link a related page with a typed relation or a prose link in the body, or "
                 "re-issue the same "
                 f"{'edit' if existing else 'creation'} with "
                 f"{decision_arguments}."
@@ -7158,7 +7671,7 @@ _RELATION_QUALITY_ADVISORIES = MappingProxyType({
         "no qualifying specific relation names the relationship",
         "Optional. Review the source and registered vocabulary with "
         "`{inspect}`. Author a specific relation "
-        "only when supported; a plain link or no edge remains valid. "
+        "only when supported; a prose link or no edge remains valid. "
         "Never author an edge merely to clear this warning.",
     ),
     "RELATION_AUTHORED_ALL_GENERIC": (
@@ -7166,8 +7679,8 @@ _RELATION_QUALITY_ADVISORIES = MappingProxyType({
         "generic associations; incoming specific relations may still qualify",
         "Optional. Review the source and registered vocabulary with "
         "`{inspect}`. Use governed authorship "
-        "for a supported specific relation; where none fits, propose a relation, write a "
-        "plain link or leave no edge, because a write cannot add a generic relation. "
+        "for a supported specific relation; where none fits, propose a relation, keep the "
+        "link in prose or leave no edge, because a write cannot add a generic relation. "
         "Never author an edge merely to clear this warning.",
     ),
 })
@@ -7310,7 +7823,8 @@ def _self_mark_findings(
     refuses only the write that sets the mark: a mark that two pages already carry is reported by the
     `owner_page` state, and it blocks no unrelated edit of either page.
     """
-    from . import page_fields
+    if page_fields.SHIPPED_IDENTITY_FIELDS.isdisjoint(page.frontmatter):
+        return []
 
     findings: list[ContractFinding] = []
     for name in sorted(page_fields.identity_fields(corpus.vault_root)):

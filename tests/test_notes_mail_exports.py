@@ -549,8 +549,7 @@ def two_files_each(count: int) -> list[bytes]:
     pytest.param(export_expansion, "_publish", 2, id="between-the-first-and-second-attachment"),
     pytest.param(export_expansion, "_publish", 3, id="after-the-attachments-before-the-transcript"),
     pytest.param(export_expansion, "_publish", 5, id="between-the-attachments-of-the-second-message"),
-    pytest.param(import_stage, "append_expansion_rows", 1, id="after-the-files-before-the-row"),
-    pytest.param(import_stage, "append_expansion_rows", 3, id="after-the-last-files-before-the-last-row"),
+    pytest.param(import_stage, "append_expansion_rows", 1, id="after-the-files-before-the-journal"),
     pytest.param(import_stage, "write_expansion_state", 2, id="after-the-last-row-before-the-state"),
 ])
 def test_a_crash_at_any_write_step_files_each_message_once_with_both_attachments_and_counts_it_once(
@@ -583,16 +582,13 @@ def test_a_row_that_a_crash_cut_in_two_is_discarded_and_its_message_is_read_agai
     """Catches a torn last line that fails the record, or one that a later row is glued onto."""
     import_id = stage_export(vault, mbox([mail(number) for number in range(3)]), name="takeout.mbox")
     real = import_stage.append_expansion_rows
-    seen: list[int] = []
 
     def writes_half_of_the_third_row(root, stage_id, rows):
-        seen.append(1)
-        if len(seen) == 3:
-            torn = json.dumps(rows[0]).encode()
-            with open(import_stage.expansion_dir(root, stage_id) / import_stage.EXPANSION_ROWS, "ab") as sink:
-                sink.write(torn[: len(torn) // 2])
-            raise Died("the third row")
-        return real(root, stage_id, rows)
+        real(root, stage_id, rows[:2])
+        torn = json.dumps(rows[2]).encode()
+        with open(import_stage.expansion_dir(root, stage_id) / import_stage.EXPANSION_ROWS, "ab") as sink:
+            sink.write(torn[: len(torn) // 2])
+        raise Died("the third row")
 
     monkeypatch.setattr(import_stage, "append_expansion_rows", writes_half_of_the_third_row)
     with pytest.raises(Died):
@@ -600,12 +596,140 @@ def test_a_row_that_a_crash_cut_in_two_is_discarded_and_its_message_is_read_agai
     monkeypatch.undo()
     rows_file = import_stage.expansion_dir(vault, import_id) / import_stage.EXPANSION_ROWS
     assert not rows_file.read_bytes().endswith(b"\n")
+    assert len(expansion_rows(vault, import_id)) == 2
 
     file_to_done(vault, import_id)
 
     assert len(correspondence(vault)) == 3
     lines = rows_file.read_bytes().splitlines()
     assert len(lines) == 3 and all(json.loads(line)["status"] == "derived" for line in lines)
+
+
+def test_a_failed_final_journal_sync_keeps_the_export_held_until_a_sync_succeeds(vault: Path, monkeypatch) -> None:
+    """Catches filing after EOF when the last rows are readable but their sync still fails."""
+    from exomem import import_filing, write_intake
+    from exomem.governance.principal import owner_principal
+
+    import_id = stage_export(vault, mbox([mail(number) for number in range(4)]), name="takeout.mbox")
+    real = import_stage.append_expansion_rows
+
+    def full(_fd):
+        raise OSError(errno.ENOSPC, "The journal volume is full")
+
+    def fail_journal_sync(root, stage_id, rows):
+        with monkeypatch.context() as syncing:
+            syncing.setattr(import_stage.os, "fsync", full)
+            return real(root, stage_id, rows)
+
+    monkeypatch.setattr(import_stage, "append_expansion_rows", fail_journal_sync)
+    filer = import_filing.Filer(vault)
+    owner = write_intake.principal_record(owner_principal(surface="library"))
+    assert filer.register(import_id, principal=owner, surface=None)
+    filer.run_once(import_id)
+    for _ in range(10):
+        filer.run_once(import_id)
+        view = import_filing.read_view(vault, import_id)
+        if view["state"] == "parked":
+            break
+    assert view["state"] == "parked"
+    assert "import state volume" in view["stop"]["reason"]
+    assert [need["need"] for need in view["needs"]] == ["free_space"]
+    assert view["progress"]["total"] == 1
+    assert len(expansion_rows(vault, import_id)) == 4
+    assert export_expansion.read(vault, import_id).held == ("takeout.mbox",)
+
+    filer.run_once(import_id)
+    view = import_filing.read_view(vault, import_id)
+    assert view["state"] == "parked" and view["progress"]["total"] == 1
+    assert export_expansion.read(vault, import_id).held == ("takeout.mbox",)
+    assert not correspondence(vault)
+    assert import_stage.read_expansion_state(vault, import_id)["rows_size"] == 0
+    monkeypatch.undo()
+
+    # A power loss can discard the end of the failed sync while leaving the journal's length intact.
+    rows_file = import_stage.expansion_dir(vault, import_id) / import_stage.EXPANSION_ROWS
+    rows = rows_file.read_bytes().splitlines(keepends=True)
+    rows_file.write_bytes(b"".join(rows[:-1]) + b"\0" * len(rows[-1]))
+    view = file_to_done(vault, import_id)
+    assert view["progress"]["filed"] == 5
+    assert len(correspondence(vault)) == 4 and len(expansion_rows(vault, import_id)) == 4
+
+
+def test_a_full_journal_and_state_store_leaves_the_previous_checkpoint(vault: Path, monkeypatch) -> None:
+    """Catches a checkpoint advance when neither the sync nor the free-space record could succeed."""
+    import_id = stage_export(vault, mbox([mail(number) for number in range(4)]), name="takeout.mbox")
+    assert export_expansion.find_exports(vault, import_id)
+    checkpoint = import_stage.read_expansion_state(vault, import_id)
+
+    def full(*_args):
+        raise OSError(errno.ENOSPC, "The state volume is full")
+
+    monkeypatch.setattr(import_stage, "append_expansion_rows", full)
+    monkeypatch.setattr(import_stage, "write_expansion_state", full)
+    with pytest.raises(OSError, match="The state volume is full"):
+        export_expansion.expand(vault, import_id, keep_going=lambda: True)
+    assert import_stage.read_expansion_state(vault, import_id) == checkpoint
+    assert not expansion_rows(vault, import_id)
+    monkeypatch.undo()
+
+    view = file_to_done(vault, import_id)
+    assert view["progress"]["filed"] == 5
+    assert len(correspondence(vault)) == 4
+
+
+@pytest.mark.parametrize("retained_rows", [
+    pytest.param(True, id="readable-suffix"),
+    pytest.param(False, id="empty-journal"),
+])
+def test_filing_a_subfolder_keeps_an_export_that_arrives_while_the_journal_is_full(
+    vault: Path, monkeypatch, retained_rows: bool,
+) -> None:
+    """Catches filing a newly visible mailbox as an ordinary file when journal recovery stops discovery."""
+    from test_takeout_sidecars import ALBUM, sidecar
+
+    mailbox = mbox([mail(4)])
+    if retained_rows:
+        original = sidecar("IMG_1.jpg", caption="Dusk")
+        original_name = f"{ALBUM}/IMG_1.jpg.json"
+    else:
+        original = mbox([mail(3)])
+        original_name = "first.mbox"
+    import_id = stage_export(vault, original, name=original_name, beside={"new/another.mbox": mailbox})
+    stage = f"_Imports/{import_id}"
+    arrived_later = vault / stage / "new/another.mbox"
+    arrived_later.unlink()
+    append = import_stage.append_expansion_rows
+
+    def full(_fd):
+        raise OSError(errno.ENOSPC, "The journal volume is full")
+
+    def fail_journal_sync(root, stage_id, rows):
+        if not retained_rows:
+            raise OSError(errno.ENOSPC, "The journal volume is full")
+        with monkeypatch.context() as syncing:
+            syncing.setattr(import_stage.os, "fsync", full)
+            return append(root, stage_id, rows)
+
+    monkeypatch.setattr(import_stage, "append_expansion_rows", fail_journal_sync)
+    for _ in range(8):
+        reply = adoption_run.file(vault, path=stage)
+        if reply["filing"] == "stopped":
+            break
+    assert reply["filing"] == "stopped"
+    assert bool(expansion_rows(vault, import_id)) is retained_rows
+    arrived_later.write_bytes(mailbox)
+
+    for _ in range(8):
+        reply = adoption_run.file(vault, path=f"{stage}/new")
+        if reply["filing"] == "stopped" or source_pages(vault):
+            break
+    assert arrived_later.exists()
+    assert not source_pages(vault)
+    monkeypatch.undo()
+
+    view = file_to_done(vault, import_id)
+    assert view["state"] == "done" and view["progress"]["failed"] == 0
+    assert len(correspondence(vault)) == (1 if retained_rows else 2)
 
 
 def test_a_row_that_appears_twice_counts_once(vault: Path) -> None:

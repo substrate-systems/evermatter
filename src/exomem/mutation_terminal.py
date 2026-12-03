@@ -2668,18 +2668,18 @@ def _stated_outcome(leaf: Any) -> str | None:
     return sentence if isinstance(sentence, str) and sentence else None
 
 
+def is_canonical_terminal(result: Any) -> bool:
+    return (isinstance(result, Mapping) and result.get("_terminal") == _TERMINAL_MARKER
+            and result.get("version") == _TERMINAL_VERSION and "leaf_result" in result)
+
+
 def project_terminal(
     result: Any, detail: ResponseDetail = "compact", *, outcome_verb: OutcomeVerb | None = None
 ) -> Any:
     """Project a canonical terminal, preserving unversioned legacy results."""
     if not isinstance(detail, str) or detail not in _RESPONSE_DETAILS:
         raise ValueError("response_detail must be one of: compact, full, legacy")
-    if (
-        not isinstance(result, Mapping)
-        or result.get("_terminal") != _TERMINAL_MARKER
-        or result.get("version") != _TERMINAL_VERSION
-        or "leaf_result" not in result
-    ):
+    if not is_canonical_terminal(result):
         return result
     raw_leaf = result["leaf_result"]
     capture_sweep = _capture_sweep_projection(raw_leaf)

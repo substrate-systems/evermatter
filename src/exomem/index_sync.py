@@ -781,7 +781,7 @@ def purge_semantic_only(
     vault_root: Path,
     rel_paths: list[str],
     *,
-    include_lexstore: bool = True,
+    lexical: Literal["persisted", "serving", "skip"] = "persisted",
 ) -> bool:
     """Drop structured-only paths from semantic sidecars without touching identity.
 
@@ -789,6 +789,9 @@ def purge_semantic_only(
     disabled, and a failure in one derivative must not keep the other semantic
     indexes serving a raw Record.  Memory references and the wikilink resolver
     are deliberately absent; they index stable page identity, not recall text.
+
+    Receipt fan-out uses the serving index. Explicit reconciliation also
+    checks dormant persisted rows and reports an incomplete purge.
     """
     rels = [
         rel
@@ -816,14 +819,15 @@ def purge_semantic_only(
             return False
 
     succeeded = True
-    if include_lexstore and lexstore.lexical_path(vault_root).exists():
-        succeeded &= _purge(
-            # Suppression is an exact persisted-row eviction, not a freshness
-            # witness.  It must still remove recall text when the catalog
-            # identity itself is stale and awaiting rebuild.
-            "lexstore",
-            lambda: lexstore.purge_exact_persisted_rows(vault_root, rels),
-        )
+    if lexical != "skip" and lexstore.lexical_path(vault_root).exists():
+
+        def purge_lexical():
+            if lexical == "serving" and not lexstore.file_rows_serve(vault_root):
+                return True
+            # Suppression still removes recall text when the file catalogue's identity is stale.
+            return lexstore.purge_exact_persisted_rows(vault_root, rels)
+
+        succeeded &= _purge("lexstore", purge_lexical)
     if index_paths.sidecar_path(vault_root).exists():
         succeeded &= _purge(
             "embeddings",
@@ -1856,7 +1860,7 @@ def _dispatch_upsert_components(
         purge_succeeded = purge_semantic_only(
             vault_root,
             suppressed_rels,
-            include_lexstore=not watcher_lexical_batch,
+            lexical="skip" if watcher_lexical_batch else "serving",
         )
     components.append(
         IndexComponentOutcome(

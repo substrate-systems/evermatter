@@ -43,6 +43,9 @@ _META_COLUMNS = governed_views.META_COLUMNS
 _META_FROM = f"store_pages INDEXED BY {governed_views.META_INDEX}"
 #: The last code point sorts after every character: ``path < prefix + AFTER`` ends a prefix range.
 AFTER = "\U0010ffff"
+#: The most audit rows that one read of changed pages takes (``pages_changed_since``). That many
+#: short rows cost far less than one reconcile of every page; a longer delta goes to a rebuild.
+AUDIT_ROWS_PER_READ = 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,6 +231,50 @@ class StoreSnapshot:
         for row in rows:
             yield PageMeta(*row)
 
+    def pages_after(self, *, after: str, limit: int) -> tuple[PageMeta, ...]:
+        """One indexed window of page metadata in ascending path order."""
+        rows = self.connection.execute(
+            f"SELECT {_META_COLUMNS} FROM {_META_FROM} WHERE path > ? ORDER BY path LIMIT ?",
+            (after, limit),
+        )
+        return tuple(PageMeta(*row) for row in rows)
+
+    def audit_point(self) -> int:
+        """The last audit row that this snapshot sees: the store's canonical commit point.
+
+        Every commit that changes a page's bytes writes a row, and so do a migration and a
+        rollback, whichever process or release wrote them. The key is ``AUTOINCREMENT`` on an
+        append-only table, so the point never goes back within one store.
+        """
+        return self.connection.execute(
+            "SELECT COALESCE(MAX(seq), 0) FROM store_audit"
+        ).fetchone()[0]
+
+    def pages_changed_since(
+        self, point: int, *, rows: int = AUDIT_ROWS_PER_READ,
+    ) -> tuple[int, frozenset[str]] | None:
+        """The Markdown pages that commits after ``point`` changed, and the point they reach.
+
+        It reads at most ``rows`` audit rows by their key, and names both paths of a move. None
+        when the log cannot name them: more rows than that, a row without a path (a migration or a
+        rollback rewrote the whole store), or a ``point`` past the log (another store's).
+        """
+        found = self.connection.execute(
+            "SELECT seq, path, from_path FROM store_audit WHERE seq > ? ORDER BY seq LIMIT ?",
+            (point, rows + 1),
+        ).fetchall()
+        if len(found) > rows or any(path is None for _seq, path, _from in found):
+            return None
+        if not found:
+            return (point, frozenset()) if self.audit_point() == point else None
+        changed = {
+            rel
+            for _seq, path, from_path in found
+            for rel in (path, from_path)
+            if rel is not None and ownership.is_markdown(rel)
+        }
+        return found[-1][0], frozenset(changed)
+
     def page_bodies_before(
         self, prefix: str, *, before: str | None, limit: int,
     ) -> Iterator[tuple[str, bytes]]:
@@ -266,22 +313,28 @@ class StoreSnapshot:
 
         A page that a commit stored counts at once, whether or not the projector has written its
         file, so a collision check reads the store and not the projection. ``dir_rel`` is the
-        folder's vault-relative path, or "" for the vault root. The scan runs on the primary key and
-        jumps from one child to the next, so a folder's own pages are not visited.
+        folder's vault-relative path, or "" for the vault root. Fetch bounded batches of keys and
+        skip the rest of each child folder before issuing the next query.
         """
+        from .. import request_budget
+
         prefix = f"{dir_rel}/" if dir_rel else ""
         lower = prefix
         while True:
-            row = self.connection.execute(
-                "SELECT path FROM store_pages WHERE path >= ? AND path < ? ORDER BY path LIMIT 1",
-                (lower, prefix + AFTER),
-            ).fetchone()
-            if row is None:
+            request_budget.checkpoint()
+            rows = self.connection.execute(
+                "SELECT path FROM store_pages WHERE path >= ? AND path < ? ORDER BY path LIMIT ?",
+                (lower, prefix + AFTER, KEYS_PER_QUERY),
+            ).fetchall()
+            for (path,) in rows:
+                if path < lower:
+                    continue
+                name, slash, _ = path[len(prefix):].partition("/")
+                yield Child(name, is_dir=bool(slash))
+                # "0" is the code point after "/", so every path below "name/" sorts before it.
+                lower = prefix + name + ("0" if slash else "\x00")
+            if len(rows) < KEYS_PER_QUERY:
                 return
-            name, slash, _ = row[0][len(prefix) :].partition("/")
-            yield Child(name, is_dir=bool(slash))
-            # "0" is the code point after "/", so every path below "name/" sorts before it.
-            lower = prefix + name + ("0" if slash else "\x00")
 
     def held_pages(self, rels: Iterable[str]) -> frozenset[str]:
         """The paths in ``rels`` that the store holds a page at, read in a few queries."""
@@ -426,11 +479,18 @@ def listing(vault_root: Path, folder: str, recursive: bool) -> Listing:
 
 def holds_folder(vault_root: Path, rel: str) -> bool:
     """Whether the vault is in store mode and its store holds a page below this folder."""
+    from .. import request_budget
+
     root = _as_path(vault_root)
     if not mode.store_mode_for_reads(root):
         return False
+    prefix = f"{rel}/" if rel else ""
     with snapshot(root) as view:
-        return next(view.children(rel), None) is not None
+        request_budget.checkpoint()
+        return view.connection.execute(
+            "SELECT 1 FROM store_pages WHERE path >= ? AND path < ? LIMIT 1",
+            (prefix, prefix + AFTER),
+        ).fetchone() is not None
 
 
 def corpus_member(rel: str, scope: str) -> bool:

@@ -85,7 +85,7 @@ from .exports import (
 )
 from .exports import HOLD as EXPORT_HOLD
 from .imports import StagedObjects
-from .key_expiry import key_expiry, retained_inventory
+from .key_expiry import backup_expiry, key_expiry, retained_inventory
 from .manifests import (
     BACKUP_JOB_NAME,
     CANDIDATE_SINCE_ANNOTATION,
@@ -2929,7 +2929,21 @@ async def _record_backup_evidence(connection: asyncpg.Connection, evidence: dict
             # A date once recorded is never replaced by an unknown one.
             if expiry is not None and expiry != row.keys_expire_at:
                 updates["keys_expire_at"] = expiry
+            updates.update(_backup_expiry_observation(row, inventory, row.last_live_key_destroyed_at))
         await db.write_observed(connection, cell_id, updates)
+
+
+def _backup_expiry_observation(row: CellRow, inventory: list, last_live_key: datetime) -> dict[str, str]:
+    expiry = backup_expiry(inventory, last_live_key=last_live_key, legacy_store=row.backs_up_to_founder_bucket,
+                           hidden_at=row.backup_hidden_at)
+    if expiry is None:
+        return {}
+    recorded = expiry.isoformat()
+    custody = json.loads(row.custody_observation or "{}")
+    if not isinstance(custody, dict) or custody.get("backup_expires_at") == recorded:
+        return {}
+    custody["backup_expires_at"] = recorded
+    return {"custody_observation": json.dumps(custody, sort_keys=True)}
 
 
 def _retained_inventory_of(row: CellRow) -> list | None:
@@ -3381,6 +3395,7 @@ async def _reconcile_row(
                            "keys_expire_at": key_expiry(
                                inventory, last_live_key=now, legacy_store=row.backs_up_to_founder_bucket,
                                hidden_at=row.backup_hidden_at, absent_at=row.backup_absent_at)}
+                updates.update(_backup_expiry_observation(row, inventory, now))
                 await db.write_observed(connection, row.cell_id, updates)
                 row = dataclass_replace(row, **updates)
 

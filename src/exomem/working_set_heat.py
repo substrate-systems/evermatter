@@ -858,7 +858,9 @@ def counts_toward_burst(path: str) -> bool:
     if path.rsplit("/", 1)[-1].casefold() in find_corpus.NAVIGATION_BASENAMES:
         return False
     inner = managed_relative(path)
-    return not inner.startswith(f"Sources/{source_taxonomy.EPISODE_PATH_LABEL}/")
+    return not inner.startswith(
+        tuple(f"Sources/{label}/" for label in sorted(source_taxonomy.working_context_path_labels()))
+    )
 
 
 def burst_paths(edited: Mapping[str, int]) -> frozenset[str]:

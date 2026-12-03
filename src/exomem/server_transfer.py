@@ -1256,21 +1256,16 @@ def _handoff_unavailable() -> JSONResponse:
     return JSONResponse({"code": "UPLOAD_HANDOFF_UNAVAILABLE", "reason": upload_handoff.TICKET_UNUSABLE_REASON}, status_code=401)
 
 
-def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path, cell_bearer: Any) -> None:
+def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
     """Register a Cloud cell's one byte route, which receives held-upload tickets from the gateway.
 
-    Custom routes sit outside the MCP bearer check, so this route checks the
-    cell bearer itself. It then requires the gateway's fresh proof for this
-    exact ticket, and only then claims the ticket or reads a body byte.
+    The route requires the gateway's proof for the exact ticket before it
+    claims the ticket or reads a body byte.
     """
     from . import cloud_cell, cloud_origin
 
     @mcp_app.custom_route("/upload", methods=["POST"])
     async def _cloud_upload(request: Request) -> JSONResponse:
-        header = request.headers.get("authorization", "")
-        presented = header[len("Bearer "):].strip() if header.startswith("Bearer ") else ""
-        if not presented or not cell_bearer.matches(presented):
-            return JSONResponse({"code": "UNAUTHORIZED", "reason": "missing or invalid cell credential"}, status_code=401)
         ticket = request.headers.get(cloud_origin.TICKET_HEADER, "")
         if upload_handoff.parse_ticket(ticket) is None:
             return _handoff_unavailable()
@@ -1366,12 +1361,11 @@ class _CloudOriginalDownloadResponse(Response):
             await refusal(scope, receive, send)
 
 
-def register_cloud_download_route(mcp_app: FastMCP, *, vault_root: Path, cell_bearer: Any) -> None:
+def register_cloud_download_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
     """Register a Cloud cell's exact-original download, which only the gateway can reach.
 
-    A custom route sits outside the MCP bearer check, so this route checks the
-    cell bearer itself. It then requires the gateway's proof for this exact
-    path, and only then resolves the path or reads a byte.
+    The route requires the gateway's proof for the exact path before it
+    resolves the path or reads a byte.
     """
     from . import cloud_origin
 
@@ -1381,10 +1375,8 @@ def register_cloud_download_route(mcp_app: FastMCP, *, vault_root: Path, cell_be
 
     @mcp_app.custom_route("/download", methods=["GET"])
     async def _cloud_download(request: Request) -> Response:
-        header = request.headers.get("authorization", "")
-        presented = header[len("Bearer "):].strip() if header.startswith("Bearer ") else ""
         paths = request.query_params.getlist("path")
-        if not presented or not cell_bearer.matches(presented) or len(paths) != 1 or not paths[0]:
+        if len(paths) != 1 or not paths[0]:
             return unavailable()
         request_origin = cloud_origin.verify_request(request.headers, download_path=paths[0])
         if request_origin is None:

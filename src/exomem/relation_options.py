@@ -81,17 +81,24 @@ def ranked_options(
     return options
 
 
-def plain_link_allowed(
+def plain_link_allowed(subject: object | None, target: object | None) -> bool:
+    """Whether the plain link is an answer for an edge between these two pages.
+
+    A plain link says two pages are connected and not how, so no pair of pages the caller can
+    resolve takes one: the writer names a relation, proposes one, or keeps the link in prose.
+    A side that is None (absent, or withheld, which the writer cannot tell apart) keeps it, so a
+    forward reference to a page that does not exist yet still commits and a withheld page is
+    never told apart from an absent one.
+    """
+    return subject is None or target is None
+
+
+def between_entities(
     subject: relation_endpoints.PageKind | None,
     target: relation_endpoints.PageKind | None,
 ) -> bool:
-    """Whether the plain link is an answer for an edge between these two pages.
-
-    Between two entities a relation says how they relate, so the plain link is never the answer
-    there: the writer names a relation, proposes one, or leaves the edge out. Any other pair, and
-    an end whose kind is unknown, keeps it as the last resort.
-    """
-    return not (
+    """Whether both pages are entities, where the refusal names how they relate and offers no prose link."""
+    return (
         subject is not None
         and target is not None
         and subject.role == relation_endpoints.ENTITY_ROLE

@@ -272,12 +272,14 @@ def validate_new_row(
 
 
 def _registered_classes(
-    root: Path, manifest: collections.CollectionManifest, values: Mapping[str, Any]
+    root: Path, manifest: collections.CollectionManifest, values: Mapping[str, Any],
+    stored: Mapping[str, Any] | None = None,
 ) -> Mapping[str, Any]:
     """The row with its own `sensitivity` classes in canonical form, or a refusal naming the registered keys.
 
     Every collection, file or store, takes the same check that a page capture applies, so a row never keeps a
-    class that a policy would read as unclassified.
+    class that a policy would read as unclassified. An update passes the `stored` row, so the row keeps a
+    deprecated class it already carries and cannot add one.
     """
     from . import sensitivity_classes
     from .collection_store import governance
@@ -286,7 +288,8 @@ def _registered_classes(
     if not own:
         return values
     try:
-        canonical = sensitivity_classes.validated(root, own)
+        carried = governance._own_classes(manifest.schema, stored) if stored is not None else ()
+        canonical = sensitivity_classes.validated(root, own, carried)
     except sensitivity_classes.SensitivityError as error:
         issue = {"field": governance.SENSITIVITY, "code": error.code, "reason": error.reason}
         raise collections.CollectionError(
@@ -1901,13 +1904,16 @@ class _FileUpdateTarget:
     source_guard: vault.PathGuard
     source_hash: str
     values: dict[str, Any]
+    #: The update's own changes, with their `sensitivity` classes in canonical form.
+    changes: Mapping[str, Any]
 
 
 def _file_update_target(
     root, manifest, item_key, changes, delete_fields, expected_container_hash, expected_item_version,
     *, validate_snapshot=None,
 ) -> _FileUpdateTarget:
-    """Read and check the file-backed row and its guards before judging any new value."""
+    """Read and check the file-backed row and its guards before judging any new value; the row's
+    stored classes decide which deprecated `sensitivity` class the changes may keep."""
     adapter = record_formats.load_adapter(root, manifest)
     if not adapter.mutable:
         adapter.refuse_mutation("update")
@@ -1926,6 +1932,7 @@ def _file_update_target(
     if len(matches) != 1 or matches[0].ambiguous:
         raise collections.CollectionError("AMBIGUOUS_RECORD", "record key is ambiguous")
     record = matches[0]
+    changes = _registered_classes(root, manifest, changes, record.values)
     final_values = dict(record.values)
     for name in delete_fields:
         final_values.pop(name, None)
@@ -1944,7 +1951,7 @@ def _file_update_target(
         _expect_hash(expected_container_hash, snapshot.snapshot, "container")
     _expect_hash(expected_item_version, record.source.hash, "item")
     return _FileUpdateTarget(snapshot, record, root / record.source.path, source_bytes,
-                             source_text, source_guard, current_hash, final_values)
+                             source_text, source_guard, current_hash, final_values, changes)
 
 
 def _validate_append_values(manifest, values, *, hold) -> collections.CollectionError | None:
@@ -1995,11 +2002,10 @@ def file_save_value_refusal(root, manifest, action, arguments):
         return None
     record_governance.require_mutation_visibility(root, manifest)
     changes, _ = coerce_supplied(manifest, changes)
-    written = _registered_classes(root, manifest, changes)
-    target = _file_update_target(root, manifest, key, written, (),
+    target = _file_update_target(root, manifest, key, changes, (),
                                  arguments.get("expected_container_hash"), arguments.get("expected_item_version"))
     try:
-        _validate_values(manifest, target.values, written=written)
+        _validate_values(manifest, target.values, written=target.changes)
     except collections.CollectionError as error:
         return error
     return None
@@ -2074,11 +2080,11 @@ def update_record(
             )
         record_governance.require_mutation_visibility(root, manifest)
         changes, coerced = coerce_supplied(manifest, changes)
-        changes = _registered_classes(root, manifest, changes)
         target = _file_update_target(
             root, manifest, item_key, changes, delete_fields, expected_container_hash, expected_item_version,
             validate_snapshot=validate_snapshot,
         )
+        changes = target.changes
         snapshot, record = target.snapshot, target.record
         directory_guards = snapshot.directory_guards
         source_path, source_bytes, source_text = target.source_path, target.source_bytes, target.source_text

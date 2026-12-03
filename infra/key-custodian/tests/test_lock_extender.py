@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 
@@ -122,15 +123,27 @@ class FakeB2:
         return httpx.Response(200, json={"buckets": [bucket] if self.bucket_listed else []})
 
     def _b2_list_file_names(self, body: dict) -> httpx.Response:
-        assert set(body) <= {"bucketId", "maxFileCount", "startFileName"} and body["bucketId"] == BUCKET
+        assert set(body) <= {"bucketId", "maxFileCount", "startFileName", "prefix", "delimiter"}
+        assert body["bucketId"] == BUCKET
         page_index = sum(1 for endpoint, _ in self.calls if endpoint == "b2_list_file_names") - 1
         if self.list_failure_on_page == page_index:
             return self._error(500, "internal_error")
-        names = [e["fileName"] for e in self.files]
-        first = names.index(body["startFileName"]) if "startFileName" in body else 0
+        prefix = body.get("prefix", "")
+        entries = {}
+        for entry in self.files:
+            name = entry["fileName"]
+            if not name.startswith(prefix):
+                continue
+            child, slash, _ = name.removeprefix(prefix).partition("/")
+            if body.get("delimiter") == "/" and slash:
+                folder = f"{prefix}{child}/"
+                entries[folder] = {"fileName": folder, "action": "folder"}
+            else:
+                entries[name] = entry
+        names = sorted(name for name in entries if name >= body.get("startFileName", ""))
         size = min(body["maxFileCount"], self.page_cap)
-        page = self.files[first:first + size]
-        following = self.files[first + size]["fileName"] if first + size < len(self.files) else None
+        page = [entries[name] for name in names[:size]]
+        following = names[size] if size < len(names) else None
         return httpx.Response(200, json={"files": page, "nextFileName": following})
 
     def _b2_update_file_retention(self, body: dict) -> httpx.Response:
@@ -390,6 +403,30 @@ def test_a_bucket_missing_from_the_providers_answer_refuses_the_run() -> None:
     seed_every_state(fake)
 
     assert_refused(fake, run(fake), "retention")
+
+
+def test_parallel_listing_extends_current_uploads_inside_and_outside_cell_prefixes() -> None:
+    fake = FakeB2(page_cap=1)
+    due = {
+        fake.add("loose"),
+        fake.add("extra/folder/file"),
+        fake.add("cells/"),
+        fake.add("cells/item"),
+        fake.add("cells/aa/"),
+        fake.add("cells/aa/first"),
+        fake.add("cells/aa/second"),
+        fake.add("cells/bb/first"),
+    }
+    fake.add("cells/bb/unfinished", action="start")
+
+    report = run(fake, replace(SETTINGS, parallel_listing=True))
+
+    assert (report.complete, report.due, report.extended) == (True, len(due), len(due))
+    assert {body["fileId"] for body in fake.updates()} == due
+    requests = [body for endpoint, body in fake.calls if endpoint == "b2_list_file_names"]
+    assert {(body.get("prefix"), body.get("delimiter")) for body in requests} == {
+        (None, "/"), ("cells/", "/"), ("cells/aa/", None), ("cells/bb/", None), ("extra/", None),
+    }
 
 
 def test_a_date_beyond_the_guard_stops_further_updates_without_undoing_earlier_ones(monkeypatch) -> None:
