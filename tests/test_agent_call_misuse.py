@@ -45,7 +45,9 @@ def test_a_call_missing_everything_gets_one_refusal_naming_every_required_field(
         assert error["code"] == "MISSING_ARGUMENT", (name, error)
         assert all(f"`{field}`" in error["message"] for field in required), (name, required, error)
         assert "retry" not in error, (name, error)
-        assert "Nothing was saved" in error["message"], (name, error)
+        # A refused save whose input is kept leads with "Not saved:" and names its kept reference.
+        lead = "Not saved:" if "kept" in error else "Nothing was saved"
+        assert lead in error["message"], (name, error)
 
 
 def test_an_unknown_field_and_the_missing_ones_come_back_in_one_refusal(build) -> None:  # noqa: F811
