@@ -117,13 +117,18 @@ def test_a_move_of_the_lease_that_outlasts_the_deadline_answers_busy_naming_the_
 def test_snapshot_admission_leaves_at_its_deadline_while_the_manager_lock_is_held(
     service, monkeypatch,
 ):
+    """Defect: a read with no inherited allowance waited for the lease's lock without a bound, so a
+    coordinator call that held the lock held the read past its acceptance deadline."""
     root, manager = service.root, service.manager
     with monkeypatch.context() as bounds, ThreadPoolExecutor(max_workers=1) as pool:
         bounds.setattr(manager, "_mutation_timeout_seconds", 0.25)
         with manager._lock:
             answer = pool.submit(call, root, "record_memory", **QUERY)
-            with pytest.raises(OpError, match="QUERY_TIMEOUT"):
+            with pytest.raises(OpError) as refused:
                 answer.result(timeout=2)
+
+    assert refused.value.code == "COLLECTION_STORE_BUSY"
+    assert refused.value.details == {"status": "retryable", "committed": False}
 
 
 def test_an_owner_read_answers_while_a_job_holds_the_store_thread_and_an_export_flush_waits(service, monkeypatch):

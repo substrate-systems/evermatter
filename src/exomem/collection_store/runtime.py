@@ -2038,7 +2038,15 @@ class StoreServer:
             bound_store_reads=True,
         )
         with request_budget.checking(admission):
-            self.manager.admit_snapshot_read(until)
+            try:
+                self.manager.admit_snapshot_read(until)
+            except request_budget.ReadBudgetExhausted:
+                # Only the wait for the lease's lock spends this allowance, and a coordinator
+                # call on the lease holds that lock. The read has not started its own allowance.
+                raise connection.busy(
+                    "the store's writer lease is busy with the coordinator; "
+                    "send the same read again shortly",
+                ) from None
         if self.runtime is None and not self.await_open(until=until):
             raise self.unserved()
         if derive:
