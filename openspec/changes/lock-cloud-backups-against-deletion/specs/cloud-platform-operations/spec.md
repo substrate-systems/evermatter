@@ -16,6 +16,8 @@ No in-cluster component other than the key custodian SHALL hold a key that can c
 
 Import and export staging objects SHALL NOT be stored in the locked bucket.
 
+A separate growth watch SHALL raise an alert for a cell whose completed retained backup versions exceed the configured byte ceiling. The watch SHALL count hidden versions. A failed measurement SHALL leave an active alert in place. The receiver SHALL retain each cell's state and send a summary for newly crossed thresholds in a report.
+
 A procedure SHALL restore a cell's backup repository from its hidden versions. A rehearsal SHALL prove it.
 
 #### Scenario: The controller deletes every backup
@@ -77,3 +79,8 @@ A procedure SHALL restore a cell's backup repository from its hidden versions. A
 
 - **WHEN** the deletion listing records the hide and the retained source states how long the backup window lasts
 - **THEN** the deletion record gives the backup expiry forecast while hidden versions can still exist
+
+#### Scenario: Hidden backup versions exceed the ceiling
+
+- **WHEN** a complete listing finds completed versions above the ceiling under a cell's prefix, including versions hidden from current listings
+- **THEN** the report marks the cell above the ceiling and the operator receives one summary for the new crossing

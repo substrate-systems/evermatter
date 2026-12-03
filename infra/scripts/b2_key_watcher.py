@@ -55,7 +55,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol, TextIO
@@ -75,6 +75,7 @@ MAX_PAGES = 100
 FILE_PAGE_SIZE = 10000
 # A listing that needs more pages than this is a failure, never a partial count: 2.5 million versions.
 MAX_FILE_PAGES = 250
+MAX_RETAINED_BYTES = (1 << 63) - 1  # PostgreSQL bigint in the growth report.
 
 # The reason tokens are this script's own alert protocol with the receiver: a closed
 # set the script owns, not data that a customer or the vault defines.
@@ -223,6 +224,7 @@ class DeletionWatch:
     retention_days: int
     media_grace_days: int | None
     backup_lock: BackupLock | None = None
+    backup_growth_ceiling_bytes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -427,9 +429,10 @@ def _parse_deletions(value: Any, accounts: list[Account]) -> DeletionWatch:
     path = "deletions"
     fields = {"account", "media_account", "backup_key_id_env", "backup_key_env", "purge_capabilities",
               "skew_margin_minutes"}
-    # The backup lock watch is optional, so a pinned set written before it still parses.
-    if isinstance(value, dict) and "backup_lock" in value:
-        fields.add("backup_lock")
+    # The backup watches are optional so older pinned sets still parse.
+    for optional in ("backup_lock", "backup_growth_ceiling_bytes"):
+        if isinstance(value, dict) and optional in value:
+            fields.add(optional)
     item = _exact_object(value, fields, path)
     by_label = {account.label: account for account in accounts}
     account = by_label.get(item["account"]) if isinstance(item["account"], str) else None
@@ -444,6 +447,9 @@ def _parse_deletions(value: Any, accounts: list[Account]) -> DeletionWatch:
     skew = item["skew_margin_minutes"]
     if type(skew) is not int or skew < 0:
         raise ConfigError(f"{path}.skew_margin_minutes: expected a whole number, zero or more")
+    ceiling = item.get("backup_growth_ceiling_bytes")
+    if "backup_growth_ceiling_bytes" in item and (type(ceiling) is not int or not 1 <= ceiling <= MAX_RETAINED_BYTES):
+        raise ConfigError(f"{path}.backup_growth_ceiling_bytes: expected positive whole bytes within the report range")
     retention = _retention_days(account.buckets[account.per_cell.bucket_id]["defaultRetention"], f"{path}.account")
     grace = None
     if item["media_account"] is not None:
@@ -464,6 +470,7 @@ def _parse_deletions(value: Any, accounts: list[Account]) -> DeletionWatch:
         media_grace_days=grace,
         backup_lock=(_parse_backup_lock(item["backup_lock"], retention, f"{path}.backup_lock")
                      if "backup_lock" in item else None),
+        backup_growth_ceiling_bytes=ceiling,
     )
 
 
@@ -598,12 +605,18 @@ _FILE_CURSORS = {"b2_list_file_versions": ("Name", "Id"), "b2_list_file_names": 
 
 
 def _iter_files(
-    opener: Opener, session: Session, endpoint: str, bucket_id: str, prefix: str | None = None
+    opener: Opener, session: Session, endpoint: str, bucket_id: str, prefix: str | None = None, *,
+    delimiter: str | None = None, listing_open: Callable[[], bool] | None = None
 ) -> Iterator[dict[str, Any]]:
     body: dict[str, Any] = {"bucketId": bucket_id, "maxFileCount": FILE_PAGE_SIZE}
     if prefix is not None:
         body["prefix"] = prefix
+    if delimiter is not None:
+        body["delimiter"] = delimiter
+    seen_cursors: set[tuple[str, ...]] = set()
     for _ in range(MAX_FILE_PAGES):
+        if listing_open is not None and not listing_open():
+            raise ApiError("file listing reached its deadline")
         page = _api_post(opener, session, endpoint, body)
         entries = page.get("files")
         if not isinstance(entries, list):
@@ -625,19 +638,25 @@ def _iter_files(
             return
         if not all(isinstance(value, str) and value for value in cursor.values()):
             raise ApiError("unexpected file cursor")
+        key = tuple(cursor.values())
+        if key in seen_cursors:
+            raise ApiError("repeated file cursor")
+        seen_cursors.add(key)
         body = {**body, **cursor}
     raise ApiError("file listing did not end")
 
 
 def iter_versions(
-    opener: Opener, session: Session, bucket_id: str, prefix: str | None = None
+    opener: Opener, session: Session, bucket_id: str, prefix: str | None = None, *,
+    delimiter: str | None = None, listing_open: Callable[[], bool] | None = None
 ) -> Iterator[dict[str, Any]]:
     """Every file version in the bucket, or under the prefix, over every page.
 
     A caller that stops at an ApiError has seen only part of the listing, and must treat the
     whole listing as failed.
     """
-    return _iter_files(opener, session, "b2_list_file_versions", bucket_id, prefix)
+    return _iter_files(opener, session, "b2_list_file_versions", bucket_id, prefix,
+                       delimiter=delimiter, listing_open=listing_open)
 
 
 def iter_current_files(

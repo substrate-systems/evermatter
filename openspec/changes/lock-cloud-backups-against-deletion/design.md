@@ -81,6 +81,16 @@ A runbook procedure lists a cell's file versions as of a point in time and resto
 3. Each cell then switches its repository.
 4. The old repository stays until the cell's newest copied snapshot is 30 days old. Then the cell hides it with its old per-cell key, and the operator's infrastructure tooling deletes that key.
 
+### D6. Watch the retained bytes for each cell
+
+The growth watch measures the bytes in completed versions, including hidden uploads. It discovers cell prefixes through the B2 versions API with a delimiter. It lists each chosen prefix to its end with bounded concurrency. An unfinished upload has no completed byte count. A failed, truncated or repeated listing leaves that prefix unknown. A previously active cell that disappears from discovery needs an explicit listing of its own prefix before its alert can clear.
+
+The pinned set supplies a positive byte ceiling. Substrate receives a report from the existing key-watcher capability under a timed window. It opens the window before the watcher reads active alerts. Only that window can commit its report. Batches contain up to 1,000 cell observations and the receiver accepts at most 20 batches and 20,000 distinct cells per window. The receiver records the measurement window, bytes and ceiling, using one set-based transaction. It sends one durable notification for new crossings and retains one state per cell. An exact retry does not repeat either effect.
+
+A growth run keeps its own time budget and marks incomplete coverage. A failed discovery or active-state read leaves prior alerts active. If the run reaches its bound, it records a continuation prefix. The next run measures from that point using fresh listings. It wraps at the end so work on other prefixes continues. Keep the growth job separate from the lock watch's heartbeat. The pinned set enables reporting only after the receiver and watcher are available.
+
+Prove one fleet crossing and retained prefixes from an older fleet at the 10,000-tenant target. Prove that the transaction at the report limit fits the ten-second request budget. Prove that a timed-out report can retry safely and an expired report cannot apply later. The provider listing test covers hidden-only prefixes, an explicit empty listing for a recovery, version sizes and incomplete discovery.
+
 ## Risks / Trade-offs
 
 - **Cost.** Hidden versions stay for 30 days, so storage grows by about 30 days of each repository's deletions. Task 1.2 measured this on the largest real cell on 2026-11-02, at the provider's published price of $6.95 per TB-month with no minimum storage duration:
