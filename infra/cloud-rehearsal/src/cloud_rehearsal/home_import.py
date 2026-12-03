@@ -60,6 +60,8 @@ FILING_TIMEOUT_S = 900.0
 # A started cell registers a stage at once; a view still `unknown` after this long means it never did.
 REGISTER_TIMEOUT_S = 180.0
 POLL_SECONDS = 2.0
+# The hosted step has 110 minutes. Leave time to write the report and tear down the disposable cluster.
+MAILBOX_RUN_BUDGET_SECONDS = 100 * 60
 
 # Read in the pod from the stage's series file, with the product's own names for the file and the keys. It writes nothing.
 READ_SERIES_SCRIPT = """import json, sys
@@ -122,6 +124,7 @@ class HomeImportPlan:
     # it. The run 45869658005 filed 40 files before its first read; this many take minutes at the rate that run implies.
     bulk: int = 1000
     mailbox_volume_gib: int | None = None
+    mailbox_deadline: float | None = None
 
     @property
     def root(self) -> Path:
