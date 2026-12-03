@@ -5004,13 +5004,20 @@ def _admit_prepared_enrichment(key: tuple[tuple[str, str], bool], memo: _Enriche
 
 
 def prepare_heading_enrichment(root: Path, change: instances.ProspectiveDefinition) -> None:
-    """Prepare against the owner’s current corpus while the original registry is still active."""
+    """Prepare on the immutable structural corpus the service already holds."""
     if not corpus_context_cache_enabled():
         return
     cache_key = _corpus_cache_key(root)
     with _CORPUS_CONTEXT_CACHE_LOCK:
+        structural_entry = _CORPUS_CONTEXT_CACHE.get(cache_key)
         warm_slots = tuple(supplied for supplied in (False, True) if (cache_key, supplied) in _ENRICHED_CONTEXT_MEMO)
-    with foreground_priority.bulk():
+    if structural_entry is None:
+        return
+    _, structural_context = structural_entry
+    # Preparation may reuse old page identities, but it never starts or joins a structural build.
+    # The canonical reader still proves the current structural context before using the candidate.
+    with (call_spans.span("preflight.heading_enrichment", {}) as measured,
+          foreground_priority.bulk(), foreground_priority.recording_waits(measured)):
         for supplied in warm_slots:
             relations = language = None
             if supplied:
@@ -5022,8 +5029,10 @@ def prepare_heading_enrichment(root: Path, change: instances.ProspectiveDefiniti
             if (language is not None and change.spec.instance_id == instances.PUBLIC_INSTANCE
                     and _language_hash(language) == _language_hash(change.before.typed)):
                 language = change.after.typed
-            build_corpus_context_with_census(root, registry=relations, language_registry=language,
-                                             _prospective=change)
+            build_corpus_context_with_census(
+                root, registry=relations, language_registry=language,
+                _preparation=(change, structural_context),
+            )
 
 
 def build_corpus_context_with_census(
@@ -5035,7 +5044,7 @@ def build_corpus_context_with_census(
     status_basis: lifecycle_statuses.Basis | None = None,
     type_basis: note_types.Basis | None = None,
     writer_preflight: bool = False,
-    _prospective: instances.ProspectiveDefinition | None = None,
+    _preparation: tuple[instances.ProspectiveDefinition, SemanticCorpusContext] | None = None,
 ) -> tuple[SemanticCorpusContext, tuple | None]:
     """Enrich admitted pages without publishing caller facts into the shared cache.
 
@@ -5054,15 +5063,20 @@ def build_corpus_context_with_census(
     root = Path(vault_root)
     basis = status_basis or lifecycle_statuses.Basis(root)
     type_basis = type_basis or note_types.Basis(root)
-    share = _WRITER_CENSUS.get() if writer_preflight else None
-    if share is not None:
-        _WRITER_CENSUS.set(None)
-    context, census = _build_corpus_context_with_census(
-        root,
-        registry=relation_registry.core_registry(),
-        language_registry=semantic_language_registry.core_registry(),
-        writer_proof=share.proof if share is not None else None,
-    )
+    if _preparation is None:
+        prospective = None
+        share = _WRITER_CENSUS.get() if writer_preflight else None
+        if share is not None:
+            _WRITER_CENSUS.set(None)
+        context, census = _build_corpus_context_with_census(
+            root,
+            registry=relation_registry.core_registry(),
+            language_registry=semantic_language_registry.core_registry(),
+            writer_proof=share.proof if share is not None else None,
+        )
+    else:
+        prospective, context = _preparation
+        census = None  # The borrowed context is an input for preparation, not a live census proof.
     # A supplied registry is the meaning of every page without its own binding,
     # so its identity is a dependency of each enriched page.
     supplied = (
@@ -5071,9 +5085,9 @@ def build_corpus_context_with_census(
         else (language_registry.schema_version, language_registry.content_hash),
     )
     previous_supplied = supplied
-    if (_prospective is not None and _prospective.spec.instance_id == instances.PUBLIC_INSTANCE
-            and language_registry is _prospective.after.typed):
-        previous_language = _prospective.before.typed
+    if (prospective is not None and prospective.spec.instance_id == instances.PUBLIC_INSTANCE
+            and language_registry is prospective.after.typed):
+        previous_language = prospective.before.typed
         previous_supplied = (supplied[0], (previous_language.schema_version, previous_language.content_hash))
     memo_key = (
         (_corpus_cache_key(root), supplied != (None, None))
@@ -5081,7 +5095,7 @@ def build_corpus_context_with_census(
         else None
     )
     writer_visibility = vault.writer_link_visibility(root)
-    selection = instances.DefinitionsSelection(root, _PAGE_DEFINITION_SUBJECTS, prospective=_prospective)
+    selection = instances.DefinitionsSelection(root, _PAGE_DEFINITION_SUBJECTS, prospective=prospective)
     definitions = None
     with egress.disclosure_boundary(root, "semantic_corpus_admission", sink=True):
         visible = egress.restricted_release_filter(root)
@@ -5107,10 +5121,10 @@ def build_corpus_context_with_census(
                 stale = memo
                 memo = None
             if memo is not None and memo[0] is context and not restricted:
-                if _prospective is None and memo is prepared:
+                if prospective is None and memo is prepared:
                     _admit_prepared_enrichment(memo_key, memo)
                 return memo[2], census
-            if _prospective is not None and not selection.applied_prospective:
+            if prospective is not None and not selection.applied_prospective:
                 return context, census
         # A filter decides every page: as one set, under one snapshot.
         admitted = None if visible is None else egress.admitted(visible, context.pages, kept=True)
@@ -5125,13 +5139,13 @@ def build_corpus_context_with_census(
         # The current admission proved every page. Reuse the validated enrichment
         # without copying its page states into a second mapping.
         if not withheld and memo is not None and memo[0] is context:
-            if _prospective is None and memo is prepared and memo_key is not None:
+            if prospective is None and memo is prepared and memo_key is not None:
                 _admit_prepared_enrichment(memo_key, memo)
             enriched = memo[2]
             if writer_visibility is not None:
                 enriched = replace(enriched, writer_visibility=writer_visibility)
             return enriched, census
-        if _prospective is not None and reuse is None:
+        if prospective is not None and reuse is None:
             return context, census
         previous = memo[0].pages if memo is not None else {}
         reused = memo[3] if memo is not None else {}
@@ -5235,7 +5249,7 @@ def build_corpus_context_with_census(
         with _CORPUS_CONTEXT_CACHE_LOCK:
             cached = _CORPUS_CONTEXT_CACHE.get(memo_key[0])
             result = (context, dependency, enriched, states)
-            if _prospective is not None:
+            if prospective is not None:
                 if selection.applied_prospective and writer_visibility is None and cached is not None:
                     alternatives = _PREPARED_ENRICHMENT.setdefault(memo_key, {})
                     alternatives[dependency[2:]] = result
