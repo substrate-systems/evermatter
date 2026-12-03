@@ -185,8 +185,8 @@ A cell SHALL decrypt a protected import only when the signed import grant names 
 
 #### Scenario: An enrolled import reaches an older API replica
 
-- **WHEN** an older API replica reads an import for a protected cell
-- **THEN** it cannot return a controller-owned recipient or issue new legacy upload authority
+- **WHEN** an older API replica reads an import for a protected cell that held a controller-owned recipient before enrolment
+- **THEN** it cannot return that recipient or issue new legacy upload authority
 
 #### Scenario: The cell is resuming after key preparation
 
