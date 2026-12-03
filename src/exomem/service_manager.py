@@ -22,8 +22,6 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
-from .managed_warm import serving_warm_hold
-
 log = logging.getLogger(__name__)
 
 
@@ -863,29 +861,6 @@ class Supervisor:
                 # nobody is served between it and the resume below.
                 deadline, paused_at = drained
                 try:
-                    async with asyncio.timeout(deadline.remaining(2)):
-                        warm_hold = serving_warm_hold(await self.runtime.serving_readiness())
-                except asyncio.CancelledError:
-                    self.ingress.resume()
-                    self.phase = "ready"
-                    raise
-                except Exception:  # noqa: BLE001 - an unreadable observation cannot prove a safe stop
-                    warm_hold = "the serving worker's warm state could not be read"
-                if standby is not None and not getattr(self.runtime, "standby_alive", True):
-                    warm_hold = "the standby exited before the stop"
-                if warm_hold is not None:
-                    self.ingress.resume()
-                    self.phase = "ready"
-                    cleaned = await self._discard_standby(standby)
-                    if standby is not None:
-                        handoff["standby"] = "discarded" if cleaned else "discard_failed"
-                    handoff["reason"] = warm_hold
-                    return {
-                        "ok": False,
-                        "error": f"{warm_hold}; current worker is still serving; try the upgrade again",
-                        "handoff": handoff,
-                    }
-                try:
                     self.records.begin(target, worker_pid=self.runtime.pid, identity=self.identity)
                 except OSError:
                     await self._discard_standby(standby)
@@ -895,7 +870,7 @@ class Supervisor:
                         "ok": False,
                         "error": "could not record the transition; current worker is still serving",
                     }
-            refusal_before_stop = None
+            compatibility_refused = False
             cutover_started = False
             # A standby offered promotion may already own state; before that it owns nothing.
             promoting = False
@@ -920,11 +895,8 @@ class Supervisor:
                         else:
                             migrate, reason = self._migration_declared(target)
                     except Exception:  # noqa: BLE001 - pre-stop refusal keeps the serving worker
-                        refusal_before_stop = "candidate state compatibility changed; refused before stop"
+                        compatibility_refused = True
                         raise
-                    if not resume and standby is not None and not getattr(self.runtime, "standby_alive", True):
-                        refusal_before_stop = "the standby exited before the stop; current worker is still serving"
-                        raise RuntimeError(refusal_before_stop)
                     # Resume always repeats the stop proof, including a timed-out
                     # migrator or failed candidate retained by this supervisor.
                     self.records.phase("stopping")
@@ -1024,7 +996,7 @@ class Supervisor:
             # unavailable, discards the standby and stops the worker -- and
             # writing a `failed` record here would misreport a shutdown as one.
             except Exception as error:  # noqa: BLE001 - every post-stop failure must retain recovery state
-                if refusal_before_stop or (not resume and not cutover_started):
+                if compatibility_refused or (not resume and not cutover_started):
                     # Before detachment starts, failure leaves the serving worker untouched.
                     # Leave the cutover timeout before cleanup; a slow discard
                     # must not turn a pre-stop refusal into worker downtime.
@@ -1039,8 +1011,9 @@ class Supervisor:
                     return {
                         "ok": False,
                         "error": (
-                            refusal_before_stop
-                            or "upgrade failed before stream detachment; current worker is still serving"
+                            "candidate state compatibility changed; refused before stop"
+                            if compatibility_refused
+                            else "upgrade failed before stream detachment; current worker is still serving"
                         ),
                     }
                 self.phase = "recovery-required"
@@ -2161,15 +2134,6 @@ class WorkerRuntime:
             return {}
         payload = ready.json()
         return payload if isinstance(payload, dict) else {}
-
-    async def serving_readiness(self) -> dict[str, Any]:
-        response = await self.client.get("/health/ready", params={"warm": "1"})
-        if response.status_code not in {200, 503}:
-            raise RuntimeError("could not read the serving worker's warm state")
-        payload = response.json()
-        if not isinstance(payload, dict):
-            raise ValueError("invalid serving worker readiness")
-        return payload
 
     def _verified_for(self, target: dict[str, Any]):
         """The verified probe of exactly this target, or None."""

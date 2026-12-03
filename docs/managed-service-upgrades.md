@@ -253,8 +253,7 @@ exits 1.
    earlier run.
 2. The active worker runs from its own intact release directory, not the launcher.
 3. The unit's main process is the only listener on its port.
-4. The serving worker reports no embedding matrix warm or full lexical repair.
-   The script checks again before stopping the worker for the launcher refresh.
+4. No full lexical repair is running.
 5. The serving release resolves as a launcher install (`uv pip install --dry-run`).
 6. The launcher's frozen package set installs from the local uv cache with `uv pip install
    --offline` into a throwaway venv under the run's scratch directory, which the script then
@@ -860,12 +859,6 @@ path and, for an MCP call, its tool, never by its arguments:
 
 `scripts/upgrade.sh` then reports that the service is still serving and names
 the first holder; run the upgrade again once that call has finished.
-
-After the drain, the supervisor checks the serving worker before detaching
-streams. If its embedding matrix is loading or it reports a full lexical
-repair, the supervisor discards the standby and reopens admission. Retry after
-the worker reports that the work has finished. Workers that support the warm
-probe report their current state even while ordinary readiness uses a cached proof.
 
 A candidate that does not reach cutover readiness inside the warm budget is
 discarded, and the existing worker keeps serving. The handoff record shows

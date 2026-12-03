@@ -77,35 +77,6 @@ def test_a_ready_proof_answers_the_next_probe_and_says_how_old_it_is(monkeypatch
     assert second.json()["proof_age_seconds"] >= 0.15
 
 
-def test_the_supervisor_observes_warm_work_that_started_after_the_cached_proof(tmp_path, monkeypatch):
-    from exomem import lexstore, service_manager
-
-    def idle_proof(**_kwargs):
-        return {"status": "ready", "retrieval": {"repair": {"phase": "idle"}}}
-
-    monkeypatch.setattr(runtime_readiness_module, "runtime_readiness", idle_proof)
-    app = FastMCP("managed-warm-probe")
-    server_assets.register_health_routes(app, warm_vault_root=tmp_path)
-    runtime = service_manager.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
-
-    async def observe():
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app.http_app(transport="streamable-http")),
-            base_url="http://cell.local",
-        ) as client:
-            assert (await client.get("/health/ready")).json()["retrieval"]["repair"]["phase"] == "idle"
-            monkeypatch.setitem(lexstore._REPAIR_PROGRESS, tmp_path.resolve(), {"phase": "building"})
-            readiness.set_matrix_warm("running")
-            runtime.client = client
-            live = await runtime.serving_readiness()
-
-            assert live["matrix_warm"] == {"state": "running"}
-            assert live["retrieval"]["repair"]["phase"] == "building"
-            assert (await client.get("/health/ready")).json()["retrieval"]["repair"]["phase"] == "idle"
-
-    asyncio.run(observe())
-
-
 def test_a_not_ready_proof_is_never_reused_so_readiness_lands_on_the_next_probe(
     monkeypatch,
 ) -> None:

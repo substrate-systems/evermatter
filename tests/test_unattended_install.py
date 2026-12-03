@@ -26,7 +26,7 @@ import pytest
 from benchmark_capabilities import require_posix_executable_scripts
 
 from exomem import doctor as doctor_module
-from exomem import managed_runtime
+from exomem import managed_runtime, runtime_readiness
 
 ROOT = Path(__file__).resolve().parents[1]
 UPGRADE_SH = ROOT / "scripts" / "upgrade.sh"
@@ -134,7 +134,6 @@ def systemctl(args):
         state["next_pid"] += 1
         service.update(pid=state["next_pid"], alive=True, state="active")
         state["starts"] += 1
-        state["cold_ready_calls"] = 0
         state["started_at"] = time.time()
         save(state)
         return 0
@@ -166,12 +165,10 @@ def curl(args):
     if url.endswith("/mcp"):
         sys.stdout.write(str(CONFIG.get("mcp_code", "401")))
         return 0
-    cold = state["starts"] and "ready_after_start" in CONFIG
-    key = "cold_ready_calls" if cold else "ready_calls"
-    ready = CONFIG["ready_after_start" if cold else "ready"]
+    ready = CONFIG["ready"]
     if isinstance(ready, list):
-        ready = ready[min(state[key], len(ready) - 1)]
-    state[key] += 1
+        ready = ready[min(state["ready_calls"], len(ready) - 1)]
+    state["ready_calls"] += 1
     save(state)
     print(json.dumps(ready))
     return 0
@@ -698,8 +695,8 @@ def _leftover_receipt(world: World) -> None:
         (lambda world: world.set(offline_proof_fails=True), "precondition:offline_rollback_install"),
         (lambda world: world.set(dry_run_fails=True), "precondition:launcher_install_resolves"),
         (_busy, "precondition:quiet_ingress"),
-        (_repairing, "precondition:serving_warm"),
-        (_repairing_in_a_later_phase, "precondition:serving_warm"),
+        (_repairing, "precondition:no_full_repair"),
+        (_repairing_in_a_later_phase, "precondition:no_full_repair"),
         (_in_flight, "precondition:supervisor_ready"),
         (_second_listener, "precondition:sole_listener"),
         (_pending, "precondition:supervisor_ready"),
@@ -780,23 +777,6 @@ def test_the_invoking_shell_can_supply_a_missing_service_backup_config(tmp_path:
     assert world.lines("backup run") == [
         f"backup run vault={tmp_path / 'vault'} state={tmp_path / 'state'} config={config}"
     ]
-
-
-def test_refresh_refuses_to_stop_when_the_worker_starts_warming_after_backup(tmp_path: Path) -> None:
-    require_posix_executable_scripts()
-    world = _world(tmp_path)
-    ready = world.config["ready"]
-    world.set(ready=[ready, {**ready, "matrix_warm": {"state": "running"}}])
-
-    result = world.run("--refresh-launcher")
-
-    assert result.returncode != 0
-    assert world.lines("backup run")
-    assert not world.lines("systemctl --user kill")
-    assert not world.lines("systemctl --user stop")
-    report = world.report()
-    assert report["unit_state"] == "unchanged" and report["step"] == "precondition:serving_warm"
-    assert "embedding matrix" in report["detail"]
 
 
 def test_the_throwaway_venv_of_the_offline_proof_is_deleted(tmp_path: Path) -> None:
@@ -1217,12 +1197,14 @@ def test_the_handoff_waits_for_the_matrix_warm_to_finish(tmp_path: Path) -> None
     world = _world(tmp_path)
     running = {"retrieval": {"state": "ready", "repair": {"phase": "idle"}}, "matrix_warm": {"state": "running"}}
     finished = {"retrieval": {"state": "ready", "repair": {"phase": "idle"}}, "matrix_warm": {"state": "finished"}}
-    world.set(ready_after_start=[running] * 4 + [finished])
+    # One read for the trigger and four more while the matrix loads; the loop then finds it finished.
+    world.set(ready=[finished, finished] + [running] * 4 + [finished])
     result = world.run("--unattended")
 
     assert result.returncode == 0, result.stderr + result.stdout
     assert world.report()["warm_state"] == "finished"
-    assert world.state()["cold_ready_calls"] >= 5
+    first_stage = world.trace().index("managed operator")
+    assert world.trace()[:first_stage].count("/health/ready") >= 6
 
 
 def test_a_serving_release_without_the_matrix_warm_field_settles_and_records_unknown(tmp_path: Path) -> None:
@@ -1244,7 +1226,7 @@ def test_a_warm_that_outlasts_the_budget_reports_without_a_handoff(tmp_path: Pat
     waits without bound."""
     require_posix_executable_scripts()
     world = _world(tmp_path)
-    world.set(ready_after_start={"retrieval": {"state": "ready", "repair": {"phase": "idle"}}, "matrix_warm": {"state": "running"}})
+    world.set(ready={"retrieval": {"state": "ready", "repair": {"phase": "idle"}}, "matrix_warm": {"state": "running"}})
     result = world.run("--unattended")
 
     assert result.returncode != 0
@@ -1282,7 +1264,7 @@ def test_a_run_killed_mid_way_leaves_a_running_report_that_names_the_step_it_rea
     assert world.report()["outcome"] == "completed"
     world.update_state(refreshed=False, launcher_version=LAUNCHER_VERSION, transient="inactive", starts=0)
     # A warm that never ends keeps the second run alive after its refresh, where the test ends it.
-    world.set(ready_after_start={"retrieval": {"state": "ready", "repair": {"phase": "idle"}}, "matrix_warm": {"state": "running"}})
+    world.set(ready={"retrieval": {"state": "ready", "repair": {"phase": "idle"}}, "matrix_warm": {"state": "running"}})
     process = subprocess.Popen(
         ["bash", str(UPGRADE_SH), "--cli-sync", "never", "--unattended"],
         cwd=ROOT,
@@ -1301,6 +1283,20 @@ def test_a_run_killed_mid_way_leaves_a_running_report_that_names_the_step_it_rea
 
     report = world.report()
     assert report["outcome"] == "running" and report["step"] == "warm_wait"
+
+
+def test_the_shell_names_only_repair_phases_that_readiness_reports() -> None:
+    """The shell names the lexical repair phases in which no full repair runs, and readiness reports the phases.
+    Fails when one of those names is no longer a phase, so the shell would read an idle repair as running."""
+    require_posix_executable_scripts()
+    named = subprocess.run(
+        ["bash", "-c", 'source "$1" && printf %s "$UNATTENDED_NO_FULL_REPAIR_PHASES"', "bash", str(ROOT / "scripts" / "_unattended-upgrade.sh")],
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+
+    assert named.stdout.split() and set(named.stdout.split()) <= runtime_readiness._LEXICAL_REPAIR_PHASES
 
 
 def test_the_shell_names_the_report_file_as_the_reader_does() -> None:
