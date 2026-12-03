@@ -611,6 +611,48 @@ def verify_unit_runtime(directory: Path, unit: str, unit_file: Path, python: Pat
         raise ValueError("the loaded unit uses a different managed runtime")
 
 
+def _helper_arguments(directory: Path, unit: str, python: Path) -> list[str]:
+    return [str(python), "-I", str(directory / "stop-reservation-helper.py"), "grace", str(directory), unit]
+
+
+def verify_unit_stop(directory: Path, unit: str, unit_file: Path, python: Path) -> None:
+    """Recheck the recorded launcher's loaded binding before sending or resuming a stop."""
+    intent = read_intent(directory)
+    if intent is None or intent.unit != unit or intent.boot != boot_identity():
+        raise ValueError("the recorded stop belongs to a different unit or boot")
+    verify_unit_runtime(directory, unit, unit_file, python)
+    unit_path = _systemd_unit(_unit_name(unit))
+    helper = _unit_property(unit_path, "Service", "ExecStop")
+    if len(helper) != 1 or helper[0][:2] != [str(python), _helper_arguments(directory, unit, python)]:
+        raise ValueError("the loaded unit no longer uses the managed stop helper")
+    group = _unit_property(unit_path, "Service", "ControlGroup")
+    if group == intent.control_group:
+        return
+    queued, stopped = _unit_stop_state(unit_path)
+    if group or queued or not stopped or _unit_property(unit_path, "Service", "MainPID") != 0:
+        raise ValueError("the recorded stop belongs to a different unit control group")
+
+
+def cgroup_members(directory: Path) -> set[int]:
+    """Return every PID in a cgroup, or fail when the tree cannot be read."""
+    members: set[int] = set()
+    pending = [directory]
+    while pending:
+        group = pending.pop()
+        try:
+            with os.scandir(group) as entries:
+                pending.extend(Path(entry.path) for entry in entries if entry.is_dir(follow_symlinks=False))
+            members.update(int(pid) for pid in (group / "cgroup.procs").read_text().split())
+        except FileNotFoundError:
+            # A missing process file proves nothing unless the cgroup also went away.
+            try:
+                group.stat()
+            except FileNotFoundError:
+                continue
+            raise
+    return members
+
+
 def _systemd_literal(argument: str) -> str:
     # The Exec prefix disables environment substitution. Percent specifiers still expand after unquoting.
     rendered = argument.replace("%", "%%").replace("\\", "\\\\").replace('"', '\\"')
@@ -623,7 +665,7 @@ def install_grace_helper(directory: Path, unit: str, unit_file: Path, python: Pa
     """Install the one managed drop-in and verify it through the loaded unit."""
     helper = directory / "stop-reservation-helper.py"
     dropin = unit_file.with_name(f"{unit_file.name}.d") / "40-evermatter-stop-reservation.conf"
-    arguments = [str(python), "-I", str(helper), "grace", str(directory), unit]
+    arguments = _helper_arguments(directory, unit, python)
     unit_name = _unit_name(unit)
     if any(not path.is_absolute() for path in (directory, unit_file, python)) or unit_file.name != unit_name:
         raise ValueError("the selected unit does not match the managed definition")
@@ -691,12 +733,13 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Coordinate the stop of a managed systemd unit.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("capability")
+    commands.add_parser("assert-cgroup-empty").add_argument("directory", type=Path)
     binding_digest = commands.add_parser("binding-digest")
     binding_digest.add_argument("path", type=Path)
     binding_digest.add_argument("state_root", type=Path)
     binding_digest.add_argument("vault", type=Path)
     binding_digest.add_argument("port", type=int)
-    for name in ("install-helper", "verify-unit-runtime"):
+    for name in ("install-helper", "verify-unit-runtime", "verify-unit-stop"):
         bridge = commands.add_parser(name)
         bridge.add_argument("directory", type=Path)
         bridge.add_argument("unit")
@@ -722,6 +765,14 @@ def main(argv: list[str]) -> int:
             command.add_argument("main_pid", type=int, nargs="?")
     args = parser.parse_args(argv)
     try:
+        if args.command == "assert-cgroup-empty":
+            try:
+                members = cgroup_members(args.directory)
+            except (OSError, ValueError) as error:
+                raise ValueError(f"could not verify that the service cgroup is empty: {error}") from error
+            if members:
+                raise ValueError("the service cgroup still has processes. Maintenance refused.")
+            return 0
         if args.command == "capability":
             spec = importlib.util.find_spec("exomem.managed_stop")
             if spec is None:
@@ -741,6 +792,9 @@ def main(argv: list[str]) -> int:
             return 0
         if args.command == "verify-unit-runtime":
             verify_unit_runtime(args.directory, args.unit, args.unit_file, args.python)
+            return 0
+        if args.command == "verify-unit-stop":
+            verify_unit_stop(args.directory, args.unit, args.unit_file, args.python)
             return 0
         if args.command == "install-helper":
             install_grace_helper(args.directory, args.unit, args.unit_file, args.python)

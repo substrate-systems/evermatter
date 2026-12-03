@@ -1236,7 +1236,8 @@ def test_managed_background_work_keeps_the_serving_worker_attached(tmp_path):
         directory = manager.records.directory
         worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME)
         runtime.pid = worker.pid
-        manager.records.accept({**target, "stop_reservation_protocol": stop.PROTOCOL})
+        target["stop_reservation_protocol"] = stop.PROTOCOL
+        manager.records.accept(target)
         work = stop.try_lock(directory, worker.lock, exclusive=False)
         assert work is not None
         try:
@@ -1252,6 +1253,30 @@ def test_managed_background_work_keeps_the_serving_worker_attached(tmp_path):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("uses_store", [False, True])
+def test_legacy_target_can_only_leave_the_file_catalogue_retired(tmp_path, uses_store):
+    stop = _manager().managed_stop
+
+    async def scenario():
+        manager, ingress, runtime, target = _supervisor(tmp_path)
+        directory = manager.records.directory
+        worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME)
+        runtime.pid = worker.pid
+        runtime.uses_store_catalogue = lambda: uses_store
+        manager.records.accept({**target, "stop_reservation_protocol": stop.PROTOCOL})
+
+        result = await manager.upgrade(target)
+
+        if uses_store:
+            assert result["ok"] and "stop" in runtime.events
+        else:
+            assert not result["ok"] and "recover deferred search repair" in result["error"]
+            assert ingress.events == [] and runtime.events == ["inspect"]
+        assert manager.records.pending() is None and stop.read_intent(directory) is None
+
+    asyncio.run(scenario())
+
+
 def test_managed_stop_blocks_late_work_before_detaching_streams(tmp_path, monkeypatch):
     stop = _manager().managed_stop
 
@@ -1260,7 +1285,8 @@ def test_managed_stop_blocks_late_work_before_detaching_streams(tmp_path, monkey
         directory = manager.records.directory
         worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME)
         runtime.pid = worker.pid
-        manager.records.accept({**target, "stop_reservation_protocol": stop.PROTOCOL})
+        target["stop_reservation_protocol"] = stop.PROTOCOL
+        manager.records.accept(target)
         work = stop.WorkerReservation(directory, worker, stop.boot_identity(), stop.control_group(worker.pid))
 
         async def detach():
@@ -1286,7 +1312,8 @@ def test_predispatch_failure_withdraws_a_managed_stop_without_signalling(tmp_pat
         directory = manager.records.directory
         worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME)
         runtime.pid = worker.pid
-        manager.records.accept({**target, "stop_reservation_protocol": stop.PROTOCOL})
+        target["stop_reservation_protocol"] = stop.PROTOCOL
+        manager.records.accept(target)
 
         async def detach():
             raise RuntimeError("could not detach a stream")

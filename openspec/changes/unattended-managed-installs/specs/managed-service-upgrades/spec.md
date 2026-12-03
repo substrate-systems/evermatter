@@ -122,6 +122,13 @@ The managed operator SHALL verify support before a protected stop. A handoff or 
 - **AND** a replacement within the bound unit honours the reservation until the stop is proved or withdrawn
 - **AND** other managed unit changes wait for the stop to settle, including after launcher death
 
+#### Scenario: The target cannot recover deferred search repair
+
+- **WHEN** the current file-mode worker supports stop reservation and the target cannot replay its pending repair
+- **THEN** the upgrade leaves the current worker serving and names the missing recovery support
+- **WHEN** the target serves the same vault from the canonical store
+- **THEN** the retired file catalogue issues no repair and does not block the protected stop
+
 ### Requirement: A failed launcher refresh stops and reports
 
 A launcher refresh SHALL record a transition receipt before the stop. A failed launcher install SHALL reinstall the previous launcher version from the local cache without network access. A failed start or verification SHALL leave the unit stopped and SHALL NOT start an older worker. Each outcome that needs the operator SHALL write an owner-only report, fail the transient unit until the next run and appear in doctor. No transition SHALL resume automatically.

@@ -213,6 +213,12 @@ release after the refresh. After a worker rollback, a plain `--refresh-launcher`
 moves the launcher to the release that serves and does not hand off the release that you
 rolled back.
 
+A file-mode worker with stop reservation needs a rollback target that can recover deferred
+search repair. If the upgrade reports that the target lacks this support, the current worker
+keeps serving. Stage a release that includes the repair and supports stop reservation. The
+first release with this support has no earlier managed rollback target in file mode. A
+store-mode rollback still follows the usual state compatibility checks.
+
 Both options take the same `--profile` and `--unit-file` as an ordinary upgrade, and both
 are for managed units only. The launcher receives the release that serves now, with the
 extras of `--profile`.

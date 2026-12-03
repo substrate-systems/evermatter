@@ -242,6 +242,8 @@ def launcher_or_active(which, args):
     state = load()
     if args[:1] == ["-I"] and args[1].endswith("managed_stop.py"):
         action, *values = args[2:]
+        if action == "assert-cgroup-empty":
+            return subprocess.run([sys.executable, *args], check=False).returncode
         if action == "capability":
             protected = not CONFIG.get("legacy_launcher") if which == "launcher" else CONFIG.get("protected_stop")
             print("supported" if protected else "legacy")
@@ -255,6 +257,10 @@ def launcher_or_active(which, args):
             return 0
         if action == "install-helper":
             (Path(values[0]) / "stop-reservation.lock").touch(mode=0o600)
+            return 0
+        if action == "verify-unit-stop":
+            return 2 if CONFIG.get("loaded_stop_binding_changed") else 0
+        if action == "verify-unit-runtime":
             return 0
         if action == "prepare-unit":
             _, unit, binding, fd, _, group, _ = values
@@ -284,6 +290,10 @@ def launcher_or_active(which, args):
             save(state)
         elif action == "clear-unit":
             record.unlink()
+            if CONFIG.get("kill_after_clearing_stop_intent"):
+                os.kill(os.getppid(), signal.SIGKILL)
+        return 0
+    if args[:3] == ["-m", "exomem", "doctor"]:
         return 0
     if args[:2] == ["-m", "exomem.service_upgrade"]:
         if "--status" in args:
@@ -994,6 +1004,33 @@ def test_a_control_group_that_cannot_be_read_stops_nothing(tmp_path: Path) -> No
     assert report["step"] == "precondition:control_group" and report["unit_state"] == "unchanged"
 
 
+@pytest.mark.parametrize("failure", ["enumeration", "process list"])
+def test_cgroup_exit_proof_rejects_filesystem_errors(tmp_path: Path, failure: str) -> None:
+    require_posix_executable_scripts()
+    group = tmp_path / "slice" / "unit"
+    if failure == "enumeration":
+        group.parent.touch()  # The cgroup path resolves through a file (ENOTDIR).
+    else:
+        nested = group / "nested"
+        nested.mkdir(parents=True)
+        (group / "cgroup.procs").touch()
+        (nested / "cgroup.procs").mkdir()  # Reading the nested process file fails.
+
+    result = subprocess.run(
+        [
+            "bash", "-c",
+            'source "$1"; fixture_python() { "$TEST_PYTHON" "$1" "$2" "$3" "$TEST_CGROUP"; }; '
+            'VENV_PYTHON=fixture_python exomem_assert_cgroup_empty /slice/unit',
+            "bash", str(ROOT / "scripts" / "_service-common.sh"),
+        ],
+        env={**os.environ, "TEST_PYTHON": sys.executable, "TEST_CGROUP": str(group)},
+        capture_output=True, text=True, check=False,
+    )
+
+    assert result.returncode != 0
+    assert "could not verify" in result.stderr
+
+
 def test_a_main_process_that_no_signal_reaches_is_left_serving(tmp_path: Path) -> None:
     """`systemctl kill` fails and the direct signal fails too. A stop of the whole unit would then signal the
     worker with the supervisor, which the main-process signal exists to avoid. Fails when the run stops the unit
@@ -1201,7 +1238,22 @@ def test_a_lost_systemd_reply_keeps_the_protected_stop_for_explicit_resume(tmp_p
     assert intent["phase"] == "dispatch-possible"
     assert world.receipt()["stop_attempt"] == intent["attempt"]
 
-    world.set(stop_job_reply_lost=False)
+    restart = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "restart.sh")],
+        env=world.env, capture_output=True, text=True, check=False,
+    )
+    assert restart.returncode != 0
+    assert "needs recovery" in restart.stderr
+    assert world.lines("systemctl --user restart") == []
+
+    world.set(stop_job_reply_lost=False, loaded_stop_binding_changed=True)
+    refused = world.run("--refresh-launcher", "--resume-stopped-transition")
+    assert refused.returncode != 0
+    assert world.state()["service"]["state"] == "active"
+    assert len(world.lines("protected stop dispatch")) == 1
+    assert world.receipt()["stop_attempt"] == intent["attempt"]
+
+    world.set(loaded_stop_binding_changed=False)
     resumed = world.run("--refresh-launcher", "--resume-stopped-transition")
 
     assert resumed.returncode == 0, resumed.stderr + resumed.stdout
@@ -1209,6 +1261,25 @@ def test_a_lost_systemd_reply_keeps_the_protected_stop_for_explicit_resume(tmp_p
     assert len(world.lines("protected stop dispatch")) == 2
     assert not world.lines("systemctl --user kill")
     assert not (world.runtime / "stop-intent.json").exists()
+
+
+def test_a_launcher_killed_after_clearing_its_stop_intent_still_reports_resume(tmp_path, monkeypatch):
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(protected_stop=True, kill_after_clearing_stop_intent=True)
+
+    assert world.run("--refresh-launcher").returncode != 0
+    assert world.stopped() and world.receipt()["phase"] == "stopped"
+    assert not (world.runtime / "stop-intent.json").exists()
+    assert world.report()["outcome"] == "running"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    check = doctor_module._check_unattended_upgrade()
+    assert RESUME_COMMAND in check.remediation
+
+    world.set(kill_after_clearing_stop_intent=False)
+    result = world.run("--refresh-launcher", "--resume-stopped-transition")
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert world.report()["outcome"] == "completed"
 
 
 def test_a_rejected_systemd_transaction_withdraws_its_protected_stop(tmp_path: Path) -> None:

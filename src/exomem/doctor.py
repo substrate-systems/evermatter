@@ -4219,9 +4219,10 @@ def _check_unattended_upgrade() -> DoctorCheck:
     Read-only, like `upgrade.hook_refresh`. The script keeps one report in the managed runtime directory
     and replaces it on each run, so a failure shows here until the next run succeeds.
     """
-    from . import managed_runtime
+    from . import managed_runtime, managed_stop
 
-    runtime = managed_runtime.runtime_dir()
+    unit = managed_runtime.default_unit_path()
+    runtime = managed_runtime.runtime_dir(unit)
     if runtime is None:
         return _check("upgrade.unattended", "pass", "no managed service unit is installed for an unattended install")
     try:
@@ -4245,14 +4246,37 @@ def _check_unattended_upgrade() -> DoctorCheck:
         )
     step = report.get("step") or "an unnamed step"
     if report.get("outcome") == "running":
-        # The run writes this first and replaces it at its end, so it stays only while the run lives or after it was killed.
+        message = (
+            f"an unattended install started at {report.get('started_at') or 'an unrecorded time'} has not finished. "
+            f"It is running or was killed at {step}."
+        )
+        journal = "Follow the run with `journalctl` for the unit in the report's `run_unit`."
+        next_step = (
+            "If it was killed, check whether the service is running, "
+            "then run `bash scripts/upgrade.sh --unattended` again."
+        )
+        if report.get("unit_state") == "stopped" and isinstance(recorded_step := report.get("next_step"), str):
+            next_step = f"If the run ended and the unit is still stopped, {recorded_step}."
+        try:
+            intent = managed_stop.read_intent(runtime)
+        except (OSError, ValueError) as exc:
+            message += f" The managed stop intent cannot be read: {exc}"
+            next_step = f"If the run ended, inspect {runtime / managed_stop.INTENT_NAME} before retrying."
+        else:
+            if (
+                intent is not None
+                and intent.unit == unit.name.removesuffix(".service")
+                and intent.phase is managed_stop.StopPhase.DISPATCH_POSSIBLE
+            ):
+                next_step = (
+                    "If the run ended, finish the refresh with "
+                    "`bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`."
+                )
         return _check(
             "upgrade.unattended",
             "warn",
-            f"an unattended install started at {report.get('started_at') or 'an unrecorded time'} has not finished; "
-            f"it is running or was killed at {step}",
-            "Follow it with `journalctl --user -u <the unit in the report's run_unit>`; if it was killed, check "
-            "whether the service is running, then run `bash scripts/upgrade.sh --unattended` again.",
+            message,
+            f"{journal} {next_step}",
             details=report,
         )
     unit_state = report.get("unit_state")

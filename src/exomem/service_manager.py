@@ -12,6 +12,7 @@ import logging
 import math
 import os
 import signal
+import sqlite3
 import stat
 import tempfile
 import time
@@ -25,6 +26,10 @@ from typing import Any
 from . import managed_stop
 
 log = logging.getLogger(__name__)
+
+
+class StopRepairTargetError(ValueError):
+    """The target could leave a reserved file-catalogue repair without an owner."""
 
 
 def private_directory(path: Path) -> Path:
@@ -769,6 +774,15 @@ class Supervisor:
             return True, "target declaration unavailable"
         return declared(target)
 
+    def _require_stop_repair_target(self, target: dict[str, Any]) -> None:
+        active = self.records.active() or {}
+        if (
+            active.get("stop_reservation_protocol") == managed_stop.PROTOCOL
+            and target.get("stop_reservation_protocol") != managed_stop.PROTOCOL
+            and not self.runtime.uses_store_catalogue()
+        ):
+            raise StopRepairTargetError("this file-mode vault needs a target that can recover deferred search repair")
+
     def _reserve_serving_stop(self) -> managed_stop.StopReservation | None:
         directory = self.records.directory
         if managed_stop.read_intent(directory) is not None:
@@ -853,10 +867,13 @@ class Supervisor:
                 return {"ok": False, "error": "use a compatible managed upgrade operator for the active artifact formats"}
             try:
                 target = await self.runtime.inspect(target)
+                self._require_stop_repair_target(target)
                 prepare = getattr(self.runtime, "cancellation_cleanup_required", None)
                 cleanup = prepare is not None and prepare(target)
                 if not cleanup:
                     self._migration_declared(target)
+            except StopRepairTargetError as error:
+                return {"ok": False, "error": str(error)}
             except Exception as error:  # noqa: BLE001 - reject candidate failures before changing admission
                 log.warning("refusing managed upgrade target: %s", error)
                 return {
@@ -929,18 +946,20 @@ class Supervisor:
                 # nobody is served between it and the resume below.
                 deadline, paused_at = drained
                 try:
+                    self._require_stop_repair_target(target)
                     reservation = self._reserve_serving_stop()
                 except (OSError, ValueError) as error:
                     self.ingress.resume()
                     self.phase = "ready"
                     await self._discard_standby(standby)
+                    message = "could not verify the serving worker's stop reservation; current worker is still serving"
+                    if isinstance(error, BlockingIOError):
+                        message = "the serving worker has background work in progress; wait for it to finish and retry"
+                    elif isinstance(error, StopRepairTargetError):
+                        message = str(error)
                     return {
                         "ok": False,
-                        "error": (
-                            "the serving worker has background work in progress; wait for it to finish and retry"
-                            if isinstance(error, BlockingIOError)
-                            else "could not verify the serving worker's stop reservation; current worker is still serving"
-                        ),
+                        "error": message,
                         "handoff": handoff,
                     }
                 handoff["stop_reservation"] = "held" if reservation is not None else "legacy"
@@ -1316,11 +1335,10 @@ def verify_systemd_identity(
     if f"0::{group}" not in own_groups:
         raise RuntimeError("supervisor does not belong to the selected service cgroup")
     directory = cgroup_root / group.lstrip("/")
-    if not (directory / "cgroup.procs").is_file():
-        raise RuntimeError("service cgroup cannot be inspected")
-    members: set[int] = set()
-    for path in directory.rglob("cgroup.procs"):
-        members.update(int(pid) for pid in path.read_text().split())
+    try:
+        members = managed_stop.cgroup_members(directory)
+    except (OSError, ValueError) as error:
+        raise RuntimeError("service cgroup cannot be inspected") from error
     if members != {os.getpid()}:
         raise RuntimeError("service cgroup has residual processes; prior cleanup is unproven")
     identity = {
@@ -2314,6 +2332,18 @@ class WorkerRuntime:
                 {"state": "requested"} if problem is None else {"state": "skipped", "reason": problem}
             )
         return migrate, reason
+
+    def uses_store_catalogue(self) -> bool:
+        """Whether the bound vault takes its retrieval input from the canonical store."""
+        from . import find_corpus
+
+        vault = Path(os.environ.get("EXOMEM_VAULT_PATH", ""))
+        if not vault.is_absolute():
+            return False
+        try:
+            return find_corpus.store_serves(vault)
+        except (OSError, RuntimeError, sqlite3.Error):
+            return False
 
     def _collections_declared(self, target: dict[str, Any]) -> str:
         """"declared", "none" or "probe_failed": what the verified target says of the collections step."""

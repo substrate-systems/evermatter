@@ -1084,19 +1084,12 @@ exomem_cgroup_is_usable() {
 # Prove that no process remains in the stopped unit's cgroup. The service id's ControlGroup is read
 # before the stop, as it is gone after. An absent cgroup directory is a proof of its own.
 exomem_assert_cgroup_empty() {
-    local group="$1" root procs
+    local group="$1"
     if ! exomem_cgroup_is_usable "$group"; then
         echo "invalid service cgroup '$group'; maintenance refused." >&2
         return 1
     fi
-    root="/sys/fs/cgroup$group"
-    [[ -d "$root" ]] || return 0
-    while IFS= read -r procs; do
-        if grep -q . "$procs" 2>/dev/null; then
-            echo "service cgroup $group still has processes; maintenance refused." >&2
-            return 1
-        fi
-    done < <(find "$root" -name cgroup.procs 2>/dev/null)
+    "$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" assert-cgroup-empty "/sys/fs/cgroup$group"
 }
 
 # The report of the latest unattended install, in the managed runtime directory. `exomem doctor`
@@ -1140,6 +1133,11 @@ try:
         os.fsync(handle.fileno())
     os.chmod(temporary, 0o600)
     os.replace(temporary, os.path.join(runtime, name))
+    directory = os.open(runtime, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 except BaseException:
     try:
         os.unlink(temporary)

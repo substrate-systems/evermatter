@@ -152,6 +152,9 @@ unattended_resume_next() {
 unattended_report() {
     local outcome="$1" next="$UNATT_NEXT" finished=""
     [[ "$outcome" == "running" ]] || finished="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    if [[ "$outcome" == "running" && -z "$next" && "$UNATT_UNIT_STATE" == "stopped" ]]; then
+        next="$(unattended_resume_next)"
+    fi
     if [[ "$outcome" == "failed" && -z "$next" ]]; then
         next="read the journal with: journalctl --user -u $(unattended_unit_name) -u $SERVICE_ID; then "
         if [[ "$UNATT_UNIT_STATE" == "stopped" ]]; then
@@ -548,6 +551,7 @@ unattended_prepare_unit_stop() {
 }
 
 unattended_arm_unit_stop() {
+    unattended_stop_tool verify-unit-stop "$RUNTIME_DIR" "$SERVICE_ID" "$UNIT_FILE" "$VENV_PYTHON" || return 1
     unattended_stop_tool arm-unit "$RUNTIME_DIR" "$SERVICE_ID" "$UNATT_STOP_BINDING" \
         "$UNATT_STOP_FD" "$UNATT_STOP_ATTEMPT"
 }
@@ -594,6 +598,13 @@ unattended_stop_can_withdraw() {
     [[ "$UNATT_STOP_PHASE" == prepared || -n "$UNATT_STOP_BOOT" && "$UNATT_STOP_BOOT" != "$(</proc/sys/kernel/random/boot_id)" ]]
 }
 
+unattended_record_proved_stop() {
+    exomem_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+        "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" stopped || return 1
+    UNATT_UNIT_STATE="stopped"
+    unattended_report running
+}
+
 unattended_resume_unit_stop() {
     local receipt_attempt captured
     [[ "$UNATT_STOP_PHASE" == dispatch-possible ]] || return 1
@@ -608,8 +619,7 @@ unattended_resume_unit_stop() {
         "$BINDING_PATH" "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" proof_pids)" || return 1
     exomem_assert_service_stopped "$captured" "$PORT" "$SERVICE_ID" || return 1
     exomem_assert_cgroup_empty "$UNATT_STOP_GROUP" || return 1
-    exomem_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
-        "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" stopped || return 1
+    unattended_record_proved_stop || return 1
     unattended_clear_unit_stop || return 1
     UNATT_STOP_ATTEMPT=""
     unattended_unlock_stop
@@ -701,9 +711,7 @@ sys.exit(0 if ready and same else 1)' "$ACTIVE_PYTHON" "$SERVING_VERSION" \
             || unattended_die "$unproven" "" "the stop could not be proven: the main process or the listener remains"
         exomem_assert_cgroup_empty "$group" \
             || unattended_die "$unproven" "" "the unit's cgroup still holds processes after the stop"
-        UNATT_UNIT_STATE="stopped"
-        exomem_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
-            "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" stopped
+        unattended_record_proved_stop || unattended_die "$unproven" "" "could not record the proved stop"
         if [[ -n "$UNATT_STOP_ATTEMPT" ]]; then
             unattended_clear_unit_stop || unattended_die stopped "" "the stopped unit's reservation could not be cleared"
             UNATT_STOP_ATTEMPT=""
