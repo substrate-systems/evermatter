@@ -1433,18 +1433,26 @@ def on_store_thread(vault_root) -> bool:
     return server is not None and server.thread is threading.current_thread()
 
 
-def worker_writes_enabled() -> bool:
-    """Whether a save takes the S1 path of ``keep-saves-off-the-store-thread``; off by default.
+#: The process's arm of the S1 switch, pinned by its first read (``worker_writes_enabled``).
+_WORKER_WRITES: bool | None = None
 
-    Every save reads ``EXOMEM_STORE_WRITE_WORKER`` again, so one process serves both arms. When
-    it is on, a store-mode save runs only its leaf on the store thread and filters its reply on
-    the worker, and a corpus build or reconcile on the store thread is refused and handed to the
-    background builder. Off restores those paths as they were. The commit counter, its path
-    record and the corpus key on it serve both arms, because one process holds one resident
-    context.
+
+def worker_writes_enabled() -> bool:
+    """Whether this process runs the S1 path of ``keep-saves-off-the-store-thread``; off by default.
+
+    The first call reads ``EXOMEM_STORE_WRITE_WORKER`` and pins the answer for the process's life.
+    In a service that call is the store's start, which starts the background builder on the S1 arm.
+    One process holds one resident corpus, one builder and one queue, so it cannot serve both arms.
+    On, a store-mode save runs only its leaf on the store thread and filters its reply on the
+    worker, the corpus keys on the audit log, and a corpus build or reconcile on the store thread
+    is refused and handed to the builder. Off, every one of those paths runs as before the change.
     """
-    value = os.environ.get("EXOMEM_STORE_WRITE_WORKER", "")
-    return value.strip().lower() in ("1", "true", "yes", "on")
+    global _WORKER_WRITES
+    pinned = _WORKER_WRITES
+    if pinned is None:
+        value = os.environ.get("EXOMEM_STORE_WRITE_WORKER", "")
+        pinned = _WORKER_WRITES = value.strip().lower() in ("1", "true", "yes", "on")
+    return pinned
 
 
 def request_corpus_warm(vault_root) -> bool:

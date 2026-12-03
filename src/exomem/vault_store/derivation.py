@@ -92,7 +92,7 @@ _TURNS = 0
 
 #: Per vault, the commits whose resident caches still stand where the commit found them, in order:
 #: ``(before, after, paths)``. The next drain moves the caches across them (``_advance``).
-_UNADVANCED: dict[Path, list[tuple[tuple, tuple]]] = {}
+_UNADVANCED: dict[Path, list[tuple[tuple, tuple, tuple[str, ...]]]] = {}
 _UNADVANCED_LOCK = threading.Lock()
 #: Per vault, the monotonic time from which the store thread owes a drain: set by a commit, by a start
 #: and by a drain that left due or retrying intents. A plain dict read, so an idle loop pays nothing.
@@ -180,7 +180,7 @@ def own_rows() -> Iterator[None]:
         _OWN_ROWS.reset(token)
 
 
-def committed(writer: CollectionWriter, before: tuple, after: tuple) -> None:
+def committed(writer: CollectionWriter, before: tuple, after: tuple, paths: tuple[str, ...]) -> None:
     """Follow a canonical commit: keep its caches current and derive its intents after the boundary.
 
     The resident catalogue moves to the commit's triple at once, since the commit wrote no catalogue
@@ -208,7 +208,7 @@ def committed(writer: CollectionWriter, before: tuple, after: tuple) -> None:
     owe(root)
     resident_catalogue.advance(root, before, after)
     with _UNADVANCED_LOCK:
-        _UNADVANCED.setdefault(root, []).append((before, after))
+        _UNADVANCED.setdefault(root, []).append((before, after, tuple(paths)))
     if credit is None and own is None and writer_lease.terminal_follows():
         from ..collection_store import runtime
 
@@ -305,7 +305,8 @@ def _advance(root: Path, writer: CollectionWriter) -> None:
     revision = writer.connection.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()
     if not contiguous or revision is None or revision[0] != commits[-1][1][1]:
         return
-    find.on_store_commit(root, commits[0][0], commits[-1][1], (), ())
+    paths = tuple(dict.fromkeys(rel for _before, _after, named in commits for rel in named))
+    find.on_store_commit(root, commits[0][0], commits[-1][1], (), (), paths)
 
 
 _DUE = "(retry_at IS NULL OR retry_at <= ?)"
@@ -821,7 +822,7 @@ def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: 
     _forget([intent.path for intent in batch])
     # After the transaction: a reader that meets the advanced catalogue must see this revision.
     resident_catalogue.remember(root, after, delta.catalogue)
-    find.on_store_commit(root, before, after, delta.entries, delta.deleted)
+    find.on_store_commit(root, before, after, delta.entries, delta.deleted, ())
     _signal()
     return True
 
@@ -867,7 +868,7 @@ def _derive_dependency_pass(
         return False
     result.batches += 1
     resident_catalogue.advance(root, before, after)
-    find.on_store_commit(root, before, after, (), ())
+    find.on_store_commit(root, before, after, (), (), ())
     result.dependency_batches += 1
     _signal()
     return True
@@ -915,7 +916,7 @@ def _walk_name_mentions(root: Path, writer: CollectionWriter, result: Drained) -
         return True
     result.batches += 1
     resident_catalogue.advance(root, before, after)
-    find.on_store_commit(root, before, after, (), ())
+    find.on_store_commit(root, before, after, (), (), ())
     _signal()
     return True
 

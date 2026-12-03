@@ -16,9 +16,9 @@ Terms used in this change, each with one meaning:
 - **Preflight:** all work of a save before its commit.
 - **Commit unit:** the short piece of a save that runs alone on the store thread. It exists only in stage S2.
 - **Advice:** the optional guidance that a save computes after its commit. It cannot change a committed outcome.
-- **Commit counter:** a counter that `write.commit` advances in its own transaction on every commit and that derivation never advances (D1).
-- **Commit path record:** the paths that each `write.commit` changed, recorded under its counter value in the same transaction (D1).
-- **Context point C:** the commit counter value that a corpus context stands at.
+- **Audit point:** the `seq` of the last `store_audit` row that one snapshot reads. A commit that changes a page's bytes writes rows, and a migration and a rollback write a row without a path. Derivation writes none (D1).
+- **Context point C:** the audit point that a corpus context stands at.
+- **The S1 switch:** `EXOMEM_STORE_WRITE_WORKER`. One process reads it once and runs one arm for its whole life (task 2.13).
 - **Revision R:** the store revision that one preflight pins.
 - **Answer budget W:** the time a save has to answer, measured from its entry. `keep-every-write-attempt` sets W to 1000 ms behind `EXOMEM_SYNCHRONOUS_SAVE_ANSWER`. While that switch is off, W is the save's request budget less its delivery reserve. This change adds no budget constant.
 
@@ -42,42 +42,64 @@ Terms used in this change, each with one meaning:
 
 ## Decisions
 
-### D1. A commit counter and a commit path record that only commits write
+### D1. The corpus context keys on the store audit log
 
-`store_mode.revision` moves on every `write.commit` and on every derivation batch (`vault_store/derivation.py`) and rederivation (`vault_store/rederive.py`). A key on it goes stale whenever derivation runs, so it cannot tell "a page changed" from "a derived row changed". `store_audit.seq` is append-only, but it cannot serve as the key. A relationship-only commit and a refresh-only commit write no audit row, although each goes through `write.commit`. Binary moves and imports that carry pages do write rows. So the audit log can name neither every commit nor every changed path.
+`store_mode.revision` moves on every `write.commit` and on every derivation batch (`vault_store/derivation.py`) and rederivation (`vault_store/rederive.py`). A key on it goes stale whenever derivation runs, so it cannot tell "a page changed" from "a derived row changed".
 
-Two new facts fix that. Both are written by `write.commit` in its own transaction, on every commit whatever it changes:
+On the S1 arm the corpus context keys on the store audit log, `store_audit`, which already exists. Its key `seq` is `AUTOINCREMENT`, and triggers refuse an update or a delete of a row. So a point never moves back within one store, and a rollback, which keeps the table, never reuses one. The rows that the log holds:
 
-- **The commit counter.** Derivation and rederivation never touch it.
-- **The commit path record.** It names every path that the commit changed, refreshed and relationship-affected paths included, under the commit's counter value. It keeps a bounded number of recent commits. A commit over the page-delta limit is marked too large to name, because no advance could apply it.
+- `write.commit` writes a row for each page put that changes the page's bytes, each page delete and each binary change. A move writes a row for each side, and the destination's row names the source in `from_path` (`_Trail` in `vault_store/write.py`).
+- A migration (`vault_store/migrate.py`) and a rollback (`vault_store/rollback.py`) write one row without a path.
+- Derivation and rederivation write none.
 
-Both live in `store_meta`, the key and value table that `vault_store/unit_anchors.py` already uses for its counters. A new table or column would need a store-schema migration. This shape needs none, so it needs no read-schema change and no upgrade-barrier entry. An absent counter reads as zero. A context point and a stamp live in the memory of one service process, and every commit in that process runs through `write.commit`. A release that never advanced the counter cannot have written between a point and its check.
+Three kinds of change write no row. None of them changes what the corpus context reads, which is the bytes of the stored pages (the census entry of a stored page is its hash and size) and the files on disk:
 
-The context point C of a corpus context is the commit counter value it was read at. The counter says whether any commit happened. The record names the paths.
+- A relationship-only commit keeps the page's bytes. `_put_page` returns before it writes when the hash is unchanged. The preflight reads stored relationship facts in its own snapshot, and the resident context holds none (`unit_edges.with_stored_facts` sets them on a copy).
+- A refresh names files that the store does not own, and the store keeps no row for them (`StoreChange.refresh`). The disk walk proves those files (D2).
+- The projector and one schema upgrade set `mtime_ns` only.
 
-**The soundness gate (task 2.1) must pass before S1 ships.** The counter and the record are sound for a key only if each input of the verdict and of the context is one of three things: canonical and moved by a commit; covered by its own revision in the stamp; or read only at a revision where derivation has caught up. The inputs to check:
+The context point C is the audit point read in the snapshot that built or advanced the context. The pages changed after C are the Markdown paths of the rows after C, read in key order by the primary key, at most 1024 rows per read (`StoreSnapshot.pages_changed_since`, `AUDIT_ROWS_PER_READ`). The log cannot name the pages when the read meets a row without a path, more rows than the bound, or a C past its last row (another store's point). The builder then rebuilds the context. The census entry of the store also holds the store's `store_id` and `instance_id`, so a takeover, which writes a new instance, never compares equal to the old context.
 
-- relationship-only and refresh-only commits, which move the counter and write no audit row;
-- derived unit links (`graph_unit_links`), which `unit_references.require_kept` reads and which raise `VAULT_STORE_DERIVED_BEHIND` when they are not current;
+The key needs no schema change and adds no write to a commit. Every release that writes a store-mode vault writes these rows, because the table and the write contract came in one change (inferred from the history of `write.commit`). So a commit by another lease holder or by an older release moves the key as a commit by this process does. The embedding drain already follows this log with the same two rules (`_followed_seq` in `vault_store/vectors.py`).
+
+An earlier draft keyed on a new commit counter and a commit path record in `store_meta`. The audit log replaces both, for two reasons:
+
+- A rollback keeps `store_meta`, and a new migration refills `store_pages` without moving that counter. A process that held a corpus at the old point could then serve pages from before the rollback. The registry-pass revisions in the census moved in the test of this case, so the counter alone did not serve a stale page there. The audit log's migration row closes the case by itself.
+- A commit by another lease holder or by an older release did not move the counter.
+
+S2's validity stamp (task 3.6) may still need a key that a relationship-only commit moves, because the contract verdict reads stored relationship facts. That is S2's decision. S1's stamp keeps the store revision (D4, "The stamp").
+
+**The soundness gate (task 2.1).** The key is sound for the corpus context only if each input of the context is one of three things: canonical and named by the log; covered by its own entry in the census; or not an input of the resident context. The inputs to check:
+
+- page puts, deletes and moves, imports, held corrections and binary changes, which write rows;
+- relationship-only and refresh-only commits, which write no row;
+- derived unit links (`graph_unit_links`);
 - stored relationship facts (`unit_edges.with_stored_facts`);
 - media bindings, which keep their own revision (`media_bindings.py`);
 - the registries, the overlay and the access-policy fingerprint;
-- Markdown that the store does not own, which a disk proof covers and the commit record cannot;
-- every path that writes a store page, which must go through `write.commit`.
+- Markdown that the store does not own, which a disk proof covers and the log cannot;
+- every path that writes a store page's bytes, which must write a row.
 
-If the corpus context itself reads a stored relationship fact, the record's relationship-affected paths cover it. If they cannot, a commit that changes such a fact is a miss for the advance, and the builder handles it.
+The inputs of the contract verdict are a separate check. The S1 stamp keeps the store revision, so S1 does not depend on it, and S2's stamp (task 3.6) does.
 
 ### D2. Corpus context: advance by delta, build in the background, refuse on the store thread
 
-- **Advance cost is O(delta).** A save reads the context's point C, then the paths that the commit path record names after C, then applies the existing page delta (`advance_corpus_for_store_commit`, limit `_PAGE_DELTA_LIMIT` pages). When only derivation moved the revision, the counter has not moved and the context is current. Today that case is a miss that falls back to a reconcile of every page row (the mechanism is verified, the attribution is inferred).
-- **Non-owned Markdown keeps its disk proof.** The store does not own every Markdown file. A walk proves those files, as it does today (`advance_corpus_for_store_commit` drops the event caption so that the next reader proves them). A changed non-owned file is patched by the page delta, not by a rebuild. A walk that finds more changed files than the limit is left to the builder. The drill adds an edit of a non-owned file and a refresh commit.
+- **Advance cost is O(delta).** A save reads the context's point C, then the Markdown paths that the audit rows after C name, then applies the existing page delta (`advance_corpus_to_audit_point`, limit `_PAGE_DELTA_LIMIT` = 64 paths). Only Markdown paths count toward the limit, because the advance applies only pages. A move counts both of its paths. Binaries, folders and held or seen bookkeeping do not count. So an import of many attachments advances, and so does a folder trash of up to 32 pages. A larger folder trash goes to the builder. The read bound still counts audit rows of every kind: when more than 1024 rows follow C, the log cannot name the pages and the builder runs. An import of more than about 1000 attachments since the context's point is such a case. When only derivation moved the revision, the log has no new row and the context is current. Before this change that case was a miss that fell back to a reconcile of every page row (the mechanism is verified, the attribution is inferred).
+- **Non-owned Markdown keeps its disk proof.** The store does not own every Markdown file. A walk proves those files, as it does today (an advance drops the event caption so that the next reader proves them). A changed non-owned file is patched by the page delta, not by a rebuild. A walk that finds more changed files than the limit is left to the builder. A refresh commit changes only such files, so the walk finds them. The drill adds an edit of a non-owned file and a refresh commit.
 - **Order.** Read C, pin R at or after C, then advance forward to R. Never advance backward. A context that another thread advanced past R is left alone, and the save advances its own held copy. A thread publishes an advanced context only forward.
-- **The advance on the store thread stays.** `on_store_commit` in `find.py` advances the resident context across one commit on the store thread today. It applies a page delta within the limit. That is not a build or a reconcile, and S1 keeps it.
-- **Who builds.** A background builder, which S1 will add, owns every corpus build and reconcile. It starts at service start and wakes when a save is refused. It reads the pages in bounded snapshots, so that no one snapshot pins the write log for the whole build. Before its first batch it reads the commit counter. After its last batch it re-reads every path that the commit path record names after that value, in rounds, until the delta is within the limit. It publishes at the point of its last snapshot. The existing background warm (`read_served`) is the closest mechanism. The gap is that it reads under one snapshot.
+- **The advance on the store thread stays.** `on_store_commit` in `find.py` advances the resident context across one commit on the store thread today. It applies a page delta within the limit. That is not a build or a reconcile, and S1 keeps it. On the S1 arm it advances to the last audit point by the log, and wakes the builder when it cannot. With the switch off it advances by the commit's own paths across one store revision, as before the change (`advance_corpus_for_store_commit`).
+- **Who builds.** A background builder owns every corpus build and reconcile on the S1 arm. It starts at the store's start and wakes when a save is refused or a commit's advance fails. It reads the pages in bounded snapshots of 64 pages, so that no one snapshot pins the write log for the whole build. Before its first batch it reads the audit point. After its last batch it works in rounds. Each round reads the Markdown pages that the log names after the last point that the builder read. A round whose delta is within the limit re-reads those pages in one snapshot and publishes at that snapshot's point. A larger delta is re-read in windows of 64 pages, each in its own snapshot, and the next round starts from the point that this round reached. A page that changed after a round's point is in the next round's delta, so the last round leaves every page as it stood at the published point. The builder walks the files that the store does not own before it reads any of them, so its census of those files is never newer than the bytes that it read. A file that changes or goes after the walk does not stop the build: the published entry fails the next reader's disk proof, and that reader patches the file by the page delta, as for any outside edit. The existing background warm (`read_served`) is the closest mechanism. The gap is that it reads under one snapshot.
+- **When the builder does not converge.** The builder gives up after 8 rounds (`_CORPUS_BUILD_ROUNDS`). It also gives up at once in these cases, and publishes nothing:
+  - the log cannot name the pages;
+  - the configuration, a registry, the access policy, the note-type dependency or the store's lineage changed during the build;
+  - the vault left store mode;
+  - the walk of the files that the store does not own cannot be trusted, or such a file cannot be read safely.
+
+  A change to a file that the store does not own is not among them. A save that needs the context on the store thread keeps getting retryable `MUTATION_WARMING`, and each refusal and each failed advance wakes the builder again. The 1% bar on `MUTATION_WARMING` answers in task 1.6 counts these refusals outside the overlay change window. Inside that window, the bar on the window's length covers them. At the designed rate of 2.4 saves per second, a round that re-reads 64 pages ends long before 64 more pages change (inferred). The bound on rounds is therefore a bound on wasted work, not the expected path.
 - **Refusal on the store thread.** S1 will make `_build_corpus_context_with_census` and the census-walk reconcile raise `MUTATION_WARMING` (retryable, `committed: false`) when `on_store_thread(root)` is true, and wake the builder. `hosted-mutation-safety` already gives a write on the store thread the immediate warm-up refusal, because that thread never parks. A refusal ships in S1, not a counter, because a counter lets the O(N) step run.
 - **The first save does not own a build.** A save asks the builder and never runs a cold build on its own thread. After S2 a keyed save joins the builder's build for at most W, then answers `MUTATION_WARMING` with its input kept. An unkeyed save answers at once, as `hosted-mutation-safety` already requires. The canonical requirement "Keyed Writes Wait Out Warm-Up Within Their Request" stays as it is. A change of it would add a requirement body over 500 characters.
 - **Existing bounds still apply.** The join also obeys the parked-worker cap of a busy boundary. The 2.0 s join bound of `bound-corpus-context-flight-join` is on main (`_CORPUS_CONTEXT_JOIN_TIMEOUT_SECONDS`). The smallest bound wins.
-- **Misses on registry, overlay and policy inputs.** Open: why these misses fire (`config_changed` and `registry_not_live`). A change of such an input is a rebuild by design. Whether each observed miss follows such a change is not shown. Task 2.12 investigates. With the refusal in place each miss is a retry that an agent sees, so the cause matters.
+- **Misses on registry, overlay and policy inputs.** Partly open: why the misses that the diagnosis saw fire (`config_changed` and `registry_not_live`). A change of such an input is a rebuild by design. The labels were wrong for a store-mode vault, and S1 names its misses by the proof that failed. Whether each observed miss follows such a change is not shown (task 2.12, "Evidence: the corpus cache misses"). With the refusal in place each miss is a retry that an agent sees, so the cause matters.
 
 ### D3. The reply is built on the worker, and advice runs outside the store-thread call
 
@@ -188,7 +210,7 @@ S2 gives a save a preflight on the request worker and one short commit unit on t
 
 `call_store_unit` carries the unit. It returns the value, the error and the commit observation across threads (`collection_store/source_dependencies.py`).
 
-**The stamp.** `StoreIdentity` (in `semantic_contract.py`) keys on `store_mode.revision` today. S2 changes that key to the commit counter of D1, and keeps the registry revisions and the configuration entries. They already include the access-policy fingerprint.
+**The stamp.** `StoreIdentity` (in `semantic_contract.py`) keys on `store_mode.revision` before this change. S1 keeps that revision in the stamp (`StoreIdentity.revision`) beside its configuration entries, which hold the audit point on the S1 arm. A stamp is current only when both still match, so the S1 stamp is at least as strict as before, and a derivation batch still makes it stale. S2 replaces the revision with a key that derivation does not move, and keeps the registry revisions and the configuration entries, which already include the access-policy fingerprint. The audit point alone cannot be that key: a relationship-only commit writes no row, and the contract verdict reads stored relationship facts. Task 3.6 chooses the key after the verdict half of task 2.1.
 
 **A stale stamp.** The unit never revalidates. It hands `BasisMoved` back to the worker. The worker revalidates (`_revalidate_existing_preflight`) and resubmits until W runs out. Then the save answers `COLLECTION_STORE_BASIS_MOVED` (retryable, `committed: false`) and keeps its input. `unify-durable-write-receipts` defines that code in an open pull request. This change depends on it and defines nothing.
 
@@ -208,20 +230,20 @@ Such a save runs its whole leaf on the store thread. It never loops on `BASIS_MO
 
 ### D5. Reuse, the gap and the maintenance cost
 
-**Closest mechanism.** For the advance: `advance_corpus_for_store_commit`, which already applies a page delta across one commit. For the split: record-request execution plus `store_unit` (`collection_store/runtime.py`, `collection_store/source_dependencies.py`). It already keeps request ownership off the store thread while bounded units visit the writer.
+**Closest mechanism.** For the advance: `advance_corpus_for_store_commit`, which already applies a page delta across one commit. For the key: the embedding drain's cursor on the audit log (`vault_store/vectors.py`), which follows the same log with the same rules. For the split: record-request execution plus `store_unit` (`collection_store/runtime.py`, `collection_store/source_dependencies.py`). It already keeps request ownership off the store thread while bounded units visit the writer.
 
 **Also reused:** `read_beside` and `read_served`, the validity stamp, the revalidation, the derivation and projection intents, and the claims projection `_load_shared` (`due_state.py`).
 
 **The gap, which is the custom work:**
 
-- The commit counter and the commit path record that a context point reads. Both are `store_meta` keys.
+- Two reads of the audit log on `StoreSnapshot`: the audit point, one seek on the primary key, and the pages changed since a point, one key-range read of at most 1025 rows. The embedding drain and the media bindings each keep a private copy of the first read (`_audit_head` in `vault_store/vectors.py`, `media_bindings.py`). They are old debt, and this change does not move them.
 - The move of the store-thread call inward, so that the terminal filter, the disclosure receipt and the advice leave the store thread and run in a served snapshot bound as the writer, and the attach of advice to the stored outcome.
 - A background builder that reads in bounded snapshots, then advances by delta. It is a new job with its own wake rule.
 - The refusal on the store thread.
 - For S2 only: leaves write their commit as a closure (`commit_existing` and `commit_creation` come first, and the plan function of `one-write-pipeline` later gives every leaf one seam), and the one-reader snapshot.
 - For S2 only: `_attempt_store_write` chooses the split or the whole path from a flag that the leaf declares on its `Command`, beside `busy_intake`. It never chooses from a list of command names (registry rule C6). `_NARROW_BOUNDARY_COMMANDS` in `writer_lease.py` is such a list. It is old debt, and the new flag does not copy it.
 
-**Maintenance cost.** S1 adds two `store_meta` writes to every commit, a builder, a refusal and a changed place for the store-thread call. S2 adds a second execution path, a retry loop with its own tests for a stale stamp and the livelock bound, and the whole-leaf path stays for saves without a stamp.
+**Maintenance cost.** S1 adds no write to a commit. It adds two audit-log reads, a builder, a refusal, a changed place for the store-thread call, and a switch that keeps the pre-change path alive in the same code until S4 removes it. S2 adds a second execution path, a retry loop with its own tests for a stale stamp and the livelock bound, and the whole-leaf path stays for saves without a stamp.
 
 ### D6. Proof
 
@@ -229,10 +251,14 @@ Such a save runs its whole leaf on the store thread. It never loops on `BASIS_MO
 
 **Harness.** A served write harness drives the saves through `StoreServer` and the governed save path, not through the leaf in process.
 
-- The harness runs both arms in one job. A switch read per save selects the arm, so that the two arms interleave over one fixed save script. Each case pairs with its counterpart by index.
+- The harness runs both arms in one job on one runner, each in its own service process with its own copy of the generated vault. A process reads the switch once and holds one resident corpus, one builder and one queue, so one process cannot serve both arms.
+- Each cell runs four halves over one fixed save script, in the order A1, B1, B2, A2. Arm A has the stage's switch off, and arm B has it on. A1 and B1 run the first half of the script, and B2 and A2 run the second half.
+- Each half starts its own service process on its arm's vault copy and warms it before its first measured save, so every half runs in a process of the same age.
+- Each case pairs with its counterpart by its index in the script. A runs first in the first half and B runs first in the second half, so a drift that grows steadily over the cell cancels in the mean of the paired differences.
 - Each cell holds enough saves per arm for a p95: at least 200.
 - The generated vault has 20,000 pages, a 10,000-link hub and seeded Records collections, so that records routing runs.
-- An overlay change lands mid-run, so that the refusal and the builder run.
+- An overlay change lands at the start of the second half, in B2 and in A2, after the half's warm-up and before its first measured save. So the refusal and the builder run. On the S1 arm the overlay change window runs from the change's commit to the builder's first publish after it. With the switch off it ends when the registry pass is current, as the harness measures it today.
+- On the S1 arm, a window that has not ended when its half ends is recorded as the time from the change to the half's end. In the contended cell a half of at least 100 saves at 2.4 saves per second runs about 42 s, longer than the window's bar, so such a window reads outside the bar.
 - The cells are one uncontended cell, one contended cell and one conflict cell.
 - The fixed save script includes a refresh commit and an edit of a Markdown file that the store does not own.
 
@@ -268,6 +294,7 @@ The exponential spread is an assumption. The harness reports the measured mean, 
 - Measured store-thread utilisation in the contended cell, reported. The design gives 0.31.
 - `ordinary-write-warm` p95 under 1000 ms, read in the uncontended cell.
 - `COLLECTION_STORE_BASIS_MOVED`, busy and `MUTATION_WARMING` answers at or under 1% of the saves outside the overlay change window.
+- On the S1 arm, the overlay change window at or under 30 s in the contended cell. The row reads this limit from the `store-load-warm-up` bar (`max_from_bar`), but not that bar's sample minimum, because a cell gives one window. The builder does the work of a cold warm-up of the same vault, so a save is refused for no longer after an overlay change than at a service's start. A window that does not end in its half fails the bar.
 - WAL frames that open snapshots hold, at or under `CHECKPOINT_WAL_PAGES` at the end of each cell, and no more publication refusals than the other arm.
 - Zero corpus builds or reconciles on the store thread.
 - The conflict cell (two saves of one title, two edits of one page) gives the same refusals as today.
@@ -284,7 +311,7 @@ The exponential spread is an assumption. The harness reports the measured mean, 
 - **S0:** the instrument, the harness and the bars. Measure the "before".
 - **S1, the cheap slice, no new concurrency model:**
   - the records-routing fix (its own branch);
-  - the commit counter, the commit path record and the delta advance;
+  - the corpus key on the audit log and the delta advance;
   - the background builder, and the refusal of a build or reconcile on the store thread;
   - the store-thread call moved inward, so that the reply is built on the worker;
   - advice computed outside the store-thread call at the commit seam, advice probes instead of waiting, and the resolver prime out of the call.
@@ -303,10 +330,10 @@ A failure whose seconds sit in the commit transaction, in derivation ticks, in a
 
 - **Keep the whole leaf on the store thread and speed up its phases.** This is S1. Rejected as the end state only if the bars still fail, because the store thread stays the global critical section and the next O(N) step stalls every save again.
 - **Split the preflight first.** Rejected as the first stage. The preflight is CPU-bound and shares the GIL, and a vault-global stamp goes stale under concurrent saves. S1 removes the O(N) work whichever shape the save has, and S2 is judged on a cheaper baseline.
-- **Key the stamp or the delta on the audit log.** Rejected. Relationship-only and refresh-only commits write no audit row, so the log names neither every commit nor every changed path.
-- **A new table or column for the counter.** Rejected. A `store_meta` key does the job and needs no migration.
+- **A commit counter and a commit path record in `store_meta`.** Rejected after a first implementation. A rollback leaves the counter where it was while a new migration refills the pages, and a commit by another lease holder or an older release does not move it. The audit log has neither gap, and the changes that write no row are no input of the corpus context (D1).
+- **A new table or column for the key.** Rejected. The audit log already holds it and needs no migration.
 - **Keep the terminal filter and the advice on the store thread.** Rejected. They cost time on the store thread and need none of its authority.
-- **Key the stamp on the store revision.** Rejected. Every derivation batch moves it.
+- **Key S2's stamp on the store revision.** Rejected for S2, because every derivation batch moves it and a split save would return to its worker after each one. S1 keeps the revision in its stamp, because an S1 save does not return to a worker.
 - **Queue saves.** Rejected. `keep-every-write-attempt` rules it out: a covered save answers with its own outcome, never with a queued receipt.
 - **Skip a writing advice step when the store is busy.** Rejected. A skipped reservation or record is lost advice. The steps write review state, not the store, and run under their own lock.
 
@@ -321,38 +348,74 @@ A failure whose seconds sit in the commit transaction, in derivation ticks, in a
 
 ## Evidence: the soundness check (task 2.1)
 
-**Verdict: the gate passes.** The commit counter and the commit path record are sound keys for the corpus context. Each input below is in one of the three classes of D1.
+**Scope: the corpus context only.** This check covers the inputs of the resident corpus context and shows the audit-log key sound for it. It does not cover the inputs of the contract verdict. The S1 stamp is safe without that half, because `StoreIdentity` still carries the store revision (D4, "The stamp"). The verdict half is owed before S2's stamp drops the revision (task 3.6).
 
-- **Store pages and binaries: canonical, moved by a commit.** On a live store only `write.commit` writes `store_pages` and `store_binaries` (`_put_page`, `_delete_page`, `_move_page` and the binary helpers). The other writers are outside the key. `vault_store/migrate.py` fills the store before activation, when the counter is absent and reads as zero. The projector and one schema upgrade set `mtime_ns` only, and the census entry of a stored page carries no mtime (`_stored_page_entry`). The `store_pages` table of `media_capacity.py` lives in another database.
-- **Relationship-only commits: moved by a commit.** `relationships.apply` runs inside `write.commit`, and the record names each source page and target page whose relationships changed.
-- **Refresh-only commits: moved by a commit.** The record names every path in `StoreChange.refresh`.
-- **Stored unit ids: moved by a commit.** `unit_anchors.land` and `relationships.move_unit` run inside `write.commit`. Alias restore runs only in `migrate.py`, before activation. The alias rewrite of a rollback commits through `write.commit`.
-- **Derived unit links (`graph_unit_links`): read only at a caught-up revision.** The corpus context does not read them. `unit_references.require_kept` reads them in the save's own snapshot and refuses with `VAULT_STORE_DERIVED_BEHIND` when derivation is behind.
-- **Stored relationship facts (`unit_edges.with_stored_facts`): not cached.** The preflight reads them in its own snapshot. The corpus context does not hold them, so no key needs to cover them.
+**Verdict for the corpus context: the key is sound.** Each input below is in one of the three classes of D1.
+
+- **Store page bytes: canonical, named by the log.** On a live store only `write.commit` changes a page's bytes in `store_pages` (`_put_page`, `_delete_page`, `_move_page`), and each writes a row for each path it changes. A migration fills the pages and writes a row without a path, which makes every older point unable to name the pages. A rollback empties them and writes the same kind of row. The projector and one schema upgrade set `mtime_ns` only, and the census entry of a stored page carries no mtime (`_stored_page_entry`). The `store_pages` table of `media_capacity.py` lives in another database.
+- **Binaries: named by the log, and no input.** Binary records and moves write rows, but their paths are not Markdown, so they do not count toward a delta. The corpus context reads no binary.
+- **Relationship-only commits: no input.** They keep the page's bytes and write no row. The corpus context holds no relationship fact.
+- **Refresh-only commits: proved from disk.** A refresh names only files that the store does not own. The store keeps no row for them, and the disk walk finds their change.
+- **Stored unit ids: named by the log where bytes change.** `unit_anchors.land` and `relationships.move_unit` run inside `write.commit`. A landing requires a put of its page in the same change (`StoreChange.__post_init__`), and that put writes a row when it changes the page's bytes. The unit tables that `land` writes are no input of the corpus context. Alias restore runs only in `migrate.py`, whose row makes every older point unable to name the pages. The alias rewrite of a rollback commits through `write.commit`.
+- **Derived unit links (`graph_unit_links`): not a corpus input.** The corpus context does not read them. They are an input of the contract verdict (`unit_references.require_kept`), and there they are not always read at a caught-up revision ("Known gaps"). That belongs to the verdict half of this check.
+- **Stored relationship facts (`unit_edges.with_stored_facts`): not cached.** The preflight reads them in its own snapshot and sets them on a copy of the context. The resident context does not hold them, so the corpus key needs no cover for them. They are an input of the verdict.
 - **Media bindings (`media_bindings.py`): not an input.** Neither `semantic_contract.py`, `capture_inventory.py` nor `find.py` reads them.
-- **Registries, overlay and access policy: own revision in the stamp.** They are configuration entries of the census (`_config_census`): the stored row's hash when the store owns the file, else its stat, plus the policy fingerprint and the rederivation revisions in `store_meta`. The relation and language registry identities are checked beside them. `advance_corpus_for_store_commit` advances only when every one matches. Otherwise it leaves the context to the builder.
-- **Markdown that the store does not own: proved from disk.** `_disk_page_census` walks those files. An advance drops the event caption, so the next reader proves them again. An import or a refresh of such a file is a commit, and the record names it.
-- **Derivation and rederivation: no key movement.** They move `store_mode.revision` and never write the counter or the record.
+- **Registries, overlay and access policy: own entry in the census.** They are configuration entries of the census (`_config_census`): the stored row's hash when the store owns the file, else its stat, plus the policy fingerprint and the rederivation revisions in `store_meta`. The relation and language registry identities are checked beside them. An advance runs only when every one matches. Otherwise it leaves the context to the builder.
+- **Markdown that the store does not own: proved from disk.** `_disk_page_census` walks those files. An advance drops the event caption, so the next reader proves them again, and a reader whose proof fails patches the changed files by the page delta.
+- **Derivation and rederivation: no key movement.** They move `store_mode.revision` and write no audit row.
+- **Another writer of the same store: named by the log.** A commit by another lease holder or by an older release writes the same rows.
 
-Tests, one per commit kind. Each asserts that the counter advances by one and that the record names exactly the changed paths:
+Tests. Each compares the corpus that a reader gets after the change with a build from nothing:
 
-- page: `test_a_batch_commits_its_pages_at_one_revision` (a refused commit leaves both unchanged: `test_a_stale_expected_hash_raises_the_file_mode_error_and_commits_nothing`);
-- relationship-only: `test_relationship_only_commit_queues_both_pages_without_changing_their_bytes`;
-- refresh-only: `test_a_sweep_refreshes_a_new_markdown_file_that_no_event_named`;
-- import: `test_an_outside_body_edit_with_an_intact_relations_block_is_imported` and `test_an_import_that_settles_a_held_binary_ends_the_hold_in_the_same_commit`;
-- held correction: `test_keep_mine_on_an_edit_makes_the_persons_bytes_the_page_without_projecting_again` and `test_keep_store_saves_the_persons_exact_bytes_outside_the_vault_and_queues_the_stores_page`;
-- binary move: `test_a_renamed_binary_moves_its_record_by_hash`;
-- derivation batch, which leaves both as they were: `test_a_commit_whose_drain_never_ran_is_derived_at_the_next_start`;
-- a commit over the limit and a lag past the record, which both return no delta: `test_commit_path_history_requires_a_full_rebuild_after_a_gap`.
+- each kind of page commit, on both arms of the switch: `test_the_corpus_a_commit_advances_equals_a_build_from_nothing`;
+- a derivation batch, which leaves the context current: `test_a_derivation_batch_leaves_the_resident_corpus_current`;
+- a commit whose hook never ran in this process: `test_a_reader_advances_by_the_audit_log_when_no_hook_ran`;
+- a commit by another writer of the store, on both arms: `test_a_commit_that_this_process_never_saw_is_not_served_stale`;
+- a rollback and a new migration: `test_a_rollback_and_a_new_migration_never_serve_the_pages_from_before_them`;
+- an import of attachments and a folder trash within the limit, which advance without a walk: `test_an_import_of_many_attachments_leaves_the_corpus_to_advance` and `test_a_folder_trash_of_pages_within_the_limit_leaves_the_corpus_to_advance`;
+- an edit of a file that the store does not own: `test_a_reader_patches_an_outside_edit_to_a_file_the_store_does_not_own`;
+- a build during which more pages change than one delta holds: `test_the_builder_publishes_when_a_scan_meets_more_changed_pages_than_one_delta_holds`;
+- a build during which a file that the store does not own changes or goes: `test_the_builder_publishes_when_a_file_the_store_does_not_own_changes_during_its_build`;
+- a relationship-only commit, a refresh-only commit, an import of an outside edit and a held correction, on the S1 arm: `test_the_corpus_after_each_other_kind_of_commit_equals_a_build_from_nothing`.
 
 ## Evidence: the corpus cache misses (task 2.12)
 
-- **`registry_not_live`: a wrong label, fixed.** In store mode no watcher seeds the freshness registry, so `_event_miss_reason` returned this label for every store-mode miss before it tested any cause. A store-mode miss is now named by the store-hit proof that failed (`_store_resident_entry`): `cache_cold`, `language_registry_changed`, `relation_registry_changed`, `config_unreadable`, `config_changed`, `store_changed` or `unowned_files_changed`. The test is `test_a_store_vaults_corpus_miss_names_the_store_proof_that_failed`.
-- **`config_changed`: a fallthrough, narrowed.** It was the label for every miss that no earlier test named. In store mode that included a census that was equal to the recorded one, where the walk of the files that the store does not own had failed. A store-mode miss now gets `config_changed` only when the overlay, a registry pass or the access policy moved. The builder rebuilds the corpus on such a change by design. A derivation batch no longer causes a miss, because the key holds the commit point (task 2.3, `test_a_derivation_batch_leaves_the_resident_corpus_current`). The labels of a file-mode vault are unchanged.
+**Status: the labels are fixed on the S1 arm; the cause of the misses that the diagnosis of 2026-11-30 saw is not found.** No data shows which input moved for each of those misses, and this change ran no live service to find out. Task 2.12 stays open for that cause.
+
+- **`registry_not_live`: a wrong label in store mode.** In store mode no watcher seeds the freshness registry, so `_event_miss_reason` returned this label for every store-mode miss before it tested any cause. On the S1 arm a store-mode miss is named by the store-hit proof that failed (`_store_resident_entry`): `cache_cold`, `language_registry_changed`, `relation_registry_changed`, `config_unreadable`, `config_changed`, `store_changed` or `unowned_files_changed`. The test is `test_a_store_vaults_corpus_miss_names_the_store_proof_that_failed`.
+- **`config_unreadable`: a new label.** On the S1 arm a store-mode census that cannot be read gets its own label. Before, it fell through to `config_changed`.
+- **`config_changed`: narrowed.** It was the label for every miss that no earlier test named. In store mode that included a census that was equal to the recorded one, where the walk of the files that the store does not own had failed. On the S1 arm a store-mode miss gets `config_changed` when the overlay, a registry pass or the access policy moved, and also when the store's lineage changed: a takeover writes a new `instance_id`, which the census entry of the store holds. The builder rebuilds the corpus on such a change by design. A derivation batch no longer causes a miss, because the key holds the audit point (task 2.3, `test_a_derivation_batch_leaves_the_resident_corpus_current`).
+- **`unowned_files_changed`: the new catch-all.** On the S1 arm a store-mode miss gets this label when every input above holds. That covers a walk that found a changed file that the store does not own, a walk that could not be read, and a state that another thread changed between the failed proof and the label.
+- **With the switch off, and for a file-mode vault on either arm,** the labels are those from before the change.
+
+What a label shows: which proof failed, not why the input moved. A `config_changed` that the drill sees outside its overlay change, or many `unowned_files_changed`, is the next lead.
 
 ## Evidence: the scope of the switch (task 2.13)
 
-`EXOMEM_STORE_WRITE_WORKER` is read on every save and is off by default. Off, a save runs as before: the whole command on the store thread, a corpus build or reconcile allowed there, no builder wake and no reader advance. The commit counter, its path record, the corpus key on the commit point and the advance of `on_store_commit` by the record are not switched. The process holds one resident corpus context, so the key cannot differ between two saves. The 2.1 check shows the key sound. As a result, the paired arms of the drill do not measure the gain of the key. The comparison with the "before" of 1.7, taken on main, includes it.
+`EXOMEM_STORE_WRITE_WORKER` is off by default. A process reads it once and keeps the answer for its life (`runtime.worker_writes_enabled`). In a service that read is at the store's start. One process holds one resident corpus context, one builder and one queue, so it cannot serve both arms. The drill runs each arm in its own process (task 1.4).
+
+Off, a save runs as before the change:
+
+- the whole command runs on the store thread, and the reply is filtered there;
+- the corpus context keys on the store revision, and the commit hook advances it by the commit's own paths (`advance_corpus_for_store_commit`, as on main);
+- no background builder starts or wakes, and a corpus build or reconcile on the store thread is allowed;
+- a reader whose store-hit misses does not advance the context;
+- a borrowed corpus reports the store revision from its census, as on main;
+- a replay reads no withheld-reply record, so a failed read of that record cannot turn its reply into `sync: unavailable`;
+- the corpus miss labels are those from before the change.
+
+On, every S1 behaviour runs: the reply built on the worker, the corpus key on the audit log, the commit hook's and the reader's advance by the log, the builder, the refusal on the store thread, the withheld-reply record and its read on a committed replay, the revision of a borrowed corpus from the store's snapshot, and the store-mode miss labels.
+
+Not switched, each because it does not change what the off arm does:
+
+- The idempotency store creates the `terminal_withheld` table and its index when it opens (`CREATE ... IF NOT EXISTS`). The off arm never reads or writes it. One schema for both arms lets a process on either arm open a state directory that the other arm wrote.
+- A `COLLECTION_STORE_BUSY` refusal carries a `store_admission` detail that names its cause. The code, the message and the retry hint are unchanged, and the detail is one added key.
+- `StoreIdentity` carries the store revision beside its entries. On the off arm the entries already hold the revision, so the added comparison decides nothing new.
+- `Routed.store_mode_write`, the `keep_store` parameter of `_attempt_store_write`, the `optional` parameter of `_schedule_resolver_warm`, `StoreServer.read_write_terminal` and the `terminal` execution mode: their defaults keep the off arm's path, and only S1 code passes another value or calls them.
+- `project_terminal` reads a withheld-advice mark that only S1 code sets.
+- `is_canonical_terminal` and the renamed census helpers are refactors with the off arm's results unchanged.
+
+Tests on the off arm: `test_the_corpus_a_commit_advances_equals_a_build_from_nothing[...-switch-off]`, `test_a_commit_that_this_process_never_saw_is_not_served_stale[switch-off]` and `test_a_replay_with_the_worker_switch_off_never_reads_the_withheld_record`.
 
 ## Evidence: advice after the commit (tasks 2.9 to 2.11)
 
@@ -400,6 +463,8 @@ A batch scope and a Source capture keep their advice in the leaf, because their 
 
 ## Known gaps
 
+**A restore of the same store under a running process.** A copy of the store file restored from a backup keeps the store's `store_id` and `instance_id`, and so its lineage. Its audit log ends before the point of a corpus that a running process holds. Until the log passes that point, the advance finds the point past the log's end and the builder rebuilds. But commits that no hook or reader of the process sees, such as those of another writer, can carry the restored log past that point first. The process then reads only the rows after its point, and keeps the pages that the restore took back. This needs a file-level restore under a running service and such commits, so the risk is narrow. A check of the row at C, one seek on the key, would close it. Not fixed here.
+
 **Old debt, not fixed here.** After a derivation slice is cut, the store thread serves its queued requests before the next slice (`_derive_owed` in `collection_store/runtime.py`). A whole-leaf save served then can read `graph_unit_links` that lag the current commit. S1 does not change this. The pin rule of S2 avoids it for a split save.
 
 **Found while proving 2.10, not fixed here.** A restricted writer's save on a store vault fails with `COLLECTION_NOT_FOUND` once a summary collection hidden from that writer exists. It fails with the switch off as well. The connector boundary's membership check (`_membership_sets`) asks `projection_subjects` about the summary page. `summary_release` then refuses instead of answering "not admitted", and the refusal is not one that the check absorbs. The tests of 2.10 hide an items collection instead.
@@ -410,7 +475,7 @@ A batch scope and a Source capture keep their advice in the leaf, because their 
 
 **Open for evidence, not for the operator:**
 
-- Answered: the commit counter and the commit path record are sound (task 2.1, "Evidence: the soundness check").
+- Answered for the corpus context: the audit-log key is sound (task 2.1, "Evidence: the soundness check"). Open: the inputs of the contract verdict, which S2's stamp needs (tasks 2.1 and 3.6).
 - Answered: where the outcome record lives, and that the advice attach needs no store-thread unit (task 2.10, "Evidence: advice after the commit"). The commit unit of S2 also needs it (task 3.5).
-- Why the `config_changed` and `registry_not_live` corpus-cache misses fire (task 2.12).
+- Why the `config_changed` and `registry_not_live` corpus-cache misses that the diagnosis saw fire. The labels are fixed on the S1 arm; the cause is not found (task 2.12).
 - Whether S2 runs, by the rule in D7 (task 2.15).

@@ -4688,7 +4688,7 @@ class IdempotencyStore:
                     and leaf.get("outcome") == "committed"
                 ):
                     stored_request_id = stored.get("request_id")
-                    replay = replayed_terminal(
+                    return self._with_replay_advice_state(stored, replayed_terminal(
                         leaf,
                         request_id=(
                             stored_request_id
@@ -4701,13 +4701,8 @@ class IdempotencyStore:
                         idempotency_key=stored.get("idempotency_key")
                         if isinstance(stored.get("idempotency_key"), str)
                         else None,
-                    )
-                else:
-                    replay = as_replay(stored)
-                if is_canonical_terminal(stored) and stored.get("state") == "committed":
-                    return self._with_replay_advice_state(replay, stored.get("request_id"))
-                return replay
-            return stored
+                    ))
+            return self._with_replay_advice_state(stored, as_replay(stored))
         if disposition == "committed_failure":
             raise stored
         if disposition == "committed_uncertain":
@@ -4840,9 +4835,21 @@ class IdempotencyStore:
                 (request_id, reason, now),
             )
 
-    def _with_replay_advice_state(
-        self, result: Mapping[str, Any], request_id: Any
-    ) -> Mapping[str, Any]:
+    def _with_replay_advice_state(self, stored: Any, result: Any) -> Any:
+        """On the S1 arm, mark a committed replay whose first reply the worker withheld.
+
+        With the switch off the process never withholds a reply, so it reads no record and returns
+        ``result`` as it is.
+        """
+        from .collection_store import runtime
+
+        if not (
+            runtime.worker_writes_enabled()
+            and is_canonical_terminal(stored)
+            and stored.get("state") == "committed"
+        ):
+            return result
+        request_id = stored.get("request_id")
         if not isinstance(request_id, str):
             return result
         try:

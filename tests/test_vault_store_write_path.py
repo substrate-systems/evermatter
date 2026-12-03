@@ -36,15 +36,7 @@ from exomem.cli_ops import OpError
 from exomem.collection_store import connection, preview, runtime
 from exomem.curation import CurationError
 from exomem.governance import artifact_census
-from exomem.vault_store import (
-    availability,
-    commit_paths,
-    derivation,
-    projection,
-    read,
-    verify,
-    write,
-)
+from exomem.vault_store import availability, derivation, projection, read, verify, write
 from exomem.vault_store import batch as store_batch
 from exomem.vault_store import mode as store_mode
 
@@ -81,16 +73,6 @@ def store_rows(root, sql, *arguments):
 
 def revision(root):
     return store_rows(root, "SELECT revision FROM store_mode")[0][0]
-
-
-def canonical_point(root):
-    with read.snapshot(root) as view:
-        return commit_paths.point(view.connection)
-
-
-def canonical_delta(root, start):
-    with read.snapshot(root) as view:
-        return commit_paths.since(view.connection, start)
 
 
 def commits_since(root, start):
@@ -385,7 +367,6 @@ def test_store_page_writes_replace_and_delete_the_authored_row_key_projection(se
 def test_a_batch_commits_its_pages_at_one_revision(served):
     """A reader between two pages of one batch: the pages commit together, at one revision."""
     start = revision(served)
-    point = canonical_point(served)
     vault_module.batch_atomic_write(
         [
             planned(served, GAMMA, GAMMA_TEXT, create_only=True),
@@ -404,13 +385,11 @@ def test_a_batch_commits_its_pages_at_one_revision(served):
     with read.snapshot(served) as view:
         assert view.page(GAMMA).body == GAMMA_TEXT.encode()
         assert view.page(ALPHA).body == LINKING_ALPHA.encode()
-        assert commit_paths.since(view.connection, point) == (point + 1, {ALPHA, GAMMA})
 
 
 def test_a_stale_expected_hash_raises_the_file_mode_error_and_commits_nothing(served):
     """A caller that branches on the file-mode error and meets the store's own conflict class."""
     start = revision(served)
-    point = canonical_point(served)
     with pytest.raises(vault_module.ContentHashMismatchError):
         vault_module.batch_atomic_write(
             [planned(served, ALPHA, LINKING_ALPHA, expected_hash=sha("not the stored bytes"))],
@@ -418,25 +397,7 @@ def test_a_stale_expected_hash_raises_the_file_mode_error_and_commits_nothing(se
             post_commit_fanout=False,
         )
     assert revision(served) == start
-    assert canonical_delta(served, point) == (point, set())
     assert bm25_paths(served, "Gamma") == []
-
-
-def test_commit_path_history_requires_a_full_rebuild_after_a_gap():
-    with closing(sqlite3.connect(":memory:")) as conn:
-        conn.execute("CREATE TABLE store_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        before = commit_paths.point(conn)
-        bulk = (f"Notes/{number}.md" for number in range(commit_paths.PAGE_DELTA_LIMIT + 1))
-        commit_paths.record(conn, bulk)
-        after_bulk = commit_paths.point(conn)
-        assert before == 0 and after_bulk == before + 1
-        assert commit_paths.since(conn, before) is None
-
-        for _ in range(commit_paths._HISTORY + 1):
-            commit_paths.record(conn, (GAMMA,))
-        after_repeated_edits = commit_paths.point(conn)
-        assert commit_paths.since(conn, after_bulk) is None
-        assert commit_paths.since(conn, after_repeated_edits - 2) == (after_repeated_edits, {GAMMA})
 
 
 def test_a_create_only_page_that_the_store_holds_raises_the_file_mode_error(served):

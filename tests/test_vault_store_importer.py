@@ -27,7 +27,6 @@ import test_vault_store_projector as projector_suite
 from hard_kill import KILLED, kill_self
 from test_vault_store_migration import ALPHA, BETA, DIAGRAM, DIAGRAM_BYTES, migrate_apply
 from test_vault_store_projector import NOTES, commit, put, rows
-from test_vault_store_write_path import canonical_delta, canonical_point
 
 from exomem import commands, extraction_parts, file_watcher, held_operation, server_runtime
 from exomem.cli_ops import OpError
@@ -129,12 +128,10 @@ def test_an_outside_body_edit_with_an_intact_relations_block_is_imported(
     assert relationship_files.strip_block(projected) == source
     edited_file = projected.replace(b"# Alpha", b"# Harbor")
     path.write_bytes(edited_file)
-    point = canonical_point(stored)
 
     importing.import_paths([ALPHA])
 
     assert imports(stored, ALPHA) == [(ALPHA, "outside editor")]
-    assert canonical_delta(stored, point) == (point + 1, {ALPHA})
     assert rows(stored, "SELECT body FROM store_pages WHERE path = ?", ALPHA) == [(edited_page,)]
     assert rows(stored, "SELECT sha256, canonical_sha256 FROM store_manifest WHERE path = ?", ALPHA) == [
         (sha(edited_file), sha(edited_page)),
@@ -795,14 +792,12 @@ def test_an_import_that_settles_a_held_binary_ends_the_hold_in_the_same_commit(
     commit(writer, binaries=(write.BinaryRecord(held, sha(b"\x00\x01"), 2),))
     (stored / held).write_bytes(b"\x08\x08")
     before = revision(stored)
-    point = canonical_point(stored)
 
     settled = importing.import_paths([held])
 
     assert (settled.imported, settled.held) == ([held], [])
     assert rows(stored, "SELECT COUNT(*) FROM store_held WHERE path = ?", held) == [(0,)]
     assert revision(stored) == before + 1, "the record and the end of the hold are one revision"
-    assert canonical_delta(stored, point) == (point + 1, {held})
     assert rows(stored, "SELECT sha256 FROM store_binaries WHERE path = ?", held) == [
         (sha(b"\x08\x08"),)
     ]
@@ -813,12 +808,10 @@ def test_a_renamed_binary_moves_its_record_by_hash(stored, importing):
     binaries that only share a name."""
     renamed = f"{NOTES}/renamed-diagram.bin"
     (stored / DIAGRAM).rename(stored / renamed)
-    point = canonical_point(stored)
 
     report = importing.import_paths([DIAGRAM, renamed])
 
     assert report.moved == {renamed: DIAGRAM} and report.held == [] and report.removed == []
-    assert canonical_delta(stored, point) == (point + 1, {DIAGRAM, renamed})
     assert rows(stored, "SELECT sha256 FROM store_binaries WHERE path = ?", renamed) == [
         (sha(DIAGRAM_BYTES),)
     ]
@@ -981,6 +974,7 @@ def test_a_sweep_that_leaves_an_unowned_file_unjudged_records_no_freshness_for_u
     fresh = stored / "Outside" / "Fresh.md"
     fresh.parent.mkdir()
     fresh.write_bytes(b"# Fresh\n\nA page that the harbour master added with no event.\n")
+
     partial = refusing.sweep()
 
     assert partial.unjudged == {"Outside/Fresh.md": write.NOT_OWNED}
@@ -998,12 +992,10 @@ def test_a_sweep_refreshes_a_new_markdown_file_that_no_event_named(stored, impor
     fresh = stored / "Outside" / "Fresh.md"
     fresh.parent.mkdir()
     fresh.write_bytes(b"# Fresh\n\nA page that the harbour master added with no event.\n")
-    point = canonical_point(stored)
 
     swept = importing.sweep()
 
     assert swept.refreshed == ["Outside/Fresh.md"]
-    assert canonical_delta(stored, point) == (point + 1, {"Outside/Fresh.md"})
     assert rows(stored, "SELECT path FROM pages WHERE path = ?", "Outside/Fresh.md") != []
     assert cold_differences(stored, tmp_path) == ()
     assert swept.corpus_files >= 2 and swept.corpus_seconds > 0, "the walk's cost is reported"
