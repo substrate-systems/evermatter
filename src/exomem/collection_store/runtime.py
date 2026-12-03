@@ -2778,19 +2778,28 @@ class StoreServer:
         if retry_due:
             self._wal_retry_at = now + WAL_RETRY_SECONDS
         runtime = self.runtime
-        handle = None if runtime is None else runtime._handle
-        if runtime is None or handle is None or handle._closed:
+        if runtime is None or runtime._handle is None:
             return
         try:
-            self._seed_wal_record(handle, now)
             wal = runtime.path.with_name(runtime.path.name + "-wal")
             small = not wal.exists() or wal.stat().st_size <= wal_limit_bytes()
             if small:
                 self._wal_pending = 0
                 self._wal_retry_at = None
-                if self._wal_recorded is None:
+                if self._wal_recorded is None and self._wal_seen is runtime._handle:
                     return
-            changes = handle.connection.total_changes
+            # Another thread may retire the writer (an export, an admission, a stop's flush), and a
+            # close during a read of its connection can crash the process. Every retire waits for or
+            # refuses beside a store borrower, so this thread reads the connection only as one. The
+            # look never waits on a publication: the next turn looks again.
+            with runtime.manager._collection_store_checkout(wait_for_publication=False):
+                handle = runtime._handle
+                if handle is None or handle._closed:
+                    return
+                self._seed_wal_record(handle, now)
+                if small and self._wal_recorded is None:
+                    return
+                changes = handle.connection.total_changes
             # SQLite reuses a checkpointed WAL without shrinking it, so its size alone would repeat a
             # copy that has nothing left to do. Copy only with new changes or when a truncation is due.
             if not small and changes == self._checkpointed_changes and not retry_due:
@@ -2820,8 +2829,8 @@ class StoreServer:
                     elif self._wal_retry_at is None and self._wal_pending > CHECKPOINT_WAL_PAGES:
                         self._wal_retry_at = now
                 self._record_wal(writer.handle, runtime.path, now)
-            # Read after the record's own commit, which is no change that the next copy is owed for.
-            self._checkpointed_changes = handle.connection.total_changes
+                # Read after the record's own commit, which the next copy does not owe.
+                self._checkpointed_changes = writer.handle.connection.total_changes
         except Exception:  # noqa: BLE001 - the WAL keeps every commit; the next turn copies it
             logger.debug("the store WAL could not be copied this turn", exc_info=True)
 
