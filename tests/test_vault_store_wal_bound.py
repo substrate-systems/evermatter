@@ -155,7 +155,9 @@ def test_a_restarted_store_thread_clears_the_frames_that_the_stopped_one_reporte
     assert cleared["oldest_pin"] is None
 
 
-def test_a_writer_retired_during_the_store_threads_wal_check_stays_open_for_its_read(stored, monkeypatch):
+def test_a_writer_retired_during_the_store_threads_wal_check_stays_open_for_its_read(
+    stored, monkeypatch
+):
     # An export, an admission or a stop's flush retires the writer from another thread. A close that
     # lands while the store thread reads that writer's connection can crash the whole process.
     from exomem.vault_store import wal_record

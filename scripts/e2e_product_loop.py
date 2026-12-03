@@ -2749,9 +2749,9 @@ def _start_on_free_port(
 ) -> tuple[subprocess.Popen, str]:
     """Start a loopback server with ``launch(port)``, wait until ``ready(base_url)``, return both.
 
-    ``launch`` sends the server's output to ``log`` without truncating it. A server that exits during
-    startup because another socket took its port starts again on a fresh port. Any other failure
-    stops the server and raises.
+    ``launch`` sends the server's output to ``log`` without truncating it. A server that exits
+    during startup because another socket took its port starts again on a fresh port. Any other
+    failure stops the server and raises.
     """
     for attempt in range(1, _PORT_ATTEMPTS + 1):
         port = _reserve_port()
@@ -2786,7 +2786,7 @@ def _lease_coordinator_ready(url: str) -> bool:
 
 
 def _port_was_taken(log: Path, written: int) -> bool:
-    """Whether the server output after the first ``written`` bytes of ``log`` reports a taken port."""
+    """Whether the server output past the first ``written`` bytes of ``log`` names a taken port."""
     with log.open("rb") as output:
         output.seek(written)
         # CPython writes every OSError as "[Errno N] ...", and uvicorn logs a failed bind that way.
@@ -3068,7 +3068,7 @@ def _installed_lease(args: argparse.Namespace) -> int:
                 )
                 procs.append(coordinator)
             else:
-                # The store-mode arm's vault is bound to its one coordinator, so both replicas use it.
+                # The store-mode arm binds its vault to its one coordinator; both replicas use it.
                 coord_url = _STORE_RIG.coordinator_url
 
             replica_urls = []

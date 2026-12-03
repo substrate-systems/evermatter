@@ -2286,7 +2286,7 @@ class StoreServer:
                     _, self._wal_pending = writer.handle.checkpoint_frames(passive=not over)
                     metrics.set_gauge("exomem_store_wal_frames_last_copy", self._wal_pending)
                 self._record_wal(writer.handle, runtime.path, now)
-                # Read after the record's own commit, which is no change that the next copy is owed for.
+                # Read after the record's own commit, which the next copy does not owe.
                 self._checkpointed_changes = writer.handle.connection.total_changes
         except Exception:  # noqa: BLE001 - the WAL keeps every commit; the next turn copies it
             logger.debug("the store WAL could not be copied this turn", exc_info=True)
