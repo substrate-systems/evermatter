@@ -1158,6 +1158,7 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
     and the facade answers.
     """
     from .. import automatic_collection, collection_refs
+    from ..cli_ops import OpError
     from ..collection_profiles import PROFILES
     from . import capability
 
@@ -1184,8 +1185,25 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
 
     title_preflight = (selector, profile, command, arguments)
     opened = server.runtime is not None
+
+    def look_up():
+        try:
+            return server.read_beside(resolve, initial=proof, progress=False, borrow=False,
+                                      title_preflight=title_preflight, slot=not write)
+        except OpError as error:
+            if not write or error.details.get("status") != "retryable":
+                raise
+            # The lookup's retryable refusals speak for a read; this one stopped a write.
+            raise OpError(
+                error.code,
+                "Evermatter could not look up the collection by its title before this change, "
+                "so nothing was changed.",
+                "Send the same change again shortly, or name the collection by its path or id.",
+                details={**error.details, "title_lookup": error.message},
+            ) from None
+
     if opened and not capability.records_summary_disabled(root):
-        path = server.read_beside(resolve, initial=proof, progress=False, borrow=False, title_preflight=title_preflight)
+        path = look_up()
     else:
         # A rolled-back store refuses every store collection until the owner restores it, so there a
         # file collection is the only one a write by title can reach, even while the store opens.
@@ -1196,8 +1214,7 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
             capability.require_not_disabled(root)
             if not server.await_open():
                 raise server.unserved()
-            return server.read_beside(
-                resolve, initial=proof, progress=False, borrow=False, title_preflight=title_preflight)
+            return look_up()
 
         path = resolve(unserved=resolve_once_open, certain=certain)
     return arguments if path == selector else {**arguments, "collection": path}
@@ -1941,7 +1958,7 @@ class StoreServer:
         return request.result
 
     def read_beside(self, work, *, initial, collection=None, progress=True, queue=True, records_query=False,
-                    row_list=False, borrow=True, title_preflight=None):
+                    row_list=False, borrow=True, title_preflight=None, slot=True):
         """Run a read-only ``work`` on the caller's thread, over a pooled reader of the store's last commit.
 
         For import status, which must answer while a batch keeps the store thread busy. The
@@ -1965,6 +1982,8 @@ class StoreServer:
 
         For title preflight, pass the selector and profile. A resolved path routes the request internally.
         An ambiguity names its candidates in the reply and checks their release before emitting a receipt.
+        A write's title preflight passes ``slot`` False: it is one bounded catalogue read for a
+        write, so it takes no store-read slot and never waits behind its client's reads (design D6).
         """
         # The span carries the asking site and the counts `call` records, so a read moved beside the queue
         # stays attributable; a fallback onto the store thread also records its own `store.call` span.
@@ -1990,7 +2009,7 @@ class StoreServer:
                     self._await_admission(acceptance, initial_checkpoint)
                 if not borrow:
                     self._prepare_snapshot_attempt(acceptance)
-                if records_query or not borrow:
+                if slot and (records_query or not borrow):
                     # Before the Records allowance starts, so waiting for a slot never spends query time.
                     held.enter_context(self._read_slot(until=acceptance))
                 if records_query or row_list:
@@ -2069,7 +2088,8 @@ class StoreServer:
                                 time.monotonic(), request_budget.current_checkpoint(),
                             )[2])
                         self._prepare_snapshot_attempt(acceptance)
-                        held.enter_context(self._read_slot(until=acceptance))
+                        if slot:
+                            held.enter_context(self._read_slot(until=acceptance))
                         answer = self._read_beside(
                             work, initial=initial, collection=collection, progress=progress, queue=queue,
                             records_query=False if moved else answer.records_query, exits=exits, borrow=False,

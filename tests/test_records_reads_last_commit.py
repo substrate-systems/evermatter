@@ -1027,6 +1027,22 @@ def store_read_slots_held(root, keys):
         yield gate
 
 
+def test_a_save_by_title_never_waits_behind_its_own_clients_reads(service):
+    """Defect: a save that names its collection by title took a store-read slot for the title's
+    lookup, so it waited behind a read of its own client and was refused as a busy read."""
+    from test_records_read_routes_agree import a_collection_with_a_link
+
+    root = service.root
+    a_collection_with_a_link(root)
+    who, key = a_client("mcp")
+    save = dict(action="append", collection="Linked", why="a save by title",
+                item={"title": "Second"})
+    with store_read_slots_held(root, [key]):
+        reply = read_as(root, who, save)
+
+    assert reply["receipt"]["outcome"] == "committed"
+
+
 @pytest.mark.parametrize("when", ["before-admission", "during-slot-admission"])
 def test_a_read_waiting_for_a_lease_move_leaves_the_reader_slot_free(service, monkeypatch, when):
     from contextlib import contextmanager
