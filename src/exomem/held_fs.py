@@ -250,6 +250,7 @@ class HeldDirectory:
     """A retained directory handle.  Instances are created by ``parent`` only."""
 
     identity: StableIdentity
+    parent_identity: StableIdentity | None
 
     def __enter__(self) -> HeldDirectory:
         return self

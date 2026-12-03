@@ -157,7 +157,7 @@ class _Publisher:
             metrics.inc_counter("exomem_store_publication_refused_total")
         with self.condition:
             if head is None:
-                self.retry = time.monotonic() + _BUSY_RETRY_SECONDS
+                self.retry = time.monotonic() + (min(wait, WATCH_SECONDS) if wait else _BUSY_RETRY_SECONDS)
                 return
             if wait:
                 # The watch was rechecked without staging the pending local commits.
@@ -464,7 +464,7 @@ class CollectionStoreRuntime:
     def replica_matches(self, signature):
         """Whether the observed replica is safe and holds this instance's published bytes.
 
-        An unresolved publication intent owns the bytes at a safe target.
+        A ready publication intent may also account for the installed bytes.
         """
         from ..vault_portability import PortabilityError, _open_regular_source_native
 
@@ -474,15 +474,14 @@ class CollectionStoreRuntime:
                 return False
         digest, pending = self._meta(schema.META_LAST_PUBLISHED_REPLICA_SHA256,
                                      schema.META_PENDING_REPLICA_PUBLICATION)
-        if pending is not None:
-            return True
         try:
+            allowed = replica.installed_digests(digest, json.loads(pending) if pending is not None else None)
             descriptor, _ = _open_regular_source_native(replica.replica_path(self.root))
             with os.fdopen(descriptor, "rb") as file:
-                return hashlib.file_digest(file, "sha256").hexdigest() == digest
+                return hashlib.file_digest(file, "sha256").hexdigest() in allowed
         except FileNotFoundError:
             return digest is None
-        except PortabilityError:
+        except (KeyError, TypeError, ValueError, PortabilityError):
             return False
 
     def releases_without_head(self, token):

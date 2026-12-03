@@ -951,7 +951,7 @@ def test_a_filesystem_whose_renames_do_not_flush_gets_each_rename_flushed_before
 def _crash_staging(root, boundary):
     diagnostic_prefix = "staging-boundary "
     script = """
-import os, sys, time
+import os, sqlite3, sys, time
 started = time.monotonic()
 def note(phase):
     print(sys.argv[3] + phase + ' ' + str(time.monotonic() - started), file=sys.stderr, flush=True)
@@ -981,18 +981,20 @@ original_snapshot = snapshot.staged_collection_snapshot
 def staged(*args, **kwargs):
     note('snapshot-enter')
     # Old publication has no operation directory; still die before backup.
-    if boundary not in {'stage-allocation', 'ready', 'substitution'}:
+    if boundary not in {'ready', 'legacy-journal', 'substitution'}:
         os._exit(73)
     with original_snapshot(*args, **kwargs) as artifact:
         note('snapshot-ready')
+        if boundary == 'legacy-journal':
+            conn = sqlite3.connect(artifact.path, isolation_level=None)
+            conn.execute('BEGIN IMMEDIATE')
+            conn.execute('DELETE FROM store_meta')
+            assert artifact.path.with_name(artifact.path.name + '-journal').is_file()
+            os._exit(73)
         if boundary == 'ready':
             os._exit(73)
         yield artifact
 snapshot.staged_collection_snapshot = staged
-if boundary == 'stage-allocation':
-    def interrupt_stage_allocation(*args):
-        os._exit(73)
-    replica._Publisher.record_stage_allocation = interrupt_stage_allocation
 if boundary == 'substitution':
     validate = snapshot._validate
     def replace_stage(conn, *args, **kwargs):
@@ -1027,7 +1029,7 @@ with connection.open_writer(connection.store_path(root), lease_check=lambda: Tru
 
 
 @pytest.mark.parametrize("boundary", ["intent", "allocation", "identity", "ready"])
-def test_hard_death_before_ready_reclaims_only_recorded_staging(store, boundary):
+def test_hard_death_before_ready_retires_the_intent_without_touching_the_workspace(store, boundary):
     root, writer = store
     writer.close()
     _crash_staging(root, boundary)
@@ -1045,12 +1047,12 @@ def test_hard_death_before_ready_reclaims_only_recorded_staging(store, boundary)
         result = _recover(root, reopened)
         assert result.status == "retry_pending"
         assert schema.META_PENDING_REPLICA_PUBLICATION not in _metadata(reopened)
-        assert not list(replica.replica_path(root).parent.glob(".exomem-collection-*"))
+        assert workspace.exists() == (boundary != "intent")
         assert _publish(root, reopened).status == "published"
 
 
-@pytest.mark.parametrize("unexpected", ["unrecorded", "unknown", "identity", "companion"])
-def test_unresolved_staging_preserves_workspace_without_allocating_again(store, unexpected):
+@pytest.mark.parametrize("unexpected", ["unrecorded", "identity"])
+def test_recovery_leaves_an_unproved_directory_and_its_contents_untouched(store, unexpected):
     root, writer = store
     writer.close()
     _crash_staging(root, "allocation" if unexpected == "unrecorded" else "ready")
@@ -1061,65 +1063,45 @@ def test_unresolved_staging_preserves_workspace_without_allocating_again(store, 
         if unexpected == "identity":
             workspace.rename(workspace.with_name("original-workspace"))
             workspace.mkdir()
-        if unexpected == "companion":
-            with reopened.transaction() as conn:
-                conn.execute("DELETE FROM store_meta WHERE key = ?", (replica._STAGE_CUSTODY,))
-        leaf = {"identity": pending["stage_leaf"], "companion": pending["stage_leaf"] + "-journal"}
-        victim = workspace / leaf.get(unexpected, "owner-input")
+        victim = workspace / "owner-input"
         victim.write_bytes(b"unknown content")
-        before = set(workspace.parent.iterdir())
-        assert _publish(root, reopened).status == "retry_pending"
+        assert _publish(root, reopened).status == "published"
         assert victim.read_bytes() == b"unknown content"
-        assert _metadata(reopened)[schema.META_PENDING_REPLICA_PUBLICATION] == raw
-        assert set(workspace.parent.iterdir()) == before
+        assert schema.META_PENDING_REPLICA_PUBLICATION not in _metadata(reopened)
 
 
-@pytest.mark.parametrize("custody", ["recorded", "allocation-window", "legacy", "unreadable"])
-def test_staging_rollback_keeps_the_published_predecessor(store, caplog, custody):
+@pytest.mark.parametrize("boundary", ["ready", "legacy-journal"])
+def test_staging_rollback_keeps_the_published_predecessor_and_stage_family(store, caplog, boundary):
     root, writer = store
     assert _publish(root, writer).status == "published"
     target = replica.replica_path(root)
     predecessor = target.read_bytes()
     expected = _commit(writer)
     writer.close()
-    _crash_staging(root, "stage-allocation" if custody == "allocation-window" else "ready")
+    _crash_staging(root, boundary)
 
     with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as reopened:
         metadata = _metadata(reopened)
         pending = json.loads(metadata[schema.META_PENDING_REPLICA_PUBLICATION])
         workspace = target.parent / pending["workspace_leaf"]
-        stage = workspace / pending["stage_leaf"]
-        staged_bytes = stage.read_bytes()
-        if custody == "allocation-window":
-            assert replica._STAGE_CUSTODY not in metadata and staged_bytes == b""
-        elif custody == "legacy":
-            with reopened.transaction() as conn:
-                conn.execute("DELETE FROM store_meta WHERE key = ?", (replica._STAGE_CUSTODY,))
-        elif custody == "unreadable":
-            with reopened.transaction() as conn:
-                conn.execute("UPDATE store_meta SET value = ? WHERE key = ?", (
-                    json.dumps({"token": pending["token"], "identity": None}), replica._STAGE_CUSTODY,
-                ))
+        original_workspace = {path.name: path.read_bytes() for path in workspace.iterdir()}
+        journal = pending["stage_leaf"] + "-journal"
+        assert (journal in original_workspace) == (boundary == "legacy-journal")
 
         restored = _recover(root, reopened)
         assert restored.status == "published" and (restored.commit_seq, restored.head_hash) == (0, None)
         assert target.read_bytes() == predecessor
         metadata = _metadata(reopened)
         assert schema.META_PENDING_REPLICA_PUBLICATION not in metadata
-        assert replica._STAGE_CUSTODY not in metadata
         result = _publish(root, reopened)
         assert result.status == "published" and (result.commit_seq, result.head_hash) == expected
         notices = [record.message for record in caplog.records if record.name == replica.__name__]
-        if custody == "recorded":
-            assert not workspace.exists() and not notices
-        else:
-            assert list(workspace.iterdir()) == [stage]
-            assert stage.read_bytes() == staged_bytes
-            assert len(notices) == 1 and str(workspace) not in notices[0]
+        assert {path.name: path.read_bytes() for path in workspace.iterdir()} == original_workspace
+        assert len(notices) == 1 and str(workspace) not in notices[0]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Windows pins the stage against substitution during SQLite validation")
-def test_cold_staging_recovery_fences_the_substituted_file(store):
+def test_cold_staging_recovery_and_adopt_local_leave_a_substituted_file_untouched(store):
     root, writer = store
     assert _publish(root, writer).status == "published"
     target = replica.replica_path(root)
@@ -1132,49 +1114,37 @@ def test_cold_staging_recovery_fences_the_substituted_file(store):
         raw = _metadata(reopened)[schema.META_PENDING_REPLICA_PUBLICATION]
         pending = json.loads(raw)
         stage = target.parent / pending["workspace_leaf"] / pending["stage_leaf"]
-        assert _recover(root, reopened).status == "diverged"
-        assert schema.META_REPLICA_DIVERGENCE in _metadata(reopened)
-        assert _metadata(reopened)[schema.META_PENDING_REPLICA_PUBLICATION] == raw
+        assert _recover(root, reopened).status == "published"
+        assert schema.META_PENDING_REPLICA_PUBLICATION not in _metadata(reopened)
         assert stage.read_bytes() == b"foreign stage"
         assert target.read_bytes() == predecessor
 
-        # Adopt-local can drop the intent, but still has no custody of the substituted stage.
-        with reopened.transaction(resolve_divergence=True) as conn:
-            conn.execute("DELETE FROM store_meta WHERE key IN (?,?)", (
-                schema.META_PENDING_REPLICA_PUBLICATION, schema.META_REPLICA_DIVERGENCE,
-            ))
+        # Adopt-local uses the same workspace rule for an abandoned staging intent.
         result = replica.discard_abandoned_publication(
             root, reopened, raw, predecessor=hashlib.sha256(predecessor).hexdigest(),
             authority_check=lambda: True, deadline=time.monotonic() + 10,
         )
-        assert "different identity" in result
+        assert "workspace was kept" in result
         assert stage.read_bytes() == b"foreign stage"
 
 
-@pytest.mark.parametrize("cut", ["file", "directory"])
-def test_staging_cleanup_interruption_keeps_intent_until_directory_removal_is_durable(
-    store, monkeypatch, cut
-):
+def test_staging_recovery_proves_the_predecessor_before_retiring_the_intent(store):
     root, writer = store
+    assert _publish(root, writer).status == "published"
+    target = replica.replica_path(root)
+    foreign = target.read_bytes() + b"\0"
+    _commit(writer)
     writer.close()
     _crash_staging(root, "ready")
+    target.write_bytes(foreign)
     with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as reopened:
         raw = _metadata(reopened)[schema.META_PENDING_REPLICA_PUBLICATION]
-        filesystem_type = _filesystem_type(root)
-        method = "unlink" if cut == "file" else "unlink_directory"
-        original = getattr(filesystem_type, method)
-
-        def interrupted(filesystem, directory):
-            original(filesystem, directory).require()
-            raise SystemExit("cleanup interrupted before clearing intent")
-
-        with monkeypatch.context() as injection:
-            injection.setattr(filesystem_type, method, interrupted)
-            with pytest.raises(SystemExit):
-                _recover(root, reopened)
+        pending = json.loads(raw)
+        stage = target.parent / pending["workspace_leaf"] / pending["stage_leaf"]
+        assert _recover(root, reopened).status == "diverged"
         assert _metadata(reopened)[schema.META_PENDING_REPLICA_PUBLICATION] == raw
-        assert _recover(root, reopened).status == "retry_pending"
-        assert schema.META_PENDING_REPLICA_PUBLICATION not in _metadata(reopened)
+        assert stage.is_file()
+        assert [path.read_bytes() for path in target.parent.glob(".foreign-*")] == [foreign]
 
 
 def _complete_ready_in_another_process(root, *, advance=False):

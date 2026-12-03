@@ -11,11 +11,12 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
 from .. import held_fs, reserved_paths
+from ..cli_ops import OpError
 from . import authority, connection, legacy_originals, schema, tokens
 
 _PREFIX = ".exomem-collection-snapshot-"
@@ -342,7 +343,6 @@ def staged_collection_snapshot(
     scratch_token: str | None = None,
     cleanup: bool = True,
     workspace_identity: held_fs.StableIdentity | None = None,
-    record_allocation: Callable[[held_fs.StableIdentity], None] | None = None,
 ) -> Iterator[SnapshotArtifact]:
     """Stage the live vault store as the collection replica: its collection data without store mode's tables.
 
@@ -353,7 +353,7 @@ def staged_collection_snapshot(
     with _staged_copy(
         _collection_fill(connection.store_path(vault_root)), directory=directory, deadline=deadline,
         cancelled=cancelled, scratch_token=scratch_token, cleanup=cleanup, attaches_source=True,
-        vault_root=vault_root, workspace_identity=workspace_identity, record_allocation=record_allocation,
+        vault_root=vault_root, workspace_identity=workspace_identity,
     ) as artifact:
         yield artifact
 
@@ -371,7 +371,6 @@ def _staged_copy(
     attaches_source: bool = False,
     vault_root: Path | None = None,
     workspace_identity: held_fs.StableIdentity | None = None,
-    record_allocation: Callable[[held_fs.StableIdentity], None] | None = None,
 ) -> Iterator[SnapshotArtifact]:
     """Yield a closed, fsynced copy in the caller's existing private directory.
 
@@ -386,9 +385,9 @@ def _staged_copy(
     ``fill`` opens and closes whatever it reads the live store through: a reader for the backup, an attached
     database for the collection copy. This function owns only the scratch database's connection.
     ``attaches_source`` opens the scratch database as a URI, so that the fill can attach the source read-only.
-    Publication supplies the identity of its exclusive workspace and passes ``cleanup=False``;
-    context exit then closes handles and leaves retirement to witnessed recovery.
-    ``record_allocation`` persists custody before SQLite can write the allocated file.
+    Publication supplies the identity of its exclusive workspace and passes ``cleanup=False``.
+    When the copy ends before yield, this context can retire its still-held allocation.
+    After yield, publication recovery owns retirement.
     """
     checked_at = 0.0
 
@@ -428,6 +427,8 @@ def _staged_copy(
     owned_file = None
     owns_companions = False
     cleanup_digest = None
+    artifact = None
+    validated = None
     with held_fs.acquire(root).require() as filesystem:
         with filesystem.parent(parent_relative).require() as parent:
             if workspace_identity is not None and not held_fs._same_file_identity(parent.identity, workspace_identity):
@@ -445,6 +446,39 @@ def _staged_copy(
                 with filesystem.file(parent, path.name, access="identity").require() as named:
                     if named.identity != identity or identity.link_count != 1:
                         raise held_fs.HeldFsError("IDENTITY_CHANGED", "publication stage identity changed")
+
+            def retire_partial_stage() -> None:
+                nonlocal owned_file
+                # The live allocation proves custody only in this context. Leave any
+                # uncertainty to recovery, including a busy catalogue gate.
+                with (
+                    reserved_paths._subsystem_authority_scope("collection_store.replica"),
+                    reserved_paths._identity_coordination_scope(
+                        root, descriptor_ids=(descriptor_id,), deadline=time.monotonic(),
+                    ),
+                ):
+                    require_workspace()
+                    with filesystem.file(parent, path.name, access="mutate").require() as named:
+                        if named.identity != identity or identity.link_count != 1:
+                            return
+                        for suffix in _COMPANIONS:
+                            companion = filesystem.file(parent, path.name + suffix, access="identity")
+                            if companion.ok:
+                                companion.require().close()
+                                return
+                            if companion.error.code != "MISSING":
+                                return
+                        require_workspace()
+                        version = owned_file.version()
+                        if named.version() != version or (validated is not None and version != validated):
+                            return
+                        filesystem.unlink(named).require()
+                    # Windows finishes deletion when the last handle closes.
+                    owned_file.close()
+                    owned_file = None
+                    reserved_paths._publish_owner_identity_delta(
+                        root, descriptor_id, put={}, remove={route.logical_relative.as_posix(): identity},
+                    )
 
             try:
                 check()
@@ -468,9 +502,6 @@ def _staged_copy(
                         if route is not None:
                             reserved_paths.invalidate_identity_catalogue(root)
                         raise
-                if record_allocation is not None:
-                    # Writer steps acquire the canonical boundary before the identity domain.
-                    record_allocation(identity)
                 for suffix in _COMPANIONS:
                     existing = filesystem.file(parent, path.name + suffix)
                     if existing.ok:
@@ -482,7 +513,6 @@ def _staged_copy(
                         raise existing.error
                 owns_companions = route is None
                 check()
-                validated = None
                 validated_digest = None
                 with ExitStack() as sql:
                     if route is not None:
@@ -564,7 +594,7 @@ def _staged_copy(
                     if owned_file.version() != settled:
                         raise held_fs.HeldFsError("IDENTITY_CHANGED", "validated replica stage changed")
                 cleanup_digest = digest
-                yield SnapshotArtifact(
+                artifact = SnapshotArtifact(
                     path=path,
                     file_identity=identity if route is not None else None,
                     size_bytes=size,
@@ -578,9 +608,14 @@ def _staged_copy(
                     lease_epoch=metadata.get(schema.META_LEASE_EPOCH),
                     pending_create_raw=metadata.get(authority.PENDING_CREATE),
                 )
+                yield artifact
             finally:
                 try:
-                    if owned_file is not None and cleanup:
+                    if owned_file is not None and route is not None:
+                        if artifact is None:
+                            with suppress(held_fs.HeldFsError, OSError, OpError):
+                                retire_partial_stage()
+                    elif owned_file is not None and cleanup:
                         for suffix in ("", *(_COMPANIONS if owns_companions else ())):
                             current = filesystem.file(parent, path.name + suffix, access="mutate")
                             if current.error is not None and current.error.code == "MISSING":

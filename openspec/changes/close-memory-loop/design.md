@@ -1866,23 +1866,29 @@ fails. Withdraw the warm inventory if creation or validation can leave an
 unregistered name. The coalesced replica publisher retains dirty work while
 the initial inventory builds. The replica watch detects a changed leaf kind or
 link count before comparing content. A foreign or ambiguous replica triggers
-the existing verification and write fence. For an unsafe leaf, the verifier
-can record divergence without changing a vault name while the scan holds the
-gate. Safe-topology verification retries if it cannot take the gate. Verification
+the existing verification and write fence. While the scan holds the gate, an
+unsafe leaf or a verified content mismatch can fence writes in SQLite. The
+verifier keeps the file at its original name for the existing owner resolution.
+It hashes outside the writer boundary and rechecks the managed root, the held
+file and its name, and the publication bookkeeping before recording divergence.
+A staging intent leaves the predecessor in place. A ready intent may account
+for either verified digest or the predecessor in its recorded aside. Verification
 does not start a new staged copy during that pause. The publisher builds one
 copy under the v2 intent after the pause. It checks the recorded workspace
 before allocating the file and advances the generation while registering its
 identity. SQLite fills the disposable file under the existing exclusive custody
 contract. It keeps rollback in memory while filling and restores standalone
 journaling before it validates through the same connection. The publisher
-checks the held file version through validation, hashing, and flush. Recovery
-of an interrupted stage checks the separately recorded allocation identity
-before it removes the file. A confirmed substitution fences publication.
-If the stage has no proof and the workspace has no other entries, retain it
-and retire the pre-publication intent. Verify the predecessor before publishing
-again. Unknown companions retain the workspace and the intent. Existing readers
-can recover ordinary v2 intents. Adopt-local cleanup applies the same custody
-checks. The orderly drain retains
+checks the held file version through validation, hashing, and flush. After an
+interruption before the stage reaches the ready phase, only the published
+predecessor has a durable content witness. Verify that predecessor before
+retiring the staging intent. Keep the workspace, including any older SQLite
+journal or substituted leaf, for inspection. The local service log names the
+workspace for the owner. A cancelled copy can retire its own unyielded stage
+while it still holds the exact allocation and can take the name-change gate.
+Adopt-local retains interrupted workspaces. The ready phase keeps its existing
+content-based v2 recovery.
+The orderly drain retains
 its existing exclusion. An external sidecar keeps its domain lock and held
 placement checks. It leaves the KB generation untouched. An identity-changing
 scope requires an advancing guard. An existing all-domain exclusive owner can

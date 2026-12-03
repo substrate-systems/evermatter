@@ -1,5 +1,6 @@
 """Cached preview operations and real replica handoff share one lifetime."""
 
+import json
 import os
 import shutil
 import sqlite3
@@ -182,13 +183,25 @@ def test_replica_link_fences_writes_during_catalogue_warm_without_staging(runtim
     assert path.is_symlink() is (topology == "symlink")
 
 
-def test_replica_verification_retries_after_the_inventory_gate_without_holding_writes(runtime, monkeypatch):
+@pytest.mark.parametrize("phase", [None, "staging", "ready"])
+def test_replica_verification_fences_foreign_bytes_while_the_inventory_holds_the_gate(runtime, monkeypatch, phase):
     _create(runtime)
     manager = runtime.manager
     token = manager._fencing_token
     assert manager._publish_collection_store(token, deadline=time.monotonic() + 10) is not None
     path = replica.replica_path(runtime.root)
     original = path.read_bytes()
+    if phase is not None:
+        with (
+            manager._store_publication_window(token, patience=1),
+            runtime._publication_writer(token, borrow_cached=True) as writer,
+        ):
+            publisher = replica._Publisher(runtime.root, writer, lambda: True, time.monotonic() + 10, None)
+            with publisher.bound():
+                pending = publisher.begin()
+                if phase == "ready":
+                    pending.update(phase=phase, sha256="1" * 64, **publisher.identity)
+                    publisher.bookkeeping({schema.META_PENDING_REPLICA_PUBLICATION: json.dumps(pending)})
     monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: float("inf"))
     monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
     monkeypatch.setattr(store_runtime, "_BUSY_RETRY_SECONDS", 0)
@@ -204,16 +217,127 @@ def test_replica_verification_retries_after_the_inventory_gate_without_holding_w
         with manager.reserved_identity_guard(
             runtime.root, domains={replica._DESCRIPTOR}, exclusive=True, allow_domain_reads=True,
         ):
-            publisher.submit(runtime._publisher.tick).result(timeout=5)
+            with pytest.raises(connection.CollectionStoreError, match="unexpected replica target"):
+                publisher.submit(runtime._publisher.tick).result(timeout=5)
             assert path.read_bytes() == foreign
             assert runtime._handle is handle
             with preview_store(runtime.root, runtime) as writer:
-                saved = writer.append_record(CID, item={"title": "During scan"}, item_key=KEY, why="capture")
-            assert saved["outcome"] == "committed"
+                with pytest.raises(connection.CollectionStoreError, match="COLLECTION_STORE_DIVERGED"):
+                    writer.append_record(CID, item={"title": "Refused"}, item_key=KEY, why="capture")
 
-        with pytest.raises(connection.CollectionStoreError, match="unexpected replica target"):
+    assert path.read_bytes() == foreign
+    assert not list(path.parent.glob(".foreign-*"))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows pins the managed root during verification")
+@pytest.mark.parametrize("boundary", ["digest", "directory", "absence"])
+def test_replica_verification_rejects_a_displaced_managed_root(runtime, monkeypatch, boundary):
+    _create(runtime)
+    manager = runtime.manager
+    token = manager._fencing_token
+    assert manager._publish_collection_store(token, deadline=time.monotonic() + 10) is not None
+    path = replica.replica_path(runtime.root)
+    original = path.read_bytes()
+    monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: float("inf"))
+    monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
+    monkeypatch.setattr("exomem.writer_lease.active_manager", lambda: manager)
+    runtime.record_admission(token)
+    runtime._publisher.tick()
+    path.write_bytes(original + b"\0")
+    managed_root = path.parent.parent
+    displaced = runtime.root / "displaced"
+    if boundary == "digest":
+        read_digest = replica.snapshot._file_sha256
+
+        def replace_before_digest_acceptance(descriptor, progress):
+            found = read_digest(descriptor, progress)
+            managed_root.rename(displaced)
+            path.parent.mkdir(parents=True)
+            path.write_bytes(original)
+            return found
+
+        monkeypatch.setattr(replica.snapshot, "_file_sha256", replace_before_digest_acceptance)
+    else:
+        with held_fs.acquire(runtime.root).require() as filesystem:
+            filesystem_type = type(filesystem)
+        open_parent = filesystem_type.parent
+        replica_directory = path.parent.relative_to(runtime.root).as_posix()
+
+        def observe_other_tree(filesystem, relative, **options):
+            if relative != replica_directory or options:
+                return open_parent(filesystem, relative, **options)
+            managed_root.rename(displaced)
+            managed_root.mkdir()
+            if boundary == "directory":
+                path.parent.mkdir()
+                path.write_bytes(original + b"\0")
+            try:
+                return open_parent(filesystem, relative, **options)
+            finally:
+                managed_root.rename(runtime.root / "other-tree")
+                displaced.rename(managed_root)
+                path.write_bytes(original)
+
+        monkeypatch.setattr(filesystem_type, "parent", observe_other_tree)
+    with ThreadPoolExecutor(max_workers=1) as publisher:
+        with manager.reserved_identity_guard(
+            runtime.root, domains={replica._DESCRIPTOR}, exclusive=True, allow_domain_reads=True,
+        ):
             publisher.submit(runtime._publisher.tick).result(timeout=5)
-    assert [file.read_bytes() for file in path.parent.glob(".foreign-*")] == [foreign]
+    assert runtime._meta(schema.META_REPLICA_DIVERGENCE) == [None]
+    assert path.read_bytes() == original
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows pins the replica directory during verification")
+def test_replica_verification_checks_a_ready_aside_in_the_held_replica_directory(runtime, monkeypatch):
+    _create(runtime)
+    manager = runtime.manager
+    token = manager._fencing_token
+    assert manager._publish_collection_store(token, deadline=time.monotonic() + 10) is not None
+    target = replica.replica_path(runtime.root)
+    predecessor = target.read_bytes()
+    monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: float("inf"))
+    monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
+    monkeypatch.setattr("exomem.writer_lease.active_manager", lambda: manager)
+    runtime.record_admission(token)
+    runtime._publisher.tick()
+    with (
+        manager._store_publication_window(token, patience=1),
+        runtime._publication_writer(token, borrow_cached=True) as writer,
+    ):
+        publisher = replica._Publisher(runtime.root, writer, lambda: True, time.monotonic() + 10, None)
+        with publisher.bound():
+            pending = publisher.begin()
+            pending.update(phase="ready", sha256="1" * 64, **publisher.identity)
+            publisher.bookkeeping({schema.META_PENDING_REPLICA_PUBLICATION: json.dumps(pending)})
+    workspace = target.parent / pending["workspace_leaf"]
+    aside = workspace / f".exomem-collection-replica-aside-{pending['token']}"
+    target.rename(aside)
+    with held_fs.acquire(runtime.root).require() as filesystem:
+        filesystem_type = type(filesystem)
+    open_parent = filesystem_type.parent
+    workspace_relative = workspace.relative_to(runtime.root).as_posix()
+    displaced = target.parent.with_name("displaced-collections")
+
+    def observe_missing_workspace(filesystem, relative, **options):
+        if relative != workspace_relative or options:
+            return open_parent(filesystem, relative, **options)
+        target.parent.rename(displaced)
+        target.parent.mkdir()
+        try:
+            return open_parent(filesystem, relative, **options)
+        finally:
+            target.parent.rmdir()
+            displaced.rename(target.parent)
+
+    monkeypatch.setattr(filesystem_type, "parent", observe_missing_workspace)
+    with ThreadPoolExecutor(max_workers=1) as publisher:
+        with manager.reserved_identity_guard(
+            runtime.root, domains={replica._DESCRIPTOR}, exclusive=True, allow_domain_reads=True,
+        ):
+            publisher.submit(runtime._publisher.tick).result(timeout=5)
+    assert runtime._meta(schema.META_REPLICA_DIVERGENCE) == [None]
+    assert aside.read_bytes() == predecessor
 
 
 def test_a_cached_handle_cannot_bypass_an_older_reader_ceiling_or_leak_a_borrower(runtime, monkeypatch):
