@@ -38,7 +38,15 @@ from exomem import (
 from exomem import vault as vault_module
 from exomem.collection_store import connection
 from exomem.governance.principal import owner_principal, request_scope
-from exomem.vault_store import commit_paths, mode, projector, read, resident_catalogue, write
+from exomem.vault_store import (
+    commit_paths,
+    derivation,
+    mode,
+    projector,
+    read,
+    resident_catalogue,
+    write,
+)
 
 stored, writer, served = read_write.stored, read_write.writer, write_path.served
 
@@ -225,6 +233,81 @@ def test_the_corpus_a_commit_advances_equals_a_build_from_nothing(warm, writer, 
         scoped.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
         cold = semantic_contract._build_corpus_context_with_census(warm)[0]
     assert dict(structural.unparsed_titles) == dict(cold.unparsed_titles)
+
+
+def test_a_derivation_batch_leaves_the_resident_corpus_current(warm, writer, monkeypatch):  # noqa: F811
+    """Defect that this guards: a corpus keyed on the store revision misses after every derivation batch,
+    though no page changed, so the next save walks the vault and reconciles every stored page on the
+    store thread. The corpus is keyed on the commit point, which derivation never moves."""
+    with monkeypatch.context() as scoped:
+        scoped.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
+        create(warm, "Probe page")
+    assert semantic_contract.advance_corpus_for_store_commit(warm)
+    point, start = write_path.canonical_point(warm), write_path.revision(warm)
+
+    derivation.drain(warm.resolve(), writer)
+
+    assert write_path.revision(warm) > start, "no derivation batch ran, so this proved nothing"
+    assert write_path.canonical_point(warm) == point
+    resident, walks = resident_build(warm, monkeypatch)
+    assert walks == 0, "a derivation batch sent the next reader to a walk of the vault"
+    assert resident.as_dict() == full_build(warm, monkeypatch).as_dict()
+
+
+def test_a_reader_advances_by_the_commit_record_when_no_hook_ran(warm, writer, monkeypatch):  # noqa: F811
+    """Defect that this guards: a commit whose hook has not run (its drain is behind) leaves the resident
+    corpus at an older point, and a save may not reconcile on the store thread, so every save would be
+    refused until the builder rebuilt the corpus. The reader advances by the paths that the record names."""
+    monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+    semantic_contract.build_corpus_context(warm)
+    page = f"{KB}/Notes/Recorded only.md"
+    with monkeypatch.context() as scoped:
+        scoped.setattr(find, "on_store_commit", lambda *_arguments, **_keywords: None)
+        write.commit(writer, read_write.put(page, b"---\ntitle: Recorded only\n---\n# Recorded only\n"))
+
+    resident, walks = resident_build(warm, monkeypatch)
+
+    assert walks == 0, "the reader walked the vault and reconciled every stored page"
+    assert resident.pages[page].title == "Recorded only"
+    assert resident.as_dict() == full_build(warm, monkeypatch).as_dict()
+
+
+def test_a_store_vaults_corpus_miss_names_the_store_proof_that_failed(warm, writer, monkeypatch):  # noqa: F811
+    """Defect that this guards: a store-mode vault never feeds the freshness registry, so every corpus miss
+    was logged as `registry_not_live`, and a cold cache, an unadvanced commit and an outside edit read alike."""
+
+    def reason():
+        return semantic_contract._event_miss_reason(
+            warm, semantic_contract._corpus_cache_key(warm), freshness.consumer_checkpoint(warm, "vault"),
+            relation_registry.core_registry(), semantic_language_registry.core_registry(),
+        )
+
+    semantic_contract.reset_corpus_context_cache()
+    assert reason() == "cache_cold"
+    semantic_contract.build_corpus_context(warm)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(find, "on_store_commit", lambda *_arguments, **_keywords: None)
+        write.commit(writer, read_write.put(f"{KB}/Notes/Unadvanced.md", b"# Unadvanced\n"))
+    assert reason() == "store_changed"
+    semantic_contract.build_corpus_context(warm)
+    keep_file(warm, "Reference/Manual.md", "---\ntitle: The renamed handbook\n---\n# The renamed handbook\n")
+    assert reason() == "unowned_files_changed"
+
+
+def test_a_reader_patches_an_outside_edit_to_a_file_the_store_does_not_own(warm, monkeypatch):  # noqa: F811
+    """Defect that this guards: an outside edit to a file that the store does not own, which no commit
+    names yet, fails the disk proof; a save may not reconcile on the store thread, so every save would
+    be refused until the builder rebuilt the corpus. The reader patches the file by the page delta."""
+    monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+    semantic_contract.build_corpus_context(warm)
+    page = "Reference/Manual.md"
+    keep_file(warm, page, "---\ntitle: The renamed handbook\n---\n# The renamed handbook\n")
+
+    resident, walks = resident_build(warm, monkeypatch)
+
+    assert walks == 0, "the reader walked the vault and reconciled every stored page"
+    assert resident.pages[page].title == "The renamed handbook"
+    assert resident.as_dict() == full_build(warm, monkeypatch).as_dict()
 
 
 def test_the_writers_resolver_equals_one_built_from_the_store_and_one_from_the_drained_disk(

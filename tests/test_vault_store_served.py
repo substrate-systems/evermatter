@@ -888,20 +888,29 @@ def test_a_committed_save_keeps_a_content_free_outcome_when_its_store_stops_serv
                     with db:
                         db.execute("DELETE FROM store_meta WHERE key = ?", (capability.DISABLED_KEY,))
 
-        monkeypatch.setattr(server, "read_write_terminal", after_leaf)
-        reply = call(stored, "remember", **QUOKKA, slug=slug)
+        # An unkeyed save as the MCP surface sends it: its retry scope makes a repeat a replay.
+        unkeyed = {**QUOKKA, "slug": slug, "implicit_idempotency_scope": "terminal-cut-session"}
+        with monkeypatch.context() as cut_terminal:
+            cut_terminal.setattr(server, "read_write_terminal", after_leaf)
+            reply = call(stored, "remember", **unkeyed)
+        retried = call(stored, "remember", **unkeyed) if cause == "store_disabled" else None
 
     assert reply == {
         "committed": True,
         "request_id": reply["request_id"],
         "withheld": {"state": "unavailable", "reason": cause},
     }
-    assert reply["request_id"] and filters == []
+    # The cut save's own result never reached the filter; only the replay of the retry did.
+    assert reply["request_id"] and [result.get("replayed") for result in filters] == [True] * (retried is not None)
     ((path,),) = store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md")
     assert path not in json.dumps(reply)
     with server.manager.idempotency._connect(read_only=True) as db:
         rows = db.execute("SELECT request_id, reason FROM terminal_withheld").fetchall()
     assert rows == [(reply["request_id"], cause)]
+    if retried is not None:
+        # The retry of a cut save replays it: one page, and advice marked as withheld.
+        assert retried["replayed"] is True and retried["path"] == path
+        assert retried["sync"] == {"state": "unavailable", "reason": cause}
 
 
 def test_a_keyed_store_records_replay_keeps_the_row_label_through_the_worker_filter(stored, monkeypatch):

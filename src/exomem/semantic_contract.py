@@ -4291,19 +4291,36 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
     return StoreCorpusBuild(context, census, f"{language.schema_version}:{language.content_hash}")
 
 
-def advance_corpus_for_store_commit(vault_root: Path) -> bool:
-    """Advance the resident census to a pinned canonical commit through its retained path history."""
+def advance_corpus_for_store_commit(vault_root: Path, *, for_reader: bool = False) -> bool:
+    """Advance the resident census to a pinned canonical commit through its retained path history.
+
+    A commit's hook reads the latest commit and leaves the files that the store does not own to the
+    next reader. A reader whose store-hit missed (``for_reader``) advances to its own pin, never past
+    it, and also patches each of those files that its walk finds changed, so that it pays a page delta
+    where it would otherwise reconcile every stored page (task 2.4). Any other change is left to the
+    builder: a delta over the limit, a lag past the record, or a changed registry, overlay or policy.
+    """
     from .vault_store import commit_paths, read
 
     if not corpus_context_cache_enabled():
         return False
     root = Path(vault_root)
     cache_key = _corpus_cache_key(root)
+    moved: tuple[str, ...] = ()
+    if for_reader:
+        # The walk runs before the update lock, so that a commit's hook never waits for it.
+        with _CORPUS_CONTEXT_CACHE_LOCK:
+            walked = _CORPUS_CONTEXT_CACHE.get(cache_key)
+        if walked is None or (found := _moved_unowned_pages(root, walked[0])) is None:
+            return False
+        moved = found
     with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
         with _CORPUS_CONTEXT_CACHE_LOCK:
             entry = _CORPUS_CONTEXT_CACHE.get(cache_key)
             language_hash = _CORPUS_CONTEXT_LANGUAGE_HASHES.get(cache_key)
         if entry is None or (point := _store_census_point(entry[0])) is None:
+            return False
+        if for_reader and entry is not walked:
             return False
         relation_definitions = relation_registry.core_registry()
         language = semantic_language_registry.core_registry()
@@ -4311,8 +4328,8 @@ def advance_corpus_for_store_commit(vault_root: Path) -> bool:
             entry[1].registry.core_version, entry[1].registry.extension_hash,
         ) != (relation_definitions.core_version, relation_definitions.extension_hash):
             return False
-        # A caller's preflight pin can predate the commit that invoked this hook.
-        with read.snapshot(root, join_request=False) as view, read.pinned(root, view):
+        # A commit's hook reads past its caller's preflight pin, which can predate the commit.
+        with read.snapshot(root, join_request=for_reader) as view, read.pinned(root, view):
             retained = commit_paths.since(view.connection, point)
             config = _config_census(root)
             if (
@@ -4322,7 +4339,11 @@ def advance_corpus_for_store_commit(vault_root: Path) -> bool:
             ):
                 return False
             _point, paths = retained
-            changed = tuple(sorted(rel for rel in paths if PurePosixPath(rel).suffix.casefold() == ".md"))
+            delta = {rel for rel in paths if PurePosixPath(rel).suffix.casefold() == ".md"}
+            delta.update(moved)
+            if len(delta) > _PAGE_DELTA_LIMIT:
+                return False
+            changed = tuple(sorted(delta))
             if changed:
                 context = _reconcile_markdown_delta(
                     root, entry[1], changed,
@@ -4352,6 +4373,19 @@ def advance_corpus_for_store_commit(vault_root: Path) -> bool:
             # files the store does not own. The next reader proves them (`_store_resident_entry`).
             _drop_corpus_caption_locked(cache_key)
     return True
+
+
+def _moved_unowned_pages(root: Path, census: tuple) -> tuple[str, ...] | None:
+    """The files that the store does not own whose walk entry differs from ``census``.
+
+    None when the walk cannot be trusted, or when a change is one that no page delta applies
+    (``_markdown_census_delta``). The walk costs a stat of each such file, as a store-hit's proof does.
+    """
+    disk = _disk_page_census(root)
+    if disk is None:
+        return None
+    walked = tuple((*(item for item in census if item[1] != "f"), *disk))
+    return _markdown_census_delta(census, walked)
 
 
 def _trim_corpus_cache_locked(keep: tuple[str, str]) -> None:
@@ -4843,20 +4877,27 @@ def _event_miss_reason(
     relation_definitions: relation_registry.RelationRegistry,
     language: semantic_language_registry.SemanticLanguageRegistry,
 ) -> str:
-    """Name why the event-hit proof failed, for the walk's log line; reads only."""
-    if checkpoint.triple is None:
-        return "registry_not_live"
+    """Name why the event-hit proof failed, for the walk's log line; reads only.
+
+    A store-mode vault is proved by the store, not by events, and its freshness registry is live only
+    after a warm-up seeds it, so its miss is named by the store proof that failed
+    (``_store_resident_entry``). Naming it by the registry called every such miss ``registry_not_live``.
+    """
+    store_mode = _store_census_owns(root) is not None
     with _CORPUS_CONTEXT_CACHE_LOCK:
         entry = _CORPUS_CONTEXT_CACHE.get(cache_key)
         caption = _CORPUS_CONTEXT_EVENT_CHECKPOINTS.get(cache_key)
         language_hash = _CORPUS_CONTEXT_LANGUAGE_HASHES.get(cache_key)
+    if not store_mode and checkpoint.triple is None:
+        return "registry_not_live"
     if entry is None:
         return "cache_cold"
-    if caption is None:
-        return "caption_none"
-    if caption != checkpoint:
-        bridge = freshness.delta_since(root, "vault", caption)
-        return "caption_behind_bridge_complete" if bridge.complete else "caption_behind_bridge_incomplete"
+    if not store_mode:
+        if caption is None:
+            return "caption_none"
+        if caption != checkpoint:
+            bridge = freshness.delta_since(root, "vault", caption)
+            return "caption_behind_bridge_complete" if bridge.complete else "caption_behind_bridge_incomplete"
     if language_hash != f"{language.schema_version}:{language.content_hash}":
         return "language_registry_changed"
     if (entry[1].registry.core_version, entry[1].registry.extension_hash) != (
@@ -4865,15 +4906,17 @@ def _event_miss_reason(
     ):
         return "relation_registry_changed"
     config = _config_census(root)
+    if config is None:
+        return "config_unreadable"
     recorded = _stored_config_census(entry[0])
-    if (
-        config is not None
-        and config != recorded
-        and _without_commit_point(config) == _without_commit_point(recorded)
-    ):
-        # A store commit, which no file event reports: the census walk names its pages.
+    if _without_commit_point(config) != _without_commit_point(recorded):
+        # An access policy, overlay or registry pass input moved: a rebuild by design.
+        return "config_changed"
+    if config != recorded:
+        # A store commit, which no file event reports, that no advance has reached.
         return "store_changed"
-    return "config_changed"
+    # Every input above holds, so in store mode the walk of the files that it does not own failed.
+    return "unowned_files_changed" if store_mode else "config_changed"
 
 
 def _record_store_thread_corpus_work(root: Path, counter: str) -> None:
@@ -4936,6 +4979,13 @@ def _build_corpus_context_with_census(
         store_entry = _store_resident_entry(
             root, cache_key, relation_definitions, language, writer_proof=writer_proof
         )
+        if (
+            store_entry is None
+            and runtime.worker_writes_enabled()
+            and _store_census_owns(root) is not None
+            and advance_corpus_for_store_commit(root, for_reader=True)
+        ):
+            store_entry = _store_resident_entry(root, cache_key, relation_definitions, language)
         if store_entry is not None:
             log.info(
                 "semantic corpus context store-hit pages=%d", len(store_entry[1].pages)

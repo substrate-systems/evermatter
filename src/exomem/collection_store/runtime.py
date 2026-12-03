@@ -1434,7 +1434,14 @@ def on_store_thread(vault_root) -> bool:
 
 
 def worker_writes_enabled() -> bool:
-    """Use the staged worker path when the save calls for it."""
+    """Whether a save takes the S1 path of ``keep-saves-off-the-store-thread``; off by default.
+
+    Every save reads ``EXOMEM_STORE_WRITE_WORKER`` again, so one process serves both arms. When it is
+    on, a store-mode save runs only its leaf on the store thread and filters its reply on the worker,
+    and a corpus build or reconcile on the store thread is refused and handed to the background
+    builder. Off restores those paths as they were. The commit counter, its path record and the
+    corpus key on it serve both arms, because one process holds one resident context.
+    """
     return os.environ.get("EXOMEM_STORE_WRITE_WORKER", "").strip().lower() in ("1", "true", "yes", "on")
 
 
