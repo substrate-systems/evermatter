@@ -1269,7 +1269,8 @@ def test_a_legacy_handoff_keeps_its_recovery_advice_while_exit_is_unknown(
     assert result.returncode != 0
     report = world.report()
     assert report["unit_state"] == "unknown"
-    assert report["next_step"].index("confirm that process group exited") < report["next_step"].index(remedy)
+    assert "confirm the worker and its owned descendants exited" in report["next_step"]
+    assert report["next_step"].index("leaving any retained standby running") < report["next_step"].index(remedy)
     assert report["next_step"].index(remedy) < report["next_step"].index(HANDOFF_RESUME)
 
 
