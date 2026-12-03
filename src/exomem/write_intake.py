@@ -523,6 +523,7 @@ def principal_record(principal: RequestPrincipal | None) -> dict[str, Any] | Non
 
 
 def restore_principal(record: Mapping[str, Any]) -> Any:
+    """The principal of a stored record. A replay restores it through `replay_scope` instead."""
     from .governance import principal as principal_module
 
     binding = record.get("client_binding")
@@ -1832,7 +1833,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
         if command is None:
             raise OpError("INTAKE_COMMAND_UNKNOWN", f"no command named {claim.command}",
                           "Send the save again through a current tool.")
-        principal = restore_principal(claim.principal)
+        principal = stack.enter_context(replay_scope(claim.principal))
         login = login_state(principal)
         if login is auth_sessions.OriginLogin.UNREADABLE:
             return (QUEUED, LOGIN_UNREADABLE)
@@ -1936,6 +1937,34 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
 @contextmanager
 def _nothing() -> Iterator[None]:
     yield
+
+
+_REPLAYED_LOGIN: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "exomem_replayed_login", default=None
+)
+
+
+@contextmanager
+def replay_scope(record: Mapping[str, Any]) -> Iterator[Any]:
+    """Restore a stored save's principal for its replay, with the login that its request proved.
+
+    A replay has no verifier, so `auth_sessions.current_receipt_family` finds no login family.
+    The record's `receipt_family` keeps the save on its login's connection
+    (`collection_store.runtime._request_connection`); a record from before receipt families has
+    none, so its replay keys on its origin session. The write intake's replay and the import filer
+    both restore through here, so neither restores without the binding. A context variable, not a
+    principal field: signed tokens and stored records carry `asdict(principal)`.
+    """
+    token = _REPLAYED_LOGIN.set(record.get("receipt_family"))
+    try:
+        yield restore_principal(record)
+    finally:
+        _REPLAYED_LOGIN.reset(token)
+
+
+def replayed_login() -> str | None:
+    """The login family of the save that this context replays, or None outside a replay."""
+    return _REPLAYED_LOGIN.get()
 
 
 @contextmanager
