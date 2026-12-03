@@ -23,7 +23,7 @@ import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -293,6 +293,9 @@ class Attempt:
     #: False for a row that records how a save ended and keeps no input: commit evidence proved it
     #: landed.
     keeps_input: bool = True
+    #: A crash or outcome-unknown row: it records how its save ended even past a cap, without its
+    #: input.
+    ending: bool = False
 
 
 def keep(vault_root: Path, attempt: Attempt, *, bound: float = WRITE_BOUND_SECONDS,
@@ -307,7 +310,11 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float = WRITE_BOUND_SECON
     size = len(encoded.encode("utf-8")) if encoded is not None else 0
     if size > write_intake.MAX_ARGUMENT_BYTES:
         _count_miss("too_large")
-        return Keeping(None, not_kept="too_large")
+        if not attempt.ending:
+            return Keeping(None, not_kept="too_large")
+        # An ending row records how its save ended even when its input cannot be kept.
+        dropped = keep(vault_root, replace(attempt, keeps_input=False), bound=bound, limits=limits)
+        return dropped if dropped.intake_id is None else replace(dropped, not_kept="too_large")
     limits = limits or Limits.configured()
     try:
         try:
@@ -398,7 +405,11 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
         full = _full(limits, scope_totals, cell_totals, size)
         if full is not None:
             _count_miss(full)
-            return Keeping(None, not_kept=full)
+            if not attempt.ending:
+                return Keeping(None, not_kept=full)
+            # A crash or outcome-unknown row still records how its save ended: past a cap it is
+            # written without its input, and the reply says so.
+            encoded, argument_digest = None, None
         intake_id = uuid.uuid4().hex
         collection, item = (tuple(attempt.target) + (None, None))[:2]
         write_intake._add_declaration_marker(conn)  # noqa: SLF001 - one seek; an upgraded store lacks the column
@@ -424,7 +435,7 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
             write_intake._add_titles(conn)  # noqa: SLF001
             conn.execute("INSERT INTO intake_titles (seq, title) VALUES (?, ?)", (seq, attempt.title))
         bump_sequence(conn)
-        return Keeping(intake_id, attempts=1)
+        return Keeping(intake_id, attempts=1, not_kept=full)
 
 
 def _key_text(value: Any) -> str | None:
@@ -706,7 +717,8 @@ def _settle_unknown(vault_root: Any, command: Any, leaf: Mapping[str, Any], erro
         refusal, state=write_intake.APPLIED if inferred else write_intake.FAILED,
         outcome={"inferred": True} if inferred else {"outcome_unknown": True},
     )
-    mark(error, keep(Path(vault_root), attempt), unconfirmed=captured.title or "the change", inferred=inferred)
+    keeping = keep(Path(vault_root), replace(attempt, ending=True))
+    mark(error, keeping, unconfirmed=captured.title or "the change", inferred=inferred)
 
 
 def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any]) -> None:
@@ -828,10 +840,18 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
         ref = write_intake.ref_for(keeping.intake_id)
         error.kept = {"ref": ref}  # type: ignore[attr-defined]
         found = f"{unconfirmed} appears to be there." if inferred else f"Check whether {unconfirmed} is there."
-        error.kept_fate = f"{found} Your input is kept as {ref}."  # type: ignore[attr-defined]
         error.kept_diagnostics = {  # type: ignore[attr-defined]
             "kept_state": "applied" if inferred else "outcome_unknown", "attempts": keeping.attempts,
         }
+        if keeping.not_kept is not None:
+            # Past a cap the row records how the save ended, without its input (`Attempt.ending`).
+            because = _NOT_KEPT_BECAUSE[keeping.not_kept]
+            error.kept_fate = (  # type: ignore[attr-defined]
+                f"{found} Your input was not kept, because {because}; this save is listed as "
+                f"{ref}.")
+            error.kept_diagnostics["not_kept"] = keeping.not_kept  # type: ignore[attr-defined]
+            return
+        error.kept_fate = f"{found} Your input is kept as {ref}."  # type: ignore[attr-defined]
         return
     if keeping.intake_id is not None:
         ref = write_intake.ref_for(keeping.intake_id)

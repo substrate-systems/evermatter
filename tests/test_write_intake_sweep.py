@@ -166,3 +166,20 @@ def test_a_claim_whose_save_still_runs_is_left_alone(vault: Path, monkeypatch) -
         save.join(30)
     assert _claims_holding_an_input() == 0
     assert _status(vault, collection) == "published"
+
+
+def test_past_a_full_cap_a_save_whose_process_died_is_listed_without_its_input(
+        vault: Path, monkeypatch) -> None:
+    """Defect: at a full cap the sweep wrote no row, so the claim kept the input on every pass
+    and no reader showed the save."""
+    monkeypatch.setenv("EXOMEM_KEPT_WRITE_MAX_BYTES", "1")
+    collection = _ledger_declaring_a_status(vault)
+    guards, _row_id = _record_a_draft_entry(vault, collection)
+    sent = _status_call(collection, "update", "published", **guards)
+    _save_and_die(vault, "canonical_commit_started", sent)
+
+    assert write_intake_sweep.sweep(vault) == 1
+
+    (row,) = _rows(vault)
+    assert (row["state"], row["arguments"]) == ("failed", None)
+    assert _claims_holding_an_input() == 0

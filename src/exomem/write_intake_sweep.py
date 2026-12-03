@@ -94,7 +94,8 @@ def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool) -> boo
     else:
         attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.FAILED,
                                      outcome={"swept": True, "outcome_unknown": True})
-    return write_intake_kept.keep(vault_root, attempt).intake_id is not None
+    # A crash row records how its save ended even past a cap, without its input (`Attempt.ending`).
+    return write_intake_kept.keep(vault_root, replace(attempt, ending=True)).intake_id is not None
 
 
 def _target_holds(vault_root: Path, captured: Any) -> bool:

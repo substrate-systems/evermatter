@@ -111,3 +111,16 @@ def test_an_input_that_cannot_be_kept_still_says_not_confirmed_and_never_invites
     )["error"]
     assert reply["message"].startswith("Not confirmed:") and "Send the save again" not in reply["message"]
     assert reply["kept"] == "unavailable"
+
+
+def test_past_a_full_cap_an_unconfirmed_save_is_listed_without_its_input(
+        vault: Path, monkeypatch) -> None:
+    """Defect: at a full cap a save whose outcome nobody knows left no row, so no review showed
+    it."""
+    monkeypatch.setenv("EXOMEM_KEPT_WRITE_MAX_BYTES", "1")
+    collection = _ledger_declaring_a_status(vault)
+    error = _keep(vault, _status_call(collection, "append", "published", slug="past-the-cap"))
+
+    (row,) = _rows(vault)
+    assert (row["state"], row["arguments"]) == ("failed", None)
+    assert "Your input was not kept" in error.kept_fate and error.kept["ref"] in error.kept_fate
