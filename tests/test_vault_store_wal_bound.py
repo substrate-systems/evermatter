@@ -153,3 +153,38 @@ def test_a_restarted_store_thread_clears_the_frames_that_the_stopped_one_reporte
         )
 
     assert cleared["oldest_pin"] is None
+
+
+def test_a_writer_retired_during_the_store_threads_wal_check_stays_open_for_its_read(stored, monkeypatch):
+    # An export, an admission or a stop's flush retires the writer from another thread. A close that
+    # lands while the store thread reads that writer's connection can crash the whole process.
+    from exomem.vault_store import wal_record
+
+    real, test_thread = wal_record.read, threading.get_ident()
+    reading, resume, outcome = threading.Event(), threading.Event(), {}
+
+    def paused_read(conn):
+        if threading.get_ident() == test_thread or reading.is_set():
+            return real(conn)
+        reading.set()
+        assert resume.wait(30)
+        try:
+            outcome["record"] = real(conn)
+        except Exception as error:
+            outcome["error"] = error
+            raise
+        return outcome["record"]
+
+    monkeypatch.setattr(wal_record, "read", paused_read)
+    with store_thread(stored):
+        server = runtime._SERVERS[stored.resolve()]
+        # A served request opens the writer, and the turn's WAL check reads its record first.
+        request = threading.Thread(target=server.call, args=(lambda: None,), daemon=True)
+        request.start()
+        assert reading.wait(30), "the store thread never read its WAL record"
+        server.runtime.retire_idle_handle()
+        resume.set()
+        request.join(30)
+        _until(lambda: outcome, "the store thread's read never finished")
+
+    assert "error" not in outcome, outcome.get("error")
