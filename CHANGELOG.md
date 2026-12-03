@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.224.0](https://github.com/substrate-systems/evermatter/compare/v0.223.0...v0.224.0) (2026-12-03)
+
+
+### Features
+
+* **vocabulary:** promoted entity types and categories act like shipped ones and revert in one call ([#3595](https://github.com/substrate-systems/evermatter/issues/3595)) ([b1f3335](https://github.com/substrate-systems/evermatter/commit/b1f3335f573c8f27c56fcffc43db13a2d120820a))
+
+
+### Bug Fixes
+
+* **vocabulary:** read deprecated dimensions ([#3663](https://github.com/substrate-systems/evermatter/issues/3663)) ([ecdb20f](https://github.com/substrate-systems/evermatter/commit/ecdb20f8c6bb34bdbaf058799a905f99ea664212))
+
 ## [0.223.0](https://github.com/substrate-systems/evermatter/compare/v0.222.0...v0.223.0) (2026-12-03)
 
 
