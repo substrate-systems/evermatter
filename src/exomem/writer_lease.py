@@ -3744,16 +3744,12 @@ class IdempotencyStore:
         """Inspect an original mutation without taking over its execution or reconciling it."""
         now = self.clock()
         threshold = now - origin.expires_after
-        deadline = time.monotonic() + _FOREGROUND_CLAIM_READ_SECONDS
-        with self._connect(timeout=_FOREGROUND_CLAIM_READ_SECONDS, read_only=True) as conn:
-            conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 100)
-            row = conn.execute(
-                "SELECT digest, state, CASE WHEN state IN ('completed', 'committed_failure') "
-                "AND updated_at <= ? THEN result END, updated_at "
-                "FROM mutations WHERE key = ?", (threshold, origin.key),
-            ).fetchone()
-        if time.monotonic() >= deadline:
-            raise TimeoutError("the original mutation claim could not be checked in time")
+        row = self._foreground_row(
+            "SELECT digest, state, CASE WHEN state IN ('completed', 'committed_failure') "
+            "AND updated_at <= ? THEN result END, updated_at "
+            "FROM mutations WHERE key = ?", (threshold, origin.key),
+            subject="the original mutation claim",
+        )
         if row is None:
             return False
         if row[0] != origin.digest:
@@ -3763,21 +3759,29 @@ class IdempotencyStore:
         return not self._expired_row(row, now, origin.expires_after)
 
     def holds_refusal(self, scope: str, receipt: str, generation: int) -> bool:
-        """Whether a queued save's attempt under this exact replay identity left its retained refusal.
+        """Whether a queued save's attempt under this replay identity left a retained refusal.
 
-        A bounded read-only lookup: it never waits on this store's writer, so the intake may ask while
-        it holds its own write lock.
+        The intake may ask while it holds its own write lock, because the lookup never waits on
+        this store's writer.
         """
+        return self._foreground_row(
+            "SELECT 1 FROM mutations WHERE state = 'refused' AND refusal_scope = ? "
+            "AND refusal_receipt = ? AND refusal_generation = ? LIMIT 1",
+            (scope, receipt, generation),
+            subject="the retained refusal",
+        ) is not None
+
+    def _foreground_row(
+        self, sql: str, parameters: tuple[Any, ...], *, subject: str,
+    ) -> tuple[Any, ...] | None:
+        """One row read without the writer and within the foreground claim allowance."""
         deadline = time.monotonic() + _FOREGROUND_CLAIM_READ_SECONDS
         with self._connect(timeout=_FOREGROUND_CLAIM_READ_SECONDS, read_only=True) as conn:
             conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 100)
-            row = conn.execute(
-                "SELECT 1 FROM mutations WHERE state = 'refused' AND refusal_scope = ? AND refusal_receipt = ? "
-                "AND refusal_generation = ? LIMIT 1", (scope, receipt, generation),
-            ).fetchone()
+            row = conn.execute(sql, parameters).fetchone()
         if time.monotonic() >= deadline:
-            raise TimeoutError("the retained refusal could not be checked in time")
-        return row is not None
+            raise TimeoutError(f"{subject} could not be checked in time")
+        return row
 
     def _validate_existing_runtime_paths(self) -> None:
         """Reject attacker-controlled SQLite/pickle paths before opening them."""
