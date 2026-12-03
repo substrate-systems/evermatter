@@ -75,7 +75,12 @@ In a store-mode vault, a save SHALL advance a resident corpus context by applyin
 
 ### Requirement: No Corpus Build Or Reconcile Runs On The Store Thread
 
-A corpus build or reconcile SHALL run only on the background builder, which reads in bounded snapshots, then re-reads changed pages in bounded rounds. Work on the store thread that needs a context that is not current SHALL be refused at once with retryable `MUTATION_WARMING` and `committed: false`, and SHALL wake the builder. A save on its worker SHALL join the builder's build for at most its answer budget and MUST NOT own the build. Applying a page delta within the limit is not a build.
+While the corpus cache is on, a corpus build or reconcile SHALL run only on the background builder, which reads in bounded snapshots and re-reads changed pages in bounded rounds. Store-thread work that needs a context that is not current SHALL be refused at once with retryable `MUTATION_WARMING` and `committed: false`, and SHALL wake the builder. A save on its worker SHALL join the builder's build for at most its answer budget and MUST NOT own it. A page delta within the limit is not a build.
+
+#### Scenario: The corpus cache is turned off
+
+- **WHEN** the corpus cache is turned off and a save needs a corpus context on the store thread
+- **THEN** the store thread builds the context and the save is not refused with `MUTATION_WARMING`
 
 #### Scenario: Store-thread work meets a context that is not current
 
