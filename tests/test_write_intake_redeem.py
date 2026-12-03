@@ -26,10 +26,12 @@ from test_write_intake import managers as managers  # noqa: F401 - the fixture, 
 from test_write_no_loss import _command, _mcp, _mcp_call
 
 from exomem import (
+    collection_refs,
     write_intake,
     write_intake_access,
     write_intake_redeem,
     write_intake_sweep,
+    write_intake_target,
     writer_lease,
 )
 from exomem import write_intake_kept as kept
@@ -64,6 +66,189 @@ def _kept_record(vault: Path, monkeypatch) -> tuple[object, str]:
 
 def _redeem(ref: str, overrides: dict) -> dict:
     return {"operation": "review.redeem_save", "arguments": {"ref": ref, "overrides": overrides}}
+
+
+def _add_ledger_row(mcp, *, slug="quarterly-note") -> dict:
+    return _mcp_call(mcp, "add_record", {
+        "collection": LEDGER_COLLECTION_PATH, "item": ledger_item(slug=slug), "why": "Log an entry",
+    })
+
+
+def _ledger_edit(record: str, count: int) -> dict:
+    return {
+        "collection": LEDGER_COLLECTION_PATH, "record": record,
+        "changes": {"word_count": count}, "why": "Correct the count",
+    }
+
+
+def _keep_ledger_edit(mcp, record: str) -> str:
+    reply = _mcp_call(mcp, "edit_record", {
+        **_ledger_edit(record, 60), "options": {"colour": "green"},
+    })
+    return reply["error"]["kept"]["ref"]
+
+
+def _ledger_rows(mcp) -> dict:
+    reply = _mcp_call(mcp, "query_records", {"collection": LEDGER_COLLECTION_PATH})
+    return {row["slug"]: row for row in reply["rows"]}
+
+
+@pytest.mark.parametrize("override_version", [False, True])
+def test_a_redeem_cannot_replace_the_newer_values_of_its_kept_record(
+    vault: Path, monkeypatch, override_version: bool,
+) -> None:
+    """The stale refusal must show current values, and an override cannot move its guard."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    added = _add_ledger_row(mcp)
+    ref = _keep_ledger_edit(mcp, added["id"])
+    newer = _mcp_call(mcp, "edit_record", _ledger_edit(added["id"], 50))
+    overrides = {"options": None, **({"record": newer["id"]} if override_version else {})}
+
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))["error"]
+
+    assert error["code"] == "KEPT_SAVE_TARGET_CHANGED"
+    assert error["kept"]["ref"] == ref
+    assert error["kept"]["current_values"] == {"word_count": 50}
+    assert "retry" not in error
+    assert _ledger_rows(mcp)["quarterly-note"]["id"] == newer["id"]
+    assert _rows(vault) == [("kept", 1, 1)]
+
+
+@pytest.mark.parametrize("spell_id_as_json", [False, True])
+def test_a_redeem_applies_an_edit_to_its_unchanged_record(
+    vault: Path, monkeypatch, spell_id_as_json: bool,
+) -> None:
+    """The JSON form of the same version must bind as that version, and either form can land."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    added = _add_ledger_row(mcp)
+    ref = _keep_ledger_edit(mcp, added["id"])
+    overrides = {"options": None}
+    if spell_id_as_json:
+        row = _ledger_rows(mcp)["quarterly-note"]
+        overrides["record"] = json.dumps({
+            "record_id": row["record_id"], collection_refs.ITEM_VERSION_COLUMN: row["item_version"],
+        })
+
+    saved = _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))
+
+    assert saved["redeemed"] == {"ref": ref, "state": "applied"}
+    assert _ledger_rows(mcp)["quarterly-note"]["word_count"] == 60
+    assert _rows(vault) == [("applied", 1, 0)]
+
+
+@pytest.mark.parametrize("read_failed", [False, True])
+def test_a_record_key_redeem_requires_the_version_seen_when_the_edit_was_kept(
+    vault: Path, monkeypatch, read_failed: bool,
+) -> None:
+    """A new id cannot authorize an edit kept without a version or kept on an older version."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    added = _add_ledger_row(mcp)
+    record_key = _ledger_rows(mcp)["quarterly-note"]["record_id"]
+
+    def unreadable(*_args, **_kwargs):
+        raise OSError("the keep-time read failed")
+
+    with monkeypatch.context() as patch:
+        if read_failed:
+            patch.setattr(write_intake_target, "find_row", unreadable)
+        ref = _keep_ledger_edit(mcp, record_key)
+    current = added if read_failed else _mcp_call(mcp, "edit_record", _ledger_edit(added["id"], 50))
+    count = 42 if read_failed else 50
+
+    overrides = {"record": current["id"], "options": None}
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))["error"]
+
+    assert error["code"] == "KEPT_SAVE_TARGET_CHANGED"
+    assert error["kept"]["current_values"] == {"word_count": count}
+    assert _ledger_rows(mcp)["quarterly-note"]["id"] == current["id"]
+    assert _rows(vault) == [("kept", 1, 1)]
+
+
+def test_a_record_key_redeem_only_applies_after_the_caller_supplies_the_recorded_id(
+    vault: Path, monkeypatch,
+) -> None:
+    """The redeem must not upgrade a key to a version on the caller's behalf."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    added = _add_ledger_row(mcp)
+    record_key = _ledger_rows(mcp)["quarterly-note"]["record_id"]
+    ref = _keep_ledger_edit(mcp, record_key)
+
+    refused = _mcp_call(mcp, "manage_memory", _redeem(ref, {"options": None}))
+    assert refused["error"]["kept"]["ref"] == ref
+    assert _ledger_rows(mcp)["quarterly-note"]["id"] == added["id"]
+
+    saved = _mcp_call(mcp, "manage_memory", _redeem(ref, {"record": added["id"], "options": None}))
+
+    assert saved["redeemed"] == {"ref": ref, "state": "applied"}
+    assert _ledger_rows(mcp)["quarterly-note"]["word_count"] == 60
+    assert _rows(vault) == [("applied", 2, 0)]
+
+
+def test_a_redeem_on_another_record_runs_a_new_edit_and_leaves_the_original_kept(
+    vault: Path, monkeypatch,
+) -> None:
+    """Editing a second row must not close the kept edit for the first row."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    first = _add_ledger_row(mcp)
+    second = _add_ledger_row(mcp, slug="another-note")
+    ref = _keep_ledger_edit(mcp, first["id"])
+
+    saved = _mcp_call(mcp, "manage_memory", _redeem(ref, {"record": second["id"], "options": None}))
+
+    assert saved["redeemed"] == {"ref": ref, "state": "kept"}
+    rows = _ledger_rows(mcp)
+    assert rows["quarterly-note"]["id"] == first["id"]
+    assert rows["another-note"]["word_count"] == 60
+    assert _rows(vault) == [("kept", 1, 1)]
+
+
+def test_a_redeem_cannot_choose_another_record_when_the_kept_target_was_unreadable(
+    vault: Path, monkeypatch,
+) -> None:
+    """An unknown old target must not authorize dispatch against an unverified new target."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    first = _add_ledger_row(mcp)
+    second = _add_ledger_row(mcp, slug="another-note")
+    with monkeypatch.context() as patch:
+        patch.setattr(write_intake_target, "key", lambda *_args, **_kwargs: None)
+        ref = _keep_ledger_edit(mcp, first["id"])
+
+    overrides = {"record": second["id"], "options": None}
+    refused = _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))
+
+    assert refused["error"]["kept"]["ref"] == ref
+    rows = _ledger_rows(mcp)
+    assert rows["quarterly-note"]["id"] == first["id"]
+    assert rows["another-note"]["id"] == second["id"]
+    assert _rows(vault) == [("kept", 1, 1)]
+
+
+def test_a_changed_record_redeem_omits_a_value_blocked_by_egress(vault: Path, monkeypatch) -> None:
+    """Current values in the kept attachment must go through the error egress filter."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    original = _add_ledger_row(mcp)
+    sent = _ledger_edit(original["id"], 60)
+    sent["changes"]["exact_text"] = "Corrected description"
+    refused = _mcp_call(mcp, "edit_record", {**sent, "options": {"colour": "green"}})
+    ref = refused["error"]["kept"]["ref"]
+    secret = "Authorization: Bearer " + "T3st" * 8
+    newer = _ledger_edit(original["id"], 50)
+    newer["changes"]["exact_text"] = secret
+    assert _mcp_call(mcp, "edit_record", newer)["outcome"] == "committed"
+
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, {"options": None}))["error"]
+
+    assert error["code"] == "KEPT_SAVE_TARGET_CHANGED"
+    assert error["kept"]["current_values"] == {"word_count": 50}
+    assert error["kept"]["withheld_fields"] == ["exact_text"]
+    assert secret not in json.dumps(error)
 
 
 def test_a_kept_record_redeemed_with_its_fix_is_saved_once_and_closes_its_entry(

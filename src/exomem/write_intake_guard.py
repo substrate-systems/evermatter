@@ -1,0 +1,302 @@
+"""The version a kept edit was refused on, and the redeem that holds it to that version.
+
+OpenSpec keep-every-write-attempt, design decision 11. A kept `update` records the guard values
+that its call sent or bound, and, for a call that named its row by a key alone, the version that
+one read of its row finds (`recorded`). Its redeem resolves the merged call's row (`hold`):
+
+- On the same row it writes the recorded guard into the leaf call, so the leaf's own guard runs
+  inside the commit, and it refuses overrides that state another version of that row.
+- On another row it is a new edit of that row, and the kept row stays.
+- A row that changed since it was kept, or whose version was never read while the row exists,
+  gets its current values instead of a write (`changed`).
+
+Every guard path, its reading and what it replaces come from the operation entry's `guard`
+(`operation_entries.GuardPath`), so no command has a branch of its own here.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from . import collection_refs, operation_entries, structured_collections
+from .cli_ops import OpError
+
+log = logging.getLogger(__name__)
+CHANGED_CODE = "KEPT_SAVE_TARGET_CHANGED"
+
+
+def supports(custody: operation_entries.Custody | None) -> bool:
+    """Whether the operation has the collection row binder that implements these guards."""
+    return custody is not None and custody.profile is not None and any(
+        guard.reading == "item_ref" for guard in custody.guard
+    )
+
+
+def _name(guard: operation_entries.GuardPath) -> str:
+    return ".".join(guard.path)
+
+
+def _versioned(value: str, profile: str | None) -> str:
+    """A stated version as the versioned row id: JSON text of a key and version reads as that id."""
+    return collection_refs.row_reference(value, profile=profile) if profile else value
+
+
+def recorded(vault_root: Any, custody: operation_entries.Custody,
+             leaf: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The guard values that a kept `update` is held to; None where it stated and found none.
+
+    A value the call sent is recorded as sent; a versioned id or its JSON text as the versioned id.
+    A call that named its row by a key alone stated no version, so the version one read of its row
+    finds is recorded, only to check the redeem's overrides. Raises where that read fails.
+    """
+    if not supports(custody):
+        return None
+    values: dict[str, Any] = {}
+    for guard in custody.guard:
+        value = operation_entries._value_at(leaf, guard.path)  # noqa: SLF001
+        if value is None:
+            continue
+        if guard.reading == "item_ref":
+            if operation_entries._states_version(value):  # noqa: SLF001 - a key states none
+                return {_name(guard): _versioned(value, custody.profile)}
+            continue
+        values[_name(guard)] = value
+    if values or not custody.names_row_by_key_alone(leaf):
+        return values or None
+    current = _current(vault_root, custody, leaf, ())
+    item_ref = next(guard for guard in custody.guard if guard.reading == "item_ref")
+    return {_name(item_ref): current.id} if current is not None else None
+
+
+@dataclass(frozen=True, slots=True)
+class Current:
+    """A row as its caller may read it now: its versioned id and the fields a kept save sets."""
+
+    id: str
+    values: dict[str, Any]
+    #: The fields that the read decision withheld from this caller, named with no value.
+    withheld: list[str]
+
+
+def _current(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
+             fields: tuple[str, ...]) -> Current | None:
+    """One read of the row that `leaf` names, by the profile's own query; None where it is absent.
+
+    If the field projection is refused, ask for the readable projection and keep only the fields
+    requested. The query handles field and row permissions before returning any values.
+    """
+    from . import write_intake_target
+
+    if custody.profile is None:
+        return None
+    try:
+        row = write_intake_target.find_row(vault_root, custody, leaf,
+                                           [collection_refs.ITEM_VERSION_COLUMN, *fields])
+    except structured_collections.CollectionError as error:
+        if not fields or error.code != "INVALID_RECORD_QUERY_FIELD":
+            raise
+        row = write_intake_target.find_row(vault_root, custody, leaf, None)
+    if row is None:
+        return None
+    item_id = collection_refs.row_id(custody.profile, row)
+    if item_id is None:
+        raise OpError("ITEM_SCAN_INCOMPLETE", "Evermatter could not read the target row's version.")
+    values = {field: row[field] for field in fields if field in row}
+    return Current(item_id, values, [field for field in fields if field not in row])
+
+
+def _fields(custody: operation_entries.Custody, leaf: Mapping[str, Any]) -> tuple[str, ...]:
+    """The fields that the save sets, which its changed reply shows."""
+    sent = leaf.get(custody.values) if custody.values else None
+    return tuple(str(field) for field in sent) if isinstance(sent, Mapping) else ()
+
+
+class TargetChanged(OpError):
+    """A redeem's row changed after it was kept: it shows the current values and writes nothing."""
+
+
+def changed(vault_root: Any, kept: Kept, current: Current | None) -> TargetChanged:
+    """The redeem's reply when its row changed after it was kept.
+
+    It replaces the leaf's own stale refusal, so it carries no retry with the current id: a redeem
+    with that id states another version, which is refused the same way. The current values ride
+    with the kept reference, where every surface's reply carries them.
+    """
+    from .governance.egress import postfilter_error
+
+    values = current.values if current is not None else {}
+    withheld = current.withheld if current is not None else []
+    availability = "Its current values are below." if current else "Current values are unavailable."
+    error = TargetChanged(
+        CHANGED_CODE,
+        f"{kept.title or 'The row'} changed after this save was kept. {availability} "
+        "Send a new edit with the values you still want.",
+        "Send a new edit with the values you still want.",
+        details={"committed": False, "current_values": values},
+    )
+    # The standard error filter scans details. Release only exact values in the kept attachment.
+    postfilter_error("triage_memory", error, vault_root)
+    released = error.details.pop("current_values")
+    visible = {field: value for field, value in values.items()
+               if isinstance(released, Mapping) and field in released and released[field] == value}
+    error.kept = {  # type: ignore[attr-defined]
+        "ref": kept.ref,
+        "current_values": visible,
+        "withheld_fields": [*withheld, *(field for field in values if field not in visible)],
+    }
+    error.kept_fate = (  # type: ignore[attr-defined]
+        f"This save stays kept as {kept.ref}; a new edit of the row replaces it.")
+    error.kept_diagnostics = {  # type: ignore[attr-defined]
+        "kept_state": "kept", "attempts": kept.attempts,
+    }
+    return error
+
+
+@dataclass(frozen=True, slots=True)
+class Kept:
+    """The kept row's identity, target and recorded guard."""
+
+    ref: str
+    title: str | None
+    attempts: int
+    #: The row's target key as it was kept (`write_intake_target.Key`), or None.
+    target: tuple[str | None, str | None] | None
+    #: The recorded guard values (`recorded`), or None where none was recorded.
+    guard: Mapping[str, Any] | None
+    #: The refused call's leaf fields, before the redeem's overrides.
+    original: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class Held:
+    """The leaf call a redeem dispatches, and whether it edits the kept row's own row."""
+
+    leaf: dict[str, Any]
+    same_row: bool
+    #: The versioned id that the recorded guard holds the redeem to, read again after a refusal.
+    holds: str | None = None
+
+
+def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
+         kept: Kept) -> Held:
+    """Hold a redeem's merged leaf call to the version its row was kept on.
+
+    Raises the changed reply where the merged call states another version of the same row, or
+    where no version was recorded and the row exists. Reads the row only for those replies.
+    """
+    from . import write_intake_target
+
+    target = write_intake_target.key(vault_root, custody, leaf)
+    if kept.target is None or None in kept.target or target is None or target[1] is None:
+        raise changed(vault_root, kept, None)
+    # The leaf reads the same collection even if a title or a path is rebound before dispatch.
+    leaf = {**leaf, "collection": target[0]}
+    if target != kept.target:
+        # Another row: a new edit of it, under the version or guards that the merged call states.
+        return Held(leaf, False)
+    guards = kept.guard or {}
+    # A missing read cannot give a redeem a version, even if the row is absent on this read.
+    if not guards or _states_another_version(custody, leaf, guards):
+        fields = _fields(custody, kept.original)
+        raise changed(vault_root, kept, _current(vault_root, custody, leaf, fields))
+    holds = next((guards.get(_name(g)) for g in custody.guard if g.reading == "item_ref"), None)
+    if custody.names_row_by_key_alone(kept.original):
+        # A key states no version, so none is written: a merged call with no row id meets the
+        # key refusal again. A row id that it states replaces the key beside it.
+        return Held(_named_by_id(custody, leaf), True, holds)
+    return Held(_written(custody, leaf, guards), True, holds)
+
+
+def _named_by_id(custody: operation_entries.Custody, leaf: Mapping[str, Any]) -> dict[str, Any]:
+    """`leaf` without the arguments that a stated row id replaces, as a direct call is sent."""
+    named = _copy(leaf)
+    for guard in custody.guard:
+        value = operation_entries._value_at(leaf, guard.path)  # noqa: SLF001
+        if guard.reading == "item_ref" and operation_entries._states_version(value):  # noqa: SLF001
+            for replaced in guard.replaces:
+                _remove(named, (*guard.path[:-1], replaced))
+    return named
+
+
+def _states_another_version(custody: operation_entries.Custody, leaf: Mapping[str, Any],
+                            guards: Mapping[str, Any]) -> bool:
+    """Whether the merged call states a version of its row other than the recorded one."""
+    for guard in custody.guard:
+        name = _name(guard)
+        value = operation_entries._value_at(leaf, guard.path)  # noqa: SLF001
+        if value is None:
+            continue
+        if guard.reading == "item_ref":
+            if not operation_entries._states_version(value):  # noqa: SLF001 - a key states none
+                continue
+            value = _versioned(value, custody.profile)
+        if name not in guards or value != guards[name]:
+            return True
+    return False
+
+
+def _written(custody: operation_entries.Custody, leaf: Mapping[str, Any],
+             guards: Mapping[str, Any]) -> dict[str, Any]:
+    """`leaf` with the recorded guard written into its declared paths.
+
+    The recorded explicit guards win over a row id: a leaf refuses an id beside them, and they
+    hold the same version. Each written path removes the arguments that it replaces.
+    """
+    written = _copy(leaf)
+    explicit = [g for g in custody.guard if g.reading != "item_ref" and _name(g) in guards]
+    item_refs = [g for g in custody.guard if g.reading == "item_ref" and _name(g) in guards]
+    chosen = explicit or item_refs
+    if explicit:
+        for guard in custody.guard:
+            if guard.reading == "item_ref":
+                _remove(written, guard.path)
+    for guard in chosen:
+        for replaced in guard.replaces:
+            _remove(written, (*guard.path[:-1], replaced))
+        _put(written, guard.path, guards[_name(guard)])
+    return written
+
+
+def _copy(value: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: _copy(item) if isinstance(item, Mapping) else item for key, item in value.items()}
+
+
+def _parent(arguments: dict[str, Any], path: tuple[str, ...]) -> dict[str, Any] | None:
+    for part in path[:-1]:
+        child = arguments.get(part)
+        if not isinstance(child, dict):
+            return None
+        arguments = child
+    return arguments
+
+
+def _remove(arguments: dict[str, Any], path: tuple[str, ...]) -> None:
+    parent = _parent(arguments, path)
+    if parent is not None:
+        parent.pop(path[-1], None)
+
+
+def _put(arguments: dict[str, Any], path: tuple[str, ...], value: Any) -> None:
+    parent = _parent(arguments, path)
+    if parent is not None:
+        parent[path[-1]] = value
+
+
+def has_changed(vault_root: Any, custody: operation_entries.Custody, held: Held, kept: Kept,
+                error: Exception) -> TargetChanged | None:
+    """After a refused same-row redeem, the changed reply when its row has another version now."""
+    code = getattr(error, "code", None)
+    # These are the row binder and record writer's stale codes. Busy and authority refusals stand.
+    if held.holds is None or code not in (collection_refs.ROW_STALE, "STALE_RECORD"):
+        return None
+    try:
+        current = _current(vault_root, custody, held.leaf, _fields(custody, kept.original))
+    except Exception:  # noqa: BLE001 - a failed read cannot reveal any current values
+        log.debug("a stale redeem could not read the target", exc_info=True)
+        current = None
+    if code == collection_refs.ROW_STALE or (current is not None and current.id != held.holds):
+        return changed(vault_root, kept, current)
+    return None

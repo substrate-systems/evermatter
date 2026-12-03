@@ -21,6 +21,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, Literal
 
 from . import collection_profiles, collection_refs, memory_refs, operation_entries, page_ids
+from .cli_ops import OpError
 
 log = logging.getLogger(__name__)
 
@@ -68,7 +69,7 @@ def _row_key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[
     selector = named.get("collection")
     if not isinstance(selector, str) or not selector:
         return None
-    kind, value = _named_row(named)
+    kind, value = _named_row(named, custody.profile or "")
     if kind == "key":
         head: str | None = page_ids.part_head(value)
     elif kind == "item_id":
@@ -112,24 +113,51 @@ def _check(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[st
     sent = leaf.get(custody.values)
     if not isinstance(sent, Mapping) or not sent:
         return "unknown"
-    named = dict(zip((path[0] for path in custody.target), custody.target_values(leaf), strict=True))
-    collection, is_row = named.get("collection"), _row_matcher(named)
-    if not isinstance(collection, str) or is_row is None:
-        return "unknown"
-    column = collection_profiles.profile_for(custody.profile).item_id_property
     wanted = [str(field) for field in sent]
+    row = find_row(vault_root, custody, leaf, wanted)
+    if row is None:
+        return "unknown"
+    return "match" if all(row.get(field) == sent[field] for field in wanted) else "unknown"
+
+
+def find_row(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
+             columns: list[str] | None) -> Mapping[str, Any] | None:
+    """The row that `leaf` names, read with its key column and `columns` by the profile's own query.
+
+    None where no readable row matches. An incomplete read or ambiguous match raises, as the row
+    binder does. With no projection, the query returns only the fields the caller may read.
+    """
+    if custody.profile is None:
+        return None
+    named = dict(zip((path[0] for path in custody.target), custody.target_values(leaf), strict=True))
+    collection, is_row = named.get("collection"), _row_matcher(named, custody.profile)
+    if not isinstance(collection, str) or is_row is None:
+        return None
+    column = collection_profiles.profile_for(custody.profile).item_id_property
     query = _query(vault_root, custody.profile)
+    projection = None if columns is None else list(dict.fromkeys((column, *columns)))
+    limit = collection_refs._SCAN_LIMIT  # noqa: SLF001 - the page size used by bind_item
+    found = None
     continuation: str | None = None
     for _ in range(collection_refs._MAX_SCAN_PAGES):  # noqa: SLF001 - the one scan bound `bind_item` uses
-        reply = query(collection=collection, columns=[column, *wanted], limit=collection_refs._SCAN_LIMIT,  # noqa: SLF001
+        reply = query(collection=collection, columns=projection, limit=limit,
                       continuation=continuation)
-        for row in reply.get("rows", ()):
+        rows = reply.get("rows")
+        if reply.get("withheld") or not isinstance(rows, (list, tuple)):
+            break
+        for row in rows:
             if isinstance(row, Mapping) and isinstance(row.get(column), str) and is_row(row[column]):
-                return "match" if all(row.get(field) == sent[field] for field in wanted) else "unknown"
+                if found is not None:
+                    raise OpError(
+                        "AMBIGUOUS_ITEM", "The id names more than one row of this collection."
+                    )
+                found = row
         continuation = reply.get("continuation")
         if not continuation:
+            if not reply.get("truncated"):
+                return found
             break
-    return "unknown"
+    raise OpError("ITEM_SCAN_INCOMPLETE", "Evermatter could not finish reading the target row.")
 
 
 def _query(vault_root: Any, profile: str) -> Callable[..., Mapping[str, Any]]:
@@ -141,9 +169,9 @@ def _query(vault_root: Any, profile: str) -> Callable[..., Mapping[str, Any]]:
     return lambda **kw: record_memory.record_memory(vault_root, "query", **kw)
 
 
-def _row_matcher(named: Mapping[str, Any]) -> Callable[[str], bool] | None:
+def _row_matcher(named: Mapping[str, Any], profile: str) -> Callable[[str], bool] | None:
     """Whether a row's key is the one the save named: by its key argument, else its id's head."""
-    kind, value = _named_row(named)
+    kind, value = _named_row(named, profile)
     if kind == "key":
         return lambda row_key: row_key == value
     if kind == "item_id":
@@ -152,17 +180,21 @@ def _row_matcher(named: Mapping[str, Any]) -> Callable[[str], bool] | None:
     return None
 
 
-def _named_row(named: Mapping[str, Any]) -> tuple[Literal["key", "item_id", None], str]:
-    """How the save names its row: by its key argument, else by its versioned id, else not at all.
+def _named_row(
+    named: Mapping[str, Any], profile: str,
+) -> tuple[Literal["key", "item_id", None], str]:
+    """How the save names its row: as a row reference or an explicit key.
 
     The custody target of a row save is its collection, its versioned id and its key argument (`item_key` or
     `plan_id`), so any other string among them is the key.
     """
+    item_id = named.get("item_id")
+    if isinstance(item_id, str) and item_id:
+        reference = collection_refs.row_reference(item_id, profile=profile)
+        key = memory_refs.normalize_id(reference)
+        return ("item_id", reference) if key is None else ("key", key)
     key = next((value for name, value in named.items()
                 if name not in ("collection", "item_id") and isinstance(value, str) and value), None)
     if key is not None:
         return "key", key
-    item_id = named.get("item_id")
-    if isinstance(item_id, str) and item_id:
-        return "item_id", item_id
     return None, ""

@@ -75,7 +75,14 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
 
     Its outcome ends its row.
     """
-    from . import context_refs, write_intake, writer_lease
+    from . import (
+        commands,
+        context_refs,
+        write_intake,
+        write_intake_guard,
+        write_intake_kept,
+        writer_lease,
+    )
     from .governance.principal import current_principal
 
     if overrides is not None and not isinstance(overrides, Mapping):
@@ -101,14 +108,40 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     taken = _take(vault_root, intake_id, claim, principal)
     if not isinstance(taken, _Taken):
         return taken
+    held = None
+    kept = None
     try:
         command, injected, leaf = _merged_call(vault_root, taken, overrides or {})
+        custody = commands.save_custody(command, leaf)
+        original_leaf = write_intake_kept._leaf_of(  # noqa: SLF001 - as the keep-time read uses it
+            taken.command, taken.arguments, taken.form, taken.tool,
+        )
+        original = (commands.save_custody(command, original_leaf)
+                    if original_leaf is not None else None)
+        if original != custody and (
+            write_intake_guard.supports(original) or write_intake_guard.supports(custody)
+        ):
+            raise OpError(
+                "INVALID_ARGUMENT", "Overrides must keep the original collection edit operation."
+            )
+        if custody is not None and write_intake_guard.supports(custody):
+            kept = write_intake_guard.Kept(
+                ref, taken.title, taken.attempts, taken.target, taken.guard, original_leaf or {},
+            )
+            held = write_intake_guard.hold(vault_root, custody, leaf, kept)
+            leaf = held.leaf
+    except write_intake_guard.TargetChanged:
+        _release(vault_root, intake_id, claim, taken.state)
+        raise
     except Exception as error:  # noqa: BLE001 - re-raised; nothing was dispatched
         # The row is kept as it was, with this refusal.
         _end(vault_root, intake_id, claim, _returned(error))
         raise _kept(error, intake_id, taken) from None
-    # The merged call queues nothing and keeps no row of its own.
-    running = Running(Path(vault_root), intake_id, claim)
+    same_row = held is None or held.same_row
+    if not same_row:
+        _release(vault_root, intake_id, claim, taken.state)
+    # Neither edit queues or keeps a new row. Only a same-row edit's claim can settle the old row.
+    running = Running(Path(vault_root), intake_id, claim if same_row else None)
     token = write_intake._REDEEM.set(running)  # noqa: SLF001
     try:
         # The merged call resolves this row's pinned files, and no others, past the scope check.
@@ -121,7 +154,18 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                 **leaf,
             )
     except Exception as error:
+        if not same_row:
+            raise
         if _uncommitted(error):
+            if held is not None and custody is not None and kept is not None:
+                try:
+                    changed = write_intake_guard.has_changed(vault_root, custody, held, kept, error)
+                except Exception:
+                    _release(vault_root, intake_id, claim, taken.state)
+                    raise
+                if changed is not None:
+                    _release(vault_root, intake_id, claim, taken.state)
+                    raise changed from None
             _end(vault_root, intake_id, claim, _returned(error))
             raise _kept(error, intake_id, taken) from None
         # A committed or unknown outcome, or a fault past the dispatch: only the owner settles it
@@ -130,6 +174,10 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         raise
     finally:
         write_intake._REDEEM.reset(token)  # noqa: SLF001
+    if not same_row:
+        if isinstance(result, Mapping):
+            return {**result, "redeemed": {"ref": ref, "state": taken.state}}
+        return result
     if isinstance(result, Mapping):
         result = {
             **result,
@@ -147,12 +195,17 @@ class _Taken:
     """A kept row that this redeem moved to `redeeming`, with what its merged call needs."""
 
     def __init__(self, row: Mapping[str, Any]) -> None:
+        self.state = str(row["state"])
         self.command = str(row["command"])
         self.form = row["argument_form"] or "leaf"
         self.arguments = json.loads(row["arguments"])
         self.tool = (json.loads(row["surface"]) if row["surface"] else {}).get("tool")
         self.attempts = int(row["attempt_count"] or 0)
         self.fill = row["redeem_fill"]
+        self.title = row["title"]
+        self.target = (row["target_collection"], row["target_item"])
+        guard = json.loads(row["resolved_guard"]) if row["resolved_guard"] else None
+        self.guard = guard if isinstance(guard, Mapping) else None
         self.scope = row["scope"]
         self.pins = write_intake_pins.pinned_ids(row["file_states"])
         self.saved = write_intake_pins.saved_before(row["file_states"])
@@ -212,10 +265,14 @@ def _take(
             row = None
             if owns(conn, intake_id, caller):
                 unresolved = write_intake_access.unresolved_effect_sql()
+                titled = write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
+                title = ("(SELECT title FROM intake_titles WHERE intake_titles.seq = intake.seq)"
+                         if titled else "NULL")
                 row = conn.execute(
                     "SELECT state, command, arguments, argument_form, surface, attempt_count, "
-                    "redeem_key, redeem_fill, outcome, kept_custody, target_item, scope, "
-                    "file_states, "
+                    "redeem_key, redeem_fill, outcome, kept_custody, target_collection, "
+                    "target_item, "
+                    f"scope, file_states, resolved_guard, {title} AS title, "
                     f"{unresolved} AS unresolved "
                     "FROM intake WHERE id = ?",
                     (intake_id,),
@@ -514,13 +571,14 @@ def _swept_unknown() -> _Ending:
     return state, code, error, {"swept": True, "outcome_unknown": True}
 
 
-def _release(vault_root: Path, intake_id: str, claim: str | None) -> None:
-    """Return a redeem that never ran to `kept`, as it was before the redeem took it."""
+def _release(vault_root: Path, intake_id: str, claim: str | None, state: str | None = None) -> None:
+    """Give up the redeem's claim on the row, preserving its previous state where known."""
     from . import write_intake, write_intake_kept
 
+    returned = state or write_intake_kept.KEPT
     with write_intake._write(vault_root) as conn:  # noqa: SLF001
         conn.execute(
             "UPDATE intake SET state = ?, redeem_key = NULL, owner_attempt = NULL, "
             "owner_phase = NULL, updated_at = ? WHERE id = ? AND state = ? AND redeem_key IS ?",
-            (write_intake_kept.KEPT, time.time(), intake_id, write_intake_kept.REDEEMING, claim),
+            (returned, time.time(), intake_id, write_intake_kept.REDEEMING, claim),
         )
