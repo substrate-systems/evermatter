@@ -54,6 +54,7 @@ In a store-mode vault, a save SHALL advance a resident corpus context by applyin
 #### Scenario: Attachments do not count toward the limit
 
 - **WHEN** one commit records more attachments than the page-delta limit and no page
+- **AND** at most 1024 audit rows follow the context's point
 - **THEN** the context advances without a rebuild
 
 #### Scenario: Derivation moved the revision and no commit landed
@@ -81,6 +82,12 @@ A corpus build or reconcile SHALL run only on the background builder, which read
 - **WHEN** work on the store thread needs a corpus context that is cold or behind by more than the limit
 - **THEN** it is refused with `MUTATION_WARMING` and `committed: false`
 - **AND** no build or reconcile starts on the store thread, and the builder wakes
+
+#### Scenario: A non-owned file changes during a build
+
+- **WHEN** a Markdown file that the store does not own changes or goes after the builder walked the files
+- **THEN** the builder still publishes
+- **AND** the next reader's disk proof finds the file and patches it by the page delta
 
 #### Scenario: A keyed save on its worker meets a cold context
 
