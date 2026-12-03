@@ -1,5 +1,6 @@
 """Use the serving cell's prepared recipient, bound to an exact gateway proof."""
 
+import asyncio
 import hashlib
 import os
 import shutil
@@ -7,18 +8,27 @@ import time
 import uuid
 from types import SimpleNamespace
 
+import httpx
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from starlette.applications import Starlette
 from test_cloud_upload_bridge import CELL_ID, LOGIN_A, TOKEN, _cell_with_keys, _run, _sign
 
 from exomem import cloud_import_job, cloud_origin
+from exomem.cloud_import_registration import (
+    REGISTRATION_PATH,
+    ImportRegistrationTarget,
+    protected_import_registration_route,
+    registration_request,
+)
 from exomem.cloud_import_reply import (
     REPLY_AUDIENCE,
     ImportReplyRegistration,
     ServingImportRegistration,
     _pod_key,
 )
+from exomem.cloud_worker_identity import BoundWorker
 
 POD_UID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
 BINDING_ID = "c799d139-d8ba-4f2d-9261-7cae6e39682e"
@@ -122,3 +132,63 @@ def test_a_restarted_serving_process_reopens_the_pod_reply_key(tmp_path):
 
     assert restarted.public_key().public_bytes_raw() == first.public_key().public_bytes_raw()
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_registration_waits_for_the_independent_mount_authority():
+    executor = "https://executor.example.test"
+    worker = BoundWorker("synthetic-cell", "serving", str(uuid.uuid4()), "cell-0", POD_UID)
+    target = ImportRegistrationTarget(CELL_ID, BINDING_ID, worker)
+    expires = int(time.time()) + 600
+    token = jwt.encode({"exp": expires}, "fixture-only-token-accepted-by-fake-api", algorithm="HS256")
+    key = Ed25519PrivateKey.generate()
+    mount_current = False
+    persisted = []
+
+    def token_review(_request):
+        return httpx.Response(200, json={"status": {
+            "authenticated": True,
+            "audiences": [executor],
+            "user": {
+                "username": "system:serviceaccount:synthetic-cell:serving",
+                "uid": worker.service_account_uid,
+                "extra": {
+                    "authentication.kubernetes.io/pod-name": [worker.pod_name],
+                    "authentication.kubernetes.io/pod-uid": [POD_UID],
+                },
+            },
+        }})
+
+    async def lookup(pod_uid):
+        return target if pod_uid == POD_UID else None
+
+    async def check_mount(candidate):
+        assert candidate == target
+        return mount_current
+
+    async def store(candidate, material):
+        persisted.append((candidate, material.expires_at))
+        return {"registration_id": REGISTRATION_ID}
+
+    async def scenario():
+        nonlocal mount_current
+        async with httpx.AsyncClient(
+            base_url="https://kubernetes.example.test", transport=httpx.MockTransport(token_review)
+        ) as api:
+            app = Starlette(routes=[protected_import_registration_route(
+                api=api, audience=executor, target_for_pod=lookup,
+                mount_is_current=check_mount, store_key=store, concurrency=2,
+            )])
+            request = registration_request(key, pod_uid=POD_UID, token=token.encode("ascii"))
+            headers = {"Authorization": f"Bearer {token}"}
+            async with httpx.AsyncClient(base_url=executor, transport=httpx.ASGITransport(app=app)) as client:
+                waiting = await client.post(REGISTRATION_PATH, json=request, headers=headers)
+                assert waiting.status_code == 503
+                assert persisted == []
+
+                mount_current = True
+                registered = await client.post(REGISTRATION_PATH, json=request, headers=headers)
+                assert registered.status_code == 200
+                assert registered.json() == {"registration_id": REGISTRATION_ID}
+                assert persisted == [(target, expires)]
+
+    asyncio.run(scenario())
