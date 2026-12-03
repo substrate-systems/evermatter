@@ -339,11 +339,12 @@ class Attempt:
     scope: str
     error_code: str
     error: Mapping[str, Any]
-    #: The target key (`write_intake_target.Key`); None reads it from the arguments when the row
-    #: is written.
+    #: The resend lookup key. None derives it from the arguments when the row is written.
     target: tuple[str | None, str | None] | None = None
     #: The guard values an `update` row is held to, read with its target.
     guard: Mapping[str, Any] | None = None
+    #: The guard's canonical target where its binder uses a different key from the resend lookup.
+    resolved_target: tuple[str, str] | None = None
     claim_key: str | None = None
     #: A reply names the row: it waits out the grace before the notice counts it.
     told: bool = True
@@ -384,8 +385,8 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float = WRITE_BOUND_SECON
     if attempt.target is None:
         # Read before any cap can drop the input, so a row written without it still has its key.
         key_deadline = started + bound * _KEY_SHARE
-        target, guard = _written_key(vault_root, attempt, key_deadline)
-        attempt = replace(attempt, target=target or (), guard=guard)
+        target, guard, resolved_target = _written_key(vault_root, attempt, key_deadline)
+        attempt = replace(attempt, target=target or (), guard=guard, resolved_target=resolved_target)
     encoded = write_intake._json(attempt.arguments) if attempt.keeps_input else None  # noqa: SLF001
     size = len(encoded.encode("utf-8")) if encoded is not None else 0
     if size > write_intake.MAX_ARGUMENT_BYTES:
@@ -552,9 +553,9 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
             "scope, target_collection, target_item, claim_key, told_at, kept_custody, write_attempt, outcome, "
             # A kept row never replays, so it cannot change a declaration before a later save does.
             "redeem_fill, declaration_change, file_states, pinned_bytes, links_until, "
-            "resolved_guard) "
+            "resolved_guard, resolved_target) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 1, ?, ?, ?, 0, "
-            "?, ?, ?, ?)",
+            "?, ?, ?, ?, ?)",
             (
                 intake_id, attempt.command, encoded, write_intake._json(dict(attempt.principal)),  # noqa: SLF001
                 write_intake._json(dict(attempt.surface)) if attempt.surface else None,  # noqa: SLF001
@@ -568,6 +569,7 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
                 attempt.pinned_bytes if pins else 0,
                 now + GRACE_SECONDS if names_link else None,
                 write_intake._json(dict(attempt.guard)) if attempt.guard else None,  # noqa: SLF001
+                write_intake._json(attempt.resolved_target) if attempt.resolved_target else None,  # noqa: SLF001
             ),
         ).lastrowid
         if attempt.title:
@@ -841,8 +843,10 @@ def _leaf_of(
 
 
 def _written_key(vault_root: Path, attempt: Attempt,
-                 deadline: float) -> tuple[tuple[str, str | None] | None, dict[str, Any] | None]:
-    """The target key and recorded guard of a row about to be written, read as its login reads them.
+                 deadline: float) -> tuple[
+                     tuple[str, str | None] | None, dict[str, Any] | None, tuple[str, str] | None
+                 ]:
+    """The resend key, recorded guard and separate canonical target, read as the row's login.
 
     Read here, not when the call starts, so a save that commits pays no collection read for them.
     The reads stop at `deadline`, as a bounded store read stops (`request_budget.ReadCheckpoint`).
@@ -868,19 +872,31 @@ def _written_key(vault_root: Path, attempt: Attempt,
         command = resolve_command(attempt.command, commands.product_commands_for("mcp"))
         custody = None if leaf is None or command is None else commands.save_custody(command, leaf)
         if custody is None:
-            return None, None
+            return None, None, None
         with request_scope(write_intake.restore_principal(attempt.principal)), \
                 request_budget.checking(check):
             if custody.binding == "relation_review":
                 proof = write_intake_relation.recorded(vault_root, leaf, dead_claim=attempt.claim_key is not None)
-                return write_intake_target.key(vault_root, custody, leaf, proof), proof
-            target = write_intake_target.key(vault_root, custody, leaf)
-            return target, write_intake_guard.recorded(vault_root, custody, leaf)
+                return write_intake_target.key(vault_root, custody, leaf, proof), proof, None
+            target = write_intake_target.key(vault_root, custody, leaf, for_resend=True)
+            if custody.binding is not None:
+                resolved, guard = write_intake_guard.bound_recorded(
+                    vault_root, custody, leaf, dead_claim=attempt.claim_key is not None,
+                )
+                return target, guard, resolved
+            resolved = None
+            if custody.profile is not None and custody.values is None:
+                row = write_intake_target.key(vault_root, custody, leaf)
+                if row is not None and row[1] is not None:
+                    resolved = row[0], row[1]
+                if resolved is None:
+                    return target, None, None
+            return target, write_intake_guard.recorded(vault_root, custody, leaf), resolved
     except request_budget.ReadBudgetExhausted:
         log.debug("a kept row's target was not read within its share of the kept write's bound")
     except Exception:  # noqa: BLE001 - a read failure still keeps the input
         log.debug("a kept row's target or guard could not be read", exc_info=True)
-    return target, None
+    return target, None, None
 
 
 def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any]) -> Capture | None:
@@ -1062,7 +1078,7 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
              "AND kept_custody = 1")
     values = (captured.scope, captured.command, argument_digest, KEPT)
     custody = save_custody(command, leaf)
-    target = None if custody is None else write_intake_target.key(vault_root, custody, leaf, result)
+    target = None if custody is None else write_intake_target.key(vault_root, custody, leaf, result, for_resend=True)
     # A settled `not_landed` row is `failed`; an outcome-unknown or crash row waits for the owner.
     same_target = ("target_collection = ? AND target_item = ? AND state IN (?, ?) AND scope = ? "
                    "AND superseded_at IS NULL AND kept_custody = 1 "

@@ -125,8 +125,12 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                 "INVALID_ARGUMENT", "Overrides must keep the original collection edit operation."
             )
         if custody is not None and write_intake_guard.supports(custody):
+            target = taken.resolved_target
+            if target is None and (custody.binding == "relation_review" or custody.values is not None):
+                # The resend index already holds the canonical key for these binders.
+                target = taken.target
             kept = write_intake_guard.Kept(
-                ref, taken.title, taken.attempts, taken.target, taken.guard, original_leaf or {},
+                ref, taken.title, taken.attempts, target, taken.guard, original_leaf or {},
             )
             held = write_intake_guard.hold(vault_root, custody, leaf, kept)
             leaf = held.leaf
@@ -204,6 +208,10 @@ class _Taken:
         self.fill = row["redeem_fill"]
         self.title = row["title"]
         self.target = (row["target_collection"], row["target_item"])
+        target = json.loads(row["resolved_target"]) if row["resolved_target"] else None
+        self.resolved_target = (target[0], target[1]) if (
+            isinstance(target, list) and len(target) == 2 and all(isinstance(part, str) for part in target)
+        ) else None
         guard = json.loads(row["resolved_guard"]) if row["resolved_guard"] else None
         self.guard = guard if isinstance(guard, Mapping) else None
         self.scope = row["scope"]
@@ -271,7 +279,7 @@ def _take(
                 row = conn.execute(
                     "SELECT state, command, arguments, argument_form, surface, attempt_count, "
                     "redeem_key, redeem_fill, outcome, kept_custody, target_collection, "
-                    "target_item, "
+                    "target_item, resolved_target, "
                     f"scope, file_states, resolved_guard, {title} AS title, "
                     f"{unresolved} AS unresolved "
                     "FROM intake WHERE id = ?",

@@ -5434,6 +5434,10 @@ def op_replace(
     }
     try:
         predecessor_hash = _replacement_predecessor_hash(vault_root, old_path)
+        if not validate_only:
+            from .write_intake_bound_target import remember_hash
+
+            remember_hash(vault_root, old_path, predecessor_hash)
         if validate_only:
             result = replace_module.replace(
                 vault_root,

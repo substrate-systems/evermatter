@@ -49,6 +49,7 @@ OPERATION_KIND = "operation.kind"
 #: id, `content_hash` a page's content hash, `as_sent` a guard the stored call holds, and `checked`
 #: one read of the target that the redeem compares just before it dispatches.
 GuardReading = Literal["item_ref", "content_hash", "as_sent", "checked"]
+TargetBinding = Literal["relation_review", "page", "predecessor", "observation", "collection", "source_correction"]
 #: What a covered write does to its target, which decides how its unknown outcome is checked.
 EffectKind = Literal["create", "append", "update"]
 
@@ -94,7 +95,7 @@ class Custody:
     #: The argument that holds the field values the save sets, for the target check of a row.
     values: str | None = None
     #: The guard's binder when its target is not a collection row.
-    binding: Literal["relation_review"] | None = None
+    binding: TargetBinding | None = None
 
     def __post_init__(self) -> None:
         if not self.target:
@@ -158,7 +159,7 @@ def custody_problems(label: str, custody: Custody | None) -> list[str]:
 
 
 def _custody(effect: EffectKind, *target: str, guard: tuple[GuardPath, ...] = (), profile: str | None = None,
-             values: str | None = None, binding: Literal["relation_review"] | None = None) -> Custody:
+             values: str | None = None, binding: TargetBinding | None = None) -> Custody:
     return Custody(effect, tuple(_path(field) for field in target), guard, profile, values, binding)
 
 
@@ -650,14 +651,14 @@ RECORDS = CommandOperations(
             # `item_id` stands for the key and both guards; the leaf asks for them when it is absent.
             ("collection", "why"),
             effect="write", destructive=True, outcome_verb="retracted",
-            custody=_custody("update", "collection", "item_id", "item_key", guard=_ITEM_GUARD),
+            custody=_custody("update", "collection", "item_id", "item_key", guard=_ITEM_GUARD, profile="records"),
         ),
         _entry(
             "bulk_upsert", CHANGE_RECORDS,
             ("collection", "rows", "why", "expected_container_hash", "source", "on_reject", "effective_at"),
             ("collection", "rows", "why", "expected_container_hash"),
             effect="write", destructive=True, outcome_verb="saved",
-            custody=_custody("update", "collection", guard=(
+            custody=_custody("update", "collection", binding="collection", profile="records", guard=(
                 _guard("expected_container_hash", "as_sent", required=True),
             )),
         ),
@@ -671,13 +672,13 @@ RECORDS = CommandOperations(
             "revise", CHANGE_RECORDS, _MANIFEST_REVISION_FIELDS, _MANIFEST_REVISION_FIELDS,
             effect="write", destructive=True, outcome_verb="updated",
 
-            custody=_custody("update", "collection", guard=_MANIFEST_GUARD),
+            custody=_custody("update", "collection", guard=_MANIFEST_GUARD, binding="collection", profile="records"),
         ),
         _entry(
             "rebaseline", CHANGE_RECORDS, _REBASELINE_FIELDS, _REBASELINE_FIELDS,
             effect="write", destructive=True, outcome_verb="updated",
 
-            custody=_custody("update", "collection", guard=_MANIFEST_GUARD),
+            custody=_custody("update", "collection", guard=_MANIFEST_GUARD, binding="collection", profile="records"),
         ),
         # A start replaces the values of rows it re-imports; cancelling a job removes nothing.
         _entry(
@@ -766,19 +767,19 @@ PLANS = CommandOperations(
             "triage", CHANGE_PLANS, (*_PLAN_ITEM_FIELDS, "transition"),
             (*_PLAN_ITEM_REQUIRED, "transition"), effect="write", destructive=True,
             outcome_verb="updated",
-            custody=_custody("update", "collection", "item_id", "plan_id", guard=_PLAN_ITEM_GUARD),
+            custody=_custody("update", "collection", "item_id", "plan_id", guard=_PLAN_ITEM_GUARD, profile="planning"),
         ),
         _entry(
             "revise", CHANGE_PLANS, _MANIFEST_REVISION_FIELDS, _MANIFEST_REVISION_FIELDS,
             effect="write", destructive=True, outcome_verb="updated",
 
-            custody=_custody("update", "collection", guard=_MANIFEST_GUARD),
+            custody=_custody("update", "collection", guard=_MANIFEST_GUARD, binding="collection", profile="planning"),
         ),
         _entry(
             "rebaseline", CHANGE_PLANS, _REBASELINE_FIELDS, _REBASELINE_FIELDS,
             effect="write", destructive=True, outcome_verb="updated",
 
-            custody=_custody("update", "collection", guard=_MANIFEST_GUARD),
+            custody=_custody("update", "collection", guard=_MANIFEST_GUARD, binding="collection", profile="planning"),
         ),
     ),
 )
@@ -948,14 +949,14 @@ _REMAINING = {
         _row("validate", "prepare_note", None, ("path",), kind="observation"),
         _row("add", "change_observations", None, ("path", "content", "category"), verb="saved", accepted_before_dispatch=True, custody=_custody("append", "path")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         _row("insert", "change_observations", None, ("path", "content", "category"), verb="saved", custody=_custody("append", "path")),  # nosemgrep: ep-word-set -- closed tool-schema field names.
-        _row("update", "change_observations", None, ("path",), destructive=True, verb="updated", custody=_custody("update", "path", "unit_ref", "unit", "id", guard=_UNIT_GUARD)),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
-        _row("remove", "change_observations", ("path", "unit", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason"), ("path",), destructive=True, verb="updated", custody=_custody("update", "path", "unit_ref", "unit", guard=_UNIT_GUARD)),  # nosemgrep: ep-word-set -- closed tool-schema field names.
+        _row("update", "change_observations", None, ("path",), destructive=True, verb="updated", custody=_custody("update", "path", "unit_ref", "unit", "id", guard=_UNIT_GUARD, binding="observation")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
+        _row("remove", "change_observations", ("path", "unit", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason"), ("path",), destructive=True, verb="updated", custody=_custody("update", "path", "unit_ref", "unit", guard=_UNIT_GUARD, binding="observation")),  # nosemgrep: ep-word-set -- closed tool-schema field names.
         _row("embed", "change_observations", ("path", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason"), ("path", "unit_ref"), verb="saved", custody=_custody("append", "path", "unit_ref")),  # nosemgrep: ep-word-set -- closed tool-schema field names.
-        _row("move", "change_observations", ("path", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason"), ("path", "unit_ref"), destructive=True, verb="moved", custody=_custody("update", "path", "unit_ref", guard=_UNIT_GUARD)),  # nosemgrep: ep-word-set -- closed tool-schema field names.
+        _row("move", "change_observations", ("path", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason"), ("path", "unit_ref"), destructive=True, verb="moved", custody=_custody("update", "path", "unit_ref", guard=_UNIT_GUARD, binding="observation")),  # nosemgrep: ep-word-set -- closed tool-schema field names.
         # A claim correction previews with validate_only, which reads like `validate`: it lands nothing and never queues.
-        _row("supersede", "change_observations", None, ("path",), constraints=(_literal("validate_only", False, True),), verb="saved", custody=_custody("update", "path", "unit_ref", "unit", "id", guard=_UNIT_GUARD)),
+        _row("supersede", "change_observations", None, ("path",), constraints=(_literal("validate_only", False, True),), verb="saved", custody=_custody("update", "path", "unit_ref", "unit", "id", guard=_UNIT_GUARD, binding="observation")),
         _row("supersede", "prepare_note", None, ("path",), kind="validate-supersede", constraints=(_literal("validate_only", True, implied=True),)),
-        _row("assess", "change_observations", None, ("path",), constraints=(_literal("validate_only", False, True),), destructive=True, verb="updated", custody=_custody("update", "path", "unit_ref", "unit", "id", guard=_UNIT_GUARD)),
+        _row("assess", "change_observations", None, ("path",), constraints=(_literal("validate_only", False, True),), destructive=True, verb="updated", custody=_custody("update", "path", "unit_ref", "unit", "id", guard=_UNIT_GUARD, binding="observation")),
         _row("assess", "prepare_note", None, ("path",), kind="validate-assess", constraints=(_literal("validate_only", True, implied=True),)),
     ), True),
     "manage_memory_file": ("operation", (
@@ -1029,15 +1030,15 @@ _SAVES_NOW = _literal("validate_only", False, True)
 SINGLETON_CUSTODY: Mapping[str, tuple[CustodyRow, ...]] = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its closed custody data.
     "remember": (CustodyRow((_SAVES_NOW,), _custody("create", "title")),),
     "edit_memory": (CustodyRow((_SAVES_NOW,), _custody(
-        "update", "path", guard=(_guard("operation.expected_hash", "content_hash"),),
+        "update", "path", binding="page", guard=(_guard("operation.expected_hash", "content_hash"),),
     )),),
     "replace_memory": (CustodyRow((_SAVES_NOW,), _custody(
-        "update", "old_path", guard=(_guard("old_path", "checked"),),
+        "update", "old_path", binding="predecessor", guard=(_guard("old_path", "checked"),),
     )),),
     # A correction replaces the Source it names, under the hash its caller read; any other capture adds one.
     "capture_source": (
         CustodyRow((_literal("correction", None, True),), _custody("create", "title", "url", "source_identity")),
-        CustodyRow((), _custody("update", "correction.supersedes", guard=(
+        CustodyRow((), _custody("update", "correction.supersedes", binding="source_correction", guard=(
             _guard("correction.expected_hash", "as_sent", required=True),
         ))),
     ),

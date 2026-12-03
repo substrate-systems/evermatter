@@ -21,7 +21,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from . import collection_refs, operation_entries, structured_collections
+from . import collection_refs, operation_entries, page_ids, structured_collections
 from .cli_ops import OpError
 
 log = logging.getLogger(__name__)
@@ -29,9 +29,9 @@ CHANGED_CODE = "KEPT_SAVE_TARGET_CHANGED"
 
 
 def supports(custody: operation_entries.Custody | None) -> bool:
-    """Whether this operation's collection or relation guard can be held through a redeem."""
+    """Whether this operation has an implemented guard binder."""
     return custody is not None and (
-        custody.binding == "relation_review" or custody.profile is not None and any(
+        custody.binding is not None or custody.profile is not None and any(
             guard.reading == "item_ref" for guard in custody.guard
         )
     )
@@ -133,7 +133,7 @@ def changed(vault_root: Any, kept: Kept, current: Current | None, *, unverified:
     withheld = current.withheld if current is not None else []
     availability = "Its current values are below." if current else "Current values are unavailable."
     reason = (
-        "Evermatter could not verify the retained relation or the target of this redeem."
+        "Evermatter could not verify the version or target of this kept save."
         if unverified else f"{kept.title or 'The row'} changed after this save was kept. {availability}"
     )
     error = TargetChanged(
@@ -196,6 +196,8 @@ def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
 
     if custody.binding == "relation_review":
         return _hold_relation(vault_root, custody, leaf, kept)
+    if custody.binding is not None:
+        return _hold_bound(vault_root, custody, leaf, kept)
     target = write_intake_target.key(vault_root, custody, leaf)
     if kept.target is None or None in kept.target or target is None or target[1] is None:
         raise changed(vault_root, kept, None)
@@ -215,6 +217,73 @@ def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
         # key refusal again. A row id that it states replaces the key beside it.
         return Held(_named_by_id(custody, leaf), True, holds)
     return Held(_written(custody, leaf, guards), True, holds)
+
+
+def bound_recorded(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
+                   *, dead_claim: bool) -> tuple[tuple[str, str] | None, dict[str, Any] | None]:
+    """Record explicit values and the snapshot used by the binder when the call named no version."""
+    from . import write_intake_bound_target
+
+    target = write_intake_bound_target.resolve(vault_root, custody, leaf)
+    if target is None:
+        return None, None
+    observed = write_intake_bound_target.seen_hash(vault_root, target.key[0])
+    known_hash = observed or (None if dead_claim else target.content_hash)
+    guards = {}
+    for spec in custody.guard:
+        value = operation_entries._value_at(leaf, spec.path)  # noqa: SLF001
+        if spec.reading == "checked":
+            value = known_hash
+        elif spec.reading == "content_hash":
+            if value is None or page_ids.is_page_id(value):
+                value = known_hash if value is None or known_hash and page_ids.guard_matches(value, known_hash) else None
+        elif value is None and _name(spec) == "expected_fingerprint" and target.unit is not None and not dead_claim:
+            value = target.unit.fingerprint
+        if value is not None:
+            guards[_name(spec)] = value
+    return target.key, guards or None
+
+
+def _hold_bound(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any], kept: Kept) -> Held:
+    """Compare a resolved target and hold the original values through the writer's guards."""
+    from . import cli_ops, write_intake_bound_target
+
+    try:
+        target = write_intake_bound_target.resolve(vault_root, custody, leaf)
+    except Exception as error:  # noqa: BLE001 - a failed read gives no authority or version for dispatch
+        log.debug("a kept save's target could not be verified", exc_info=True)
+        if cli_ops.leaf_contract_code(error) in ("STALE_UNIT_REFERENCE", "SOURCE_CORRECTION_STALE"):
+            raise changed(vault_root, kept, None) from None
+        raise changed(vault_root, kept, None, unverified=True) from None
+    guards = kept.guard or {}
+    if target is None or kept.target is None or None in kept.target or not guards:
+        raise changed(vault_root, kept, _bound_current(target, kept.original), unverified=True)
+    if any((spec.required or spec.reading in ("checked", "content_hash")) and _name(spec) not in guards
+           for spec in custody.guard):
+        raise changed(vault_root, kept, _bound_current(target, kept.original), unverified=True)
+    if target.key != kept.target:
+        if custody.target_values(leaf) == custody.target_values(kept.original):
+            raise changed(vault_root, kept, None)
+        return Held(target.leaf, False)
+    if _states_another_version(custody, leaf, guards) or any(
+        spec.reading in ("checked", "content_hash") and target.content_hash != guards[_name(spec)]
+        for spec in custody.guard
+    ) or target.unit is not None and guards.get("expected_fingerprint") != target.unit.fingerprint:
+        raise changed(vault_root, kept, _bound_current(target, kept.original))
+    return Held(_written(custody, target.leaf, guards), True)
+
+
+def _bound_current(target: Any, leaf: Mapping[str, Any]) -> Current | None:
+    """The observation fields a caller set, from the exact unit read that proved their target."""
+    from . import observe_memory
+
+    if target is None or target.unit is None:
+        return None
+    unit = target.unit
+    fields = observe_memory._REQUEST_ARGUMENTS  # noqa: SLF001 - the editable observation fields
+    projection = unit.to_dict()
+    values = {name: projection[name] for name in fields if leaf.get(name) is not None and name in projection}
+    return Current(str(unit.unit_ref), values, [])
 
 
 def _hold_relation(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any], kept: Kept) -> Held:
@@ -265,6 +334,8 @@ def _states_another_version(custody: operation_entries.Custody, leaf: Mapping[st
                             guards: Mapping[str, Any]) -> bool:
     """Whether the merged call states a version of its row other than the recorded one."""
     for guard in custody.guard:
+        if guard.reading == "checked":
+            continue  # The field is a locator. Its version is compared separately.
         name = _name(guard)
         value = operation_entries._value_at(leaf, guard.path)  # noqa: SLF001
         if value is None:
@@ -273,6 +344,12 @@ def _states_another_version(custody: operation_entries.Custody, leaf: Mapping[st
             if not operation_entries._states_version(value):  # noqa: SLF001 - a key states none
                 continue
             value = _versioned(value, custody.profile)
+        if guard.reading == "content_hash" and page_ids.is_page_id(value) and isinstance(guards.get(name), str):
+            try:
+                if page_ids.guard_matches(value, guards[name]):
+                    continue
+            except ValueError:
+                return True
         if name not in guards or value != guards[name]:
             return True
     return False
@@ -286,7 +363,7 @@ def _written(custody: operation_entries.Custody, leaf: Mapping[str, Any],
     hold the same version. Each written path removes the arguments that it replaces.
     """
     written = _copy(leaf)
-    explicit = [g for g in custody.guard if g.reading != "item_ref" and _name(g) in guards]
+    explicit = [g for g in custody.guard if g.reading not in ("item_ref", "checked") and _name(g) in guards]
     item_refs = [g for g in custody.guard if g.reading == "item_ref" and _name(g) in guards]
     chosen = explicit or item_refs
     if explicit:
@@ -332,6 +409,15 @@ def has_changed(vault_root: Any, custody: operation_entries.Custody, held: Held,
         from .cli_ops import leaf_contract_code
 
         if leaf_contract_code(error) in ("STALE_EDIT", "REVIEW_ITEM_CHANGED"):
+            return changed(vault_root, kept, None)
+        return None
+    if custody.binding is not None:
+        from .cli_ops import leaf_contract_code
+
+        if leaf_contract_code(error) in (
+            "STALE_EDIT", "STALE_PARENT_HASH", "STALE_PAGE_REVISION", "STALE_UNIT_REFERENCE", "STALE_SUPERSEDE",
+            "STALE_RECORD", "STALE_RECORD_SNAPSHOT", "SOURCE_CORRECTION_STALE",
+        ):
             return changed(vault_root, kept, None)
         return None
     code = getattr(error, "code", None)

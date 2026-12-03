@@ -33,27 +33,28 @@ WHOLE = ""
 
 
 def key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
-        result: Mapping[str, Any] | None = None) -> Key | None:
+        result: Mapping[str, Any] | None = None, *, for_resend: bool = False) -> Key | None:
     """The target key of the save `leaf` makes, from its committed `result` where that names a row.
 
     None where the call names no target. Never raises: an unreadable collection gives no key.
     """
     try:
-        return _key(vault_root, custody, leaf, result or {})
+        return _key(vault_root, custody, leaf, result or {}, for_resend=for_resend)
     except Exception:  # noqa: BLE001 - a key that cannot be read only leaves the row to the owner
         log.debug("a save's target key could not be read", exc_info=True)
         return None
 
 
 def _key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
-         result: Mapping[str, Any]) -> Key | None:
+         result: Mapping[str, Any], *, for_resend: bool) -> Key | None:
     if custody.binding == "relation_review":
         # A committed acceptance names the canonical source and review ref. A kept
         # acceptance passes the same fields from the explicit binding it saved.
         path, ref = result.get("path"), result.get("ref")
         return (path, ref) if isinstance(path, str) and isinstance(ref, str) else None
     values = custody.target_values(leaf)
-    if custody.profile is None:
+    # The resend index uses the argument key for saves without a row-values projection.
+    if custody.profile is None or for_resend and custody.values is None:
         if values[0] is None:
             return None
         rest = values[1:]
