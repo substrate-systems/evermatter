@@ -20,9 +20,9 @@ A read-only invocation that the service routes to a vault's collection store, su
 #### Scenario: Derivation lags
 
 - **WHEN** acknowledged saves are not yet derived, while the store thread derives them or runs other work
-- **THEN** a read answers at once from its snapshot with the existing lag mark
-- **AND** a link to a page whose rows still derive is checked against the page's stored bytes
-- **AND** a check that cannot read every such page answers `DERIVED_BEHIND` instead of a false absence
+- **THEN** a read answers at once from its snapshot, whose collection rows committed with their saves
+- **AND** a lookup of a page by its id reads a page whose rows still derive from the page's stored bytes
+- **AND** a lookup that cannot read every such page answers `DERIVED_BEHIND` instead of a false absence
 
 #### Scenario: The store thread is idle
 
