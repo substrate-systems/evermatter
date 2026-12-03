@@ -285,6 +285,30 @@ item_schema:
 """
 
 
+# The late-move journey's own small summary collection, so that no other step's rows change.
+EQUIPMENT_ID = "3c9e5a71-8d24-4b06-a1f7-52e0b9d4c683"
+EQUIPMENT_PATH = "Knowledge Base/Records/Health/Equipment/_collection.md"
+EQUIPMENT_MANIFEST = f"""---
+type: collection
+exomem_id: {EQUIPMENT_ID}
+title: Equipment
+semantic_profile: records
+collection_version: 1
+schema_version: 1
+lifecycle: active
+view_mode: summary
+storage:
+  strategy: sqlite
+  source: Items
+  format_version: 1
+item_schema:
+  natural_key: [asset_tag]
+  fields:
+    asset_tag: {{type: string, required: true}}
+    location: {{type: string}}
+---
+"""
+
 #: Source path to target field, and the time bases in the order the import tries them.
 MAPPING = {
     "fields": {
@@ -940,12 +964,8 @@ class Journey:
         import httpx
         from fastmcp import Client
 
-        (reservation,) = loop._reserve_port_reservations(1)
-        port = int(reservation.getsockname()[1])
-        base_url = f"http://127.0.0.1:{port}"
         env = self.lease_env()
         env.update({
-            "EXOMEM_BASE_URL": base_url,
             "GITHUB_CLIENT_ID": "s1-test-client",
             "GITHUB_CLIENT_SECRET": "s1-test-secret",
             "EXOMEM_GITHUB_USERNAME": "s1-recipient",
@@ -958,26 +978,33 @@ class Journey:
             "EXOMEM_OAUTH_STORAGE_TOKEN": LEASE_TOKEN,
         })
         token_file = self.work / "recipient-token"
-        try:
-            loop._run([
-                str(self.python), str(Path(__file__).resolve()),
-                "--issue-recipient-session", str(token_file),
-                "--python", str(self.python), "--executable", str(self.executable),
-                "--vault", str(self.vault), "--work", str(self.work), "--home", str(self.home),
-            ], env=env, cwd=self.work, timeout=self.timeout)
-        finally:
-            reservation.close()
         log = self.work / "service-recipient.log"
         with log.open("w", encoding="utf-8") as handle:
-            process = subprocess.Popen(self.observed_server(
-                "recipient", "--transport", "http",
-                "--host", "127.0.0.1", "--port", str(port),
-            ), cwd=self.work, env=env, stdout=handle, stderr=subprocess.STDOUT, text=True)
+
+            def launch(port: int) -> subprocess.Popen:
+                # The session names the service's base URL, so each port gets its own session.
+                attempt_env = {**env, "EXOMEM_BASE_URL": f"http://127.0.0.1:{port}"}
+                token_file.unlink(missing_ok=True)
+                loop._run([
+                    str(self.python), str(Path(__file__).resolve()),
+                    "--issue-recipient-session", str(token_file),
+                    "--python", str(self.python), "--executable", str(self.executable),
+                    "--vault", str(self.vault), "--work", str(self.work), "--home", str(self.home),
+                ], env=attempt_env, cwd=self.work, timeout=self.timeout)
+                command = self.observed_server(
+                    "recipient", "--transport", "http", "--host", "127.0.0.1", "--port", str(port)
+                )
+                return subprocess.Popen(
+                    command, cwd=self.work, env=attempt_env, stdout=handle,
+                    stderr=subprocess.STDOUT, text=True,
+                )
+
+            process: subprocess.Popen | None = None
             try:
-                loop._wait_http_ready(
-                    lambda: loop._http_json(f"{base_url}/api/openapi.json", timeout=1)[0] == 200,
-                    proc=process, deadline=time.monotonic() + self.timeout,
-                    log=log, label="recipient service",
+                process, base_url = loop._start_on_free_port(
+                    launch,
+                    lambda url: loop._http_json(f"{url}/api/openapi.json", timeout=1)[0] == 200,
+                    log=log, timeout=self.timeout, label="recipient service",
                 )
                 for bearer in (None, "invalid-s1-token"):
                     # HTTP authentication can refuse with an empty body; only its status is relevant here.
@@ -991,7 +1018,8 @@ class Journey:
                 ) as client:
                     yield base_url, Session(client, self.timeout)
             finally:
-                loop._terminate(process, self.timeout)
+                if process is not None:
+                    loop._terminate(process, self.timeout)
                 token_file.unlink(missing_ok=True)
 
     def owner_cli(self, *arguments: str, operator: bool = True) -> subprocess.CompletedProcess[str]:
@@ -1421,6 +1449,63 @@ async def resume_import(journey: Journey, continuation: str, imported_at_stop: i
         hashlib.sha256(preserved_export(journey)).hexdigest() == hashlib.sha256(journey.export).hexdigest(),
         "the preserved export changed during the import",
     )
+
+
+async def late_move_timeline(journey: Journey) -> None:
+    """OpenSpec record-value-timeline 7.2: record a late move, correct it and read the timeline by natural key."""
+    lamp = {"column": "asset_tag", "op": "eq", "value": "L-17"}
+    async with journey.service("timeline") as service:
+        with journey.step("4b. a late move, its correction and the field's timeline by natural key"):
+            await service.mutate(
+                "record_memory", action="create", manifest_path=EQUIPMENT_PATH,
+                manifest_text=EQUIPMENT_MANIFEST, why="a small collection for the timeline journey",
+            )
+
+            async def row_id() -> str:
+                found = await service.call("query_records", collection=EQUIPMENT_ID, filters=[lamp])
+                expect(len(found["rows"]) == 1, "the natural key did not select exactly one row", found)
+                return found["rows"][0]["id"]
+
+            added = await service.call(
+                "add_record", collection=EQUIPMENT_ID, item={"asset_tag": "L-17", "location": "Shelf A"},
+                effective_at="2026-03-01", why="stock count",
+            )
+            expect(added.get("outcome") == "committed", "the dated add did not commit", added)
+            moved = await service.call(
+                "edit_record", collection=EQUIPMENT_ID, record=await row_id(),
+                changes={"location": "Shelf B"}, effective_at="2026-03-07", why="moved late, recorded now",
+            )
+            expect(moved.get("outcome") == "committed", "the late move did not commit", moved)
+            move_id = moved["timeline"]["transition_id"]
+            fixed = await service.call(
+                "edit_record", collection=EQUIPMENT_ID, record=await row_id(),
+                changes={"location": "Shelf C"}, effective_at="2026-03-09", options={"corrects": move_id},
+                why="it was Shelf C, from the 9th",
+            )
+            expect(fixed.get("outcome") == "committed", "the correction did not commit", fixed)
+            read = await service.call(
+                "query_records", collection=EQUIPMENT_ID, filters=[lamp], timeline={"field": "location"},
+            )
+            spans = [(span["value"], span["effective_from"], span["effective_to"]) for span in read["spans"]]
+            expect(
+                spans == [("Shelf A", "2026-03-01", "2026-03-09"), ("Shelf C", "2026-03-09", None)],
+                "the timeline does not show the corrected move at its corrected date and value", read,
+            )
+            expect(
+                read["spans"][1]["transition_id"] == fixed["timeline"]["transition_id"]
+                and move_id not in {span["transition_id"] for span in read["spans"]},
+                "the corrected move still shows as a span, or the correction is not the span's write", read,
+            )
+            changes = await service.call(
+                "query_records", collection=EQUIPMENT_ID, filters=[lamp],
+                timeline={"field": "location", "from": "2026-03-02", "to": "2026-03-31", "changes": True},
+            )
+            expect(
+                [(span["value"], span["previous"], span["effective_from"]) for span in changes["spans"]]
+                == [("Shelf C", "Shelf A", "2026-03-09")],
+                "the changes after the first day do not list the one corrected move with its previous value",
+                changes,
+            )
 
 
 async def paged(service: Session, query: dict[str, Any], key: str, size: int | None,
@@ -2219,39 +2304,37 @@ def issue_recipient_session(path: Path) -> int:
 
 def start_coordinator(journey: Journey) -> tuple[subprocess.Popen, Any]:
     """The writer-lease coordinator, a real local HTTP process of the installed wheel."""
-    (reservation,) = loop._reserve_port_reservations(1)
-    port = int(reservation.getsockname()[1])
-    journey.coordinator_url = f"http://127.0.0.1:{port}"
     env = loop._clean_env(journey.home, journey.vault)
     env["EXOMEM_LEASE_COORDINATOR_TOKEN"] = LEASE_TOKEN
     env["EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN"] = OPERATOR_TOKEN
     log_path = journey.work / "coordinator.log"
     handle = log_path.open("w", encoding="utf-8")
-    reservation.close()
-    process = subprocess.Popen(
-        [
-            str(journey.python), "-m", "exomem.lease_coordinator",
-            "--host", "127.0.0.1", "--port", str(port),
-            "--database", str(journey.work / "writer-leases.sqlite"),
-        ],  # fmt: skip
-        cwd=journey.work,
-        env=env,
-        stdout=handle,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-    loop._wait_http_ready(
-        lambda: loop._http_json(
-            f"{journey.coordinator_url}/v1/vaults/{LEASE_VAULT_ID}/lease",
-            token=LEASE_TOKEN,
-            timeout=1.0,
-        )[0]
-        == 200,
-        proc=process,
-        deadline=time.monotonic() + journey.timeout,
-        log=log_path,
-        label="lease coordinator",
-    )
+
+    def launch(port: int) -> subprocess.Popen:
+        return subprocess.Popen(
+            [
+                str(journey.python), "-m", "exomem.lease_coordinator",
+                "--host", "127.0.0.1", "--port", str(port),
+                "--database", str(journey.work / "writer-leases.sqlite"),
+            ],  # fmt: skip
+            cwd=journey.work,
+            env=env,
+            stdout=handle,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+
+    def ready(url: str) -> bool:
+        lease = f"{url}/v1/vaults/{LEASE_VAULT_ID}/lease"
+        return loop._http_json(lease, token=LEASE_TOKEN, timeout=1.0)[0] == 200
+
+    try:
+        process, journey.coordinator_url = loop._start_on_free_port(
+            launch, ready, log=log_path, timeout=journey.timeout, label="lease coordinator"
+        )
+    except BaseException:
+        handle.close()
+        raise
     return process, handle
 
 
@@ -2294,6 +2377,7 @@ def run(args: argparse.Namespace) -> int:
         asyncio.run(released_phase_enrol(journey))
         continuation, imported = asyncio.run(create_and_start_import(journey))
         asyncio.run(resume_import(journey, continuation, imported))
+        asyncio.run(late_move_timeline(journey))
         asyncio.run(import_samples(journey))
         asyncio.run(field_release_journey(journey))
         copied = asyncio.run(copy_and_adopt(journey))

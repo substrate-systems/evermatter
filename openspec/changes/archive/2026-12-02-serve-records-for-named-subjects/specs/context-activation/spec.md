@@ -146,11 +146,11 @@ The block SHALL hold `entries` and `omitted`, and SHALL count in `budget.used_ch
 
 ### Requirement: A ledger whose claim is in the turn holds back its room
 
-When a readable `subject` collection holds a claim of the turn, the activation SHALL hold back a quarter of the packet's room, at least 1,000 characters, before it composes the other lanes, unless the rest would fall below the smallest budget. Room the block does not use SHALL go unsent. The block SHALL be charged before carriers that hold back no room.
+When a readable `subject` collection holds a claim of the turn, the activation SHALL hold back a quarter of the packet's room, at least 1,000 characters, before it composes the other lanes, unless the rest would fall below the smallest budget. The composed lanes SHALL give up that room; room the block does not use SHALL stay open to the carriers charged after it. The block SHALL be charged before carriers that hold back no room.
 
 #### Scenario: Lanes that spend all their room leave the sums their room
 
-- **WHEN** a ledger's claim is in the turn, the turn names a person its rows cite, the other lanes spend every character they are given, and the packet's room exceeds 1,000 characters plus the smallest budget
+- **WHEN** a ledger with two states and short titles holds a claim of the turn, the turn names a person its rows cite, the other lanes spend every character they are given, and the packet's room exceeds 1,000 characters plus the smallest budget
 - **THEN** the packet carries that person's entry with its sums, at least without `newest`
 
 #### Scenario: A turn that touches no ledger keeps its whole room
@@ -198,16 +198,16 @@ A collection whose own admission fails while the read session is live, such as o
 
 ### Requirement: A pair whose sums cannot be read says so in its entry
 
-A failure inside a proven pair's grouped aggregate or newest read SHALL make that pair's entry `unavailable`, led by a `reason` and carrying no number. The failure SHALL NOT by itself give the block a state, because the pair was already proven readable.
+A failure inside a proven pair's grouped aggregate, total or newest read SHALL make that pair's entry `unavailable`, led by a `reason` and carrying no number. The failure SHALL NOT by itself give the block a state, because the pair was already proven readable.
 
 #### Scenario: A sum past the integer range makes its entry unavailable
 
-- **WHEN** a person's rows hold an amount whose sum passes the integer range
+- **WHEN** the integer sum of a person's rows exceeds the signed 64-bit range, within one state or across states
 - **THEN** the entry is `unavailable` with a reason and no total, and the block carries no state of its own
 
 ### Requirement: A ledger block is bounded in statements and time
 
-Each pair SHALL cost one existence probe that stops at the first readable row, and two statements over its cited rows: a grouped aggregate and a read bounded by `recent`. No statement SHALL run per row. The block SHALL read in its own records-profile session of 1 s of CPU and 2 s of wall clock. Recall sets no request-budget checkpoint, so the block can run up to 2 s past a spent budget. Each pair SHALL meet the Records filtered-query target: p95 at most 300 ms at 5,000 rows and 1 s at 100,000.
+Each pair SHALL use one bounded proof. A released join permits one grouped sum and at most one newest-row read bounded by `recent`. Neither read runs a statement per row. The tally SHALL use the Records digest's shared snapshot and deadline when present, or a standalone Records session. The two-state benchmark SHALL meet p95 of 300 ms at 5,000 cited rows and 1 s at 100,000 per pair.
 
 #### Scenario: The statements do not grow with the rows
 
@@ -222,4 +222,4 @@ Each pair SHALL cost one existence probe that stops at the first readable row, a
 #### Scenario: A whole call runs a fixed number of statements
 
 - **WHEN** the benchmark ledger serves one pair on typed rows, at 5,000 and at 100,000 cited rows
-- **THEN** a served call runs 39 statements and a gated call 14, both times; on JSON rows the counts are 33 and 11
+- **THEN** the number of statements stays the same at both row counts, for served calls and gated calls in each encoding

@@ -43,18 +43,20 @@ PLAN_REF_PREFIX = f"{context_refs.SCHEME}://{PLAN_NAMESPACE}"
 _SUPPORTED_PROFILES = frozenset({"records", "planning"})
 #: The collection store holds the rows; storage.source names the folder of its bounded summary pages.
 SQLITE_STORAGE = "sqlite"
+#: The strategy whose items are one Markdown file each, in the folder that storage.source names.
+MARKDOWN_ITEMS_STORAGE = "markdown-items"
 # The manifest schema fixes this closed set; each value names an adapter or the store, not a vocabulary.
 # A vault with a collection store creates only sqlite collections; one without keeps file storage until it has one.
-SUPPORTED_STORAGE = frozenset({"markdown-log", "markdown-items", "dataset", SQLITE_STORAGE})
+SUPPORTED_STORAGE = frozenset({"markdown-log", MARKDOWN_ITEMS_STORAGE, "dataset", SQLITE_STORAGE})
 #: The strategies that keep each item as one row of whole values, an item file's frontmatter or a store row,
 #: so a value may hold a line break and a declared table names an array field's child rows. A closed subset
 #: of SUPPORTED_STORAGE; markdown-log renders values into a line grammar and dataset keeps foreign files.
-ITEM_ROW_STORAGE = frozenset({"markdown-items", SQLITE_STORAGE})
+ITEM_ROW_STORAGE = frozenset({MARKDOWN_ITEMS_STORAGE, SQLITE_STORAGE})
 # The manifest schema fixes these field names: each recipe renders one item view, which summary mode has not.
 # Only the record_presentation tables outlive summary mode: they declare child rows, not a rendering.
 PER_ITEM_RECIPES = ("record_presentation", "item_filename", "item_presentation")
 #: The strategies whose rows Evermatter writes as Markdown files; a vault with a collection store creates none of them.
-MARKDOWN_ROW_STORAGE = frozenset({"markdown-items", "markdown-log"})
+MARKDOWN_ROW_STORAGE = frozenset({MARKDOWN_ITEMS_STORAGE, "markdown-log"})
 _SUPPORTED_FIELD_TYPES = frozenset(
     {
         "string",
@@ -1514,7 +1516,7 @@ def parse_manifest_bytes(
         raise CollectionError(
             "INVALID_COLLECTION_PATH", "collection path is outside the governed vault"
         ) from error
-    if managed_split(rel) is None or _unsafe_relative(rel):
+    if _governed_spelling(rel) is None:
         raise CollectionError(
             "INVALID_COLLECTION_PATH", "collection path is outside the governed vault"
         )
@@ -4251,10 +4253,27 @@ def _reference_key(root: Path, raw: str) -> str | None:
             candidate = Path(candidate.relative_to(root))
         except ValueError:
             return None
-    normalized = candidate.as_posix()
-    if managed_split(normalized) is None or _unsafe_relative(normalized):
+    return _governed_spelling(candidate.as_posix())
+
+
+def _governed_spelling(relative: str) -> str | None:
+    """`relative` when it is a safe path under a governed layer of the vault, else None; it reads no disk."""
+    return None if managed_split(relative) is None or _unsafe_relative(relative) else relative
+
+
+def reference_spelling_refusal(raw: str) -> CollectionError | None:
+    """The refusal that `resolve_collection` gives a relative path from its spelling alone, else None.
+
+    A busy save is refused with this before it queues. A reference, a UUID or an absolute path is left to
+    the resolver: judging it needs the vault's identities, its root or its collection store.
+    """
+    spelled = raw.strip()
+    if not spelled or memory_refs.names_reference(spelled) or memory_refs.normalize_id(spelled) is not None:
         return None
-    return normalized
+    relative = Path(spelled.replace("\\", "/"))
+    if relative.is_absolute() or _governed_spelling(relative.as_posix()) is not None:
+        return None
+    return _spelling_reference_error(spelled)
 
 
 def _spelling_reference_error(raw: str) -> CollectionError:

@@ -220,6 +220,7 @@ def test_cloud_reports_its_one_shot_cap_for_a_large_source(cell):
 def test_agent_handoff_cli_upload_and_capture_keep_exact_bytes_for_one_login(cell, tmp_path, capsys):
     key, app, vault = cell
     digest = hashlib.sha256(ORIGINAL).hexdigest()
+    filename = 'meeting "spring".bin'
 
     async def prepare(client):
         listed = await client.post(
@@ -232,12 +233,15 @@ def test_agent_handoff_cli_upload_and_capture_keep_exact_bytes_for_one_login(cel
         media = Draft202012Validator(tools["inspect_memory"]["inputSchema"])
         assert media.is_valid({"operation": "media.status", "arguments": {}})
         assert not media.is_valid({"operation": "media.video", "arguments": {"path": "sample.mp4"}})
-        return await _tool(client, "upload_files", _prepare_arguments(), _mcp_origin(key, LOGIN_A))
+        return await _tool(client, "upload_files", {
+            **_prepare_arguments(), "size_bytes": len(ORIGINAL), "filename": filename,
+        }, _mcp_origin(key, LOGIN_A))
 
     # The descriptor the agent saves has passed the cell's real output filter.
     descriptor = _run(app, prepare)
     assert set(descriptor) == {"token", "upload_url", "ttl_seconds", "hold", "lane", "expected_sha256",
-                               "max_bytes", "handoff_status", "committed", "outcome", "if_transfer_fails", "next"}
+                               "max_bytes", "handoff_status", "committed", "outcome", "if_transfer_fails", "next",
+                               "filename"}
     assert descriptor["upload_url"] == UPLOAD_URL and descriptor["committed"] is False
     assert 0 < descriptor["ttl_seconds"] <= 900
     (tmp_path / "handoff.json").write_text(json.dumps(descriptor))
@@ -249,6 +253,7 @@ def test_agent_handoff_cli_upload_and_capture_keep_exact_bytes_for_one_login(cel
     ) == 0
     assert [{name: route[name] for name in LOGIN_A} for route in gateway.capsules] == [LOGIN_A]
     held = json.loads(capsys.readouterr().out)
+    assert held["file"]["file_name"] == filename
     capture = {"title": "Exact meeting original", "source_kind": "session",
                "files": [held["file"]], "expected_sha256": digest}
 

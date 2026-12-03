@@ -2175,11 +2175,8 @@ def _preflight_existing(
             "LIFECYCLE_TRANSITION_INVALID_OPERATION",
             "existing semantic write operation is unsupported",
         )
-    if relation_disposition not in {None, "reviewed_none"}:
-        raise SemanticWriteError(
-            "INVALID_RELATION_REVIEW",
-            "relation disposition must be 'reviewed_none' or 'reviewed-none'",
-        )
+    if (refused := relation_review.disposition_refusal(relation_disposition)) is not None:
+        raise SemanticWriteError("INVALID_RELATION_REVIEW", refused)
     root = Path(vault_root)
     # Idempotent backstop, deliberately kept: every caller today already hands
     # over a canonical rel (the Tier 2 writers via `resolve_under_vault`,
@@ -2203,8 +2200,9 @@ def _preflight_existing(
         raise SemanticWriteError(
             page_lineage.PROTECTED_CODE, page_lineage.protected_reason(lineage_change)
         )
-    after_source = _place_origin_source(path, after_source, before_source=before_source)
-    origin_inputs = _prepare_origin_inputs(root, path, after_source, before_source=before_source)
+    with mutation_timing_span(timings, "preflight.origin_inputs"):
+        after_source = _place_origin_source(path, after_source, before_source=before_source)
+        origin_inputs = _prepare_origin_inputs(root, path, after_source, before_source=before_source)
     if expected_before_hash is not None and expected_before_hash != raw_before_hash:
         raise SemanticWriteError("STALE_SEMANTIC_WRITE", "page changed before semantic preflight")
     # Tier-2 overwrite is the deliberate break-glass route for repairing a
@@ -2214,24 +2212,25 @@ def _preflight_existing(
     if operation != "tier2_overwrite":
         _reject_generic_structured_item_write(path, before_source)
 
-    closure_required = bool(
-        operation == "tier2_overwrite"
-        or source_closure.source_claims(before_source, note_types.Basis(root))
-        != source_closure.source_claims(after_source, note_types.Basis(root))
-    )
-    closure_plan = source_closure.prepare_source_closure(
-        root,
-        after_source,
-        destination=path,
-        prior_markdown=before_source,
-        required=closure_required,
-    )
-    if closure_required and not closure_plan.inspection.closed:
-        raise SemanticWriteError(
-            source_closure.UNRESOLVED_CODE,
-            source_closure.UNRESOLVED_MESSAGE,
-            details=closure_plan.inspection.public_details(),
+    with mutation_timing_span(timings, "preflight.source_closure"):
+        closure_required = bool(
+            operation == "tier2_overwrite"
+            or source_closure.source_claims(before_source, note_types.Basis(root))
+            != source_closure.source_claims(after_source, note_types.Basis(root))
         )
+        closure_plan = source_closure.prepare_source_closure(
+            root,
+            after_source,
+            destination=path,
+            prior_markdown=before_source,
+            required=closure_required,
+        )
+        if closure_required and not closure_plan.inspection.closed:
+            raise SemanticWriteError(
+                source_closure.UNRESOLVED_CODE,
+                source_closure.UNRESOLVED_MESSAGE,
+                details=closure_plan.inspection.public_details(),
+            )
 
     # Close the registry snapshot before the freshness checks and commit.
     with read.request_snapshot(root), mutation_timing_span(timings, "preflight.registries"):
@@ -5537,13 +5536,11 @@ def _preflight_creation(
 ) -> CreationPreflight:
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     root = Path(vault_root)
-    origin_inputs = _prepare_origin_inputs(root, path, source)
+    with call_spans.span("preflight.origin_inputs"):
+        origin_inputs = _prepare_origin_inputs(root, path, source)
     relation_disposition = relation_review.normalize_relation_disposition(relation_disposition)
-    if relation_disposition not in {None, "reviewed_none"}:
-        raise SemanticWriteError(
-            "INVALID_RELATION_REVIEW",
-            "relation disposition must be 'reviewed_none' or 'reviewed-none'",
-        )
+    if (refused := relation_review.disposition_refusal(relation_disposition)) is not None:
+        raise SemanticWriteError("INVALID_RELATION_REVIEW", refused)
     supplied_review_fields = {
         "relation_disposition": relation_disposition,
         "relation_review_hash": relation_review_hash,
@@ -5566,18 +5563,19 @@ def _preflight_creation(
         raise SemanticWriteError(
             page_lineage.PROTECTED_CODE, page_lineage.protected_reason(lineage_change)
         )
-    closure_plan = source_closure.prepare_source_closure(
-        root,
-        source,
-        destination=path,
-        resolver=resolver,
-    )
-    if not closure_plan.inspection.closed:
-        raise SemanticWriteError(
-            source_closure.UNRESOLVED_CODE,
-            source_closure.UNRESOLVED_MESSAGE,
-            details=closure_plan.inspection.public_details(),
+    with call_spans.span("preflight.source_closure"):
+        closure_plan = source_closure.prepare_source_closure(
+            root,
+            source,
+            destination=path,
+            resolver=resolver,
         )
+        if not closure_plan.inspection.closed:
+            raise SemanticWriteError(
+                source_closure.UNRESOLVED_CODE,
+                source_closure.UNRESOLVED_MESSAGE,
+                details=closure_plan.inspection.public_details(),
+            )
     entry_generation = _entry_commit_generation(root)
     entry_identity = semantic_contract.entry_store_identity(root)
     started = time.perf_counter()

@@ -2,10 +2,11 @@
 
 ### Requirement: The trust set stays public
 
-The code that enforces the hosted service's published security claims SHALL stay public in this repository. This holds even when the rest of the platform develops in private. The trust set is:
+Code that enforces the hosted service's published security claims SHALL stay public in this repository, even when the rest of the platform is private. The trust set is:
 - the image admission, cell deletion and operator access policies;
-- the deletion-grant contract and its verifier;
-- the key custodian, as its own package and image;
+- the deletion-grant contract and verifier;
+- the key custodian and backup lock extender, as their own package and image;
+- the key watcher;
 - the cell-runtime conformance suite.
 
 Each trust-set image SHALL be built by public CI with a public build attestation.

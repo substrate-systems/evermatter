@@ -9703,7 +9703,7 @@ def invoke_command(
     )
     from .reserved_paths import (
         _owner_authority_scope,
-        mutation_remediation,
+        mutation_refusal,
         reserved_preflight,
     )
 
@@ -9804,11 +9804,7 @@ def invoke_command(
     if reserved_hit is not None:
         if read_only:
             raise OpError("NOT_FOUND", "path does not exist")
-        raise OpError(
-            "RESERVED_PATH",
-            "path is reserved for its owning subsystem",
-            mutation_remediation(reserved_hit.classification.descriptor_id),
-        )
+        raise mutation_refusal(reserved_hit)
 
     # process_media already owns a stable public input error. Preserve it once
     # reserved-path routing has had its required first refusal opportunity.
@@ -9903,6 +9899,7 @@ def invoke_command(
                 # The same fixed phase labels as the read-only path below.
                 with body_meter as measured, call_spans.span("command.body", measured):
                     result = _invoke()
+                call_spans.mark("command.write_leaf_returned")
                 with call_spans.span("command.terminal_filter"):
                     try:
                         return postfilter(command.name, result, injected[0], request_kwargs=kwargs)
