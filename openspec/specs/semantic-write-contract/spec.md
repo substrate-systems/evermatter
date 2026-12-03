@@ -393,12 +393,14 @@ outbound connectivity signal, an explicit reviewed-none decision bound to the pa
 empty governed corpus.
 
 A relation qualifies as a **typed edge** only when it is authored or explicitly
-reviewer-accepted, its target resolves unambiguously to an eligible governed page at
-evaluation time, its canonical registry entry is active and scope-valid, is not marked `generic: true`, its registry
-family is not `link`, `citation`, `derivation`, `evidence`, `mention`, `observation`, or
-`provenance`, and either (a) its origin is `markdown_relation`, `semantic_relation`, or
-`semantic_block`, or (b) its origin is `frontmatter` and its registered family is exactly
-`supersession`. The sole inactive-target exception is a canonical supersession edge to the
+reviewer-accepted and its target resolves unambiguously at evaluation time. The target SHALL
+be an eligible governed page or a collection manifest that qualifies under
+"A collection's manifest page is a target only for a relation that names collections" below.
+The canonical registry entry SHALL be active and scope-valid, SHALL NOT be marked
+`generic: true`, and its family SHALL NOT be `link`, `citation`, `derivation`, `evidence`, `mention`, `observation`, or
+`provenance`. Its origin SHALL be `markdown_relation`, `semantic_relation`, or `semantic_block`.
+An origin of `frontmatter` SHALL also qualify when its registered family is exactly `supersession`.
+The sole inactive-target exception is a canonical supersession edge to the
 exact governed predecessor now marked `superseded` whose `superseded_by` resolves back to
 the active successor.
 
