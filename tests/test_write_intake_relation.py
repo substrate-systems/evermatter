@@ -6,7 +6,7 @@ import json
 import sqlite3
 
 import pytest
-from test_relation_queue_commands import _first_item, _group_hash, _seed, _write_page
+from test_relation_queue_commands import _first_item, _group_hash, _offered, _seed, _write_page
 from test_write_intake import _send
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
 from test_write_intake_redeem import _redeem
@@ -32,7 +32,9 @@ def test_a_wire_refused_relation_binds_before_reply_and_redeems_only_on_that_ver
     source = vault / item["from"]
     original_hash = _group_hash(vault, "acorn.md")
     mcp = _mcp(monkeypatch)
-    refused = _mcp_call(mcp, "decide_review_item", {"review_item": item["id"], "decision": "accept", "why": 17})
+    refused = _mcp_call(mcp, "decide_review_item", {
+        "review_item": item["id"], "decision": "accept", "relation": _offered(item), "why": 17,
+    })
     refused = refused.get("result", refused)
     assert "error" in refused, refused
     assert refused["error"]["code"] == "INVALID_ARGUMENT"
@@ -82,7 +84,8 @@ def test_a_relation_refused_after_binding_keeps_the_hash_the_writer_used(vault, 
         change.setattr(manager, "mutation_guard", change_then_guard)
         with pytest.raises((ValueError, OpError), match="STALE_EDIT") as refused:
             _send(_command("connect_memory"), vault, {
-                "operation": "accept-relation", "item_id": item["id"], "why": "Record the supported connection",
+                "operation": "accept-relation", "item_id": item["id"], "requested_relation": _offered(item),
+                "why": "Record the supported connection",
             })
     ref = refused.value.kept["ref"]
     current = source.read_text(encoding="utf-8")
@@ -108,7 +111,7 @@ def test_a_same_relation_redeem_refuses_a_replacement_hash(vault, monkeypatch):
         _send(_command("connect_memory"), vault, {
             "operation": "accept-relation", "ref": item["ref"], "path": item["from"],
             "expected_fingerprint": item["fingerprint"], "expected_hash": _group_hash(vault, "acorn.md"),
-            "why": " ",
+            "requested_relation": _offered(item), "why": " ",
         })
     ref = refused.value.kept["ref"]
     result = _mcp_call(_mcp(monkeypatch), "manage_memory", _redeem(ref, {
@@ -135,11 +138,13 @@ def test_a_different_proven_review_item_is_a_separate_acceptance(vault, monkeypa
     original = original_source.read_bytes()
     with pytest.raises((ValueError, OpError), match="INVALID_ACCEPT") as refused:
         _send(_command("connect_memory"), vault, {
-            "operation": "accept-relation", "item_id": original_item["id"], "why": " ",
+            "operation": "accept-relation", "item_id": original_item["id"],
+            "requested_relation": _offered(original_item), "why": " ",
         })
     ref = refused.value.kept["ref"]
     result = _mcp_call(_mcp(monkeypatch), "manage_memory", _redeem(ref, {
-        "item_id": other_item["id"], "why": "Record the other supported connection",
+        "item_id": other_item["id"], "requested_relation": _offered(other_item),
+        "why": "Record the other supported connection",
     }))
 
     result = result.get("result", result)
