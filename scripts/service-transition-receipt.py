@@ -220,8 +220,10 @@ def _read(expected: dict[str, Any]) -> dict[str, Any]:
         "captured_pids",
         "observed_pids",
     }
-    if set(payload) != required or payload.get("schema_version") != _SCHEMA_VERSION:
+    if set(payload) - {"stop_attempt"} != required or payload.get("schema_version") != _SCHEMA_VERSION:
         raise ReceiptError("transition receipt schema is invalid")
+    if "stop_attempt" in payload:
+        _stop_attempt(payload["stop_attempt"])
     for field in ("service_id", "binding_path", "state_root", "vault_root", "target_port"):
         if payload.get(field) != expected[field]:
             raise ReceiptError(f"transition receipt {field} does not match this transition")
@@ -259,6 +261,13 @@ def _read(expected: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def _stop_attempt(value: Any) -> str:
+    # The identifier is a lowercase UUID in its 32-digit hexadecimal wire form.
+    if not isinstance(value, str) or len(value) != 32 or any(char not in "0123456789abcdef" for char in value):
+        raise ReceiptError("transition receipt stop attempt is invalid")
+    return value
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="action", required=True)
@@ -274,6 +283,7 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("--port", type=int, required=True)
             command.add_argument("--worker-pid", type=int, required=True)
             command.add_argument("--listener-pid", type=int, action="append", default=[])
+            command.add_argument("--stop-attempt")
         elif action == "verify":
             command.add_argument("--json", action="store_true")
             command.add_argument(
@@ -285,6 +295,7 @@ def _parser() -> argparse.ArgumentParser:
                     "worker_pid",
                     "proof_pids",
                     "state_root",
+                    "stop_attempt",
                 ),
             )
         elif action == "phase":
@@ -317,13 +328,15 @@ def _run(args: argparse.Namespace) -> None:
         }
         if not 1 <= payload["port"] <= 65535:
             raise ReceiptError("original port is invalid")
+        if args.stop_attempt is not None:
+            payload["stop_attempt"] = _stop_attempt(args.stop_attempt)
         _create(path, payload)
         return
 
     payload = _read(expected)
     if args.action == "verify":
         if args.field:
-            value = payload[args.field]
+            value = payload.get(args.field, "")
             if isinstance(value, list):
                 for item in value:
                     print(item)

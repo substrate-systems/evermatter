@@ -322,6 +322,18 @@ if exomem_service_is_managed "$UNIT_FILE"; then
     fi
     MANAGED_ARGS=(--runtime-dir "$RUNTIME_DIR" --profile "$PROFILE")
     [[ -z "$PACKAGE_VERSION" ]] || MANAGED_ARGS+=(--package-version "$PACKAGE_VERSION")
+    STOP_LAUNCHER_CAPABILITY="$("$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" capability)" \
+        || managed_failure "could not verify the launcher's stop reservation support"
+    if [[ "$STOP_LAUNCHER_CAPABILITY" == legacy ]]; then
+        STOP_STATUS="$(managed_status)" || managed_failure "could not read the serving worker's identity"
+        STOP_SERVING_PYTHON="$(json_get "$STOP_STATUS" 'print((s.get("active") or {}).get("python", ""))')"
+        if [[ -x "$STOP_SERVING_PYTHON" ]]; then
+            STOP_SERVING_CAPABILITY="$("$STOP_SERVING_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" capability)" \
+                || managed_failure "could not verify the serving worker's stop reservation support"
+            [[ "$STOP_SERVING_CAPABILITY" == legacy ]] \
+                || managed_failure "refresh the launcher with --refresh-launcher before upgrading a worker with stop reservation"
+        fi
+    fi
     echo "Staging a managed release while $SERVICE_ID serves..."
     RESULT="$(cd "$REPO_ROOT" && "$VENV_PYTHON" -m exomem.service_upgrade "${MANAGED_ARGS[@]}")" \
         || managed_failure "managed worker upgrade failed"

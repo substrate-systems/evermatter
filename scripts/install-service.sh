@@ -248,6 +248,13 @@ if [[ "$MODE" == "release" ]]; then
     fi
     # Keep new runtime ancestors private, independent of the caller's umask.
     (umask 077; mkdir -p "$SERVICE_ROOT" "$LOG_DIR" "$CONFIG_ROOT")
+    if [[ "$SEAMLESS" == 1 ]]; then
+        (umask 077; mkdir -p "$SERVICE_ROOT/managed")
+        exomem_lock_managed_operator "$SERVICE_ROOT/managed" MANAGED_INSTALL_LOCK \
+            || die "another managed operator holds the unit binding"
+        [[ ! -e "$SERVICE_ROOT/managed/stop-intent.json" ]] \
+            || die "finish the recorded managed stop before changing the unit"
+    fi
 
     if [[ ! -x "$VENV_PYTHON" ]]; then
         echo "Creating release service venv at $VENV_DIR..."
@@ -891,6 +898,15 @@ case "$OS" in
         [[ "$RENDERED_SERVICE_ID" == "$SERVICE_ID" ]] \
             || die "rendered service identity changed from '$SERVICE_ID' to '$RENDERED_SERVICE_ID'"
         systemctl --user daemon-reload
+        if [[ "$SEAMLESS" == 1 ]]; then
+            STOP_CAPABILITY="$("$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" capability)" \
+                || die "could not read the install's managed stop capability"
+            if [[ "$STOP_CAPABILITY" == supported ]]; then
+                "$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" install-helper \
+                    "$SERVICE_ROOT/managed" "$SERVICE_ID" "$UNIT_DEST" "$VENV_PYTHON" \
+                    || die "could not verify the loaded managed stop helper"
+            fi
+        fi
         systemctl --user enable "$SERVICE_ID"
         if command -v loginctl >/dev/null 2>&1; then
             LINGER="$(loginctl show-user "$CURRENT_USER" -p Linger --value 2>/dev/null || true)"

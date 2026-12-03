@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote_to_bytes
 
+from . import managed_stop
 from .governance.scrubber import NOTICE, scrub_text
 from .install_info import DISTRIBUTION_NAMES, distribution_probe
 
@@ -68,6 +69,25 @@ def _require_lifecycle_support(status: dict[str, Any]) -> None:
     required = set(status.get("required_lifecycle_state_compatibility", ()))
     if required - set(lifecycle_state_compatibility_ids()):
         raise RuntimeError("use a compatible managed upgrade operator for the active artifact formats")
+
+
+def _require_stop_reservation_support(status: dict[str, Any]) -> None:
+    if status.get("stop_reservation_protocol") == managed_stop.PROTOCOL:
+        return
+    serving = (status.get("active") or {}).get("python")
+    if not isinstance(serving, str) or not Path(serving).is_absolute():
+        raise RuntimeError("could not verify the serving interpreter's stop reservation support")
+    try:
+        probe = subprocess.run(
+            [serving, "-I", managed_stop.__file__, "capability"],
+            capture_output=True, timeout=5, check=False,
+        )
+    except subprocess.SubprocessError as error:
+        raise RuntimeError("could not verify the serving interpreter's stop reservation support") from error
+    if probe.returncode:
+        raise RuntimeError("could not verify the serving interpreter's stop reservation support")
+    if probe.stdout.strip() != b"legacy":
+        raise RuntimeError("refresh the launcher before upgrading a worker with stop reservation")
 
 
 def _releases_directory(runtime_dir: Path) -> Path:
@@ -796,6 +816,7 @@ def main(argv: list[str] | None = None) -> int:
                 if current.get("upgrade_blocker"):
                     raise RuntimeError(str(current["upgrade_blocker"]))
                 _require_lifecycle_support(current)
+                _require_stop_reservation_support(current)
                 target = stage(
                     args.runtime_dir,
                     str(current.get("launcher_python", "")),

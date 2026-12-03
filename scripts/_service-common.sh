@@ -15,6 +15,20 @@ exomem_service_name() { echo "exomem"; }
 
 EXOMEM_SERVICE_COMMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXOMEM_TRANSITION_RECEIPT_TOOL="$EXOMEM_SERVICE_COMMON_DIR/service-transition-receipt.py"
+EXOMEM_MANAGED_STOP_TOOL="$EXOMEM_SERVICE_COMMON_DIR/../src/exomem/managed_stop.py"
+
+exomem_lock_managed_operator() {
+    local directory="$1" old_mask
+    local -n lock_descriptor="$2"
+    old_mask="$(umask)"
+    umask 077
+    if [[ -L "$directory/operator.lock" ]] || ! exec {lock_descriptor}<>"$directory/operator.lock"; then
+        umask "$old_mask"
+        return 1
+    fi
+    umask "$old_mask"
+    flock -xn "$lock_descriptor"
+}
 
 # Setting names. The package (env_compat) holds this rule; the shell readers keep
 # this one copy, and tests/test_setting_names_in_step.py keeps it in step. A setting
@@ -98,7 +112,7 @@ exomem_transition_receipt_path() {
 
 exomem_create_transition_receipt() {
     local python="$1" receipt="$2" service_id="$3" binding="$4" state_root="$5"
-    local vault="$6" port="$7" target_port="$8" worker_pid="$9" listener_pids="${10:-}"
+    local vault="$6" port="$7" target_port="$8" worker_pid="$9" listener_pids="${10:-}" stop_attempt="${11:-}"
     local args=(
         create --path "$receipt" --service-id "$service_id"
         --binding-path "$binding" --state-root "$state_root" --vault "$vault"
@@ -107,6 +121,7 @@ exomem_create_transition_receipt() {
     while IFS= read -r pid; do
         [[ "$pid" =~ ^[1-9][0-9]*$ ]] && args+=(--listener-pid "$pid")
     done <<< "$listener_pids"
+    [[ -z "$stop_attempt" ]] || args+=(--stop-attempt "$stop_attempt")
     "$python" "$EXOMEM_TRANSITION_RECEIPT_TOOL" "${args[@]}"
 }
 

@@ -1618,6 +1618,7 @@ _REPAIR_MAX_PARKED_SECONDS = 300.0
 #: fine and the writer simply had the lock. Asking again from a background
 #: thread, which may wait the full 30s, is the proportionate answer.
 _DEFERRED_UPSERTS: dict[Path, set[Path]] = {}
+_STOP_REPAIR_RECORD_LOCK = threading.Lock()
 #: Vaults where a full rebuild is genuinely required -- a failed store, a
 #: sqlite error, a noncurrent schema. These are NOT contention, and none of
 #: them is fixed by re-applying rows. A source that moved is not one either:
@@ -3142,6 +3143,70 @@ def retry_pending_repair(vault_key: Path) -> bool:
     return _schedule_repair(vault_key, pending_only=True)
 
 
+def _managed_repair_record(vault_key: Path) -> Path | None:
+    from . import managed_stop
+
+    directory = managed_stop.worker_directory()
+    if directory is None:
+        return None
+    key = hashlib.sha256(os.fsencode(vault_key)).hexdigest()
+    return directory / f"lexical-stop-repair-{key}.json"
+
+
+def _record_managed_repair(vault_key: Path, *, lag_only: bool) -> None:
+    from . import managed_stop
+
+    record = _managed_repair_record(vault_key)
+    if record is None:
+        return
+    try:
+        with _STOP_REPAIR_RECORD_LOCK:
+            previous = managed_stop.read_record(record)
+            if previous is None or previous.get("lag_only") is True and not lag_only:
+                # Reuse the catalogue's bounded proof before rebuilding for a lost targeted pass.
+                managed_stop.write_record(record, {"lag_only": lag_only})
+    except (OSError, ValueError):
+        log.warning("could not preserve the managed lexical repair", exc_info=True)
+
+
+def restore_managed_stop_repair(vault_key: Path) -> None:
+    from . import managed_stop
+
+    record = _managed_repair_record(vault_key)
+    if record is None:
+        return
+    saved = managed_stop.read_record(record)
+    if saved is not None:
+        _schedule_repair(vault_key, lag_only=saved.get("lag_only") is True)
+
+
+def _preserve_managed_repair_after_flight(vault_key: Path) -> None:
+    from . import managed_stop
+
+    with _REPAIRS_LOCK:
+        remaining = bool(_DEFERRED_UPSERTS.get(vault_key))
+        full = vault_key in _FULL_REBUILD_REQUESTED or vault_key in _FULL_REBUILDS_IN_FLIGHT
+        lag = vault_key in _LAG_ONLY_REBUILDS
+    if full or remaining:
+        _record_managed_repair(vault_key, lag_only=not full or lag)
+        return
+    record = _managed_repair_record(vault_key)
+    if record is not None:
+        with _STOP_REPAIR_RECORD_LOCK:
+            saved = managed_stop.read_record(record)
+        if saved is not None and _admit_if_current(vault_key):
+            with _STOP_REPAIR_RECORD_LOCK:
+                with _REPAIRS_LOCK:
+                    pending = (
+                        bool(_DEFERRED_UPSERTS.get(vault_key))
+                        or vault_key in _FULL_REBUILD_REQUESTED
+                        or vault_key in _FULL_REBUILDS_IN_FLIGHT
+                    )
+                if not pending and managed_stop.read_record(record) == saved:
+                    record.unlink()
+                    managed_stop.sync_directory(record.parent)
+
+
 def repair_progress(vault_root: Path) -> dict[str, object] | None:
     """Return fixed, content-free progress for one managed lexical repair."""
     key = vault_root.resolve()
@@ -3458,7 +3523,7 @@ def _schedule_repair(
     a full pass is already active are one level-triggered observation and are
     coalesced into that pass instead of creating an unbounded rebuild chain.
     """
-    from . import service_standby
+    from . import managed_stop, service_standby
 
     if service_standby.in_standby():
         # The serving worker is the one repair owner, and a standby's read can find the catalogue
@@ -3494,8 +3559,14 @@ def _schedule_repair(
             # yields to a moving source or a failure leaves it for the next
             # trigger or the runtime's catalogue recovery.
             return True
-        _REPAIRS_IN_FLIGHT.add(key)
-        _set_repair_progress(key, "queued")
+        permit = managed_stop.claim_work()
+        if permit is not None:
+            _REPAIRS_IN_FLIGHT.add(key)
+            _set_repair_progress(key, "queued")
+    if permit is None:
+        if not pending_only:
+            _record_managed_repair(key, lag_only=bool(deferred_paths) or lag_only)
+        return pending_only
 
     def _run() -> None:
         rebuild = False
@@ -3834,6 +3905,21 @@ def _schedule_repair(
                 _REPAIRS_IN_FLIGHT.discard(key)
                 _set_repair_progress(key, "idle", result="error")
 
+    def run_and_preserve() -> None:
+        managed = permit.descriptor is not None
+        if managed:
+            with _REPAIRS_LOCK:
+                lag = key not in _FULL_REBUILD_REQUESTED or key in _LAG_ONLY_REBUILDS
+            _record_managed_repair(key, lag_only=lag)
+        try:
+            _run()
+        finally:
+            if managed:
+                try:
+                    _preserve_managed_repair_after_flight(key)
+                except (OSError, ValueError, sqlite3.Error):
+                    log.warning("could not settle the managed lexical repair record", exc_info=True)
+
     # Static name, deliberately — every other exomem thread name is a literal
     # too. Thread names now reach the log through `JsonLinesFormatter`'s
     # `thread` key, and `privacy_log._redact_for_hosted_cell` blanks a record's
@@ -3844,13 +3930,8 @@ def _schedule_repair(
     # interpolating it here would push a tenant identifier through a
     # fail-closed boundary. The vault stays attributable from the logger name
     # and the record's own fields.
-    thread = threading.Thread(
-        target=_run,
-        name="exomem-lexical-repair",
-        daemon=True,
-    )
     try:
-        thread.start()
+        permit.start_thread(run_and_preserve, name="exomem-lexical-repair")
     except RuntimeError:
         with _REPAIRS_LOCK:
             _FULL_REBUILD_REOBSERVED.pop(key, None)

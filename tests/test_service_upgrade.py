@@ -115,6 +115,7 @@ def _control(
     launcher_python: str | None = None,
     active_python: str | None = None,
     upgrade_blocker: str | None = None,
+    stop_reservation_protocol: int | None = 1,
 ) -> tuple[list[dict], threading.Thread]:
     runtime = tmp_path / "managed"
     runtime.mkdir(mode=0o700)
@@ -155,6 +156,10 @@ def _control(
                             "unit": "exomem.service",
                             "port": 8765,
                             "upgrade_blocker": upgrade_blocker,
+                            **(
+                                {"stop_reservation_protocol": stop_reservation_protocol}
+                                if stop_reservation_protocol is not None else {}
+                            ),
                         }
                     client.sendall((json.dumps(response) + "\n").encode())
 
@@ -171,6 +176,20 @@ def test_status_uses_private_control_socket(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["phase"] == "unavailable"
     assert requests == [{"command": "status"}]
+
+
+def test_legacy_supervisor_requires_refresh_for_a_worker_that_reserves_stops(tmp_path: Path) -> None:
+    active = tmp_path / "serving-python"
+    active.write_text("#!/bin/sh\n[ \"$1\" = '-I' ] && [ \"$3\" = 'capability' ] || exit 2\nprintf 'supported\\n'\n")
+    active.chmod(0o700)
+    requests, thread = _control(tmp_path, count=1, active_python=str(active), stop_reservation_protocol=None)
+
+    result = _operator(tmp_path, "--package-version", "0.2.0", "--profile", "lean")
+    thread.join(3)
+
+    assert result.returncode != 0 and "refresh the launcher" in result.stderr
+    assert requests == [{"command": "status"}]
+    assert not (tmp_path / "releases").exists()
 
 
 def test_upgrade_stages_immutable_release_before_sending_target(tmp_path: Path) -> None:

@@ -22,6 +22,8 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
+from . import managed_stop
+
 log = logging.getLogger(__name__)
 
 
@@ -37,14 +39,6 @@ def private_directory(path: Path) -> Path:
     return path
 
 
-def _sync_directory(directory: Path) -> None:
-    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
 class ReleaseRecords:
     """Atomic, content-free deployment records outside the vault."""
 
@@ -52,32 +46,10 @@ class ReleaseRecords:
         self.directory = directory
 
     def _read(self, name: str) -> dict[str, Any] | None:
-        path = self.directory / name
-        try:
-            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-        except FileNotFoundError:
-            return None
-        with os.fdopen(descriptor, "r", encoding="utf-8") as handle:
-            info = os.fstat(handle.fileno())
-            if info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > 16384:
-                raise ValueError("deployment record must be private and bounded")
-            value = json.load(handle)
-        if not isinstance(value, dict):
-            raise ValueError("invalid deployment record")
-        return value
+        return managed_stop.read_record(self.directory / name)
 
     def _write(self, name: str, value: dict[str, Any]) -> None:
-        descriptor, temporary = tempfile.mkstemp(prefix=".release-", dir=self.directory)
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                json.dump(value, handle, sort_keys=True)
-                handle.write("\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, self.directory / name)
-            _sync_directory(self.directory)
-        finally:
-            Path(temporary).unlink(missing_ok=True)
+        managed_stop.write_record(self.directory / name, value)
 
     def active(self) -> dict[str, Any] | None:
         return self._read("active.json")
@@ -86,7 +58,8 @@ class ReleaseRecords:
         return self._read("transition.json")
 
     def begin(
-        self, target: dict[str, Any], *, worker_pid: int, identity: dict[str, Any] | None = None
+        self, target: dict[str, Any], *, worker_pid: int, identity: dict[str, Any] | None = None,
+        stop_attempt: str | None = None,
     ) -> None:
         if self.pending() is not None:
             raise RuntimeError("an unfinished transition already exists; resume it")
@@ -97,6 +70,7 @@ class ReleaseRecords:
                 "worker_pid": worker_pid,
                 "phase": "drained",
                 "identity": identity or {},
+                **({"stop_attempt": stop_attempt} if stop_attempt is not None else {}),
             },
         )
 
@@ -110,8 +84,11 @@ class ReleaseRecords:
         # Active is published first. A crash before receipt removal requires
         # explicit roll-forward; it never silently selects the prior release.
         self._write("active.json", target)
+        self.clear_pending()
+
+    def clear_pending(self) -> None:
         (self.directory / "transition.json").unlink(missing_ok=True)
-        _sync_directory(self.directory)
+        managed_stop.sync_directory(self.directory)
 
 
 @contextmanager
@@ -470,8 +447,42 @@ class Supervisor:
         """How long a replacement may take to report ready with nothing serving."""
         return cold_start_window(self.cold_start_timeout, self.cold_start_floor)
 
+    def _recover_prepared_stop(self) -> None:
+        intent = managed_stop.read_intent(self.records.directory)
+        if intent is None or intent.unit is not None or intent.phase is not managed_stop.StopPhase.PREPARED:
+            return
+        if self.identity.get("cgroup") != intent.control_group or not self.identity.get("boot"):
+            return
+        # The unit's startup proof establishes that this invocation starts with an empty cgroup.
+        if self.identity["boot"] == intent.boot:
+            try:
+                if managed_stop.process_start(intent.worker.pid) == intent.worker.started:
+                    return
+            except FileNotFoundError:
+                pass
+        pending = self.records.pending()
+        if pending is not None and pending.get("stop_attempt") != intent.attempt:
+            return
+        reservation = managed_stop.resume_stop(self.records.directory, intent)
+        if reservation is None:
+            return
+        try:
+            if pending is not None:
+                self.records.clear_pending()
+            reservation.clear()
+        finally:
+            reservation.close()
+
     async def start(self) -> None:
-        if self.records.pending() is not None:
+        try:
+            self._recover_prepared_stop()
+            intent = managed_stop.read_intent(self.records.directory)
+        except (OSError, ValueError):
+            log.warning("managed stop reservation requires recovery", exc_info=True)
+            self.phase = "recovery-required"
+            self.ingress.unavailable()
+            return
+        if self.records.pending() is not None or (intent is not None and intent.unit is None):
             self.phase = "recovery-required"
             self.ingress.unavailable()
             return
@@ -504,6 +515,7 @@ class Supervisor:
             "pending": self.records.pending(),
             "worker_pid": self.runtime.pid,
             "launcher_python": sys.executable,
+            "stop_reservation_protocol": managed_stop.PROTOCOL,
             "unit": self.identity.get("unit"),
             "ingress": self.ingress.stats,
             "port": getattr(self.runtime, "port", None),
@@ -757,6 +769,50 @@ class Supervisor:
             return True, "target declaration unavailable"
         return declared(target)
 
+    def _reserve_serving_stop(self) -> managed_stop.StopReservation | None:
+        directory = self.records.directory
+        if managed_stop.read_intent(directory) is not None:
+            raise ValueError("a managed stop reservation already needs recovery")
+        protocol = (self.records.active() or {}).get("stop_reservation_protocol")
+        if protocol is None:
+            return None
+        if protocol != managed_stop.PROTOCOL:
+            raise ValueError("the launcher does not support the serving worker's stop reservation")
+        worker = managed_stop.serving_worker(directory, self.runtime.pid)
+        if worker is None:
+            raise ValueError("could not verify stop reservation for the serving worker")
+        reservation = managed_stop.reserve_stop(directory, worker)
+        if reservation is None:
+            raise BlockingIOError("the serving worker has background work in progress")
+        return reservation
+
+    def _resume_reserved_stop(self, pending: dict[str, Any]) -> managed_stop.StopReservation | None:
+        directory = self.records.directory
+        intent = managed_stop.read_intent(directory)
+        attempt = pending.get("stop_attempt")
+        if intent is None and (attempt is None or pending.get("stop_proven") is True):
+            return None
+        if (
+            intent is None or intent.unit is not None or intent.attempt != attempt
+            or intent.phase is not managed_stop.StopPhase.DISPATCH_POSSIBLE
+        ):
+            raise ValueError("could not verify a dispatched managed stop reservation")
+        reservation = managed_stop.resume_stop(directory, intent)
+        if reservation is None:
+            raise BlockingIOError("the worker has background work in progress")
+        return reservation
+
+    def _withdraw_prepared_stop(self, reservation: managed_stop.StopReservation) -> bool:
+        try:
+            pending = self.records.pending()
+            if pending is not None and pending.get("stop_attempt") == reservation.intent.attempt:
+                self.records.clear_pending()
+            reservation.clear()
+        except (OSError, ValueError):
+            log.warning("could not withdraw the unstarted managed stop", exc_info=True)
+            return False
+        return True
+
     async def upgrade(
         self, target: dict[str, Any] | None, *, resume: bool = False,
         lifecycle_state_compatibility: Any = None,
@@ -847,8 +903,15 @@ class Supervisor:
             # burned the whole replacement window from one that died at the
             # stop, without claiming a measurement it never took.
             stopped_at: float | None = None
+            reservation: managed_stop.StopReservation | None = None
             if resume:
                 # Nothing serves on a resume, so there is nothing to drain.
+                try:
+                    reservation = self._resume_reserved_stop(pending)
+                except (OSError, ValueError):
+                    await self._discard_standby(standby)
+                    self.phase = "recovery-required"
+                    return {"ok": False, "error": "could not verify the recorded stop; retry resume", "handoff": handoff}
                 deadline = Deadline(self.transition_timeout)
                 paused_at = time.monotonic()
                 self.ingress.pause()
@@ -866,17 +929,46 @@ class Supervisor:
                 # nobody is served between it and the resume below.
                 deadline, paused_at = drained
                 try:
-                    self.records.begin(target, worker_pid=self.runtime.pid, identity=self.identity)
-                except OSError:
-                    await self._discard_standby(standby)
+                    reservation = self._reserve_serving_stop()
+                except (OSError, ValueError) as error:
                     self.ingress.resume()
                     self.phase = "ready"
+                    await self._discard_standby(standby)
                     return {
                         "ok": False,
-                        "error": "could not record the transition; current worker is still serving",
+                        "error": (
+                            "the serving worker has background work in progress; wait for it to finish and retry"
+                            if isinstance(error, BlockingIOError)
+                            else "could not verify the serving worker's stop reservation; current worker is still serving"
+                        ),
+                        "handoff": handoff,
+                    }
+                handoff["stop_reservation"] = "held" if reservation is not None else "legacy"
+                try:
+                    self.records.begin(
+                        target, worker_pid=self.runtime.pid, identity=self.identity,
+                        stop_attempt=reservation.intent.attempt if reservation is not None else None,
+                    )
+                except OSError:
+                    withdrawn = True
+                    if reservation is not None:
+                        try:
+                            withdrawn = self._withdraw_prepared_stop(reservation)
+                        finally:
+                            reservation.close()
+                    self.ingress.resume()
+                    self.phase = "ready"
+                    await self._discard_standby(standby)
+                    return {
+                        "ok": False,
+                        "error": (
+                            "could not record the transition; current worker is still serving"
+                            if withdrawn else "could not withdraw the unstarted stop; current worker is still serving"
+                        ),
                     }
             compatibility_refused = False
             cutover_started = False
+            dispatch_possible = resume
             # A standby offered promotion may already own state; before that it owns nothing.
             promoting = False
             # The collections rerun keeps the record's `migrating` phase; this names it on failure.
@@ -885,6 +977,8 @@ class Supervisor:
                 # The separate readiness budget starts after the stop and offline preparation.
                 cutover = Deadline(deadline.remaining(CUTOVER_SECONDS))
                 async with asyncio.timeout(cutover.remaining(CUTOVER_SECONDS)):
+                    if reservation is not None and standby is not None and not self.runtime.standby_alive:
+                        raise RuntimeError("the standby exited before stream detachment")
                     cutover_started = True
                     await self.ingress.detach_streams()
                     # Enrollment may have changed during standby warming or
@@ -905,8 +999,19 @@ class Supervisor:
                     # Resume always repeats the stop proof, including a timed-out
                     # migrator or failed candidate retained by this supervisor.
                     self.records.phase("stopping")
-                    await self.runtime.stop(timeout=cutover.remaining(CUTOVER_SECONDS))
+                    stop_timeout = cutover.remaining(CUTOVER_SECONDS)
+                    if reservation is not None and not resume:
+                        if standby is not None and not self.runtime.standby_alive:
+                            raise RuntimeError("the standby exited before the stop")
+                        reservation.arm_dispatch()
+                    dispatch_possible = True
+                    await self.runtime.stop(timeout=stop_timeout)
                     stopped_at = time.monotonic()
+                    if reservation is not None:
+                        self.records.phase("stopped", worker_pid=0, stop_proven=True)
+                        reservation.clear()
+                        reservation.close()
+                        reservation = None
                     if cleanup:
                         self.records.phase("preparing", worker_pid=0)
                         await self.runtime.cleanup_cancellations(
@@ -994,30 +1099,36 @@ class Supervisor:
                     "worker_pid": self.runtime.pid,
                     "handoff": handoff,
                 }
-            # `CancelledError` deliberately does not reach this handler: it is
-            # not an `Exception`, and a cancelled transition is a supervisor
-            # shutdown, not a failed upgrade. `serve()`'s `finally` owns that
-            # case -- it cancels the transition task, makes ingress
-            # unavailable, discards the standby and stops the worker -- and
-            # writing a `failed` record here would misreport a shutdown as one.
+            except asyncio.CancelledError:
+                if reservation is not None and not dispatch_possible:
+                    self._withdraw_prepared_stop(reservation)
+                # The supervisor owns shutdown. A cancelled upgrade does not write a failed stop.
+                raise
             except Exception as error:  # noqa: BLE001 - every post-stop failure must retain recovery state
-                if compatibility_refused or (not resume and not cutover_started):
-                    # Before detachment starts, failure leaves the serving worker untouched.
+                protected_before_stop = reservation is not None and not dispatch_possible
+                if compatibility_refused or protected_before_stop or (not resume and not cutover_started):
                     # Leave the cutover timeout before cleanup; a slow discard
                     # must not turn a pre-stop refusal into worker downtime.
+                    withdrawn = True
                     if not resume:
+                        if protected_before_stop:
+                            withdrawn = self._withdraw_prepared_stop(reservation)
+                        else:
+                            self.records.clear_pending()
                         self.ingress.resume()
                         self.phase = "ready"
-                        (self.records.directory / "transition.json").unlink(missing_ok=True)
-                        _sync_directory(self.records.directory)
                     else:
                         self.phase = "recovery-required"
                     await self._discard_standby(standby)
                     return {
                         "ok": False,
                         "error": (
-                            "candidate state compatibility changed; refused before stop"
+                            "could not withdraw the unstarted stop; current worker is still serving"
+                            if not withdrawn
+                            else "candidate state compatibility changed; refused before stop"
                             if compatibility_refused
+                            else "upgrade held before stop; current worker is still serving"
+                            if protected_before_stop
                             else "upgrade failed before stream detachment; current worker is still serving"
                         ),
                     }
@@ -1078,12 +1189,19 @@ class Supervisor:
                         "error": "upgrade failed; owned process exit is unproven; resume required",
                         "handoff": handoff,
                     }
-                self.records.phase("failed", worker_pid=0, owned_exit_proven=True)
+                if reservation is not None:
+                    self.records.phase("failed", worker_pid=0, stop_proven=True, owned_exit_proven=True)
+                    reservation.clear()
+                else:
+                    self.records.phase("failed", worker_pid=0, owned_exit_proven=True)
                 return {
                     "ok": False,
                     "error": "upgrade failed after shutdown; worker is stopped; resume required",
                     "handoff": handoff,
                 }
+            finally:
+                if reservation is not None:
+                    reservation.close()
 
 
 def _pass_through(output: Any) -> bytes:
@@ -1728,6 +1846,12 @@ class WorkerRuntime:
             "import json\n"
             "from exomem.service_manager import WORKER_PROTOCOL\n"
             "try:\n"
+            "    from exomem.managed_stop import PROTOCOL as stop_reservation_protocol\n"
+            "except ModuleNotFoundError as error:\n"
+            "    if error.name != 'exomem.managed_stop':\n"
+            "        raise\n"
+            "    stop_reservation_protocol = None\n"
+            "try:\n"
             "    from exomem.service_standby import STANDBY_ENV as _s\n"
             "    standby = True\n"
             "except Exception:\n"
@@ -1760,7 +1884,7 @@ class WorkerRuntime:
             '"standby":standby,"state_descriptors":descriptors,'
             '"supported_state_compatibility":compatibility,"store_schema":store_schema,'
             '"offline_migrations":migrations,"state_verdict":state_verdict,'
-            '"lifecycle_formats":lifecycle_formats}))'
+            '"lifecycle_formats":lifecycle_formats,"stop_reservation_protocol":stop_reservation_protocol}))'
         )
         probe = await asyncio.create_subprocess_exec(
             interpreter,
@@ -1831,10 +1955,14 @@ class WorkerRuntime:
             None if migrations is None else frozenset(migrations),
             verdict,
         )
+        stop_protocol = actual.get("stop_reservation_protocol")
+        if stop_protocol is not None and (type(stop_protocol) is not int or stop_protocol < 1):
+            raise ValueError("target stop reservation protocol is invalid")
         return {
             "python": interpreter,
             "version": version,
             "state_descriptors": descriptors,
+            **({"stop_reservation_protocol": stop_protocol} if stop_protocol is not None else {}),
         }
 
     async def _spawn(
@@ -2697,6 +2825,7 @@ def main(argv: list[str] | None = None) -> int:
         # `kill -USR1 <worker pid>` writes a per-thread CPU and stack dump to the log directory.
         thread_dump.install(logging_config.resolve_log_dir())
         private_directory(args.socket.parent)
+        managed_stop.configure_worker(args.socket)
         server.run(
             transport="streamable-http",
             host=args.host,
@@ -2708,7 +2837,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         directory = private_directory(args.runtime_dir)
         # The standby socket is the longest name this directory has to hold.
-        if len(os.fsencode(directory / "worker-standby.sock")) >= 104:
+        if len(os.fsencode(directory / managed_stop.STANDBY_SOCKET_NAME)) >= 104:
             raise ValueError("managed runtime directory is too long for Unix sockets")
         if not 0 < args.port < 65536:
             raise ValueError("port must be between 1 and 65535")
@@ -2740,7 +2869,7 @@ def main(argv: list[str] | None = None) -> int:
             # except in the environment of the workers it spawns.
             ingress_key = secrets.token_urlsafe(32) if local_socket is not None else None
             runtime = WorkerRuntime(
-                directory / "worker.sock",
+                directory / managed_stop.WORKER_SOCKET_NAME,
                 host=host,
                 port=args.port,
                 environment_files=identity.get("environment_files"),

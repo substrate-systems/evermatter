@@ -175,7 +175,17 @@ unattended_exit() {
     trap - EXIT
     # A second signal must not end the stop or the report half-way.
     trap '' TERM INT
-    if [[ "$status" != 0 && "$UNATT_RECEIPT_OPEN" == 1 ]]; then
+    if [[ "$status" != 0 && -n "$UNATT_STOP_ATTEMPT" && -n "$UNATT_STOP_FD" ]]; then
+        local protection phase
+        protection="$(unattended_stop_tool status "$RUNTIME_DIR" 2>/dev/null || true)"
+        phase="$(json_get "$protection" 'print((s or {}).get("phase", "unknown"))' 2>/dev/null || true)"
+        if [[ "$phase" == prepared ]] && unattended_withdraw_unit_stop; then
+            UNATT_UNIT_STATE="unchanged"
+        elif [[ "$UNATT_UNIT_STATE" == unchanged ]]; then
+            UNATT_UNIT_STATE="unknown"
+            UNATT_NEXT="finish the recorded stop with: $(unattended_resume_command)"
+        fi
+    elif [[ "$status" != 0 && "$UNATT_RECEIPT_OPEN" == 1 ]]; then
         local observed after=0
         observed="$(exomem_service_worker_pid "$SERVICE_ID")"
         [[ "$observed" =~ ^[1-9][0-9]*$ && "$observed" != "$UNATT_MAIN_PID" ]] && after="$observed"
@@ -185,6 +195,8 @@ unattended_exit() {
         exomem_stop_service "$SERVICE_ID" >/dev/null 2>&1 || true
         UNATT_UNIT_STATE="stopped"
     fi
+    unattended_unlock_stop
+    unattended_unlock_operator
     if [[ "$status" != 0 ]]; then
         [[ -n "$UNATT_DETAIL" ]] || UNATT_DETAIL="the script ended with status $status"
         unattended_report failed || echo "upgrade: the unattended report could not be written to $RUNTIME_DIR" >&2
@@ -418,7 +430,7 @@ unattended_preconditions() {
     unattended_quiet
 }
 
-# D6: wait until the catalogue repair is done and the embedding matrix warm is no longer running.
+# D6: wait until the catalogue repair and the embedding matrix warm have settled.
 unattended_wait_full_warm() {
     local deadline=$((SECONDS + WARM_BUDGET)) body summary retrieval repair matrix left pause
     unattended_step warm_wait
@@ -431,7 +443,7 @@ unattended_wait_full_warm() {
                 matrix="running"
             fi
             case "$matrix" in
-                running) ;;
+                running|deferred) ;;
                 absent)
                     # The serving release predates the field: the repair is done, the matrix load unobserved.
                     left=$((deadline - SECONDS))
@@ -486,16 +498,153 @@ unattended_start_and_verify() {
     UNATT_UNIT_STATE="serving"
 }
 
+unattended_stop_tool() {
+    "$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" "$@"
+}
+
+unattended_lock_operator() {
+    exomem_lock_managed_operator "$RUNTIME_DIR" UNATT_OPERATOR_FD
+}
+
+unattended_unlock_stop() {
+    if [[ -n "$UNATT_STOP_FD" ]]; then
+        exec {UNATT_STOP_FD}>&-
+        UNATT_STOP_FD=""
+    fi
+}
+
+unattended_unlock_operator() {
+    if [[ -n "$UNATT_OPERATOR_FD" ]]; then
+        exec {UNATT_OPERATOR_FD}>&-
+        UNATT_OPERATOR_FD=""
+    fi
+}
+
+unattended_lock_stop() {
+    [[ -f "$RUNTIME_DIR/stop-reservation.lock" && ! -L "$RUNTIME_DIR/stop-reservation.lock" ]] || return 1
+    exec {UNATT_STOP_FD}<>"$RUNTIME_DIR/stop-reservation.lock" || return 1
+    flock -xn "$UNATT_STOP_FD"
+}
+
+unattended_unit_binding() {
+    unattended_stop_tool binding-digest "$BINDING_PATH" "$MANAGED_STATE_ROOT" "$VAULT" "$PORT"
+}
+
+unattended_prepare_unit_stop() {
+    local group="$1" worker_pid protocol
+    protocol="$("$ACTIVE_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" capability)" || return 1
+    if [[ "$protocol" == legacy ]]; then
+        echo "The serving release predates stop reservation. Using the legacy stop procedure."
+        return 0
+    fi
+    [[ "$protocol" == supported ]] || return 1
+    unattended_step precondition:stop_reservation
+    unattended_stop_tool install-helper "$RUNTIME_DIR" "$SERVICE_ID" "$UNIT_FILE" "$VENV_PYTHON" || return 1
+    worker_pid="$(json_get "$STATUS" 'print(s.get("worker_pid") or "")')" || return 1
+    UNATT_STOP_BINDING="$(unattended_unit_binding)" || return 1
+    unattended_lock_stop || return 2
+    UNATT_STOP_ATTEMPT="$(unattended_stop_tool prepare-unit "$RUNTIME_DIR" "$SERVICE_ID" "$UNATT_STOP_BINDING" \
+        "$UNATT_STOP_FD" "$worker_pid" "$group" "$UNATTENDED_TERM_WAIT")" || return 1
+}
+
+unattended_arm_unit_stop() {
+    unattended_stop_tool arm-unit "$RUNTIME_DIR" "$SERVICE_ID" "$UNATT_STOP_BINDING" \
+        "$UNATT_STOP_FD" "$UNATT_STOP_ATTEMPT"
+}
+
+unattended_clear_unit_stop() {
+    unattended_stop_tool clear-unit "$RUNTIME_DIR" "$SERVICE_ID" "$UNATT_STOP_BINDING" \
+        "$UNATT_STOP_FD" "$UNATT_STOP_ATTEMPT"
+}
+
+unattended_withdraw_unit_stop() {
+    local receipt_attempt
+    if [[ -e "$TRANSITION_RECEIPT" ]]; then
+        receipt_attempt="$(exomem_transition_receipt_field "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
+            "$BINDING_PATH" "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" stop_attempt)" || return 1
+        [[ "$receipt_attempt" == "$UNATT_STOP_ATTEMPT" ]] || return 1
+        exomem_clear_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+            "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" || return 1
+        UNATT_RECEIPT_OPEN=0
+    fi
+    unattended_clear_unit_stop || return 1
+    UNATT_STOP_ATTEMPT=""
+    unattended_unlock_stop
+}
+
+unattended_read_unit_stop() {
+    local status unit binding
+    status="$(unattended_stop_tool status "$RUNTIME_DIR")" || return 1
+    UNATT_STOP_PHASE=""; UNATT_STOP_ATTEMPT=""; UNATT_STOP_GROUP=""; UNATT_STOP_BOOT=""
+    [[ "$status" != null ]] || return 0
+    read -r unit binding UNATT_STOP_ATTEMPT UNATT_STOP_PHASE UNATT_STOP_GROUP UNATT_STOP_BOOT \
+        <<<"$(json_get "$status" 'print(s.get("unit") or "plain", s.get("binding") or "none", s["attempt"], s["phase"], s["control_group"], s["boot"])')"
+    [[ "$unit" == "$SERVICE_ID" ]] || return 1
+    UNATT_STOP_BINDING="$(unattended_unit_binding)" || return 1
+    [[ "$binding" == "$UNATT_STOP_BINDING" ]] || return 1
+    exomem_cgroup_is_usable "$UNATT_STOP_GROUP"
+}
+
+unattended_stop_can_withdraw() {
+    [[ "$UNATT_STOP_PHASE" == prepared || -n "$UNATT_STOP_BOOT" && "$UNATT_STOP_BOOT" != "$(</proc/sys/kernel/random/boot_id)" ]]
+}
+
+unattended_resume_unit_stop() {
+    local receipt_attempt captured
+    [[ "$UNATT_STOP_PHASE" == dispatch-possible ]] || return 1
+    unattended_lock_stop || return 1
+    receipt_attempt="$(exomem_transition_receipt_field "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
+        "$BINDING_PATH" "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" stop_attempt)" || return 1
+    [[ "$receipt_attempt" == "$UNATT_STOP_ATTEMPT" ]] || return 1
+    UNATT_RECEIPT_OPEN=1
+    unattended_arm_unit_stop || return 1
+    systemctl --user stop --job-mode=fail "$SERVICE_ID" || return 1
+    captured="$(exomem_transition_receipt_field "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
+        "$BINDING_PATH" "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" proof_pids)" || return 1
+    exomem_assert_service_stopped "$captured" "$PORT" "$SERVICE_ID" || return 1
+    exomem_assert_cgroup_empty "$UNATT_STOP_GROUP" || return 1
+    exomem_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+        "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" stopped || return 1
+    unattended_clear_unit_stop || return 1
+    UNATT_STOP_ATTEMPT=""
+    unattended_unlock_stop
+}
+
 # D5: the maintenance. $1 is `fresh` after the preconditions, or `resume` for a stop an earlier run made.
 unattended_maintenance() {
-    local mode="$1" group captured installed stop_status=0
+    local mode="$1" group captured installed current stop_status=0 preparation=0 unproven=stopped
+    unattended_lock_operator || unattended_die unchanged "retry after the other managed operation finishes" \
+        "another managed operator holds the unit binding"
+    unattended_read_unit_stop || unattended_die unknown "finish the recorded managed operation before refreshing the launcher" \
+        "could not verify the current unit stop reservation"
     if [[ "$mode" == "fresh" ]]; then
+        [[ -z "$UNATT_STOP_ATTEMPT" ]] || unattended_die unknown "finish the recorded stop with: $(unattended_resume_command)" \
+            "a protected stop is already recorded"
+        current="$(managed_status)" && json_get "$current" '
+import sys
+active = s.get("active") or {}
+ready = s.get("phase") == "ready" and s.get("pending") is None
+same = active.get("python") == sys.argv[1] and active.get("version") == sys.argv[2]
+sys.exit(0 if ready and same else 1)' "$ACTIVE_PYTHON" "$SERVING_VERSION" \
+            || unattended_die unchanged "run the refresh again so it checks the current worker and backup" \
+                "the serving release changed before the stop"
+        [[ "$(exomem_service_worker_pid "$SERVICE_ID")" == "$UNATT_MAIN_PID" ]] \
+            || unattended_die unchanged "run the refresh again so it checks the current supervisor" \
+                "the supervisor changed before the stop"
+        STATUS="$current"
         # The cgroup proves the stop afterwards, and it is gone by then. A value that cannot prove it stops nothing.
         unattended_step precondition:control_group
         group="$(systemctl --user show "$SERVICE_ID" --property ControlGroup --value 2>/dev/null || true)"
         exomem_cgroup_is_usable "$group" \
             || unattended_die unchanged "check the unit with: systemctl --user show $SERVICE_ID --property ControlGroup" \
                 "the unit's control group could not be read (got '$group'), so the stop could not be proven; nothing was stopped"
+        unattended_prepare_unit_stop "$group" || preparation=$?
+        if [[ "$preparation" == 2 ]]; then
+            unattended_die unchanged "wait for the serving worker's background work to finish, then run again" \
+                "the serving worker has background work in progress"
+        fi
+        [[ "$preparation" == 0 ]] || unattended_die unchanged "check the loaded stop helper and serving worker, then run again" \
+            "could not verify stop reservation for the serving unit"
     fi
     unattended_step maintenance:receipt
     if [[ "$mode" == "fresh" ]]; then
@@ -509,12 +658,20 @@ unattended_maintenance() {
             cat "$UNATT_SCRATCH/launcher-freeze.txt" >>"$ROLLBACK_SET"
         )
         exomem_create_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
-            "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" "$PORT" "$UNATT_MAIN_PID" "$LISTENER_PIDS_BEFORE" \
+            "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" "$PORT" "$UNATT_MAIN_PID" "$LISTENER_PIDS_BEFORE" "$UNATT_STOP_ATTEMPT" \
             || unattended_die unchanged "" "the transition receipt could not be created"
         UNATT_RECEIPT_OPEN=1
         unattended_step stop
         echo "Stopping $SERVICE_ID (main process $UNATT_MAIN_PID) for the launcher refresh..."
-        exomem_stop_managed_unit "$SERVICE_ID" "$UNATT_MAIN_PID" "$UNATTENDED_TERM_WAIT" || stop_status=$?
+        if [[ -n "$UNATT_STOP_ATTEMPT" ]]; then
+            unproven=unknown
+            unattended_arm_unit_stop || unattended_die unknown "" "could not record dispatch authority for the stop"
+            systemctl --user stop --job-mode=fail "$SERVICE_ID" || unattended_die unknown \
+                "inspect the unit and finish the recorded stop with: $(unattended_resume_command)" \
+                "systemd did not confirm the protected stop job"
+        else
+            exomem_stop_managed_unit "$SERVICE_ID" "$UNATT_MAIN_PID" "$UNATTENDED_TERM_WAIT" || stop_status=$?
+        fi
         if [[ "$stop_status" == 2 ]]; then
             # No signal was delivered, so the unit still serves. Withdraw the receipt first: with it open, the
             # exit path would stop the unit.
@@ -527,17 +684,27 @@ unattended_maintenance() {
                 "neither systemctl nor a direct signal reached the main process $UNATT_MAIN_PID; nothing was stopped"
         fi
         [[ "$stop_status" == 0 ]] || unattended_die unknown "" "the unit could not be stopped"
-        UNATT_UNIT_STATE="stopped"
         captured="$(exomem_transition_receipt_field "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
             "$BINDING_PATH" "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" proof_pids)"
         exomem_assert_service_stopped "$captured" "$PORT" "$SERVICE_ID" \
-            || unattended_die stopped "" "the stop could not be proven: the main process or the listener remains"
+            || unattended_die "$unproven" "" "the stop could not be proven: the main process or the listener remains"
         exomem_assert_cgroup_empty "$group" \
-            || unattended_die stopped "" "the unit's cgroup still holds processes after the stop"
+            || unattended_die "$unproven" "" "the unit's cgroup still holds processes after the stop"
+        UNATT_UNIT_STATE="stopped"
         exomem_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
             "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" stopped
+        if [[ -n "$UNATT_STOP_ATTEMPT" ]]; then
+            unattended_clear_unit_stop || unattended_die stopped "" "the stopped unit's reservation could not be cleared"
+            UNATT_STOP_ATTEMPT=""
+            unattended_unlock_stop
+        fi
     else
         unattended_step resume:authority
+        if [[ -n "$UNATT_STOP_ATTEMPT" ]]; then
+            unattended_step stop
+            unattended_resume_unit_stop || unattended_die unknown "inspect the unit and retry: $(unattended_resume_command)" \
+                "the recorded protected stop could not be proven"
+        fi
         UNATT_UNIT_STATE="stopped"
         exomem_assert_stopped_resume_authority "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
             "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" \
@@ -595,6 +762,7 @@ unattended_maintenance() {
     UNATT_RECEIPT_OPEN=0
     rm -f -- "$ROLLBACK_SET"
     UNATT_REFRESHED=1
+    unattended_unlock_operator
     echo "Launcher refreshed to $SERVING_VERSION and verified."
 }
 
@@ -606,6 +774,8 @@ unattended_run() {
     [[ "$RESUME_STOPPED_TRANSITION" == 0 ]] || UNATT_UNIT_STATE="stopped"
     UNATT_REFRESHED=0; UNATT_ROLLBACK_VERSION=""; UNATT_ROLLBACK_CACHE=""; UNATT_RESTORED_VERSION=""; UNATT_WARM=""
     UNATT_SCRATCH=""; UNATT_BACKUP_SCRATCH=""; UNATT_MAIN_PID=0; UNATT_RECEIPT_OPEN=0
+    UNATT_OPERATOR_FD=""; UNATT_STOP_FD=""; UNATT_STOP_ATTEMPT=""; UNATT_STOP_BINDING=""
+    UNATT_STOP_PHASE=""; UNATT_STOP_GROUP=""; UNATT_STOP_BOOT=""
     UNATT_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     ACTIVE_PYTHON=""; SERVING_VERSION=""; LISTENER_PIDS_BEFORE=""
     PORT="$(exomem_service_port "$UNIT_FILE")"
@@ -624,6 +794,22 @@ unattended_run() {
     [[ -n "$VAULT" && -n "$BINDING_PATH" && -n "$MANAGED_STATE_ROOT" ]] \
         || unattended_die unchanged "check EXOMEM_VAULT_PATH and EXOMEM_STATE_ROOT in the service environment" \
             "the vault or the state root could not be read from the service environment"
+    unattended_read_unit_stop || unattended_die unknown "finish the recorded managed operation before refreshing the launcher" \
+        "could not verify the current unit stop reservation"
+    if unattended_stop_can_withdraw; then
+        unattended_lock_operator && unattended_lock_stop \
+            || unattended_die unchanged "retry after the other managed operation finishes" "the prepared stop is still owned"
+        unattended_read_unit_stop && unattended_stop_can_withdraw && unattended_withdraw_unit_stop \
+            || unattended_die unknown "finish the recorded stop with: $(unattended_resume_command)" \
+                "the prepared stop could not be withdrawn"
+        unattended_unlock_operator
+        RESUME_STOPPED_TRANSITION=0
+        UNATT_UNIT_STATE="unchanged"
+    elif [[ "$UNATT_STOP_PHASE" == dispatch-possible ]]; then
+        UNATT_UNIT_STATE="unknown"
+        [[ "$RESUME_STOPPED_TRANSITION" == 1 ]] || unattended_die unknown "finish the recorded stop with: $(unattended_resume_command)" \
+            "systemd may already be processing the recorded stop"
+    fi
     WARM_BUDGET="$(unattended_cold_start_window)" \
         || unattended_die unchanged "check EXOMEM_COLD_START_SECONDS in the service environment" \
             "the cold-start window could not be read"

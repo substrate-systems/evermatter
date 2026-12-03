@@ -1228,6 +1228,80 @@ def test_record_failure_before_stop_reopens_old_admission(tmp_path, monkeypatch)
     asyncio.run(scenario())
 
 
+def test_managed_background_work_keeps_the_serving_worker_attached(tmp_path):
+    stop = _manager().managed_stop
+
+    async def scenario():
+        manager, ingress, runtime, target = _supervisor(tmp_path)
+        directory = manager.records.directory
+        worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME)
+        runtime.pid = worker.pid
+        manager.records.accept({**target, "stop_reservation_protocol": stop.PROTOCOL})
+        work = stop.try_lock(directory, worker.lock, exclusive=False)
+        assert work is not None
+        try:
+            result = await manager.upgrade(target)
+        finally:
+            os.close(work)
+
+        assert not result["ok"] and "background work" in result["error"]
+        assert runtime.events == ["inspect"] and "detach" not in ingress.events
+        assert manager.phase == "ready" and ingress.events[-1] == ("resume", None)
+        assert manager.records.pending() is None and stop.read_intent(directory) is None
+
+    asyncio.run(scenario())
+
+
+def test_managed_stop_blocks_late_work_before_detaching_streams(tmp_path, monkeypatch):
+    stop = _manager().managed_stop
+
+    async def scenario():
+        manager, ingress, runtime, target = _supervisor(tmp_path)
+        directory = manager.records.directory
+        worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME)
+        runtime.pid = worker.pid
+        manager.records.accept({**target, "stop_reservation_protocol": stop.PROTOCOL})
+        work = stop.WorkerReservation(directory, worker, stop.boot_identity(), stop.control_group(worker.pid))
+
+        async def detach():
+            assert work.claim() is None
+            prepared = stop.read_intent(directory)
+            assert prepared is not None and prepared.phase is stop.StopPhase.PREPARED
+
+        monkeypatch.setattr(ingress, "detach_streams", detach)
+
+        result = await manager.upgrade(target)
+
+        assert result["ok"] and runtime.events == ["inspect", "stop", "migrate", "start"]
+        assert manager.records.pending() is None and stop.read_intent(directory) is None
+
+    asyncio.run(scenario())
+
+
+def test_predispatch_failure_withdraws_a_managed_stop_without_signalling(tmp_path, monkeypatch):
+    stop = _manager().managed_stop
+
+    async def scenario():
+        manager, ingress, runtime, target = _supervisor(tmp_path)
+        directory = manager.records.directory
+        worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME)
+        runtime.pid = worker.pid
+        manager.records.accept({**target, "stop_reservation_protocol": stop.PROTOCOL})
+
+        async def detach():
+            raise RuntimeError("could not detach a stream")
+
+        monkeypatch.setattr(ingress, "detach_streams", detach)
+
+        result = await manager.upgrade(target)
+
+        assert not result["ok"] and runtime.events == ["inspect"]
+        assert manager.phase == "ready" and ingress.events[-1] == ("resume", None)
+        assert manager.records.pending() is None and stop.read_intent(directory) is None
+
+    asyncio.run(scenario())
+
+
 def test_global_deadline_bounds_standalone_stream_detach(tmp_path, monkeypatch):
     module = _manager()
     deadline = module.Deadline

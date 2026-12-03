@@ -231,20 +231,20 @@ A refresh is due when any one of these holds. The script reads each from its own
   vault's state" describes.
 - `supervisor_revision`: the serving release is newer than the launcher's, and the installed
   `service_manager.py`, `service_ingress.py`, `service_upgrade.py`, `local_ingress.py` and
-  `artifact_lifecycle.py` differ between the two venvs. The script digests the files without
-  importing them. A rollback to an older worker never refreshes the launcher downward.
+  `artifact_lifecycle.py` differ between the two venvs. The digest also includes
+  `managed_stop.py` when the release ships it. The script reads the files without importing
+  them. A rollback keeps the newer launcher.
 - `launcher_support_unproven`: the worker's `/health/ready` reports `original_storage` held for
   that reason.
 
-A fix outside those five modules reaches a host through `--refresh-launcher`, which installs
+A fix outside those modules reaches a host through `--refresh-launcher`, which installs
 the serving release into the launcher and stages nothing.
 
 ### Preconditions
 
-Before any of these checks, a run refuses when an earlier refresh left its transition
-receipt and the unit is stopped. It prints the resume command, exits 1 and keeps the
-earlier report, so `evermatter doctor` still shows the stopped service. No status can be
-read from a stopped unit, so a new run cannot help there.
+Before these checks, a run reads any earlier stop attempt. If dispatch was impossible,
+it withdraws the prepared attempt. If dispatch might have started, the run exits and
+names the resume command. The report keeps the recorded state and recovery step.
 
 The script then checks these in order. A failed check stops nothing, writes the report and
 exits 1.
@@ -268,23 +268,26 @@ exits 1.
 
 ### The stop and the refresh
 
+When the serving release supports stop reservation, the script verifies the user unit's
+loaded stop helper. For an existing managed unit, the refresh can install its helper and
+reload the unit definition while the supervisor serves. The script then reserves the stop.
+A running matrix load or a lexical repair can hold the reservation, so the script keeps
+the worker serving and reports the hold.
+
 1. Read the unit's control group. A value that cannot prove the stop afterwards ends the run,
    and nothing stops.
 2. Create the transition receipt and capture the main process.
-3. Run `systemctl --user kill --kill-whom=main --signal=SIGTERM` for the unit. When that
-   fails, the script signals the captured main process directly. When that fails too, it
-   withdraws the receipt and stops nothing.
-4. Wait for that process to exit, within a bounded time.
-5. Run `systemctl --user stop` for the unit at once. The unit has `Restart=always` and
-   `RestartSec=5`, so a late stop meets a new supervisor.
-6. Prove the process, the listener and the unit's cgroup are gone.
-7. Copy `service.env` and the unit to `.before-maintenance` files.
-8. Install the serving release into the launcher, then start the unit.
-9. Check `--status`, `/health/ready` and that unauthenticated `/mcp` answers 401. The wait
+3. If the unit supports reservation, submit one systemd stop job. The loaded helper gives
+   the supervisor time to answer its in-flight calls before systemd cleans up the unit.
+4. If the worker predates reservation, signal only the captured supervisor. Wait for its
+   exit, then stop the unit before it restarts. The report names this legacy path.
+5. Prove the process, the listener and the unit's cgroup are gone.
+6. Copy `service.env` and the unit to `.before-maintenance` files.
+7. Install the serving release into the launcher, then start the unit.
+8. Check `--status`, `/health/ready` and that unauthenticated `/mcp` answers 401. The wait
    for `phase: ready` lasts as long as the supervisor's own cold-start window.
-10. Wait for the full warm: the lexical repair is done and the readiness `matrix_warm` field
-    is no longer `running`.
-11. For `--unattended`, or when `--package-version` names a release, stage the target
+9. Wait for the lexical repair and matrix warm to finish. A `deferred` matrix stays pending.
+10. For `--unattended`, or when `--package-version` names a release, stage the target
     release and hand off through the managed upgrade path.
 
 A serving release that predates `matrix_warm` cannot report that state. The script waits for
@@ -298,9 +301,10 @@ version restored. When the reinstall fails too, or the start or the check fails,
 leaves the unit stopped and exits 1. It never starts an older worker and never resumes on
 its own. The failure leaves the receipt with its process proof. The report's `next_step`
 names the resume command with the options of the failed run. Correct the cause, then run
-it: `bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`. It proves the
-stop again and continues from the install. A second `--unattended` does not work here: it
-refuses, names the same command and keeps the report.
+it: `bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`. For a
+protected stop whose dispatch is uncertain, this command can finish the recorded systemd
+job. It rechecks the unit binding and proves exit before continuing from the install.
+A new unattended run reports the same recovery command while the attempt stays open.
 
 A target handoff can also fail after the refresh. When the old worker still serves, the
 report says so: run the install again. When the status cannot be read, the report says

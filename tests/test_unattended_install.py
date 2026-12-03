@@ -126,6 +126,8 @@ def systemctl(args):
         save(state)
         return 0
     if verb == "stop":
+        if "--job-mode=fail" in args and CONFIG.get("stop_job_reply_lost"):
+            return 1
         service.update(state="inactive", alive=False, restart_at=None, exit_at=None)
         save(state)
         return 0
@@ -240,6 +242,40 @@ def systemd_run(args):
 
 def launcher_or_active(which, args):
     state = load()
+    if args[:1] == ["-I"] and args[1].endswith("managed_stop.py"):
+        action, *values = args[2:]
+        if action == "capability":
+            print("supported" if which == "active" and CONFIG.get("protected_stop") else "legacy")
+            return 0
+        if action == "binding-digest":
+            print("test-binding")
+            return 0
+        record = Path(values[0]) / "stop-intent.json"
+        if action == "status":
+            print(record.read_text() if record.exists() else "null")
+            return 0
+        if action == "install-helper":
+            (Path(values[0]) / "stop-reservation.lock").touch(mode=0o600)
+            return 0
+        if action == "prepare-unit":
+            _, unit, binding, fd, _, group, _ = values
+            os.fstat(int(fd))
+            attempt = "a" * 32
+            record.write_text(json.dumps({
+                "unit": unit, "binding": binding, "attempt": attempt, "phase": "prepared",
+                "control_group": group, "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+            }))
+            print(attempt)
+            return 0
+        _, unit, binding, fd, attempt = values
+        os.fstat(int(fd))
+        intent = json.loads(record.read_text())
+        assert (unit, binding, attempt) == (intent["unit"], intent["binding"], intent["attempt"])
+        if action == "arm-unit":
+            record.write_text(json.dumps({**intent, "phase": "dispatch-possible"}))
+        elif action == "clear-unit":
+            record.unlink()
+        return 0
     if args[:2] == ["-m", "exomem.service_upgrade"]:
         if "--status" in args:
             if not serving(state):
@@ -430,6 +466,7 @@ def _world(tmp_path: Path, *, backup_configured: bool = True, **options: object)
         "ok": True,
         "phase": "ready",
         "pending": None,
+        "worker_pid": 501,
         "transition": None,
         "active": {"python": str(active), "version": SERVING_VERSION},
         "upgrade_blocker": "the supervisor runs an older release than the vault's state",
@@ -1138,6 +1175,31 @@ def test_a_second_unattended_run_after_a_stop_refuses_and_keeps_the_stopped_repo
     check = doctor_module._check_unattended_upgrade()
     assert check.status == "fail" and "left the service stopped" in check.message
     assert RESUME_COMMAND in check.remediation
+
+
+def test_a_lost_systemd_reply_keeps_the_protected_stop_for_explicit_resume(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(protected_stop=True, stop_job_reply_lost=True)
+
+    result = world.run("--refresh-launcher")
+
+    assert result.returncode != 0
+    assert world.state()["service"]["state"] == "active"
+    assert world.report()["unit_state"] == "unknown"
+    assert len(world.lines("systemctl --user stop")) == 1
+    intent = json.loads((world.runtime / "stop-intent.json").read_text())
+    assert intent["phase"] == "dispatch-possible"
+    assert world.receipt()["stop_attempt"] == intent["attempt"]
+
+    world.set(stop_job_reply_lost=False)
+    resumed = world.run("--refresh-launcher", "--resume-stopped-transition")
+
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert world.report()["outcome"] == "completed"
+    assert len(world.lines("systemctl --user stop")) == 2
+    assert not world.lines("systemctl --user kill")
+    assert not (world.runtime / "stop-intent.json").exists()
 
 
 def test_a_resume_with_no_recorded_stop_is_refused(tmp_path: Path) -> None:

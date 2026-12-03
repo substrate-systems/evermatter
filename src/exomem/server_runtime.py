@@ -325,17 +325,7 @@ class LocalRuntimeActivation:
             return
         # Lazily, once the drain is done and off this thread: nothing below
         # waits on a matrix load, and the reaper still frees it when idle.
-        self.matrix_warmup = threading.Thread(
-            target=_warm_embedding_matrix,
-            args=(self.vault_root,),
-            name="exomem-matrix-warm",
-            daemon=True,
-        )
-        try:
-            self.matrix_warmup.start()
-        except Exception:
-            self.matrix_warmup = None
-            raise
+        self._start_matrix_warmup(self.vault_root)
         starters = (
             ("graph drain", self._start_graph_drain),
             ("vocabulary recovery", self._start_vocabulary_recovery),
@@ -608,6 +598,21 @@ class LocalRuntimeActivation:
     def _start_compute_runtime(self, vault_root: Path) -> None:
         _start_compute_runtime(vault_root, owner=self)
 
+    def _start_matrix_warmup(self, vault_root: Path) -> None:
+        from . import managed_stop, readiness
+
+        readiness.set_matrix_warm("running")
+        try:
+            self.matrix_warmup = managed_stop.start_work_thread(
+                lambda: _warm_embedding_matrix(vault_root), name="exomem-matrix-warm",
+            )
+        except (OSError, ValueError):
+            log.warning("could not verify the matrix warm reservation", exc_info=True)
+            readiness.set_matrix_warm("failed")
+            return
+        if self.matrix_warmup is None:
+            readiness.set_matrix_warm("deferred")
+
     def _join_native_workers(self) -> None:
         """Finish owned native work after activation can no longer assign workers."""
         from . import working_set_runtime
@@ -738,11 +743,15 @@ class LocalRuntimeActivation:
         from . import find_corpus, lexstore, readiness, warmup
 
         backoff = CATALOGUE_RECOVERY_FIRST_BACKOFF_SECONDS
+        restored_stop_repair = False
         while not self._catalogue_stop.wait(backoff):
             with self._lock:
                 if self._shutdown.is_set() or self._catalogue_stop.is_set():
                     return
                 try:
+                    matrix_deferred = readiness.matrix_warm_state() == "deferred"
+                    if matrix_deferred:
+                        self._start_matrix_warmup(vault_key)
                     if find_corpus.store_serves(vault_key):
                         pending = (
                             readiness.warm_started()
@@ -750,7 +759,11 @@ class LocalRuntimeActivation:
                             and not warmup.prove_store_retrieval(vault_key)
                         )
                     else:
+                        if not restored_stop_repair:
+                            lexstore.restore_managed_stop_repair(vault_key)
+                            restored_stop_repair = True
                         pending = lexstore.retry_pending_repair(vault_key)
+                    pending = pending or matrix_deferred
                 except Exception:  # noqa: BLE001 - retry ownership must survive transient failure
                     log.warning("catalogue recovery retry failed", exc_info=True)
                     pending = True
@@ -1081,8 +1094,7 @@ def _warm_request_path(vault_root: Path) -> None:
 def _warm_embedding_matrix(vault_root: Path) -> None:
     """Warm a retained corpus matrix without scanning the disk-only profile.
 
-    Readiness publishes the outcome as `running`, `finished`, `skipped` or `failed`, so an unattended
-    install can wait for it instead of reading a log line.
+    Readiness gives unattended installs the outcome. A stop can defer the start of this work.
     """
     from . import readiness, warmup
 
@@ -1112,7 +1124,11 @@ def _warm_embedding_matrix(vault_root: Path) -> None:
             # The load a cold recall starts: it reads off the index lock, so a
             # recall meanwhile reports the dense lane warming and never waits.
             index = embeddings.get_embedding_index(vault_root)
-            index.start_corpus_matrix_load().join()
+            loading = index.start_corpus_matrix_load()
+            if loading is None:
+                readiness.set_matrix_warm("deferred")
+                return
+            loading.join()
         # The load logs its own failure and records it on the index; joining it proves it ended, not that it worked.
         failed = index.matrix_load_failed()
     except Exception:  # noqa: BLE001 - a warm is never load-bearing

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import errno
 import logging
+import os
 import sqlite3
 import threading
 import time
@@ -43,6 +44,41 @@ def live_catalogue(tmp_path: Path):
     yield store, changed, removed
     freshness.clear()
     lexstore.clear_stores()
+
+
+def test_catalogue_reproves_a_targeted_repair_deferred_by_a_managed_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_catalogue,
+) -> None:
+    from exomem import managed_stop
+
+    store, changed, _ = live_catalogue
+    runtime = tmp_path.with_name(f"{tmp_path.name}-managed")
+    runtime.mkdir(mode=0o700)
+    worker = managed_stop.register_worker(runtime / managed_stop.WORKER_SOCKET_NAME)
+    monkeypatch.setattr(managed_stop, "_worker_reservation", managed_stop.WorkerReservation(
+        runtime, worker, managed_stop.boot_identity(), managed_stop.control_group(worker.pid),
+    ))
+    rebuilds = []
+    monkeypatch.setattr(store, "rebuild_atomic", lambda: rebuilds.append(True) or False)
+
+    changed.write_text("# After\n\naftermanagedstop\n", encoding="utf-8")
+    freshness.on_files_changed(tmp_path, changed=[changed])
+    stop = managed_stop.try_lock(runtime, worker.lock, exclusive=True)
+    assert stop is not None
+    try:
+        lexstore.request_repair(tmp_path, deferred_paths=[changed])
+        key = tmp_path.resolve()
+        assert lexstore._managed_repair_record(key).is_file()
+        with lexstore._REPAIRS_LOCK:
+            assert key not in lexstore._REPAIRS_IN_FLIGHT
+            lexstore._DEFERRED_UPSERTS.pop(key)
+    finally:
+        os.close(stop)
+
+    lexstore.restore_managed_stop_repair(key)
+    assert _wait_for_flight_end(tmp_path)
+    assert lexstore.search_bm25(tmp_path, "aftermanagedstop", k=3, scope="kb")
+    assert not rebuilds
 
 
 def _contend_once(monkeypatch: pytest.MonkeyPatch, store) -> None:

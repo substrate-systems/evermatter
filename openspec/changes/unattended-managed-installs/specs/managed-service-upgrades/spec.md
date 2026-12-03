@@ -71,19 +71,56 @@ Before a launcher refresh stops the unit, the script SHALL prove the opt-in, eac
 
 - **WHEN** a refresh is due and every other precondition passes
 - **THEN** the script stops the unit only after consecutive status reads over a bounded window show no active and no queued requests
-- **AND** the script sends SIGTERM to the supervisor's captured main process alone, so in-flight calls get its graceful-shutdown grace while the worker still answers them
-- **AND** once that process has exited, the script stops the unit before the unit's automatic restart begins
-- **AND** only a call that starts after the last read and outlasts that grace is cut, and its client retries
+- **AND** the stop gives late calls the supervisor's graceful-shutdown interval
+- **AND** a call that outlasts the interval loses its connection and its client retries
 
 #### Scenario: The stop cannot be signalled or proven
 
-- **WHEN** the unit's control group cannot be read before the stop, or no signal reaches the captured main process
+- **WHEN** the unit's control group cannot be read before the stop, or the stop is definitively rejected before dispatch
 - **THEN** nothing stops, no transition receipt remains, and the report names the check and shows the unit unchanged
 
 #### Scenario: Ingress stays busy
 
 - **WHEN** active or queued requests remain throughout the bounded window
 - **THEN** nothing stops and the report names the busy ingress
+
+### Requirement: Managed upgrades reserve the serving worker before a stop
+
+The managed operator SHALL verify support before a protected stop. A handoff or launcher refresh SHALL reserve the stop before writing its transition receipt or detaching streams. A matrix warm or full lexical repair SHALL prevent the reservation. A worker SHALL defer this work while the stop is reserved and preserve pending repair work.
+
+#### Scenario: Background work wins the reservation
+
+- **WHEN** a matrix warm or full lexical repair has claimed the right to run
+- **THEN** the upgrade declines the stop, leaves the current worker and streams serving, and reports what holds the stop
+- **AND** the attempt leaves no stop receipt
+
+#### Scenario: The stop wins the reservation
+
+- **WHEN** a new matrix warm or full lexical repair tries to start after the upgrade reserves the stop
+- **THEN** the worker defers that work, including a lexical flight that could escalate
+- **AND** the reservation covers signal dispatch through proof of exit
+
+#### Scenario: The upgrade ends while stopping
+
+- **WHEN** the upgrade cancels before it can dispatch a stop, or recovery proves that dispatch was never possible
+- **THEN** it withdraws the reservation and any stop receipt, and lets the last serving artifact continue or recover
+- **WHEN** the stop may have been dispatched and exit is unproven
+- **THEN** the reservation still applies to the old worker and status names the recovery step
+
+#### Scenario: The serving release predates stop reservation
+
+- **WHEN** the upgrade verifies the serving artifact predates stop reservation
+- **THEN** it uses the existing managed path and reports that it cannot reserve a stop on that release
+- **WHEN** the artifact supports stop reservation and the upgrade cannot prove the identity or support of the stop path
+- **THEN** the old release keeps serving and the upgrade reports the failed proof
+
+#### Scenario: The launcher refresh stops a protected unit
+
+- **WHEN** the verified worker and unit support reservation and a launcher refresh holds it
+- **THEN** one systemd job stops the bound unit after giving the supervisor its graceful shutdown interval
+- **AND** the launcher proves its cgroup is empty before it changes the launcher
+- **AND** a replacement within the bound unit honours the reservation until the stop is proved or withdrawn
+- **AND** other managed unit changes wait for the stop to settle, including after launcher death
 
 ### Requirement: A failed launcher refresh stops and reports
 
@@ -218,8 +255,10 @@ A resume SHALL promote a retained standby that still reports cutover readiness, 
 - **THEN** the supervisor completes or records the failed transition and reports its state to a later status request
 
 #### Scenario: Supervisor restarts mid-transition
-- **WHEN** the supervisor starts with an incomplete upgrade record
-- **THEN** it does not launch the prior release and offers explicit roll-forward recovery
+- **WHEN** the supervisor starts with a record that could have dispatched a stop
+- **THEN** it offers explicit roll-forward recovery before launching a worker
+- **WHEN** the supervisor proves that dispatch was never possible
+- **THEN** it clears the prepared attempt and recovers the last serving artifact
 
 #### Scenario: Resume promotes a retained standby
 - **WHEN** an operator resumes a transition whose retained standby still reports cutover readiness
