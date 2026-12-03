@@ -306,6 +306,7 @@ async def _run(args: argparse.Namespace) -> int:
     native_cli = args.cloud_import or args.large_import or args.raw_import or args.home_import
     # These modes need a dedicated filesystem, not the runner's shared filesystem under a hostPath.
     mailbox_gib = large_import_fixture.MIN_VOLUME_GIB if args.home_import_mailbox else None
+    mailbox_deadline = started + home_import.MAILBOX_RUN_BUDGET_SECONDS if args.home_import_mailbox else None
     local_domain = args.large_import or args.release or mailbox_gib is not None
     node_storage: infra.NodeStorage | None = None
     node: drill_cluster.Agent | None = None
@@ -407,7 +408,8 @@ async def _run(args: argparse.Namespace) -> int:
                 with stage(report, "home_import_storage"):
                     report.stages["home_import_storage"]["volume_group"] = drill_cluster.create_volume_group(node, pool_gib)
             home_plan = home_import.HomeImportPlan(run_id=run_id, workdir=workdir, cli_image=v1,
-                                                  mailbox_volume_gib=mailbox_gib)
+                                                  mailbox_volume_gib=mailbox_gib,
+                                                  mailbox_deadline=mailbox_deadline)
         with stage(report, "control_database"):
             report.stages["control_database"]["migrate_tail"] = (await substrate.control_database(stack, source))[-800:]
         with stage(report, "substrate"):

@@ -2298,6 +2298,14 @@ class CollectionWriter:
             self._precommit(manifest)
         return state
 
+    def _stored_floor(self, collection_id: str) -> tuple[str, ...]:
+        """The `sensitivity` floor of the collection's latest stored manifest, none before its first: the floor
+        a revision replaces."""
+        row = self.connection.execute(
+            "SELECT governance_json FROM collection_manifests WHERE collection_id=? "
+            "ORDER BY manifest_version DESC LIMIT 1", (collection_id,)).fetchone()
+        return governance.floor_of(row[0]) if row is not None and row[0] else ()
+
     def _manifest(
         self, manifest: collections.CollectionManifest, text: str, version: int, txn_id: int
     ):
@@ -2322,7 +2330,8 @@ class CollectionWriter:
                 _json(data["item_schema"]),
                 _json(list(manifest.schema.natural_key)),
                 txn_id,
-                governance.manifest_metadata(text, vault_root=self.root),
+                governance.manifest_metadata(
+                    text, vault_root=self.root, carried=self._stored_floor(manifest.collection_id)),
             ),
         )
         rendered = views.manifest_view(
@@ -2533,7 +2542,7 @@ class CollectionWriter:
                 planning._require_same_area_side(before, values)
         values = records._validate_values(manifest, values, written=written)
         if operation != "revise":
-            governance.require_registered(self.root, manifest.schema, values)
+            governance.require_registered(self.root, manifest.schema, values, before)
         if declared.validators and validate_graph:
             validators = [types.named_validator(name) for name in declared.validators]
             plans = None
@@ -3702,7 +3711,8 @@ class CollectionWriter:
         }
         for name in declared.validators:
             types.named_validator(name).validate(proposed, plans, write=None)
-        metadata = governance.manifest_metadata(manifest_text, vault_root=self.root)
+        metadata = governance.manifest_metadata(
+            manifest_text, vault_root=self.root, carried=self._stored_floor(current.collection_id))
         row_metadata = {key: governance.row_metadata(proposed.schema, values, metadata)
                         for key, values in plans.items()}
         return proposed, mode_change, plans, metadata, row_metadata

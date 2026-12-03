@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+from exomem import entity_types
 from exomem import working_set_conversation as conversation_module
 from exomem import working_set_resolve as resolve_module
 from exomem.working_set_index import WorkingSetIndex
@@ -62,6 +63,7 @@ def _resolve(
     *,
     counts: dict[str, int] | None = None,
     retrieved: tuple[str, ...] = (),
+    entity_registry: entity_types.EntityTypeRegistry | None = None,
 ) -> resolve_module.Resolution:
     analysis = resolve_module.analyze_turn(turn)
     candidates = resolve_module.candidates_for(
@@ -71,7 +73,9 @@ def _resolve(
         retrieval_paths=frozenset(retrieved),
     )
     candidates = resolve_module.add_graph_corroboration(candidates)
-    return resolve_module.resolve(candidates, turn_tokens=analysis.tokens)
+    return resolve_module.resolve(
+        candidates, turn_tokens=analysis.tokens, entity_registry=entity_registry
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -91,6 +95,37 @@ def test_a_bare_name_two_unlinked_entities_share_is_ambiguous_between_them() -> 
     assert resolution.status == "ambiguous"
     assert {item["ref"] for item in resolution.ambiguity} == {PRIYA_N.path, PRIYA_O.path}
     assert {anchor.status for anchor in resolution.anchors} == {"partial"}
+
+
+def test_a_promoted_child_of_person_gets_the_person_name_rule() -> None:
+    """A vault type under `person` is a type of people: a lower-case first name still asks."""
+    registry = entity_types.load_entity_types(
+        proposal={
+            "schema_version": 1,
+            "entity_types": {
+                "colleague": {
+                    "folder": "Colleagues",
+                    "label": "Colleague",
+                    "aliases": [],
+                    "capture_guidance": "A person met through work.",
+                    "parent": "person",
+                }
+            },
+        }
+    )
+    rows = tuple(
+        _row(path, title, kind="entity", entity_type="colleague")
+        for path, title in (
+            ("people/priya-nandakumar.md", "Priya Nandakumar"),
+            ("people/priya-oduya.md", "Priya Oduya"),
+        )
+    )
+    turn = "priya sent the invoice over."
+
+    assert _resolve(turn, rows, counts=NAME_COUNTS, entity_registry=registry).status == "ambiguous"
+    # The same pages under a type that is not a type of people stay unresolved.
+    unrelated = tuple(replace(row, entity_type="organization") for row in rows)
+    assert _resolve(turn, unrelated, counts=NAME_COUNTS, entity_registry=registry).status == "unresolved"
 
 
 def test_a_bare_name_one_entity_holds_stays_a_partial_lead() -> None:

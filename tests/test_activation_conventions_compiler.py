@@ -129,26 +129,28 @@ def test_a_vault_names_its_own_resource_folder_end_to_end(vault: Path) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_no_built_in_category_label_ever_resolves_differently_through_the_registry() -> None:
-    """The universal form of 'no category earned today is lost' (task 2.2):
-    for every label the shipped `_CATEGORY_BY_LABEL` map ever assigned a
-    category to, the shipped semantic-language registry either agrees or is
-    excluded (unregistered/invalid/scope-violated) and falls through to that
-    same map — never a DIFFERENT category. Exhaustive over the whole map,
-    which is what actually backs the claim over the scaffold vault and the
-    audit corpus (both draw their headings from the same closed vocabulary),
-    rather than an empirical sweep that could miss a heading neither corpus
-    happens to use."""
-    from exomem import semantic_language_registry as slr
-    from exomem.working_set_index import _CATEGORY_BY_LABEL
+def test_section_spellings_the_working_set_always_mapped_still_earn_their_category(vault: Path) -> None:
+    """Headings that name a category by a plain spelling earn it from core aliases or `heading_labels`."""
+    kb = vault / kb_dirname()
+    _write(
+        kb / "Products" / "sprocket.md",
+        "---\ntitle: Sprocket\nstatus: active\n---\n\n# Sprocket\n\n## Summary\n\nA part.\n\n"
+        "## Open Questions\n\nWhich teeth?\n\n## Methods\n\nCut them.\n",
+    )
+    index = working_set_index.WorkingSetIndex(vault)
+    index.rebuild()
+    matches = [a for a in index.anchors() if a.path.endswith("Products/sprocket.md")]
+    assert matches and matches[0].categories == ("fact", "question", "technique")
 
-    registry = slr.load_registry(None)
-    excluded = {"unregistered", "registry_invalid", "scope_violation"}
-    for label, expected in _CATEGORY_BY_LABEL.items():
-        resolution = registry.resolve_category(label)
-        if resolution.status in excluded:
-            continue
-        assert resolution.resolved == expected, (label, resolution)
+
+def test_a_heading_only_spelling_is_not_a_claim_marker() -> None:
+    """`- [summary]` must stay unregistered: a heading spelling that became an alias would re-label units."""
+    from exomem import semantic_language_registry as slr
+
+    resolution = slr.core_registry().resolve_category("summary")
+
+    assert resolution.status == "unregistered"
+    assert slr.core_heading_category("Next Steps") == "action"
 
 
 def test_next_steps_still_maps_to_action(vault: Path) -> None:
@@ -234,6 +236,37 @@ def test_a_broken_semantic_language_override_does_not_fabricate_a_category(vault
     matches = [a for a in index.anchors() if a.path.endswith("Products/broken.md")]
     assert matches
     assert "zusammenfassung" not in matches[0].categories
+
+
+def test_a_broken_semantic_language_override_keeps_every_core_category(vault: Path) -> None:
+    """A vault override with an error must not cost a heading its core category.
+
+    Core aliases (`Decisions`, `Risks`, `Open questions`) and heading-only
+    spellings (`Next steps`, `Summary`, `Methods`) both still earn theirs.
+    """
+    from exomem import semantic_language_registry as slr
+
+    kb = vault / kb_dirname()
+    _write(
+        kb / "Products" / "lantern.md",
+        "---\ntitle: Lantern\nstatus: active\n---\n\n# Lantern\n\n"
+        "## Decisions\n\nUse brass.\n\n## Risks\n\nIt tarnishes.\n\n"
+        "## Open questions\n\nWhich wick?\n\n## Next steps\n\nOrder parts.\n\n"
+        "## Summary\n\nA lamp.\n\n## Methods\n\nSolder the seams.\n",
+    )
+    slr_path = slr.registry_path(vault)
+    slr_path.parent.mkdir(parents=True, exist_ok=True)
+    slr_path.write_text("schema_version: 1\ncategories:\n  fact: {}\n", encoding="utf-8")
+    assert slr.load_registry(vault).resolve_category("Decisions").status == "registry_invalid"
+
+    index = working_set_index.WorkingSetIndex(vault)
+    index.rebuild()
+
+    matches = [a for a in index.anchors() if a.path.endswith("Products/lantern.md")]
+    assert matches
+    assert matches[0].categories == (
+        "action", "decision", "fact", "question", "risk", "technique",
+    )
 
 
 # --------------------------------------------------------------------------- #
