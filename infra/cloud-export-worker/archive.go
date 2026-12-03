@@ -20,8 +20,10 @@ type ArchiveSeal struct {
 
 // SealedArchive holds one transient file key. Verification consumes the key.
 type SealedArchive struct {
-	seal    ArchiveSeal
-	fileKey []byte
+	seal         ArchiveSeal
+	fileKey      []byte
+	prefixBytes  int64
+	prefixSHA256 []byte
 }
 
 type retainedRecipient struct {
@@ -67,6 +69,10 @@ func Seal(ciphertext io.Writer, plaintext io.Reader, recipient string) (*SealedA
 	if err != nil {
 		return nil, ArchiveSeal{}, err
 	}
+	// Encrypt writes the complete single-recipient header and nonce before
+	// accepting plaintext. Authenticate that exact prefix before parsing it.
+	prefixBytes := writer.bytes
+	prefixSHA256 := writer.digest.Sum(nil)
 	if _, err := io.Copy(sealed, plaintext); err != nil {
 		return nil, ArchiveSeal{}, err
 	}
@@ -75,7 +81,9 @@ func Seal(ciphertext io.Writer, plaintext io.Reader, recipient string) (*SealedA
 	}
 	seal := ArchiveSeal{Bytes: writer.bytes}
 	copy(seal.SHA256[:], writer.digest.Sum(nil))
-	archive := &SealedArchive{seal: seal, fileKey: retained.fileKey}
+	archive := &SealedArchive{
+		seal: seal, fileKey: retained.fileKey, prefixBytes: prefixBytes, prefixSHA256: prefixSHA256,
+	}
 	retained.fileKey = nil
 	return archive, seal, nil
 }
@@ -102,6 +110,14 @@ func (a *SealedArchive) Verify(
 		return errors.New("export verification needs a committed version")
 	}
 	ciphertext := &rangeReader{ctx: ctx, version: version, size: a.seal.Bytes, fetch: fetch, digest: sha256.New()}
+	prefix := make([]byte, a.prefixBytes)
+	if _, err := ciphertext.ReadAt(prefix, 0); err != nil {
+		return err
+	}
+	digest := sha256.Sum256(prefix)
+	if !bytes.Equal(digest[:], a.prefixSHA256) {
+		return errors.New("committed ciphertext header differs from the pack seal")
+	}
 	plaintext, size, err := age.DecryptReaderAt(ciphertext, a.seal.Bytes, age.NewInjectedFileKeyIdentity(a.fileKey))
 	if err != nil {
 		return err
