@@ -15,7 +15,7 @@ import math
 import os
 import threading
 import time
-from collections.abc import Callable, Hashable, Iterator
+from collections.abc import Callable, Hashable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -113,6 +113,10 @@ class Budget:
 
 
 _BUDGET: contextvars.ContextVar[Budget | None] = contextvars.ContextVar("exomem_save_answer_budget", default=None)
+#: This call's own entry among the saves in flight.
+_ENTRY: contextvars.ContextVar[InFlight | None] = contextvars.ContextVar(
+    "exomem_save_answer_entry", default=None,
+)
 _IN_FLIGHT_LOCK = threading.Lock()
 _IN_FLIGHT: set[InFlight] = set()
 
@@ -167,20 +171,61 @@ def in_flight() -> tuple[InFlight, ...]:
         return tuple(_IN_FLIGHT)
 
 
+def others_in_flight() -> tuple[InFlight, ...]:
+    """The saves in flight other than this call's own."""
+    own = _ENTRY.get()
+    return tuple(entry for entry in in_flight() if entry is not own)
+
+
+def entry_for(command: Any, leaf: Mapping[str, Any]) -> InFlight | None:
+    """The in-flight entry of a call of `command` with the `leaf` arguments; None where it is no
+    covered save. Reading the custody and the declaration fields costs no lookup outside the
+    registry."""
+    from . import write_intake
+    from .commands import save_custody
+
+    try:
+        custody = save_custody(command, leaf)
+        if custody is None:
+            return None
+        declares = write_intake.may_change_declaration(command, leaf)
+        return InFlight(declares, custody.target_values(leaf))
+    except Exception:  # noqa: BLE001 - unreadable arguments may change anything
+        return InFlight(True, ())
+
+
+def listed_here() -> bool:
+    """Whether this call runs inside a covered save listed as in flight, so it belongs to that
+    save."""
+    return _ENTRY.get() is not None
+
+
+@contextmanager
+def listed(entry: InFlight) -> Iterator[None]:
+    """List one covered save as in flight until it answers, whatever the switch: a check before a
+    later save reads the list (`others_in_flight`)."""
+    own = _ENTRY.set(entry)
+    with _IN_FLIGHT_LOCK:
+        _IN_FLIGHT.add(entry)
+    try:
+        yield
+    finally:
+        with _IN_FLIGHT_LOCK:
+            _IN_FLIGHT.discard(entry)
+        _ENTRY.reset(own)
+
+
 @contextmanager
 def answering(entry: InFlight, login: Hashable | None) -> Iterator[Budget]:
     """Bound one interactive covered save by the budget, and list it as in flight until it answers."""
     started = time.monotonic()
     budget = Budget(started, started + budget_seconds(), started + ceiling_seconds(), login)
     token = _BUDGET.set(budget)
-    with _IN_FLIGHT_LOCK:
-        _IN_FLIGHT.add(entry)
     try:
-        yield budget
+        with listed(entry):
+            yield budget
     finally:
         budget.end_wait()
-        with _IN_FLIGHT_LOCK:
-            _IN_FLIGHT.discard(entry)
         _BUDGET.reset(token)
 
 

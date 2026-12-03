@@ -9425,7 +9425,8 @@ def _busy_write_intake(
         admission = _answer_admission(command, injected, kwargs)
         scope = _answering_scope(command, injected, kwargs, admission) if save_answer.enabled() else None
         if scope is None:
-            result = _admitted(command, injected, kwargs, admission)
+            with _in_flight_listing(command, injected, kwargs):
+                result = _admitted(command, injected, kwargs, admission)
         else:
             with scope as budget:
                 try:
@@ -9452,15 +9453,24 @@ def _busy_write_intake(
             logger.warning("write intake admission failed for %s", getattr(command, "name", command), exc_info=True)
             return None
 
+    def _in_flight_listing(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+        """List a covered save outside the answer budget as in flight, so a check before a later
+        save sees it. A call inside another covered save belongs to that save.
+        """
+        from . import save_answer
+
+        if not injected or save_answer.listed_here():
+            return nullcontext()
+        entry = save_answer.entry_for(command, _leaf_arguments(kwargs))
+        return nullcontext() if entry is None else save_answer.listed(entry)
+
     def _answering_scope(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any], admission: Any) -> Any:
         """The budget of an interactive covered save, or None for any other call.
 
         Early receipts mode and a fetched Source batch keep their queued receipts outside the budget, a call inside
         another one's budget belongs to it, and a call that is no covered save keeps today's waits.
         """
-        from pydantic_core import to_jsonable_python
-
-        from . import save_answer, write_intake, write_intake_kept
+        from . import save_answer, write_intake_kept
 
         if not injected or save_answer.active():
             return None
@@ -9468,13 +9478,10 @@ def _busy_write_intake(
             return None
         leaf = _leaf_arguments(kwargs)
         captured = write_intake_kept.capture(injected[0], command, leaf)
-        if captured is None:
+        entry = None if captured is None else save_answer.entry_for(command, leaf)
+        if entry is None:
             return None
-        try:
-            declares = write_intake.may_change_declaration(command, to_jsonable_python(leaf))
-        except Exception:  # noqa: BLE001 - a save whose arguments cannot be read may change a declaration
-            declares = True
-        return save_answer.answering(save_answer.InFlight(declares, captured.target), captured.scope)
+        return save_answer.answering(entry, captured.scope)
 
     def _busy_at_once(budget: Any) -> OpError | None:
         """The busy refusal of a save that would wait for a held boundary where waiting cannot help, else None.

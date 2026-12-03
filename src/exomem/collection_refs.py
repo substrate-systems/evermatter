@@ -271,6 +271,31 @@ def bind_item(
     )
 
 
+#: The binder's refusals of a row id that the served snapshot proves before a save runs
+#: (`bound_row`), unless an open save names a row of the same head. A key or an ambiguous head is
+#: left to the save itself.
+ROW_NOT_FOUND = "ITEM_NOT_FOUND"
+ROW_STALE = "STALE_ITEM"
+
+
+def snapshot_row_refusal(
+    vault_root: Path, selector: str, item_id: str, *, profile: str
+) -> tuple[OpError | None, dict[str, str] | None]:
+    """The refusal or the binding of `item_id` in the served snapshot, read by the store's binder.
+
+    Run inside `decide_on_declaration`'s read. `(None, None)` where the binder cannot answer or its
+    refusal is not one the snapshot proves.
+    """
+    from .collection_store import preview
+
+    try:
+        named = row_reference(item_id, profile=profile)
+        bound = preview.bind_row(vault_root, selector, named, profile=profile)
+    except OpError as error:
+        return (error if error.code in (ROW_NOT_FOUND, ROW_STALE) else None), None
+    return None, bound
+
+
 #: The remediation of a busy save's refusal for a value its collection does not declare. The save is kept, so the
 #: reply's kept reference and redeem call follow it; at a kept cap, the reply names a resend instead.
 RESEND_WITH_A_DECLARED_VALUE = (

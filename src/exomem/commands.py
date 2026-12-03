@@ -16812,10 +16812,12 @@ def declared_refusal_before_queueing(
     is marked before the declaration is read, and only a refusal looks at it again from that mark, each at a
     cost that does not grow with the queue (`write_intake.declaration_mark`), so a queued save that commits
     between the two reads queues this one too. Every read shares one budget, and an answer after it queues the
-    save. A declaration change made outside the queue and not committed at this check, such as a direct revise
-    that holds the boundary or a saved Planning value, is not seen: the check refuses a value that the change
-    adds, and the refusal tells the caller to send it again once that change has committed. A Records update
-    also depends on its current row guards, so any open or newly accepted save leaves that check to replay.
+    save. A declaration change made outside the queue and not committed at this check, such as a
+    direct revise that holds the boundary or a saved Planning value, is not seen: the check refuses
+    a value that the change adds, and the refusal tells the caller to send it again once that change
+    has committed. A Records update, and any edit by `item_id`, also depends on its current row, so
+    any open or newly accepted save leaves that check to replay. A save in flight in this process
+    counts as open too (`_changed_in_flight`).
     """
     from . import request_budget, write_intake
 
@@ -16824,17 +16826,72 @@ def declared_refusal_before_queueing(
         return None
     budget = request_budget.RequestBudget(seconds=_DECLARED_REFUSAL_SECONDS)
     leaf_arguments, _ = mutation_terminal_module.split_response_detail(arguments)
-    guard_sensitive = command.name == operation_entries.RECORDS.command and arguments.get("action") == "update"
+    guard_sensitive = arguments.get("item_id") is not None or (
+        command.name == operation_entries.RECORDS.command and arguments.get("action") == "update")
     marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining(), guard_sensitive=guard_sensitive)
     if marker is None:
         return None
     refusal = value_refusal(vault_root, leaf_arguments, budget)
     if refusal is None or budget.remaining() <= 0:
         return None
+    if _changed_in_flight(command, leaf_arguments, refusal):
+        return None
     changed = write_intake.declaration_changed_since(
         vault_root, marker, seconds=budget.remaining(), guard_sensitive=guard_sensitive,
     )
     return refusal if changed is False else None
+
+
+def _changed_in_flight(
+    command: Command, arguments: Mapping[str, Any], refusal: Exception,
+) -> bool:
+    """Whether a save in flight in this process could change `refusal` before this save runs.
+
+    A row that the snapshot lacks, or holds at another version, changes only by a save that names
+    a row of the same head: one that adds it or edits it. An in-flight save whose target is unknown
+    names every row. Any other refusal reads the declaration, which an in-flight save that may
+    change one can change.
+    """
+    from . import collection_refs, save_answer
+
+    others = save_answer.others_in_flight()
+    if not others:
+        return False
+    row_refusals = (collection_refs.ROW_NOT_FOUND, collection_refs.ROW_STALE)
+    if getattr(refusal, "code", None) not in row_refusals:
+        return any(entry.declares for entry in others)
+    custody = save_custody(command, arguments)
+    target = custody.target_values(arguments) if custody is not None else ()
+    profile = "records" if command.name == operation_entries.RECORDS.command else "planning"
+    return any(_names_row(entry.row, target, profile) for entry in others)
+
+
+def _names_row(row: tuple[Any, ...], target: tuple[Any, ...], profile: str) -> bool:
+    """Whether an in-flight save's target `row` may name the row of `target`, each (collection, row
+    references). A row's head is the same in every spelling of its id; a reference whose head is
+    unknown names every row of its collection."""
+    from . import collection_refs
+    from .cli_ops import OpError
+
+    if not row or not target or row[0] != target[0]:
+        return not row or not target
+
+    def heads(values: tuple[Any, ...]) -> set[str] | None:
+        found = set()
+        for value in values[1:]:
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                return None
+            try:
+                named = collection_refs.row_reference(value, profile=profile)
+                found.add(collection_refs.id_head(named))
+            except OpError:
+                return None
+        return found
+
+    named, wanted = heads(row), heads(target)
+    return not named or not wanted or not named.isdisjoint(wanted)
 
 
 _MCRC = frozenset({"mcp", "rest", "cli"})

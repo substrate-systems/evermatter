@@ -387,18 +387,20 @@ def may_change_declaration(command: Any, arguments: Any) -> bool:
     replays. It is decided once, when the save is accepted, and kept in `declaration_change`, because a replay
     drops the arguments.
 
-    A command that declares `sets_any_frontmatter_field` may, whichever page it names: only its own resolution,
-    when it applies, decides which page that is. A command of `operation_entries.manifest_text_commands` may when
-    it carries a `MANIFEST_TEXT_FIELD` other than null; MCP stores a field the caller left unset as null. Arguments
-    that are not an object may too.
+    A command that declares `sets_any_frontmatter_field` may, whichever page it names: only its own
+    resolution, when it applies, decides which page that is. A command of
+    `operation_entries.declaring_commands` may when it carries a `DECLARATION_FIELDS` field other
+    than null, such as a manifest's text or a Records save's `new_fields`; MCP stores a field the
+    caller left unset as null. Arguments that are not an object may too.
     """
     from . import operation_entries
 
     if command.sets_any_frontmatter_field:
         return True
-    if command.name not in operation_entries.manifest_text_commands():
+    if command.name not in operation_entries.declaring_commands():
         return False
-    return not isinstance(arguments, Mapping) or arguments.get(operation_entries.MANIFEST_TEXT_FIELD) is not None
+    return not isinstance(arguments, Mapping) or any(
+        arguments.get(name) is not None for name in operation_entries.DECLARATION_FIELDS)
 
 
 #: The column that keeps `may_change_declaration` for each save, one definition for a new store and an upgraded
@@ -2395,7 +2397,11 @@ class Admission:
             return call()
         if save_answer.active():
             # An interactive covered save under the answer budget never queues: it runs, or answers busy with its
-            # input kept (`save_answer`).
+            # input kept (`save_answer`). Beside another save in flight it would wait for the
+            # boundary, so a refusal that its arguments or the served snapshot already prove comes
+            # first.
+            if save_answer.others_in_flight() and self.certain_refusal() is not None:
+                raise self.refusal
             return self._with_open_receipt(call, started)
         try:
             backlog = self.drainer.has_backlog()

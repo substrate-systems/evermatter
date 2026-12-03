@@ -163,6 +163,7 @@ def test_a_record_key_is_refused_before_queueing_while_the_store_is_busy(served,
     edit_record = {"collection": CID, "why": "Count it", "changes": {"count": 3}}
     edit_item = {"collection": "Delivery plan", "why": "Done", "status": "done"}
     # Another form that the commit binds (a JSON text naming the record and its version) is no key.
+    # Its version is not the row's, so the served snapshot refuses it as stale before it queues.
     json_text = json.dumps({"record_id": ROW, "item_version": "7mna"})
 
     async def run():
@@ -171,7 +172,7 @@ def test_a_record_key_is_refused_before_queueing_while_the_store_is_busy(served,
                 return {
                     "record key": await _tool(client, "edit_record", {**edit_record, "record": ROW}),
                     "plan item key": await _tool(client, "edit_plan_item", {**edit_item, "plan_item": ROW}),
-                    # A well-formed id of a row that an earlier queued save will create still queues.
+                    # A well-formed id of a row the snapshot lacks; no open save adds it.
                     "well-formed": await _tool(client, "edit_record", {**edit_record, "record": "abcdefg.abcd"}),
                     "json text": await _tool(client, "edit_record", {**edit_record, "record": json_text}),
                 }
@@ -191,8 +192,10 @@ def test_a_record_key_is_refused_before_queueing_while_the_store_is_busy(served,
         assert "nothing was saved" in error["message"], (case, error)
         assert ROW not in error["message"], "the caller's value is not echoed"
         assert "queued_write" not in replies[case], case
-    assert replies["well-formed"]["state"] == "queued", replies["well-formed"]
-    assert replies["json text"]["state"] == "queued", replies["json text"]
+    for case, code in (("well-formed", "ITEM_NOT_FOUND"), ("json text", "STALE_ITEM")):
+        error = replies[case]["error"]
+        assert error["code"] == code, (case, error)
+        assert "Your input is kept as" in error["message"], (case, error)
 
 
 def test_a_store_row_is_edited_by_the_id_its_add_reply_returned(served) -> None:  # noqa: F811

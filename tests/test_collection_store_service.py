@@ -4306,10 +4306,10 @@ def test_busy_public_adds_refuse_undeclared_values_without_queueing(service, mon
 @pytest.mark.parametrize(
     ("named_by", "status", "refused"),
     [
-        ("plan_id", "resolved", True),
-        ("plan_id", "waiting", False),
-        ("another item's plan_id", "waiting", True),
-        ("stale item_id", "resolved", False),
+        ("plan_id", "resolved", "INVALID_PLAN"),
+        ("plan_id", "waiting", None),
+        ("another item's plan_id", "waiting", "INVALID_PLAN"),
+        ("stale item_id", "resolved", "STALE_ITEM"),
     ],
     ids=["undefined", "removed-but-stored", "removed-and-stored-by-another-item", "undefined-by-stale-item-id"],
 )
@@ -4318,8 +4318,8 @@ def test_a_planning_status_for_a_store_collection_is_refused_while_the_store_is_
     """Defect: a Planning status outside the Planning values came back "Queued, not saved yet" and failed only at its
     replay. The check reads the item the update names by its key, at the caller's version, beside the busy store
     thread. An item keeps a status that the owner has since removed, so an update that sends it again queues; another
-    item cannot take that status. An update by item id queues, so that a stale id gets its replay's STALE_ITEM and
-    the current id, not a refusal of its status."""
+    item cannot take that status. A stale item id gets STALE_ITEM and the current id from the
+    served snapshot, not a refusal of its status."""
     from exomem import write_intake
 
     root = service.root
@@ -4355,8 +4355,10 @@ def test_a_planning_status_for_a_store_collection_is_refused_while_the_store_is_
             if refused:
                 with pytest.raises(OpError) as refusal:
                     save()
-                assert refusal.value.code == "INVALID_PLAN"
-                assert refusal.value.message.startswith("status must be one of: candidate, planned")
+                assert refusal.value.code == refused
+                message = refusal.value.message
+                status_refused = message.startswith("status must be one of: candidate, planned")
+                assert status_refused == (refused == "INVALID_PLAN")
                 assert write_intake.read(root)["items"] == []
             else:
                 assert save()["state"] == "queued"

@@ -550,6 +550,10 @@ _RECORD_QUERY_FIELDS = (
 )
 #: The field that carries a manifest's whole text. A save that sends it can change what a collection declares.
 MANIFEST_TEXT_FIELD = "manifest_text"
+#: The fields whose value, other than null, can change what a collection declares: a manifest's
+#: whole text, the fields a row save adds and the collection a row save starts.
+# nosemgrep: ep-word-set -- closed tool-schema field names.
+DECLARATION_FIELDS = (MANIFEST_TEXT_FIELD, "new_fields", "new_collection")
 _MANIFEST_REVISION_FIELDS = (
     "collection", MANIFEST_TEXT_FIELD, "expected_manifest_hash", "expected_container_hash", "why",
 )
@@ -1318,11 +1322,13 @@ def custody_registry_problems() -> list[str]:
     return problems
 
 
-def manifest_text_commands() -> tuple[str, ...]:
-    """The commands with a write that sends `MANIFEST_TEXT_FIELD`: queued, it can change what a collection declares."""
+def declaring_commands() -> tuple[str, ...]:
+    """The commands with a write that sends a `DECLARATION_FIELDS` field: open, it can change what a
+    collection declares."""
     return tuple(
         operations.command for operations in OPERATIONS.values()
-        if any(entry.effect == "write" and MANIFEST_TEXT_FIELD in entry.fields for entry in operations.entries)
+        if any(entry.effect == "write" and not set(DECLARATION_FIELDS).isdisjoint(entry.fields)
+               for entry in operations.entries)
     )
 
 

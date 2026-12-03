@@ -494,6 +494,14 @@ def _personal() -> bool:
     return not cloud_cell.cloud_mode_enabled()
 
 
+def person_parts_on() -> bool:
+    """Whether the parts that the person's own review backs run here: the owner's notice, the
+    snapshot checks before a save runs, and preparing, settling and dismissing. Always on a personal
+    install. A Cloud cell holds them until its gateway can confirm the person's decision; kept rows,
+    redeem and supersede run there anyway."""
+    return _personal()
+
+
 def keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: BaseException) -> None:
     """Keep the input of one refused covered save, and mark `error` with what was kept.
 

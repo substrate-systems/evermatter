@@ -105,6 +105,10 @@ _MAX_HELD_LOADS = 500
 _CANDIDATE_CONTENT_CODES = frozenset(
     {"UNREPRESENTABLE_RECORD_VALUE", "SCHEMA_UNKNOWN_FIELD", "SCHEMA_FIELD_TYPE", "SCHEMA_ENUM"}
 )
+#: Refusals that only the declaration and the names a save supplies decide: an undeclared field and
+#: a missing required one. A check before the save runs gives them once no open save can change the
+#: declaration.
+DECLARATION_FIELD_CODES = frozenset({"SCHEMA_UNKNOWN_FIELD", "SCHEMA_REQUIRED_FIELD"})
 HELD_FATE = "Nothing was added to the collection; the refused candidate is kept as a held candidate."
 _HOLD_FAILED_WARNING = (
     "HELD_CANDIDATE_NOT_WRITTEN: the refused candidate could not be preserved; "

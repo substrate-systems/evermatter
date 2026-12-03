@@ -1,0 +1,225 @@
+"""A busy save on a served store gets the refusal that the store's last commit already proves.
+
+Before a Records or Planning save that the store owns runs, the served snapshot decides an
+undeclared field, a row that it does not hold and a stated version that it shows changed. The save
+is refused at once with its input kept, unless another open save could change that answer (OpenSpec
+keep-every-write-attempt, task 4.1).
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from contextlib import contextmanager
+
+import pytest
+import test_collection_store_service
+from test_collection_store_service import (
+    CID,
+    LATER,
+    OTHER,
+    OWNER,
+    RELEASE_PLAN,
+    ROW,
+    _create_release_plan_with_effort,
+    _store_thread_held_with_intake_on,
+    call,
+    titles,
+)
+from test_write_no_loss import _kept_rows
+
+from exomem import commands, page_ids, save_answer, write_intake, writer_lease
+from exomem.cli_ops import OpError
+from exomem.governance.principal import request_scope
+
+service = test_collection_store_service.service
+
+
+def _command(name: str):
+    return next(command for command in commands.product_commands_for("mcp") if command.name == name)
+
+
+def _busy_save(root, tool: str, **arguments):
+    """A save as an agent's call sends it, under the busy intake's own scope, so a busy store
+    queues it."""
+    with request_scope(OWNER):
+        return writer_lease.invoke_command(
+            _command(tool), root, implicit_idempotency_scope="principal:session-b", **arguments)
+
+
+@contextmanager
+def _save_in_flight(tool: str, **arguments):
+    """Another request's save that has entered and not yet answered, listed as the seam lists it."""
+    entered, answered = threading.Event(), threading.Event()
+
+    def request() -> None:
+        with save_answer.listed(save_answer.entry_for(_command(tool), arguments)):
+            entered.set()
+            answered.wait(10)
+
+    thread = threading.Thread(target=request, daemon=True)
+    thread.start()
+    assert entered.wait(5)
+    try:
+        yield
+    finally:
+        answered.set()
+        thread.join(10)
+
+
+def _queued(root) -> list[dict]:
+    return [item for item in write_intake.read(root)["items"] if item["state"] == "queued"]
+
+
+def test_an_unknown_field_beside_a_save_in_flight_is_refused_at_once_and_kept(
+        service, monkeypatch):
+    """Defect: a field that the collection never declared queued behind a busy store and failed
+    only at its replay."""
+    root = service.root
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), _save_in_flight(
+                "record_memory", action="append", collection=CID, item={"title": "Another row"},
+                why="record another row"):
+            with pytest.raises(OpError) as refused:
+                _busy_save(root, "record_memory", action="append", collection=CID,
+                           item={"title": "Mood", "colour": "red"}, why="record the mood")
+            assert _queued(root) == []
+    finally:
+        write_intake.stop(root)
+
+    assert refused.value.code == "SCHEMA_UNKNOWN_FIELD"
+    assert refused.value.kept is not None
+    kept_items = [row["arguments"]["item"] for row in _kept_rows(root)]
+    assert kept_items == [{"title": "Mood", "colour": "red"}]
+    assert titles(root, CID) == ["Canonical"]
+
+
+def test_a_save_in_flight_that_adds_the_field_lets_a_save_that_uses_it_queue(
+        service, monkeypatch):
+    """The add in flight declares the field before the later save replays, so refusing the later
+    one would refuse a save that can commit."""
+    root = service.root
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), _save_in_flight(
+                "record_memory", action="append", collection=CID,
+                item={"title": "First mood", "colour": "blue"}, new_fields=["colour"],
+                why="record the first mood"):
+            receipt = _busy_save(root, "record_memory", action="append", collection=CID,
+                                 item={"title": "Mood", "colour": "red"}, why="record the mood")
+    finally:
+        write_intake.stop(root)
+
+    assert receipt["state"] == "queued"
+
+
+@pytest.mark.parametrize("spelling", ["row id", "json text"])
+def test_an_edit_of_a_row_the_snapshot_lacks_is_refused_at_once_and_kept(
+        service, monkeypatch, spelling):
+    root = service.root
+    item_id = (page_ids.part_id(LATER, "1") if spelling == "row id"
+               else json.dumps({"record_id": LATER, "item_version": "1"}))
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), _save_in_flight(
+                "record_memory", action="append", collection=CID, item={"title": "Another row"},
+                item_key=OTHER, why="record another row"):
+            with pytest.raises(OpError) as refused:
+                _busy_save(root, "record_memory", action="update", collection=CID,
+                           item_id=item_id, changes={"count": 3}, why="count it")
+            assert _queued(root) == []
+    finally:
+        write_intake.stop(root)
+
+    assert refused.value.code == "ITEM_NOT_FOUND"
+    assert refused.value.kept is not None
+
+
+def test_a_stated_version_the_snapshot_shows_changed_is_refused_at_once_with_the_current_id(
+        service, monkeypatch):
+    root = service.root
+    (row,) = call(root, "record_memory", action="query", collection=CID)["rows"]
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), _save_in_flight(
+                "record_memory", action="append", collection=CID, item={"title": "Another row"},
+                item_key=OTHER, why="record another row"):
+            with pytest.raises(OpError) as refused:
+                _busy_save(root, "record_memory", action="update", collection=CID,
+                           item_id=page_ids.part_id(ROW, "an earlier version"),
+                           changes={"count": 3}, why="count it")
+            assert _queued(root) == []
+    finally:
+        write_intake.stop(root)
+
+    assert refused.value.code == "STALE_ITEM"
+    assert refused.value.details["current_id"] == row["id"]
+    assert refused.value.kept is not None
+
+
+def test_a_stated_version_queues_when_a_save_in_flight_edits_the_row(service, monkeypatch):
+    """The save in flight moves the row's version, so the current id that a refusal would name is
+    not known yet."""
+    root = service.root
+    view = call(root, "record_memory", action="query", collection=CID)
+    (row,) = view["rows"]
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), _save_in_flight(
+                "record_memory", action="update", collection=CID, item_key=ROW,
+                changes={"count": 2}, expected_container_hash=view["snapshot"],
+                expected_item_version=row["item_version"], why="count it"):
+            receipt = _busy_save(root, "record_memory", action="update", collection=CID,
+                                 item_id=page_ids.part_id(ROW, "an earlier version"),
+                                 changes={"count": 3}, why="count it again")
+    finally:
+        write_intake.stop(root)
+
+    assert receipt["state"] == "queued"
+
+
+def test_a_plan_item_the_snapshot_lacks_is_refused_at_once_and_kept(service, monkeypatch):
+    root = service.root
+    _create_release_plan_with_effort(root)
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            with pytest.raises(OpError) as refused:
+                _busy_save(root, "plan_memory", action="update", collection=RELEASE_PLAN,
+                           item_id=page_ids.part_id(LATER, "1"), changes={"title": "Ship it"},
+                           why="rename it")
+            assert _queued(root) == []
+    finally:
+        write_intake.stop(root)
+
+    assert refused.value.code == "ITEM_NOT_FOUND"
+    assert refused.value.kept is not None
+
+
+def test_with_the_synchronous_answer_on_a_save_beside_one_in_flight_gets_its_refusal_not_busy(
+        service, monkeypatch):
+    """Under the answer budget a save never queues: without the check it waited out the budget and
+    answered busy, so the agent resent a call that could never commit."""
+    root = service.root
+    monkeypatch.setenv("EXOMEM_SYNCHRONOUS_SAVE_ANSWER", "1")
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), _save_in_flight(
+                "record_memory", action="append", collection=CID, item={"title": "Another row"},
+                why="record another row"):
+            with pytest.raises(OpError) as refused:
+                _busy_save(root, "record_memory", action="append", collection=CID,
+                           item={"title": "Mood", "colour": "red"}, why="record the mood")
+    finally:
+        write_intake.stop(root)
+
+    assert refused.value.code == "SCHEMA_UNKNOWN_FIELD"
+    assert refused.value.kept is not None
+
+
+def test_a_cloud_cell_leaves_the_snapshot_checks_to_the_save_until_its_switch_turns_them_on(
+        service, monkeypatch):
+    root = service.root
+    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            receipt = _busy_save(root, "record_memory", action="append", collection=CID,
+                                 item={"title": "Mood", "colour": "red"}, why="record the mood")
+    finally:
+        write_intake.stop(root)
+
+    assert receipt["state"] == "queued"
