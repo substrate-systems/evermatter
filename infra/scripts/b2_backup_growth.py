@@ -9,12 +9,13 @@ import os
 import sys
 import time
 import urllib.request
-from collections.abc import Callable, Iterator, Mapping
-from concurrent.futures import ThreadPoolExecutor
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from itertools import batched, groupby
-from typing import Any
+from itertools import islice
+from typing import Any, TypeVar
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
@@ -45,6 +46,13 @@ BATCH_SIZE = 1_000
 MAX_BATCHES = 20
 SCAN_PARALLELISM = 32
 SCAN_SECONDS = 8 * 60  # Leave time to send the bounded report before its 15-minute lease expires.
+Item = TypeVar("Item")
+
+
+def _batches(items: Iterable[Item], size: int) -> Iterator[tuple[Item, ...]]:
+    source = iter(items)
+    while batch := tuple(islice(source, size)):
+        yield batch
 
 
 @dataclass(frozen=True)
@@ -77,8 +85,7 @@ def _valid_cell(cell: object) -> bool:
     return isinstance(cell, str) and _cell_of(f"cells/{cell}/") == cell
 
 
-def active_cells(receiver: GrowthReceiver, listing_open: Callable[[], bool]) -> Iterator[str]:
-    after = None
+def active_cells(receiver: GrowthReceiver, after: str | None, listing_open: Callable[[], bool]) -> Iterator[str]:
     while listing_open():
         response = receiver.send("active", after=after)
         cells = response.get("cells")
@@ -98,11 +105,13 @@ def active_cells(receiver: GrowthReceiver, listing_open: Callable[[], bool]) -> 
 
 
 def backup_cells(
-    opener: Opener, session: Session, bucket_id: str, listing_open: Callable[[], bool]
+    opener: Opener, session: Session, bucket_id: str, after: str | None, listing_open: Callable[[], bool]
 ) -> Iterator[str]:
     """Discover cells even when every retained version under their prefix is hidden."""
     last_cell = ""
-    for entry in iter_versions(opener, session, bucket_id, "cells/", delimiter="/", listing_open=listing_open):
+    start_name = f"cells/{after}/" if after is not None else None
+    for entry in iter_versions(opener, session, bucket_id, "cells/", delimiter="/", start_name=start_name,
+                               listing_open=listing_open):
         if entry["action"] != FOLDER_ACTION:
             if entry["action"] not in (UPLOAD_ACTION, HIDE_ACTION, START_ACTION):
                 raise ApiError("backup cell listing contains an unknown action")
@@ -111,6 +120,10 @@ def backup_cells(
         cell = _cell_of(name)
         if cell is None or name != f"cells/{cell}/":
             continue
+        if cell == after:
+            continue
+        if after is not None and cell < after:
+            raise ApiError("backup cell listing went before its start")
         if cell <= last_cell:
             raise ApiError("backup cell listing did not advance")
         last_cell = cell
@@ -172,18 +185,9 @@ def scan(
 ) -> tuple[list[dict[str, str]], bool, str | None]:
     """Measure a bounded window. Only explicit, complete observations may clear a cell."""
     discovery = Discovery()
-    discovered = discovery.read(backup_cells(receiver.opener, session, bucket_id, listing_open), False)
-    active = discovery.read(active_cells(receiver, listing_open), True)
-    candidates: list[tuple[str, bool]] = []
-    more = False
-    for cell, entries in groupby(heapq.merge(discovered, active), key=lambda entry: entry[0]):
-        was_active = any(active for _, active in entries)
-        if resume_after is not None and cell <= resume_after:
-            continue
-        if len(candidates) < BATCH_SIZE * MAX_BATCHES:
-            candidates.append((cell, was_active))
-        else:
-            more = True
+    discovered = discovery.read(backup_cells(receiver.opener, session, bucket_id, resume_after, listing_open), False)
+    active = discovery.read(active_cells(receiver, resume_after, listing_open), True)
+    limit = BATCH_SIZE * MAX_BATCHES
 
     def measure(cell: str) -> int | None:
         try:
@@ -191,25 +195,46 @@ def scan(
         except ApiError:
             return None
 
-    observations: list[dict[str, str]] = []
-    all_measured = True
+    pending: deque[tuple[str, Future[int | None]]] = deque()
+    measurements: dict[str, int | None] = {}
+    previously_active: set[str] = set()
     last_cell = resume_after
+    resume_cell = resume_after
+    processed = 0
+    more = False
     with ThreadPoolExecutor(max_workers=SCAN_PARALLELISM) as pool:
-        for group in batched(candidates, SCAN_PARALLELISM):
-            if not listing_open():
+        for cell, was_active in heapq.merge(discovered, active):
+            if cell == last_cell:
+                if was_active:
+                    previously_active.add(cell)
+                continue
+            if processed == limit or not listing_open():
                 more = True
                 break
-            totals = pool.map(measure, (cell for cell, _ in group))
-            for (cell, was_active), total in zip(group, totals, strict=True):
-                last_cell = cell
-                if total is None:
-                    all_measured = False
-                elif total > ceiling or (was_active and discovery.complete):
-                    observations.append({"cell_id": cell, "retained_bytes": str(total), "ceiling_bytes": str(ceiling)})
-    has_gaps = not discovery.complete or not all_measured or (more and last_cell is None)
-    if more:
-        return observations, has_gaps, last_cell
-    return observations, has_gaps, None if discovery.complete else resume_after
+            if len(pending) == SCAN_PARALLELISM:
+                measured_cell, future = pending.popleft()
+                measurements[measured_cell] = future.result()
+                if not listing_open():
+                    more = True
+                    break
+            if was_active:
+                previously_active.add(cell)
+            # Start work before pulling the next prefix, since that can require another page.
+            pending.append((cell, pool.submit(measure, cell)))
+            last_cell = cell
+            if discovery.complete:
+                resume_cell = cell
+            processed += 1
+        for cell, future in pending:
+            measurements[cell] = future.result()
+    more = more or not listing_open() or not discovery.complete
+    observations = [
+        {"cell_id": cell, "retained_bytes": str(total), "ceiling_bytes": str(ceiling)}
+        for cell, total in measurements.items()
+        if total is not None and (total > ceiling or (discovery.complete and cell in previously_active))
+    ]
+    has_gaps = not discovery.complete or None in measurements.values() or (more and resume_cell is None)
+    return observations, has_gaps, resume_cell if more else None
 
 
 def run(environ: Mapping[str, str], opener: Opener) -> int:
@@ -243,7 +268,7 @@ def run(environ: Mapping[str, str], opener: Opener) -> int:
     complete = resume_after is None and not has_gaps
     observed_through = datetime.now(UTC).isoformat()
     batch_count = 0
-    for batch_count, batch in enumerate(batched(observations, BATCH_SIZE), start=1):
+    for batch_count, batch in enumerate(_batches(observations, BATCH_SIZE), start=1):
         receiver.send("batch", ordinal=batch_count, observations=batch)
     result = receiver.send("accept", batch_count=batch_count, complete=complete, has_gaps=has_gaps,
                            resume_after=resume_after, observed_through=observed_through)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import json
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 import pytest
@@ -47,7 +48,9 @@ def _transport(list_versions, *, active: tuple[str, ...] = (), resume_after: str
         if body["action"] == "open":
             return {"success": True, "resume_after": resume_after, "prior_gaps": prior_gaps}
         if body["action"] == "active":
-            return {"success": True, "cells": list(active), "next_after": None}
+            after = body["after"]
+            return {"success": True, "cells": [cell for cell in active if after is None or cell > after],
+                    "next_after": None}
         if body["action"] == "batch":
             return {"success": True}
         assert body["action"] == "accept"
@@ -109,10 +112,14 @@ def test_repeated_discovery_cursor_retains_active_alerts(growth) -> None:
 
 
 def test_a_bounded_window_resumes_from_its_last_processed_prefix(growth, monkeypatch) -> None:
+    starts = []
+
     def provider(request):
         body = json.loads(request.data)
         if body["prefix"] == "cells/":
-            return _page(*(_folder(cell) for cell in (FIRST, SECOND, THIRD)))
+            start = body.get("startFileName", "")
+            starts.append(start)
+            return _page(*(_folder(cell) for cell in (FIRST, SECOND, THIRD) if f"cells/{cell}/" >= start))
         cell = body["prefix"].split("/")[1]
         return _page(_version(cell, "upload", 120, 1))
 
@@ -128,13 +135,15 @@ def test_a_bounded_window_resumes_from_its_last_processed_prefix(growth, monkeyp
     assert [row["cell_id"] for row in _reports(next_window, "batch")[0]["observations"]] == [THIRD]
     accepted = _reports(next_window, "accept")[0]
     assert (accepted["complete"], accepted["resume_after"]) == (True, None)
+    assert starts == ["", f"cells/{SECOND}/"]
 
 
 def test_a_successful_suffix_keeps_an_earlier_failure_visible_at_the_wrap(growth, monkeypatch) -> None:
     def provider(request):
         body = json.loads(request.data)
         if body["prefix"] == "cells/":
-            return _page(*(_folder(cell) for cell in (FIRST, SECOND, THIRD)))
+            start = body.get("startFileName", "")
+            return _page(*(_folder(cell) for cell in (FIRST, SECOND, THIRD) if f"cells/{cell}/" >= start))
         cell = body["prefix"].split("/")[1]
         if cell == FIRST:
             return _page({**_version(cell, "upload", 120, 1), "contentLength": None})
@@ -151,3 +160,29 @@ def test_a_successful_suffix_keeps_an_earlier_failure_visible_at_the_wrap(growth
     assert growth.run(_environment(), next_window) == 1
     accepted = _reports(next_window, "accept")[0]
     assert (accepted["complete"], accepted["has_gaps"], accepted["resume_after"]) == (False, True, None)
+
+
+def test_a_failed_later_discovery_page_cannot_erase_progress_on_earlier_cells(growth) -> None:
+    measured = []
+    first_measurement_started = Event()
+    initial_cursor = f"cells/{SECOND}/"
+
+    def provider(request):
+        body = json.loads(request.data)
+        if body["prefix"] == "cells/":
+            if body.get("startFileName"):
+                assert first_measurement_started.wait(timeout=2)
+                return _page(_folder(SECOND), next_name=initial_cursor, next_id="repeated-page")
+            return _page(_folder(FIRST), next_name=initial_cursor, next_id="repeated-page")
+        cell = body["prefix"].split("/")[1]
+        measured.append(cell)
+        if cell == FIRST:
+            first_measurement_started.set()
+        return _page(_version(cell, "upload", 120, 1))
+
+    fake = _transport(provider)
+    assert growth.run(_environment(), fake) == 1
+    assert measured == [FIRST, SECOND]
+    assert [row["cell_id"] for row in _reports(fake, "batch")[0]["observations"]] == [FIRST, SECOND]
+    accepted = _reports(fake, "accept")[0]
+    assert (accepted["has_gaps"], accepted["resume_after"]) == (True, SECOND)

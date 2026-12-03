@@ -606,13 +606,16 @@ _FILE_CURSORS = {"b2_list_file_versions": ("Name", "Id"), "b2_list_file_names": 
 
 def _iter_files(
     opener: Opener, session: Session, endpoint: str, bucket_id: str, prefix: str | None = None, *,
-    delimiter: str | None = None, listing_open: Callable[[], bool] | None = None
+    delimiter: str | None = None, start_name: str | None = None,
+    listing_open: Callable[[], bool] | None = None
 ) -> Iterator[dict[str, Any]]:
     body: dict[str, Any] = {"bucketId": bucket_id, "maxFileCount": FILE_PAGE_SIZE}
     if prefix is not None:
         body["prefix"] = prefix
     if delimiter is not None:
         body["delimiter"] = delimiter
+    if start_name is not None:
+        body["startFileName"] = start_name
     seen_cursors: set[tuple[str, ...]] = set()
     for _ in range(MAX_FILE_PAGES):
         if listing_open is not None and not listing_open():
@@ -648,7 +651,8 @@ def _iter_files(
 
 def iter_versions(
     opener: Opener, session: Session, bucket_id: str, prefix: str | None = None, *,
-    delimiter: str | None = None, listing_open: Callable[[], bool] | None = None
+    delimiter: str | None = None, start_name: str | None = None,
+    listing_open: Callable[[], bool] | None = None
 ) -> Iterator[dict[str, Any]]:
     """Every file version in the bucket, or under the prefix, over every page.
 
@@ -656,7 +660,7 @@ def iter_versions(
     whole listing as failed.
     """
     return _iter_files(opener, session, "b2_list_file_versions", bucket_id, prefix,
-                       delimiter=delimiter, listing_open=listing_open)
+                       delimiter=delimiter, start_name=start_name, listing_open=listing_open)
 
 
 def iter_current_files(
