@@ -61,15 +61,22 @@ def percentile(values, share):
     return ordered[min(len(ordered) - 1, int(share * len(ordered)))] if ordered else None
 
 
-def paired_interval(readers, without, *, resamples=2000, seed=0):
-    """The mean per-case difference between two arms' saves, paired by order, with a bootstrap 95% interval."""
-    pairs = [a - b for a, b in zip(readers, without, strict=False)]
+def paired_interval(repeats, *, resamples=2000, seed=0):
+    """The mean per-case difference between two arms' saves, with a bootstrap 95% interval.
+
+    ``repeats`` holds one (readers, no readers) pair of save lists per repeat. A case is one
+    scheduled save of one repeat, so a pair never joins saves of two repeats or policy windows;
+    a repeat's longer arm leaves its extra saves unpaired, and the report counts them.
+    """
+    pairs = [a - b for readers, without in repeats for a, b in zip(readers, without, strict=False)]
+    unpaired = sum(abs(len(readers) - len(without)) for readers, without in repeats)
     if len(pairs) < 3:
-        return {"status": "too_few_pairs", "pairs": len(pairs)}
+        return {"status": "too_few_pairs", "pairs": len(pairs), "unpaired": unpaired}
     pick = random.Random(seed)
     means = sorted(statistics.fmean(pick.choices(pairs, k=len(pairs))) for _ in range(resamples))
     low, high = means[int(0.025 * resamples)], means[int(0.975 * resamples)]
-    return {"status": "measured", "pairs": len(pairs), "mean_ms": statistics.fmean(pairs),
+    return {"status": "measured", "pairs": len(pairs), "unpaired": unpaired,
+            "mean_ms": statistics.fmean(pairs),
             "low_ms": low, "high_ms": high, "includes_zero": low <= 0 <= high}
 
 
@@ -370,15 +377,17 @@ def test_records_contention_drill(service, monkeypatch):  # noqa: F811
         load_rows(service.root, have, rows)
         have = rows
         report["cells"].append({"rows": rows, "cell": "load", "seconds": time.monotonic() - loading})
-        saves = {"readers": [], "no readers": []}
+        paired = []
         for _ in range(repeats):
+            arms = []
             for readers in (True, False):  # interleaved, so a load swing reaches both arms alike
                 cell = Cell(service, rows, contended=True, readers=readers, **options)
                 cell.run()
                 report["cells"].append(cell.summary())
-                saves["readers" if readers else "no readers"] += [save["ms"] for save in cell.saves]
+                arms.append([save["ms"] for save in cell.saves])
                 have += sum(save["collection"] == CID and save["outcome"] == "committed" for save in cell.saves)
-        report["paired_save_latency"][str(rows)] = paired_interval(saves["readers"], saves["no readers"])
+            paired.append(tuple(arms))
+        report["paired_save_latency"][str(rows)] = paired_interval(paired)
         for _ in range(repeats):
             idle = Cell(service, rows, contended=False, readers=True, **options)
             idle.run()
