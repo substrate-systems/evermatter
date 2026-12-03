@@ -329,6 +329,10 @@ class PreparedAnchor:
     guards: tuple[vault.PathGuard | vault.DirectoryCensusGuard, ...]
     validate_bindings: Callable[[], None] | None
     landings: tuple[AnchorLanding, ...]
+    # Publication rechecks what preparation read beside the page: the saver's requests and the page ID.
+    unanchored: tuple[str, ...]
+    eligible: frozenset[str]
+    identity: str | None
 
 
 def run(writer: CollectionWriter, request: PendingAnchor, prepared: PreparedAnchor | Outcome) -> frozenset[str] | None:
@@ -430,14 +434,17 @@ def prepare(root: Path, request: PendingAnchor, who: RequestPrincipal, now: floa
             anchors = _prepare(root, view.connection, rel, request, page.body, page.meta.revision, now)
             if anchors is None:
                 return Outcome.ENDED
-            text, landings = anchors
+            text, landings, unanchored, eligible = anchors
             primary = vault.PlannedWrite(root / rel, text, guard=vault.PathGuard.of_stored(rel, page.meta.sha256))
             with relation_review.stored_history_allowance():
                 writes, guards, validate = semantic_writes.plan_anchor_lifecycle(
                     root, rel, page.body.decode("utf-8"), text, primary_guard=primary.guard,
                 )
             expect = write.Expect(revision=page.meta.revision, sha256=page.meta.sha256, projected=True)
-            return PreparedAnchor(who, primary, version, expect, writes, guards, validate, landings)
+            identity = memory_refs.identity_from_markdown(page.body.decode("utf-8"))
+            return PreparedAnchor(
+                who, primary, version, expect, writes, guards, validate, landings, unanchored, eligible, identity,
+            )
     except (held_fs.HeldFsError, OSError, vault.PathGuardError, request_budget.ReadBudgetExhausted,
             semantic_writes.SemanticWriteError):
         # A pending or stale lifecycle transition leaves the anchor queued for a fresh read.
@@ -473,6 +480,11 @@ def _publish(writer: CollectionWriter, request: PendingAnchor, prepared: Prepare
                 return Outcome.ENDED
             if not egress.quick_page_visible(root, rel):
                 return Outcome.ENDED
+            # A reference queued since preparation would turn stale when these anchors change the page.
+            if _eligible_refs(writer.connection, request, prepared.unanchored, now) != prepared.eligible:
+                return Outcome.RETRY
+            if prepared.identity is not None and not _sole_owner(writer.connection, root, rel, prepared.identity):
+                return Outcome.RETRY
             auxiliaries = vocabulary_auxiliaries.seal(
                 root, primary=prepared.primary, derived=(("lifecycle-review", item) for item in prepared.writes),
             ) if prepared.writes else None
@@ -495,9 +507,40 @@ def _publish(writer: CollectionWriter, request: PendingAnchor, prepared: Prepare
     return prepared.landings
 
 
+def _eligible_refs(tx: Connection, request: PendingAnchor, unanchored: Iterable[str], now: float) -> frozenset[str]:
+    """The due request and the same saver's live requests for the page image's unanchored units."""
+    # An anchor changes the page image. Land other retained refs that the same
+    # authority saved from this image before any of their addresses become stale.
+    siblings = tx.execute("""
+        SELECT pending.unit_ref FROM json_each(?) AS wanted
+        CROSS JOIN store_unit_anchor_requests AS pending
+            ON pending.unit_ref = wanted.value AND pending.principal_key = ?
+        LEFT JOIN store_unit_aliases AS alias ON alias.old_ref = pending.unit_ref
+        WHERE pending.unit_ref != ? AND alias.old_ref IS NULL
+          AND (pending.expires_at IS NULL OR pending.expires_at > ?)
+        ORDER BY pending.next_attempt_at, pending.requested_at, pending.unit_ref
+        LIMIT ?
+    """, (json.dumps(list(unanchored)), request.principal_key, request.unit_ref, now, HANDOFF_LIMIT - 1))
+    return frozenset({request.unit_ref, *(ref for (ref,) in siblings)})
+
+
+def _sole_owner(tx: Connection, root: Path, rel: str, identity: str) -> bool:
+    """Whether ``rel`` alone holds ``identity``; a page ID that two pages claim cannot carry history forward."""
+    from .. import memory_refs
+    from .read import DERIVED_BEHIND
+
+    try:
+        claimants = memory_refs._underived_identities(tx, root)  # noqa: SLF001 - the resolver's bounded census
+        return memory_refs._owners_at(tx, root, [identity], claimants).get(identity) == (rel,)  # noqa: SLF001
+    except OpError as error:
+        if error.code != DERIVED_BEHIND:
+            raise
+        return False  # Too many pages wait for derivation to tell yet.
+
+
 def _prepare(
     root: Path, tx: Connection, rel: str, request: PendingAnchor, raw: bytes, revision: int, now: float,
-) -> tuple[str, tuple[AnchorLanding, ...]] | None:
+) -> tuple[str, tuple[AnchorLanding, ...], tuple[str, ...], frozenset[str]] | None:
     from .. import observe_memory, semantic_index
 
     text = raw.decode("utf-8")
@@ -511,19 +554,7 @@ def _prepare(
     }
     if request.unit_ref not in unanchored:
         return None
-    # An anchor changes the page image. Land other retained refs that the same
-    # authority saved from this image before any of their addresses become stale.
-    siblings = tx.execute("""
-        SELECT pending.unit_ref FROM json_each(?) AS wanted
-        CROSS JOIN store_unit_anchor_requests AS pending
-            ON pending.unit_ref = wanted.value AND pending.principal_key = ?
-        LEFT JOIN store_unit_aliases AS alias ON alias.old_ref = pending.unit_ref
-        WHERE pending.unit_ref != ? AND alias.old_ref IS NULL
-          AND (pending.expires_at IS NULL OR pending.expires_at > ?)
-        ORDER BY pending.next_attempt_at, pending.requested_at, pending.unit_ref
-        LIMIT ?
-    """, (json.dumps(list(unanchored)), request.principal_key, request.unit_ref, now, HANDOFF_LIMIT - 1))
-    refs = {request.unit_ref, *(ref for (ref,) in siblings)}
+    refs = _eligible_refs(tx, request, unanchored, now)
     selected = tuple((ref, unit) for ref, unit in unanchored.items() if ref in refs)
     names = NameReservations(revision, lambda proposed: reserved_names(tx, state.document.parent_ref, proposed))
     page = observe_memory._RelationshipPage(text, state, historical_names=names)
@@ -542,7 +573,7 @@ def _prepare(
                                semantic_fingerprint=unit.fingerprint)
         for (ref, unit), anchor in zip(selected, anchors, strict=True)
     )
-    return observe_memory._splice_relationship_anchors(page), landings
+    return observe_memory._splice_relationship_anchors(page), landings, tuple(unanchored), refs
 
 
 def land(tx: Connection, landings: tuple[AnchorLanding, ...]) -> None:
