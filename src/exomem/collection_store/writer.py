@@ -348,6 +348,7 @@ class CollectionWriter:
             ):
                 raise collections._unresolvable_reference_error(key)
             raise collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
+        connection.track_release_collection(self.connection, row["collection_id"])
         return row
 
     def _collection(
@@ -607,7 +608,8 @@ class CollectionWriter:
         """The ``links`` section of an inspection: only a collection that declares a link field has one."""
         if not collections.declared_links(visible.schema):
             return {}
-        return {"links": reference_report.check_links(self.root, self.handle.path, visible.collection_id)}
+        return {"links": reference_report.check_links(self.root, self.handle.path, visible.collection_id,
+                                                              handle=self.handle)}
 
     def inspect_collection(self, collection, *, facade_profile: str | None = None) -> dict[str, Any]:
         """Report the dark writer's canonical state without publishing or repairing.
@@ -615,23 +617,18 @@ class CollectionWriter:
         This preview contract supports guard refresh and writer wire goldens.
         Production reader routing belongs to later slices.
         """
-        self._require_operation_context()
-        self.handle.release_cache.check()
-        self.connection.execute("BEGIN")
-        try:
-            with self._authorization(mutation=False):
-                result, selection = self._inspect_collection(collection, facade_profile=facade_profile)
-                operation = self._operation
-                from .field_admission import public_basis
+        # ``read_snapshot`` joins the transaction a snapshot read already opened, as every other read here does.
+        with self.read_snapshot():
+            result, selection = self._inspect_collection(collection, facade_profile=facade_profile)
+            operation = self._operation
+            from .field_admission import public_basis
 
-                _, manifest, _ = self._collection(collection, facade_profile=facade_profile or self._facade_profile)
-                field_basis = public_basis(operation, manifest)
-                if field_basis is not None:
-                    result["field_release_basis"] = field_basis
-                evidence = operation.inspection_evidence(result, self.handle, selection)
-                vault_id = operation.logical_vault_id
-        finally:
-            self.connection.execute("ROLLBACK")
+            _, manifest, _ = self._collection(collection, facade_profile=facade_profile or self._facade_profile)
+            field_basis = public_basis(operation, manifest)
+            if field_basis is not None:
+                result["field_release_basis"] = field_basis
+            evidence = operation.inspection_evidence(result, self.handle, selection)
+            vault_id = operation.logical_vault_id
         from ..governance import egress
 
         entries = ((subject.basis.identity, subject, subject.basis.payload_hash, decision)
@@ -667,7 +664,7 @@ class CollectionWriter:
             )
             # Recipient inspection cannot publish full-state guards or import provenance; owners retain them below.
             references = (reference_report.check_collection(self.root, self.handle.path,
-                                                          manifest.collection_id)
+                                                          manifest.collection_id, handle=self.handle)
                           if collections.declared_references(field_plan.manifest.schema) else [])
             return {"kind": "collection", "report_only": True,
                     "references": references,
@@ -799,7 +796,7 @@ class CollectionWriter:
         guards = {"expected_manifest_hash": manifest.manifest_version.hash,
                   "expected_container_hash": self._container(row) if complete else visible_snapshot}
         references = (reference_report.check_collection(self.root, self.handle.path,
-                                                        manifest.collection_id)
+                                                        manifest.collection_id, handle=self.handle)
                       if collections.declared_references(field_plan.manifest.schema) else [])
         payload = {
             "kind": "collection", "report_only": True,
@@ -2570,6 +2567,7 @@ class CollectionWriter:
             reference, refusals = records._validate_held_reference(held), True
         if reference is None:
             return None
+        connection.track_release_held(self.connection, cid, reference)
         row = _row(
             self.connection.execute(
                 "SELECT * FROM held_candidates WHERE held_id = ? AND collection_id = ? "

@@ -16,6 +16,7 @@ from ..query_engine import cursors, ir, runtime, typed_sql
 from ..query_engine.errors import QueryError
 from ..query_engine.typed_rows import decode_item_key
 from . import (
+    connection,
     field_admission,
     governance,
     index_migrations,
@@ -122,12 +123,13 @@ def _names(selector, title, path, cid):
 def _visible_manifests(session, proof, selector, files):
     operation = session._authorization
     original = selector
+    named = selector is not None and collection_refs.names_a_manifest(selector.strip())
     # A delegated session may name individual rows. This lookup never widens a row-specific grant.
     if operation.context is not None:
         raise QueryError("TITLE_LOOKUP_UNSUPPORTED")
     if operation.failed or operation.policy.blocked or operation.access_blocked:
         raise QueryError("QUERY_UNAVAILABLE")
-    if selector is not None and collection_refs.names_a_manifest(selector.strip()):
+    if named:
         entry = proof.selected(operation.root, selector)
         entries = () if entry is None else (entry,)
         selector = None
@@ -135,6 +137,10 @@ def _visible_manifests(session, proof, selector, files):
         entries = proof.entries
     ids = tuple(entry["collection_id"] for entry in entries
                 if entry.get("semantic_profile") == "records" and entry["collection_id"] in proof.admitted)
+    # A named collection may have appeared after the outer pin. Track what the nested reader actually found.
+    if named:
+        for cid in ids:
+            connection.track_release_collection(session.connection, cid)
     store_id = proof.marker["store_id"]
     title_key = vault.title_key(selector) if selector is not None else None
     found = []
@@ -151,7 +157,7 @@ def _visible_manifests(session, proof, selector, files):
     if selector is not None and (len(found) > 1 or found and any(_names(original, *row) for row in files())):
         # A file collection with the same title makes the name ambiguous, as it does for a titled Records read.
         raise QueryError("AMBIGUOUS_COLLECTION", "Use a collection reference to select one collection with that name.")
-    if not found and (selector is not None or entries is not proof.entries):
+    if not found and (selector is not None or named):
         if any(_names(original, *row) for row in files()):  # Swept only once the store has no match.
             raise QueryError("TITLE_LOOKUP_UNSUPPORTED")
         # A withheld collection answers as an absent one.
@@ -443,8 +449,21 @@ def lookup(writer, values, *, private):
     if type(limit) is not int or not 1 <= limit <= _MAX_PAGE:
         raise QueryError("QUERY_VALUE_INVALID", f"Set limit between 1 and {_MAX_PAGE}.")
     request = _Release(title, selector, limit, dt.datetime.now(dt.UTC).isoformat(), private, {})
+    named = selector is not None and collection_refs.names_a_manifest(selector.strip())
+    query_deadline = deadline()
     try:
-        with runtime.read_session(writer.root, writer.handle.path, limits=_limits(), deadline=deadline()) as session:
+        collection_ids = ()
+        if named:
+            with runtime.deadline_scope(query_deadline):
+                proof = ownership.resolve(writer.root, conn=writer.connection, private=private,
+                                          path=writer.handle.path, check=check_ownership)
+            entry = proof.selected(writer.root, selector)
+            if entry is not None:
+                collection_ids = (entry["collection_id"],)
+        # A named manifest reads one collection. Searching for a title can visit the whole vault.
+        with connection.session_at_pin(
+                writer.handle, writer.root, limits=_limits(), deadline=query_deadline,
+                collections=collection_ids, whole_vault=not named) as session:
             codec = cursors._codec(session)
             token = codec.open(values["continuation"]) if values.get("continuation") is not None else None
             if token is not None:
@@ -484,7 +503,11 @@ def lookup(writer, values, *, private):
 
 
 def revalidate(writer, payload, evidence):
-    """Reprove the whole release, including empty collections and the unseen lookahead."""
+    """Reprove the whole release, including empty collections and the unseen lookahead.
+
+    It opens its own session on purpose, at the latest commit, and does not compare it with the read's pin: a
+    reproof that read the pinned commit again would prove nothing (design D4).
+    """
     try:
         with (policy.outside_request_policy_snapshot(),
               runtime.read_session(writer.root, writer.handle.path, limits=_limits(), deadline=deadline()) as session):

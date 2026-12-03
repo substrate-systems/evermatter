@@ -410,8 +410,8 @@ def holds_back(conn: Connection, revision: int) -> bool:
     return bool(rows)
 
 
-def caught_up(still_held_back: Callable[[], bool], seconds: float) -> bool:
-    """Wait until ``still_held_back()`` is False, for at most ``seconds``; whether it became False.
+def caught_up(still_held_back: Callable[[], bool], seconds: float, *, may_progress: Callable[[], bool]) -> bool:
+    """Wait while ``may_progress()`` allows and for at most ``seconds``. Return whether the rows caught up.
 
     The caller holds no store connection while it waits, and ``still_held_back`` opens one only for
     its look. Each drain batch and each recorded failure wakes the wait at once (``_signal``); a
@@ -428,7 +428,7 @@ def caught_up(still_held_back: Callable[[], bool], seconds: float) -> bool:
             if not still_held_back():
                 return True
             left = deadline - time.monotonic()
-            if left <= 0:
+            if left <= 0 or not may_progress():
                 return False
             with _DERIVED:
                 if _TURNS == turn:
