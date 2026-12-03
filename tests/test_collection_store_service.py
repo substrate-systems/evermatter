@@ -2345,7 +2345,11 @@ def test_a_records_snapshot_refuses_a_wide_scan_before_point_reads(service):
 
 
 @pytest.mark.parametrize("unknown", ["scan-limit", "non-policy-symlink", "scan-limit-with-exclusion"])
-def test_a_held_records_query_returns_busy_when_policy_emptiness_cannot_be_proved(service, unknown, monkeypatch):
+def test_a_held_records_query_queues_when_policy_emptiness_cannot_be_proved(
+    service, unknown, monkeypatch
+):
+    """A bounded check that cannot prove the policy fails alike on every try, so the read queues
+    behind the held store thread and answers as the queue does, instead of refusing (design D5)."""
     from concurrent.futures import ThreadPoolExecutor
 
     from exomem import access
@@ -2372,31 +2376,24 @@ def test_a_held_records_query_returns_busy_when_policy_emptiness_cannot_be_prove
         assert release.wait(5)
 
     query = dict(action="query", collection=CID, columns=["title"])
-    known_exclusion = unknown == "scan-limit-with-exclusion"
-    if known_exclusion:
+    if unknown == "scan-limit-with-exclusion":
         access.access_config_path(root).write_text("excluded: ['Unrelated/**']\n", encoding="utf-8")
-        run = server.call
-        expected = run(lambda: call(root, "record_memory", **query), read_only=True, wake_maintenance=False)
+    run = server.call
+    expected = run(lambda: call(root, "record_memory", **query), read_only=True,
+                   wake_maintenance=False)
 
-        def run_ordinary_after_contention(*args, **kwargs):
-            if kwargs.get("read_only"):
-                release.set()
-            return run(*args, **kwargs)
+    def run_ordinary_after_contention(*args, **kwargs):
+        if kwargs.get("read_only"):
+            release.set()
+        return run(*args, **kwargs)
 
-        monkeypatch.setattr(server, "call", run_ordinary_after_contention)
+    monkeypatch.setattr(server, "call", run_ordinary_after_contention)
     with ThreadPoolExecutor(max_workers=1) as writer:
         active = writer.submit(server.call, occupy, wake_maintenance=False)
         try:
             assert entered.wait(2)
-            if known_exclusion:
-                actual = call(root, "record_memory", **query)
-                assert actual["rows"] == expected["rows"] and actual["snapshot"] == expected["snapshot"]
-            else:
-                with pytest.raises(OpError) as refused:
-                    call(root, "record_memory", **query)
-                assert refused.value.code == "QUERY_TIMEOUT"
-                assert "release policy" in refused.value.as_public_dict()["message"]
-                assert not active.done()
+            actual = call(root, "record_memory", **query)
+            assert actual["rows"] == expected["rows"] and actual["snapshot"] == expected["snapshot"]
         finally:
             release.set()
             active.result(timeout=5)
@@ -2432,7 +2429,7 @@ def test_a_held_records_query_refuses_oversized_access_before_loading_it(service
                 guarded.setattr(service.manager, "_mutation_timeout_seconds", 0.3)
                 with pytest.raises(OpError) as refused:
                     call(root, "record_memory", action="query", collection=CID, columns=["title"])
-            assert refused.value.code == "QUERY_TIMEOUT"
+            assert refused.value.code == "COLLECTION_STORE_BUSY"
             assert not active.done()
         finally:
             release.set()
@@ -2997,8 +2994,7 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
             finally:
                 if change in {"lifecycle-marker", "lifecycle-after-proof"}:
                     marker.unlink(missing_ok=True)
-            # An Access file that stays unreadable cannot be verified by the fresh snapshot within its allowance.
-            assert held.value.code == ("QUERY_TIMEOUT" if change == "access-unreadable" else "QUERY_RELEASE_CHANGED")
+            assert held.value.code == "QUERY_RELEASE_CHANGED"
         else:
             # A publication step keeps the lease, so it never refuses the fresh snapshot.
             fresh = reading.result(timeout=5)
