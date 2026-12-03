@@ -487,7 +487,9 @@ Prepare the switch before the fleet reaches 2,000 cells. Start qualification whe
 7. Set `deletions.backup_lock.parallel_listing` to `true` in the current watcher pinned set.
 8. Verify a complete extender run and `backup lock: clear` in the next watch.
 
-To return to flat listing, restore both values to `false`. Existing lock deadlines remain in force.
+To return to flat listing, set `lockExtender.parallelListing` to `false` and remove
+`deletions.backup_lock.parallel_listing` from the watcher pinned set. Remove the watcher field before
+rolling back its code. The earlier parser rejects an unknown field even when its value is `false`.
 
 ## Watch the age of the control-database backup
 

@@ -6,10 +6,10 @@ from collections.abc import Callable, Generator, Iterator
 from concurrent.futures import FIRST_COMPLETED, Executor, Future, wait
 from typing import Any
 
+from .interface import CELL_OBJECT_ROOT
+
 Page = list[dict[str, Any]]
 ListNames = Callable[[str, str | None], Iterator[Page]]
-# Cloud backups use this bucket prefix and one directory per cell.
-CELLS = "cells/"
 # Bound the number of decoded pages held by the small lock jobs.
 MAX_PREFIX_PAGES = 8
 
@@ -52,8 +52,8 @@ def _partitions(list_names: ListNames, root: str = "") -> Iterator[Page | str]:
         if invalid is not None:
             raise InvalidPartition(invalid)
         for child in children:
-            if child == CELLS:
-                yield from _partitions(list_names, CELLS)
+            if child == CELL_OBJECT_ROOT:
+                yield from _partitions(list_names, CELL_OBJECT_ROOT)
             else:
                 yield child
 

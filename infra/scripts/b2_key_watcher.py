@@ -56,7 +56,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -78,7 +78,7 @@ MAX_PAGES = 100
 FILE_PAGE_SIZE = 10000
 # A listing that needs more pages than this is a failure, never a partial count: 2.5 million versions.
 MAX_FILE_PAGES = 250
-# Give the partitioned check ten minutes to start its last page and leave room for delivery.
+# Give the partitioned check ten minutes to finish and leave room for delivery.
 LOCK_LISTING_SECONDS = 10 * 60
 LOCK_PREFIX_PAGE_SIZE = 1000
 
@@ -508,8 +508,16 @@ def parse_alert_url(raw: str) -> str:
 # --- B2 native API --------------------------------------------------------------
 
 
-def _open(opener: Opener, request: urllib.request.Request) -> bytes:
-    with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
+def _listing_time_left(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ApiError("file listing reached its deadline")
+    return remaining
+
+
+def _open(opener: Opener, request: urllib.request.Request, deadline: float | None) -> bytes:
+    timeout = TIMEOUT_SECONDS if deadline is None else min(TIMEOUT_SECONDS, _listing_time_left(deadline))
+    with opener.open(request, timeout=timeout) as response:
         body: bytes = response.read()
     return body
 
@@ -519,20 +527,22 @@ def _open(opener: Opener, request: urllib.request.Request) -> bytes:
 _TRANSPORT_ERRORS = (OSError, http.client.HTTPException)
 
 
-def _send(opener: Opener, request: urllib.request.Request) -> bytes:
+def _send(opener: Opener, request: urllib.request.Request, deadline: float | None = None) -> bytes:
     """Send once, and once more after a 5xx, a timeout or a network error."""
     try:
-        return _open(opener, request)
+        return _open(opener, request, deadline)
     except _TRANSPORT_ERRORS as exc:
         client_error = isinstance(exc, urllib.error.HTTPError) and exc.code < 500
         if client_error:
             raise
-    return _open(opener, request)
+    return _open(opener, request, deadline)
 
 
-def _call_json(opener: Opener, request: urllib.request.Request) -> dict[str, Any]:
+def _call_json(
+    opener: Opener, request: urllib.request.Request, deadline: float | None = None,
+) -> dict[str, Any]:
     try:
-        payload = json.loads(_send(opener, request))
+        payload = json.loads(_send(opener, request, deadline))
     except (*_TRANSPORT_ERRORS, ValueError) as exc:
         raise ApiError("request failed") from exc
     if not isinstance(payload, dict):
@@ -564,7 +574,7 @@ def authorize(opener: Opener, key_id: str, key: str) -> Session:
 
 
 def _api_post(
-    opener: Opener, session: Session, endpoint: str, body: dict[str, Any]
+    opener: Opener, session: Session, endpoint: str, body: dict[str, Any], *, deadline: float | None = None,
 ) -> dict[str, Any]:
     request = urllib.request.Request(
         f"{session.api_url}/b2api/{API_VERSION}/{endpoint}",
@@ -572,7 +582,7 @@ def _api_post(
         headers={"Authorization": session.token, "Content-Type": "application/json"},
         method="POST",
     )
-    return _call_json(opener, request)
+    return _call_json(opener, request, deadline)
 
 
 def list_keys(opener: Opener, session: Session) -> list[dict[str, Any]]:
@@ -613,7 +623,7 @@ _FILE_CURSORS = {"b2_list_file_versions": ("Name", "Id"), "b2_list_file_names": 
 def _file_pages(
     opener: Opener, session: Session, endpoint: str, bucket_id: str, prefix: str | None = None, *,
     delimiter: str | None = None, page_size: int = FILE_PAGE_SIZE, page_limit: int | None = MAX_FILE_PAGES,
-    listing_open: Callable[[], bool] | None = None,
+    deadline: float | None = None,
 ) -> Iterator[list[dict[str, Any]]]:
     body: dict[str, Any] = {"bucketId": bucket_id, "maxFileCount": page_size}
     if prefix is not None:
@@ -621,9 +631,7 @@ def _file_pages(
     if delimiter is not None:
         body["delimiter"] = delimiter
     for _ in count() if page_limit is None else range(page_limit):
-        if listing_open is not None and not listing_open():
-            raise ApiError("file listing reached its deadline")
-        page = _api_post(opener, session, endpoint, body)
+        page = _api_post(opener, session, endpoint, body, deadline=deadline)
         entries = page.get("files")
         if not isinstance(entries, list):
             raise ApiError("unexpected file page")
@@ -689,8 +697,7 @@ def iter_partitioned_current_files(opener: Opener, session: Session, bucket_id: 
     def list_names(prefix: str, delimiter: str | None) -> Iterator[list[dict[str, Any]]]:
         # The shared deadline bounds these listings, including unusually large prefixes.
         return _file_pages(opener, session, "b2_list_file_names", bucket_id, prefix or None,
-                           delimiter=delimiter, page_size=LOCK_PREFIX_PAGE_SIZE, page_limit=None,
-                           listing_open=lambda: time.monotonic() < deadline)
+                           delimiter=delimiter, page_size=LOCK_PREFIX_PAGE_SIZE, page_limit=None, deadline=deadline)
 
     with ThreadPoolExecutor(max_workers=MAX_PREFIX_PAGES) as pool:
         pages = parallel_current_pages(list_names, pool, MAX_PREFIX_PAGES)
@@ -700,6 +707,9 @@ def iter_partitioned_current_files(opener: Opener, session: Session, bucket_id: 
             raise ApiError("invalid file partition") from error
         finally:
             pages.close()
+    # A transport timeout is per socket operation. A late terminal page may still carry an
+    # alert, but even a valid terminal cursor cannot prove complete coverage by the deadline.
+    _listing_time_left(deadline)
 
 
 def _cell_of(name: str) -> str | None:

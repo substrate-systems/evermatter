@@ -19,7 +19,7 @@ import sys
 import urllib.error
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1488,6 +1488,40 @@ def test_parallel_lock_watch_reads_a_leaf_beyond_the_flat_page_limit(monkeypatch
     fake, _, _ = platform.run(LOCK_NOW)
 
     assert lock_alerts(fake) == {**LOCK_CLEAR, "BACKUP_LOCK_SHORT": True}
+
+
+@pytest.mark.parametrize("final_status", [200, 503], ids=["late-final-page", "retry-after-deadline"])
+def test_parallel_lock_watch_withholds_clears_after_the_listing_deadline(monkeypatch, final_status: int) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "infra/key-custodian/src"))
+    platform = lock_platform()
+    platform.pinned["deletions"]["backup_lock"]["parallel_listing"] = True
+    clock = 0.0
+    timeouts: list[float] = []
+    original_open = FakeTransport.open
+
+    def open_request(self, request, *, timeout):
+        if request.full_url.endswith("/b2_list_file_names"):
+            timeouts.append(timeout)
+        return original_open(self, request, timeout=watcher.TIMEOUT_SECONDS)
+
+    def list_names(request):
+        nonlocal clock
+        if "startFileName" not in json.loads(request.data):
+            clock = watcher.LOCK_LISTING_SECONDS - 1
+            return {"files": [{**locked_until(5), "fileName": "first"}], "nextFileName": "second"}
+        clock = watcher.LOCK_LISTING_SECONDS + 1
+        if len(timeouts) == 2 and final_status == 503:
+            return 503
+        return {"files": [], "nextFileName": None}
+
+    monkeypatch.setattr(watcher, "time", SimpleNamespace(monotonic=lambda: clock))
+    monkeypatch.setattr(FakeTransport, "open", open_request)
+    monkeypatch.setattr(platform, "_list_names", list_names)
+    fake, _, _ = platform.run(LOCK_NOW)
+
+    assert lock_alerts(fake) == {"BACKUP_LOCK_UNKNOWN": True, "BACKUP_LOCK_SHORT": True,
+                                 "BACKUP_LOCK_MISSING": None, "BACKUP_LOCK_LONG": None}
+    assert timeouts == [watcher.TIMEOUT_SECONDS, 1]
 
 
 def _lock_listing_fails(platform: Platform) -> None:
