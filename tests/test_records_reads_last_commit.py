@@ -1431,6 +1431,76 @@ def test_a_collection_created_during_an_inspection_of_another_reads_it_again(ser
     assert reply["coverage"]["committed"] == 1
 
 
+@pytest.mark.parametrize("commit", ["file collection", "elsewhere"])
+def test_an_inventory_in_store_mode_reads_again_only_when_its_file_collection_commits(
+    service, monkeypatch, commit,
+):
+    """Defect: the release proved the store collections but not the files of the file collections
+    that the inventory counted. In a store-mode vault a write to one, which the queue route kept
+    behind the read, landed after the read and the older count was released. A save elsewhere in
+    the vault, on every try, still never refuses the inventory."""
+    from test_collection_store_s1_gate import A_PATH
+
+    from exomem import state_migration
+    from exomem.collection_store import preview
+    from exomem.governance import egress
+    from exomem.vault_store import migrate, ownership, write
+
+    root, server = service.root, runtime._server(service.root)
+    call(root, "record_memory", action="append", collection=A_PATH, item={"title": "Filed"},
+         why="file row")
+
+    def store_commit(*pages):
+        with service.manager.mutation_guard(root):
+            change = write.StoreChange(write.Origin.MIGRATION, "test fixture", puts=pages)
+            write.commit(preview.bound_writer(root), change)
+
+    def enter_store_mode():
+        with service.manager.mutation_guard(root):
+            with preview.bound_writer(root).handle.transaction() as tx:
+                objects = migrate.create_owner_schema(tx)
+                tx.executemany("INSERT INTO store_mode_objects(name, type) VALUES (?, ?)",
+                               (entry for owner in objects for entry in owner.items()))
+                tx.execute("INSERT INTO store_mode(id, mode, revision, changed_at, release) "
+                           "VALUES (1, 'store', 1, '2026-01-01T00:00:00Z', 'fixture')")
+        store_commit(*(
+            write.PagePut(owned.rel, (root / owned.rel).read_bytes(), owned.stat.st_mtime_ns)
+            for owned in ownership.iter_owned(root)
+            if owned.ownership is ownership.Ownership.PAGE
+        ))
+        state_migration.record_vault_store_compatibility(
+            root, authority_check=lambda: True, active=True)
+
+    server.call(enter_store_mode, wake_maintenance=False)
+    emit, saves, reader = egress.emit_boundary_receipt, [], threading.current_thread()
+
+    def save_before_release(collector, **kwargs):
+        if threading.current_thread() is not reader:  # the save's own receipt
+            return emit(collector, **kwargs)
+        with ThreadPoolExecutor(max_workers=1) as writer:
+            if commit == "elsewhere":
+                page = write.PagePut(f"Knowledge Base/Notes/Elsewhere {len(saves)}.md",
+                                     b"# Elsewhere\n", time.time_ns())
+                writer.submit(server.call, lambda: store_commit(page),
+                              wake_maintenance=False).result(timeout=20)
+                saves.append(1)
+            elif not saves:
+                writer.submit(call, root, "record_memory", action="append", collection=A_PATH,
+                              item={"title": "Later"}, why="later file row").result(timeout=20)
+                saves.append(1)
+        return emit(collector, **kwargs)
+
+    monkeypatch.setattr(egress, "emit_boundary_receipt", save_before_release)
+    reply, spans = with_spans(lambda: call(root, "record_memory", action="inspect"))
+
+    assert saves
+    served = [span["fields"]["served"] for span in spans
+              if span["name"].startswith("store.read_beside")]
+    assert served and served[-1] == 1, "the inventory answered on the queue route"
+    counts = {row["manifest_path"]: row["committed"] for row in reply["collections"]}
+    assert counts[A_PATH] == (2 if commit == "file collection" else 1)
+
+
 @pytest.fixture
 def stale_release_for(service, monkeypatch):
     """Make the release step of the next reads refuse as stale (the first ``failures`` times); the tries are counted.

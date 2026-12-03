@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import stat
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
@@ -2604,6 +2605,40 @@ def _diagnostics_summary(diagnostics: Sequence[Mapping[str, Any]]) -> str:
     return f"{summary} (+{remaining} more)" if remaining > 0 else summary
 
 
+def _file_collection_proof(
+    root: Path, manifest: collections.CollectionManifest,
+) -> Callable[[], bool]:
+    """A check that the manifest the read loaded and the storage it reads are still the same.
+
+    The manifest compares by hash. The storage compares by the inode, size and modification time
+    of each file in it, so the check costs one stat per file, as the read costs one read per file.
+    """
+    storage = root / manifest.storage.source
+
+    def signature() -> tuple[tuple[str, int, int, int], ...]:
+        paths = [storage] if not storage.is_dir() else [
+            Path(folder, name) for folder, _, names in os.walk(storage) for name in names]
+        stats = []
+        for path in paths:
+            try:
+                status = path.stat()
+            except OSError:
+                continue  # a missing file is absent from the signature, so it compares as changed
+            stats.append((str(path), status.st_ino, status.st_size, status.st_mtime_ns))
+        return tuple(sorted(stats))
+
+    before = signature()
+
+    def unchanged() -> bool:
+        try:
+            current = collections.source_version(root / manifest.path)
+        except collections.CollectionError:
+            return False
+        return current.hash == manifest.manifest_version.hash and signature() == before
+
+    return unchanged
+
+
 @call_spans.timed("records.inventory_coverage")
 def _inventory_coverage(
     root: Path,
@@ -2875,6 +2910,12 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
         return True if manifest.collection_id in ids else (False if complete else None)
 
     for manifest, store_writer in released:
+        if store_writer is None:
+            from .collection_store import connection as store_connection
+
+            # A snapshot read releases later than it reads, and a file collection's writer does
+            # not wait for it; taken before the read, the proof sees a change during it too.
+            store_connection.track_release_files(_file_collection_proof(root, manifest))
         coverage, selection, items = _inventory_coverage(
             root, manifest, authorize, observations=observations[str(manifest.path)],
             writer=store_writer)

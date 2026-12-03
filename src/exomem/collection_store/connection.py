@@ -576,6 +576,8 @@ class _ReleaseContributors:
     held_ids: dict[str, str] = field(default_factory=dict)
     inventory_views: list[tuple[tuple[str, ...], frozenset[str]]] = field(default_factory=list)
     whole_vault: bool = False
+    # One check per file collection that the release read: True while its files are unchanged.
+    file_proofs: list[Callable[[], bool]] = field(default_factory=list)
 
     def include(self, other: _ReleaseContributors) -> None:
         self.collections.update(other.collections)
@@ -583,6 +585,7 @@ class _ReleaseContributors:
         self.held_ids.update(other.held_ids)
         self.inventory_views.extend(other.inventory_views)
         self.whole_vault |= other.whole_vault
+        self.file_proofs.extend(other.file_proofs)
 
     def collections_moved(self, conn: sqlite3.Connection, pinned: int) -> bool:
         return collections_moved(conn, pinned, None if self.whole_vault else self.collections)
@@ -651,6 +654,15 @@ def track_release_held(conn: sqlite3.Connection, cid: str, held_id: str | None =
             witness.held_collections.add(cid)
         elif cid not in witness.held_collections:
             witness.held_ids[held_id] = cid
+
+
+def track_release_files(proof: Callable[[], bool]) -> None:
+    """Track a file collection that this read's release reads; ``proof`` says it is unchanged.
+
+    File collections live outside the store on every route, so the proof needs no reader.
+    """
+    for witness in (_RELEASE_READERS.get() or {}).values():
+        witness.file_proofs.append(proof)
 
 
 def track_inventory_views(conn: sqlite3.Connection, candidates: tuple[str, ...], owned: frozenset[str]) -> None:
@@ -836,7 +848,8 @@ class SnapshotHandle:
             raise RuntimeError("release comparison requires two pinned snapshots")
         return (not witness.collections_moved(fresh_connection, pinned)
                 and witness.holds_current(self.connection, fresh_connection)
-                and witness.views_current(fresh_connection))
+                and witness.views_current(fresh_connection)
+                and all(proof() for proof in witness.file_proofs))
 
     def refresh_for_release(self) -> None:
         """End selection before the release filter checks contributors afresh."""
