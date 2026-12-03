@@ -233,7 +233,11 @@ class Run:
             produced.pop("_routing", None)
             if with_due and self.unavailable is None:
                 with self._leaf_context():
-                    produced.update(_guarded("advice due state", advice.due) or {})
+                    due = _guarded("advice due state", advice.due)
+                if due is None:
+                    self.inside_failed = True
+                else:
+                    produced.update(due)
             blocks[slot] = {name: value for name, value in produced.items() if value is not None}
         terminal = dict(self.delivery.result if self.delivery is not None else self.canonical)
         terminal.pop("_worker_advice_unavailable", None)

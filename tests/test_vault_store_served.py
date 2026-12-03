@@ -1288,6 +1288,27 @@ def test_a_worker_save_whose_advice_cannot_run_says_so_and_keeps_its_review_stat
     }
 
 
+def test_a_failed_due_state_advice_count_stays_unavailable_on_replay(stored, monkeypatch):
+    from exomem import due_state
+
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    arguments = {**QUOKKA, "status": "active", "idempotency_key": "missing-due-count"}
+
+    def refuse_count(*_args, **_kwargs):
+        raise OSError("the advisory count could not be read")
+
+    with store_thread(stored):
+        claimed_work(stored)
+        with monkeypatch.context() as refused:
+            refused.setattr(due_state, "affected_block_for_write", refuse_count)
+            saved = call(stored, "remember", **arguments)
+        replay = call(stored, "remember", **arguments)
+
+    assert saved["path"] == replay["path"]
+    assert saved["sync"] == replay["sync"] == {"state": "unavailable", "reason": "advice_failed"}
+
+
 @pytest.mark.parametrize("interleave", ["none", "record", "record_then_edit"])
 def test_a_served_read_repairs_an_observation_missed_after_commit(
     stored, monkeypatch, interleave,
