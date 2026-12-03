@@ -7,7 +7,6 @@ import argparse
 import asyncio
 import contextlib
 import dataclasses
-import errno
 import hashlib
 import json
 import os
@@ -2749,14 +2748,13 @@ def _start_on_free_port(
 ) -> tuple[subprocess.Popen, str]:
     """Start a loopback server with ``launch(port)``, wait until ``ready(base_url)``, return both.
 
-    ``launch`` sends the server's output to ``log`` without truncating it. A server that exits
-    during startup because another socket took its port starts again on a fresh port. Any other
-    failure stops the server and raises.
+    ``launch`` sends the server's output to ``log``. A server that exits during startup while
+    another socket holds its port starts again on a fresh port. Any other failure stops the server
+    and raises.
     """
     for attempt in range(1, _PORT_ATTEMPTS + 1):
         port = _reserve_port()
         url = f"http://127.0.0.1:{port}"
-        written = log.stat().st_size if log.exists() else 0
         proc = launch(port)
         try:
             _wait_http_ready(
@@ -2769,7 +2767,7 @@ def _start_on_free_port(
             return proc, url
         except RuntimeError:
             exited = proc.poll() is not None
-            if attempt < _PORT_ATTEMPTS and exited and _port_was_taken(log, written):
+            if attempt < _PORT_ATTEMPTS and exited and _port_is_held(port):
                 print(f"product-e2e: {label} lost port {port}; starting on another", flush=True)
                 continue
             _terminate(proc, 5)
@@ -2785,12 +2783,23 @@ def _lease_coordinator_ready(url: str) -> bool:
     return _http_json(lease, token=_LEASE_TOKEN, timeout=1.0)[0] == 200
 
 
-def _port_was_taken(log: Path, written: int) -> bool:
-    """Whether the server output past the first ``written`` bytes of ``log`` names a taken port."""
-    with log.open("rb") as output:
-        output.seek(written)
-        # CPython writes every OSError as "[Errno N] ...", and uvicorn logs a failed bind that way.
-        return f"[Errno {errno.EADDRINUSE}]".encode() in output.read()
+def _port_is_held(port: int) -> bool:
+    """Whether another socket holds ``port`` now, so a server cannot bind it.
+
+    The check binds the port instead of reading the server's output, because the exomem service
+    logs a failed bind to its own log file.
+    """
+    probe = socket.socket()
+    try:
+        # Bind with asyncio's server default, so the probe meets the conflict that the server met.
+        if os.name == "posix" and sys.platform != "cygwin":
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        probe.bind(("127.0.0.1", port))
+    except OSError:
+        return True
+    finally:
+        probe.close()
+    return False
 
 
 def _installed_auth_required_records_refusal(args: argparse.Namespace) -> None:

@@ -207,18 +207,20 @@ def test_a_server_that_loses_its_port_to_another_socket_starts_on_a_fresh_one(
     ports = iter([taken_port, e2e_product_loop._reserve_port()])
     monkeypatch.setattr(e2e_product_loop, "_reserve_port", lambda: next(ports))
     log_path = tmp_path / "server.log"
+    log_path.touch()
 
     def serves(url: str) -> bool:
         with urllib.request.urlopen(url, timeout=1) as response:
             return response.status == 200
 
-    with taken, log_path.open("w", encoding="utf-8") as log:
+    with taken:
         proc, url = e2e_product_loop._start_on_free_port(
+            # The exomem service logs a failed bind to its own log file, not to its output.
             lambda port: subprocess.Popen(
                 [sys.executable, "-m", "http.server", "--bind", "127.0.0.1", str(port)],
                 cwd=tmp_path,
-                stdout=log,
-                stderr=subprocess.STDOUT,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
             ),
             serves,
             log=log_path,
