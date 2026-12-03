@@ -16,9 +16,14 @@ from . import connection, governance, typed_storage
 
 def row_source(manifest: collections.CollectionManifest, item: Mapping[str, Any]) -> str:
     """A row's source: its view file, the log, or a summary row's collection manifest."""
+    return shared_row_source(manifest) or item["view_path"]
+
+
+def shared_row_source(manifest: collections.CollectionManifest) -> str | None:
+    """The canonical source path for layouts whose rows have no individual source file."""
     if manifest.storage.strategy == "markdown-log":
         return manifest.storage.source
-    return manifest.path if manifest.view_mode == "summary" else item["view_path"]
+    return manifest.path if manifest.view_mode == "summary" else None
 
 
 class StoreAdapter:

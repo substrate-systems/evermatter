@@ -1021,17 +1021,19 @@ def _survivors_only(
             return None
         matched = {str(term) for term in advisory.get("matched_terms") or ()}
         previous = {str(term) for term in component.get("matched_terms") or ()}
-        writer = selected_writer(vault_root, collection)
+        writer = None if neutral else selected_writer(vault_root, collection)
         records = component.get("reflecting_records") or ()
         if neutral and records:
-            records = routing.released_reflectors(writer, component, matched)
+            records = routing.released_reflectors(component, matched)
         for record in records:
             if (
                 not isinstance(record, Mapping)
                 or type(record.get("path")) is not str
-                or not (writer._allows_item(collection, str(record.get("key") or ""))
-                        if writer is not None and not neutral else keep(record["path"]))
-                or not _page_exists(vault_root, record["path"])
+                or (not neutral and not (
+                    (writer._allows_item(collection, str(record.get("key") or ""))
+                     if writer is not None else keep(record["path"]))
+                    and _page_exists(vault_root, record["path"])
+                ))
             ):
                 continue
             support = record.get("support")
@@ -1711,8 +1713,8 @@ class _ProjectionRouting:
         self.keep = keep
         self.principal = principal
         self.targets: list[Any] | None = None
-        self.admissions: dict[str, tuple[set[str], frozenset[str] | None]] = {}
-        self.reflector_keys: dict[str, set[str]] | None = None
+        self.admissions: dict[str, tuple[set[tuple[str, str]], frozenset[str] | None] | None] = {}
+        self.reflector_sources: dict[str, set[tuple[str, str]]] | None = None
         self.recovery_targets: tuple[list[Any], tuple[bytes, ...]] | None = None
 
     def __call__(self) -> list[Any]:
@@ -1806,45 +1808,72 @@ class _ProjectionRouting:
             _ROUTE_MEMO[key] = found
         return found
 
-    def released_reflectors(self, writer, component, matched):
+    def released_reflectors(self, component, matched):
         records = component["reflecting_records"]
-        if writer is None:
+        collection = component["collection"]
+        if collection not in self.admissions:
+            writer = selected_writer(self.root, collection)
+            self.admissions[collection] = None if writer is None else self._admit_collection(writer, collection, component)
+        admission = self.admissions[collection]
+        if admission is None:
             from .governance.egress import unrestricted_content_access
             from .governance.principal import effective_principal
 
             who = self.principal if self.principal is not None else effective_principal()
-            return records if unrestricted_content_access(self.root, who) else ()
-        collection = component["collection"]
-        if collection not in self.admissions:
-            self.admissions[collection] = self._admit_collection(writer, collection, component)
-        keys, fields = self.admissions[collection]
+            if not unrestricted_content_access(self.root, who):
+                return ()
+            return [record for record in records if type(record.get("path")) is str
+                    and self.keep(record["path"]) and _page_exists(self.root, record["path"])]
+        sources, fields = admission
         return [
             released for record in records
-            if record.get("key") in keys
+            if type(record.get("key")) is str and type(record.get("path")) is str
+            and (record["key"], record["path"]) in sources
             and (released := _field_reflection(record, matched, fields)) is not None
         ]
 
     def _admit_collection(self, writer, collection, component):
         from . import request_budget
+        from .collection_store.reader import shared_row_source
+        from .governance import raw_protection
         from .structured_collections import CollectionError
 
-        if self.reflector_keys is None:
-            self.reflector_keys = {}
+        if self.reflector_sources is None:
+            self.reflector_sources = {}
             entries = (self.payload.get("categories") or {}).get(_UNROUTED_OBSERVATIONS) or {}
             for bucket in entries.values():
                 request_budget.checkpoint()
                 for entry in _unbucket(bucket):
                     for row in (entry.get("component") or {}).get("reflecting_records") or ():
                         request_budget.checkpoint()
-                        if isinstance(row, Mapping) and row.get("collection") and row.get("key"):
-                            self.reflector_keys.setdefault(row["collection"], set()).add(row["key"])
-        keys = self.reflector_keys.get(collection, set())
+                        if isinstance(row, Mapping) and all(
+                            type(row.get(name)) is str for name in ("collection", "key", "path")
+                        ):
+                            self.reflector_sources.setdefault(row["collection"], set()).add((row["key"], row["path"]))
+        sources = self.reflector_sources.get(collection, set())
         try:
             with writer.read_snapshot():
-                manifest = writer._operation.field_manifest(component["collection_id"])
-                plan = writer._operation.field_plan(manifest)
+                operation = writer._operation
+                manifest = operation.field_manifest(component["collection_id"])
+                if manifest.path != collection:
+                    return set(), frozenset()
+                plan = operation.field_plan(manifest)
                 fields = None if plan.holds_every_field(manifest) else plan.whole_fields
-                return set(writer._allowed_item_keys(collection, keys, point=True)), fields
+                shared = shared_row_source(manifest)
+                if shared is None:
+                    return operation.released_item_views(manifest, sources), fields
+                # A log row can release while a sibling withholds the shared file.
+                # The current row and its canonical source bind the reflector without opening the log.
+                if manifest.storage.strategy == "markdown-log":
+                    owner = operation.projection_ownership().owner(self.root, shared)
+                    allowed = (owner is not None and owner["collection_id"] == manifest.collection_id
+                               and raw_protection.permits(self.root, shared, operation.who))
+                else:
+                    allowed = self.keep(shared)
+                if not allowed:
+                    return set(), fields
+                keys = {key for key, path in sources if path == shared}
+                return {(key, shared) for key in writer._allowed_item_keys(collection, keys, point=True)}, fields
         except CollectionError:
             return set(), frozenset()
 

@@ -782,19 +782,22 @@ def _subject_batches(cursor, batch_size, record_visits):
 
 
 def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, identity=None,
-                  view_path=None, row_key=None, row_ids=None, item_keys=None, held_ids=None, include_held=True,
+                  view_path=None, view_paths=None, row_key=None, row_ids=None, item_keys=None,
+                  held_ids=None, include_held=True,
                   batch_size=128, query_order=False, retained=False, record_visits=None) -> Iterator[CanonicalSubject]:
     """Stream canonical metadata; a row key, a set of row ids or a set of item keys selects no manifest or held candidate.
 
     ``row_ids`` and ``item_keys`` select the rows of a set from one statement, so a reader that decides
     many known rows reads their subjects once instead of once a row.
+    ``view_paths`` includes item and held subjects at the named views, as a single path does.
     ``held_ids`` selects only the named held candidates.
     ``retained`` also yields a retracted row, which only a reader that judges that row's history or holds
     may ask for; every other caller sees the current rows of the ``items`` view.
     """
     if type(batch_size) is not int or not 1 <= batch_size <= 128:
         raise ValueError("canonical subject batches must contain 1 to 128 rows")
-    if sum(selector is not None for selector in (identity, view_path, row_key, row_ids, item_keys, held_ids)) > 1:
+    if sum(selector is not None for selector in (
+            identity, view_path, view_paths, row_key, row_ids, item_keys, held_ids)) > 1:
         raise ValueError("canonical subject lookup must have one selector")
 
     contract = subject_factory(conn, cid, logical_vault_id)
@@ -813,6 +816,9 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
     elif view_path is not None:
         item_filter = held_filter = " AND view_path=?"
         item_args = held_args = (view_path,)
+    elif view_paths is not None:
+        item_filter = held_filter = " AND view_path IN (SELECT value FROM json_each(?))"
+        item_args = held_args = (_json(list(view_paths)),)
     elif row_key is not None:
         item_filter, item_args = " AND item_key=?", (row_key,)
     elif row_ids is not None:
@@ -1588,11 +1594,10 @@ class OperationAuthorization:
             check()
         return result
 
-    def _queued_held_decisions(self, cid, holds, *, session=True, record_visits, candidates=None):
+    def _held_decisions(self, cid, holds, *, session=True, record_visits, candidates=None):
         """Batch only holds with a nonzero base decision. Keep their independent proof states."""
         from .. import request_budget
 
-        deadline, limit = record_visits
         decisions = {}
         visible = []
         for index, subject in enumerate(holds):
@@ -1606,7 +1611,7 @@ class OperationAuthorization:
         candidates = {} if candidates is None else candidates
         missing = (subject for subject in visible if subject.row_id not in candidates)
         loaded = {held_id: _held_target_input(candidate)
-                  for held_id, candidate in self._held_refresh_rows(cid, missing, record_visits)}
+                  for held_id, candidate in self._held_refresh_rows(cid, missing, record_visits, point=True)}
         loaded.update(candidates)
         keys = set()
         whole_log = False
@@ -1630,7 +1635,8 @@ class OperationAuthorization:
                 targets = by_key.get(key, ()) if key is not None else (whole if shows_log else ())
                 if key is None and shows_log and whole:
                     # Reusing the scan still visits every retained row for another hold's decision.
-                    if whole_checked:
+                    if whole_checked and record_visits is not None:
+                        deadline, limit = record_visits
                         deadline.charge_record_visits(len(whole), limit)
                     whole_checked = True
             identity = subject.basis.identity
@@ -1820,7 +1826,7 @@ class OperationAuthorization:
             held = tuple((subject, self.decision(subject)) for subject in held_subjects)
         else:
             held_subjects = tuple(held_subjects)
-            decisions = self._queued_held_decisions(cid, held_subjects, record_visits=record_visits)
+            decisions = self._held_decisions(cid, held_subjects, record_visits=record_visits)
             held = tuple((subject, decisions[subject.basis.identity][0]) for subject in held_subjects)
         container = tokens.container_hash(cid, generation, audit_head)
         prefix = f"{context_refs.SCHEME}://{item_type}/{cid}/"
@@ -2119,17 +2125,18 @@ class OperationAuthorization:
         manifest = self.manifest_subject(cid)
         return manifest, self.decision(manifest)
 
-    def _held_refresh_rows(self, cid, subjects, record_visits):
+    def _held_refresh_rows(self, cid, subjects, record_visits, *, point=False):
         from .. import request_budget
 
-        if record_visits is None:
+        if record_visits is None and not point:
             yield from self.conn.execute(
                 "SELECT held_id,candidate_json FROM held_candidates WHERE collection_id=?", (cid,),
             )
             return
-        deadline, limit = record_visits
         ids = [subject.row_id for subject in subjects if isinstance(subject.row_id, str)]
-        deadline.charge_record_visits(len(ids), limit)
+        if record_visits is not None:
+            deadline, limit = record_visits
+            deadline.charge_record_visits(len(ids), limit)
         for offset in range(0, len(ids), 128):
             request_budget.checkpoint()
             batch = ids[offset:offset + 128]
@@ -2155,7 +2162,7 @@ class OperationAuthorization:
         summary = state.summaries.get(dependency)
         if summary is None:
             undecided = self.undecided
-            held = (self._queued_held_decisions(
+            held = (self._held_decisions(
                 cid, (subject for subject in state.subjects.values() if subject.basis.domain == "held"),
                 session=False, record_visits=record_visits,
             ) if record_visits is not None else {})
@@ -2182,7 +2189,7 @@ class OperationAuthorization:
                 identity = f"{context_refs.SCHEME}://collection-held/{cid}/{held_id}"
                 if (key in changed or shows_log) and identity in state.subjects:
                     dirty.setdefault(identity, state.subjects[identity])
-        held = (self._queued_held_decisions(
+        held = (self._held_decisions(
             cid, (subject for subject in dirty.values() if subject is not None and subject.basis.domain == "held"),
             session=False, record_visits=record_visits, candidates=candidates,
         ) if record_visits is not None else {})
@@ -2737,6 +2744,10 @@ class OperationAuthorization:
             return tuple(subject for subject in self.catalog(cid) if subject.row_id is None
                          or isinstance(subject.row_id, int))
         catalog = subjects(self.conn, cid, self.logical_vault_id, view_path=path)
+        return self._item_view_targets(projection, catalog)
+
+    @staticmethod
+    def _item_view_targets(projection, catalog) -> tuple[CanonicalSubject, ...]:
         row_ids = {subject.row_id for subject in catalog if subject.row_id is not None}
         if not row_ids:
             return ()
@@ -2747,6 +2758,60 @@ class OperationAuthorization:
         ):
             return ()
         return catalog
+
+    def released_item_views(self, manifest, sources: set[tuple[str, str]]) -> set[tuple[str, str]]:
+        """Admit named (item key, item view) pairs from one canonical snapshot."""
+        from .. import request_budget
+
+        try:
+            if not sources or not self.holds_every_field(manifest):
+                return set()
+            cid = manifest.collection_id
+            proof = self.projection_ownership()
+            if cid not in proof.admitted:
+                return set()
+            paths = [path for path in sorted({path for _, path in sources})
+                     if (owner := proof.owner(self.root, path)) is not None
+                     and owner["collection_id"] == cid and raw_protection.permits(self.root, path, self.who)]
+            if not paths:
+                return set()
+            record_visits = _queued_record_visits()
+            head = self.manifest_subject(cid)
+            if self.decision(head).level < egress.LEVEL_FULL:
+                return set()
+            prefix = f"{context_refs.SCHEME}://{types.type_for_manifest(manifest).item_type}/{cid}/"
+            projections = {path: (collection, row_id, kind) for path, collection, row_id, kind in self.conn.execute(
+                "SELECT path,collection_id,row_id,kind FROM projection_state WHERE path IN (SELECT value FROM json_each(?))",
+                (_json(paths),),
+            )}
+            by_path = {}
+            holds = []
+            for subject in iter_subjects(self.conn, cid, self.logical_vault_id, view_paths=paths,
+                                         record_visits=record_visits):
+                request_budget.checkpoint()
+                if subject.row_id is not None:
+                    by_path.setdefault(subject.basis.subject.path, []).append(subject)
+                    if subject.basis.domain == "held":
+                        holds.append(subject)
+            held_decisions = self._held_decisions(cid, holds, record_visits=record_visits) if holds else {}
+            admitted = set()
+            for path, catalog in by_path.items():
+                request_budget.checkpoint()
+                projection = projections.get(path)
+                if projection is not None and projection[0] != cid:
+                    continue
+                targets = self._item_view_targets(projection, tuple(catalog))
+                if not targets or any(
+                    (held_decisions[subject.basis.identity][0] if subject.basis.domain == "held"
+                     else self.decision(subject)).level < egress.LEVEL_FULL
+                    for subject in targets
+                ):
+                    continue
+                admitted.update((subject.basis.identity.removeprefix(prefix), path) for subject in targets
+                                if subject.basis.domain == "row")
+            return sources & admitted
+        except _PROJECTION_RELEASE_ERRORS:
+            return set()
 
     def projection_present(self, path: str) -> bool:
         """Which paths need the full projection release check, including unresolved paths."""
