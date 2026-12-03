@@ -150,6 +150,36 @@ def test_index_proof_rejects_other_key_filters_and_opposite_null_order(db):
     assert reverse.usable_index is None and not reverse.page_bound
 
 
+def test_index_proof_prefers_bounded_date_interval_over_ordering_index(db):
+    fields = {"due_on": {"type": "date"}, "lifecycle": {"type": "string"}}
+    indexes = (
+        IndexSpec("date", (IndexKey("due_on"),)),
+        IndexSpec("lifecycle_date", (IndexKey("lifecycle"), IndexKey("due_on"))),
+    )
+    plan = install(db, fields, [
+        {"lifecycle": "archived", "due_on": "2024-03-30"},
+        {"lifecycle": "active", "due_on": "2024-04-04"},
+        {"lifecycle": "active", "due_on": "2024-03-31"},
+    ], indexes)
+    logical = query(
+        fields,
+        order_by=[{"field": "due_on"}],
+        where={"all": [
+            {"field": "lifecycle", "op": "eq", "value": "active"},
+            {"field": "due_on", "op": "between", "value": {"lower": "2024-03-30", "upper": "2024-03-31"}},
+        ]},
+    )
+    compiled = compile_rows(logical, plan, as_of=AS_OF)
+    assert compiled.page_bound
+    assert compiled.usable_index == plan.index_names[1]
+    sql = (f"SELECT row_id FROM {plan.table_name} p INDEXED BY {compiled.usable_index} "
+           f"WHERE {compiled.where_sql} ORDER BY {compiled.order_sql} LIMIT 2")
+    assert [row[0] for row in db.execute(sql, compiled.params)] == [2]
+    explain = [row[3] for row in db.execute("EXPLAIN QUERY PLAN " + sql, compiled.params)]
+    assert any("SEARCH" in step and compiled.usable_index in step for step in explain), explain
+    assert not any("TEMP B-TREE" in step for step in explain), explain
+
+
 def test_continuations_are_exact_and_never_implicitly_authorized(db):
     """Ties, nulls and mixed descending keys must not skip or duplicate rows."""
     fields = {"value": {"type": "integer"}}

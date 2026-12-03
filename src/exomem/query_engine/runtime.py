@@ -650,10 +650,10 @@ class ReadSession:
         except (ValueError, TypeError, StopIteration, collections.CollectionError) as error:
             raise QueryError("COLLECTION_NOT_FOUND") from error
 
-    def admit_query(self, query, *, as_of: str):
+    def admit_query(self, query, *, as_of: str, require_index_bound: bool = False):
         from .typed_rows import admit_query
 
-        return admit_query(self, query, as_of=as_of)
+        return admit_query(self, query, as_of=as_of, require_index_bound=require_index_bound)
 
     def reduce(self, query, *, as_of: str | None = None) -> dict:
         """Run one page of a grouped reduction under this session's profile, or refuse."""
