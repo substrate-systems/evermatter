@@ -1,6 +1,7 @@
 {{- if .Values.cellctl.enabled }}
 {{- $workloadName := "cellctl" }}
 {{- $cellPort := 8765 }}
+{{- $cellHealthPort := 8766 }}
 {{- $verificationSlot := "exomem-restic-verification-slot" }}
 {{- /* JSON Schema fixes the supported CPU and memory quantity formats. It cannot compare request and limit fields. */}}
 {{- $build := .Values.cellctl.catalogueBuildResources }}
@@ -1050,6 +1051,9 @@ spec:
         {'EXOMEM_VAULT_PATH': '/data/vault', 'TMPDIR': '/data/scratch/tmp', 'EXOMEM_LOG_DIR': '/tmp/exomem-logs',
          'EXOMEM_MEDIA_STORE_CONFIG': '/run/exomem/media/store.json',
          'EXOMEM_MEDIA_EDGE_CREDENTIAL_FILE': '/run/exomem/media/edge-credential'}
+    - name: cloudCellEnvironment
+      expression: >-
+        {'EXOMEM_CLOUD_CELL': '1', 'EXOMEM_CLOUD_CELL_ID': variables.namespaceName.substring(9)}
     - name: servingEndpoints
       expression: >-
         {'EXOMEM_CLOUD_ARTIFACT_BROKER_URL': {{ ternary .Values.artifactBroker.endpoint "" .Values.artifactBroker.enabled | toJson }},
@@ -1398,6 +1402,16 @@ spec:
               e.valueFrom.secretKeyRef.name == variables.target.metadata.name + '-get' &&
               e.valueFrom.secretKeyRef.key == 'get-url')))))
       message: A cell workload may read only the named Secret fields for its own operation.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'statefulsets' ||
+        (variables.podSpec.containers + variables.podSpec.initContainers).all(c,
+          variables.cloudCellEnvironment.all(name, c.env.exists(e, e.name == name)) &&
+          c.env.all(e, !(e.name in variables.cloudCellEnvironment) ||
+            (!has(e.valueFrom) && e.value == variables.cloudCellEnvironment[e.name]))) &&
+        variables.servingContainer.env.exists(e, e.name == 'EXOMEM_CLOUD_HEALTH_PORT') &&
+        variables.servingContainer.env.all(e, e.name != 'EXOMEM_CLOUD_HEALTH_PORT' ||
+          (!has(e.valueFrom) && e.value == '{{ $cellHealthPort }}'))
+      message: A cell StatefulSet must keep Cloud mode, its bound cell identity and the fixed health port.
     - expression: >-
         !variables.checksPodTemplate || request.resource.resource != 'statefulsets' ||
         (variables.servingContainer.env.all(e,

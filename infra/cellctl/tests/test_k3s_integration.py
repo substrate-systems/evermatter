@@ -4730,6 +4730,12 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         result = dry_run(operation)
         assert result.returncode == 0, (operation["metadata"]["name"], result.stderr)
 
+    statefulset = render_statefulset(spec)
+    environment = statefulset["spec"]["template"]["spec"]["containers"][0]["env"]
+    next(entry for entry in environment if entry["name"] == "EXOMEM_CLOUD_CELL")["value"] = "0"
+    result = dry_run(statefulset)
+    assert result.returncode != 0 and "must keep Cloud mode" in result.stderr, result.stderr
+
     # Every change starts from an admitted manifest and alters one independently enforced field.
     for edit, message in (
         (lambda pod, c: c.update(workingDir="/tmp"), "may not add process hooks"),
