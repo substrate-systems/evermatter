@@ -134,6 +134,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         result = {
             **result,
             "redeemed": {"ref": write_intake.ref_for(intake_id), "state": write_intake.APPLIED},
+            # A partly saved capture's first attempt stored these; the redeem sent only the rest.
+            **({"saved_before": taken.saved} if taken.saved else {}),
         }
     # The drainer's own bound on a stored outcome.
     outcome = write_intake._bounded_outcome(result)  # noqa: SLF001
@@ -153,6 +155,7 @@ class _Taken:
         self.fill = row["redeem_fill"]
         self.scope = row["scope"]
         self.pins = write_intake_pins.pinned_ids(row["file_states"])
+        self.saved = write_intake_pins.saved_before(row["file_states"])
 
 
 @dataclass(frozen=True, slots=True)

@@ -24,6 +24,9 @@ from test_write_intake import managers as managers  # noqa: F401 - the fixture, 
 from test_write_no_loss import _command
 
 from exomem import (
+    agent_refusal,
+    cli_ops,
+    evidence_reuse,
     held_uploads,
     local_ingress,
     private_state,
@@ -187,6 +190,7 @@ def test_a_plain_retry_of_a_refused_file_save_lands_and_closes_its_kept_row(
     assert _kept_row(vault, ref)["state"] == "applied"
     assert _pinned_files(vault) == []
 
+
 def test_a_kept_zip_sent_as_members_is_redeemed_as_members(
     vault: Path, managers, monkeypatch
 ) -> None:
@@ -212,3 +216,48 @@ def test_a_kept_zip_sent_as_members_is_redeemed_as_members(
 
     assert saved["files"][0]["state"] == "stored", saved
     assert _pinned_files(vault) == []
+
+
+def test_a_capture_busy_after_some_files_keeps_the_rest_and_its_redeem_sends_only_them(
+    vault: Path, managers, monkeypatch
+) -> None:
+    """Defect: a busy capture that stored some files kept nothing, and a resend of their spent
+    handles failed; the reply also said nothing of the files that were saved."""
+    found = evidence_reuse.reuse
+    looked = []
+
+    def store_busy_at_the_third_file(*args, **kwargs):
+        looked.append(kwargs["sha256"])
+        if len(looked) == 3:
+            raise OpError("COLLECTION_STORE_BUSY", "collection store handoff is in progress",
+                          details={"status": "retryable", "committed": False})
+        return found(*args, **kwargs)
+
+    monkeypatch.setattr(evidence_reuse, "reuse", store_busy_at_the_third_file)
+    files = []
+    with _local_session("session-a"):
+        for number in range(3):
+            files.append(held_uploads.hold(
+                vault, io.BytesIO(_PHOTO + bytes([number])), lane="evidence",
+                filename=f"card-{number}.png", content_type="image/png", max_bytes=1024 * 1024,
+            )["file"])
+        sent = {"scope": "Clinic", "category": "Appointments", "files": files}
+        with pytest.raises(OpError) as busy:
+            _send(_command("preserve_artifacts"), vault, sent, principal=_OWNER)
+    ref = busy.value.kept["ref"]
+    reply = agent_refusal.reply(
+        cli_ops.public_refusal(busy.value), busy.value, command="preserve_artifacts", called=sent,
+        parameters=(), write=True, full=False, envelope={},
+    )["error"]
+    assert reply["message"].startswith("Partly saved: 2 of 3 files are saved.")
+    assert f"The other files are kept as {ref}." in reply["message"]
+
+    monkeypatch.setattr(evidence_reuse, "reuse", found)
+    redeem = {"ref": ref, "action": "redeem-save"}
+    saved = _send(_command("triage_memory"), vault, redeem, principal=_OWNER)
+
+    assert [file["state"] for file in saved["files"]] == ["stored"]
+    assert (vault / saved["files"][0]["stored_path"]).read_bytes() == _PHOTO + bytes([2])
+    assert [(vault / file["path"]).read_bytes() for file in saved["saved_before"]] == [
+        _PHOTO + bytes([0]), _PHOTO + bytes([1]),
+    ]

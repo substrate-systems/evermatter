@@ -9542,11 +9542,16 @@ def _busy_write_intake(
             except Exception as error:
                 # Every synchronous exit passes here once: a refused covered save keeps its input
                 # before the reply.
-                if injected:
-                    write_intake_kept.keep_exit(
-                        injected[0], command, _leaf_arguments(kwargs), error
-                    )
-                raise
+                if not injected:
+                    raise
+                answer = write_intake_kept.keep_exit(
+                    injected[0], command, _leaf_arguments(kwargs), error
+                )
+                if answer is error:
+                    raise
+            # A partly saved capture answers with its own refusal, which `error` wraps; raised
+            # here, outside the handler, so neither exception names the other.
+            raise answer
 
     def _leaf_arguments(kwargs: dict[str, Any]) -> dict[str, Any]:
         control = invoke_control_arguments()

@@ -248,6 +248,56 @@ def _replaced(value: Any, references: Mapping[str, list[str]]) -> tuple[Any, set
     return walk(value), used
 
 
+#: The file handle field that a capture's other per-file arguments (its transcriptions) name a file
+#: by, from the same file handle protocol.
+_FILE_ID = "file_id"
+
+
+def without_stored(
+    arguments: Mapping[str, Any], files: Sequence[Stored]
+) -> tuple[dict[str, Any], int]:
+    """`arguments` without the stored `files`, and how many files the call named in all.
+
+    A per-file argument that names a dropped file by its `file_id` goes with it: the call refuses
+    one that names no file it sends.
+    """
+    left: dict[str, int] = {}
+    for file in files:
+        left[file.reference] = left.get(file.reference, 0) + 1
+    dropped: set[str] = set()
+    total = 0
+
+    def handles(item: Any) -> Any:
+        nonlocal total
+        if isinstance(item, Mapping):
+            total += isinstance(item.get(_REFERENCE), str)
+            return {key: handles(child) for key, child in item.items()}
+        if isinstance(item, list):
+            kept = []
+            for child in item:
+                reference = child.get(_REFERENCE) if isinstance(child, Mapping) else None
+                if isinstance(reference, str) and left.get(reference):
+                    left[reference] -= 1
+                    total += 1
+                    if isinstance(child.get(_FILE_ID), str):
+                        dropped.add(child[_FILE_ID])
+                    continue
+                kept.append(handles(child))
+            return kept
+        return item
+
+    def named(item: Any) -> Any:
+        if isinstance(item, Mapping):
+            return {key: named(child) for key, child in item.items()}
+        if isinstance(item, list):
+            return [named(child) for child in item
+                    if not (isinstance(child, Mapping) and _REFERENCE not in child
+                            and child.get(_FILE_ID) in dropped)]
+        return item
+
+    return named(handles(arguments)), total
+
+
 def _store(vault_root: Path) -> Path:
     return private_state.store(vault_root, STORE_DIRNAME)
 
@@ -387,15 +437,27 @@ def drop(conn: sqlite3.Connection, intake_id: str) -> tuple[str, ...]:
     return ids
 
 
-def pinned_ids(file_states: str | None) -> tuple[str, ...]:
+def _states(file_states: str | None) -> list[Mapping[str, Any]]:
     try:
         states = json.loads(file_states) if file_states else []
     except ValueError:
-        return ()
+        return []
+    if not isinstance(states, list):
+        return []
+    return [state for state in states if isinstance(state, Mapping)]
+
+
+def pinned_ids(file_states: str | None) -> tuple[str, ...]:
     return tuple(
-        str(state["pin"]) for state in states
-        if isinstance(state, Mapping) and state.get("state") == "pinned" and state.get("pin")
+        str(state["pin"]) for state in _states(file_states)
+        if state.get("state") == "pinned" and state.get("pin")
     )
+
+
+def saved_before(file_states: str | None) -> list[dict[str, Any]]:
+    """The files of a partly saved row that its first attempt stored, as receipts name them."""
+    return [{key: value for key, value in state.items() if key != "state"}
+            for state in _states(file_states) if state.get("state") == "stored"]
 
 
 def release(vault_root: Path, ids: Iterable[str]) -> None:

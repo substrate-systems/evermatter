@@ -345,24 +345,29 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float = WRITE_BOUND_SECON
         return Keeping(None, not_kept="unavailable")
 
 
-def keep_with_files(vault_root: Path, attempt: Attempt) -> Keeping:
+def keep_with_files(vault_root: Path, attempt: Attempt, *,
+                    saved: Sequence[Mapping[str, Any]] = (),
+                    sent: Mapping[str, Any] | None = None) -> Keeping:
     """`keep`, where the save's unstored staged files go with a new row as pinned files.
 
     The stored call names each by its pinned handle, and the row is found again by the files' bytes
     (`write_intake_pins.identity`). The save's exit releases every staged file as the command
-    would have released it (`write_intake_pins.deferral`).
+    would have released it (`write_intake_pins.deferral`). `saved` names the files that a partly
+    saved capture stored, which the row records and its redeem does not send again; `sent` is
+    that capture's whole call, which identifies the row.
     """
     from . import write_intake, write_intake_pins
 
-    identity = write_intake_pins.identity(attempt.arguments)
+    identity = write_intake_pins.identity(sent if sent is not None else attempt.arguments)
     # An applied row keeps no files: nothing would ever release them.
     keeps = attempt.keeps_input and attempt.state != write_intake.APPLIED
     files = write_intake_pins.waiting() if keeps else []
     pinning = write_intake_pins.plan(attempt.arguments, files) if files else None
+    states = [{"state": "stored", **receipt} for receipt in saved]
     if pinning is None:
-        return keep(vault_root, replace(attempt, identity=identity))
+        return keep(vault_root, replace(attempt, identity=identity, files=states))
     keeping = keep(vault_root, replace(
-        attempt, arguments=pinning.arguments, identity=identity, files=pinning.states(),
+        attempt, arguments=pinning.arguments, identity=identity, files=[*states, *pinning.states()],
         pinned_bytes=pinning.size,
     ))
     if keeping.created and keeping.intake_id is not None:
@@ -579,8 +584,12 @@ def person_parts_on() -> bool:
     return _personal()
 
 
-def keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: BaseException) -> None:
-    """Keep the input of one refused covered save, and mark `error` with what was kept.
+def keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any],
+              error: BaseException) -> BaseException:
+    """Keep one refused covered save's input, mark its refusal with what was kept, return it.
+
+    The refusal returned is `error`, except for a partly saved capture that the dispatch reported
+    as an uncertain outcome (`_partial`): the capture's own refusal names each file it stored.
 
     The seam's one writer for a synchronous exit. It keeps nothing inside an intake replay (the replay's own row is
     the entry), for a caller whose authority the intake may not replay (a delegated session has no stored
@@ -591,9 +600,10 @@ def keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: Bas
     transport, the Cloud read-only guard outside it), so a refusal that reaches it is the owner's own. Never raises.
     """
     try:
-        _keep_exit(vault_root, command, leaf, error)
+        return _keep_exit(vault_root, command, leaf, error) or error
     except Exception:  # noqa: BLE001 - keeping never changes the refusal it rides on
         log.warning("a refused save's exit could not be recorded", exc_info=True)
+        return error
 
 
 @dataclass(frozen=True, slots=True)
@@ -753,20 +763,24 @@ def _fill_field(command: Any, leaf: Mapping[str, Any], custody: Any, form: Argum
     return "item_id"
 
 
-def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: BaseException) -> None:
+def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any],
+               error: BaseException) -> Exception | None:
     """Keep one exit's input. A refusal that is no certain, uncommitted one of the owner's own keeps nothing:
     a fault without a code, a committed or unknown outcome, a login the service could not verify
-    (an authority refusal), a refusal that wrote a held candidate."""
+    (an authority refusal), a refusal that wrote a held candidate. Returns the refusal to answer
+    with in place of `error`, if any."""
     from . import cli_ops, write_intake
 
     if getattr(error, "kept", None) is not None or not isinstance(error, Exception):
-        return
+        return None
     refusal = cli_ops.public_refusal(error)
     if refusal is not None and refusal.get("code") == OUTCOME_UNKNOWN:
         _settle_unknown(vault_root, command, leaf, error, refusal)
-        return
+        return None
+    if (partial := _partial(error)) is not None:
+        return _keep_partial(vault_root, command, leaf, partial)
     if refusal is None or _committed(refusal) is not False or write_intake.refuses_login(error):
-        return
+        return None
     held = refusal.get("held")
     if isinstance(held, Mapping) and held.get("held_id"):
         return
@@ -774,6 +788,48 @@ def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: Ba
     if captured is not None:
         kept = keep_with_files(Path(vault_root), captured.attempted(refusal))
         mark(error, kept, fill=captured.fill)
+
+
+def _partial(error: Exception) -> Exception | None:
+    """The refusal of a capture that stored some of its files, which says `committed: null`.
+
+    The dispatch reports a refusal raised after a commit as an uncertain outcome
+    (`writer_lease._PostCommitOutcomeUncertain`). A capture's own refusal is exact: its staged files
+    say which it stored (`write_intake_pins.stored`).
+    """
+    from . import cli_ops, write_intake_pins, writer_lease
+
+    if not write_intake_pins.stored():
+        return None
+    uncertain = isinstance(error, writer_lease._PostCommitOutcomeUncertain)  # noqa: SLF001
+    cause = error.__cause__ if uncertain else error
+    refusal = cli_ops.public_refusal(cause) if isinstance(cause, Exception) else None
+    if refusal is None or _committed(refusal) is not None:
+        return None
+    return cause
+
+
+def _keep_partial(vault_root: Any, command: Any, leaf: Mapping[str, Any],
+                  error: Exception) -> Exception | None:
+    """A capture that stored some files and was then refused: the row keeps the rest.
+
+    It records each stored file, and its stored call sends only the files not stored. A resend
+    of the whole call that lands closes it (`keep_with_files`). Returns the marked refusal.
+    """
+    from . import cli_ops, write_intake, write_intake_pins
+
+    stored = write_intake_pins.stored()
+    captured = capture(vault_root, command, leaf)
+    if captured is None or write_intake.refuses_login(error):
+        return None
+    rest, total = write_intake_pins.without_stored(captured.arguments, stored)
+    if total <= len(stored):
+        return None  # every file is stored: nothing is left to send
+    attempt = replace(captured.attempted(cli_ops.public_refusal(error) or {}), arguments=rest)
+    kept = keep_with_files(Path(vault_root), attempt, saved=[dict(file.receipt) for file in stored],
+                           sent=captured.arguments)
+    mark(error, kept, fill=captured.fill, partly=(len(stored), total))
+    return error
 
 
 def _settle_unknown(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: Exception,
@@ -936,15 +992,28 @@ def _title(leaf: Mapping[str, Any]) -> str | None:
 
 
 def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = None, inferred: bool = False,
-         fill: str | None = None) -> None:
+         fill: str | None = None, partly: tuple[int, int] | None = None) -> None:
     """Attach what was kept to the refusal, for every surface's reply (`cli_ops.public_refusal`).
 
     `unconfirmed` names the save whose outcome nobody knows. Its reply leads "Not confirmed:", tells the agent to check
     before it sends again, and gives no redeem: the save may already have landed. `fill` names the redeem override
-    that the agent fills with the row's current id (`Capture.fill`).
+    that the agent fills with the row's current id (`Capture.fill`). `partly` counts the stored
+    files of a partly saved capture, of all its files: its reply leads "Partly saved:".
     """
     from . import write_intake
 
+    if partly is not None:
+        lead = f"Partly saved: {partly[0]} of {partly[1]} files are saved."
+        error.kept_lead = lead  # type: ignore[attr-defined]
+    if partly is not None and keeping.intake_id is not None:
+        ref = write_intake.ref_for(keeping.intake_id)
+        error.kept = {"ref": ref, "redeem": redeem_call(ref, fill)}  # type: ignore[attr-defined]
+        error.kept_fate = f"The other files are kept as {ref}."  # type: ignore[attr-defined]
+        error.kept_diagnostics = {  # type: ignore[attr-defined]
+            "kept_state": KEPT, "attempts": keeping.attempts,
+            "files_saved": partly[0], "files": partly[1],
+        }
+        return
     if getattr(error, "busy_answer", False):
         _mark_busy(error, keeping, fill)
         return

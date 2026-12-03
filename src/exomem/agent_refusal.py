@@ -400,7 +400,8 @@ def reply(
     if busy_answer:
         # The answer budget ended this save (`save_answer.busy_answer`): one sentence says busy and what became of
         # the input, then the retry hint. The producer's wording stays in the diagnostics.
-        message, fate = f"{_NOT_SAVED_LEAD} {_BUSY_ANSWER} {refusal.get('fate')}", None
+        lead = refusal.get("kept_lead") or _NOT_SAVED_LEAD
+        message, fate = f"{lead} {_BUSY_ANSWER} {refusal.get('fate')}", None
     elif kept is not None:
         # The write-intake seam kept this refused save, or said why it could not (`write_intake_kept.mark`).
         message = f"{refusal.get('kept_lead') or _NOT_SAVED_LEAD} {message}"
