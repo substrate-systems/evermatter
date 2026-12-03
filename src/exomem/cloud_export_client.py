@@ -118,10 +118,15 @@ def _age_program(name: str) -> str:
 
 @contextmanager
 def _private_directory(path: Path, *, create: bool):
-    if os.name == "nt":
+    if os.name == "nt" and create:
         mutation_lock.prepare_windows_private_state_root(path)
     with mutation_lock._open_secure_directory(path, create=create) as directory:
-        if os.name == "posix":
+        if os.name == "nt":
+            mutation_lock._validate_windows_runtime_entry(
+                path, directory=True, sid=mutation_lock._windows_current_user_sid(),
+                handle=directory.windows_handle,
+            )
+        else:
             info = os.fstat(directory.fd)
             if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
                 raise OSError("private export directory permits access by another user")
@@ -147,20 +152,31 @@ def _hold_identity(directory, identity: Path):
         os.close(descriptor)
 
 
+def _read_identity(directory, identity: Path) -> bytes:
+    with _hold_identity(directory, identity) as descriptor:
+        with os.fdopen(descriptor, "rb", closefd=False) as stream:
+            key = stream.read(4097)
+    if len(key) > 4096:
+        raise OSError("export identity exceeds the native key file bound")
+    return key
+
+
 def _request_recipient(identity: Path) -> str:
     """Keep the same local key if the owner retries a request whose outcome is unknown."""
     keygen = _age_program("age-keygen")
     try:
         with _private_directory(identity.parent, create=True) as directory:
             try:
-                with _hold_identity(directory, identity) as descriptor:
-                    key = os.read(descriptor, 4097)
+                key = _read_identity(directory, identity)
             except FileNotFoundError:
-                key = subprocess.run([keygen], check=True, capture_output=True,
-                                     timeout=KEY_COMMAND_TIMEOUT_SECONDS).stdout
-                mutation_lock.retained_write_file(directory, identity.name, key)
-            if len(key) > 4096:
-                raise OSError("export identity exceeds the native key file bound")
+                generated = subprocess.run([keygen], check=True, capture_output=True,
+                                           timeout=KEY_COMMAND_TIMEOUT_SECONDS).stdout
+                try:
+                    mutation_lock.retained_write_file(directory, identity.name, generated, unique_staging=True)
+                except FileExistsError:
+                    # A concurrent request may have already published the identity.
+                    pass
+                key = _read_identity(directory, identity)
             result = subprocess.run([keygen, "-y"], input=key, check=True, capture_output=True,
                                     timeout=KEY_COMMAND_TIMEOUT_SECONDS)
             recipient = result.stdout.decode("ascii").strip()
@@ -254,48 +270,63 @@ async def _download(link: str, out_dir: Path, final: Path, size: int | None, sha
     if identity_file is not None and identity_file.resolve() == final.resolve():
         raise CloudExportError("IDENTITY_OUTPUT_COLLISION", "choose an output folder that does not contain the identity file")
     # Create the private directory before writing plaintext, including on Windows with inherited destination ACLs.
-    scratch = out_dir.resolve() / f".exomem-export-{uuid.uuid4().hex}"
+    name = f".exomem-export-{uuid.uuid4().hex}"
     try:
-        with (
-            mutation_lock._open_secure_directory(scratch.parent, create=False) as destination,
-            _private_directory(scratch, create=True) as stage,
-        ):
-            pending = "archive.part"
-            descriptor = mutation_lock._open_secure_file_at(
-                stage, pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, delete_access=os.name == "nt",
-            )
+        with mutation_lock._open_secure_directory(out_dir.resolve(), create=False) as destination:
+            stage = mutation_lock.create_retained_child_directory(destination, name, private=True)
             try:
-                with os.fdopen(descriptor, "wb") as output:
-                    async with aclosing(_verified_chunks(link, size, sha256, transport)) as chunks:
-                        if identity_file is not None:
-                            await _decrypt_chunks(chunks, identity_file, output, managed=managed_identity)
-                        else:
-                            async for chunk in chunks:
-                                output.write(chunk)
-                    output.flush()
-                    os.fsync(output.fileno())
-                    published_size = os.fstat(output.fileno()).st_size
-                    if os.name == "nt":
-                        import msvcrt
-
-                        mutation_lock._windows_rename_handle(
-                            msvcrt.get_osfhandle(output.fileno()), destination, final.name, replace=True,
-                        )
-                    else:
-                        os.replace(pending, final.name, src_dir_fd=stage.fd, dst_dir_fd=destination.fd)
-                    return published_size
+                return await _verify_then_publish(
+                    link, final.name, size, sha256, transport, destination, stage, identity_file, managed_identity,
+                )
             finally:
                 try:
-                    mutation_lock.retained_unlink_file(stage, pending)
-                except FileNotFoundError:
+                    if os.name == "nt" or mutation_lock._same_directory_path(stage):
+                        mutation_lock.remove_retained_child_directory(destination, stage, name)
+                except OSError:
                     pass
+                finally:
+                    stage.close()
     except mutation_lock.WindowsRuntimeDaclError:
         raise CloudExportError("PRIVATE_OUTPUT_UNAVAILABLE", "choose a folder that supports private staging files") from None
-    finally:
+
+
+async def _verify_then_publish(link: str, filename: str, size: int | None, sha256: str, transport,
+                               destination: mutation_lock._SecureDirectory, stage: mutation_lock._SecureDirectory,
+                               identity_file: Path | None, managed_identity: bool) -> int:
+    pending = "archive.part"
+    descriptor = mutation_lock._open_secure_file_at(
+        stage, pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, delete_access=os.name == "nt",
+    )
+    with os.fdopen(descriptor, "wb") as output:
         try:
-            scratch.rmdir()
-        except OSError:
-            pass
+            async with aclosing(_verified_chunks(link, size, sha256, transport)) as chunks:
+                if identity_file is not None:
+                    await _decrypt_chunks(chunks, identity_file, output, managed=managed_identity)
+                else:
+                    async for chunk in chunks:
+                        output.write(chunk)
+            output.flush()
+            os.fsync(output.fileno())
+            published_size = os.fstat(output.fileno()).st_size
+            if not mutation_lock._same_directory_path(destination):
+                raise CloudExportError("OUTPUT_FOLDER_CHANGED", "the export destination moved during download")
+            if os.name == "nt":
+                import msvcrt
+
+                mutation_lock._windows_rename_handle(
+                    msvcrt.get_osfhandle(output.fileno()), destination, filename, replace=True,
+                )
+            else:
+                os.replace(pending, filename, src_dir_fd=stage.fd, dst_dir_fd=destination.fd)
+            return published_size
+        except BaseException:
+            if os.name == "nt":
+                import msvcrt
+
+                mutation_lock._windows_delete_handle(msvcrt.get_osfhandle(output.fileno()))
+            elif mutation_lock._same_file_entry(stage, pending, output.fileno()):
+                os.unlink(pending, dir_fd=stage.fd)
+            raise
 
 
 async def download_export(config: CloudImportClientConfig, out_dir: Path, *, export_id: str | None = None,

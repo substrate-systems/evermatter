@@ -94,6 +94,25 @@ def test_a_verified_export_lands_privately_and_storage_never_sees_the_bearer(tmp
     assert api_requests.count(("POST", f"/api/exomem/cloud/exports/{EXPORT_ID}/link")) == 2
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows retains the destination without sharing delete access")
+def test_moving_the_destination_during_a_download_keeps_the_old_zip_and_no_pending_file(tmp_path):
+    out = tmp_path / "out"
+    moved = tmp_path / "renamed-output"
+    archive_name = f"exomem-export-{EXPORT_ID}.zip"
+    out.mkdir()
+    (out / archive_name).write_bytes(b"old archive")
+
+    def storage(_request):
+        out.rename(moved)
+        return _served(ARCHIVE)
+
+    result, _, _ = _download(tmp_path, storage=storage)
+
+    assert result.code == "OUTPUT_FOLDER_CHANGED"
+    assert (moved / archive_name).read_bytes() == b"old archive"
+    assert list(moved.rglob("*.part")) == []
+
+
 @pytest.fixture
 def encrypted_export(tmp_path):
     if not shutil.which("age") or not shutil.which("age-keygen"):
@@ -167,6 +186,10 @@ def test_retry_of_an_encrypted_request_preserves_its_locally_generated_key(tmp_p
     state_dir = tmp_path / "local-state"
     out_dir = tmp_path / "out"
     monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state_dir))
+    identity_path = cloud_export_client._identity_path(CONFIG.api_base_url, EXPORT_ID)
+    with cloud_export_client._private_directory(identity_path.parent, create=True):
+        # An interrupted previous attempt left only the old staging name.
+        identity_path.with_name(f".{identity_path.name}.new").write_bytes(b"incomplete local identity")
     requests = []
     sealed = b""
 
