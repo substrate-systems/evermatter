@@ -22,6 +22,6 @@ Drive ingest and date search with an original day, a UTC named timestamp and a s
 
 ## Migration
 
-The owner can preview recovery for existing sidecars. Bump the catalogue derivation stamp so upgrade and rollback rebuild the date rows from sidecars with the active rules. A foreground write or a rebuild batch clears an incompatible stamp in the same transaction that writes the derived rows. The last rebuild batch records the new stamp.
+The owner can preview recovery for existing sidecars. Bump the catalogue derivation stamp so upgrade and rollback rebuild the date rows from sidecars with the active rules. A foreground write or a rebuild batch clears an incompatible stamp in the same transaction that writes the derived rows. During the pass, a filtered search can use earlier date rows and includes a notice. The last batch records the new stamp.
 
-Pending extraction results keep their previous capture projection. A separately validated extension carries capture facts that require day precision or a saved day. An older publisher can still commit the extracted text. An older date search uses the vault-entry fallback for a page with only a saved day.
+Pending extraction results keep their previous capture projection. A separately validated extension carries capture facts that require day precision or a saved day. An older publisher can still commit the extracted text. After the rebuild, an older date search uses the vault-entry fallback for a page with only a saved day.

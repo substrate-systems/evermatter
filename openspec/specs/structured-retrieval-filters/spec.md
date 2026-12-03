@@ -171,5 +171,5 @@ When a field is withheld from the caller for a page, every structured filter SHA
 
 #### Scenario: An older index
 
-- **WHEN** a store built before the field exists is opened
-- **THEN** it reads as not current, and a filtered search falls back to the in-memory evaluation until the owner pass adds the column
+- **WHEN** a date filter runs against an older store catalogue during its owner pass
+- **THEN** a search that can still use the catalogue includes a notice that its rows may reflect the earlier schema

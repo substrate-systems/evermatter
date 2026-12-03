@@ -313,6 +313,10 @@ def test_rollback_after_foreground_derivation_rebuilds_an_older_catalogue(stored
         assert rows(stored, "SELECT title FROM pages WHERE path = ?", GAMMA) == [("Gamma",)]
 
     assert mode.status(stored)["owner_schema"] == "behind"
+    result = commands.op_find(
+        stored, mode="keyword", graph=False, filters={"page.capture_date": {"$eq": "2020-03-14"}},
+    )
+    assert result["notice"] and result["lag"]["registry"] == mode.UNKNOWN
     settle_to_the_end(stored, writer)
     assert mode.status(stored)["owner_schema"] == "current"
 
