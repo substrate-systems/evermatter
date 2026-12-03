@@ -190,6 +190,9 @@ def _pass_release_limit(error: collections.CollectionError) -> None:
 
 
 def _metadata(raw: str) -> dict[str, list[str]]:
+    if not isinstance(raw, str):
+        # A row stored without metadata, such as a held row written outside the store's own path.
+        raise ValueError("canonical subject metadata is missing or invalid")
     data = json.loads(raw)
     if not isinstance(data, dict) or set(data) - {SENSITIVITY} != {"projects", "tags", "classes"}:
         raise ValueError("canonical subject metadata is missing or invalid")
