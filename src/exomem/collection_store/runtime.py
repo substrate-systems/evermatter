@@ -1993,7 +1993,12 @@ class StoreServer:
                             acceptance = min(acceptance, until)
                             if answer.open_writer:
                                 if opening_writer:
-                                    raise self._snapshot_writer_opening()
+                                    # The store thread's checkout ran and still admitted no writer:
+                                    # the takeover is pending, which is unavailable, not busy (D8).
+                                    raise connection.CollectionStoreError(
+                                        "COLLECTION_STORE_LEASE_REQUIRED",
+                                        "the takeover of the store's writer is still pending; "
+                                        "send the same read again")
                                 opening_writer = True
                                 self._open_snapshot_writer(acceptance)
                         else:
