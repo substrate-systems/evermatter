@@ -1618,12 +1618,15 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
                        "item": ledger_item(slug="keyed-note"), "why": "record an entry"}, "INVALID_COLLECTION_PATH"),
     ("record_memory", {"action": "append", "collection": "../outside/_collection.md", "new_fields": [],
                        "item": ledger_item(), "why": "record an entry"}, "INVALID_RECORD_ARGUMENTS"),
+    ("record_memory", {"action": "append", "collection": "../outside/_collection.md", "response_detail": "full",
+                       "item": ledger_item(slug="keyed-note"), "why": "record an entry"}, "INVALID_COLLECTION_PATH"),
 ], ids=[
     "note-with-a-multiline-summary", "note-with-a-reserved-source", "note-of-an-unsupported-type",
     "assess-without-a-target", "observation-without-content",
     "observation-compact-verdict-before-disposition", "reserved-observation-path", "observation-outside-the-kb",
     "plan-collection-outside-the-vault",
     "record-collection-outside-the-vault", "record-facade-before-collection-path",
+    "record-collection-outside-the-vault-with-full-detail",
 ])
 def test_a_save_whose_own_arguments_its_commit_refuses_is_refused_behind_the_queue_and_never_queued(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, call: dict, code: str,

@@ -16743,13 +16743,15 @@ def refusal_before_queueing(command: Command, arguments: Mapping[str, Any]) -> E
     """
     if reserved := reserved_paths_module.reserved_preflight(command, arguments):
         return reserved_paths_module.mutation_refusal(reserved)
+    # The tool's own presentation arguments (`response_detail`) sit beside the leaf's arguments on the wire, and
+    # the leaf never sees them, so no early check may read them as a leaf argument.
+    presentation = {name for rendering in _renderings_for(command.name) for name in rendering.tool_arguments}
+    arguments = {key: value for key, value in arguments.items() if key not in presentation}
     rules = _ARGUMENT_RULES.get(command.name)
     operations = None if rules is None else operation_entries.register_operations(command.name)
     if rules is not None and operations is not None and operations.selector is not None:
         # The action rules judge the caller's selector before the action's references.
-        skipped = {operations.selector, *(name for rendering in _renderings_for(command.name)
-                                          for name in rendering.tool_arguments)}
-        fields = {key: value for key, value in arguments.items() if key not in skipped}
+        fields = {key: value for key, value in arguments.items() if key != operations.selector}
         try:
             rules.validate(arguments.get(operations.selector), fields)
         except Exception as error:  # noqa: BLE001 - the command's own refusal, whatever its type
