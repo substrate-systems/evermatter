@@ -8,9 +8,9 @@ Does the target already hold what the save set?
 
 A save whose outcome is unknown (`MUTATION_OUTCOME_UNKNOWN`) may or may not have committed. Where its operation entry
 names a collection row and the argument that holds the values it sets (`operation_entries.Custody.profile`, `values`),
-one read of that row settles the question for `update` and `append`: every sent field holds exactly the sent value, so
-the save is inferred applied. Anything else answers `unknown`: a row that is missing or differs may still be a commit
-that a later write changed, and a target without a reader is checked by the owner.
+one read of that row can infer `applied` for an `update` or `append` whose sent values match. A sweep within its
+create window can prove absence at a destination that was fixed before execution. An unreadable or unfixed target
+leaves the outcome unknown.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any, Literal
 
 from . import collection_profiles, collection_refs, memory_refs, operation_entries, page_ids
@@ -25,7 +26,7 @@ from .cli_ops import OpError
 
 log = logging.getLogger(__name__)
 
-Verdict = Literal["match", "unknown"]
+Verdict = Literal["match", "absent", "unknown"]
 #: A target key: the collection part and the item part. The item part is `WHOLE` where the target is
 #: one value, and None where no item could be derived: no lookup matches that row.
 Key = tuple[str, str | None]
@@ -104,17 +105,73 @@ def _text(value: Any) -> str | None:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
 
 
-def check(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any]) -> Verdict:
-    """Read the target of `custody` once. Never raises: an unreadable target is `unknown`."""
+def check(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any], *,
+          allow_create_absence: bool = False) -> Verdict:
+    """Read the target of `custody` once. Only a sweep inside its window may act on create absence."""
     try:
+        if custody.effect == "create":
+            return ("absent" if allow_create_absence and _proved_create_absent(Path(vault_root), custody, leaf)
+                    else "unknown")
         return _check(vault_root, custody, leaf)
     except Exception:  # noqa: BLE001 - a failed read leaves the outcome for the owner
-        log.debug("a target check could not read its row", exc_info=True)
+        log.debug("a kept save's target could not be checked", exc_info=True)
         return "unknown"
 
 
+def _proved_create_absent(root: Path, custody: operation_entries.Custody, leaf: Mapping[str, Any]) -> bool:
+    from . import access, request_budget, structured_collections, vault
+    from .collection_store import ownership, preview
+    from .governance import egress, lifecycle, policy
+    from .governance.principal import current_principal
+    from .vault_store import mode, read
+
+    # A content-filtered reader cannot distinguish an absent destination from a withheld one.
+    who = current_principal()
+    if who is None or not policy.load(root).empty or not egress.unrestricted_content_access(root, who):
+        return False
+    manifest_target = custody.target == (("manifest_path",),)
+    if manifest_target:
+        raw = leaf.get("manifest_path")
+        if not isinstance(raw, str) or preview.bound_writer(root) is not None or not ownership.file_only(root):
+            return False  # A store manifest can commit before any file view exists.
+        path = structured_collections._reference_key(root, raw)  # noqa: SLF001 - exact collection spelling
+        if path is None or Path(path).name != structured_collections.MANIFEST_FILENAME or not ownership.relevant(path):
+            return False
+    elif custody.target == (("title",),) and leaf.get("draft_token") is not None:
+        from .semantic_writes import DraftToken
+
+        # A note's actual create uses this exact destination. Recomputing a title would choose a new collision slot.
+        token = DraftToken.decode(leaf["draft_token"])
+        path = token.destination
+        if (token.writer, token.operation) != ("note", "create") or not read.owned_as_page(root, path):
+            return False
+    else:
+        return False
+    if access.refuse_if_excluded(root, path) or lifecycle.is_tombstoned(root, path):
+        return False
+    request_budget.checkpoint()
+    current_mode = mode.state(root)
+    if current_mode not in (mode.FILE_MODE, mode.STORE_MODE):
+        return False
+    if manifest_target:
+        from . import records
+
+        records._assert_portable_absent(root, root / path)  # noqa: SLF001 - the file creator's alias guard
+    if current_mode == mode.STORE_MODE and not manifest_target:
+        guard = vault.PathGuard.capture_store(root, path)
+    else:
+        guard = vault.PathGuard.capture(root, path, leaf_policy="absent")
+        if guard.leaf_policy != "absent":
+            return False
+    if not guard.expects_absence:
+        return False
+    guard.recheck(root)
+    request_budget.checkpoint()
+    return True
+
+
 def _check(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any]) -> Verdict:
-    if custody.effect == "create" or custody.profile is None or custody.values is None:
+    if custody.profile is None or custody.values is None:
         return "unknown"
     sent = leaf.get(custody.values)
     if not isinstance(sent, Mapping) or not sent:
