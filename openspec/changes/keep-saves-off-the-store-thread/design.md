@@ -319,6 +319,32 @@ A failure whose seconds sit in the commit transaction, in derivation ticks, in a
 - **The soundness gate (task 2.1) fails for an input.** Cover that input with its own revision in the stamp, or read it only at a revision that derivation has reached.
 - **Saves without a stamp are a large share of the drill.** Give restricted callers a stamp in a later change.
 
+## Evidence: the soundness check (task 2.1)
+
+**Verdict: the gate passes.** The commit counter and the commit path record are sound keys for the corpus context. Each input below is in one of the three classes of D1.
+
+- **Store pages and binaries: canonical, moved by a commit.** On a live store only `write.commit` writes `store_pages` and `store_binaries` (`_put_page`, `_delete_page`, `_move_page` and the binary helpers). The other writers are outside the key. `vault_store/migrate.py` fills the store before activation, when the counter is absent and reads as zero. The projector and one schema upgrade set `mtime_ns` only, and the census entry of a stored page carries no mtime (`_stored_page_entry`). The `store_pages` table of `media_capacity.py` lives in another database.
+- **Relationship-only commits: moved by a commit.** `relationships.apply` runs inside `write.commit`, and the record names each source page and target page whose relationships changed.
+- **Refresh-only commits: moved by a commit.** The record names every path in `StoreChange.refresh`.
+- **Stored unit ids: moved by a commit.** `unit_anchors.land` and `relationships.move_unit` run inside `write.commit`. Alias restore runs only in `migrate.py`, before activation. The alias rewrite of a rollback commits through `write.commit`.
+- **Derived unit links (`graph_unit_links`): read only at a caught-up revision.** The corpus context does not read them. `unit_references.require_kept` reads them in the save's own snapshot and refuses with `VAULT_STORE_DERIVED_BEHIND` when derivation is behind.
+- **Stored relationship facts (`unit_edges.with_stored_facts`): not cached.** The preflight reads them in its own snapshot. The corpus context does not hold them, so no key needs to cover them.
+- **Media bindings (`media_bindings.py`): not an input.** Neither `semantic_contract.py`, `capture_inventory.py` nor `find.py` reads them.
+- **Registries, overlay and access policy: own revision in the stamp.** They are configuration entries of the census (`_config_census`): the stored row's hash when the store owns the file, else its stat, plus the policy fingerprint and the rederivation revisions in `store_meta`. The relation and language registry identities are checked beside them. `advance_corpus_for_store_commit` advances only when every one matches. Otherwise it leaves the context to the builder.
+- **Markdown that the store does not own: proved from disk.** `_disk_page_census` walks those files. An advance drops the event caption, so the next reader proves them again. An import or a refresh of such a file is a commit, and the record names it.
+- **Derivation and rederivation: no key movement.** They move `store_mode.revision` and never write the counter or the record.
+
+Tests, one per commit kind. Each asserts that the counter advances by one and that the record names exactly the changed paths:
+
+- page: `test_a_batch_commits_its_pages_at_one_revision` (a refused commit leaves both unchanged: `test_a_stale_expected_hash_raises_the_file_mode_error_and_commits_nothing`);
+- relationship-only: `test_relationship_only_commit_queues_both_pages_without_changing_their_bytes`;
+- refresh-only: `test_a_sweep_refreshes_a_new_markdown_file_that_no_event_named`;
+- import: `test_an_outside_body_edit_with_an_intact_relations_block_is_imported` and `test_an_import_that_settles_a_held_binary_ends_the_hold_in_the_same_commit`;
+- held correction: `test_keep_mine_on_an_edit_makes_the_persons_bytes_the_page_without_projecting_again` and `test_keep_store_saves_the_persons_exact_bytes_outside_the_vault_and_queues_the_stores_page`;
+- binary move: `test_a_renamed_binary_moves_its_record_by_hash`;
+- derivation batch, which leaves both as they were: `test_a_commit_whose_drain_never_ran_is_derived_at_the_next_start`;
+- a commit over the limit and a lag past the record, which both return no delta: `test_commit_path_history_requires_a_full_rebuild_after_a_gap`.
+
 ## Known gaps
 
 **Old debt, not fixed here.** After a derivation slice is cut, the store thread serves its queued requests before the next slice (`_derive_owed` in `collection_store/runtime.py`). A whole-leaf save served then can read `graph_unit_links` that lag the current commit. S1 does not change this. The pin rule of S2 avoids it for a split save.
@@ -329,7 +355,7 @@ A failure whose seconds sit in the commit transaction, in derivation ticks, in a
 
 **Open for evidence, not for the operator:**
 
-- Whether the commit counter and the commit path record are sound (task 2.1). It blocks S1.
+- Answered: the commit counter and the commit path record are sound (task 2.1, "Evidence: the soundness check").
 - Where the outcome record lives, and whether the advice attach is one short store-thread unit (task 2.10). The commit unit of S2 also needs it (task 3.5).
 - Why the `config_changed` and `registry_not_live` corpus-cache misses fire (task 2.12).
 - Whether S2 runs, by the rule in D7 (task 2.15).

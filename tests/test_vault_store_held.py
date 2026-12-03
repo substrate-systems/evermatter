@@ -18,7 +18,7 @@ import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, DIAGRAM, migrate_apply, vault  # noqa: F401
 from test_vault_store_read_write import put, rows, stored, writer  # noqa: F401
-from test_vault_store_write_path import commits_since
+from test_vault_store_write_path import canonical_delta, canonical_point, commits_since
 
 from exomem import state_paths
 from exomem.cli_ops import OpError
@@ -229,8 +229,11 @@ def test_keep_mine_on_an_edit_makes_the_persons_bytes_the_page_without_projectin
     file.
     """
     revision = hold(stored, writer, "edit", body=False)
+    point = canonical_point(stored)
     resolved = resolve(stored, writer, held.KEEP_MINE)
     assert commits_since(stored, revision) == 1
+    # A held correction is a commit: the next corpus advance reads the page it resolved.
+    assert canonical_delta(stored, point) == (point + 1, {ALPHA})
     assert stored_page(stored) == [(MINE, resolved.revision)]
     assert (stored / ALPHA).read_bytes() == MINE
     assert queue(stored) == []
@@ -271,7 +274,9 @@ def test_keep_store_saves_the_persons_exact_bytes_outside_the_vault_and_queues_t
     hold(stored, writer, "edit")
     with writer.handle.transaction() as tx:
         tx.execute("UPDATE store_held SET body = ? WHERE path = ?", (b"stale", ALPHA))
+    point = canonical_point(stored)
     resolved = resolve(stored, writer, held.KEEP_STORE)
+    assert canonical_delta(stored, point) == (point + 1, {ALPHA})
     (exported,) = exports(stored)
     assert exported == resolved.exported_to
     assert exported.relative_to(state_paths.vault_state_dir(stored)).parts[0] == held.EXPORT_FOLDER
