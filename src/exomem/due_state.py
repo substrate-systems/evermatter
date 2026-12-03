@@ -1299,6 +1299,7 @@ def recompute(
         today=_FAR_FUTURE,
         now=now,
         retain_reflected_observations=True,
+        serve_observation_records=serve_claims,
         # The projection stores no excerpt, so the rebuild does not build one.
         source_context=False,
     )
@@ -1446,10 +1447,11 @@ def _recompute_claims(
 def _observed_claim_counts(
     manifest: Any, items: list[dict[str, Any]]
 ) -> dict[str, dict[str, int]]:
-    from . import collection_claims
+    from . import collection_claims, request_budget
 
     counts: dict[str, dict[str, int]] = {}
     for item in items:
+        request_budget.checkpoint()
         values = item.get("values")
         if not isinstance(values, Mapping):
             continue
@@ -1525,6 +1527,7 @@ def routing_targets(
     of a save: its deltas keep each collection's row, where a rebuild rereads every collection on every
     save. A store vault with no claims projection yet still gets the rebuild, so it never gets no route.
     """
+    from . import request_budget
     from . import structured_collections as collections_module
     from .collection_store import ownership
 
@@ -1544,6 +1547,7 @@ def routing_targets(
         return []
     manifests: dict[str, Any] = {}
     for manifest_path, row in rows.items():
+        request_budget.checkpoint()
         if type(manifest_path) is not str or not isinstance(row, Mapping):
             continue
         try:
@@ -1557,26 +1561,37 @@ def routing_targets(
     named: list[str] = []
     if not ownership.file_only(root):
         for manifest_path, manifest in manifests.items():
-            items = rows[manifest_path].get("items")
-            item_paths = [
-                item["path"] for item in (items if isinstance(items, list) else ())
-                if isinstance(item, Mapping) and type(item.get("path")) is str
-            ]
             named.extend(
-                path for path in (manifest_path, manifest.storage.source, *item_paths)
+                path for path in (manifest_path, manifest.storage.source)
                 if ownership.relevant(path)
             )
+            for item in _routing_items(rows[manifest_path]):
+                path = item["path"]
+                if ownership.relevant(path):
+                    named.append(path)
     with published_admission.deciding(named):
         return _routing_targets(root, rows, manifests, keep)
+
+
+def _routing_items(row: Mapping[str, Any]) -> Iterable[Mapping]:
+    from . import request_budget
+
+    items = row.get("items")
+    if isinstance(items, list):
+        for item in items:
+            request_budget.checkpoint()
+            if isinstance(item, Mapping) and type(item.get("path")) is str:
+                yield item
 
 
 def _routing_targets(
     root: Path, rows: Mapping[str, Any], manifests: Mapping[str, Any], keep: Any
 ) -> list[Any]:
-    from . import collection_claims, record_governance
+    from . import collection_claims, record_governance, request_budget
 
     targets: list[collection_claims.RoutingTarget] = []
     for manifest_path, row in sorted(rows.items()):
+        request_budget.checkpoint()
         if type(manifest_path) is not str or not isinstance(row, Mapping) or not keep(manifest_path):
             continue
         manifest = manifests.get(manifest_path)
@@ -1592,14 +1607,14 @@ def _routing_targets(
         stored_items = row.get("items")
         if not isinstance(stored_items, list):
             continue
-        items = [item for item in stored_items if isinstance(item, Mapping) and type(item.get("path")) is str]
         if writer is not None:
+            items = list(_routing_items(row))
             allowed = writer._allowed_item_keys(
                 manifest.collection_id, [str(item.get("key") or "") for item in items]
             )
             items = [item for item in items if str(item.get("key") or "") in allowed]
         else:
-            items = [item for item in items if keep(str(item["path"]))]
+            items = [item for item in _routing_items(row) if keep(item["path"])]
         visible = [dict(item) for item in items]
         claims = record_governance.effective_claims(
             manifest,
@@ -1607,13 +1622,16 @@ def _routing_targets(
         )
         if not record_governance.is_routing_target(manifest, claims):
             continue
-        natural_values = {
-            collection_claims.normalize_text(values[name])
-            for item in visible
-            if isinstance((values := item.get("values")), Mapping)
-            for name in manifest.schema.natural_key
-            if type(values.get(name)) in {str, int, float, bool}
-        }
+        natural_values = set()
+        for item in visible:
+            request_budget.checkpoint()
+            values = item.get("values")
+            if isinstance(values, Mapping):
+                natural_values.update(
+                    str(values[name])
+                    for name in manifest.schema.natural_key
+                    if type(values.get(name)) in {str, int, float, bool}
+                )
         targets.append(
             collection_claims.RoutingTarget(
                 collection=manifest.path,
@@ -1666,6 +1684,21 @@ def visible_claim_items(vault_root: Path, manifest_path: str) -> list[dict[str, 
 _ROUTE_MEMO_LOCK = threading.Lock()
 _ROUTE_MEMO: dict[tuple[Any, ...], dict[str, Any] | None] = {}
 _ROUTE_MEMO_LIMIT = 32768
+_RECOVERY_TARGETS: dict[tuple[Any, ...], tuple[Mapping, list[Any], bytes]] = {}
+_RECOVERY_TARGETS_LIMIT = 16
+
+
+def _target_signature(targets: list[Any]) -> bytes:
+    from . import request_budget
+
+    digest = hashlib.sha256()
+    encoder = json.JSONEncoder(default=sorted, sort_keys=True, separators=(",", ":"))
+    for target in targets:
+        row = tuple(getattr(target, field.name) for field in fields(target))
+        for part in encoder.iterencode(row):
+            request_budget.checkpoint()
+            digest.update(part.encode())
+    return digest.digest()
 
 
 class _ProjectionRouting:
@@ -1677,33 +1710,90 @@ class _ProjectionRouting:
         self.payload = payload
         self.keep = keep
         self.principal = principal
-        self.targets: dict[bool, list[Any]] = {}
+        self.targets: list[Any] | None = None
         self.admissions: dict[str, tuple[set[str], frozenset[str] | None]] = {}
-        self.basis: bytes | None = None
+        self.reflector_keys: dict[str, set[str]] | None = None
+        self.recovery_targets: tuple[list[Any], tuple[bytes, ...]] | None = None
 
-    def __call__(self, *, projected: bool = False) -> list[Any]:
-        if projected and not isinstance(self.payload.get("claims"), Mapping):
-            # Recover a route from the existing claims, without rebuilding collections here.
-            return []
-        if projected and True not in self.targets and False in self.targets:
-            self.targets[True] = self.targets[False]
-        if projected not in self.targets:
-            self.targets[projected] = routing_targets(
-                self.root, payload=self.payload, authorize_path=self.keep, projected=projected,
+    def __call__(self) -> list[Any]:
+        if self.targets is None:
+            self.targets = routing_targets(
+                self.root, payload=self.payload, authorize_path=self.keep,
             )
-        return self.targets[projected]
+        return self.targets
+
+    def _projected_targets(self, claims: Mapping, *, complete: bool = False) -> list[Any]:
+        return routing_targets(
+            self.root, payload={"claims": claims}, authorize_path=self.keep, projected=True,
+            require_visible_claims=complete,
+        )
+
+    def _recovery_view(self) -> tuple[list[Any], tuple[bytes, ...]]:
+        from .collection_store import chain as store_chain
+
+        claims = self.payload.get("claims")
+        # A missing claims projection is a background rebuild, never an inline census.
+        if not isinstance(claims, Mapping):
+            return [], ()
+        writer = bound_writer(self.root)
+        if writer is not None:
+            with writer.read_snapshot():
+                operation = writer._operation
+                stamp = (
+                    None if operation.mutation else operation._kept_projection_key("", None)
+                )
+                if stamp is not None:
+                    return self._canonical_recovery_view(
+                        claims, operation, (stamp, store_chain.recorded_head(writer.connection)),
+                    )
+        targets = self._projected_targets(claims)
+        return targets, (_target_signature(targets),)
+
+    def _canonical_recovery_view(self, claims, operation, stamp):
+        from . import request_budget
+        from .structured_collections import CollectionError
+
+        proof = operation.projection_ownership()
+        owned, files = {}, {}
+        undecided = operation.undecided
+        for path, row in claims.items():
+            request_budget.checkpoint()
+            owner = proof.owner(self.root, path)
+            if owner is None or owner["manifest_path"] != path:
+                files[path] = row
+            elif owner["collection_id"] in proof.admitted and operation.allows_file(path):
+                owned[path] = row
+        # Recheck each manifest. A store-chain head and the operation's full
+        # release inputs bind its current rows. Local file claims stay live.
+        key = (self.root, id(claims), stamp, tuple(sorted(owned)))
+        with _ROUTE_MEMO_LOCK:
+            hit = _RECOVERY_TARGETS.get(key) if operation.undecided == undecided else None
+        if hit is None:
+            try:
+                targets = self._projected_targets(owned, complete=True)
+            except (CollectionError, OSError, ValueError):
+                targets = self._projected_targets(claims)
+                return targets, (_target_signature(targets),)
+            hit = (claims, targets, _target_signature(targets))
+            if operation.undecided == undecided:
+                with _ROUTE_MEMO_LOCK:
+                    if len(_RECOVERY_TARGETS) >= _RECOVERY_TARGETS_LIMIT:
+                        _RECOVERY_TARGETS.pop(next(iter(_RECOVERY_TARGETS)))
+                    # The cache holds the claim mapping so its identity cannot be recycled.
+                    _RECOVERY_TARGETS[key] = hit
+        _, targets, basis = hit
+        if not files:
+            return targets, (basis,)
+        live = self._projected_targets(files)
+        return [*targets, *live], (basis, _target_signature(live))
 
     def recovered_route(self, terms, facets):
         from . import collection_claims
 
-        targets = self(projected=True)
-        if self.basis is None:
-            rows = [
-                tuple(getattr(target, field.name) for field in fields(target)) for target in targets
-            ]
-            encoded = json.dumps(rows, default=sorted, sort_keys=True, separators=(",", ":"))
-            self.basis = hashlib.sha256(encoded.encode()).digest()
-        key = (self.basis, tuple(terms), tuple(sorted(
+        if self.recovery_targets is None:
+            self.recovery_targets = self._recovery_view()
+        targets, basis = self.recovery_targets
+        key = (basis, tuple(terms), tuple(sorted(
             (name, tuple(values)) for name, values in (facets or {}).items()
         )))
         with _ROUTE_MEMO_LOCK:
@@ -1735,16 +1825,26 @@ class _ProjectionRouting:
         ]
 
     def _admit_collection(self, writer, collection, component):
+        from . import request_budget
         from .structured_collections import CollectionError
 
-        claim = (self.payload.get("claims") or {}).get(collection) or {}
-        keys = [row["key"] for row in claim.get("items") or () if row.get("key")]
+        if self.reflector_keys is None:
+            self.reflector_keys = {}
+            entries = (self.payload.get("categories") or {}).get(_UNROUTED_OBSERVATIONS) or {}
+            for bucket in entries.values():
+                request_budget.checkpoint()
+                for entry in _unbucket(bucket):
+                    for row in (entry.get("component") or {}).get("reflecting_records") or ():
+                        request_budget.checkpoint()
+                        if isinstance(row, Mapping) and row.get("collection") and row.get("key"):
+                            self.reflector_keys.setdefault(row["collection"], set()).add(row["key"])
+        keys = self.reflector_keys.get(collection, set())
         try:
             with writer.read_snapshot():
                 manifest = writer._operation.field_manifest(component["collection_id"])
                 plan = writer._operation.field_plan(manifest)
                 fields = None if plan.holds_every_field(manifest) else plan.whole_fields
-                return set(writer._allowed_item_keys(collection, keys)), fields
+                return set(writer._allowed_item_keys(collection, keys, point=True)), fields
         except CollectionError:
             return set(), frozenset()
 
@@ -4590,10 +4690,16 @@ def _served_rows(
     today = today or effective_now.date()
     if paths is not None or not recover:
         # A partial audience view never populates or reuses the full served cache.
-        return _served_entries_uncached(
+        payload = payload if payload is not None else _load_shared(vault_root)
+        rows, *_ = _served_entries_uncached(
             vault_root, today=today, now=effective_now, principal=principal,
             purpose=purpose, paths=paths, recover=recover, payload=payload,
-        )[0]
+            include_unrouted=False,
+        )
+        return _with_unrouted_observations(
+            vault_root, rows, payload, today=today, now=effective_now,
+            principal=principal, purpose=purpose, paths=paths,
+        )
     writer = bound_writer(vault_root)
     if writer is not None:
         return _served_entries_uncached(
@@ -4706,20 +4812,52 @@ def _with_unrouted_observations(
     now: dt.datetime,
     principal: Any,
     purpose: str | None,
+    paths: frozenset[str] | None = None,
 ) -> list[dict[str, Any]]:
     # The memo holds routed entries. These have to prove current source bytes and route anew.
-    if not payload or not (payload.get("categories") or {}).get(_UNROUTED_OBSERVATIONS):
+    unrouted = ((payload or {}).get("categories") or {}).get(_UNROUTED_OBSERVATIONS) or {}
+    if paths is not None:
+        unrouted = {path: unrouted[path] for path in paths if path in unrouted}
+    if not unrouted:
         return rows
+    from . import request_budget
+    from .cli_ops import OpError
+    from .collection_store import runtime
+    from .collection_store.connection import CollectionStoreError
+    from .governance.principal import current_principal, declared_purpose_scope
+
     pending = {
-        "categories": {
-            _OBSERVATION_FAMILY: payload["categories"][_UNROUTED_OBSERVATIONS],
-        },
-        "claims": payload.get("claims"),
+        "categories": {_UNROUTED_OBSERVATIONS: unrouted},
+        "claims": (payload or {}).get("claims"),
     }
-    resolved, *_ = _served_entries_uncached(
-        vault_root, today=today, now=now, principal=principal, purpose=purpose,
-        payload=pending, recover=False,
-    )
+
+    def resolve():
+        writer = bound_writer(vault_root)
+        with writer.read_snapshot() if writer is not None else nullcontext():
+            return _served_entries_uncached(
+                vault_root, today=today, now=now, principal=principal, purpose=purpose,
+                payload=pending, recover=False,
+            )[0]
+
+    caller = current_principal()
+    if caller is not None and (principal is None or principal == caller):
+        allowance = request_budget.ReadCheckpoint(
+            request_budget.current() or request_budget.RequestBudget(
+                seconds=request_budget.ACTIVATION_DOOR_BUDGET_SECONDS,
+            ),
+            bound_store_reads=True,
+            parent=request_budget.current_checkpoint(),
+        )
+        try:
+            with declared_purpose_scope(purpose), request_budget.checking(allowance):
+                resolved = runtime.read_served(vault_root, resolve)
+                allowance.result_ready()
+        except (OpError, CollectionStoreError, request_budget.ReadBudgetExhausted) as error:
+            # A background store read must not queue behind a write.
+            log.debug("optional observation read unavailable (%s)", type(error).__name__)
+            resolved = []
+    else:
+        resolved = resolve()
     return sorted([*rows, *resolved], key=_served_row_order) if resolved else rows
 
 
@@ -5057,6 +5195,9 @@ def reset_serve_cache() -> None:
         _FINGERPRINTS.clear()
     with _SHARED_LOCK:
         _SHARED.clear()
+    with _ROUTE_MEMO_LOCK:
+        _RECOVERY_TARGETS.clear()
+        _ROUTE_MEMO.clear()
     _LEDGER_WRITE_FAILED.clear()
 
 
@@ -5128,6 +5269,7 @@ def _served_entries_uncached(
     recover: bool = True,
     sources: dict[tuple[str, str, str], list[tuple[str, str, str, str]]] | None = None,
     role_state: _ServedRoleState | None = None,
+    include_unrouted: bool = True,
 ) -> tuple[list[dict[str, Any]], dt.datetime | None, dict[str, bool], str | None]:
     """The build behind `served_entries`, and what a memo of it must re-check.
 
@@ -5150,6 +5292,7 @@ def _served_entries_uncached(
     dropped, only after the audience filter: `outstanding` counts what the
     audience may see, before review state.
     """
+    from . import request_budget
     from .governance import egress as egress_module
 
     horizon: dt.datetime | None = None
@@ -5235,7 +5378,8 @@ def _served_entries_uncached(
 
     rows: list[dict[str, Any]] = []
     categories = dict(payload.get("categories") or {})
-    if sources is None and (unrouted := categories.get(_UNROUTED_OBSERVATIONS)):
+    unrouted = categories.get(_UNROUTED_OBSERVATIONS)
+    if include_unrouted and sources is None and unrouted:
         categories[_OBSERVATION_FAMILY] = {
             **(categories.get(_OBSERVATION_FAMILY) or {}), **unrouted,
         }
@@ -5302,6 +5446,7 @@ def _served_entries_uncached(
                 continue
             for bucket_key, date_key in (("open", "due_since"), ("pending", "due_on")):
                 for entry in entries.get(bucket_key) or []:
+                    request_budget.checkpoint()
                     if not isinstance(entry, dict):
                         continue
                     due = _date(entry.get(date_key))

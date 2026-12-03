@@ -618,6 +618,7 @@ def audit(
     now: dt.datetime | None = None,
     semantic_detail: Literal["actionable", "full"] = "actionable",
     retain_reflected_observations: bool = False,
+    serve_observation_records: bool = False,
     status_basis: lifecycle_statuses.Basis | None = None,
     source_context: bool = True,
     budget: request_budget.RequestBudget | None = None,
@@ -838,6 +839,7 @@ def audit(
                     pages,
                     now=now,
                     retain_reflected=retain_reflected_observations,
+                    serve_records=serve_observation_records,
                     cursors_out=backfill_cursors,
                     status_basis=status_basis,
                 )
@@ -6365,6 +6367,7 @@ def _check_unreflected_observations(
     *,
     now: dt.datetime | None = None,
     retain_reflected: bool = False,
+    serve_records: bool = False,
     cursors_out: dict[str, str] | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
 ) -> list[AuditFinding]:
@@ -6376,6 +6379,7 @@ def _check_unreflected_observations(
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     from . import collection_claims, due_state, memory_refs, record_formats
+    from .collection_store import runtime
 
     root = Path(vault_root)
     effective_now = now or dt.datetime.now(dt.UTC)
@@ -6383,10 +6387,21 @@ def _check_unreflected_observations(
         effective_now = effective_now.replace(tzinfo=dt.UTC)
     effective_now = effective_now.astimezone(dt.UTC)
     authorize = _release_filter(root)
-    claims_payload = {
-        "claims": due_state._recompute_claims(root, authorize_path=authorize)
-    }
-    targets = due_state.routing_targets(root, payload=claims_payload, authorize_path=authorize)
+
+    def read_records(work):
+        return runtime.read_served(root, work) if serve_records else work()
+
+    def record_targets():
+        claims = due_state._recompute_claims(root, authorize_path=authorize)
+        targets = due_state.routing_targets(
+            root, payload={"claims": claims}, authorize_path=authorize, projected=True,
+        )
+        return targets, {
+            str(target.collection): due_state._load_manifest(root, str(target.collection))
+            for target in targets
+        }
+
+    targets, manifests = read_records(record_targets)
     if not targets:
         return []
     language = semantic_language_registry.load_registry(root)
@@ -6406,17 +6421,21 @@ def _check_unreflected_observations(
     def collection_state(collection: str) -> tuple[Any, Any] | None:
         cached = collection_cache.get(collection)
         if cached is None:
-            manifest = due_state._load_manifest(root, collection)
+            manifest = manifests.get(collection)
             if manifest is None:
                 return None
-            try:
-                snapshot = record_formats.load_adapter(
-                    root,
-                    manifest,
-                    authorize_path=None if retain_reflected else authorize,
-                ).read()
-            except Exception:  # noqa: BLE001 -- incomplete collection cannot settle the signal
-                snapshot = None
+
+            def read_snapshot():
+                try:
+                    return record_formats.load_adapter(
+                        root,
+                        manifest,
+                        authorize_path=None if retain_reflected else authorize,
+                    ).read()
+                except Exception:  # noqa: BLE001 -- incomplete collection cannot settle the signal
+                    return None
+
+            snapshot = read_records(read_snapshot)
             cached = collection_cache[collection] = (manifest, snapshot)
         return cached
 
@@ -6434,7 +6453,7 @@ def _check_unreflected_observations(
     scans: dict[str, dict[str, Any]] = {}
     for target in targets:
         request_budget.checkpoint()
-        manifest = due_state._load_manifest(root, str(target.collection))
+        manifest = manifests.get(str(target.collection))
         if manifest is None:
             continue
         signal = _claims_signal(manifest)

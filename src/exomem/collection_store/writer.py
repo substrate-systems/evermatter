@@ -541,11 +541,12 @@ class CollectionWriter:
     def _allows_item(self, selector, key):
         return key in self._allowed_item_keys(selector, (key,))
 
-    def _allowed_item_keys(self, selector, keys):
+    def _allowed_item_keys(self, selector, keys, *, point=False):
         """Which of these item keys of one collection this operation may read.
 
         One collection resolve and one catalog pass for the whole set, so a caller that asks about every
         item of a collection pays for the collection once, not once per item.
+        A caller with only a few known rows asks for point admission.
         """
         with self.read_snapshot():
             try:
@@ -553,7 +554,7 @@ class CollectionWriter:
             except collections.CollectionError:
                 return frozenset()
             prefix = f"{context_refs.SCHEME}://{declared.item_type}/{manifest.collection_id}/"
-            if manifest.view_mode == summary.SUMMARY:
+            if point or manifest.view_mode == summary.SUMMARY:
                 return frozenset(
                     subject.basis.identity.removeprefix(prefix)
                     for subject in governance.iter_subjects(self.connection, manifest.collection_id,
