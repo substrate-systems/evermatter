@@ -1360,9 +1360,7 @@ def _preflight_entries(
         collision_key = vault_name_key(normalized)
         parent_parts = PurePosixPath(collision_key).parts
         parent_keys = {"/".join(parent_parts[:index]) for index in range(1, len(parent_parts))}
-        if parent_keys & folded or any(
-            existing.startswith(f"{collision_key}/") for existing in folded
-        ):
+        if parent_keys & folded or collision_key in directory_spellings:
             _fail("PREFIX_PATH_COLLISION", "archive file paths collide with a directory prefix")
         if collision_key in folded:
             _fail("CASE_COLLISION", "archive paths collide on a case-insensitive filesystem")
