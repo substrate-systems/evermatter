@@ -348,11 +348,12 @@ def call_span_summary(rows):
             for name, values in sorted(durations.items())}
 
 
-def baseline_measurements(cell, summary, populations, contract, *, scripted_saves, vault_at_target):
+def baseline_measurements(cell, summary, populations, contract, *, scripted_saves, vault_at_target,
+                          stage=None):
     reference = contract.references["served-write-load"]
     results = {}
     for metric, bar in reference["measurements"].items():
-        if bar.get("cell", cell) != cell or bar.get("stage") is not None:
+        if bar.get("cell", cell) != cell or bar.get("stage") not in (None, stage):
             continue
         value = summary[metric]
         sample = populations[metric] if metric in populations else population([summary], metric)
@@ -374,6 +375,10 @@ def baseline_measurements(cell, summary, populations, contract, *, scripted_save
             minimum_metric_samples = declared.min_samples
             if sample["measured_samples"] < minimum_metric_samples:
                 limitations.append("too few measured samples for the latency bar")
+        if source := bar.get("max_from_bar"):
+            # The limit only: a value measured once per cell has no sample minimum to meet.
+            declared = contract.bar(source)
+            maximum, strict = declared.threshold_ms, declared.comparison == "<"
         if ceiling := bar.get("max_from"):
             maximum = summary[ceiling]
             if maximum is None:
@@ -607,6 +612,27 @@ def test_queue_wait_verdict_requires_the_designed_load_and_service_spread():
     assert verdict(bar["max_service_cv"], True) == "within bar"
     assert verdict(bar["max_service_cv"] + 1, True) == "partial"
     assert verdict(bar["max_service_cv"], False) == "partial"
+
+
+def test_the_overlay_window_on_the_s1_arm_reads_against_its_own_limit():
+    contract = load_contract()
+    reference = contract.references["served-write-load"]
+    metric = "overlay_window_ms"
+    limit = contract.bar(reference["measurements"][metric]["max_from_bar"]).threshold_ms
+    summary = dict.fromkeys(reference["measurements"]) | {
+        "wal_frame_limit": 1, "store_service_cv": None, "designed_interpreter_load": True,
+    }
+
+    def verdict(window_ms):
+        return baseline_measurements(
+            "contended", summary | {metric: window_ms}, {}, contract,
+            scripted_saves=reference["saves_per_arm_min"], vault_at_target=True, stage="S1",
+        )[metric]["verdict"]
+
+    assert verdict(limit) == "within bar", "one window per cell must reach a verdict"
+    # The task 1.4 harness will record a window that never ends as the rest of its half,
+    # which is past this limit.
+    assert verdict(limit + 1) == "outside bar"
 
 
 @pytest.mark.skipif(not REPORT, reason="Explicit load drill")

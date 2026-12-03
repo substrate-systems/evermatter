@@ -842,6 +842,7 @@ MEDIA_ENGINES_ENV = "EXOMEM_MEDIA_ENGINES"
 SOURCE_ERASURE_POLICY_ENV = "EXOMEM_SOURCE_ERASURE_POLICY"
 # The per-cell face search switch, the variable the runtime's face_store module reads.
 FACES_HOSTED_ENV = "EXOMEM_FACES_HOSTED"
+DISABLE_CLIP_ENV = "EVERMATTER_DISABLE_CLIP"
 # The resident passage matrix ceiling, the variable the runtime's passage_matrix module
 # reads. The platform chart sets it for every cell in cellctl.cellResources.passageMatrixBudget,
 # next to the cell memory limit. The runtime still admits it against the pod's memory headroom
@@ -1043,13 +1044,19 @@ def _runtime_env(spec: CellManifestSpec) -> list[dict]:
         budget_mib = _memory_mib(spec.resources.passage_matrix_budget)
         env.append({"name": PASSAGE_MATRIX_BYTES_ENV, "value": str(budget_mib * 1024 * 1024)})
     for key, value in sorted(spec.model_env.items()):
+        if spec.faces_hosted and canonical_name(key) == canonical_name(DISABLE_CLIP_ENV):
+            continue
         env.append({"name": key, "value": value})
     if spec.media_engines:
         env.append({"name": MEDIA_ENGINES_ENV, "value": spec.media_engines})
     if spec.source_erasure_policy:
         env.append({"name": SOURCE_ERASURE_POLICY_ENV, "value": spec.source_erasure_policy})
     if spec.faces_hosted:
-        env.append({"name": FACES_HOSTED_ENV, "value": "1"})
+        env.extend([
+            {"name": FACES_HOSTED_ENV, "value": "1"},
+            # The face step runs alongside CLIP. An empty value overrides the image default.
+            {"name": DISABLE_CLIP_ENV, "value": ""},
+        ])
     return env
 
 

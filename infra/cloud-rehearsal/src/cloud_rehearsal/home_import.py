@@ -121,6 +121,7 @@ class HomeImportPlan:
     # Enough notes that filing outlasts the cell start and the first poll that sees it working, so the restart lands inside
     # it. The run 45869658005 filed 40 files before its first read; this many take minutes at the rate that run implies.
     bulk: int = 1000
+    mailbox_volume_gib: int | None = None
 
     @property
     def root(self) -> Path:
@@ -392,6 +393,11 @@ async def send_fixture(ctx: Context, plan: HomeImportPlan, folder: Path, out: di
 
 async def run_home_import(ctx: Context, plan: HomeImportPlan) -> None:
     """The stage body: write into `report.stages["home_import"]` as it goes, so partial results survive."""
+    if plan.mailbox_volume_gib is not None:
+        from .mailbox_import import run_mailbox_import
+
+        await run_mailbox_import(ctx, plan, plan.mailbox_volume_gib)
+        return
     out = ctx.report.stages["home_import"]
     out.update({"findings": [], "verdict": None,
                 "verdict_meaning": "pass means every check held and the restart landed while the cell was filing; "
