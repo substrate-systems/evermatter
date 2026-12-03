@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   Adding an observation to a page that your assistant has already tidied no longer gets refused\, and a save that was refused now reports the real reason instead of an unknown outcome\.
 
+  If a page still refuses observations after the update, ask your assistant to reconcile your memory.
+
 
 ### Features
 

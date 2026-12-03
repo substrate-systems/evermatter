@@ -254,6 +254,7 @@ class PendingAnchor:
 class Outcome(Enum):
     ENDED = auto()
     EXPIRED = auto()
+    INVALID_ENCODING = auto()
     RETRY = auto()
 
 
@@ -431,17 +432,21 @@ def prepare(root: Path, request: PendingAnchor, who: RequestPrincipal, now: floa
                     return Outcome.RETRY
             if not egress.quick_page_visible(root, rel):
                 return Outcome.ENDED
-            anchors = _prepare(root, view.connection, rel, request, page.body, page.meta.revision, now)
+            try:
+                before = page.body.decode("utf-8")
+            except UnicodeDecodeError:
+                return Outcome.INVALID_ENCODING
+            anchors = _prepare(root, view.connection, rel, request, before, page.meta.revision, now)
             if anchors is None:
                 return Outcome.ENDED
             text, landings, unanchored, eligible = anchors
             primary = vault.PlannedWrite(root / rel, text, guard=vault.PathGuard.of_stored(rel, page.meta.sha256))
             with relation_review.stored_history_allowance():
                 writes, guards, validate = semantic_writes.plan_anchor_lifecycle(
-                    root, rel, page.body.decode("utf-8"), text, primary_guard=primary.guard,
+                    root, rel, before, text, primary_guard=primary.guard,
                 )
             expect = write.Expect(revision=page.meta.revision, sha256=page.meta.sha256, projected=True)
-            identity = memory_refs.identity_from_markdown(page.body.decode("utf-8"))
+            identity = memory_refs.identity_from_markdown(before)
             return PreparedAnchor(
                 who, primary, version, expect, writes, guards, validate, landings, unanchored, eligible, identity,
             )
@@ -547,11 +552,11 @@ def _sole_owner(tx: Connection, root: Path, rel: str, identity: str) -> bool:
 
 
 def _prepare(
-    root: Path, tx: Connection, rel: str, request: PendingAnchor, raw: bytes, revision: int, now: float,
+    root: Path, tx: Connection, rel: str, request: PendingAnchor, text: str,
+    revision: int, now: float,
 ) -> tuple[str, tuple[AnchorLanding, ...], tuple[str, ...], frozenset[str]] | None:
     from .. import observe_memory, semantic_index
 
-    text = raw.decode("utf-8")
     state = semantic_index.selected_parent_index_state(root, rel, source=text)
     # A queued request may use only a reference issued from these exact bytes.
     # The legacy resolver can still read a fingerprint, which may have renumbered.
@@ -788,14 +793,14 @@ def figures(root: Path, tx: Connection) -> dict:
     if oldest is not None:
         elapsed = time.time() - oldest
         age = round(elapsed, 3) if elapsed >= 0 else "unknown"
+    terminal_keys = ("ended", "expired", "invalid_encoding")
     terminal = dict(tx.execute(
-        "SELECT key, CAST(value AS INTEGER) FROM store_meta WHERE key IN (?, ?)",
-        (_TERMINAL_COUNTER_PREFIX + "ended", _TERMINAL_COUNTER_PREFIX + "expired"),
+        "SELECT key, CAST(value AS INTEGER) FROM store_meta WHERE key IN (?, ?, ?)",
+        tuple(_TERMINAL_COUNTER_PREFIX + name for name in terminal_keys),
     ))
     report = {
         "pending": count, "oldest_age_seconds": age,
-        "ended": terminal.get(_TERMINAL_COUNTER_PREFIX + "ended", 0),
-        "expired": terminal.get(_TERMINAL_COUNTER_PREFIX + "expired", 0),
+        **{name: terminal.get(_TERMINAL_COUNTER_PREFIX + name, 0) for name in terminal_keys},
         **_drop_figures(root),
     }
     who = principal.effective_principal()

@@ -1214,7 +1214,9 @@ def stored_history_allowance():
     from . import request_budget
 
     budget = request_budget.RequestBudget(seconds=_LIFECYCLE_CENSUS_SECONDS)
-    with request_budget.checking(request_budget.ReadCheckpoint(budget, bound_store_reads=True)):
+    with request_budget.checking(request_budget.ReadCheckpoint(
+        budget, bound_store_reads=True, parent=request_budget.current_checkpoint(),
+    )):
         yield
 
 

@@ -14,7 +14,7 @@ import os
 import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -322,19 +322,20 @@ class StoreSnapshot:
         lower = prefix
         while True:
             request_budget.checkpoint()
-            rows = self.connection.execute(
+            cursor = self.connection.execute(
                 "SELECT path FROM store_pages WHERE path >= ? AND path < ? ORDER BY path LIMIT ?",
                 (lower, prefix + AFTER, KEYS_PER_QUERY),
-            ).fetchall()
-            for (path,) in rows:
-                if path < lower:
-                    continue
-                name, slash, _ = path[len(prefix):].partition("/")
-                yield Child(name, is_dir=bool(slash))
-                # "0" is the code point after "/", so every path below "name/" sorts before it.
-                lower = prefix + name + ("0" if slash else "\x00")
-            if len(rows) < KEYS_PER_QUERY:
-                return
+            )
+            with closing(cursor):
+                for count, (path,) in enumerate(cursor, 1):
+                    name, slash, _ = path[len(prefix):].partition("/")
+                    yield Child(name, is_dir=bool(slash))
+                    # "0" is the code point after "/", so every path below "name/" sorts before it.
+                    lower = prefix + name + ("0" if slash else "\x00")
+                    if slash or count == KEYS_PER_QUERY:
+                        break
+                else:
+                    return
 
     def held_pages(self, rels: Iterable[str]) -> frozenset[str]:
         """The paths in ``rels`` that the store holds a page at, read in a few queries."""
@@ -479,11 +480,18 @@ def listing(vault_root: Path, folder: str, recursive: bool) -> Listing:
 
 def holds_folder(vault_root: Path, rel: str) -> bool:
     """Whether the vault is in store mode and its store holds a page below this folder."""
+    from .. import request_budget
+
     root = _as_path(vault_root)
     if not mode.store_mode_for_reads(root):
         return False
+    prefix = f"{rel}/" if rel else ""
     with snapshot(root) as view:
-        return next(view.children(rel), None) is not None
+        request_budget.checkpoint()
+        return view.connection.execute(
+            "SELECT 1 FROM store_pages WHERE path >= ? AND path < ? LIMIT 1",
+            (prefix, prefix + AFTER),
+        ).fetchone() is not None
 
 
 def corpus_member(rel: str, scope: str) -> bool:

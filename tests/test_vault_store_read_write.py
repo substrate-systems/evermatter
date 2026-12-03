@@ -520,6 +520,37 @@ def test_a_folders_children_are_its_direct_pages_and_folders_each_listed_once(st
     ]
 
 
+def test_folder_reads_skip_descendants_at_the_store_load_target(tmp_path, monkeypatch):
+    """Listing direct children and checking existence must not read each descendant."""
+    root = tmp_path / "vault"
+    monkeypatch.setattr(read.mode, "store_mode_for_reads", lambda _root: True)
+    with closing(sqlite3.connect(tmp_path / "pages.sqlite")) as db:
+        db.execute("CREATE TABLE store_pages (path TEXT PRIMARY KEY)")
+        db.executemany(
+            "INSERT INTO store_pages VALUES (?)",
+            ((f"Folder/Child-{folder:03d}/Page-{page:03d}.md",)
+             for folder in range(80) for page in range(250)),
+        )
+        snapshot = read.StoreSnapshot(1, db)
+        steps = 0
+
+        def count_step():
+            nonlocal steps
+            steps += 1
+            return 0
+
+        db.set_progress_handler(count_step, 1)
+        assert [(child.name, child.is_dir) for child in snapshot.children("Folder")] == [
+            (f"Child-{folder:03d}", True) for folder in range(80)
+        ]
+        assert steps < 20_000
+        steps = 0
+        with read.pinned(root, snapshot):
+            assert read.holds_folder(root, "Folder")
+            assert not read.holds_folder(root, "Missing")
+        assert steps < 250
+
+
 def test_a_projection_that_lags_the_store_is_not_what_the_byte_readers_return(stored, writer):
     """A reader that returns the file that the projector has not yet rewritten, which is the
     previous version of a page that the service acknowledged."""
