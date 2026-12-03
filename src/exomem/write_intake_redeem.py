@@ -261,7 +261,6 @@ def _take(
                     row["state"],
                 ),
             )
-            write_intake_kept.bump_sequence(conn)
             return _Taken(row)
     except FileNotFoundError:
         raise write_intake.reference_unavailable(started_at) from None
@@ -411,7 +410,6 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending) -
         if ended and applied:
             # The save landed: its kept files go with its input.
             pins = write_intake_pins.drop(conn, intake_id)
-        write_intake_kept.bump_sequence(conn)
     write_intake_pins.release(vault_root, pins)
 
 
@@ -453,7 +451,6 @@ def claimed(key: str) -> None:
                 "UPDATE intake SET owner_phase = ? WHERE id = ? AND state = ? AND redeem_key IS ?",
                 (CLAIMED, running.intake_id, write_intake_kept.REDEEMING, key),
             ).rowcount
-            write_intake_kept.bump_sequence(conn)
     except Exception as error:  # noqa: BLE001 - refused before the leaf: nothing was written
         raise _busy("Not sent: Evermatter is busy.") from error
     if moved != 1:
@@ -527,4 +524,3 @@ def _release(vault_root: Path, intake_id: str, claim: str | None) -> None:
             "owner_phase = NULL, updated_at = ? WHERE id = ? AND state = ? AND redeem_key IS ?",
             (write_intake_kept.KEPT, time.time(), intake_id, write_intake_kept.REDEEMING, claim),
         )
-        write_intake_kept.bump_sequence(conn)

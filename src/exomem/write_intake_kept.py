@@ -259,7 +259,7 @@ def ready(conn: sqlite3.Connection) -> bool:
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
-    """Install the kept columns, the change sequence, the kept totals and their triggers.
+    """Install the kept columns, the kept totals and their triggers.
 
     Runs inside the caller's write transaction, in every mode: the admission enrolment returns at once
     outside early receipts mode, so the kept caps cannot depend on it. A store whose kept totals carry
@@ -273,9 +273,6 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     for name, declaration in _COLUMNS:
         if name not in present:
             conn.execute(f"ALTER TABLE intake ADD COLUMN {name} {declaration}")
-    conn.execute("CREATE TABLE IF NOT EXISTS intake_change_sequence ("
-                 "id INTEGER PRIMARY KEY CHECK(id = 1), value INTEGER NOT NULL)")
-    conn.execute("INSERT OR IGNORE INTO intake_change_sequence (id, value) VALUES (1, 0)")
     conn.execute("CREATE TABLE IF NOT EXISTS intake_kept_totals (scope TEXT PRIMARY KEY, "
                  "kept_rows INTEGER NOT NULL, kept_bytes INTEGER NOT NULL, version INTEGER NOT NULL)")
     # The save notice's counts (`write_intake_notice`), kept with the totals by the same triggers.
@@ -304,13 +301,6 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         _install_triggers(conn)
         _recount(conn)
     write_intake_capacity.upgrade_formula(conn)
-
-
-def bump_sequence(conn: sqlite3.Connection) -> int:
-    """Advance the intake change sequence inside the caller's write transaction; returns the new value."""
-    return conn.execute(
-        "UPDATE intake_change_sequence SET value = value + 1 WHERE id = 1 RETURNING value"
-    ).fetchone()[0]
 
 
 def _totals(conn: sqlite3.Connection, scope: str) -> tuple[tuple[int, int], tuple[int, int]]:
@@ -537,7 +527,6 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
                 "told_at = COALESCE(?, told_at), write_attempt = COALESCE(?, write_attempt) WHERE id = ?",
                 (attempt.error_code, error, now, told_at, attempt.write_attempt, existing["id"]),
             )
-            bump_sequence(conn)
             return Keeping(existing["id"], attempts=existing["attempt_count"] + 1)
         scope_totals, cell_totals = _totals(conn, attempt.scope)
         full = _full(limits, scope_totals, cell_totals, size + attempt.pinned_bytes)
@@ -579,7 +568,6 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
         if attempt.title:
             write_intake._add_titles(conn)  # noqa: SLF001
             conn.execute("INSERT INTO intake_titles (seq, title) VALUES (?, ?)", (seq, attempt.title))
-        bump_sequence(conn)
         return Keeping(intake_id, attempts=1, not_kept=full, created=encoded is not None)
 
 
@@ -619,8 +607,6 @@ def drop_links(vault_root: Path, *, limit: int) -> int:
                 "UPDATE intake SET arguments = ?, file_states = ?, links_until = NULL WHERE id = ?",
                 updates,
             )
-            if updates:
-                bump_sequence(conn)
             return len(updates)
     except (_NotPrepared, FileNotFoundError):
         return 0
@@ -1078,12 +1064,10 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
         else:
             # A superseded row is `kept`: a `not_landed` row leaves the failed saves with it, and
             # its redeem and owner review read it as every superseded row.
-            changed = conn.execute(
+            conn.execute(
                 "UPDATE intake INDEXED BY intake_kept_target SET superseded_at = ?, state = ?, "
                 f"updated_at = ? WHERE {same_target}", (now, KEPT, now, *target_values),
-            ).rowcount
-        if changed:
-            bump_sequence(conn)
+            )
     write_intake_pins.release(vault_root, pins)
 
 

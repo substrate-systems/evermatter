@@ -51,7 +51,7 @@ def input_not_kept(targeted: bool) -> str:
 
 def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -> dict[str, Any]:
     """Record a decision on the kept row `ref` for the person to confirm; change nothing else."""
-    from . import cloud_cell, write_intake, write_intake_kept, write_intake_redeem
+    from . import cloud_cell, write_intake, write_intake_redeem
     from .governance.principal import current_principal
 
     intake_id = _intake_id(ref)
@@ -93,7 +93,6 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
                 "UPDATE intake SET prepared_decision = ? WHERE id = ?",
                 (json.dumps(prepared, sort_keys=True), intake_id),
             )
-            write_intake_kept.bump_sequence(conn)
     except FileNotFoundError:
         raise write_intake.reference_unavailable(caller.started_at) from None
     link = f"{base}{CONFIRM_PATH}?link={quote(f'{intake_id}.{secret}', safe='')}"
@@ -230,7 +229,7 @@ def _apply(
     Returns the reply, whether kept originals need release, and the pinned files to release once the
     transaction commits.
     """
-    from . import write_intake, write_intake_kept
+    from . import write_intake
 
     ref = write_intake.ref_for(intake_id)
     if decision == DISMISS:
@@ -279,7 +278,6 @@ def _apply(
             ),
         )
         summary = f"Settled: the save did not land. {message}"
-    write_intake_kept.bump_sequence(conn)
     return {"user_summary": summary, "settled": {"ref": ref, "outcome": outcome}}, False, pins
 
 

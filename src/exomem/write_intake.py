@@ -4525,8 +4525,6 @@ def delete_row(conn: sqlite3.Connection, intake_id: str) -> bool:
 
     Returns True when kept originals may need release.
     """
-    from .write_intake_kept import bump_sequence
-
     _add_retry_indexes(conn)
     kept_inputs = conn.execute(
         "SELECT 1 FROM sqlite_schema WHERE name = 'intake_input_preparations'"
@@ -4538,7 +4536,6 @@ def delete_row(conn: sqlite3.Connection, intake_id: str) -> bool:
 
         install_release(conn)
     conn.execute("DELETE FROM intake WHERE id = ?", (intake_id,))
-    bump_sequence(conn)
     return kept_inputs
 
 
