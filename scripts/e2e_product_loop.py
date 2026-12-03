@@ -2749,8 +2749,8 @@ def _start_on_free_port(
     """Start a loopback server with ``launch(port)``, wait until ``ready(base_url)``, return both.
 
     ``launch`` sends the server's output to ``log``. A server that exits during startup while
-    another socket holds its port starts again on a fresh port. Any other failure stops the server
-    and raises.
+    another socket holds its port starts again on a fresh port, also when a ready check that waited
+    on that socket used up the start budget. Any other failure stops the server and raises.
     """
     for attempt in range(1, _PORT_ATTEMPTS + 1):
         port = _reserve_port()
@@ -2765,7 +2765,7 @@ def _start_on_free_port(
                 label=label,
             )
             return proc, url
-        except RuntimeError:
+        except (RuntimeError, TimeoutError):
             exited = proc.poll() is not None
             if attempt < _PORT_ATTEMPTS and exited and _port_is_held(port):
                 print(f"product-e2e: {label} lost port {port}; starting on another", flush=True)

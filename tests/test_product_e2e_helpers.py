@@ -196,8 +196,13 @@ def test_port_reservations_close_a_socket_that_fails_to_bind(
     assert reservation.closed
 
 
+@pytest.mark.parametrize(
+    "check_seconds",
+    [1, 6],
+    ids=["the server's exit ends the wait", "a check on the taken port outlasts the start budget"],
+)
 def test_a_server_that_loses_its_port_to_another_socket_starts_on_a_fresh_one(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, check_seconds: int
 ) -> None:
     # Another process can bind the port that the journey found free before the server binds it.
     taken = socket.socket()
@@ -210,7 +215,8 @@ def test_a_server_that_loses_its_port_to_another_socket_starts_on_a_fresh_one(
     log_path.touch()
 
     def serves(url: str) -> bool:
-        with urllib.request.urlopen(url, timeout=1) as response:
+        # The socket on the taken port accepts the check's connection and never answers it.
+        with urllib.request.urlopen(url, timeout=check_seconds) as response:
             return response.status == 200
 
     with taken:
@@ -224,7 +230,7 @@ def test_a_server_that_loses_its_port_to_another_socket_starts_on_a_fresh_one(
             ),
             serves,
             log=log_path,
-            timeout=30,
+            timeout=5,
             label="test server",
         )
         try:
