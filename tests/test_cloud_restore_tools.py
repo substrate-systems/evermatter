@@ -288,8 +288,13 @@ def _settings(manifests, job_egress_except: tuple[str, ...]):
     )
 
 
-@pytest.mark.parametrize("claim_replaced", [False, True])
-def test_restore_preview_reports_only_the_currently_bound_destination(monkeypatch, capsys, claim_replaced):
+@pytest.mark.parametrize(("problem", "diagnostic"), [
+    (None, None),
+    ("claim replaced", "the volume no longer binds the selected claim"),
+    ("wrong generation", "set RESTIC_REPOSITORY to the selected cell's repository"),
+    ("snapshot missing", "cannot read the full snapshot ID from the selected repository"),
+])
+def test_restore_preview_requires_a_readable_snapshot_and_current_binding(monkeypatch, capsys, problem, diagnostic):
     manifests = _manifests()
     namespace = manifests.namespace_name(CELL_ID)
     namespace_uid = "0c74ffda-8a33-40f5-897f-45ad7df4a017"
@@ -307,22 +312,33 @@ def test_restore_preview_reports_only_the_currently_bound_destination(monkeypatc
         ("pv", "test-pv", None): {
             "metadata": {"uid": volume_uid},
             "spec": {
-                "claimRef": {"namespace": namespace, "name": "cell-data", "uid": "old" if claim_replaced else claim_uid},
+                "claimRef": {"namespace": namespace, "name": "cell-data",
+                             "uid": "old" if problem == "claim replaced" else claim_uid},
                 "csi": {"driver": "storage.example.test", "volumeHandle": "volume-1"},
             },
         },
     }
     monkeypatch.setattr(manifests, "_get", lambda _, kind, name, ns=None: objects[kind, name, ns])
+    actual_generation = 2 if problem == "wrong generation" else 3
+    monkeypatch.setenv("RESTIC_REPOSITORY", f"s3:https://backup.example.test/backups/cells/{CELL_ID}/repo-{actual_generation}")
+    monkeypatch.delenv("RESTIC_REPOSITORY_FILE", raising=False)
+
+    def read_snapshot(args, **_):
+        assert problem in (None, "snapshot missing")
+        assert args == ["restic", "--no-lock", "--no-cache", "cat", "snapshot", "a" * 64]
+        return subprocess.CompletedProcess(args, int(problem == "snapshot missing"))
+
+    monkeypatch.setattr(manifests.subprocess, "run", read_snapshot)
     result = manifests.main([
         "preview", "--kubeconfig", "test-config", "--cell-id", CELL_ID, "--snapshot", "a" * 64,
         "--backup-endpoint", "https://backup.example.test", "--backup-bucket", "backups",
         "--repository-generation", "3",
     ])
     output = capsys.readouterr()
-    if claim_replaced:
+    if diagnostic is not None:
         assert result == 1
         assert output.out == ""
-        assert "the volume no longer binds the selected claim" in output.err
+        assert diagnostic in output.err
     else:
         assert result == 0
         assert json.loads(output.out) == {
