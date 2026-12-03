@@ -2034,7 +2034,8 @@ class StoreServer:
         # A lease move or an unopened store can wait without using a reader slot.
         entry = time.monotonic()
         admission = request_budget.ReadCheckpoint(
-            request_budget.RequestBudget(seconds=until - entry, entry=entry), bound_store_reads=True,
+            request_budget.RequestBudget(seconds=until - entry, entry=entry),
+            bound_store_reads=True,
         )
         with request_budget.checking(admission):
             self.manager.admit_snapshot_read(until)
@@ -2493,9 +2494,13 @@ class StoreServer:
               egress.disclosure_boundary(root, "record_inspection") as disclosure):
             access_state = access.bounded_policy_state(root)
             policy_state = policy.disclosure_authority_stamp(root, who, title_release=True)
+            policy_guard = policy.disclosure_authority_stamp(
+                root, who, title_release=True, walk=False,
+            )
             connector = connector_boundary.release_stamp(root)
             tombstones = lifecycle.tombstone_snapshot(root)
-            if (access_state is None or policy_state is None or tombstones.marker_revision is None
+            if (access_state is None or policy_state is None or policy_guard is None
+                    or tombstones.marker_revision is None
                     or lifecycle.FAIL_CLOSED_TOMBSTONE in tombstones.paths):
                 raise proof_changed()
             with access.bind_bounded_policy(root, access_state):
@@ -2506,7 +2511,7 @@ class StoreServer:
             if tuple(error.details.get("candidates", ())) != paths:
                 raise proof_changed()
 
-            def recheck(receipt_connection):
+            def recheck(receipt_connection, *, walk):
                 with state_paths.outside_resolution_scope(), state_paths.resolution_scope():
                     current_access = access.publication_policy_snapshot(root)
                     if (current_access is None or current_access.fingerprint != access_state[0]
@@ -2514,19 +2519,25 @@ class StoreServer:
                             or lifecycle.tombstone_marker_revision(root) != tombstones.marker_revision
                             or not record_governance.title_candidate_manifests_current(root, reader, candidates)
                             or policy.disclosure_authority_stamp(
-                                root, who, connection=receipt_connection, title_release=True,
-                            ) != policy_state):
+                                root, who, connection=receipt_connection,
+                                title_release=True, walk=walk,
+                            ) != (policy_state if walk else policy_guard)):
                         raise proof_changed()
                     admit_release()
 
             def at_cutoff(receipt_connection=None):
                 # The receipt is prepared after the discovery lease check. Sample the live
-                # coordinator under the release pin, then prove local contributors and recheck the login last.
+                # coordinator under the release pin, prove local contributors, recheck the login.
+                # That login check waits on the client, so the local proof runs again after it.
+                # The second proof skips only the policy-file walk, which keeps it bounded under
+                # the receipt lock: a policy write that the guard journal records waits for this
+                # receipt transaction.
                 verify_writer()
                 wire = require_current_wire_origin()
-                recheck(receipt_connection)
+                recheck(receipt_connection, walk=True)
                 if wire:
                     require_current_wire_origin()
+                    recheck(receipt_connection, walk=False)
 
             if not egress.emit_boundary_receipt(disclosure, admit_connection=at_cutoff):
                 at_cutoff()

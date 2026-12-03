@@ -1566,12 +1566,15 @@ def load(vault_root: Path) -> Policy:
 
 def disclosure_authority_stamp(
     vault_root: Path, who, *, connection: sqlite3.Connection | None = None, title_release: bool = False,
+    walk: bool = True,
 ):
     """Name the active policy and session dependencies at a restricted disclosure cutoff.
 
     The receipt passes its own transaction so the witness never reopens a store it holds.
     Legacy receipt bootstrap can create a sidecar without changing any policy input.
     Title ambiguity uses a larger fixed entry cap for its single legacy cutoff check.
+    ``walk=False`` leaves out that walk over the legacy policy files, for a recheck in the same
+    receipt transaction after a walk: it keeps the pending marker, the guard and session reads.
     """
     from . import authorization_custody, authorization_session_authority, schema_v4
 
@@ -1591,6 +1594,9 @@ def disclosure_authority_stamp(
                    if custody_configured else None)
 
         def legacy_stamp():
+            if not walk:
+                # A walked stamp never holds None: it is None as a whole instead.
+                return None, control
             limit = _TITLE_RELEASE_POLICY_ENTRY_LIMIT if title_release else _RELEASE_POLICY_ENTRY_LIMIT
             signature = _bounded_policy_signature(policy_root, max_entries=limit)
             return (signature, control) if signature is not None else None

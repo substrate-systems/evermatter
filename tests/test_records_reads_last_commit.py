@@ -114,7 +114,9 @@ def test_a_move_of_the_lease_that_outlasts_the_deadline_answers_busy_naming_the_
     assert "lease is moving" in refused.value.message
 
 
-def test_snapshot_admission_leaves_at_its_deadline_while_the_manager_lock_is_held(service, monkeypatch):
+def test_snapshot_admission_leaves_at_its_deadline_while_the_manager_lock_is_held(
+    service, monkeypatch,
+):
     root, manager = service.root, service.manager
     with monkeypatch.context() as bounds, ThreadPoolExecutor(max_workers=1) as pool:
         bounds.setattr(manager, "_mutation_timeout_seconds", 0.25)
@@ -451,6 +453,50 @@ def test_title_ambiguity_withholds_its_candidates_when_access_changes_during_the
     assert refused.value.code == "QUERY_RELEASE_CHANGED"
     assert "candidates" not in refused.value.details
     assert len(checks) == 2
+    assert list(receipts.event_records(root)) == before
+
+
+def test_title_ambiguity_withholds_its_candidates_when_access_changes_during_the_final_login_check(
+    service, monkeypatch,
+):
+    """Defect: the receipt proved Access and the candidates, then waited on the client's login
+    check, and released the old candidates even when Access changed during that wait."""
+    from test_collection_field_admission import GUEST
+
+    from exomem import access, record_governance
+    from exomem.governance import authorization_request, receipts
+
+    root = service.root
+    current_manifests = record_governance.title_candidate_manifests_current
+    before = list(receipts.event_records(root))
+    authenticated, proved, changed = threading.Event(), threading.Event(), threading.Event()
+
+    def note_manifest_proof(*args):
+        current = current_manifests(*args)
+        if authenticated.is_set():
+            proved.set()
+        return current
+
+    async def origin_active():
+        authenticated.set()
+        if proved.is_set() and not changed.is_set():
+            excluded = "excluded: ['Unrelated/**']\n"
+            access.access_config_path(root).write_text(excluded, encoding="utf-8")
+            changed.set()
+        return True
+
+    async def read():
+        origin = authorization_request.WireOrigin(asyncio.get_running_loop(), origin_active)
+        with authorization_request.wire_origin_scope(origin):
+            await asyncio.to_thread(read_as, root, GUEST, {**QUERY, "collection": "Work"})
+
+    monkeypatch.setattr(record_governance, "title_candidate_manifests_current", note_manifest_proof)
+    with pytest.raises(OpError) as refused:
+        asyncio.run(read())
+
+    assert changed.is_set()
+    assert refused.value.code == "QUERY_RELEASE_CHANGED"
+    assert "candidates" not in refused.value.details
     assert list(receipts.event_records(root)) == before
 
 
