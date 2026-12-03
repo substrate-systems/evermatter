@@ -720,7 +720,6 @@ def test_a_store_read_in_its_slot_waits_for_the_lease_lock_no_longer_than_its_ac
     acquisition holds across a coordinator call, for its whole lifetime, so a few such reads keep
     every slot for one coordinator call."""
     manager, server = service.manager, runtime._server(service.root)
-    monkeypatch.setattr(manager, "_mutation_timeout_seconds", 0.5)
     held, done = threading.Event(), threading.Event()
 
     def acquire_across_a_slow_coordinator_call():
@@ -735,7 +734,8 @@ def test_a_store_read_in_its_slot_waits_for_the_lease_lock_no_longer_than_its_ac
         return "answered after the coordinator call"
 
     try:
-        with request_scope(OWNER):
+        with monkeypatch.context() as short, request_scope(OWNER):
+            short.setattr(manager, "_mutation_timeout_seconds", 0.5)
             outcome = server.read_beside(body, initial=None, progress=False, borrow=False)
     except OpError as error:
         outcome = error.code
@@ -743,6 +743,29 @@ def test_a_store_read_in_its_slot_waits_for_the_lease_lock_no_longer_than_its_ac
         done.set()
 
     assert outcome == "COLLECTION_STORE_BUSY"
+
+
+def test_a_store_read_that_outlasts_its_acceptance_still_takes_a_briefly_held_lease_lock(
+        service, monkeypatch):
+    """Defect: a bound at the acceptance deadline itself refuses every read whose own work outlasts
+    that deadline whenever a short call holds the lease's lock at its release."""
+    manager, server = service.manager, runtime._server(service.root)
+    held = threading.Event()
+
+    def a_short_call():
+        with manager._lock:
+            held.set()
+            time.sleep(0.1)
+
+    def body():
+        time.sleep(0.6)  # the read's own work outlasts its acceptance deadline
+        threading.Thread(target=a_short_call, daemon=True).start()
+        assert held.wait(5)
+        return "answered"
+
+    with monkeypatch.context() as short, request_scope(OWNER):
+        short.setattr(manager, "_mutation_timeout_seconds", 0.5)
+        assert server.read_beside(body, initial=None, progress=False, borrow=False) == "answered"
 
 
 def test_a_reader_waits_for_derivation_only_while_the_store_thread_is_between_turns(service):

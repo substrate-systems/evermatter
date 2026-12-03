@@ -68,6 +68,44 @@ class _WriterAdmission(NamedTuple):
     open_writer: bool = True
 
 
+class _LeaseLockWaits:
+    """The time a snapshot read may wait, in all, for the lease's lock inside its reader slot.
+
+    A writer acquisition holds that lock across a coordinator call, so a read that waited for it
+    as long as its own allowance would keep its slot, and a few such reads every slot, for the
+    call. The read gets its acceptance window for these waits, as for its admission (design D2).
+    Only waiting spends it, so a read whose own work outlasts its acceptance deadline still takes a
+    lock that a short call holds. A free lock is always taken.
+    """
+
+    def __init__(self, seconds):
+        self.left = seconds
+
+    @contextmanager
+    def holding(self, lock):
+        check = request_budget.store_read_checkpoint()
+        if check is not None:
+            check()
+        own = check is None or self.left < check.remaining()
+        limit = self.left if own else check.remaining()
+        start = time.monotonic()
+        with foreground_priority.awaiting_bulk():
+            acquired = lock.acquire(timeout=max(0.0, limit))
+        self.left -= time.monotonic() - start
+        if not acquired:
+            if not own:
+                raise request_budget.ReadBudgetExhausted()
+            raise connection.busy(
+                "the store's writer lease is busy with the coordinator; "
+                "send the same read again shortly")
+        try:
+            if check is not None:
+                check()
+            yield
+        finally:
+            lock.release()
+
+
 # Producer-bound runtimes by vault: the export flush and the in-service owner route find them.
 _SERVING = weakref.WeakValueDictionary()
 
@@ -611,11 +649,11 @@ class CollectionStoreRuntime:
             )
         self._identity = (head.store_id, head.instance_id)
 
-    def _admit(self, token, *, reads=False):
+    def _admit(self, token, *, reads=False, holding=None):
         from .takeover import SCHEMA_PENDING
 
         if self.manager.config.enabled:
-            self.manager.validate_fencing_token(token)
+            self.manager.validate_fencing_token(token, holding=holding)
         # Reads of an unadmitted copy continue, except while its migration fails: the
         # refusal then names the failure and its retry, and reads never repeat the attempt.
         if not self.reporting_ready(token) and not (
@@ -1945,6 +1983,7 @@ class StoreServer:
                 entry = time.monotonic()
                 initial_checkpoint = request_budget.current_checkpoint()
                 acceptance = self._deadlines(entry, initial_checkpoint)[2]
+                lock_waits = _LeaseLockWaits(acceptance - entry)
                 if queue and borrow and not records_query:
                     # A read that borrows the checkout waits out a store handoff as the queue does, to the same
                     # deadline, before a Records budget starts. The snapshot route waits only for a move of the lease.
@@ -1982,7 +2021,7 @@ class StoreServer:
                 answer = self._read_beside(work, initial=initial, collection=collection, progress=progress,
                                            queue=queue, records_query=records_query, exits=exits, borrow=borrow,
                                            refreshed=refreshed, title_preflight=title_preflight,
-                                           accept_until=acceptance)
+                                           accept_until=acceptance, lock_waits=lock_waits)
                 attempt = 0
                 opening_writer = withdrawn = False
                 refreshing = False
@@ -2035,7 +2074,7 @@ class StoreServer:
                             work, initial=initial, collection=collection, progress=progress, queue=queue,
                             records_query=False if moved else answer.records_query, exits=exits, borrow=False,
                             refreshing=refreshing, refreshed=refreshed, title_preflight=title_preflight,
-                            accept_until=acceptance)
+                            accept_until=acceptance, lock_waits=lock_waits)
                     except (request_budget.ReadBudgetExhausted, _AuditBudgetExhausted):
                         # The deadline ended inside a try that a commit made necessary: the read did not time out
                         # on its own work, the collection kept changing under it.
@@ -2153,7 +2192,7 @@ class StoreServer:
             yield
 
     def _read_beside(self, work, *, initial, collection, progress, queue, records_query, exits, accept_until,
-                     borrow=True, refreshing=False, refreshed, title_preflight=None):
+                     lock_waits, borrow=True, refreshing=False, refreshed, title_preflight=None):
         """One try of ``read_beside``. ``refreshing`` makes it a rerun, which never queues for the store thread.
 
         ``refreshed`` is shared by every try of one read, and holds a mark once a stale release gave the read its
@@ -2238,7 +2277,9 @@ class StoreServer:
                 if token is None or handle is None or handle._closed or runtime._writer_token != token:
                     return None
                 try:
-                    runtime._admit(token, reads=True)
+                    # Only a read that holds a reader slot bounds its waits for the lease's lock.
+                    runtime._admit(token, reads=True,
+                                   holding=None if borrow else lock_waits.holding)
                 except OpError as error:
                     if error.code != "WRITER_FENCED":
                         raise
@@ -2258,13 +2299,15 @@ class StoreServer:
                     with request_budget.store_read_lock(manager._lock):
                         token = manager._fencing_token
                 else:
-                    try:
-                        token = manager.admit_snapshot_read(time.monotonic())
-                    except OpError as error:
-                        if error.code == "COLLECTION_STORE_BUSY":
-                            # Leave the slot before waiting for a lease that started moving during admission.
-                            return _WriterAdmission(records_query, open_writer=False)
-                        raise
+                    with lock_waits.holding(manager._lock):
+                        try:
+                            token = manager.admit_snapshot_read(time.monotonic())
+                        except OpError as error:
+                            if error.code == "COLLECTION_STORE_BUSY":
+                                # Leave the slot before waiting for a lease that started
+                                # moving during admission.
+                                return _WriterAdmission(records_query, open_writer=False)
+                            raise
                     capability.require_not_disabled(self.root)
                 handle = admitted_handle(token)
             if handle is None and borrow:
@@ -2322,7 +2365,7 @@ class StoreServer:
             scope.enter_context(preview_store(self.root, snapshot, production=production))
 
             def current_query_writer():
-                with request_budget.store_read_lock(manager._lock):
+                with lock_waits.holding(manager._lock):
                     # The read's reader is not the writer's, so a writer retired and reopened under this token, a
                     # publication step and an export flush leave it valid. Only a move of the lease ends it.
                     return (manager._fencing_token == token and not manager._stop.is_set()
@@ -2337,7 +2380,7 @@ class StoreServer:
             def verify_query_authority():
                 verify_lease_held()
                 try:
-                    runtime._admit(token, reads=True)
+                    runtime._admit(token, reads=True, holding=lock_waits.holding)
                 except OpError as error:
                     if error.code != "WRITER_FENCED":
                         raise
@@ -2352,7 +2395,7 @@ class StoreServer:
                     # Take a current coordinator sample after receipt preparation, before the local pin.
                     try:
                         with request_budget.checking(deadline.admission_checkpoint()):
-                            manager.validate_fencing_token(token)
+                            manager.validate_fencing_token(token, holding=lock_waits.holding)
                     except OpError as error:
                         if error.code != "WRITER_FENCED":
                             raise
@@ -2369,7 +2412,7 @@ class StoreServer:
 
             @contextmanager
             def pin_release(refusal=authority_changed):
-                with request_budget.store_read_lock(manager._lock):
+                with lock_waits.holding(manager._lock):
                     if not current_query_writer():
                         raise refusal()
                     manager._store_release_pins += 1
@@ -2381,7 +2424,7 @@ class StoreServer:
                         manager._store_condition.notify_all()
 
             def admit_release(refusal=authority_changed):
-                with request_budget.store_read_lock(manager._lock):
+                with lock_waits.holding(manager._lock):
                     if not current_query_writer() or manager.config.enabled and not manager._grant_fresh():
                         raise refusal()
 
@@ -2445,7 +2488,8 @@ class StoreServer:
                         scope.close()
                         return self._read_beside(work, initial=initial, collection=collection, progress=progress,
                                                  queue=queue, records_query=False, exits=exits, borrow=False,
-                                                 refreshing=refreshing, refreshed=refreshed, accept_until=accept_until)
+                                                 refreshing=refreshing, refreshed=refreshed,
+                                                 accept_until=accept_until, lock_waits=lock_waits)
                     if snapshot.query_deadline is not None and snapshot.query_deadline.records_visits:
                         raise connection.readers_busy("Records needs another reader to finish this query") from None
                     return ordinary(scope, exit.reason, bounded_records=True)

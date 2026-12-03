@@ -8347,20 +8347,22 @@ class LeaseManager:
                 return root.resolve(strict=False)
         return None
 
-    def validate_fencing_token(self, fencing_token: int) -> None:
+    def validate_fencing_token(self, fencing_token: int, *, holding=None) -> None:
         """Fail closed unless the command's token is still locally and remotely current.
 
         A progress check (``progress_check``) trusts a fresh local grant: an effect that follows
         it validates again here outside one, and a fence change revokes the token at the coordinator.
+        ``holding`` takes the lock: a snapshot read passes its own bound on the wait.
         """
-        with request_budget.store_read_lock(self._lock):
+        holding = holding or request_budget.store_read_lock
+        with holding(self._lock):
             if self._fencing_token != fencing_token:
                 self._raise_fenced(fencing_token)
             if _PROGRESS_CHECK.get() and self._grant_fresh():
                 return
         assert self.client is not None
         record = self.client.status()
-        with request_budget.store_read_lock(self._lock):
+        with holding(self._lock):
             still_current = self._fencing_token == fencing_token
             coordinator_current = (
                 record.holder == self.config.replica_id and record.fencing_token == fencing_token
