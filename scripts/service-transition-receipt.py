@@ -31,6 +31,7 @@ _PHASES = {
     "failed",
     "superseded",
 }
+_FORWARD_INSTALL_PHASES = {"installed", "starting", "started", "accepted", "failed"}
 
 
 class ReceiptError(RuntimeError):
@@ -224,7 +225,8 @@ def _read(expected: dict[str, Any]) -> dict[str, Any]:
         "captured_pids",
         "observed_pids",
     }
-    optional = {"stop_attempt", "captured_boot", "observed_processes"}
+    # Existing receipts have no forward proof. A phase alone cannot supply its artifact identity.
+    optional = {"stop_attempt", "captured_boot", "observed_processes", "forward_install", "stopped_control_group"}
     if set(payload) - optional != required or payload.get("schema_version") != _SCHEMA_VERSION:
         raise ReceiptError("transition receipt schema is invalid")
     if "stop_attempt" in payload:
@@ -238,6 +240,10 @@ def _read(expected: dict[str, Any]) -> dict[str, Any]:
             raise ReceiptError(f"transition receipt {field} does not match this transition")
     if payload.get("phase") not in _PHASES:
         raise ReceiptError("transition receipt phase is invalid")
+    if "forward_install" in payload:
+        _validate_forward_install(payload["forward_install"], payload["phase"])
+    if "stopped_control_group" in payload:
+        _validate_stopped_control_group(payload["stopped_control_group"])
     if not isinstance(payload.get("port"), int) or not 1 <= payload["port"] <= 65535:
         raise ReceiptError("transition receipt original port is invalid")
     worker_pid = payload.get("worker_pid")
@@ -343,6 +349,25 @@ def _boot_id(value: Any) -> str:
     raise ReceiptError("transition receipt boot identity is invalid")
 
 
+def _validate_forward_install(value: Any, phase: str) -> None:
+    if (
+        phase not in _FORWARD_INSTALL_PHASES
+        or not isinstance(value, dict)
+        or set(value) != {"python", "active_python", "version", "digest"}
+        or any(not isinstance(item, str) or not item or "\0" in item for item in value.values())
+        or not Path(value["python"]).is_absolute()
+        or not Path(value["active_python"]).is_absolute()
+        or len(value["digest"]) != 64
+        or any(char not in "0123456789abcdef" for char in value["digest"])
+    ):
+        raise ReceiptError("transition receipt forward install proof is invalid")
+
+
+def _validate_stopped_control_group(value: Any) -> None:
+    if not isinstance(value, str) or not value.startswith("/") or "\0" in value:
+        raise ReceiptError("transition receipt control group is invalid")
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="action", required=True)
@@ -378,6 +403,10 @@ def _parser() -> argparse.ArgumentParser:
         elif action == "phase":
             command.add_argument("--phase", choices=sorted(_PHASES), required=True)
             command.add_argument("--observed-pid", type=int, action="append", default=[])
+            command.add_argument("--stopped-control-group")
+            command.add_argument(
+                "--forward-install", nargs=4, metavar=("PYTHON", "ACTIVE_PYTHON", "VERSION", "DIGEST"),
+            )
     return parser
 
 
@@ -433,6 +462,20 @@ def _run(args: argparse.Namespace) -> None:
             _validate_pid(value, "observed pid") for value in args.observed_pid
         }
         payload["phase"] = args.phase
+        if args.stopped_control_group is not None:
+            if args.phase != "stopped":
+                raise ReceiptError("the control group can only be recorded with the proved stop")
+            _validate_stopped_control_group(args.stopped_control_group)
+            payload["stopped_control_group"] = args.stopped_control_group
+        if args.forward_install is not None:
+            if args.phase != "installed" or "forward_install" in payload:
+                raise ReceiptError("forward install proof can only be recorded once, at install")
+            python, active_python, version, digest = args.forward_install
+            payload["forward_install"] = {
+                "python": python, "active_python": active_python, "version": version, "digest": digest,
+            }
+        if "forward_install" in payload:
+            _validate_forward_install(payload["forward_install"], args.phase)
         payload["observed_pids"] = sorted({*payload["observed_pids"], *observed})
         if observed and "stop_attempt" in payload:
             boot = _current_boot()

@@ -799,8 +799,7 @@ class LocalRuntimeActivation:
                         )
                     else:
                         if not restored_stop_repair:
-                            lexstore.restore_managed_stop_repair(vault_key)
-                            restored_stop_repair = True
+                            restored_stop_repair = lexstore.restore_managed_stop_repair(vault_key)
                         pending = lexstore.retry_pending_repair(vault_key)
                     pending = pending or matrix_deferred
                 except Exception:  # noqa: BLE001 - retry ownership must survive transient failure

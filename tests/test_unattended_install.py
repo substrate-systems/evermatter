@@ -244,12 +244,20 @@ def systemd_run(args):
 def launcher_or_active(which, args):
     state = load()
     if args[1:2] == ["phase"] and args[0].endswith("service-transition-receipt.py"):
-        if args[args.index("--phase") + 1] == CONFIG.get("kill_before_receipt_phase"):
+        phase = args[args.index("--phase") + 1]
+        if phase == CONFIG.get("kill_before_receipt_phase"):
             os.kill(os.getppid(), signal.SIGKILL)
             return 1
+        if phase == CONFIG.get("kill_after_receipt_phase"):
+            result = subprocess.run([sys.executable, *args], check=False)
+            if result.returncode == 0:
+                os.kill(os.getppid(), signal.SIGKILL)
+            return result.returncode
     if args[:1] == ["-I"] and args[1].endswith("managed_stop.py"):
         action, *values = args[2:]
         if action == "assert-cgroup-empty":
+            if CONFIG.get("cgroup_not_empty"):
+                return 1
             return subprocess.run([sys.executable, *args], check=False).returncode
         if action == "capability":
             protected = not CONFIG.get("legacy_launcher") if which == "launcher" else CONFIG.get("protected_stop")
@@ -1172,6 +1180,7 @@ def test_a_start_that_never_becomes_ready_leaves_the_unit_stopped_and_resumes_on
     assert RESUME_COMMAND in report["next_step"] and "do not start it by hand" in report["next_step"]
     assert world.receipt()["phase"] == "failed"
     assert world.state()["transient"] == "failed"
+    install_calls = world.lines("uv pip install")
 
     world.set(never_ready=False)
     # The command the report names, as `World.run` spells it.
@@ -1182,6 +1191,7 @@ def test_a_start_that_never_becomes_ready_leaves_the_unit_stopped_and_resumes_on
     assert world.report()["outcome"] == "completed"
     assert world.report().get("rollback_version") == LAUNCHER_VERSION, "the resume reads the release it would roll back to"
     assert world.receipt() is None
+    assert world.lines("uv pip install") == install_calls
     assert world.lines("managed operator") == [], "the resume finishes the refresh; the next install stages"
 
 
@@ -1406,16 +1416,31 @@ def test_reboot_retires_the_stop_while_the_replacement_keeps_serving(tmp_path, i
     assert "Staging a managed release" not in resumed.stdout
 
 
-def test_reboot_resumes_the_installed_refresh_without_reinstalling_the_live_replacement(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("interrupted_phase", "receipt_phase", "reboot"),
+    [
+        ("starting", "installed", True),
+        ("started", "starting", False),
+        ("started", "starting", True),
+        ("accepted", "started", True),
+    ],
+)
+def test_resume_finishes_an_installed_refresh_with_a_serving_replacement(
+    tmp_path: Path, interrupted_phase: str, receipt_phase: str, reboot: bool,
+) -> None:
     require_posix_executable_scripts()
     world = _world(tmp_path)
-    world.set(protected_stop=True, kill_before_receipt_phase="starting")
+    world.set(protected_stop=True, kill_before_receipt_phase=interrupted_phase)
 
     assert world.run("--refresh-launcher").returncode != 0
-    assert world.stopped() and world.receipt()["phase"] == "installed"
-    intent_path, receipt = _record_reboot(world)
-    assert not intent_path.exists()
-    supervisor = receipt["worker_pid"] + 20
+    receipt = world.receipt()
+    assert receipt["phase"] == receipt_phase
+    starts = world.state()["starts"]
+    supervisor = world.state()["service"]["pid"]
+    if reboot:
+        intent_path, receipt = _record_reboot(world)
+        assert not intent_path.exists()
+        supervisor = receipt["worker_pid"] + 20
     world.update_state(service={"state": "active", "pid": supervisor, "alive": True}, launcher_version=LAUNCHER_VERSION)
     world.set(
         kill_before_receipt_phase=None,
@@ -1427,7 +1452,7 @@ def test_reboot_resumes_the_installed_refresh_without_reinstalling_the_live_repl
     fresh = world.run("--unattended")
     assert fresh.returncode != 0 and RESUME_COMMAND in fresh.stderr
     refused = world.run(*resume)
-    assert refused.returncode != 0 and "replacement worker could not be verified" in refused.stderr
+    assert refused.returncode != 0 and "installed launcher could not be verified" in refused.stderr
     assert world.receipt() == receipt and world.lines("managed operator") == []
 
     world.update_state(launcher_version=SERVING_VERSION, ready_calls=0)
@@ -1438,8 +1463,65 @@ def test_reboot_resumes_the_installed_refresh_without_reinstalling_the_live_repl
     assert resumed.returncode == 0, resumed.stderr + resumed.stdout
     assert world.receipt() is None and world.report()["refreshed"] is True
     assert world.state()["ready_calls"] >= 3 and world.report()["warm_state"] == "finished"
-    assert world.state()["service"]["pid"] == supervisor and world.state()["starts"] == 0
+    assert world.state()["service"]["pid"] == supervisor and world.state()["starts"] == starts
     assert len(world.lines("protected stop dispatch")) == 1 and world.lines("systemctl --user stop") == []
+    assert world.lines("uv pip install") == install_calls
+    (stage,) = world.lines("managed operator")
+    assert "--package-version 0.219.0" in stage
+
+
+def test_resume_starts_a_proven_install_without_the_index(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(protected_stop=True, kill_before_receipt_phase="starting")
+
+    assert world.run("--refresh-launcher").returncode != 0
+    receipt = world.receipt()
+    assert world.stopped() and receipt["phase"] == "installed"
+    install_calls = world.lines("uv pip install")
+    world.set(kill_before_receipt_phase=None, install_fails=True)
+    launcher_module = Path(world.config["trees"]["launcher"]) / "exomem" / "service_manager.py"
+    original = launcher_module.read_bytes()
+    launcher_module.write_bytes(original + b"# changed after install\n")
+    resume = ("--refresh-launcher", "--resume-stopped-transition", "--package-version", "0.219.0")
+
+    refused = world.run(*resume)
+    assert refused.returncode != 0 and "installed launcher could not be verified" in refused.stderr
+    assert world.receipt() == receipt and world.stopped() and world.state()["starts"] == 0
+
+    launcher_module.write_bytes(original)
+    resumed = world.run(*resume)
+
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert world.receipt() is None and world.report()["refreshed"] is True
+    assert world.state()["starts"] == 1 and not world.stopped()
+    assert world.lines("uv pip install") == install_calls
+    (stage,) = world.lines("managed operator")
+    assert "--package-version 0.219.0" in stage
+
+
+def test_resume_recovers_a_stopped_install_after_the_start_receipt(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(protected_stop=True, kill_after_receipt_phase="starting")
+
+    interrupted = world.run("--refresh-launcher")
+    assert interrupted.returncode != 0
+    receipt = world.receipt()
+    assert receipt["phase"] == "starting" and world.stopped() and world.state()["starts"] == 0
+    install_calls = world.lines("uv pip install")
+    world.set(kill_after_receipt_phase=None, control_group="", cgroup_not_empty=True, install_fails=True)
+    resume = ("--refresh-launcher", "--resume-stopped-transition", "--package-version", "0.219.0")
+
+    refused = world.run(*resume)
+    assert refused.returncode != 0 and "could not be proven safe to start" in refused.stderr
+    assert world.receipt() == receipt and world.lines("systemctl --user start") == []
+
+    world.set(cgroup_not_empty=False)
+    resumed = world.run(*resume)
+
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert world.receipt() is None and world.state()["starts"] == 1 and not world.stopped()
     assert world.lines("uv pip install") == install_calls
     (stage,) = world.lines("managed operator")
     assert "--package-version 0.219.0" in stage

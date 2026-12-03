@@ -615,7 +615,7 @@ def _pidfd_functions():
     )
 
 
-def grace_for_unit_stop(directory: Path, unit: str, main_pid: int) -> None:
+def grace_for_unit_stop(directory: Path, unit: str) -> None:
     """Give the main process its grace inside systemd's already accepted stop job."""
     import select
     import signal
@@ -627,6 +627,14 @@ def grace_for_unit_stop(directory: Path, unit: str, main_pid: int) -> None:
         or intent.boot != boot_identity() or intent.control_group != control_group(os.getpid())
     ):
         return
+    unit_path = _systemd_unit(_unit_name(unit))
+    main_pid = _unit_property(unit_path, "Service", "MainPID")
+    if type(main_pid) is not int or main_pid < 0:
+        raise ValueError("could not read the loaded managed unit's main process")
+    if not main_pid:
+        return
+    if _unit_property(unit_path, "Service", "ControlGroup") != intent.control_group:
+        raise ValueError("the loaded unit no longer matches the managed stop control group")
     open_fd, send_signal = _pidfd_functions()
     try:
         started = process_start(main_pid)
@@ -715,6 +723,14 @@ def _unit_stop_state(unit_path: str) -> tuple[bool, bool]:
     return bool(job), state in {"inactive", "failed"}
 
 
+def _verify_unit_stop_timeout(stop_timeout: int, grace: int) -> None:
+    # D-Bus exposes TimeoutStopUSec as uint64, with its maximum value meaning infinity.
+    if type(stop_timeout) is not int or not 0 < stop_timeout < (1 << 64) - 1:
+        raise ValueError("set a finite positive TimeoutStopSec for the loaded managed unit")
+    if stop_timeout < grace * 1_000_000:
+        raise ValueError(f"set TimeoutStopSec to at least {grace}s for the managed stop helper")
+
+
 def dispatch_unit_stop(directory: Path, intent: StopIntent, *, resume: bool) -> bool:
     """Submit one protected stop and wait for systemd to settle it."""
     if intent.unit is None or intent.phase != StopPhase.DISPATCH_POSSIBLE or intent.boot != boot_identity():
@@ -723,19 +739,21 @@ def dispatch_unit_stop(directory: Path, intent: StopIntent, *, resume: bool) -> 
     unit_path = _systemd_unit(unit)
     stop_timeout = _unit_property(unit_path, "Service", "TimeoutStopUSec")
     grace = intent.grace or 0
-    # The manager applies TimeoutStopSec to the ExecStop helper and process exit separately.
-    deadline = time.monotonic() + min(2 * stop_timeout / 1_000_000 + grace + 10, 300 + grace)
+    started = time.monotonic()
     queued = False
     if resume:
         queued, stopped = _unit_stop_state(unit_path)
         if stopped and not queued:
             return True
     if not queued:
+        _verify_unit_stop_timeout(stop_timeout, grace)
         expected = intent.helper_sha256 or hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         if _installed_helper_digest(directory) != expected:
             raise ValueError("the installed stop helper changed before dispatch")
         if not _request_unit_stop(unit):
             return False
+    # The manager applies TimeoutStopSec to the ExecStop helper and process exit separately.
+    deadline = started + min(2 * stop_timeout / 1_000_000 + grace + 10, 300 + grace)
     while time.monotonic() < deadline:
         queued, stopped = _unit_stop_state(_systemd_unit(unit))
         if not queued:
@@ -778,9 +796,9 @@ _PLACEMENTS = ("EXOMEM_VAULT_PATH", "EXOMEM_STATE_ROOT")
 
 
 def _placement_names() -> set[str]:
-    from exomem.env_compat import names_for
+    from exomem.env_compat import CANONICAL_PREFIX, PLACEMENT_SETTINGS, names_for
 
-    return {name for key in _PLACEMENTS for name in names_for(key)}
+    return {name for key in PLACEMENT_SETTINGS for name in names_for(CANONICAL_PREFIX + key)}
 
 
 def _file_placement(text: str, aliases: set[str]) -> dict[str, str]:
@@ -849,9 +867,13 @@ def verify_unit_binding(
     """Prove that the backup, loaded unit and any current workers use the same vault."""
     from exomem.env_compat import canonical_settings, refuse_placement_conflicts_across
     from exomem.service_manager import WorkerRuntime
+    from exomem.state_paths import ENV_HOSTED_STATE_ROOT, ENV_STATE_ROOT
 
     unit_path = verify_unit_runtime(directory, unit, unit_file, python, port=port)
     files = unit_environment_files(unit_path)
+    # D-Bus provides configured names before systemd applies POSIX globbing and escapes.
+    if any(any(character in os.fspath(path) for character in "*?[\\") for path, _ in files):
+        raise ValueError("replace EnvironmentFile= patterns with explicit absolute paths before refreshing the launcher")
     if not binding.is_file() or binding.resolve() not in {path.resolve() for path, _ in files}:
         raise ValueError("the loaded unit uses a different environment file")
     aliases = _placement_names()
@@ -884,6 +906,26 @@ def verify_unit_binding(
         child.update(canonical_settings(assignments, source="the worker environment file"))
     if not _matches_placement(child, expected):
         raise ValueError("the supervisor would launch the worker with a different vault or state root")
+    hosted_roots = dict.fromkeys(environment.get(ENV_HOSTED_STATE_ROOT, "").strip() for environment in (loaded, child))
+    for hosted_root in hosted_roots:
+        if not hosted_root:
+            continue
+        # This command runs before the launcher changes version. Use its existing state validator
+        # in a separate environment so the proof cannot read or change the invoking shell's placement.
+        result = subprocess.run(
+            [
+                str(python), "-I", "-c",
+                "from exomem.state_paths import _hosted_state_root_for, state_store_root; "
+                "_hosted_state_root_for(state_store_root() / 'vault-leaf')",
+            ],
+            env={ENV_HOSTED_STATE_ROOT: hosted_root, ENV_STATE_ROOT: str(expected[ENV_STATE_ROOT])},
+            capture_output=True, timeout=5,
+        )
+        if result.returncode:
+            raise ValueError(
+                "set EXOMEM_HOSTED_STATE_ROOT to an absolute path and EXOMEM_STATE_ROOT to its "
+                "vault-state directory before refreshing the launcher"
+            )
     if main_pid != _unit_property(unit_path, "Service", "MainPID"):
         raise ValueError("the unit's main process changed before its binding was verified")
     if not main_pid:
@@ -1105,8 +1147,6 @@ def main(argv: list[str]) -> int:
             command.add_argument("attempt")
         if name == "dispatch-unit":
             command.add_argument("--resume", action="store_true")
-        if name == "grace":
-            command.add_argument("main_pid", type=int, nargs="?")
     args = parser.parse_args(argv)
     try:
         if args.command == "preflight-helper":
@@ -1156,15 +1196,15 @@ def main(argv: list[str]) -> int:
             install_grace_helper(args.directory, args.unit, args.unit_file, args.python)
             return 0
         if args.command == "grace":
-            main_pid = args.main_pid or int(os.environ.get("MAINPID", "0"))
-            if main_pid:
-                grace_for_unit_stop(args.directory, args.unit, main_pid)
+            grace_for_unit_stop(args.directory, args.unit)
             return 0
         if args.command == "prepare-unit":
             worker = serving_worker(args.directory, args.worker_pid)
             if worker is None or args.grace < 0 or control_group(worker.pid) != args.control_group:
                 raise ValueError("could not verify stop reservation for the serving unit")
             _verify_unit_lock(args.directory, args.descriptor, worker)
+            unit_path = _systemd_unit(_unit_name(args.unit))
+            _verify_unit_stop_timeout(_unit_property(unit_path, "Service", "TimeoutStopUSec"), args.grace)
             intent = _prepare_stop(
                 args.directory, worker, unit=args.unit, binding=args.binding, grace=args.grace,
             )

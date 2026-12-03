@@ -3137,12 +3137,12 @@ def request_lag_repair(vault_root: Path) -> None:
 
 
 def retry_pending_repair(vault_key: Path) -> bool:
-    """Retry preserved work for a resolved vault key; report pending or active work.
+    """Retry eligible work for a resolved vault key and report when it is pending or active.
 
     The runtime resolves the key once, so idle checks need only the queue lock.
     This seam never observes the sources or creates a new repair claim.
     """
-    return _schedule_repair(vault_key, pending_only=True)
+    return _catalog_usable() and _schedule_repair(vault_key, pending_only=True)
 
 
 def wait_for_repair_request(stop: threading.Event, backoff: float) -> bool:
@@ -3248,15 +3248,18 @@ def _record_managed_repair(
     return True
 
 
-def restore_managed_stop_repair(vault_key: Path) -> None:
+def restore_managed_stop_repair(vault_key: Path) -> bool:
+    """Replay saved repair work when enabled. Return False to try again after re-enabling."""
     from . import managed_stop
 
+    if not _catalog_usable():
+        return False
     record = _managed_repair_record(vault_key)
-    if record is None:
-        return
-    saved = managed_stop.read_record(record)
-    if saved is not None:
-        _schedule_repair(vault_key, lag_only=saved.get("lag_only") is True)
+    if record is not None:
+        saved = managed_stop.read_record(record)
+        if saved is not None:
+            _schedule_repair(vault_key, lag_only=saved.get("lag_only") is True)
+    return True
 
 
 def _preserve_managed_repair_after_flight(vault_key: Path, owner: str) -> None:

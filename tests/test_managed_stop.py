@@ -220,6 +220,13 @@ def test_a_missing_dispatch_client_prevents_installing_the_stop_helper(tmp_path:
     assert not unit_file.with_name("example.service.d").exists()
 
 
+def test_an_ordinary_stop_helper_needs_no_systemd_lookup(tmp_path, monkeypatch):
+    monkeypatch.setenv("MAINPID", "123")
+    monkeypatch.setattr(managed_stop, "_busctl", lambda *_args: pytest.fail("ordinary stop contacted systemd"))
+
+    assert managed_stop.main(["grace", str(tmp_path), "example"]) == 0
+
+
 def test_resume_cannot_send_a_new_stop_if_the_installed_helper_disappears(tmp_path, monkeypatch):
     worker = managed_stop.register_worker(tmp_path / managed_stop.WORKER_SOCKET_NAME)
     intent = managed_stop.StopIntent(
@@ -234,6 +241,41 @@ def test_resume_cannot_send_a_new_stop_if_the_installed_helper_disappears(tmp_pa
     with pytest.raises(FileNotFoundError):
         managed_stop.dispatch_unit_stop(tmp_path, intent, resume=True)
     assert not calls
+
+
+@pytest.mark.parametrize(
+    ("stop_timeout", "error"),
+    [(30_000_000, None), (29_999_999, "set TimeoutStopSec to at least 30s")],
+    ids=["installed-default", "short-timeout"],
+)
+def test_dispatch_requires_the_loaded_unit_to_allow_the_recorded_grace(
+    tmp_path, monkeypatch, stop_timeout, error,
+):
+    worker = managed_stop.register_worker(tmp_path / managed_stop.WORKER_SOCKET_NAME)
+    helper = tmp_path / "stop-reservation-helper.py"
+    helper.write_bytes(Path(managed_stop.__file__).read_bytes())
+    helper.chmod(0o600)
+    intent = managed_stop.StopIntent(
+        "attempt", managed_stop.StopPhase.DISPATCH_POSSIBLE, managed_stop.boot_identity(),
+        managed_stop.control_group(worker.pid), worker, "example", "binding", 30,
+    )
+    calls = []
+
+    def reject_stop(unit):
+        calls.append(unit)
+        return False
+
+    monkeypatch.setattr(managed_stop, "_systemd_unit", lambda *_args: "loaded")
+    monkeypatch.setattr(managed_stop, "_unit_property", lambda *_args: stop_timeout)
+    monkeypatch.setattr(managed_stop, "_request_unit_stop", reject_stop)
+
+    if error is None:
+        assert managed_stop.dispatch_unit_stop(tmp_path, intent, resume=False) is False
+        assert calls == ["example.service"]
+    else:
+        with pytest.raises(ValueError, match=error):
+            managed_stop.dispatch_unit_stop(tmp_path, intent, resume=False)
+        assert not calls
 
 
 def test_stopped_binding_applies_manager_settings_before_the_unit_file(tmp_path, monkeypatch):
@@ -253,6 +295,59 @@ def test_stopped_binding_applies_manager_settings_before_the_unit_file(tmp_path,
         managed_stop.verify_unit_binding(*args)
     binding.write_text(f"EXOMEM_VAULT_PATH={vault}\nEXOMEM_STATE_ROOT={state}\n")
     managed_stop.verify_unit_binding(*args)
+
+
+def test_refresh_binding_refuses_an_optional_environment_file_pattern(tmp_path, monkeypatch):
+    binding = tmp_path / "worker.env"
+    vault, state = tmp_path / "vault", tmp_path / "state"
+    binding.write_text(f"EXOMEM_VAULT_PATH={vault}\nEXOMEM_STATE_ROOT={state}\n")
+    (tmp_path / "extra-local.env").write_text(f"EVERMATTER_VAULT_PATH={tmp_path / 'other'}\n")
+    files = [[str(binding), False], [str(tmp_path / "absent.env"), True]]
+    values = {
+        "EnvironmentFiles": files, "Environment": [], "UnsetEnvironment": [],
+        "MainPID": 0, "Job": [0, "/"], "ActiveState": "inactive",
+    }
+    monkeypatch.setattr(managed_stop, "verify_unit_runtime", lambda *_args, **_kwargs: "loaded")
+    monkeypatch.setattr(managed_stop, "_unit_property", lambda _unit, _interface, prop: values[prop])
+    monkeypatch.setattr(managed_stop, "_busctl", lambda *_args: [])
+
+    args = (tmp_path, "service", tmp_path / "service.unit", Path(sys.executable), binding, vault, state)
+    managed_stop.verify_unit_binding(*args)
+    files.append([str(tmp_path / "extra-*.env"), True])
+    with pytest.raises(ValueError, match="replace EnvironmentFile= patterns with explicit absolute paths"):
+        managed_stop.verify_unit_binding(*args)
+
+
+@pytest.mark.parametrize("worker_overlay", [False, True], ids=["manager-setting", "worker-file"])
+def test_refresh_binding_proves_the_hosted_state_anchor(tmp_path, monkeypatch, worker_overlay):
+    binding = tmp_path / "worker.env"
+    vault, hosted = tmp_path / "vault", tmp_path / "hosted"
+    state = hosted / "vault-state"
+    inherited = []
+    values = {
+        "EnvironmentFiles": [[str(binding), False]], "Environment": [],
+        "UnsetEnvironment": ["EVERMATTER_HOSTED_STATE_ROOT"] if worker_overlay else [],
+        "MainPID": 0, "Job": [0, "/"], "ActiveState": "inactive",
+    }
+    monkeypatch.setattr(managed_stop, "verify_unit_runtime", lambda *_args, **_kwargs: "loaded")
+    monkeypatch.setattr(managed_stop, "_unit_property", lambda _unit, _interface, prop: values[prop])
+    monkeypatch.setattr(managed_stop, "_busctl", lambda *_args: inherited)
+
+    def set_hosted_root(path):
+        settings = f"EXOMEM_VAULT_PATH={vault}\nEXOMEM_STATE_ROOT={state}\n"
+        assignment = f"EVERMATTER_HOSTED_STATE_ROOT={path}"
+        if worker_overlay:
+            settings += assignment + "\n"
+        else:
+            inherited[:] = [assignment]
+        binding.write_text(settings)
+
+    args = (tmp_path, "service", tmp_path / "service.unit", Path(sys.executable), binding, vault, state)
+    set_hosted_root(hosted)
+    managed_stop.verify_unit_binding(*args)
+    set_hosted_root(tmp_path / "other-host")
+    with pytest.raises(ValueError, match="set EXOMEM_HOSTED_STATE_ROOT"):
+        managed_stop.verify_unit_binding(*args)
 
 
 @pytest.mark.skipif(
@@ -320,13 +415,19 @@ def test_loaded_environment_file_controls_the_vault_proof(tmp_path):
     os.environ.get("EXOMEM_RUN_MANAGED_SYSTEMD_TESTS") != "1",
     reason="Explicit isolated systemd user-unit integration run",
 )
-@pytest.mark.parametrize("wait_for_stop", [False, True], ids=["holder-exits", "dispatch-waits"])
-def test_systemd_keeps_the_supervisors_grace(tmp_path: Path, capsys, wait_for_stop: bool) -> None:
+@pytest.mark.parametrize(
+    ("wait_for_stop", "stop_environment"),
+    [(False, "UnsetEnvironment=MAINPID"), (True, "Environment=MAINPID={worker_pid}")],
+    ids=["holder-exits-without-mainpid", "dispatch-waits-with-worker-as-mainpid"],
+)
+def test_systemd_keeps_the_supervisors_grace(tmp_path: Path, capsys, wait_for_stop: bool, stop_environment: str) -> None:
     unit = f"exomem-stop-proof-{uuid.uuid4().hex[:12]}.service"
     service_id = unit.removesuffix(".service")
     unit_home = Path(os.environ["XDG_RUNTIME_DIR"]) / "systemd" / "user"
     unit_home.mkdir(parents=True, exist_ok=True)
     unit_file = unit_home / unit
+    dropin = unit_file.with_name(f"{unit_file.name}.d")
+    override = dropin / "60-test-mainpid.conf"
     managed = tmp_path / "managed"
     managed.mkdir(mode=0o700)
     worker = tmp_path / "worker.py"
@@ -384,6 +485,9 @@ def test_systemd_keeps_the_supervisors_grace(tmp_path: Path, capsys, wait_for_st
         identity = managed_stop.serving_worker(managed, pid)
         assert identity is not None
         group = managed_stop.control_group(pid)
+        assert int(before) != pid
+        override.write_text(f"[Service]\n{stop_environment.format(worker_pid=pid)}\n")
+        systemctl("daemon-reload")
 
         (tmp_path / "request").touch()
         wait_for((tmp_path / "in-flight").is_file)
@@ -413,7 +517,7 @@ def test_systemd_keeps_the_supervisors_grace(tmp_path: Path, capsys, wait_for_st
         systemctl("stop", unit, check=False)
         systemctl("reset-failed", unit, check=False)
         unit_file.unlink(missing_ok=True)
-        dropin = unit_file.with_name(f"{unit_file.name}.d")
+        override.unlink(missing_ok=True)
         if dropin.exists():
             (dropin / "40-evermatter-stop-reservation.conf").unlink(missing_ok=True)
             dropin.rmdir()

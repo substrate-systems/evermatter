@@ -135,6 +135,12 @@ The managed operator SHALL verify support before a protected stop. A handoff or 
 - **AND** a replacement within the bound unit honours the reservation until the stop is proved or withdrawn
 - **AND** other managed unit changes wait for the stop to settle, including after launcher death
 
+#### Scenario: An installed launcher is interrupted during startup
+
+- **WHEN** an explicit resume finds a verified forward-install receipt
+- **THEN** the launcher resumes after proving a safe start or verifies its already-serving replacement
+- **AND** it proceeds through warm-up without repeating the verified install
+
 #### Scenario: The target cannot recover deferred search repair
 
 - **WHEN** the current file-mode worker supports stop reservation and the target cannot replay its pending repair

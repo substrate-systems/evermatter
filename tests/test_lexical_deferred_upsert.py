@@ -95,6 +95,62 @@ def test_catalogue_reproves_a_targeted_repair_deferred_by_a_managed_stop(
     assert not rebuilds
 
 
+def test_managed_recovery_defers_the_stop_repair_until_the_backend_is_enabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_catalogue,
+) -> None:
+    from exomem import managed_stop, server_runtime
+
+    _, changed, _ = live_catalogue
+    runtime = tmp_path.with_name(f"{tmp_path.name}-managed")
+    runtime.mkdir(mode=0o700)
+    worker = managed_stop.register_worker(
+        runtime / managed_stop.WORKER_SOCKET_NAME, repair_key=managed_stop._lexical_repair_key(tmp_path),
+    )
+    monkeypatch.setattr(managed_stop, "_worker_reservation", managed_stop.WorkerReservation(
+        runtime, worker, managed_stop.boot_identity(), managed_stop.control_group(worker.pid),
+    ))
+    stop = managed_stop.reserve_stop(runtime, worker)
+    assert stop is not None
+    try:
+        stop.arm_dispatch()
+        stop.clear()
+    finally:
+        stop.close()
+    key = tmp_path.resolve()
+    record = managed_stop.lexical_repair_record(runtime, key)
+    saved = record.read_bytes()
+    changed.write_text("# After\n\naftermanagedstop\n", encoding="utf-8")
+    freshness.on_files_changed(tmp_path, changed=[changed])
+
+    claimed_while_disabled = False
+    claim_work = managed_stop.claim_work
+
+    def observe_claim():
+        nonlocal claimed_while_disabled
+        if lexstore.backend() == "python":
+            claimed_while_disabled = True
+        return claim_work()
+
+    def recovery_ticks():
+        monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+        yield True
+        yield True
+        assert not claimed_while_disabled
+        assert record.read_bytes() == saved
+        monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+        yield True
+        yield False
+
+    ticks = recovery_ticks()
+    monkeypatch.setattr(managed_stop, "claim_work", observe_claim)
+    monkeypatch.setattr(lexstore, "wait_for_repair_request", lambda _stop, _backoff: next(ticks))
+    activation = server_runtime.LocalRuntimeActivation(tmp_path, deferred=True)
+    activation._recover_catalogue(key)
+
+    assert _wait_for_flight_end(tmp_path)
+    assert lexstore.search_bm25(tmp_path, "aftermanagedstop", k=3, scope="kb", repair=False)
+
+
 def _contend_once(monkeypatch: pytest.MonkeyPatch, store) -> None:
     """Make the foreground publication lose once without delaying its retry."""
     from exomem.vault import VaultLockTimeout

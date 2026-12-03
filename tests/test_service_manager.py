@@ -1587,6 +1587,53 @@ def test_standby_warms_before_ingress_pauses_and_is_promoted_after_the_stop(tmp_
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("placement", ["matching", "foreign", "missing", "legacy-outgoing"])
+def test_a_managed_standby_proves_its_placement_before_the_stop(tmp_path, monkeypatch, placement):
+    stop = _manager().managed_stop
+
+    async def scenario():
+        manager, ingress, runtime, target = _standby_supervisor(tmp_path)
+        directory = manager.records.directory
+        vault, state = tmp_path / "vault", tmp_path / "state"
+        if placement != "legacy-outgoing":
+            worker = stop.register_worker(
+                directory / stop.WORKER_SOCKET_NAME,
+                repair_key=stop._lexical_repair_key(vault),
+                placement=stop.worker_placement(vault, state),
+            )
+            runtime.pid = worker.pid
+            manager.records.accept({**target, "stop_reservation_protocol": stop.PROTOCOL})
+        target["stop_reservation_protocol"] = stop.PROTOCOL
+        runtime.standby_pid = os.getpid() + 1
+        process_start = stop.process_start
+        monkeypatch.setattr(stop, "process_start", lambda pid: (
+            1 if pid == runtime.standby_pid else process_start(pid)
+        ))
+        if placement in {"matching", "foreign", "legacy-outgoing"}:
+            with monkeypatch.context() as candidate:
+                candidate.setattr(stop.os, "getpid", lambda: runtime.standby_pid)
+                standby_vault = tmp_path / "other-vault" if placement == "foreign" else vault
+                stop.register_worker(
+                    directory / stop.STANDBY_SOCKET_NAME,
+                    placement=stop.worker_placement(standby_vault, state),
+                )
+
+        result = await manager.upgrade(target)
+
+        if placement in {"matching", "legacy-outgoing"}:
+            assert result["ok"] and "promote" in runtime.events
+        else:
+            assert not result["ok"]
+            reason = "different vault or state directory" if placement == "foreign" else "offline upgrade procedure"
+            assert reason in result["error"]
+            assert runtime.events == ["inspect", "start-standby", "discard-standby"]
+            assert "detach" not in ingress.events
+            assert ingress.events[-1] == ("resume", None) and manager.phase == "ready"
+        assert manager.records.pending() is None and stop.read_intent(directory) is None
+
+    asyncio.run(scenario())
+
+
 def test_a_declared_migration_runs_with_no_worker_owning_state(tmp_path):
     async def scenario():
         manager, ingress, runtime, target = _standby_supervisor(tmp_path)
@@ -2173,14 +2220,15 @@ def test_systemd_identity_reports_the_units_environment_file(tmp_path, monkeypat
         "KillMode": "control-group",
         "SendSIGKILL": "yes",
         "TimeoutStopUSec": "30s",
-        "EnvironmentFiles": f"{tmp_path}/service.env (ignore_errors=no)",
     }
     identity = module.verify_systemd_identity(
         "sample.service",
         properties=properties,
+        environment_files=[(tmp_path / "service.env", False)],
         proc_root=proc,
         cgroup_root=tmp_path / "cgroup",
     )
+    assert identity["environment_files"] == [str(tmp_path / "service.env")]
     assert identity["environment_file"] == str(tmp_path / "service.env")
 
 
@@ -3326,7 +3374,14 @@ def test_old_operator_cannot_stop_worker_with_enrolled_upload_cleanup(tmp_path, 
     asyncio.run(scenario())
 
 
-def test_downgrade_prepares_with_active_runtime_and_reinspects_before_admission(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("active_proves_placement", "target_supports_placement"),
+    [(False, False), (True, False), (True, True)],
+    ids=["legacy-outgoing", "legacy-target", "placement-capable"],
+)
+def test_downgrade_prepares_with_active_runtime_and_reinspects_before_admission(
+    tmp_path, monkeypatch, active_proves_placement, target_supports_placement,
+):
     """The old target cannot clean a format it refuses; current code must settle it first."""
     module = _manager()
     from exomem import state_migration
@@ -3335,10 +3390,23 @@ def test_downgrade_prepares_with_active_runtime_and_reinspects_before_admission(
     monkeypatch.setattr(module, "required_lifecycle_state_compatibility_ids", lambda: (cancellation,))
     async def scenario():
         manager, ingress, runtime, target = _supervisor(tmp_path)
+        stop, directory = module.managed_stop, manager.records.directory
         active = {"python": sys.executable, "version": "2.0.0"}
+        if active_proves_placement:
+            active["stop_reservation_protocol"] = stop.PROTOCOL
+            worker = stop.register_worker(
+                directory / stop.WORKER_SOCKET_NAME,
+                repair_key="",
+                placement=stop.worker_placement(tmp_path / "vault", tmp_path / "state"),
+            )
+            runtime.pid = worker.pid
+        if target_supports_placement:
+            target["stop_reservation_protocol"] = stop.PROTOCOL
         manager.records.accept(active)
+        manager.phase = "ready"
         cleaned = False
         runtime.standby_capable = True
+        runtime.uses_store_catalogue = lambda: True
 
         def cleanup_required(candidate):
             assert candidate == target
@@ -3362,6 +3430,12 @@ def test_downgrade_prepares_with_active_runtime_and_reinspects_before_admission(
         runtime.migration_required = migration_required
         runtime.cleanup_cancellations = cleanup
         result = await manager.upgrade(target, lifecycle_state_compatibility=[cancellation])
+        if active_proves_placement and not target_supports_placement:
+            assert not result["ok"] and "offline upgrade procedure" in result["error"]
+            assert runtime.events == ["inspect"] and ingress.events == []
+            assert manager.records.active() == active and manager.phase == "ready"
+            assert manager.records.pending() is None and stop.read_intent(directory) is None
+            return
         assert result["ok"], result
         assert runtime.events == ["inspect", "stop", "cleanup", "inspect", "start"]
         assert result["handoff"]["upload_cleanup"] == "complete"

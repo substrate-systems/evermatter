@@ -778,13 +778,22 @@ class Supervisor:
     def _require_stop_repair_target(self, target: dict[str, Any]) -> None:
         active = self.records.active() or {}
         if (
-            active.get("stop_reservation_protocol") == managed_stop.PROTOCOL
-            and target.get("stop_reservation_protocol") != managed_stop.PROTOCOL
-            and not self.runtime.uses_store_catalogue()
+            active.get("stop_reservation_protocol") != managed_stop.PROTOCOL
+            or target.get("stop_reservation_protocol") == managed_stop.PROTOCOL
         ):
+            return
+        if not self.runtime.uses_store_catalogue():
             raise StopRepairTargetError("this file-mode vault needs a target that can recover deferred search repair")
+        pid = self.runtime.pid
+        worker = managed_stop.serving_worker(self.records.directory, pid) if pid else None
+        if worker is not None and worker.placement is not None:
+            raise StopRepairTargetError(
+                "the target cannot report its vault and state directory. "
+                "Stage a release that reports placement or use the offline upgrade procedure. "
+                "The current worker is still serving."
+            )
 
-    def _reserve_serving_stop(self) -> managed_stop.StopReservation | None:
+    def _reserve_serving_stop(self, *, standby: bool) -> managed_stop.StopReservation | None:
         directory = self.records.directory
         intent = managed_stop.read_intent(directory)
         protocol = (self.records.active() or {}).get("stop_reservation_protocol")
@@ -797,6 +806,20 @@ class Supervisor:
         worker = managed_stop.serving_worker(directory, self.runtime.pid)
         if worker is None:
             raise ValueError("could not verify stop reservation for the serving worker")
+        if standby and worker.placement is not None:
+            standby_pid = self.runtime.standby_pid
+            candidate = managed_stop.serving_worker(directory, standby_pid) if standby_pid else None
+            placement = candidate.placement if candidate is not None else None
+            if placement is None:
+                raise StopRepairTargetError(
+                    "standby did not prove its vault and state directory. "
+                    "Stage a release that reports placement or use the offline upgrade procedure. "
+                    "The current worker is still serving."
+                )
+            if placement != worker.placement:
+                raise StopRepairTargetError(
+                    "standby uses a different vault or state directory. The current worker is still serving."
+                )
         if intent is not None:
             if (
                 intent.phase is not managed_stop.StopPhase.PREPARED or intent.unit is not None
@@ -996,7 +1019,7 @@ class Supervisor:
                 deadline, paused_at = drained
                 try:
                     self._require_stop_repair_target(target)
-                    reservation = self._reserve_serving_stop()
+                    reservation = self._reserve_serving_stop(standby=standby is not None)
                 except (OSError, ValueError) as error:
                     self.ingress.resume()
                     self.phase = "ready"
@@ -2512,9 +2535,13 @@ class WorkerRuntime:
             await asyncio.sleep(min(0.1, deadline.remaining(0.1)))
 
     @property
+    def standby_pid(self) -> int:
+        return self.standby.pid if self.standby is not None and self.standby.returncode is None else 0
+
+    @property
     def standby_alive(self) -> bool:
         """Whether a standby process is still running; it owns no state before promotion."""
-        return self.standby is not None and self.standby.returncode is None
+        return bool(self.standby_pid)
 
     async def retained_standby(
         self, target: dict[str, Any], timeout: float = 5.0
