@@ -99,24 +99,26 @@ unattended_refuse_after_stop() {
 # --collect, so a failed run stays a failed unit until the next run resets it. No --pipe, so a caller that
 # ends leaves the run going.
 unattended_in_transient_unit() {
-    local unit name state empty=0 setenv=() outcome backup_config
+    local unit name state empty=0 setenv=() outcome backup_config caller_directory
     unit="$(unattended_unit_name)"
     command -v systemd-run >/dev/null 2>&1 || die "systemd-run not found; the unattended install needs a systemd user manager"
     if systemctl --user is-active --quiet "$unit"; then
         die "an unattended install is already running as $unit; follow it with: journalctl --user -u $unit -f"
     fi
     systemctl --user reset-failed "$unit" 2>/dev/null || true
+    caller_directory="$(pwd -P)"
     backup_config="$(exomem_process_setting EXOMEM_VAULT_BACKUP_CONFIG)"
     if [[ -n "$backup_config" && "$backup_config" != /* ]]; then
-        backup_config="$(pwd -P)/$backup_config"
+        backup_config="$caller_directory/$backup_config"
     fi
     setenv=(--setenv="EXOMEM_UNATTENDED_RUN=$SERVICE_ID" --setenv="EXOMEM_VAULT_BACKUP_CONFIG=$backup_config")
     # The user manager's environment is not this shell's. Forward what the run reads from it.
     for name in PATH HOME XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR \
         XDG_BIN_HOME UV_CACHE_DIR UV_INDEX_URL UV_EXTRA_INDEX_URL UV_TOOL_DIR UV_TOOL_BIN_DIR \
         EXOMEM_MANAGED_INSTALL_MANIFEST EXOMEM_TRANSITION_RECEIPT_ROOT $(compgen -e | grep '^EXOMEM_UNATTENDED_' || true); do
-        [[ -n "${!name+x}" ]] && setenv+=(--setenv="$name=${!name}")
+        [[ "$name" != EXOMEM_UNATTENDED_BACKUP_CWD && -n "${!name+x}" ]] && setenv+=(--setenv="$name=${!name}")
     done
+    setenv+=(--setenv="EXOMEM_UNATTENDED_BACKUP_CWD=$caller_directory")
     systemd-run --user --quiet --unit="$unit" --service-type=exec \
         --description="Unattended exomem upgrade of $SERVICE_ID" \
         --working-directory="$REPO_ROOT" "${setenv[@]}" \
@@ -268,32 +270,35 @@ unattended_triggers() {
     UNATT_TRIGGERS="${triggers[*]:-}"
 }
 
+unattended_backup_command() (
+    local config="$1" directory="$2"
+    shift 2
+    cd -- "$directory" || return
+    exomem_export_setting EXOMEM_VAULT_PATH "$VAULT"
+    exomem_export_setting EXOMEM_STATE_ROOT "$MANAGED_STATE_ROOT"
+    exomem_export_setting EXOMEM_VAULT_BACKUP_CONFIG "$config"
+    "$ACTIVE_PYTHON" -m exomem backup "$@" --json
+)
+
 # D4: use the active worker's interpreter and the unit's vault and state settings.
 unattended_backup() {
-    local config started result
+    local config directory="$PWD" started result
     unattended_step precondition:backup
     config="$(exomem_unit_env_value "$UNIT_FILE" EXOMEM_VAULT_BACKUP_CONFIG "$VENV_PYTHON")" || config=""
     if [[ -z "$config" ]]; then
         config="$(exomem_process_setting EXOMEM_VAULT_BACKUP_CONFIG)"
+        directory="${EXOMEM_UNATTENDED_BACKUP_CWD:-$PWD}"
     fi
     [[ -n "$config" ]] || unattended_die unchanged \
         "provide EXOMEM_VAULT_BACKUP_CONFIG in the service or invoking environment, then run bash scripts/upgrade.sh --unattended again" \
         "the vault backup is not configured: EXOMEM_VAULT_BACKUP_CONFIG is empty in both environments"
     started="$(date +%s)"
-    (
-        exomem_export_setting EXOMEM_VAULT_PATH "$VAULT"
-        exomem_export_setting EXOMEM_STATE_ROOT "$MANAGED_STATE_ROOT"
-        exomem_export_setting EXOMEM_VAULT_BACKUP_CONFIG "$config"
-        "$ACTIVE_PYTHON" -m exomem backup run --json >/dev/null
-    ) || unattended_die unchanged "run $ACTIVE_PYTHON -m exomem backup status, fix what it names, then run again" \
-        "the backup run under the active worker's interpreter failed"
-    result="$(
-        exomem_export_setting EXOMEM_VAULT_PATH "$VAULT"
-        exomem_export_setting EXOMEM_STATE_ROOT "$MANAGED_STATE_ROOT"
-        exomem_export_setting EXOMEM_VAULT_BACKUP_CONFIG "$config"
-        "$ACTIVE_PYTHON" -m exomem backup status --json
-    )" || unattended_die unchanged "run $ACTIVE_PYTHON -m exomem backup status and fix what it names" \
-        "the backup status could not be read under the active worker's interpreter"
+    unattended_backup_command "$config" "$directory" run >/dev/null \
+        || unattended_die unchanged "run $ACTIVE_PYTHON -m exomem backup status, fix what it names, then run again" \
+            "the backup run under the active worker's interpreter failed"
+    result="$(unattended_backup_command "$config" "$directory" status)" \
+        || unattended_die unchanged "run $ACTIVE_PYTHON -m exomem backup status and fix what it names" \
+            "the backup status could not be read under the active worker's interpreter"
     json_get "$result" '
 import datetime
 last = s.get("last_backup") or {}

@@ -276,6 +276,7 @@ def launcher_or_active(which, args):
             f"backup {args[3]} vault={os.environ.get('EXOMEM_VAULT_PATH')} "
             f"state={os.environ.get('EXOMEM_STATE_ROOT')} config={os.environ.get('EXOMEM_VAULT_BACKUP_CONFIG')}"
         )
+        trace(f"backup cwd {args[3]} {os.getcwd()}")
         if args[3] == "run":
             return CONFIG.get("backup_run_status", 0)
         finished = "2020-01-01T00:00:00+00:00" if CONFIG.get("backup_is_stale") else (
@@ -770,13 +771,17 @@ def test_the_invoking_shell_can_supply_a_missing_service_backup_config(tmp_path:
     config = tmp_path / "invocation backup.toml"
 
     result = world.run(
-        "--unattended", env={"EVERMATTER_VAULT_BACKUP_CONFIG": config.name}, cwd=tmp_path,
+        "--unattended", env={
+            "EVERMATTER_VAULT_BACKUP_CONFIG": config.name,
+            "EXOMEM_UNATTENDED_BACKUP_CWD": str(tmp_path / "stale-directory"),
+        }, cwd=tmp_path,
     )
 
     assert result.returncode == 0, result.stderr + result.stdout
     assert world.lines("backup run") == [
         f"backup run vault={tmp_path / 'vault'} state={tmp_path / 'state'} config={config}"
     ]
+    assert world.lines("backup cwd ") == [f"backup cwd run {tmp_path}", f"backup cwd status {tmp_path}"]
 
 
 def test_the_throwaway_venv_of_the_offline_proof_is_deleted(tmp_path: Path) -> None:
