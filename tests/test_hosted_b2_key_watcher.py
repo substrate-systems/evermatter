@@ -1406,6 +1406,64 @@ def test_a_lock_listing_of_several_pages_is_read_in_full() -> None:
                                                 ["bucketId", "maxFileCount", "startFileName"]]
 
 
+@pytest.mark.parametrize("bad_leaf", [False, True])
+def test_parallel_lock_watch_preserves_observed_problems_and_needs_complete_coverage_to_clear(
+    monkeypatch, bad_leaf: bool,
+) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "infra/key-custodian/src"))
+    platform = lock_platform()
+    platform.pinned["deletions"]["backup_lock"]["parallel_listing"] = True
+
+    def list_names(request):
+        body = json.loads(request.data)
+        prefix, delimiter = body.get("prefix", ""), body.get("delimiter")
+        if (prefix, delimiter) == ("", "/"):
+            entries = [{"fileName": "cells/", "action": "folder"},
+                       {**locked_until(5), "fileName": "outside-cells"}]
+        elif (prefix, delimiter) == ("cells/", "/"):
+            entries = [{"fileName": CELL_PREFIX, "action": "folder"}]
+        else:
+            assert (prefix, delimiter) == (CELL_PREFIX, None)
+            if bad_leaf:
+                return {"files": [{**locked_until(29), "fileName": "outside-prefix"}], "nextFileName": None}
+            entries = [{**locked_until(29), "fileName": f"{CELL_PREFIX}pack"}]
+        return {"files": entries, "nextFileName": None}
+
+    monkeypatch.setattr(platform, "_list_names", list_names)
+    fake, _, _ = platform.run(LOCK_NOW)
+
+    assert lock_alerts(fake) == {
+        "BACKUP_LOCK_UNKNOWN": bad_leaf, "BACKUP_LOCK_SHORT": True,
+        "BACKUP_LOCK_MISSING": None if bad_leaf else False,
+        "BACKUP_LOCK_LONG": None if bad_leaf else False,
+    }
+
+
+def test_parallel_lock_watch_reads_a_leaf_beyond_the_flat_page_limit(monkeypatch) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "infra/key-custodian/src"))
+    platform = lock_platform()
+    platform.pinned["deletions"]["backup_lock"]["parallel_listing"] = True
+
+    def list_names(request):
+        body = json.loads(request.data)
+        prefix = body.get("prefix", "")
+        if prefix == "":
+            return {"files": [{"fileName": "cells/", "action": "folder"}], "nextFileName": None}
+        if prefix == "cells/":
+            return {"files": [{"fileName": CELL_PREFIX, "action": "folder"}], "nextFileName": None}
+        assert prefix == CELL_PREFIX
+        name = body.get("startFileName", f"{CELL_PREFIX}000")
+        page = int(name.removeprefix(CELL_PREFIX))
+        lock = locked_until(5 if page == 250 else 29)
+        return {"files": [{**lock, "fileName": name}],
+                "nextFileName": f"{CELL_PREFIX}{page + 1:03d}" if page < 250 else None}
+
+    monkeypatch.setattr(platform, "_list_names", list_names)
+    fake, _, _ = platform.run(LOCK_NOW)
+
+    assert lock_alerts(fake) == {**LOCK_CLEAR, "BACKUP_LOCK_SHORT": True}
+
+
 def _lock_listing_fails(platform: Platform) -> None:
     platform.name_listing[BACKUP_BUCKET_ID] = 503
 

@@ -457,7 +457,7 @@ The log names only the active lock tokens, never a count of versions.
 
 `margin_days` must equal the margin in the lock extender's chart. Raise one without the other and the check
 runs under the extender's margin: the watcher stays quiet about a lock that the extender would extend later.
-The set takes no other field, because the extender's own threshold absorbs its run window.
+The extender's own threshold absorbs its run window.
 The watcher reports a version as missing when it has no lock or a governance-mode lock, because a key with the
 bypass capability can lift a governance lock. It reports a version as short when its compliance-mode lock ends before the margin.
 The two stay apart: a missing lock that stays active would hide the short locks of a later refused run,
@@ -473,6 +473,21 @@ and write the set back. The receiver keeps the last state of each token until yo
 | `BACKUP_LOCK_SHORT` | At least one current version has a compliance-mode lock that ends sooner than the margin | Check the lock extender's last run: see "Read a failed run". |
 | `BACKUP_LOCK_LONG` | At least one current version has a compliance lock that ends more than the retention period plus one day ahead | Stop the lock extender and read its log. A lock cannot be shortened. |
 | `BACKUP_LOCK_UNKNOWN` | The watcher could not read every current version's lock. It reports any missing, short or long lock it saw. Only a complete scan can clear those alerts. | Act on any lock alerts that accompany this one. Check the listing, the backup-list credential and its `readFileRetentions` capability. |
+
+### Switch to parallel listing
+
+Prepare the switch before the fleet reaches 2,000 cells. Start qualification when a watch exceeds ten minutes or an extender run takes more than half of W.
+
+1. Select the signed custodian image digest and watcher revision that support parallel listing. Record both for qualification.
+2. Compare the exact current names and version IDs from flat and parallel listings on a disposable locked bucket. Require identical sets.
+3. Include root names, names equal to prefixes, paths outside `cells/`, and pagination at the root, `cells/` and one leaf.
+4. At fleet load, require a complete watch within ten minutes and a complete extender run within half of W, including due updates.
+5. After qualification, pin the tested custodian image digest in the platform values. Verify that the default-branch watcher contains the tested code.
+6. Set `lockExtender.parallelListing` to `true` in the platform values.
+7. Set `deletions.backup_lock.parallel_listing` to `true` in the current watcher pinned set.
+8. Verify a complete extender run and `backup lock: clear` in the next watch.
+
+To return to flat listing, restore both values to `false`. Existing lock deadlines remain in force.
 
 ## Watch the age of the control-database backup
 
