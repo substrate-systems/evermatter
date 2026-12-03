@@ -3632,29 +3632,6 @@ def _carried_decision(
         return None
 
 
-def decision_in_force(
-    vault_root: Path,
-    page_state: semantic_contract.SemanticPageState,
-    *,
-    admission: Callable[[str], bool] | None = None,
-) -> LifecycleDecision | None:
-    """The lifecycle decision that reviews a page now, else None.
-
-    It is the decision recorded for the page's exact fingerprint, else the one its last
-    committed edit carried forward. A decision that lives in the creation receipt is neither:
-    it needs no pointer. A write that changes the page's bytes and keeps its review carries
-    this decision into the page's next lifecycle record.
-    """
-    if page_state.review_fingerprint is None:
-        return None
-    decision = load_lifecycle_decision(
-        vault_root, page_state.identity, page_state.review_fingerprint, admission=admission,
-    )
-    if decision is None:
-        decision = _carried_decision(vault_root, page_state, admission=admission)
-    return decision
-
-
 def load_relation_review(
     vault_root: Path,
     page_state: semantic_contract.SemanticPageState,
@@ -3680,7 +3657,14 @@ def load_relation_review(
         if paths != (page_state.path,):
             return None
         if page_state.review_fingerprint is not None:
-            decision = decision_in_force(vault_root, page_state, admission=admission)
+            decision = load_lifecycle_decision(
+                vault_root,
+                page_state.identity,
+                page_state.review_fingerprint,
+                admission=admission,
+            )
+            if decision is None:
+                decision = _carried_decision(vault_root, page_state, admission=admission)
             if decision is not None:
                 return semantic_contract.RelationReviewState(
                     "reviewed_none",
