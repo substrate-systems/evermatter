@@ -740,7 +740,16 @@ def prepare_refusal_retry() -> None:
             if replay.closed:
                 raise RuntimeError("the replay closed before the retry was admitted")
             if replay.commit_reached:
-                _write_replay_commit_marker(replay, reached=False)
+                conn = replay.conn
+                if conn is None:
+                    raise RuntimeError("the replay has no open intake connection")
+                (timeout_ms,) = conn.execute("PRAGMA busy_timeout").fetchone()
+                try:
+                    # The exact refusal is still held by the idempotency writer. Never make it wait on intake.
+                    conn.execute("PRAGMA busy_timeout=0")
+                    _write_replay_commit_marker(replay, reached=False)
+                finally:
+                    conn.execute(f"PRAGMA busy_timeout={int(timeout_ms)}")
                 replay.commit_reached = False
             replay.reclaimed_refusal = True
     except (OSError, sqlite3.Error, RuntimeError) as error:

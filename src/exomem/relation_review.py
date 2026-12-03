@@ -1212,16 +1212,13 @@ def stored_history_allowance():
 
 def _stored_slot_names(
     view: Any, relative: str, admission: Callable[[str], bool] | None
-) -> tuple[tuple[str, ...], tuple[str, ...], bool]:
-    """The admitted names and whether the store has room for a new immutable decision."""
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Enumerate and classify only the caller's admitted history."""
     from . import request_budget
 
     raw_names: list[str] = []
-    decisions = 0
     for child in view.children(relative):
         request_budget.checkpoint()
-        if not child.is_dir and _LIFECYCLE_DECISION_FILENAME.fullmatch(child.name):
-            decisions += 1
         if admission is not None and not admission(f"{relative}/{child.name}"):
             continue
         if child.is_dir:
@@ -1232,13 +1229,12 @@ def _stored_slot_names(
                 "RELATION_REVIEW_DIRECTORY_LIMIT",
                 "lifecycle directory exceeds its bounded entry limit",
             )
-    return _lifecycle_slot_names(raw_names), tuple(raw_names), decisions >= _LIFECYCLE_MAX_DECISIONS
+    return _lifecycle_slot_names(raw_names), tuple(raw_names)
 
 
 @dataclass(frozen=True, slots=True)
 class _StoredLifecycleCensus(vault.DirectoryCensusGuard):
     admitted_names: tuple[str, ...] = ()
-    capacity_full: bool = False
     audit: _LifecycleAudit | None = field(default=None, compare=False)
 
 
@@ -1279,9 +1275,6 @@ class _LifecycleAudit:
             for candidate in (path, previous):
                 if candidate is not None and candidate.startswith(prefix):
                     direct = prefix + candidate.removeprefix(prefix).partition("/")[0]
-                    leaf = direct.removeprefix(prefix)
-                    if candidate == direct and _LIFECYCLE_DECISION_FILENAME.fullmatch(leaf):
-                        return False  # A withheld decision can still fill the store's capacity.
                     if admission(direct):
                         return False
         return True
@@ -1326,16 +1319,15 @@ def _scan_stored_lifecycle(
                 admission = admission.prepare()
         audit = _LifecycleAudit.capture(view, admission)
         admitted = ()
-        capacity_full = False
         try:
-            result, admitted, capacity_full = _stored_slot_names(view, relative, admission)
+            result, admitted = _stored_slot_names(view, relative, admission)
         except RelationReviewError as error:
             result = error.with_traceback(None)
     census = _StoredLifecycleCensus.of_stored(
         relative, held=bool(admitted), max_entries=_LIFECYCLE_MAX_DIRECTORY_ENTRIES
     )
     return _StoredLifecycleScan(
-        result, replace(census, admitted_names=admitted, capacity_full=capacity_full, audit=audit)
+        result, replace(census, admitted_names=admitted, audit=audit)
     )
 
 
@@ -1665,7 +1657,7 @@ def _stored_lifecycle_identities(root: Path) -> tuple[str, ...] | None:
                     "RELATION_REVIEW_DIRECTORY_UNSAFE",
                     "lifecycle identity directory is unsafe",
                 )
-            names, _, _ = _stored_slot_names(view, f"{folder}/{identity}", None)
+            names, _ = _stored_slot_names(view, f"{folder}/{identity}", None)
             if "prepared.json" in names:
                 identities.append(identity)
     return tuple(identities)
@@ -2701,11 +2693,11 @@ def _cleanup_stale_slots_in_store(
 
 def _plan_lifecycle_decision_install(
     root: Path, decision: LifecycleDecision, names: tuple[str, ...],
-    *, admission: Callable[[str], bool] | None = None, capacity_full: bool = False,
+    *, admission: Callable[[str], bool] | None = None,
 ) -> vault.PlannedWrite:
     _require_artifact_admission(admission, decision.reference)
     count = sum(name != "prepared.json" for name in names)
-    if capacity_full or count >= _LIFECYCLE_MAX_DECISIONS:
+    if count >= _LIFECYCLE_MAX_DECISIONS:
         raise RelationReviewError(
             "RELATION_REVIEW_HISTORY_LIMIT",
             "lifecycle review history has reached its storage limit; clean it up through governed review tooling",
@@ -2956,7 +2948,6 @@ def plan_lifecycle_transition(
         if not isinstance(identity_guard, _StoredLifecycleCensus) or identity_guard.target != expected:
             raise RelationReviewError("RELATION_REVIEW_SWAPPED", "review directory changed during access")
     read_guards.append(identity_guard)
-    capacity_full = isinstance(identity_guard, _StoredLifecycleCensus) and identity_guard.capacity_full
     existing_prepared, prepared_guard = _load_lifecycle_prepared_bound(
         root, prepared.page_identity, admission=admission,
     )
@@ -3044,7 +3035,7 @@ def plan_lifecycle_transition(
             )
         if decision is not None and existing_decision is None:
             writes.append(_plan_lifecycle_decision_install(
-                root, decision, names, admission=admission, capacity_full=capacity_full,
+                root, decision, names, admission=admission,
             ))
         writes.append(
             vault.PlannedWrite(
@@ -3068,7 +3059,7 @@ def plan_lifecycle_transition(
         )
     if decision is not None and existing_decision is None:
         writes.append(_plan_lifecycle_decision_install(
-            root, decision, names, admission=admission, capacity_full=capacity_full,
+            root, decision, names, admission=admission,
         ))
     writes.append(
         vault.PlannedWrite(

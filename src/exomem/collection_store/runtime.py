@@ -1531,6 +1531,7 @@ class _Call:
         self.site = site
         self.take_before = take_before
         self.client = None
+        self.lifecycle_preparation = False
         self.thread = threading.get_ident()  # the caller, which keeps any boundary it holds while it waits here
         self.taken = False
         self.done = threading.Event()
@@ -1621,6 +1622,7 @@ class StoreServer:
         self._requests = deque()
         self._record_requests = set()
         self._record_workers = set()
+        self._lifecycle_waiters = {}
         self._closed = False
         self._condition = threading.Condition()
         self.thread = threading.Thread(target=self._run, name="exomem-collection-store", daemon=True)
@@ -1742,28 +1744,40 @@ class StoreServer:
 
             who = effective_principal()
             request.client = (who.issuer_family, who.audience_id, who.client_binding)
+            request.lifecycle_preparation = wait_for_slot
             maximum = max(1, runtime_resources.resolve_policy().sync_workers // 2)
+
         def preparation_slots_full():
-            return (len(self._record_requests) >= maximum
-                    or any(active.client == request.client for active in self._record_requests))
+            # Original acquisition and lifecycle checks use separate shares of the request worker limit.
+            active = [entry for entry in self._record_requests
+                      if entry.lifecycle_preparation == request.lifecycle_preparation]
+            return len(active) >= maximum or any(entry.client == request.client for entry in active)
 
         waiting = foreground_priority.awaiting_bulk() if wait_for_slot else nullcontext()
         with waiting, self._condition:
             if wait_for_slot:
                 # Lifecycle history uses the preparation cap but keeps the ordinary write's acceptance wait.
                 # Wait before enqueueing so the first edit's short writer units can still be taken.
-                while not self._closed and preparation_slots_full():
-                    now = time.monotonic()
-                    left = deadline - now
-                    if left <= 0:
-                        intake_expired = take_before is not None and now >= take_before
-                        later = extend(completion_deadline) if extend is not None and not intake_expired else None
-                        if later is None or later <= deadline:
-                            refusal = self._busy_refusal("store request preparation is busy; retry this request shortly")
-                            break
-                        deadline = min(later, take_before) if take_before is not None else later
-                    else:
-                        self._condition.wait(left)
+                client_waiters = self._lifecycle_waiters.setdefault(request.client, deque())
+                client_waiters.append(request)
+                try:
+                    while not self._closed and (client_waiters[0] is not request or preparation_slots_full()):
+                        now = time.monotonic()
+                        left = deadline - now
+                        if left <= 0:
+                            intake_expired = take_before is not None and now >= take_before
+                            later = extend(completion_deadline) if extend is not None and not intake_expired else None
+                            if later is None or later <= deadline:
+                                refusal = self._busy_refusal("store request preparation is busy; retry this request shortly")
+                                break
+                            deadline = min(later, take_before) if take_before is not None else later
+                        else:
+                            self._condition.wait(left)
+                finally:
+                    client_waiters.remove(request)
+                    if not client_waiters:
+                        del self._lifecycle_waiters[request.client]
+                    self._condition.notify_all()
             if take_before is not None and time.monotonic() >= take_before:
                 refusal = self._busy_refusal("the collection store did not take this request within the intake wait")
             elif record_request and preparation_slots_full():

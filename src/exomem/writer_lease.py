@@ -155,10 +155,16 @@ _NARROW_BOUNDARY_COMMANDS = frozenset(
 )
 
 
+def _restores_unit_reference(command: Any, arguments: Mapping[str, Any]) -> bool:
+    # Retire has its own relationship and review-state writes. Restore and attach each commit one page.
+    return (command.name == "maintain_memory" and arguments.get("mode") == "unit-reference-resolve"
+            and arguments.get("choice") in ("restore", "attach"))
+
+
 def _needs_lifecycle_history_request(command: Any, arguments: Mapping[str, Any], vault_root: Path) -> bool:
     # Each of these write doors visits commit_existing for its one lifecycle transition.
     operation = arguments.get("operation")
-    staged = command.name in ("edit_memory", "observe_memory") or (
+    staged = command.name in ("edit_memory", "observe_memory") or _restores_unit_reference(command, arguments) or (
         command.name == "manage_memory_file" and (
             operation == "append" or operation == "create" and arguments.get("overwrite") is True
             and not arguments.get("validate_only")
@@ -7700,6 +7706,7 @@ class LeaseManager:
         narrow_boundary = (
             narrow_media_commit
             or narrow_tier2_file_commit
+            or (_restores_unit_reference(command, kwargs) and not os.environ.get("EXOMEM_WIDE_MUTATION_BOUNDARY"))
             or narrow_source_artifact_commit
             or narrow_relation_registry_commit
             or narrow_tag_variant_commit

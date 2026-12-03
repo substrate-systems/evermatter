@@ -1692,8 +1692,9 @@ def test_denied_lifecycle_history_is_scanned_away_from_the_writer(stored, monkey
     assert stored_body(stored, denied[0]) == b"{}\n"
 
 
-def test_a_scoped_writer_cannot_add_a_decision_past_the_stored_history_limit(
-    served, writer, public_matter_writer,  # noqa: F811
+@pytest.mark.parametrize("withheld_history", [False, True])
+def test_withheld_history_does_not_change_a_scoped_writers_decision_limit(
+    served, writer, public_matter_writer, withheld_history,  # noqa: F811
 ):
     from exomem.vault_store import read
 
@@ -1701,14 +1702,15 @@ def test_a_scoped_writer_cannot_add_a_decision_past_the_stored_history_limit(
     _page_with_a_lifecycle_record(served, writer, related=True)
     slot = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
     directory = slot.reference.removesuffix("/prepared.json")
-    with read.snapshot(served) as view:
-        existing, _, _ = relation_review._stored_slot_names(view, directory, None)
-    missing = relation_review._LIFECYCLE_MAX_DECISIONS - sum(name != "prepared.json" for name in existing)
-    withheld = tuple(f"{directory}/{index:064x}.json" for index in range(missing))
-    write.commit(writer, write.StoreChange(
-        write.Origin.GOVERNED, "Restore older review history.",
-        puts=tuple(write.PagePut(path, b"{}\n") for path in withheld),
-    ))
+    if withheld_history:
+        with read.snapshot(served) as view:
+            existing, _ = relation_review._stored_slot_names(view, directory, None)
+        missing = relation_review._LIFECYCLE_MAX_DECISIONS - sum(name != "prepared.json" for name in existing)
+        withheld = tuple(f"{directory}/{index:064x}.json" for index in range(missing))
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Restore older review history.",
+            puts=tuple(write.PagePut(path, b"{}\n") for path in withheld),
+        ))
     _deny_paths(served, f"{directory}/00000000*.json")
     who = authenticate("limited")
     before = stored_body(served, LIFECYCLE_PAGE)
@@ -1723,10 +1725,9 @@ def test_a_scoped_writer_cannot_add_a_decision_past_the_stored_history_limit(
             relation_review_hash=preview.transition_hash, relation_review_reason="The tide note names no subject.",
         )
         assert planned.requested_decision is not None
-        with pytest.raises(semantic_writes.SemanticWriteError, match="RELATION_REVIEW_HISTORY_LIMIT"):
-            semantic_writes.commit_existing(served, preflight=planned)
-    assert stored_body(served, LIFECYCLE_PAGE) == before
-    assert relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID) == slot
+        semantic_writes.commit_existing(served, preflight=planned)
+    assert b"the harbour guide" in stored_body(served, LIFECYCLE_PAGE)
+    assert relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID) != slot
 
 
 def test_anchor_rechecks_expiry_inside_publication(served, writer, monkeypatch):  # noqa: F811
