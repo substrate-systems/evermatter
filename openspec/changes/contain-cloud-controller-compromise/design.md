@@ -125,6 +125,8 @@ These lists are protocol vocabulary that the cell image implements, not data, so
 
 **Destination trust follows from this.** No allowlisted field can add a CA, change the cell's DNS resolution, or point the object-store host elsewhere. So the D4 host check rests on the image's CA bundle and the cluster DNS, and `cellctl` can change neither.
 
+**Backup retention mode.** The backup Job reads either the stopped cell's primary claim or the read-only clone made for its hold. Bind a retention rule to the `cell-data` PVC in the Job's own namespace. Admission reads its actual storage class through a Kubernetes policy parameter. The chart pins the local class. Permit `daily` for a nonlocal primary claim and `hourly` for the local cell's own hourly clone. A backup with `none` never prunes and remains available to moves and upgrades. A controller-authored Job label grants no retention mode. If the PVC is missing, the pruning Job cannot start safely. Admit it after the claim exists.
+
 The subcommands:
 - `serve`
 - `cell-init`

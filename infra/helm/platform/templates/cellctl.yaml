@@ -941,6 +941,16 @@ spec:
          'EXOMEM_MEDIA_EDGE_URL', 'EXOMEM_MEDIA_EDGE_CREDENTIAL_FILE', 'EXOMEM_MEDIA_ENGINES',
          'EXOMEM_VAULT_PATH', 'TMPDIR', 'EXOMEM_LOG_DIR', 'EXOMEM_PASSAGE_MATRIX_BYTES',
          'EXOMEM_SOURCE_ERASURE_POLICY', 'EXOMEM_FACES_HOSTED'] + variables.publicAnchorNames
+    # The locked and the older backup store remain during the per-cell migration. Both bind the namespace's cell ID.
+    - name: backupRepositories
+      expression: >-
+        [{{ printf "s3:%s/%s/cells/" .Values.cellData.endpoint .Values.cellData.backupBucketName | toJson }},
+         {{ printf "s3:%s/%s/cells/" .Values.cellctl.b2Endpoint .Values.cellctl.b2BucketName | toJson }}]
+          .map(prefix, prefix + variables.namespaceName.substring(9))
+    - name: backupAnchors
+      expression: >-
+        {'EXOMEM_CLOUD_BACKUP_ENDPOINT': {{ .Values.cellData.endpoint | toJson }},
+         'EXOMEM_CLOUD_BACKUP_BUCKET': {{ .Values.cellData.backupBucketName | toJson }}}
     {{- end }}
     # add-cloud-media-store D8: the media keys of the cell Secret, and the ones each pod
     # template may name. The runtime holds the store keys, the export's pack the two it reads
@@ -1127,6 +1137,23 @@ spec:
         variables.podSpec.initContainers[0].env.all(e,
           e.name in ['EXOMEM_CLOUD_CELL', 'EXOMEM_CLOUD_CELL_ID', 'TMPDIR', 'EXOMEM_CLOUD_CELL_BACKED_UP']))
       message: A cell StatefulSet may use only the serving and init environment and the model settings supplied by the platform.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
+        !(variables.servingContainer.name in ['backup', 'restore', 'restic-verify']) ||
+        (variables.servingContainer.env.exists(e, e.name == 'RESTIC_REPOSITORY') &&
+        variables.servingContainer.env.all(e, e.name != 'RESTIC_REPOSITORY' ||
+          (!has(e.valueFrom) && (e.?value.orValue('') in variables.backupRepositories ||
+            (variables.servingContainer.name == 'restore' && '--from-clone' in variables.servingContainer.command &&
+              e.?value.orValue('') == '')))))
+      message: A cell backup, restore or verification may use only the configured repository of its own cell.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
+        !(variables.servingContainer.name in ['backup', 'restore']) ||
+        (variables.backupAnchors.all(name, variables.servingContainer.env.exists(e,
+          e.name == name && !has(e.valueFrom) && e.value == variables.backupAnchors[name])) &&
+        variables.servingContainer.env.all(e, !(e.name in variables.backupAnchors) ||
+          (!has(e.valueFrom) && e.value == variables.backupAnchors[e.name])))
+      message: A cell backup or restore must use the operator's locked-store coordinates for its destination check.
     {{- end }}
     # 4b. ...and none of them may mount a credential through a volume
     # instead, which automountServiceAccountToken does not cover. Volume
