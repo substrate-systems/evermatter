@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Read a venv's supervisor revision, and order two release versions, for `upgrade.sh --unattended`.
 
-Run it under the interpreter of the venv it reads. It uses the standard library alone and imports no
-exomem module, so a venv of any age answers: the modules are read as files, never run.
+Run it under the interpreter of the venv it reads. Use isolated mode for the launcher receipt so the
+operator's environment cannot change the package readback. The modules are read as files, never run.
 
     supervisor-revision.py digest            print a digest of the supervisor and operator modules
     supervisor-revision.py newer A B         exit 0 when release A is newer than release B, 1 when not

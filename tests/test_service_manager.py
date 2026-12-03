@@ -1774,6 +1774,62 @@ def test_accepted_legacy_placement_is_required_before_starting_again(tmp_path, m
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("restart", [False, True], ids=["cold-start", "worker-restart"])
+def test_accepted_supported_handoff_refuses_rebound_settings(tmp_path, monkeypatch, restart):
+    from exomem.vault import shipped_schema_target
+
+    module = _manager()
+    stop = module.managed_stop
+    vault, state, foreign = (tmp_path / name for name in ("vault", "state", "foreign-state"))
+    schema = shipped_schema_target(vault)
+    schema.mkdir(parents=True)
+    (schema / "SKILL.md").touch()
+    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state))
+    service_env = tmp_path / "service.env"
+    service_env.write_text(f"EXOMEM_STATE_ROOT={state}\n")
+
+    async def scenario():
+        manager, ingress, runtime, target = _supervisor(tmp_path)
+        directory = manager.records.directory
+        target["stop_reservation_protocol"] = stop.PROTOCOL
+        placement = stop.worker_placement(vault, state)
+        worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME, repair_key="", placement=placement)
+        runtime.pid = worker.pid
+        manager.records.accept({**target, "version": "1.0.0"})
+        launch = module.WorkerRuntime(
+            directory / stop.WORKER_SOCKET_NAME, host="127.0.0.1", port=1, environment_file=service_env,
+        )
+        runtime.prove_transition_environment = launch.prove_transition_environment
+        runtime.pin_transition_environment = launch.pin_transition_environment
+
+        result = await manager.upgrade(target)
+        assert result["ok"], result
+        assert manager.records.active() == {**target, "worker_placement": placement}
+        assert manager.records.pending() is None
+
+        service_env.write_text(f"EXOMEM_STATE_ROOT={foreign}\n")
+        runtime.pid = 0
+        runtime.events.clear()
+        ingress.events.clear()
+        if restart:
+            assert "different vault or state directory" in await manager.restart_worker()
+        else:
+            with pytest.raises(module.StopRepairTargetError, match="different vault or state directory"):
+                await manager.start()
+        assert manager.phase == "unavailable"
+        assert runtime.events == (["stop"] if restart else [])
+        assert ("resume", "new-upstream") not in ingress.events
+        assert not foreign.exists()
+
+        service_env.write_text(f"EXOMEM_STATE_ROOT={state}\n")
+        await manager.start()
+        assert manager.phase == "ready"
+        assert manager.records.active() == {**target, "worker_placement": placement}
+
+    asyncio.run(scenario())
+
+
 def test_retained_legacy_standby_proof_belongs_to_the_ready_process(tmp_path, monkeypatch):
     module = _manager()
 
@@ -1917,6 +1973,45 @@ def test_a_declared_migration_runs_with_no_worker_owning_state(tmp_path):
         assert runtime.promoted is True
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["migration", "upload-cleanup"])
+def test_protected_offline_preparation_refuses_state_root_rebound_before_spawn(tmp_path, monkeypatch, capfd, mode):
+    from exomem.vault import shipped_schema_target
+
+    module = _manager()
+    stop = module.managed_stop
+    vault, state, foreign, logs = (tmp_path / name for name in ("vault", "state", "foreign-state", "logs"))
+    schema = shipped_schema_target(vault)
+    schema.mkdir(parents=True)
+    (schema / "SKILL.md").touch()
+    state.mkdir()
+    foreign.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state))
+    monkeypatch.setenv("EXOMEM_LOG_DIR", str(logs))
+
+    async def scenario():
+        directory = module.private_directory(tmp_path / "managed")
+        runtime = module.WorkerRuntime(directory / stop.WORKER_SOCKET_NAME, host="127.0.0.1", port=1)
+        target = {"python": sys.executable, "stop_reservation_protocol": stop.PROTOCOL}
+        environment = await runtime.prove_transition_environment(target, stop.worker_placement(vault, state))
+        state.rmdir()
+        state.symlink_to(foreign, target_is_directory=True)
+
+        operation = runtime.migrate if mode == "migration" else runtime.cleanup_cancellations
+        failure = "offline target preparation failed" if mode == "migration" else "cleanup remains incomplete"
+        try:
+            with runtime.pin_transition_environment(environment), pytest.raises(RuntimeError, match=failure):
+                await operation(target, timeout=15)
+        finally:
+            await runtime.stop(timeout=5)
+
+    asyncio.run(scenario())
+    assert "could not prove the managed vault and state directory before offline migration" in capfd.readouterr().err
+    assert not logs.exists()
+    assert list(foreign.iterdir()) == []
 
 
 @pytest.mark.parametrize(
@@ -3794,7 +3889,7 @@ def test_upload_cleanup_preserves_the_serving_workers_placement(tmp_path, monkey
         if drift != "on-resume":
             assert runtime.events == ["inspect", "stop", "cleanup", "inspect", "start"]
             assert result["handoff"]["upload_cleanup"] == "complete"
-        expected_active = {**target, "worker_placement": placement} if drift == "legacy-target" else target
+        expected_active = target if drift == "legacy-outgoing" else {**target, "worker_placement": placement}
         assert manager.records.active() == expected_active
         assert manager.records.pending() is None
         assert ingress.events[-1] == ("resume", "new-upstream")

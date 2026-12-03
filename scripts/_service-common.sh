@@ -299,7 +299,8 @@ from pathlib import Path
 for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
     if line.startswith("ExecStart="):
         args = shlex.split(line.partition("=")[2])
-        if args[1:4] == ["-m", "exomem.service_manager", "serve"]:
+        start = 2 if args[1:2] == ["-I"] else 1
+        if args[start:start + 3] == ["-m", "exomem.service_manager", "serve"]:
             print(args[args.index("--runtime-dir") + 1])
             break
 PY
@@ -687,8 +688,9 @@ exomem_service_binding_path() {
 # A copy of install_info.DISTRIBUTION_NAMES, temporary: openspec rename-to-evermatter task 4.2 retires it.
 exomem_installed_version() {
     local python="$1"
+    shift
     [[ -x "$python" ]] || return 1
-    "$python" -c "
+    "$python" "$@" -c "
 import importlib.metadata as m
 for name in ('evermatter', 'exomem'):
     try:
@@ -1051,7 +1053,7 @@ exomem_verify_visible_clis() {
 # The supervisor revision of the venv that interpreter $1 runs: a digest of its installed supervisor
 # and operator modules, read as files and never imported. Fails when the venv cannot be read.
 exomem_supervisor_revision() {
-    "$1" "$EXOMEM_SERVICE_COMMON_DIR/supervisor-revision.py" digest 2>/dev/null
+    "$1" -I "$EXOMEM_SERVICE_COMMON_DIR/supervisor-revision.py" digest 2>/dev/null
 }
 
 # Whether release $2 is newer than release $3, read by interpreter $1: 0 when it is, 1 when it is not,

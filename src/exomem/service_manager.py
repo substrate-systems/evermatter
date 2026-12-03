@@ -100,7 +100,7 @@ class ReleaseRecords:
     def accept(self, target: dict[str, Any], *, worker_placement: str | None = None) -> None:
         # Active is published first. A crash before receipt removal requires
         # explicit roll-forward; it never silently selects the prior release.
-        if worker_placement is not None and target.get("stop_reservation_protocol") is None:
+        if worker_placement is not None:
             target = {**target, "worker_placement": worker_placement}
             _recorded_worker_placement(target)
         self._write("active.json", target)
@@ -476,21 +476,22 @@ class Supervisor:
 
     @asynccontextmanager
     async def _serving_target(self, *, verify_release: bool) -> AsyncIterator[tuple[dict[str, Any], str | None]]:
-        """Keep a guarded legacy rollback bound through restart and state checks."""
+        """Keep the accepted worker bound through restart and state checks."""
         active = self.records.active()
         expected = _recorded_worker_placement(active) if active is not None else None
         target = active if active is not None else self.initial_target
+        protocol = target.get("stop_reservation_protocol")
         with ExitStack() as proof:
             if expected is not None:
-                if target.get("stop_reservation_protocol") is not None:
-                    raise StopRepairTargetError("marked legacy worker has a different stop protocol")
+                if protocol is not None and (type(protocol) is not int or protocol != managed_stop.PROTOCOL):
+                    raise StopRepairTargetError("the recorded worker uses an unsupported stop protocol")
                 target = {name: value for name, value in target.items() if name != "worker_placement"}
                 environment = await self.runtime.prove_transition_environment(target, expected)
                 proof.enter_context(self.runtime.pin_transition_environment(environment))
             if verify_release or expected is not None:
                 target = await self.runtime.inspect(target)
-                if expected is not None and target.get("stop_reservation_protocol") is not None:
-                    raise StopRepairTargetError("the recorded legacy worker changed its stop protocol")
+                if expected is not None and target.get("stop_reservation_protocol") != protocol:
+                    raise StopRepairTargetError("the recorded worker changed its stop protocol")
                 self._migration_declared(target)
             yield target, expected
 
@@ -879,10 +880,14 @@ class Supervisor:
                 return intent.worker.placement
             return None
         active = self.records.active() or {}
+        recorded = _recorded_worker_placement(active)
         if active.get("stop_reservation_protocol") == managed_stop.PROTOCOL:
             worker = managed_stop.serving_worker(directory, self.runtime.pid)
-            return None if worker is None else worker.placement
-        return _recorded_worker_placement(active)
+            placement = None if worker is None else worker.placement
+            if recorded is not None and placement != recorded:
+                raise StopRepairTargetError("the serving worker did not prove its recorded placement")
+            return placement
+        return recorded
 
     def _require_standby_placement(self, target: dict[str, Any], expected: str) -> None:
         if target.get("stop_reservation_protocol") is None:
@@ -2057,6 +2062,19 @@ class WorkerRuntime:
             return [target["python"], "-I", str(_LEGACY_WORKER_BOOTSTRAP)]
         return [target["python"], "-I", "-m", module]
 
+    def _migration_command(self, target: dict[str, Any], *options: str) -> list[str]:
+        vault = self._vault_setting()
+        if not vault or not Path(vault).is_absolute():
+            raise ValueError("managed service requires its installed absolute vault binding")
+        if self._transition_environment is not None and target.get("stop_reservation_protocol") == managed_stop.PROTOCOL:
+            code = (
+                "import sys\n"
+                "from exomem.state_migration import _run_managed_migration\n"
+                "raise SystemExit(_run_managed_migration(sys.argv[1:]))"
+            )
+            return [target["python"], "-I", "-c", code, *options]
+        return [*self._child_entrypoint(target, "exomem"), "maintain", "--vault", vault, *options]
+
     async def prove_transition_environment(self, target: dict[str, Any], expected: str) -> dict[str, str]:
         """Resolve the replacement's effective launch placement in its own interpreter."""
         from . import env_compat
@@ -2354,15 +2372,12 @@ class WorkerRuntime:
 
     async def cleanup_cancellations(self, active: dict[str, Any], timeout: float) -> None:
         """Run the active release's cleanup after owned-worker exit, before target admission."""
-        vault = self._vault_setting()
-        if not vault or not Path(vault).is_absolute():
-            raise ValueError("managed service requires its installed absolute vault binding")
         deadline = Deadline(timeout)
-        command = [
-            active["python"], "-I", "-m", "exomem", "maintain", "--vault", vault,
+        command = self._migration_command(
+            active,
             "--migrate-state", "--offline", "--cleanup-held-upload-cancellations",
             "--deadline-monotonic", str(time.monotonic() + timeout), "--json",
-        ]
+        )
         await self._spawn(command)
         await asyncio.wait_for(self.child.wait(), deadline.remaining(timeout))
         if self.child.returncode != 0:
@@ -2370,19 +2385,9 @@ class WorkerRuntime:
         await self.stop(timeout=deadline.remaining(STOP_ALLOWANCE_SECONDS))
 
     async def migrate(self, target: dict[str, Any], timeout: float) -> None:
-        vault = self._vault_setting()
-        if not vault or not Path(vault).is_absolute():
-            raise ValueError("managed service requires its installed absolute vault binding")
         deadline = Deadline(timeout)
-        command = [
-            *self._child_entrypoint(target, "exomem"),
-            "maintain",
-            "--vault",
-            vault,
-            "--migrate-state",
-            "--offline",
-            "--json",
-        ]
+        command = self._migration_command(target, "--migrate-state", "--offline", "--json")
+        vault = Path(self._vault_setting())
         environment = None
         collections = (self.collections_migration or {}).get("state") == "requested"
         if collections:
@@ -2406,7 +2411,7 @@ class WorkerRuntime:
             from .collection_store import handoff_state
 
             try:
-                before = handoff_state.left(Path(vault))
+                before = handoff_state.left(vault)
             except Exception:  # noqa: BLE001 - without it a timed-out migrator fails the upgrade, as before
                 log.warning("collection store state before the migrator could not be read", exc_info=True)
         # A private unlinked file, not a pipe: a pipe could fill before the child exits, and a
@@ -2424,7 +2429,7 @@ class WorkerRuntime:
                 if collections:
                     self.collections_migration = {"state": "ran", "outcome": MIGRATOR_TIMED_OUT}
                 raise
-            await self._settle_stopped_migrator(Path(vault), before)
+            await self._settle_stopped_migrator(vault, before)
             return
         except BaseException:
             self._release_migrator_output()

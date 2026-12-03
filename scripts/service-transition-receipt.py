@@ -32,8 +32,8 @@ _PHASES = {
     "failed",
     "superseded",
 }
-_FORWARD_INSTALL_PHASES = {"installed", "starting", "started", "accepted", "failed"}
-_CLEANUP_STOP_PHASES = (_FORWARD_INSTALL_PHASES - {"installed"}) | {"superseded"}
+_LAUNCHER_INSTALL_PHASES = {"installed", "starting", "started", "accepted", "failed"}
+_CLEANUP_STOP_PHASES = (_LAUNCHER_INSTALL_PHASES - {"installed"}) | {"superseded"}
 
 
 class ReceiptError(RuntimeError):
@@ -227,9 +227,9 @@ def _read(expected: dict[str, Any]) -> dict[str, Any]:
         "captured_pids",
         "observed_pids",
     }
-    # Existing receipts have no forward proof. A phase alone cannot supply its artifact identity.
+    # Existing receipts may have no install proof. A phase alone cannot supply its artifact identity.
     optional = {
-        "stop_attempt", "captured_boot", "observed_processes", "forward_install", "stopped_control_group",
+        "stop_attempt", "captured_boot", "observed_processes", "forward_install", "rollback_install", "stopped_control_group",
         "adopted_from", "cleanup_stop",
     }
     if set(payload) - optional != required or payload.get("schema_version") != _SCHEMA_VERSION:
@@ -245,8 +245,7 @@ def _read(expected: dict[str, Any]) -> dict[str, Any]:
             raise ReceiptError(f"transition receipt {field} does not match this transition")
     if payload.get("phase") not in _PHASES:
         raise ReceiptError("transition receipt phase is invalid")
-    if "forward_install" in payload:
-        _validate_forward_install(payload["forward_install"], payload["phase"])
+    _validate_launcher_install(payload)
     if "stopped_control_group" in payload:
         _validate_stopped_control_group(payload["stopped_control_group"])
     if "cleanup_stop" in payload:
@@ -360,18 +359,28 @@ def _boot_id(value: Any) -> str:
     raise ReceiptError("transition receipt boot identity is invalid")
 
 
-def _validate_forward_install(value: Any, phase: str) -> None:
+def _validate_launcher_install(payload: dict[str, Any]) -> None:
+    if "forward_install" in payload and "rollback_install" in payload:
+        raise ReceiptError("a transition receipt cannot have both launcher install proofs")
+    rollback = "rollback_install" in payload
+    name = "rollback_install" if rollback else "forward_install"
+    if name not in payload:
+        return
+    value = payload[name]
+    fields = {"python", "active_python", "version", "digest"}
+    if rollback:
+        fields.add("active_version")
     if (
-        phase not in _FORWARD_INSTALL_PHASES
+        payload["phase"] not in _LAUNCHER_INSTALL_PHASES
         or not isinstance(value, dict)
-        or set(value) != {"python", "active_python", "version", "digest"}
+        or set(value) != fields
         or any(not isinstance(item, str) or not item or "\0" in item for item in value.values())
         or not Path(value["python"]).is_absolute()
         or not Path(value["active_python"]).is_absolute()
         or len(value["digest"]) != 64
         or any(char not in "0123456789abcdef" for char in value["digest"])
     ):
-        raise ReceiptError("transition receipt forward install proof is invalid")
+        raise ReceiptError("transition receipt launcher install proof is invalid")
 
 
 def _validate_stopped_control_group(value: Any) -> None:
@@ -461,8 +470,12 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("--stopped-control-group")
             command.add_argument("--cleanup-stop", nargs=2, metavar=("ATTEMPT", "BOOT"))
             command.add_argument("--clear-cleanup-stop", action="store_true")
-            command.add_argument(
+            install = command.add_mutually_exclusive_group()
+            install.add_argument(
                 "--forward-install", nargs=4, metavar=("PYTHON", "ACTIVE_PYTHON", "VERSION", "DIGEST"),
+            )
+            install.add_argument(
+                "--rollback-install", nargs=5, metavar=("PYTHON", "ACTIVE_PYTHON", "VERSION", "DIGEST", "ACTIVE_VERSION"),
             )
         elif action == "adopt-legacy":
             command.add_argument("--legacy-path")
@@ -540,15 +553,18 @@ def _run(args: argparse.Namespace) -> None:
             payload["cleanup_stop"] = {"attempt": attempt, "boot": boot}
         if "cleanup_stop" in payload:
             _validate_cleanup_stop(payload["cleanup_stop"], args.phase)
-        if args.forward_install is not None:
-            if args.phase != "installed" or "forward_install" in payload:
-                raise ReceiptError("forward install proof can only be recorded once, at install")
-            python, active_python, version, digest = args.forward_install
-            payload["forward_install"] = {
+        if args.forward_install is not None or args.rollback_install is not None:
+            if args.phase != "installed" or "forward_install" in payload or "rollback_install" in payload:
+                raise ReceiptError("launcher install proof can only be recorded once, at install")
+            rollback = args.rollback_install is not None
+            name = "rollback_install" if rollback else "forward_install"
+            python, active_python, version, digest, *active_version = args.rollback_install if rollback else args.forward_install
+            payload[name] = {
                 "python": python, "active_python": active_python, "version": version, "digest": digest,
             }
-        if "forward_install" in payload:
-            _validate_forward_install(payload["forward_install"], args.phase)
+            if rollback:
+                payload[name]["active_version"] = active_version[0]
+        _validate_launcher_install(payload)
         payload["observed_pids"] = sorted({*payload["observed_pids"], *observed})
         if observed and "stop_attempt" in payload:
             boot = _current_boot()

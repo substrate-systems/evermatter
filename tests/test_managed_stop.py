@@ -222,6 +222,89 @@ def test_a_missing_dispatch_client_prevents_installing_the_stop_helper(tmp_path:
     assert not unit_file.with_name("example.service.d").exists()
 
 
+@pytest.mark.parametrize("target", ["helper", "drop-in"])
+@pytest.mark.parametrize("kind", ["pipe", "oversize"])
+def test_helper_install_refuses_unsafe_previous_files(tmp_path, target, kind):
+    unit_file = tmp_path / "example.service"
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    helper = managed / "stop-reservation-helper.py"
+    dropin = tmp_path / "example.service.d" / "40-evermatter-stop-reservation.conf"
+    dropin.parent.mkdir()
+    unsafe, untouched = (helper, dropin) if target == "helper" else (dropin, helper)
+    untouched.write_bytes(b"previous bytes")
+    if kind == "pipe":
+        os.mkfifo(unsafe)
+        refusal = "must be a regular file"
+    else:
+        limit = managed_stop._STOP_HELPER_LIMIT if target == "helper" else managed_stop._STOP_DROPIN_LIMIT
+        with unsafe.open("wb") as handle:
+            handle.truncate(limit + 1)
+        refusal = "is too large"
+    before = unsafe.stat()
+
+    script = """
+import sys
+from pathlib import Path
+from exomem import managed_stop
+root = Path(sys.argv[1])
+unit_file = root / 'example.service'
+values = {'FragmentPath': str(unit_file), 'MainPID': 42, 'ControlGroup': '/test', 'ExecStop': []}
+managed_stop.preflight_grace_helper = lambda: None
+managed_stop._systemd_unit = lambda unit: 'loaded'
+managed_stop._unit_property = lambda _unit, _interface, prop: values[prop]
+def unexpected_reload(*args, **kwargs):
+    raise AssertionError('the unsafe file reached daemon reload')
+managed_stop.subprocess.run = unexpected_reload
+try:
+    managed_stop.install_grace_helper(root / 'managed', 'example', unit_file, Path(sys.executable))
+except OSError as error:
+    sys.exit(str(error))
+"""
+    environment = dict(os.environ, PYTHONPATH=str(Path(managed_stop.__file__).resolve().parents[1]))
+    result = subprocess.run([sys.executable, "-c", script, str(tmp_path)], env=environment,
+                            capture_output=True, text=True, timeout=15, check=False)
+    assert result.returncode == 1 and result.stderr.strip() == f"the managed stop {target} {refusal}"
+    after = unsafe.stat()
+    assert (after.st_ino, after.st_mode, after.st_size) == (before.st_ino, before.st_mode, before.st_size)
+    assert untouched.read_bytes() == b"previous bytes"
+
+
+def test_helper_install_restores_exact_previous_bytes_after_reload_failure(tmp_path, monkeypatch):
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    helper = managed / "stop-reservation-helper.py"
+    previous_helper = b"previous helper\x00\xff"
+    helper.write_bytes(previous_helper)
+    unit_file = tmp_path / "example.service"
+    dropin = tmp_path / "example.service.d" / "40-evermatter-stop-reservation.conf"
+    dropin.parent.mkdir()
+    python = Path(sys.executable)
+    arguments = managed_stop._helper_arguments(managed, "example", python)
+    quoted = " ".join(map(managed_stop._systemd_literal, arguments))
+    previous_dropin = f"[Service]\nExecStop=:{quoted}\nTimeoutStopSec=30s\n".encode()
+    dropin.write_bytes(previous_dropin)
+    values = {"FragmentPath": str(unit_file), "MainPID": 42, "ControlGroup": "/test", "ExecStop": [],
+              "TimeoutStopUSec": 30_000_000}
+    monkeypatch.setattr(managed_stop, "preflight_grace_helper", lambda: None)
+    monkeypatch.setattr(managed_stop, "_systemd_unit", lambda _unit: "loaded")
+    monkeypatch.setattr(managed_stop, "_unit_property", lambda _unit, _interface, prop: values[prop])
+    reloads = []
+
+    def reload(command, **_kwargs):
+        reloads.append((helper.read_bytes(), dropin.read_bytes()))
+        if len(reloads) == 1:
+            raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(managed_stop.subprocess, "run", reload)
+    with pytest.raises(subprocess.CalledProcessError):
+        managed_stop.install_grace_helper(managed, "example", unit_file, python, grace=40)
+
+    assert len(reloads) == 2
+    assert reloads[0][0] != previous_helper and reloads[0][1] != previous_dropin
+    assert reloads[1] == (previous_helper, previous_dropin)
+
+
 def test_an_ordinary_stop_helper_needs_no_systemd_lookup(tmp_path, monkeypatch):
     monkeypatch.setenv("MAINPID", "123")
     monkeypatch.setattr(managed_stop, "_busctl", lambda *_args: pytest.fail("ordinary stop contacted systemd"))
@@ -461,6 +544,82 @@ except OSError as error:
         assert result.returncode == 0, result.stderr
     else:
         assert result.returncode == 1 and result.stderr.strip() == refusal
+
+
+@pytest.fixture
+def launcher_unit(tmp_path, monkeypatch):
+    import venv
+
+    install = tmp_path / "launcher"
+    venv.EnvBuilder(with_pip=False).create(install)
+    python = install / "bin" / "python"
+    site_packages = install / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+    package = site_packages / "exomem"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "service_manager.py").write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    unit_file = tmp_path / "example.service"
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    overlay = tmp_path / "worker.env"
+    overlay.touch()
+    argv = [str(python), "-m", "exomem.service_manager", "serve", "--runtime-dir", str(tmp_path)]
+    values = {
+        "FragmentPath": str(unit_file), "ExecStart": [[str(python), argv]], "MainPID": 0,
+        "RootDirectory": "", "RootImage": "", "PAMName": "", "WorkingDirectory": str(cwd),
+        "ControlGroup": managed_stop.control_group(os.getpid()),
+        "EnvironmentFiles": [[str(overlay), False]], "Environment": [], "UnsetEnvironment": [],
+    }
+    monkeypatch.setattr(managed_stop, "_systemd_unit", lambda _unit: "loaded")
+    monkeypatch.setattr(managed_stop, "_unit_property", lambda _unit, _interface, prop: values[prop])
+    monkeypatch.setattr(managed_stop, "_busctl", lambda *_args: [])
+    return (tmp_path, "example", unit_file, python), cwd, overlay, values, argv
+
+
+def test_launcher_preflight_requires_unshadowed_legacy_imports(launcher_unit):
+    args, cwd, overlay, _, argv = launcher_unit
+    managed_stop.verify_unit_launcher(*args, main_pid=0)
+
+    overlay.write_text(f"PYTHONPATH={cwd}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="can redirect launcher imports"):
+        managed_stop.verify_unit_launcher(*args, main_pid=0)
+
+    overlay.write_text("", encoding="utf-8")
+    (cwd / "exomem.py").write_text("raise AssertionError('must never import the shadow')\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="could not verify the installed launcher import"):
+        managed_stop.verify_unit_launcher(*args, main_pid=0)
+
+    argv.insert(1, "-I")
+    overlay.write_text(f"PYTHONPATH={cwd}\n", encoding="utf-8")
+    managed_stop.verify_unit_launcher(*args, main_pid=0)
+
+    argv.insert(2, "-E")
+    with pytest.raises(ValueError, match="does not use the installed launcher"):
+        managed_stop.verify_unit_runtime(*args)
+
+
+def test_launcher_proof_checks_running_environment_and_argv(launcher_unit):
+    args, cwd, _, values, argv = launcher_unit
+    with subprocess.Popen(argv, cwd=cwd, env={"PYTHONPATH": str(cwd)}, stderr=subprocess.PIPE) as running:
+        try:
+            values["MainPID"] = running.pid
+            with pytest.raises(ValueError, match="the running supervisor can redirect launcher imports"):
+                managed_stop.verify_unit_launcher(*args, main_pid=running.pid)
+        finally:
+            running.terminate()
+            running.communicate(timeout=10)
+
+    argv.insert(1, "-I")
+    with subprocess.Popen(argv, cwd=cwd, env={"PYTHONPATH": str(cwd)}, stderr=subprocess.PIPE) as running:
+        try:
+            values["MainPID"] = running.pid
+            managed_stop.verify_unit_launcher(*args, main_pid=running.pid)
+            argv.extend(["--port", "8765"])
+            with pytest.raises(ValueError, match="running supervisor does not match the verified launcher"):
+                managed_stop.verify_unit_launcher(*args, main_pid=running.pid)
+        finally:
+            running.terminate()
+            running.communicate(timeout=10)
 
 
 @pytest.mark.parametrize("worker_overlay", [False, True], ids=["manager-setting", "worker-file"])

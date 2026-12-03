@@ -288,6 +288,13 @@ def launcher_or_active(which, args):
             return 0 if serving(state) and not CONFIG.get("loaded_stop_binding_changed") else 2
         if action == "verify-unit-runtime":
             return 0
+        if action == "verify-unit-launcher":
+            trace("verify launcher import binding")
+            if CONFIG.get("unsafe_launcher_imports") or (
+                state["starts"] and CONFIG.get("replacement_launcher_imports_changed")
+            ):
+                return 2
+            return 0
         if action == "verify-unit-binding":
             trace("verify held cleanup binding" if "--held-cleanup" in values else "verify managed vault binding")
             changed = CONFIG.get("loaded_environment_changed") or (
@@ -391,7 +398,11 @@ def launcher_or_active(which, args):
     if args and args[0].endswith("supervisor-revision.py"):
         environment = dict(os.environ, PYTHONPATH=CONFIG["trees"][which])
         return subprocess.run([sys.executable, *args], env=environment, check=False).returncode
-    if args[:1] == ["-c"] and "importlib.metadata" in args[1]:
+    if args[:1] == ["-I"] and args[1].endswith("supervisor-revision.py"):
+        probe = "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); runpy.run_path(sys.argv.pop(1),run_name='__main__')"
+        return subprocess.run([sys.executable, "-I", "-c", probe, CONFIG["trees"][which], *args[1:]], check=False).returncode
+    version_probe = args[1:] if args[:1] == ["-I"] else args
+    if version_probe[:1] == ["-c"] and "importlib.metadata" in version_probe[1]:
         print(state["launcher_version"] if which == "launcher" else CONFIG["active_version"])
         return 0
     if args[:1] == ["-c"] and "cold_start_window" in args[1]:
@@ -1193,6 +1204,42 @@ def test_resume_rolls_back_from_the_proven_cache_when_its_environment_changes(tm
     assert world.lines("rollback cache ") == [f"rollback cache {original_cache}"] * 2
 
 
+@pytest.mark.parametrize("phase", ["installed", "starting", "failed"])
+def test_resume_starts_a_proven_offline_rollback_without_reinstalling(tmp_path: Path, phase: str) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(
+        protected_stop=True,
+        install_fails=True,
+        kill_after_receipt_phase=None if phase == "failed" else phase,
+        start_fails=phase == "failed",
+    )
+
+    interrupted = world.run("--refresh-launcher")
+    assert interrupted.returncode != 0 and world.stopped()
+    receipt = world.receipt()
+    assert receipt["phase"] == phase and receipt["rollback_install"]["version"] == LAUNCHER_VERSION
+    install_calls = world.lines("uv pip install")
+    start_calls = world.lines("systemctl --user start")
+    world.set(kill_after_receipt_phase=None, start_fails=False, rollback_install_fails=True, cgroup_not_empty=True)
+    resume = ("--refresh-launcher", "--resume-stopped-transition", "--package-version", "0.219.0")
+
+    refused = world.run(*resume)
+    assert refused.returncode != 0 and "could not be proven safe to start" in refused.stderr
+    assert world.report()["unit_state"] == "unknown" and world.receipt() == receipt
+    assert world.lines("systemctl --user start") == start_calls and world.lines("uv pip install") == install_calls
+
+    world.set(cgroup_not_empty=False)
+    resumed = world.run(*resume)
+
+    assert resumed.returncode != 0
+    assert world.report()["step"] == "launcher_install" and world.report()["restored_version"] == LAUNCHER_VERSION
+    assert world.report()["unit_state"] == "serving" and not world.stopped() and world.receipt() is None
+    assert "warm_state" not in world.report()
+    assert world.state()["starts"] == 1 and len(world.lines("protected stop dispatch")) == 1
+    assert world.lines("uv pip install") == install_calls and world.lines("managed operator") == []
+
+
 def test_an_offline_rollback_that_fails_leaves_the_unit_stopped(tmp_path: Path) -> None:
     """With neither release installable, starting the unit would run a broken launcher. Fails when it is started."""
     require_posix_executable_scripts()
@@ -1285,6 +1332,33 @@ def test_live_resume_rechecks_worker_generation_after_verification(tmp_path: Pat
     assert world.receipt() == receipt and not world.stopped()
     assert world.lines("protected cleanup prepare") == [] and len(world.lines("protected stop dispatch")) == 1
     assert world.lines("managed operator") == []
+
+
+def test_refresh_refuses_an_unproved_launcher_import_before_stopping(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(protected_stop=True, unsafe_launcher_imports=True)
+
+    refused = world.run("--refresh-launcher")
+
+    assert refused.returncode != 0 and "imported the installed launcher" in refused.stderr
+    assert not world.stopped() and world.receipt() is None
+    assert world.lines("protected stop dispatch") == [] and _launcher_installs(world) == []
+
+
+def test_live_resume_does_not_accept_a_different_supervisor_import(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(protected_stop=True, kill_before_receipt_phase="accepted")
+    assert world.run("--refresh-launcher").returncode != 0
+    receipt = world.receipt()
+    world.set(kill_before_receipt_phase=None, replacement_launcher_imports_changed=True)
+
+    refused = world.run("--refresh-launcher", "--resume-stopped-transition", "--package-version", "0.219.0")
+
+    assert refused.returncode != 0 and "replacement worker could not be verified" in refused.stderr
+    assert world.receipt() == receipt and not world.stopped()
+    assert len(world.lines("protected stop dispatch")) == 1 and world.lines("managed operator") == []
 
 
 @pytest.mark.parametrize(
@@ -1631,6 +1705,9 @@ def test_reboot_retires_the_stop_while_the_replacement_keeps_serving(tmp_path, i
     if interruption == "starting":
         assert not intent_path.exists() and receipt["phase"] == "starting"
         assert world.state()["launcher_version"] == LAUNCHER_VERSION
+        # Older receipts did not record the successful rollback installation.
+        del receipt["rollback_install"]
+        world.receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
     resumed = world.run(*resume)
     if interruption == "retirement":
         assert resumed.returncode != 0

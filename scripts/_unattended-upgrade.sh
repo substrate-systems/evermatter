@@ -284,7 +284,7 @@ unattended_triggers() {
     serving_python="$(json_get "$STATUS" 'print((s.get("active") or {}).get("python") or "")')" || serving_python=""
     serving_version="$(json_get "$STATUS" 'print((s.get("active") or {}).get("version") or "")')" || serving_version=""
     if [[ -n "$serving_python" && "$serving_python" != "$VENV_PYTHON" ]]; then
-        launcher_version="$(exomem_installed_version "$VENV_PYTHON" || true)"
+        launcher_version="$(exomem_installed_version "$VENV_PYTHON" -I || true)"
         launcher_digest="$(exomem_supervisor_revision "$VENV_PYTHON" || true)"
         serving_digest="$(exomem_supervisor_revision "$serving_python" || true)"
         if [[ -z "$launcher_version" || -z "$launcher_digest" || -z "$serving_digest" ]]; then
@@ -433,7 +433,7 @@ unattended_preconditions() {
     cache_dir="$(uv cache dir 2>/dev/null)" && [[ -n "$cache_dir" && "$cache_dir" != *$'\n'* ]] &&
         UNATT_ROLLBACK_CACHE="$(realpath -m -- "$cache_dir")" \
         || unattended_die unchanged "check UV_CACHE_DIR and rerun the upgrade" "the offline rollback cache could not be resolved"
-    UNATT_ROLLBACK_VERSION="$(exomem_installed_version "$VENV_PYTHON" || true)"
+    UNATT_ROLLBACK_VERSION="$(exomem_installed_version "$VENV_PYTHON" -I || true)"
     if ! { [[ -n "$UNATT_ROLLBACK_VERSION" ]] \
         && uv pip freeze --python "$VENV_PYTHON" >"$freeze" 2>/dev/null \
         && uv venv --python "$VENV_PYTHON" "$UNATT_SCRATCH/rollback-proof" >/dev/null 2>&1 \
@@ -517,6 +517,9 @@ unattended_start_and_verify() {
         unattended_die unknown "check the loaded unit's environment binding" \
             "the installed launcher cannot start with the recorded vault and state root"
     fi
+    unattended_verify_unit_launcher \
+        || unattended_die stopped "restore the loaded unit's Python import settings and resume" \
+            "the loaded unit cannot prove that it will import the installed launcher"
     exomem_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" starting
     UNATT_UNIT_STATE=unknown
@@ -533,6 +536,9 @@ unattended_start_and_verify() {
     unattended_step verify
     status_json="$(unattended_wait_ready_status)" \
         || unattended_die stopped "" "the supervisor did not report phase ready within ${WARM_BUDGET}s of the start"
+    unattended_verify_unit_launcher "$worker" \
+        || unattended_die unknown "check the loaded unit's Python import settings" \
+            "the running supervisor does not prove that it imported the installed launcher"
     UNATT_VERIFIED_WORKER="$(unattended_verify_unit_binding "$worker" "$status_json" "" --worker-generation)" \
         || unattended_die stopped "check the loaded unit's environment binding" \
             "the started launcher and worker do not match the recorded vault and state root"
@@ -543,6 +549,9 @@ unattended_start_and_verify() {
         || unattended_die stopped "" "unauthenticated /mcp on port $PORT answered '$code', not 401"
     [[ -n "$UNATT_VERIFIED_WORKER" && "$(unattended_observe_worker_generation "$worker")" == "$UNATT_VERIFIED_WORKER" ]] \
         || unattended_die unknown "" "the worker changed during startup verification"
+    unattended_verify_unit_launcher "$worker" \
+        || unattended_die unknown "check the loaded unit's Python import settings" \
+            "the supervisor's Python launch changed during startup verification"
     exomem_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" started
     UNATT_UNIT_STATE="serving"
@@ -550,6 +559,11 @@ unattended_start_and_verify() {
 
 unattended_stop_tool() {
     "$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" "$@"
+}
+
+unattended_verify_unit_launcher() {
+    unattended_stop_tool verify-unit-launcher "$RUNTIME_DIR" "$SERVICE_ID" "$UNIT_FILE" "$VENV_PYTHON" \
+        --main-pid "${1:-0}"
 }
 
 unattended_verify_unit_binding() {
@@ -748,6 +762,7 @@ sys.exit(0 if same and s.get("launcher_python") == sys.argv[3] else 1)' \
         "$ACTIVE_PYTHON" "$SERVING_VERSION" "$VENV_PYTHON" || return 1
     supervisor="$(exomem_service_worker_pid "$SERVICE_ID")" || return 1
     [[ "$supervisor" =~ ^[1-9][0-9]*$ ]] || return 1
+    unattended_verify_unit_launcher "$supervisor" || return 1
     generation="$(unattended_verify_unit_binding "$supervisor" "$current" "" --worker-generation)" || return 1
     exomem_assert_listener_owned_by_worker "$PORT" "$supervisor" 1 || return 1
     health="$(curl -fsS --max-time 10 "http://127.0.0.1:$PORT/health" 2>/dev/null)" || return 1
@@ -757,7 +772,8 @@ sys.exit(0 if same and s.get("launcher_python") == sys.argv[3] else 1)' \
     [[ "$(unattended_mcp_status)" == 401 ]] || return 1
     unattended_stop_tool verify-unit-replacement "$RUNTIME_DIR" "$SERVICE_ID" "$UNIT_FILE" "$VENV_PYTHON" "$replacement" \
         || return 1
-    [[ -n "$generation" && "$(unattended_observe_worker_generation "$supervisor")" == "$generation" ]]
+    [[ -n "$generation" && "$(unattended_observe_worker_generation "$supervisor")" == "$generation" ]] \
+        && unattended_verify_unit_launcher "$supervisor"
 }
 
 unattended_supersede_ready_replacement() {
@@ -767,13 +783,14 @@ unattended_supersede_ready_replacement() {
     unattended_finish_superseded_stop
 }
 
-unattended_record_forward_install() {
-    local digest
+unattended_record_launcher_install() {
+    local proof="$1" version="$2" digest active_version=()
     digest="$(exomem_supervisor_revision "$VENV_PYTHON")" || return 1
+    [[ "$proof" != --rollback-install ]] || active_version+=("$SERVING_VERSION")
     "$VENV_PYTHON" "$EXOMEM_TRANSITION_RECEIPT_TOOL" phase \
         --path "$TRANSITION_RECEIPT" --service-id "$SERVICE_ID" --binding-path "$BINDING_PATH" \
         --state-root "$MANAGED_STATE_ROOT" --vault "$VAULT" --target-port "$PORT" --phase installed \
-        --clear-cleanup-stop --forward-install "$VENV_PYTHON" "$ACTIVE_PYTHON" "$SERVING_VERSION" "$digest"
+        --clear-cleanup-stop "$proof" "$VENV_PYTHON" "$ACTIVE_PYTHON" "$version" "$digest" "${active_version[@]}"
 }
 
 unattended_assert_incomplete_start_stopped() {
@@ -824,6 +841,7 @@ unattended_cleanup_failed_refresh() {
         UNATT_UNIT_STATE=serving
     fi
     [[ -n "$UNATT_VERIFIED_WORKER" && "$generation" == "$UNATT_VERIFIED_WORKER" ]] || return 1
+    unattended_verify_unit_launcher "$observed" || return 1
     [[ "$("$ACTIVE_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" capability)" == supported ]] || return 1
     group="$(systemctl --user show "$SERVICE_ID" --property ControlGroup --value)" || return 1
     exomem_cgroup_is_usable "$group" || return 1
@@ -861,18 +879,19 @@ unattended_cleanup_failed_refresh() {
     esac
 }
 
-unattended_resume_forward_install() {
-    local receipt="$1" phase="$2" unit_state=unknown version digest
+unattended_resume_launcher_install() {
+    local receipt="$1" phase="$2" install_proof="$3" unit_state=unknown version digest
     exomem_service_is_stopped "$SERVICE_ID" && unit_state=stopped
     unattended_step resume:installed
-    if ! version="$(exomem_installed_version "$VENV_PYTHON")" \
+    if ! version="$(exomem_installed_version "$VENV_PYTHON" -I)" \
         || ! digest="$(exomem_supervisor_revision "$VENV_PYTHON")" \
         || ! json_get "$receipt" '
-proof = s["forward_install"]
-same = proof["version"] == sys.argv[3] == sys.argv[4] and s["port"] == s["target_port"]
+proof = s[sys.argv[6]]
+same = proof["version"] == sys.argv[4] and s["port"] == s["target_port"]
+same = same and proof.get("active_version", proof["version"]) == sys.argv[3]
 same = same and proof["python"] == sys.argv[1] and proof["active_python"] == sys.argv[2]
 sys.exit(0 if same and proof["digest"] == sys.argv[5] else 1)' \
-            "$VENV_PYTHON" "$ACTIVE_PYTHON" "$SERVING_VERSION" "$version" "$digest"; then
+            "$VENV_PYTHON" "$ACTIVE_PYTHON" "$SERVING_VERSION" "$version" "$digest" "$install_proof"; then
         unattended_die "$unit_state" "restore the recorded launcher and retry: $(unattended_resume_command)" \
             "the installed launcher could not be verified against the receipt"
     fi
@@ -880,9 +899,9 @@ sys.exit(0 if same and proof["digest"] == sys.argv[5] else 1)' \
         UNATT_ROLLBACK_VERSION="$(sed -n '1s/^# launcher-version: //p' "$ROLLBACK_SET")"
     fi
     if [[ "$unit_state" == stopped ]]; then
-        if [[ "$phase" == starting || "$phase" == started ]]; then
+        if [[ "$install_proof" == rollback_install || "$phase" == starting || "$phase" == started ]]; then
             unattended_assert_incomplete_start_stopped "$receipt" \
-                || unattended_die stopped "inspect the unit and retry: $(unattended_resume_command)" \
+                || unattended_die unknown "inspect the unit and retry: $(unattended_resume_command)" \
                     "the installed launcher could not be proven safe to start"
         else
             exomem_assert_stopped_resume_authority "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
@@ -900,7 +919,22 @@ sys.exit(0 if same and proof["digest"] == sys.argv[5] else 1)' \
         unattended_verify_ready_replacement \
             || unattended_die unknown "retry: $(unattended_resume_command)" "the replacement worker could not be verified"
     fi
+    if [[ "$install_proof" == rollback_install ]]; then
+        UNATT_RESTORED_VERSION="$version"
+        unattended_finish_rollback_refresh
+    fi
     unattended_finish_installed_refresh
+}
+
+unattended_finish_rollback_refresh() {
+    exomem_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+        "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" accepted
+    exomem_clear_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+        "$MANAGED_STATE_ROOT" "$VAULT" "$PORT"
+    UNATT_RECEIPT_OPEN=0
+    UNATT_STEP="launcher_install"
+    unattended_die serving "read the install error in the journal (journalctl --user -u $(unattended_unit_name)), then run again" \
+        "the launcher install of $SERVING_VERSION failed; the launcher is restored to $UNATT_RESTORED_VERSION and serving"
 }
 
 unattended_resume_unit_stop() {
@@ -1007,7 +1041,7 @@ unattended_resume_cleanup_stop() {
 
 # D5: the maintenance. $1 is `fresh` after the preconditions, or `resume` for a stop an earlier run made.
 unattended_maintenance() {
-    local mode="$1" group captured installed current receipt receipt_phase forward_install captured_boot
+    local mode="$1" group captured installed current receipt receipt_phase install_proof captured_boot
     local retired=0 stop_status=0 preparation=0 unproven=stopped
     unattended_lock_operator || unattended_die unchanged "retry after the other managed operation finishes" \
         "another managed operator holds the unit binding"
@@ -1035,6 +1069,9 @@ sys.exit(0 if ready and same else 1)' "$ACTIVE_PYTHON" "$SERVING_VERSION" \
         unattended_verify_unit_binding "$UNATT_MAIN_PID" "$current" \
             || unattended_die unchanged "check the loaded unit and rerun the backup" \
                 "the running service no longer matches the backed-up vault binding"
+        unattended_verify_unit_launcher "$UNATT_MAIN_PID" \
+            || unattended_die unchanged "restore the loaded unit's Python import settings and retry" \
+                "the running supervisor does not prove that it imported the installed launcher"
         # The cgroup proves the stop afterwards, and it is gone by then. A value that cannot prove it stops nothing.
         unattended_step precondition:control_group
         group="$(systemctl --user show "$SERVICE_ID" --property ControlGroup --value 2>/dev/null || true)"
@@ -1115,10 +1152,11 @@ sys.exit(0 if ready and same else 1)' "$ACTIVE_PYTHON" "$SERVING_VERSION" \
             [[ "$UNATT_STOP_SUPERSEDED" == 0 ]] || return 0
         fi
         receipt="$(unattended_read_receipt)" || receipt='{}'
-        read -r receipt_phase forward_install captured_boot \
-            < <(json_get "$receipt" 'print(s.get("phase", "missing"), "forward_install" in s, s.get("captured_boot", ""))')
-        if [[ "$forward_install" == True ]]; then
-            unattended_resume_forward_install "$receipt" "$receipt_phase"
+        read -r receipt_phase install_proof captured_boot < <(json_get "$receipt" '
+proof = next((name for name in ("forward_install", "rollback_install") if name in s), "none")
+print(s.get("phase", "missing"), proof, s.get("captured_boot", ""))')
+        if [[ "$install_proof" != none ]]; then
+            unattended_resume_launcher_install "$receipt" "$receipt_phase" "$install_proof"
             return
         fi
         if [[ "$receipt_phase" == superseded ]]; then
@@ -1159,9 +1197,9 @@ sys.exit(0 if ready and same else 1)' "$ACTIVE_PYTHON" "$SERVING_VERSION" \
     unattended_step launcher_install
     echo "Installing $LAUNCHER_REQUIREMENT into the stopped launcher..."
     if uv pip install --refresh-package exomem --python "$VENV_PYTHON" "$LAUNCHER_REQUIREMENT" --compile-bytecode \
-        && installed="$(exomem_installed_version "$VENV_PYTHON" || true)" \
+        && installed="$(exomem_installed_version "$VENV_PYTHON" -I || true)" \
         && exomem_assert_install_applied "$LAUNCHER_REQUIREMENT" "$UNATT_ROLLBACK_VERSION" "$installed" "$SERVING_VERSION"; then
-        unattended_record_forward_install \
+        unattended_record_launcher_install --forward-install "$installed" \
             || unattended_die stopped "" "the installed launcher's identity could not be recorded"
         unattended_start_and_verify
     else
@@ -1175,16 +1213,13 @@ sys.exit(0 if ready and same else 1)' "$ACTIVE_PYTHON" "$SERVING_VERSION" \
         ) >/dev/null \
             || unattended_die stopped "read the install error in the journal (journalctl --user -u $(unattended_unit_name)); when the package index or the uv cache answers again, run: $(unattended_resume_command). Or restore the launcher by hand from $ROLLBACK_SET, as docs/managed-service-upgrades.md describes" \
                 "the launcher install failed and the offline reinstall of ${UNATT_ROLLBACK_VERSION:-the recorded set} failed too"
-        UNATT_RESTORED_VERSION="$(exomem_installed_version "$VENV_PYTHON" || true)"
+        UNATT_RESTORED_VERSION="$(exomem_installed_version "$VENV_PYTHON" -I || true)"
+        [[ -n "$UNATT_RESTORED_VERSION" && "$UNATT_RESTORED_VERSION" == "$UNATT_ROLLBACK_VERSION" ]] \
+            || unattended_die stopped "restore the recorded launcher and resume" "the restored launcher version could not be verified"
+        unattended_record_launcher_install --rollback-install "$UNATT_RESTORED_VERSION" \
+            || unattended_die stopped "" "the restored launcher's identity could not be recorded"
         unattended_start_and_verify
-        exomem_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
-            "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" accepted
-        exomem_clear_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
-            "$MANAGED_STATE_ROOT" "$VAULT" "$PORT"
-        UNATT_RECEIPT_OPEN=0
-        UNATT_STEP="launcher_install"
-        unattended_die serving "read the install error in the journal (journalctl --user -u $(unattended_unit_name)), then run again" \
-            "the launcher install of $SERVING_VERSION failed; the launcher is restored to ${UNATT_RESTORED_VERSION:-$UNATT_ROLLBACK_VERSION} and serving"
+        unattended_finish_rollback_refresh
     fi
     exomem_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" accepted

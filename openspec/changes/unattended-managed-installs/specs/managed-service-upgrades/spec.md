@@ -139,14 +139,18 @@ The managed operator SHALL verify support before a protected stop. A handoff or 
 
 - **WHEN** a managed handoff has a proved serving vault and state directory
 - **THEN** the supervisor verifies the replacement's placement before it stops the serving worker
-- **AND** explicit resume preserves that placement
+- **AND** the offline migrator and held-upload cleanup verify that placement before entering maintenance
+- **AND** explicit resume, cold start and automatic restart verify that placement before opening state
 
 #### Scenario: An installed launcher is interrupted during startup
 
-- **WHEN** an explicit resume finds a verified forward-install receipt
+- **WHEN** an explicit resume finds a verified forward install or offline rollback in the receipt
 - **THEN** the launcher resumes after proving a safe start or verifies its already-serving replacement
+- **AND** verification binds the loaded command and live process to the verified launcher package
 - **AND** before opening state, the worker verifies its effective placement against the launcher receipt
-- **AND** it proceeds through warm-up without repeating the verified install
+- **AND** resume uses the verified install without repeating it
+- **AND** a forward install proceeds through warm-up
+- **AND** a verified offline rollback confirms the previous release serves and reports the failed refresh
 
 #### Scenario: The target cannot recover deferred search repair
 

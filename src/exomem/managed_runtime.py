@@ -76,7 +76,8 @@ def runtime_dir(unit: Path | None = None) -> Path | None:
             continue
         try:
             words = shlex.split(line.partition("=")[2])
-            if words[1:4] != ["-m", "exomem.service_manager", "serve"]:
+            module_arg = 2 if words[1:2] == ["-I"] else 1
+            if words[module_arg:module_arg + 3] != ["-m", "exomem.service_manager", "serve"]:
                 continue
             found = Path(words[words.index("--runtime-dir") + 1])
         except (ValueError, IndexError):

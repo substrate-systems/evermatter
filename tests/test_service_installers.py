@@ -1263,7 +1263,7 @@ def test_seamless_bootstrap_keeps_installed_environment_authoritative(tmp_path: 
     assert service_env.read_bytes() == original
     unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "exomem.service"
     unit_text = unit.read_text(encoding="utf-8")
-    assert "-m exomem.service_manager serve" in unit_text
+    assert "-I -m exomem.service_manager serve" in unit_text
     assert "KillMode=control-group" in unit_text
     assert "SendSIGKILL=yes" in unit_text
     assert "TimeoutStopSec=30" in unit_text
@@ -1340,7 +1340,7 @@ def test_failed_seamless_bootstrap_resumes_only_with_stopped_receipt(tmp_path: P
     failed = subprocess.run(command, cwd=ROOT, env=env, text=True, capture_output=True, check=False)
     assert failed.returncode != 0
     unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "exomem.service"
-    assert "-m exomem.service_manager serve" in unit.read_text(encoding="utf-8")
+    assert "-I -m exomem.service_manager serve" in unit.read_text(encoding="utf-8")
     assert Path(env["FAKE_SERVICE_STATE_FILE"]).read_text(encoding="ascii").strip() == "inactive"
     assert service_env.read_bytes() == original
     runtime = service_root / "managed"
@@ -1701,10 +1701,14 @@ def test_a_managed_resume_finishes_the_post_switch_steps_once(tmp_path: Path) ->
     assert "Managed serving version: 0.80.0" in result.stdout
 
 
-def test_managed_runtime_dir_decodes_unit_quoting(tmp_path: Path) -> None:
+@pytest.mark.parametrize("isolation_flag", ["", "-I "])
+def test_managed_runtime_dir_decodes_unit_quoting(tmp_path: Path, isolation_flag: str) -> None:
+    from exomem import managed_runtime
+
     unit = tmp_path / "exomem.service"
     unit.write_text(
-        'ExecStart="/venv/bin/python" -m exomem.service_manager serve --runtime-dir "/tmp/a\\"b/managed"\n',
+        f'ExecStart="/venv/bin/python" {isolation_flag}-m exomem.service_manager serve '
+        '--runtime-dir "/tmp/a\\"b/managed"\n',
         encoding="utf-8",
     )
     result = subprocess.run(
@@ -1715,6 +1719,7 @@ def test_managed_runtime_dir_decodes_unit_quoting(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == '/tmp/a"b/managed'
+    assert managed_runtime.runtime_dir(unit) == Path('/tmp/a"b/managed')
 
 
 def test_stopped_existing_install_requires_the_exact_failed_transition_receipt(

@@ -70,6 +70,15 @@ def resolve_managed_placement() -> tuple[Path, Path]:
     return resolve_vault().resolve(), state_paths.state_store_root().resolve()
 
 
+def checked_managed_placement(paths: tuple[Path, Path], expected: str | None, *, before: str) -> str:
+    from . import managed_stop
+
+    placement = managed_stop.worker_placement(*paths)
+    if expected is not None and placement != expected:
+        raise ValueError(f"managed replacement placement changed before {before}")
+    return placement
+
+
 def initialize_runtime(
     *, load_dotenv_func: Callable[..., object], managed_socket: Path | None = None,
 ) -> ServerRuntime:
@@ -94,10 +103,8 @@ def initialize_runtime(
         refresh_placement = managed_runtime.launcher_expected_placement(managed_socket.parent)
         if refresh_placement is not None and launch_placement != refresh_placement:
             raise ValueError("managed launcher recovery uses a different vault or state directory")
-        placement = managed_stop.worker_placement(*launch_placement)
         expected = os.environ.pop(managed_stop.EXPECTED_PLACEMENT_ENV, None)
-        if expected is not None and placement != expected:
-            raise ValueError("managed replacement placement changed before startup")
+        placement = checked_managed_placement(launch_placement, expected, before="startup")
 
     if cloud_cell.cloud_mode_enabled():
         # A cloud cell reads no `.env` file: configuration comes only from the

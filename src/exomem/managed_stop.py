@@ -27,6 +27,9 @@ EXPECTED_PLACEMENT_ENV = "EXOMEM_MANAGED_EXPECTED_PLACEMENT"
 PROTOCOL = 1
 _RECORD_LIMIT = 16384
 _ENVIRONMENT_FILE_LIMIT = 1024 * 1024
+_STOP_HELPER_LIMIT = 1024 * 1024
+_STOP_DROPIN_LIMIT = 64 * 1024
+_SUPERVISOR_PROC_LIMIT = 2 * 1024 * 1024
 _BUSCTL_TIMEOUT_SECONDS = 5
 # The stop helper looks up the unit, PID and control group. Reserve one more second for local setup.
 _STOP_HELPER_SETUP_SECONDS = 3 * _BUSCTL_TIMEOUT_SECONDS + 1
@@ -258,7 +261,7 @@ def _prepare_stop(
         raise ValueError("the serving worker changed before stop reservation")
     helper_sha256 = None
     if unit is not None:
-        helper_sha256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        helper_sha256 = hashlib.sha256(_read_stop_helper_source()).hexdigest()
         if _installed_helper_digest(directory) != helper_sha256:
             raise ValueError("the installed stop helper differs from the verified launcher helper")
     intent = StopIntent(
@@ -704,25 +707,33 @@ def unit_environment_files(unit_path: str) -> list[tuple[Path, bool]]:
     return files
 
 
-def read_environment_file(path: Path) -> str:
-    """Read a bounded UTF-8 environment file from one checked regular descriptor."""
-    # Unit paths can name symlinks. Nonblocking open and fstat check the target actually opened.
+def _read_bounded_regular_file(path: Path, limit: int, label: str, *, follow_symlinks: bool = False) -> bytes:
+    # Nonblocking open and fstat check the target actually opened before reading any bytes.
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    if not follow_symlinks:
+        flags |= os.O_NOFOLLOW
     try:
         descriptor = os.open(path, flags)
     except FileNotFoundError:
-        raise FileNotFoundError("the managed EnvironmentFile is missing") from None
+        raise FileNotFoundError(f"{label} is missing") from None
     except OSError:
-        raise OSError("the managed EnvironmentFile could not be opened") from None
+        raise OSError(f"{label} could not be opened") from None
     with os.fdopen(descriptor, "rb") as handle:
         info = os.fstat(handle.fileno())
         if not stat.S_ISREG(info.st_mode):
-            raise OSError("the managed EnvironmentFile must be a regular file")
-        if info.st_size > _ENVIRONMENT_FILE_LIMIT:
-            raise OSError("the managed EnvironmentFile is too large")
-        raw = handle.read(_ENVIRONMENT_FILE_LIMIT + 1)
-    if len(raw) > _ENVIRONMENT_FILE_LIMIT:
-        raise OSError("the managed EnvironmentFile is too large")
+            raise OSError(f"{label} must be a regular file")
+        if info.st_size > limit:
+            raise OSError(f"{label} is too large")
+        raw = handle.read(limit + 1)
+    if len(raw) > limit:
+        raise OSError(f"{label} is too large")
+    return raw
+
+
+def read_environment_file(path: Path) -> str:
+    """Read a bounded UTF-8 environment file from one checked regular descriptor."""
+    raw = _read_bounded_regular_file(path, _ENVIRONMENT_FILE_LIMIT, "the managed EnvironmentFile",
+                                     follow_symlinks=True)
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -802,7 +813,7 @@ def dispatch_unit_stop(directory: Path, intent: StopIntent, *, resume: bool, obs
         if intent.exact_worker and not _still_serving(intent):
             raise ValueError("the replacement worker changed before cleanup stop dispatch")
         _verify_unit_stop_timeout(stop_timeout, grace)
-        expected = intent.helper_sha256 or hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        expected = intent.helper_sha256 or hashlib.sha256(_read_stop_helper_source()).hexdigest()
         if _installed_helper_digest(directory) != expected:
             raise ValueError("the installed stop helper changed before dispatch")
         if not _request_unit_stop(unit):
@@ -830,20 +841,30 @@ def _unit_option(arguments: list[str], name: str) -> str:
     return values[0]
 
 
-def verify_unit_runtime(directory: Path, unit: str, unit_file: Path, python: Path, *, port: int | None = None) -> str:
+def _verified_unit_runtime(
+    directory: Path, unit: str, unit_file: Path, python: Path, *, port: int | None = None,
+) -> tuple[str, list[str], bool]:
     unit_path = _systemd_unit(_unit_name(unit))
     fragment = _unit_property(unit_path, "Unit", "FragmentPath")
     commands = _unit_property(unit_path, "Service", "ExecStart")
     if Path(fragment).resolve() != unit_file.resolve() or len(commands) != 1:
         raise ValueError("the loaded unit does not match the managed definition")
     executable, arguments = commands[0][:2]
-    if executable != str(python) or arguments[1:4] != ["-m", "exomem.service_manager", "serve"]:
+    isolated = arguments[1:2] == ["-I"]
+    start = 2 if isolated else 1
+    if (executable != str(python) or arguments[:1] != [executable]
+            or arguments[start:start + 3] != ["-m", "exomem.service_manager", "serve"]):
         raise ValueError("the loaded unit does not use the installed launcher")
     runtime = Path(_unit_option(arguments, "--runtime-dir"))
     if not runtime.is_absolute() or runtime.resolve() != directory.resolve():
         raise ValueError("the loaded unit uses a different managed runtime")
     if port is not None and int(_unit_option(arguments, "--port")) != port:
         raise ValueError("the loaded unit uses a different listener port")
+    return unit_path, arguments, isolated
+
+
+def verify_unit_runtime(directory: Path, unit: str, unit_file: Path, python: Path, *, port: int | None = None) -> str:
+    unit_path, _, _ = _verified_unit_runtime(directory, unit, unit_file, python, port=port)
     return unit_path
 
 
@@ -915,6 +936,134 @@ def _matches_placement(actual: dict[str, str], expected: dict[str, Path]) -> boo
                for key, path in expected.items())
 
 
+def _literal_unit_environment_files(unit_path: str) -> list[tuple[Path, bool]]:
+    files = unit_environment_files(unit_path)
+    # D-Bus provides configured names before systemd applies POSIX globbing and escapes.
+    if any(any(character in os.fspath(path) for character in "*?[\\") for path, _ in files):
+        raise ValueError("replace EnvironmentFile= patterns with explicit absolute paths before refreshing the launcher")
+    return files
+
+
+def _loaded_unit_settings(
+    unit_path: str, files: list[tuple[Path, bool]], names: set[str], *, observe_file: Callable[[str], None] | None = None,
+) -> dict[str, str]:
+    effective = {}
+    inherited = _busctl("get-property", _SYSTEMD, "/org/freedesktop/systemd1", f"{_SYSTEMD}.Manager", "Environment")
+    for assignments in (inherited, _unit_property(unit_path, "Service", "Environment")):
+        for entry in assignments:
+            name, separator, value = entry.partition("=")
+            if separator and name in names:
+                effective[name] = value
+    # systemd applies its environment file after inline settings and removes unsets last.
+    for path, optional in files:
+        if not optional or path.is_file():
+            text = read_environment_file(path).replace("\r\n", "\n")
+            effective.update(_file_placement(text, names))
+            if observe_file is not None:
+                observe_file(text)
+    for entry in _unit_property(unit_path, "Service", "UnsetEnvironment"):
+        name, separator, value = entry.partition("=")
+        if name in effective and (not separator or value == effective[name]):
+            del effective[name]
+    return effective
+
+
+# These are native loader inputs and CPython startup settings that can redirect code loading.
+_LOADER_SETTINGS = frozenset({"LD_AUDIT", "LD_LIBRARY_PATH", "LD_PRELOAD"})
+_PYTHON_IMPORT_SETTINGS = frozenset({
+    "PYTHONEXECUTABLE", "PYTHONHOME", "PYTHONPATH", "PYTHONPLATLIBDIR", "PYTHONPYCACHEPREFIX",
+    "PYTHONUSERBASE", "__PYVENV_LAUNCHER__",
+})
+
+_LAUNCHER_MODULE_PROBE = """
+import json
+import site
+import sys
+from importlib.machinery import PathFinder
+from pathlib import Path
+
+prefix = Path(sys.prefix).resolve()
+package = PathFinder.find_spec('exomem')
+if prefix == Path(sys.base_prefix).resolve() or package is None or package.submodule_search_locations is None:
+    sys.exit(2)
+module = PathFinder.find_spec('exomem.service_manager', package.submodule_search_locations)
+if module is None or module.origin is None:
+    sys.exit(2)
+source = Path(module.origin).resolve(strict=True)
+if not source.is_file() or not source.is_relative_to(prefix):
+    sys.exit(2)
+if sys.argv[1] and (site.PREFIXES != [sys.prefix] or PathFinder.find_spec('exomem', [sys.argv[1]]) is not None):
+    sys.exit(2)
+print(json.dumps(str(source)))
+"""
+
+
+def verify_unit_launcher(directory: Path, unit: str, unit_file: Path, python: Path, *, main_pid: int) -> None:
+    """Verify the installed supervisor import and, after launch, the same running process."""
+    unit_path, arguments, isolated = _verified_unit_runtime(directory, unit, unit_file, python)
+    if main_pid < 0 or _unit_property(unit_path, "Service", "MainPID") != main_pid:
+        raise ValueError("the unit's main process changed before its launcher was verified")
+    if any(_unit_property(unit_path, "Service", name) for name in ("RootDirectory", "RootImage", "PAMName")):
+        raise ValueError("the loaded unit uses an unsupported launcher environment")
+
+    names = set(_LOADER_SETTINGS if isolated else _LOADER_SETTINGS | _PYTHON_IMPORT_SETTINGS)
+    files = _literal_unit_environment_files(unit_path)
+    if any(_loaded_unit_settings(unit_path, files, names).values()):
+        raise ValueError("the loaded unit can redirect launcher imports")
+
+    cwd = ""
+    if not isolated:
+        working_directory = Path(_unit_property(unit_path, "Service", "WorkingDirectory"))
+        if not working_directory.is_absolute() or not working_directory.is_dir():
+            raise ValueError("the legacy launcher needs a verifiable working directory")
+        cwd = str(working_directory.resolve())
+
+    mismatch = "the running supervisor does not match the verified launcher"
+    proc = Path(f"/proc/{main_pid}")
+    try:
+        started = process_start(main_pid) if main_pid else None
+    except OSError:
+        raise ValueError(mismatch) from None
+    result = subprocess.run([str(python), "-I", "-c", _LAUNCHER_MODULE_PROBE, cwd],
+                            capture_output=True, text=True, timeout=5, cwd="/", env={})
+    try:
+        module = Path(json.loads(result.stdout))
+        if result.returncode or not module.is_absolute():
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError("could not verify the installed launcher import") from None
+
+    if main_pid:
+        try:
+            group = _unit_property(unit_path, "Service", "ControlGroup")
+            if not group or control_group(main_pid) != group or not (proc / "exe").samefile(python):
+                raise ValueError(mismatch)
+            label = "the running supervisor's process record"
+            actual = _read_bounded_regular_file(proc / "cmdline", _SUPERVISOR_PROC_LIMIT, label)
+            if actual != b"\0".join(map(os.fsencode, arguments)) + b"\0":
+                raise ValueError(mismatch)
+            raw = _read_bounded_regular_file(proc / "environ", _SUPERVISOR_PROC_LIMIT, label)
+            for entry in raw.split(b"\0"):
+                name, separator, value = entry.partition(b"=")
+                if separator and value and os.fsdecode(name) in names:
+                    raise ValueError("the running supervisor can redirect launcher imports")
+            if (not (proc / "root" / module.relative_to("/")).samefile(module)
+                    or (cwd and not (proc / "cwd").samefile(cwd))):
+                raise ValueError(mismatch)
+        except OSError:
+            raise ValueError(mismatch) from None
+
+    current_unit, current_arguments, _ = _verified_unit_runtime(directory, unit, unit_file, python)
+    if (current_unit != unit_path or current_arguments != arguments
+            or _unit_property(unit_path, "Service", "MainPID") != main_pid):
+        raise ValueError("the unit changed during launcher verification")
+    try:
+        if main_pid and process_start(main_pid) != started:
+            raise ValueError(mismatch)
+    except OSError:
+        raise ValueError(mismatch) from None
+
+
 def verify_unit_binding(
     directory: Path, unit: str, unit_file: Path, python: Path, binding: Path, vault: Path, state_root: Path,
     *, main_pid: int = 0, worker_pid: int = 0, port: int | None = None, held_cleanup: str | None = None,
@@ -925,33 +1074,18 @@ def verify_unit_binding(
     from exomem.state_paths import ENV_HOSTED_STATE_ROOT, ENV_STATE_ROOT
 
     unit_path = verify_unit_runtime(directory, unit, unit_file, python, port=port)
-    files = unit_environment_files(unit_path)
-    # D-Bus provides configured names before systemd applies POSIX globbing and escapes.
-    if any(any(character in os.fspath(path) for character in "*?[\\") for path, _ in files):
-        raise ValueError("replace EnvironmentFile= patterns with explicit absolute paths before refreshing the launcher")
+    files = _literal_unit_environment_files(unit_path)
     if not binding.is_file() or binding.resolve() not in {path.resolve() for path, _ in files}:
         raise ValueError("the loaded unit uses a different environment file")
     aliases = _placement_names()
     expected = dict(zip(_PLACEMENTS, (vault.resolve(), state_root.resolve()), strict=True))
-    effective = {}
     child_files = []
-    inherited = _busctl("get-property", _SYSTEMD, "/org/freedesktop/systemd1", f"{_SYSTEMD}.Manager", "Environment")
-    for assignments in (inherited, _unit_property(unit_path, "Service", "Environment")):
-        for entry in assignments:
-            name, separator, value = entry.partition("=")
-            if separator and name in aliases:
-                effective[name] = value
-    # systemd applies its environment file after inline settings and removes unsets last.
-    for path, optional in files:
-        if not optional or path.is_file():
-            text = read_environment_file(path).replace("\r\n", "\n")
-            effective.update(_file_placement(text, aliases))
-            parsed = WorkerRuntime._parse_environment(text)
-            child_files.append({name: value for name, value in parsed.items() if name in aliases})
-    for entry in _unit_property(unit_path, "Service", "UnsetEnvironment"):
-        name, separator, value = entry.partition("=")
-        if name in effective and (not separator or value == effective[name]):
-            del effective[name]
+
+    def observe_file(text: str) -> None:
+        parsed = WorkerRuntime._parse_environment(text)
+        child_files.append({name: value for name, value in parsed.items() if name in aliases})
+
+    effective = _loaded_unit_settings(unit_path, files, aliases, observe_file=observe_file)
     loaded = canonical_settings(effective, source="the loaded unit environment")
     if not _matches_placement(loaded, expected):
         raise ValueError("the loaded unit uses a different vault or state root")
@@ -1024,6 +1158,11 @@ def _helper_arguments(directory: Path, unit: str, python: Path) -> list[str]:
     return [str(python), "-I", str(directory / "stop-reservation-helper.py"), "grace", str(directory), unit]
 
 
+def _read_stop_helper_source() -> bytes:
+    return _read_bounded_regular_file(Path(__file__), _STOP_HELPER_LIMIT, "the managed stop helper source",
+                                      follow_symlinks=True)
+
+
 def _installed_helper_digest(directory: Path) -> str:
     helper = directory / "stop-reservation-helper.py"
     descriptor = os.open(helper, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -1031,9 +1170,8 @@ def _installed_helper_digest(directory: Path) -> str:
         info = os.fstat(source.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError("the installed stop helper must be a private regular file")
-        limit = 1_048_576
-        contents = source.read(limit + 1)
-        if len(contents) > limit:
+        contents = source.read(_STOP_HELPER_LIMIT + 1)
+        if len(contents) > _STOP_HELPER_LIMIT:
             raise ValueError("the installed stop helper is too large")
         return hashlib.sha256(contents).hexdigest()
 
@@ -1109,6 +1247,13 @@ def preflight_grace_helper() -> None:
     os.close(open_fd(os.getpid()))
 
 
+def _read_previous_installation(path: Path, limit: int, label: str) -> bytes | None:
+    try:
+        return _read_bounded_regular_file(path, limit, label)
+    except FileNotFoundError:
+        return None
+
+
 def install_grace_helper(directory: Path, unit: str, unit_file: Path, python: Path, *, grace: int | None = None) -> None:
     """Install the one managed drop-in and verify it through the loaded unit."""
     helper = directory / "stop-reservation-helper.py"
@@ -1129,13 +1274,13 @@ def install_grace_helper(directory: Path, unit: str, unit_file: Path, python: Pa
     if existing and (len(existing) != 1 or existing[0][:2] != [str(python), arguments]):
         raise ValueError("the unit already defines a different ExecStop command")
 
-    source = Path(__file__).read_bytes()
+    source = _read_stop_helper_source()
     quoted = " ".join(map(_systemd_literal, arguments))
     exec_config = f"[Service]\nExecStop=:{quoted}\n".encode()
     if helper.is_symlink() or dropin.is_symlink() or dropin.parent.is_symlink():
         raise ValueError("the managed stop helper and drop-in must use local files")
-    old_helper = helper.read_bytes() if helper.exists() else None
-    old_dropin = dropin.read_bytes() if dropin.exists() else None
+    old_helper = _read_previous_installation(helper, _STOP_HELPER_LIMIT, "the managed stop helper")
+    old_dropin = _read_previous_installation(dropin, _STOP_DROPIN_LIMIT, "the managed stop drop-in")
     config = old_dropin if old_dropin is not None else exec_config
     previous_timeout = 0
     if config != exec_config:
@@ -1203,7 +1348,8 @@ def main(argv: list[str]) -> int:
     binding_digest.add_argument("state_root", type=Path)
     binding_digest.add_argument("vault", type=Path)
     binding_digest.add_argument("port", type=int)
-    for name in ("install-helper", "verify-unit-runtime", "verify-unit-stop", "verify-unit-replacement", "verify-unit-binding"):
+    for name in ("install-helper", "verify-unit-runtime", "verify-unit-stop", "verify-unit-replacement",
+                 "verify-unit-binding", "verify-unit-launcher"):
         bridge = commands.add_parser(name)
         bridge.add_argument("directory", type=Path)
         bridge.add_argument("unit")
@@ -1215,6 +1361,8 @@ def main(argv: list[str]) -> int:
             bridge.add_argument("--prior-boot", action="store_true")
         if name == "verify-unit-replacement":
             bridge.add_argument("worker_pid", type=int)
+        if name == "verify-unit-launcher":
+            bridge.add_argument("--main-pid", type=int, required=True)
         if name == "verify-unit-binding":
             bridge.add_argument("binding", type=Path)
             bridge.add_argument("vault", type=Path)
@@ -1275,6 +1423,9 @@ def main(argv: list[str]) -> int:
             return 0
         if args.command == "verify-unit-runtime":
             verify_unit_runtime(args.directory, args.unit, args.unit_file, args.python)
+            return 0
+        if args.command == "verify-unit-launcher":
+            verify_unit_launcher(args.directory, args.unit, args.unit_file, args.python, main_pid=args.main_pid)
             return 0
         if args.command == "verify-unit-stop":
             verify_unit_stop(args.directory, args.unit, args.unit_file, args.python, prior_boot=args.prior_boot)
