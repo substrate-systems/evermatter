@@ -484,7 +484,8 @@ class ReadCheckpoint:
 
     def __init__(self, budget: RequestBudget, *, bound_disclosure: bool = False,
                  bound_store_reads: bool = False, store_sql_steps: int | None = None,
-                 wait_for_store_read_slot: bool = False, wait_for_coordinator_slot: bool | None = None) -> None:
+                 wait_for_store_read_slot: bool = False, wait_for_coordinator_slot: bool | None = None,
+                 parent: ReadCheckpoint | None = None) -> None:
         self.budget = budget
         self.bound_disclosure = bound_disclosure
         self.bound_store_reads = bound_store_reads
@@ -494,15 +495,27 @@ class ReadCheckpoint:
         self.wait_for_coordinator_slot = wait_for_store_read_slot if wait_for_coordinator_slot is None \
             else wait_for_coordinator_slot
         self._store_sql_steps = store_sql_steps
+        self._parent = parent
+        if parent is not None:
+            self.bound_disclosure |= parent.bound_disclosure
+            self.bound_store_reads |= parent.bound_store_reads
+            self.wait_for_store_read_slot |= parent.wait_for_store_read_slot
+            self.wait_for_coordinator_slot |= parent.wait_for_coordinator_slot
+            self.waits_for_store_locks = parent.waits_for_store_locks
 
     def remaining(self) -> float:
-        return self.budget.remaining()
+        remaining = self.budget.remaining()
+        return remaining if self._parent is None else min(remaining, self._parent.remaining())
 
     def __call__(self) -> None:
+        if self._parent is not None:
+            self._parent()
         if self.remaining() <= 0 or (self._store_sql_steps is not None and self._store_sql_steps <= 0):
             raise ReadBudgetExhausted()
 
     def store_sql_progress(self, steps: int) -> None:
+        if self._parent is not None:
+            self._parent.store_sql_progress(steps)
         if self._store_sql_steps is not None:
             self._store_sql_steps -= steps
 

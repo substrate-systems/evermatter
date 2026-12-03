@@ -24,7 +24,7 @@ from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 
-from . import activation_result, request_budget, working_set_anaphora
+from . import activation_result, entity_types, request_budget, working_set_anaphora
 from .chance_band import semantic_band
 from .kbdir import managed_split
 from .ranking_config import DEFAULT_RANKING, RankingConfig
@@ -2867,6 +2867,7 @@ def resolve(
     turn_tokens: Sequence[str] = (),
     referential: bool = False,
     property_scopes: Sequence[tuple[int, int, int]] = (),
+    entity_registry: entity_types.EntityTypeRegistry | None = None,
 ) -> Resolution:
     """Derive anchor statuses and the turn's verdict from categorical evidence.
 
@@ -2886,6 +2887,9 @@ def resolve(
 
     `property_scopes` bounds possessive subject requests in the raw turn.
     Affected ordinary-word bands are demoted before competing senses are decided.
+
+    `entity_registry` is the vault's entity-type registry, which says which entity types are
+    people; without one only the shipped types count.
     """
     for candidate in candidates:
         unknown = sorted(candidate.evidence - frozenset(EVIDENCE_KINDS))
@@ -3011,7 +3015,7 @@ def resolve(
         )
         resolved = [anchor for anchor in anchors if anchor.status == "resolved"]
     if not resolved and not ambiguity:
-        ambiguity = [entry for kind, group in _bare_name_groups(anchors)
+        ambiguity = [entry for kind, group in _bare_name_groups(anchors, entity_registry or entity_types.core_registry())
             for entry in _ambiguity_dicts(kind, group)]
     status = activation_result.AMBIGUOUS if ambiguity else "resolved" if resolved else activation_result.UNRESOLVED
     # Partial leads cannot displace the contexts that established the verdict.
@@ -3126,15 +3130,15 @@ def _narrowed_by_qualifier(anchors: Sequence[ResolvedAnchor]) -> tuple[ResolvedA
 #: name is how it is spoken of; a word two hub or resource titles share is an
 #: ordinary noun, and saying it names neither.
 BARE_NAME_KINDS: frozenset[str] = frozenset({"entity"})
-#: The entity type whose shared name is a name however the turn writes it.
-PERSON_ENTITY_TYPE = "person"
-
-
-def _spoken_as_name(term: str, members: Sequence[ResolvedAnchor]) -> bool:
+def _spoken_as_name(
+    term: str,
+    members: Sequence[ResolvedAnchor],
+    registry: entity_types.EntityTypeRegistry,
+) -> bool:
     """Was the shared word `term` said as a NAME, not as an ordinary word?
 
-    Every member a person: a first name is a name however it is written, in
-    any script, unless the turn's casing says something (some words
+    Every member a person (an entity type with the registry's `person` trait): a first name is a
+    name however it is written, in any script, unless the turn's casing says something (some words
     capitalised, some not) and it wrote this word in lower case, so "please
     mark the task done" never asks between two people named Mark, while an
     all-lower-case turn ("priya sent it") still does. Otherwise only a cased script can tell, and only by a capital
@@ -3143,13 +3147,14 @@ def _spoken_as_name(term: str, members: Sequence[ResolvedAnchor]) -> bool:
     heavy"). An uncased script (CJK) carries no such mark, so there a shared
     word forms the group for people only.
     """
-    if all(member.entity_type == PERSON_ENTITY_TYPE for member in members):
+    if all(registry.has_trait(member.entity_type, entity_types.TRAIT_PERSON) for member in members):
         return not any(member.name_lower_case for member in members)
     return _is_cased(term) and any(member.name_capitalised for member in members)
 
 
 def _bare_name_groups(
     anchors: Sequence[ResolvedAnchor],
+    registry: entity_types.EntityTypeRegistry,
 ) -> tuple[tuple[str, tuple[ResolvedAnchor, ...]], ...]:
     """Unlinked entities one bare shared name reached, when nothing resolved.
 
@@ -3174,7 +3179,7 @@ def _bare_name_groups(
         by_name.setdefault((anchor.kind, term), []).append(anchor)
     groups: list[tuple[str, tuple[ResolvedAnchor, ...]]] = []
     for (_kind, term), members in sorted(by_name.items()):
-        if len(members) >= 2 and _spoken_as_name(term, members):
+        if len(members) >= 2 and _spoken_as_name(term, members, registry):
             groups.extend(_competing_groups(members))
     return tuple(groups)
 

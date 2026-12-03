@@ -165,7 +165,7 @@ def _in_episode_folder(vault_root: Path, rel: str) -> bool:
     return (
         len(parts) > 2
         and parts[0].casefold() == source_taxonomy.SOURCES_ROOT.casefold()
-        and parts[1].casefold() == source_taxonomy.EPISODE_PATH_LABEL.casefold()
+        and parts[1].casefold() in source_taxonomy.reserved_path_labels()
     )
 
 

@@ -154,8 +154,8 @@ _SCOPE_INDEX_LOCK_SECONDS = 0.05
 _SCOPE_INDEX_RETRY_SECONDS = 30.0
 #: How often a drainer looks again at a row that another live process is applying.
 _OTHER_OWNER_POLL_SECONDS = 5.0
-#: A retained-refusal lookup that fails this many times in a row is broken, not busy: the drainer
-#: ends that one save so the saves behind it do not wait on the broken lookup for good.
+#: This many lookup errors before a definite answer ends the head save. A timeout neither counts
+#: as an error nor clears the errors already seen for that save.
 _REFUSAL_LOOKUP_ERROR_LIMIT = 3
 #: Per vault: the head save and replay generation whose lookup failed, and its run of failures.
 _REFUSAL_LOOKUP_ERRORS: dict[Path, tuple[tuple[str, int], int]] = {}
@@ -743,7 +743,7 @@ def _end_unchecked_save(
     failure = OpError(
         "RETAINED_REFUSAL_LOOKUP_FAILED",
         "the service could not check whether an earlier attempt of this queued save was refused",
-        "Check that the service's idempotency store opens, then send the save again.",
+        "Check the failed save in review using its receipt before trying again.",
         details={"status": "failed", "committed": False},
     ).as_public_dict()
     expiry = conn.execute(
@@ -1614,10 +1614,10 @@ def _claim_head(vault_root: Path) -> _Claim | float | None:
                             break
                         ended.append(_end_unchecked_save(conn, row, now))
                         continue
-                    _REFUSAL_LOOKUP_ERRORS.pop(vault_root, None)
                     if retained is None:
                         claimed = _OTHER_OWNER_POLL_SECONDS
                         break
+                    _REFUSAL_LOOKUP_ERRORS.pop(vault_root, None)
                     if not retained:
                         generation += 1
                 conn.execute(

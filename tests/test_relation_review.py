@@ -16,6 +16,7 @@ from exomem import (
     memory_refs,
     metrics,
     relation_review,
+    request_budget,
     semantic_contract,
     vault,
 )
@@ -29,6 +30,13 @@ _COMPACT_UNIT = (
     "- [operating constraint] Keep retries bounded #reliability\n\n"
 )
 _DEFAULT_BODY = f"Body.\n\n{_COMPACT_UNIT}## Relations\n"
+
+
+def test_stored_history_cannot_refresh_an_expired_callers_read_budget():
+    caller = request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=0))
+    with request_budget.checking(caller), relation_review.stored_history_allowance():
+        with pytest.raises(request_budget.ReadBudgetExhausted):
+            request_budget.checkpoint()
 
 
 def _source(

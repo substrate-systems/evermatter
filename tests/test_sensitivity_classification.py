@@ -50,6 +50,40 @@ def test_an_overlay_adds_a_class_a_capture_may_declare_and_never_replaces_a_ship
     assert sensitivity_classes.active_keys(vault) == ("identity", "health", "financial")
 
 
+_RETIRED = (
+    "schema_version: 1\nentries:\n  legal-hold:\n    label: Legal hold\n    status: deprecated\n"
+)
+
+
+def test_a_page_keeps_a_reverted_class_through_a_replacement_and_cannot_gain_one(vault: Path) -> None:
+    """Catches a revert that strips the label from the page that replaces a labelled one, or that
+    lets a write add the class it just retired."""
+    from test_replace import TODAY, _compact_content, _fm, _make_insight
+
+    from exomem import replace as replace_module
+
+    _overlay(vault, "schema_version: 1\nentries:\n  legal-hold:\n    label: Legal hold\n")
+    labelled = _make_insight(vault, "Held insight")
+    plain = _make_insight(vault, "Plain insight")
+    set_frontmatter_field.set_frontmatter_field(
+        vault, path=labelled, field="sensitivity", value=["legal-hold"], why="tag it")
+    _overlay(vault, _RETIRED)
+
+    result = replace_module.replace(
+        vault, old_path=labelled, content=_compact_content("Held insight v2", body="revised."),
+        note_type="insight", title="Held insight v2", today=TODAY,
+    )
+    set_frontmatter_field.set_frontmatter_field(
+        vault, path=labelled, field="sensitivity", value=["legal-hold", "health"], why="add health")
+
+    assert _fm(vault / result.new_path)["sensitivity"] == ["legal-hold"]
+    assert _fm(vault / labelled)["sensitivity"] == ["legal-hold", "health"]
+    with pytest.raises(set_frontmatter_field.SetFrontmatterError) as refused:
+        set_frontmatter_field.set_frontmatter_field(
+            vault, path=plain, field="sensitivity", value=["legal-hold"], why="add it")
+    assert refused.value.code == sensitivity_classes.UNKNOWN_CODE
+
+
 def test_a_plain_edit_of_a_note_takes_only_registered_classes_as_a_list(vault: Path) -> None:
     """A class written by an ordinary edit as a string or an unknown key, which every reader of
     the field then takes for an unclassified page."""
