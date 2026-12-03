@@ -44,7 +44,8 @@ _LIMIT_DID_NOT_FIT = "More leads matched than this reply could hold; ask again w
 _LIMIT_UNAVAILABLE = "Part of memory could not be read this time (<blocks>)."
 _LIMIT_STALE = "Recent changes may not be searchable yet."
 _LIMIT_COLLECTIONS_REACHED = "Records were not searched. <names> may hold rows for this; read them with query_records before relying on this answer."
-_LIMIT_PLANNING_REACHED = "Planning items were not read. Use query_plan_items to read <names> if the answer depends on current plans."
+_LIMIT_PLANNING_REACHED = "Planning items were not read for <names>."
+_LIMIT_PLANNING_ROUTE = " Use <tool> if the answer depends on current plans."
 _LIMIT_INCOMPLETE_RECORDS = "Recall serves only the newest rows of the Records collections it reaches, and this recall was incomplete: check query_records before saying what the person has, bought or planned."
 _LIMIT_COLLECTIONS_UNAVAILABLE = "The list of Records collections could not be loaded; query_records lists them."
 
@@ -162,6 +163,7 @@ ITEM_KEEP = frozenset(
         "as_of",
         "kind",
         "collection_profile",
+        "collection_read_tool",
         "label",
         "lines",
         "state",
@@ -309,7 +311,12 @@ def _limits(packet: Mapping[str, Any]) -> list[str]:
         + [item for item in slice_items if item.get("collection_profile") == "records"],
         _served_collections(packet),
     )
-    planning = _collection_names([item for item in slice_items if item.get("collection_profile") == "planning"], set())
+    planning_items = [item for item in slice_items if item.get("collection_profile") == "planning"]
+    planning = _collection_names(planning_items, set())
+    planning_tool = next((item["collection_read_tool"] for item in planning_items if item.get("collection_read_tool")), "")
+    planning_sentence = _LIMIT_PLANNING_REACHED.replace("<names>", _join_names(planning)) if planning else ""
+    if planning_sentence and planning_tool:
+        planning_sentence += _LIMIT_PLANNING_ROUTE.replace("<tool>", planning_tool)
     fired["collections_reached"] = bool(reached)
     fired["planning_reached"] = bool(planning)
     fired["incomplete_records"] = (
@@ -331,7 +338,7 @@ def _limits(packet: Mapping[str, Any]) -> list[str]:
         "collections_reached": (
             _LIMIT_COLLECTIONS_REACHED.replace("<names>", _join_names(reached)) if reached else ""
         ),
-        "planning_reached": _LIMIT_PLANNING_REACHED.replace("<names>", _join_names(planning)) if planning else "",
+        "planning_reached": planning_sentence,
         "incomplete_records": _LIMIT_INCOMPLETE_RECORDS,
     }
     # Order and cap: keep at most four, dropping from the end except that a

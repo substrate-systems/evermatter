@@ -416,6 +416,10 @@ class Row:
             item["profile"] = anchor_profile_ref(self.ref)
         if self.collection_profile:
             item["collection_profile"] = self.collection_profile
+        if self.collection_profile == "planning":
+            tool, _ = capabilities.active_spell_call("plan_memory", {"action": "query", "collection": self.ref})
+            if tool in capabilities.active_tools("plan_memory", "read"):
+                item["collection_read_tool"] = tool
         if self.path:
             item["path"] = self.path
         return item
@@ -936,6 +940,8 @@ def map_item_line(item: Mapping[str, Any]) -> str:
     text = f"{kind} {item['title']}"
     if item.get("description"):
         text += f": {item['description']}"
+    if item.get("collection_read_tool"):
+        text += f"; read current items with {item['collection_read_tool']} when relevant"
     state = item.get("state")
     if isinstance(state, Mapping) and state.get("statement"):
         text += f"; {state['statement']}"

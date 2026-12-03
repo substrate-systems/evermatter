@@ -22,7 +22,7 @@ from test_collection_store_writer import store as store  # noqa: F401
 from test_context_catalogue import _built
 from test_governance_egress import _external, write_rule, write_scope
 from test_subject_records import LEDGER, hide_rows
-from test_working_set_index import _seed_structure
+from test_working_set_index import _seed_planning, _seed_structure
 
 from exomem import call_spans, commands, records_digest, records_rows, request_budget
 from exomem import structured_collections as collections
@@ -119,6 +119,22 @@ def test_a_weak_lexical_match_gets_a_header_and_the_call_and_no_rows(vault, monk
     entry = entry_of(packet, "Depot stock")
     assert entry["state"] == "header" and "rows" not in entry and entry["reached_by"] == "partial"
     assert "Read it with: record_memory(action='query'" in entry["summary"]
+
+
+def test_a_planning_collection_in_the_map_has_a_read_route_in_the_hook(vault):
+    planning_path = _seed_planning(vault)
+    _built(vault).close()
+    _activate(vault, turn="Planning work", max_chars=8000)
+    packet = _activate(vault, turn="Planning work", max_chars=8000)
+    [item] = [
+        item for item in packet["map"]["items"]
+        if item.get("path") == planning_path and item["kind"] == "collection"
+    ]
+    text, _ = _hook()._format_map_block(packet["map"], 8000, "")
+    assert item["collection_profile"] == "planning"
+    assert f"read current items with {item['collection_read_tool']}" in text
+    assert item["collection_read_tool"] != "query_records"
+    assert "records" not in packet
 
 
 def test_a_turn_that_reaches_no_collection_carries_no_records_block(vault, monkeypatch):

@@ -2664,6 +2664,8 @@ def _map_item_parts(item: dict) -> tuple[str, str]:
         text = f"Planning collection: {text}"
     if item.get("description"):
         text += f" — {item['description']}"
+    if item.get("collection_read_tool"):
+        text += f"; read current items with {item['collection_read_tool']} when relevant"
     state = item.get("state")
     if isinstance(state, dict) and state.get("statement"):
         text += f"; state: {state['statement']}"

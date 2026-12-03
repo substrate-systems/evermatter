@@ -326,6 +326,7 @@ class TestLimits:
     def test_planning_lead_points_to_the_planning_tool(self):
         packet = {"turn_slice": {"items": [{
             "kind": "collection", "collection_profile": "planning", "title": "Campsite bookings", "ref": "c1",
+            "collection_read_tool": "query_plan_items",
         }]}}
         recall_summary.attach(packet)
         compact = recall_summary.project(packet)
