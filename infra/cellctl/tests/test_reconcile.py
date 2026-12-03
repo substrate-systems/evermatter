@@ -1472,6 +1472,50 @@ async def test_a_bearer_rotation_reaches_every_healthy_cell_past_a_broken_one(ce
         await connection.close()
 
 
+async def test_import_registration_reapplies_the_selected_serving_cell_only(cell_db: CellDatabase) -> None:
+    from cellctl.manifests import IMPORT_REGISTRATION_LABEL, RENDER_DIGEST_ANNOTATION
+
+    selected, ordinary = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
+    for cell_id in (selected, ordinary):
+        await _seed_cell(cell_db, cell_id, f"tenant-{cell_id[0]}")
+    cluster = FakeClusterGateway()
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    url = "https://exomem-protected-executor.exomem-cloud.svc:8770/internal/v1/import-recipient/register"
+    configuration = dataclasses.replace(_cluster_config(), enforce_pod_templates=True, import_registration_url=url)
+    now = _NOW_DIGEST
+
+    async def reconcile_cells() -> None:
+        await reconcile.reconcile_once(
+            connection, cluster, FakeHetznerVolumeProvider(), _secrets_config(), configuration, now=now
+        )
+
+    def serving(cell_id: str) -> dict:
+        return cluster.applied[(namespace_name(cell_id), "StatefulSet", "cell")]
+
+    try:
+        for _ in range(3):
+            await reconcile_cells()
+            for cell_id in (selected, ordinary):
+                cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id)
+        previous = {cell_id: serving(cell_id)["metadata"]["annotations"][RENDER_DIGEST_ANNOTATION]
+                    for cell_id in (selected, ordinary)}
+        cluster.observations[selected] = _observed_from_applied(cluster, selected, namespace_import_registration=True)
+        now += timedelta(seconds=5)
+        await reconcile_cells()
+
+        assert serving(selected)["metadata"]["annotations"][RENDER_DIGEST_ANNOTATION] != previous[selected]
+        pod = serving(selected)["spec"]["template"]["spec"]
+        registration = next(e["value"] for e in pod["containers"][0]["env"]
+                            if e["name"] == "EXOMEM_CLOUD_IMPORT_REGISTRATION_URL")
+        assert registration == url
+        assert (namespace_name(selected), "NetworkPolicy", "import-registration") in cluster.applied
+        assert IMPORT_REGISTRATION_LABEL not in cluster.applied[("", "Namespace", namespace_name(selected))]["metadata"]["labels"]
+        assert serving(ordinary)["metadata"]["annotations"][RENDER_DIGEST_ANNOTATION] == previous[ordinary]
+        assert (namespace_name(ordinary), "NetworkPolicy", "import-registration") not in cluster.applied
+    finally:
+        await connection.close()
+
+
 # --- D4 refusals ---------------------------------------------------------------
 
 from kubernetes.client.rest import ApiException  # noqa: E402

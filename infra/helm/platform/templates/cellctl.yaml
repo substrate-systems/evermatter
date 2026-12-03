@@ -627,6 +627,10 @@ spec:
             - name: CELLCTL_ENFORCE_POD_TEMPLATES
               value: "true"
             {{- end }}
+            {{- if $allowImportRegistration }}
+            - name: CELLCTL_IMPORT_REGISTRATION_URL
+              value: {{ $importRegistrationUrl | quote }}
+            {{- end }}
             {{- if .Values.cells.jobEgressExcept }}
             - name: CELLCTL_JOB_EGRESS_EXCEPT
               value: {{ join "," .Values.cells.jobEgressExcept | quote }}
@@ -1199,7 +1203,7 @@ spec:
       message: cellctl may create or update a namespace only with its exomem.io/cloud-cell label and the restricted Pod Security labels at enforce-version v1.35.
     # Only the platform may select a namespace for serving registration.
     - expression: >-
-        request.resource.resource != 'namespaces' ||
+        request.resource.resource != 'namespaces' || request.operation == 'DELETE' ||
         (request.operation == 'UPDATE'
           ? variables.labels[?'exomem.io/import-registration'] ==
             dyn(oldObject).metadata.?labels.orValue({})[?'exomem.io/import-registration']

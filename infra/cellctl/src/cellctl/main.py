@@ -436,6 +436,7 @@ def build_cluster_config() -> ClusterConfig:
         grant_public_key=os.environ.get("CELLCTL_GRANT_PUBLIC_KEY", ""),
         grant_next_public_key=os.environ.get("CELLCTL_GRANT_NEXT_PUBLIC_KEY", ""),
         enforce_pod_templates=os.environ.get("CELLCTL_ENFORCE_POD_TEMPLATES") == "true",
+        import_registration_url=os.environ.get("CELLCTL_IMPORT_REGISTRATION_URL", ""),
         media_engine_cell_ids=media_engine_cell_ids,
         media_engine_fleet_default=tuple(media_default_raw),
         source_erasure_cell_ids={system: tuple(ids) for system, ids in erasure_raw.items()},

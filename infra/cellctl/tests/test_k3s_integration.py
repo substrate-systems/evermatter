@@ -4680,6 +4680,7 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     _apply_server_side(k3s.name, [doc for doc in documents if doc["kind"] != "Deployment"])
     deployment = next(doc for doc in documents if doc["kind"] == "Deployment" and doc["metadata"]["name"] == "cellctl")
     env = {entry["name"]: entry.get("value") for entry in deployment["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert env["CELLCTL_IMPORT_REGISTRATION_URL"] == registration_url
     profile = json.loads(env["CELLCTL_CATALOGUE_BUILD_RESOURCES"])
     now = datetime.now(UTC)
     image = STANDIN_REPOSITORY + "@sha256:" + "a" * 64
@@ -4792,6 +4793,9 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     result = _kubectl(k3s.name, ["label", "--dry-run=server", "namespace", registration_spec.namespace,
                                 "exomem.io/import-registration-", controller], check=False)
     assert result.returncode != 0 and "Only the platform" in result.stderr, result.stderr
+    result = _kubectl(k3s.name, ["delete", "--dry-run=server", "namespace", registration_spec.namespace, controller],
+                      check=False)
+    assert result.returncode == 0, result.stderr
     serving = f"--as=system:serviceaccount:{registration_spec.namespace}:exomem-import-serving"
     for identity in (controller, serving):
         result = _kubectl(k3s.name, ["auth", "can-i", "create", "serviceaccounts", "--subresource=token",

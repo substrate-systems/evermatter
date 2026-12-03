@@ -584,6 +584,7 @@ class ClusterConfig:
     grant_public_key: str = ""
     grant_next_public_key: str = ""
     enforce_pod_templates: bool = False
+    import_registration_url: str = ""
     dedicated_cell_ids: tuple[str, ...] = ()
     # cloud-multimodal-processing D7: engine name -> the cells it is switched on in.
     # A selection, not a chart-wide value, so an engine can canary in one cell.
@@ -725,6 +726,9 @@ class ClusterConfig:
     def artifact_broker_for_cell(self, cell_id: str) -> str:
         selected = self.artifact_broker_all_cells or cell_id in self.artifact_broker_cell_ids
         return self.artifact_broker_url if selected else ""
+
+    def import_registration_for(self, observation: ClusterObservation) -> str:
+        return self.import_registration_url if observation.namespace_import_registration else ""
 
     def media_slot_for_cell(self, cell_id: str) -> str:
         selected = self.media_slot_all_cells or cell_id in self.media_slot_cell_ids
@@ -1056,6 +1060,7 @@ def _compute_render_digest(
     secrets_config: SecretsConfig,
     storage_class: str = STORAGE_CLASS,
     media_credential_version: int | None = None,
+    import_registration_url: str = "",
 ) -> str:
     """D4: a SHA-256 over the non-secret render inputs -- the renderer
     version, chart-level cell settings, the set of cell_token_key versions
@@ -1090,6 +1095,8 @@ def _compute_render_digest(
     slot_url = cluster_config.media_slot_for_cell(row.cell_id)
     if slot_url:
         material["media_slot_url"] = slot_url
+    if import_registration_url:
+        material["import_registration_url"] = import_registration_url
     if cluster_config.upload_public_key:
         # Every cell sees its digest move when the key is first configured, and a changed signing pair restarts it.
         material["proof_public_key"] = cluster_config.upload_public_key
@@ -2147,6 +2154,7 @@ async def reconcile_once(
         row.cell_id: _compute_render_digest(
             row, cluster_config, secrets_config, _claim_class(cluster_config, observations[row.cell_id]),
             _media_credential_version(cluster_config, media_active, row),
+            cluster_config.import_registration_for(observations[row.cell_id]),
         )
         for row in rows
     }
@@ -3664,6 +3672,7 @@ async def _reconcile_row(
         # the digest on the next pass and restart the pod for nothing.
         storage_class = _claim_class(cluster_config, observation, relocating=decision.relocation_volume is not None,
                                      target=row.relocation_target_storage_class)
+        registration_url = cluster_config.import_registration_for(observation)
         render_digest = _compute_render_digest(
             dataclass_replace(row, backup_key_version=backup_key_version,
                               media_key_version=secret_material.get("media_key_version", row.media_key_version)),
@@ -3671,6 +3680,7 @@ async def _reconcile_row(
             secrets_config,
             storage_class,
             media_version,
+            registration_url,
         )
         # D6/D8: the backup-retry-after backoff must survive a hold ending,
         # so unless this decision explicitly changes it, the currently
@@ -3760,6 +3770,7 @@ async def _reconcile_row(
             grant_public_key=cluster_config.grant_public_key,
             grant_next_public_key=cluster_config.grant_next_public_key,
             enforce_pod_templates=cluster_config.enforce_pod_templates,
+            import_registration_url=registration_url,
             media_engines=cluster_config.media_engines_for_cell(row.cell_id),
             source_erasure_policy=cluster_config.source_erasure_policy_for_cell(row.cell_id),
             faces_hosted=cluster_config.faces_hosted_for_cell(row.cell_id),

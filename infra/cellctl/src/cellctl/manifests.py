@@ -68,6 +68,7 @@ RENDER_VERSION = 3
 GATEWAY_NAMESPACE = "exomem-cloud"
 IMPORT_EXECUTOR_NAME = "exomem-protected-executor"
 IMPORT_EXECUTOR_PORT = 8770
+IMPORT_REGISTRATION_LABEL = "exomem.io/import-registration"
 GATEWAY_POD_LABEL = "app.kubernetes.io/name"
 GATEWAY_POD_LABEL_VALUE = "exomem-cloud-gateway"
 CELL_PORT = 8765
