@@ -50,6 +50,7 @@ from . import (
     unit_edges,
     unit_references,
     vault,
+    vault_skills,
 )
 from . import (
     find as find_module,
@@ -132,7 +133,9 @@ def _reject_generic_structured_item_write(path: str, source: str) -> None:
 def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[str, int]:
     """Pure canonical path-only rewrite shared by move staging and review carry.
 
-    An origin carrier is recorded data, so a link inside one keeps its bytes.
+    It rewrites the links a write reads as live (`vault.rewritable_link_ranges`): a link in code,
+    in a fence or in an origin carrier keeps its bytes. The pointer-write proof counts links by
+    the same grammar, so a page it must admit changes only inside link targets.
     The count covers only links whose bytes change. A bare-name link to a file
     that keeps its basename resolves as before and keeps its bytes, so a page
     holding only such links is neither rewritten nor, when append-only, refused.
@@ -144,17 +147,20 @@ def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[s
     old_stripped = managed_relative(old_full)
     new_stripped = managed_relative(new_full)
     old_basename = old_no_ext.rsplit("/", 1)[-1]
+    if old_basename not in text:
+        # Each target this move rewrites ends in the old basename, so a text without it holds none.
+        # A batch asks this of every referring page for every move, and the link grammar below
+        # costs more than this check.
+        return text, 0
     new_basename = new_no_ext.rsplit("/", 1)[-1]
     changed = 0
-    inside_carrier = provenance.in_carrier(text)
-
-    def replace(match: re.Match[str]) -> str:
-        nonlocal changed
-        original = match.group(0)
-        if inside_carrier(match.start(), match.end()):
-            return original
-        target = match.group(1).strip()
-        alias = match.group(2) or ""
+    pieces: list[str] = []
+    kept = 0
+    for start, end in vault.rewritable_link_ranges(text):
+        # A link's target holds no `|`, so the first one starts its alias.
+        target, bar, label = text[start + 2 : end - 2].partition("|")
+        alias = bar + label
+        target = target.strip()
         target_path, marker, anchor = target.partition("#")
         anchor_suffix = f"#{anchor}" if marker else ""
         target_path = target_path.rstrip()
@@ -168,13 +174,14 @@ def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[s
         ):
             replacement = new_basename
         else:
-            return original
+            continue
         rewritten = f"[[{replacement}{anchor_suffix}{alias}]]"
-        if rewritten != original:
+        if rewritten != text[start:end]:
             changed += 1
-        return rewritten
-
-    return MOVE_WIKILINK_PATTERN.sub(replace, text), changed
+            pieces += (text[kept:start], rewritten)
+            kept = end
+    pieces.append(text[kept:])
+    return "".join(pieces), changed
 
 
 def _bounded_feedback_text(value: str, truncation: dict[str, int]) -> str:
@@ -1080,10 +1087,12 @@ class CreationCommit:
     ignored_review_fields: tuple[str, ...] = ()
     #: The hash of the page as this commit wrote it, as `ExistingCommit.after_hash` is for an edit.
     after_hash: str | None = None
+    #: Whether the page this commit wrote is a `SKILL.md` page without the fields that make it a skill.
+    not_a_skill: bool = False
 
-    def review_field_warnings(self) -> list[str]:
-        """The one warning a commit owes for the review fields it dropped, if any."""
-        return relation_review.review_field_warnings(self.ignored_review_fields)
+    def receipt_warnings(self) -> list[str]:
+        """What a commit adds to its receipt's warnings: the review fields it dropped, and a page that is no skill."""
+        return [*relation_review.review_field_warnings(self.ignored_review_fields), *_not_a_skill_warning(self)]
 
     def as_dict(self) -> dict[str, Any]:
         value = {
@@ -1233,10 +1242,12 @@ class ExistingCommit:
     after_hash: str | None = None
     #: Review fields the commit dropped because the page takes no relation review.
     ignored_review_fields: tuple[str, ...] = ()
+    #: Whether the page this commit wrote is a `SKILL.md` page without the fields that make it a skill.
+    not_a_skill: bool = False
 
-    def review_field_warnings(self) -> list[str]:
-        """The one warning a commit owes for the review fields it dropped, if any."""
-        return relation_review.review_field_warnings(self.ignored_review_fields)
+    def receipt_warnings(self) -> list[str]:
+        """What a commit adds to its receipt's warnings: the review fields it dropped, and a page that is no skill."""
+        return [*relation_review.review_field_warnings(self.ignored_review_fields), *_not_a_skill_warning(self)]
 
     def as_dict(self) -> dict[str, Any]:
         value = {
@@ -1331,6 +1342,15 @@ class MovePreflight:
                 for item in self.evaluations
             },
         }
+
+
+def _not_a_skill_warning(commit: CreationCommit | ExistingCommit) -> list[str]:
+    return [vault_skills.NOT_A_SKILL] if commit.not_a_skill else []
+
+
+def _leaves_no_skill(state: Any) -> bool:
+    """Whether the page `state` describes is a `SKILL.md` page without the fields that make it a skill."""
+    return vault_skills.is_skill_file(state.path) and vault_skills.recognise(state.path, state.frontmatter) is None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2155,11 +2175,8 @@ def _preflight_existing(
             "LIFECYCLE_TRANSITION_INVALID_OPERATION",
             "existing semantic write operation is unsupported",
         )
-    if relation_disposition not in {None, "reviewed_none"}:
-        raise SemanticWriteError(
-            "INVALID_RELATION_REVIEW",
-            "relation disposition must be 'reviewed_none' or 'reviewed-none'",
-        )
+    if (refused := relation_review.disposition_refusal(relation_disposition)) is not None:
+        raise SemanticWriteError("INVALID_RELATION_REVIEW", refused)
     root = Path(vault_root)
     # Idempotent backstop, deliberately kept: every caller today already hands
     # over a canonical rel (the Tier 2 writers via `resolve_under_vault`,
@@ -2183,8 +2200,9 @@ def _preflight_existing(
         raise SemanticWriteError(
             page_lineage.PROTECTED_CODE, page_lineage.protected_reason(lineage_change)
         )
-    after_source = _place_origin_source(path, after_source, before_source=before_source)
-    origin_inputs = _prepare_origin_inputs(root, path, after_source, before_source=before_source)
+    with mutation_timing_span(timings, "preflight.origin_inputs"):
+        after_source = _place_origin_source(path, after_source, before_source=before_source)
+        origin_inputs = _prepare_origin_inputs(root, path, after_source, before_source=before_source)
     if expected_before_hash is not None and expected_before_hash != raw_before_hash:
         raise SemanticWriteError("STALE_SEMANTIC_WRITE", "page changed before semantic preflight")
     # Tier-2 overwrite is the deliberate break-glass route for repairing a
@@ -2194,24 +2212,25 @@ def _preflight_existing(
     if operation != "tier2_overwrite":
         _reject_generic_structured_item_write(path, before_source)
 
-    closure_required = bool(
-        operation == "tier2_overwrite"
-        or source_closure.source_claims(before_source, note_types.Basis(root))
-        != source_closure.source_claims(after_source, note_types.Basis(root))
-    )
-    closure_plan = source_closure.prepare_source_closure(
-        root,
-        after_source,
-        destination=path,
-        prior_markdown=before_source,
-        required=closure_required,
-    )
-    if closure_required and not closure_plan.inspection.closed:
-        raise SemanticWriteError(
-            source_closure.UNRESOLVED_CODE,
-            source_closure.UNRESOLVED_MESSAGE,
-            details=closure_plan.inspection.public_details(),
+    with mutation_timing_span(timings, "preflight.source_closure"):
+        closure_required = bool(
+            operation == "tier2_overwrite"
+            or source_closure.source_claims(before_source, note_types.Basis(root))
+            != source_closure.source_claims(after_source, note_types.Basis(root))
         )
+        closure_plan = source_closure.prepare_source_closure(
+            root,
+            after_source,
+            destination=path,
+            prior_markdown=before_source,
+            required=closure_required,
+        )
+        if closure_required and not closure_plan.inspection.closed:
+            raise SemanticWriteError(
+                source_closure.UNRESOLVED_CODE,
+                source_closure.UNRESOLVED_MESSAGE,
+                details=closure_plan.inspection.public_details(),
+            )
 
     # Close the registry snapshot before the freshness checks and commit.
     with read.request_snapshot(root), mutation_timing_span(timings, "preflight.registries"):
@@ -3018,7 +3037,7 @@ def _records_routing_from_terms(
     try:
         from . import capture_method, collection_claims, due_state
 
-        targets = due_state.routing_targets(vault_root)
+        targets = due_state.routing_targets(vault_root, projected=True)
         routed = collection_claims.route(terms, targets, facets=facets)
         if routed is None:
             return None
@@ -3437,6 +3456,7 @@ def commit_existing(
     return replace(
         committed,
         ignored_review_fields=preflight.ignored_review_fields,
+        not_a_skill=_leaves_no_skill(preflight.after),
         structure_suggestion=suggestion,
         records_routing=delivered_routing,
         due_state=due,
@@ -5516,13 +5536,11 @@ def _preflight_creation(
 ) -> CreationPreflight:
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     root = Path(vault_root)
-    origin_inputs = _prepare_origin_inputs(root, path, source)
+    with call_spans.span("preflight.origin_inputs"):
+        origin_inputs = _prepare_origin_inputs(root, path, source)
     relation_disposition = relation_review.normalize_relation_disposition(relation_disposition)
-    if relation_disposition not in {None, "reviewed_none"}:
-        raise SemanticWriteError(
-            "INVALID_RELATION_REVIEW",
-            "relation disposition must be 'reviewed_none' or 'reviewed-none'",
-        )
+    if (refused := relation_review.disposition_refusal(relation_disposition)) is not None:
+        raise SemanticWriteError("INVALID_RELATION_REVIEW", refused)
     supplied_review_fields = {
         "relation_disposition": relation_disposition,
         "relation_review_hash": relation_review_hash,
@@ -5545,18 +5563,19 @@ def _preflight_creation(
         raise SemanticWriteError(
             page_lineage.PROTECTED_CODE, page_lineage.protected_reason(lineage_change)
         )
-    closure_plan = source_closure.prepare_source_closure(
-        root,
-        source,
-        destination=path,
-        resolver=resolver,
-    )
-    if not closure_plan.inspection.closed:
-        raise SemanticWriteError(
-            source_closure.UNRESOLVED_CODE,
-            source_closure.UNRESOLVED_MESSAGE,
-            details=closure_plan.inspection.public_details(),
+    with call_spans.span("preflight.source_closure"):
+        closure_plan = source_closure.prepare_source_closure(
+            root,
+            source,
+            destination=path,
+            resolver=resolver,
         )
+        if not closure_plan.inspection.closed:
+            raise SemanticWriteError(
+                source_closure.UNRESOLVED_CODE,
+                source_closure.UNRESOLVED_MESSAGE,
+                details=closure_plan.inspection.public_details(),
+            )
     entry_generation = _entry_commit_generation(root)
     entry_identity = semantic_contract.entry_store_identity(root)
     started = time.perf_counter()
@@ -5903,6 +5922,7 @@ def _creation_post_commit(
     return replace(
         committed,
         after_hash=vault.content_hash(preflight.source),
+        not_a_skill=_leaves_no_skill(preflight.semantic_state),
         structure_suggestion=suggestion,
         records_routing=delivered_routing,
         due_state=due,

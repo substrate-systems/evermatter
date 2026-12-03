@@ -17,7 +17,8 @@ waits) rides beside it under `diagnostics`.
 
 A producer states its next call and its outcome in its own details, in command terms, so that this
 module keeps no knowledge of any producer: `retry_with` (arguments to change on the call that was
-refused), `retry_call` (the whole of a different call) and `fate` (what happened to the data).
+refused), `retry_call` (the whole of a different call) and `fate` (what happened to the data). A typed
+tool refuses a call before any command exists and states no next call: it names what to fix in `message`.
 """
 
 from __future__ import annotations
@@ -367,6 +368,15 @@ def reply(
         if patch is not None or call is not None
         else None
     )
+    if retry is None and call is not None and refusal.get("retry_same") is True:
+        # `retry_same` marks a producer retry that is the refused call itself: the retry machinery
+        # collapses an unchanged call to no retry because "nothing to change" cannot succeed, but
+        # this producer refreshed its own guard inside the refusal, so the same call does.
+        try:
+            tool, spelled = capabilities.active_spell_call(command, dict(call))
+            retry = {"tool": tool, "arguments": _without_nulls(spelled)}
+        except ValueError:
+            retry = None
     after = _after_seconds(refusal) or wait_seconds
     if retry is None and (
         refusal.get("status") == "retryable" or refusal.get("retryable") is True or after is not None

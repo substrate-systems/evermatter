@@ -242,3 +242,28 @@ def test_the_manual_count_in_a_window_is_computable_from_the_store(vault: Path) 
     assert review_state.manual_records_since(
         payload, since=now + dt.timedelta(days=1)
     ) == 0
+
+
+def test_removing_a_disposition_returns_the_family_to_its_default(vault: Path) -> None:
+    """A reset is the absence of a decision, so the record itself goes.
+
+    The shipped `uncompiled_episode: off` default comes back; a family with no
+    shipped default reads `normal` again. `set_disposition(..., "normal")` could
+    not do the first of those: it records an owner's `normal` over the shipped
+    `off`.
+    """
+    store = review_state.ReviewStateStore(vault)
+    store.set_disposition("uncompiled_episode", "normal", why="intentional: raise it")
+    store.set_disposition("prediction_window", "quiet", why="too_frequent: enough")
+
+    removed = store.remove_disposition("uncompiled_episode")
+    assert removed is not None and removed["disposition"] == "normal"
+    removed = store.remove_disposition("prediction_window")
+    assert removed is not None and removed["disposition"] == "quiet"
+    assert store.remove_disposition("prediction_window") is None
+
+    payload = store.load()
+    assert payload["dispositions"] == {}
+    dispositions = review_state.disposition_map(payload)
+    assert dispositions["uncompiled_episode"] == "off"
+    assert "prediction_window" not in dispositions  # absent reads `normal`

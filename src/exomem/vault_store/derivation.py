@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, TypeVar
 from .. import find, foreground_priority, media_capacity, writer_lease
 from ..cli_ops import OpError
 from ..collection_store import connection
-from . import dependency_pass, derive, mode, read, rederive, resident_catalogue
+from . import dependency_pass, derive, mode, name_mention_pass, read, rederive, resident_catalogue
 
 if TYPE_CHECKING:
     from ..collection_store.writer import CollectionWriter
@@ -103,8 +103,8 @@ _OWED: dict[Path, float] = {}
 def scope(root: Path) -> Iterator[None]:
     """Let the store's lease check accept derived-row work on ``root`` without the vault boundary.
 
-    Only this module and the registry job (``rederive.settle``) enter it, and both write derived rows
-    only: ``write.commit`` refuses inside it, so a canonical commit still needs the boundary.
+    Only this module and the two jobs that re-derive rows (``rederive.settle`` and ``scope_pass.settle``) enter it,
+    and each writes derived rows only: ``write.commit`` refuses inside it, so a canonical commit still needs the boundary.
     """
     token = _SCOPE.set(Path(root).resolve())
     try:
@@ -280,10 +280,12 @@ def owed_in(root: Path) -> float | None:
 
 
 def started(root: Path, writer: CollectionWriter) -> None:
-    """Make every intent due when the store thread opens the store: a start retries each failed one."""
+    """Make every intent and name walk due when the store thread opens the store: a start retries each failed one."""
     with writer.handle.transaction() as tx:
         tx.execute("UPDATE store_derivation_queue SET retry_at = NULL WHERE retry_at IS NOT NULL")
         waiting = tx.execute("SELECT 1 FROM store_derivation_queue LIMIT 1").fetchone() is not None
+        # A start retries each failed name walk too.
+        waiting = name_mention_pass.make_due(tx, _stamp(_now())) or waiting
     if waiting:
         owe(root)
 
@@ -581,12 +583,16 @@ def figures(conn: Connection) -> dict:
         (ATTEMPTS,),
     ).fetchall())
     state = "failed" if failed else "behind" if pending else "current"
+    # The changed Entity names whose pages the store thread still revisits, after every intent.
+    walks = name_mention_pass.figures(conn, ATTEMPTS)
     return {
         "derived": state,
         "derived_pending": pending,
         "derived_failed": failed,
         "derived_failed_by_code": by_code,
         "oldest_derivation_age_seconds": _age(oldest),
+        "name_changes_pending": mode.UNKNOWN if walks is None else walks[0],
+        "name_changes_failed": mode.UNKNOWN if walks is None else walks[1],
     }
 
 
@@ -601,15 +607,18 @@ class Drained:
     stopped: bool = False
     cut: bool = False
     dependency_batches: int = 0
+    name_lookup_work: bool = False
 
 
 def drain(
-    root: Path, writer: CollectionWriter, *, deadline: float | None = None, from_revision: int = 0
+    root: Path, writer: CollectionWriter, *, deadline: float | None = None, from_revision: int = 0,
+    walk_names: bool = True,
 ) -> Drained:
     """Derive every due intent, a batch per transaction, until none is due or ``deadline`` passes.
 
     ``from_revision`` leaves the intents of older revisions to the store thread: a request derives
-    only the intents that it queued itself (``own_rows``).
+    only the intents that it queued itself (``own_rows``). ``walk_names`` False stops once no intent
+    is due and leaves the Entity name walks to the store thread, as a request does.
 
     A refusal to start a transaction (lease lost, store handed off) stops the drain and leaves every
     intent as it was. A batch that raises is rolled back and each of its intents is marked
@@ -633,12 +642,24 @@ def drain(
             try:
                 batch = _next_batch(writer, from_revision)
                 if not batch:
-                    break
+                    # A request derives only its own intents; the store thread walks the names.
+                    if from_revision or not walk_names or not _walk_name_mentions(root, writer, result):
+                        break
+                    if deadline is not None:
+                        # One bounded step per stretch: a queued request or a new intent goes first.
+                        yielded = True
+                        break
+                    continue
                 began, dependency_batches = time.monotonic(), result.dependency_batches
                 completed = _derive(root, writer, batch, result)
                 if result.dependency_batches != dependency_batches:
                     # Leave enough of this slice for one more transaction before starting it.
                     next_dependency_cost = max(next_dependency_cost, time.monotonic() - began)
+                if deadline is not None and result.name_lookup_work:
+                    # The next name batch may have more expensive pages than this one.
+                    # Yield at a committed cursor before starting another on the store thread.
+                    yielded = True
+                    break
                 if completed or len(batch) == 1:
                     continue
                 for position, intent in enumerate(batch):
@@ -653,8 +674,8 @@ def drain(
 
 
 def _owe_remaining(root: Path, writer: CollectionWriter, *, stopped: bool) -> bool:
-    """Owe the next drain: now when an intent is due, else when the first retry falls due. Whether
-    an intent is due now.
+    """Owe the next drain: now when an intent or a name walk is due, else when the first retry falls
+    due. Whether one is due now.
 
     A drain that a refusal stopped (a handoff, a lost lease) is owed after ``RETRY_SECONDS``, so the
     store thread does not spin on the refusal.
@@ -668,9 +689,12 @@ def _owe_remaining(root: Path, writer: CollectionWriter, *, stopped: bool) -> bo
             "MIN(retry_at) FROM store_derivation_queue",
             (_stamp(_now()),),
         ).fetchone()
+        walk_due, walk_retry = name_mention_pass.schedule(writer.connection, _stamp(_now()))
     except Exception:  # noqa: BLE001 - a store that cannot be read is retried from its next start
         log.debug("the derivation queue could not be read after a drain", exc_info=True)
         return False
+    due_now = due_now or walk_due
+    first_retry = min((when for when in (first_retry, walk_retry) if when is not None), default=None)
     if due_now:
         owe(root)
     elif first_retry is not None:
@@ -774,6 +798,8 @@ def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: 
                 metered=frozenset(metered), relationship_moves=frozenset(relationship_moves),
                 dependency_revisions={intent.path: intent.revision for intent in batch},
                 dependency_limit=BATCH_PAGES,
+                # An intent that failed before runs alone; its walks step on the store thread instead.
+                name_walk_step=not any(intent.attempts for intent in batch),
             )
             settle()
             completed = [intent.path for intent in batch if intent.path not in delta.pending_dependencies]
@@ -792,6 +818,7 @@ def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: 
         _record_failure(writer, batch, error, result)
         return False
     result.batches += 1
+    result.name_lookup_work |= delta.name_lookup_work
     _forget([intent.path for intent in batch])
     # After the transaction: a reader that meets the advanced catalogue must see this revision.
     resident_catalogue.remember(root, after, delta.catalogue)
@@ -817,7 +844,7 @@ def _derive_dependency_pass(
                 return True
             before = read.vault_triple(tx, mode_row[1])
             _, reserve_graph, settle = allocations.enter_context(write.derived_room(
-                writer, tx, [], (), graph_continuation=intent.metered,
+                writer, tx, [], (), graph_continuation=intent.path if intent.metered else None,
             ))
             completed = derive.resume_dependencies(
                 tx, root, before, cursor, limit=BATCH_PAGES, reserve_graph=reserve_graph,
@@ -847,6 +874,53 @@ def _derive_dependency_pass(
     return True
 
 
+def _walk_name_mentions(root: Path, writer: CollectionWriter, result: Drained) -> bool:
+    """Run one bounded step of the due Entity name walks in one transaction; whether a step ran.
+
+    No reader waits on a walk: its Entity's receipt completed with the walk's first step, and status
+    counts the walks that remain. A step of one walk that raises counts an attempt against it, and the
+    walk waits out a backoff, as a failed intent does. A step of several walks that raises counts
+    none: each of its walks then steps alone, on this drain or the next, as the intents of a failed
+    batch derive one by one (``name_mention_pass.isolate``).
+    """
+    keys = name_mention_pass.due_keys(writer.connection, _stamp(_now()))
+    if not keys:
+        return False
+    started = False
+    reached: dict[str, tuple[int, str]] = {}
+    try:
+        with writer.handle.transaction(collection_free=True) as tx:
+            started = True
+            mode_row = tx.execute("SELECT mode, revision FROM store_mode WHERE id = 1").fetchone()
+            if mode_row is None or mode_row[0] != mode.STORE_MODE:
+                result.stopped = True
+                return True
+            before = read.vault_triple(tx, mode_row[1])
+            derive.resume_name_mentions(tx, root, before, keys, reached)
+            revision = mode_row[1] + 1
+            tx.execute("UPDATE store_mode SET revision = ? WHERE id = 1", (revision,))
+            after = read.vault_triple(tx, revision)
+    except Exception as error:  # noqa: BLE001 - a failed walk is recorded and retried, never lost
+        if not started:
+            raise
+        log.warning("an Entity name walk failed (%s)", type(error).__name__, exc_info=not isinstance(error, OpError))
+        try:
+            with writer.handle.transaction() as tx:
+                if len(keys) > 1:
+                    name_mention_pass.isolate(tx, keys, _stamp(_now()))
+                else:
+                    name_mention_pass.record_failure(tx, keys[0], _retry_at, reached)
+        except Exception:  # noqa: BLE001 - the walks stay due, and the next drain counts this attempt
+            log.warning("a failed name walk could not be recorded", exc_info=True)
+            result.stopped = True
+        return True
+    result.batches += 1
+    resident_catalogue.advance(root, before, after)
+    find.on_store_commit(root, before, after, (), (), ())
+    _signal()
+    return True
+
+
 def _signal() -> None:
     global _TURNS
     with _DERIVED:
@@ -862,6 +936,11 @@ def _stored(tx: Connection, paths: list[str]) -> set[str]:
             f"SELECT path FROM store_pages WHERE path IN ({', '.join('?' * len(batch))})", batch,
         ))
     return found
+
+
+def _retry_at(attempts: int) -> str:
+    """When work that has failed ``attempts`` times is due again: a backoff that doubles to a cap."""
+    return _stamp(_now() + timedelta(seconds=min(RETRY_SECONDS * 2 ** (attempts - 1), MAX_RETRY_SECONDS)))
 
 
 def _record_failure(writer: CollectionWriter, batch: list[_Intent], error: Exception, result: Drained) -> None:
@@ -894,14 +973,13 @@ def _record_failure(writer: CollectionWriter, batch: list[_Intent], error: Excep
     attempts = intent.attempts + 1 if intent.failed_code else 1
     log.warning("a store page's derivation failed (%s, attempt %d)", type(error).__name__, attempts,
                 exc_info=not isinstance(error, OpError))
-    wait = min(RETRY_SECONDS * 2 ** (attempts - 1), MAX_RETRY_SECONDS)
     try:
         with writer.handle.transaction() as tx:
             # Only the intent that failed: a newer write to the path reset its row meanwhile.
             tx.execute(
                 "UPDATE store_derivation_queue SET attempts = ?, retry_at = ?, failed_code = ? "
                 "WHERE path = ? AND revision = ?",
-                (attempts, _stamp(_now() + timedelta(seconds=wait)), code, intent.path, intent.revision),
+                (attempts, _retry_at(attempts), code, intent.path, intent.revision),
             )
     except Exception:  # noqa: BLE001 - the intent stays due, and the next drain counts this attempt
         log.warning("a failed derivation could not be recorded", exc_info=True)

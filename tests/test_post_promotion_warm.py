@@ -33,6 +33,7 @@ def test_the_request_path_warms_after_admission_and_the_matrix_after_the_drain(
     vault = tmp_path / "vault"
     vault.mkdir()
     calls: list[str] = []
+    warm_states: list[str | None] = []
     matrix_warmed = threading.Event()
 
     class Watcher:
@@ -62,7 +63,7 @@ def test_the_request_path_warms_after_admission_and_the_matrix_after_the_drain(
     monkeypatch.setattr(
         server_runtime,
         "_warm_embedding_matrix",
-        lambda _root: (calls.append("matrix"), matrix_warmed.set())[0],
+        lambda _root: (calls.append("matrix"), warm_states.append(readiness.matrix_warm_state()), matrix_warmed.set())[0],
     )
     activation = server_runtime.LocalRuntimeActivation(vault, fallback_seconds=60.0)
 
@@ -74,6 +75,8 @@ def test_the_request_path_warms_after_admission_and_the_matrix_after_the_drain(
     asyncio.run(exercise())
     assert calls.index("request-path") < calls.index("drain") < calls.index("matrix")
     assert calls.count("request-path") == 1
+    # Readiness already said "running" when the warm began, so a reader never mistakes the gap for an old worker.
+    assert warm_states == ["running"]
 
 
 def test_the_internal_activation_writes_no_activation_log(
@@ -137,9 +140,69 @@ def test_the_matrix_warm_runs_only_for_a_resident_corpus(
             loads.append(policy)
             return SimpleNamespace(join=lambda: None)
 
+        def matrix_load_failed(self):
+            return False
+
     monkeypatch.setattr(embeddings, "get_embedding_index", lambda _root: Index())
     server_runtime._warm_embedding_matrix(tmp_path)
     assert len(loads) == expected
+
+
+@pytest.mark.parametrize(
+    ("load", "expected"),
+    [("loads", "finished"), ("records-failure", "failed"), ("raises", "failed")],
+)
+def test_the_matrix_warm_publishes_how_it_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load: str, expected: str
+) -> None:
+    """An unattended install waits for this state: joining the load thread ends the wait
+    whether the load worked or not, so the index's own failure record decides."""
+    from exomem import embeddings
+
+    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "legacy")
+
+    class Index:
+        def start_corpus_matrix_load(self):
+            if load == "raises":
+                raise RuntimeError("matrix unreadable")
+            return SimpleNamespace(join=lambda: None)
+
+        def matrix_load_failed(self):
+            return load == "records-failure"
+
+    monkeypatch.setattr(embeddings, "get_embedding_index", lambda _root: Index())
+    readiness.set_matrix_warm("running")
+
+    server_runtime._warm_embedding_matrix(tmp_path)
+
+    assert readiness.matrix_warm_state() == expected
+
+
+@pytest.mark.parametrize("cause", ["warmup-disabled", "embeddings-disabled", "no-published-passages"])
+def test_a_matrix_warm_that_has_nothing_to_load_publishes_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    from exomem import embeddings, passage_evidence, semantic_contract
+
+    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    if cause == "warmup-disabled":
+        monkeypatch.setenv("EXOMEM_DISABLE_WARMUP", "1")
+    if cause == "embeddings-disabled":
+        monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setattr(semantic_contract, "borrow_published_corpus", lambda _root: object())
+    monkeypatch.setattr(passage_evidence, "declared_sources", lambda _root, _publication: ())
+    monkeypatch.setattr(embeddings, "get_embedding_index", lambda _root: pytest.fail("nothing to load"))
+    readiness.set_matrix_warm("running")
+
+    server_runtime._warm_embedding_matrix(tmp_path)
+
+    assert readiness.matrix_warm_state() == "skipped"
 
 
 def test_the_matrix_warm_creates_no_sidecar_on_a_vault_without_one(

@@ -10,12 +10,13 @@ import uuid
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from datetime import date
 from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import relation_registry
+from . import context_refs, date_precision, relation_registry
 from .vault_store import relationships
 
 if TYPE_CHECKING:
@@ -51,12 +52,18 @@ class End:
     anchor: str | None
     parent_ref: str | None
 
+    def __post_init__(self) -> None:
+        # An end locates a stored unit or page target, so it carries the stored reference.
+        object.__setattr__(self, "parent_ref", context_refs.stored(self.parent_ref))
+
 
 @dataclass(frozen=True, slots=True)
 class RelationshipPage:
     edges: tuple[relationships.BoundRelationship, ...] = ()
     total: int | None = None
     next_after: tuple[str, str] | None = None
+    #: The dates the source unit states, and `history` once its end has passed: each listed edge takes them.
+    dates: Mapping[str, object] = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         if self.total is None:
@@ -71,6 +78,7 @@ class RelationshipPage:
                     "kind": edge.relationship.relation_type,
                     "target_path": edge.target_path,
                     "target_anchor": edge.target.anchor if edge.target is not None else None,
+                    **self.dates,
                 }
                 for edge in self.edges
             ],
@@ -135,10 +143,14 @@ def relationship_page(
                     if restricted and path not in egress.full_release_among(root, [path]):
                         return RelationshipPage(total=0)
                     source = _current_parent(snapshot, source_view, path)
-                    if (source is None or source.metadata.get("parent_ref") != identity.parent_ref
-                            or source.structure.resolve_fragment(anchor).index is None):
+                    unit_at = None if source is None else source.structure.resolve_fragment(anchor).index
+                    if (source is None
+                            or context_refs.stored(source.metadata.get("parent_ref")) != identity.parent_ref
+                            or unit_at is None):
                         return RelationshipPage(total=0)
                     registry = source.relations
+                    # The relationships hang on this one unit, so its dates are theirs, by the shared rule.
+                    dates = date_precision.record(source.structure.units[unit_at], date.today())
 
                 found: list[relationships.BoundRelationship] = []
                 endpoints: OrderedDict[str, _RelationshipEndpoint | None] = OrderedDict()
@@ -175,7 +187,7 @@ def relationship_page(
                         cursor = _relationship_key(batch[-1])
                 check()
                 next_after = _relationship_key(found[-1]) if more else None
-                return RelationshipPage(tuple(found), total, next_after)
+                return RelationshipPage(tuple(found), total, next_after, dates)
             except (TimeoutError, request_budget.ReadBudgetExhausted, _RelationshipReadUnavailable):
                 return RelationshipPage()
             except OpError as error:
@@ -223,7 +235,8 @@ class _RelationshipEndpoint:
         if reference is None:
             return cls(reference, frozenset(name for name, count in names.items() if count == 1))
         refs = Counter(unit.unit_ref for unit in described)
-        return cls(reference, frozenset(
+        # The endpoint is compared with stored edges; its units are bound with the page's own reference.
+        return cls(context_refs.stored(reference), frozenset(
             name for name, count in names.items()
             if count == 1 and refs[semantic_units._anchored_unit_ref(reference, name)] == 1
         ))
@@ -324,7 +337,8 @@ def _preflight_relationships(root: Path) -> Iterator[tuple[read.StoreSnapshot, s
         "Retry the write after the store finishes its current work.",
     )
     with (
-        request_budget.bound_to(derivation.READ_WAIT_SECONDS) as budget,
+        # The proof's own window: the corpus build before it may already have spent the call's deadline.
+        request_budget.window(derivation.READ_WAIT_SECONDS) as budget,
         egress.release_decision_context(root),
         read.request_snapshot(root),
     ):
@@ -548,7 +562,8 @@ def _facts(
             target_unit = _bound_unit(target, target_identity, anchors)
             if target_unit is None:
                 continue
-        elif (reference := item.relationship.target_page_ref) and reference != target.document.parent_ref:
+        elif ((reference := item.relationship.target_page_ref)
+              and reference != context_refs.stored(target.document.parent_ref)):
             continue
         facts.append(semantic_contract.stored_relationship_fact(
             corpus, relationship_id=item.relationship.id, source=source, source_unit=source_unit,
@@ -562,7 +577,7 @@ def _bound_unit(
     identity: relationships.UnitIdentity,
     anchors: dict[str, dict[str, semantic_units.SemanticUnit | None]],
 ) -> semantic_units.SemanticUnit | None:
-    if identity.parent_ref is not None and identity.parent_ref != page.document.parent_ref:
+    if identity.parent_ref is not None and identity.parent_ref != context_refs.stored(page.document.parent_ref):
         return None
     if page.path not in anchors:
         captured: dict[str, semantic_units.SemanticUnit | None] = {}

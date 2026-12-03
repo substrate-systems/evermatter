@@ -220,12 +220,22 @@ async def daemon(root, port, unit, env_file=None):
         directory / "worker.sock", host="127.0.0.1", port=port, environment_file=env_file
     )
     event(root, "supervisor-start", mark=os.environ.get("EXOMEM_FIXTURE_MARK", ""))
+    # A drain held by a real request in seconds, not the production 30 s.
+    drain = {
+        name: float(os.environ[variable])
+        for name, variable in (
+            ("drain_timeout", "EXOMEM_FIXTURE_DRAIN_SECONDS"),
+            ("drain_start_age", "EXOMEM_FIXTURE_DRAIN_START_AGE"),
+        )
+        if variable in os.environ
+    }
     manager = Supervisor(
         directory,
         initial_target={"python": sys.executable, "version": installed_version()},
         ingress=ServiceIngress(IngressLimits(heartbeat_interval=0.1)),
         runtime=runtime,
         identity=identity,
+        **drain,
     )
     await serve(manager, host="127.0.0.1", port=port)
 

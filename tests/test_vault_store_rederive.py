@@ -207,7 +207,8 @@ def assert_cold_derivation(root, tmp_path):
     agree."""
     expected = tmp_path / "expected.sqlite"
     verify.derive_expected(root, expected)
-    with closing(connection.open_reader(connection.store_path(root))) as reader:
+    # A whole-table comparison attaches the derivation, which the store guard refuses on a governed reader.
+    with closing(connection.open_reader(connection.store_path(root), governed=False)) as reader:
         comparison = verify.compare_tables(reader, expected)
         assert [difference.describe() for difference in comparison.differences] == []
         live = dict(reader.execute("SELECT key, value FROM graph_meta"))

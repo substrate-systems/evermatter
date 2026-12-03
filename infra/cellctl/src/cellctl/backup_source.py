@@ -27,9 +27,24 @@ SOURCE_NOT_A_VAULT = "BACKUP_SOURCE_NOT_A_VAULT"
 # Any other failure: the check could not run (an import error, a crash, an
 # out-of-memory kill), which says nothing about the volume.
 VAULT_CHECK_FAILED = "BACKUP_VAULT_CHECK_FAILED"
-# The value-free codes a failed backup Job may leave as its termination
-# message; cellctl logs no other message.
-FAILURE_CODES = frozenset({SOURCE_NOT_A_VAULT, VAULT_CHECK_FAILED})
+# The value-free codes cellctl reads from a failed backup Job. The prune code alone carries a snapshot ID.
+PRUNE_FAILED = "BACKUP_PRUNE_FAILED"
+INVALID_ARGUMENT = "CELL_BACKUP_INVALID_ARGUMENT"
+FAILURE_CODES = frozenset({
+    SOURCE_NOT_A_VAULT, VAULT_CHECK_FAILED, INVALID_ARGUMENT, "BACKUP_REPOSITORY_FAILED", "BACKUP_FAILED",
+    "BACKUP_SNAPSHOT_ID_FAILED", PRUNE_FAILED,
+})
+SNAPSHOT_ID_RE = re.compile(r"[0-9a-f]{64}")  # Use fullmatch, including on an untrusted termination message.
+
+
+def parse_backup_failure(message: str | None) -> tuple[str | None, str | None]:
+    """The closed failure code and, for a failed prune, the snapshot it already made."""
+    if message in FAILURE_CODES and message != PRUNE_FAILED:
+        return message, None
+    code, _, snapshot = (message or "").partition(" ")
+    if code == PRUNE_FAILED and SNAPSHOT_ID_RE.fullmatch(snapshot):
+        return code, snapshot
+    return None, None
 
 VAULT_CHECK_COMMAND = (
     "{ python3 -c 'import sys; from pathlib import Path; from exomem.vault import _is_vault; "

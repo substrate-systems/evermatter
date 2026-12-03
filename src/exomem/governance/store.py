@@ -463,6 +463,7 @@ def _v3_snapshot_digest(connection: sqlite3.Connection) -> str:
         serialized = snapshot.serialize()
     finally:
         snapshot.close()
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     domain = b"exomem.governance-v3-snapshot.v1"
     return hashlib.sha256(
         domain + len(serialized).to_bytes(8, "big") + serialized
@@ -503,6 +504,7 @@ def canonical_uncommitted_v3_digest(connection: sqlite3.Connection) -> str:
     finally:
         snapshot.close()
         source.close()
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     domain = b"exomem.governance-v3-snapshot.v1"
     return hashlib.sha256(
         domain + len(serialized).to_bytes(8, "big") + serialized
@@ -1105,6 +1107,7 @@ def _retained_v4_policy_components(
             continue
         binding = payload.get("authority_binding") if isinstance(payload, dict) else None
         schema = binding.get("schema") if isinstance(binding, dict) else None
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         if schema not in {
             "exomem.governance-policy-proposal/v3",
             "exomem.governance-policy-proposal/v4",

@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A Records write can state when its values took effect
-`add_record`, `edit_record` and bulk upsert SHALL take an optional `effective_at`: an RFC 3339 instant or a calendar date when the written values became true. Bulk upsert SHALL take it per row and for the batch, and a row's own value SHALL win. A write that states none SHALL take its write time. Each reply, history revision and timeline span SHALL give the effective time with its basis, `stated` or `written`.
+`add_record`, `edit_record` and bulk upsert SHALL take an optional `effective_at`: an RFC 3339 instant or a calendar date when the written values became true. Bulk upsert SHALL take it per row and for the batch, and a row's own value SHALL win. A write that states none SHALL take its write time. Each reply and history revision SHALL give the effective time with its basis, `stated` or `written`, and each timeline span SHALL give its basis with the time at which it takes effect.
 
 #### Scenario: A move recorded late keeps its real date
 - **GIVEN** a lamp's `location` has been Shelf A since 1 March
@@ -9,7 +9,7 @@
 - **THEN** the current location is Shelf B, the reply gives `effective_at` `2026-03-07` with basis `stated`, and the timeline shows Shelf A until 7 March and Shelf B from 7 March
 
 #### Scenario: An unstated effective time says it was defaulted
-- **WHEN** an edit sets `location` without `effective_at`
+- **WHEN** an edit sets `location` without `effective_at`, and the field's latest point orders no later than the write
 - **THEN** the reply, the history revision and the new span give the write time as the effective time with basis `written`
 
 #### Scenario: A bulk row's own effective time wins over the batch's
@@ -166,6 +166,17 @@ A span SHALL carry the row `id`, the value, the previous span's value unless it 
 - **WHEN** two edits on 1 March state `effective_at` `2026-03-01`, first Shelf B and then Shelf C
 - **THEN** the timeline keeps a zero-length Shelf B span and a Shelf C span, and a change query for March lists both changes
 
+### Requirement: A span shows the instant at which its point takes effect
+A timeline span SHALL show the instant at which its point orders when that is later than the point's stated or written time, as when the point follows a later point, and that time otherwise. Its `effective_basis` SHALL describe the point, not the instant shown, and the reply and history revision SHALL keep the point's own time.
+
+#### Scenario: A move that orders after its own time shows when it takes effect
+- **WHEN** a lamp moved to Shelf B at 09:00 on 12 March, and a later edit states `effective_at` `2026-03-12` for Shelf C
+- **THEN** the Shelf C span starts, and the Shelf B span ends, at `2026-03-12T09:00:00Z`, the instant at which Shelf C is placed; the Shelf C span keeps basis `stated`, and its history revision keeps `2026-03-12`
+
+#### Scenario: A span shows when a defaulted write takes effect
+- **WHEN** a lamp's location is dated `2026-03-11` at 23:30 UTC on 10 March, and an edit moves it again at 23:40 UTC without `effective_at`
+- **THEN** the reply and the history revision give the write time, 23:40 UTC on 10 March, with basis `written`, and the new span starts at `2026-03-11T00:00:00Z`, the instant at which it orders, with basis `written`
+
 ### Requirement: Timeline reads follow field and row governance
 A timeline on a field withheld from the caller SHALL be refused `QUERY_FIELD_UNKNOWN`, identical to the refusal for a field the collection does not declare. A withheld row SHALL contribute no span, count or continuation state. A span's transition id, `why` and sources SHALL go only to a caller who reads the whole row. A caller who reads the field but not the whole row SHALL receive the value and the effective and write times.
 
@@ -201,10 +212,10 @@ In a window read for a caller whose hidden links merge, a span that began before
 - **THEN** the lamps come back in the same order both times
 
 ### Requirement: Timeline indexes build on demand and never pass as complete
-A selection whose rows hold more versions than the documented direct bound SHALL be answered from a per-field span index. The first such query on a field SHALL start the build and be refused `TIMELINE_WARMING` with a retry hint and progress, never an empty or partial list. A ready index SHALL answer every selection; without one, a smaller selection SHALL be answered from the versions. Writes SHALL keep a built index current, and a store copy SHALL rebuild it rather than trust a copied one.
+A selection whose rows hold more versions than the documented direct bound SHALL be answered from a per-field span index. The first such query on a field SHALL start the build, within the index limit, and be refused `TIMELINE_WARMING` with a retry hint and progress, never an empty or partial list. A ready index SHALL answer every selection; else a smaller selection SHALL answer from the versions. Writes SHALL keep a built index current, and a store copy SHALL rebuild it, never trust a copy.
 
 #### Scenario: The first large query warms
-- **WHEN** a caller asks for a `location` timeline on a 100,000-row collection whose `location` index has not been built
+- **WHEN** a caller asks for a `location` timeline on a 100,000-row collection whose `location` index has not been built, and the collection has room for another index
 - **THEN** the query is refused `TIMELINE_WARMING` with a retry hint and progress, and a later query after the build returns the spans
 
 #### Scenario: The index answers as the versions do
@@ -222,6 +233,41 @@ A selection whose rows hold more versions than the documented direct bound SHALL
 #### Scenario: A restored copy rebuilds
 - **WHEN** a store is restored from a snapshot or replica
 - **THEN** its span indexes start empty, and a large timeline query warms rather than reads a copied index
+
+### Requirement: Only the owner starts a timeline index past the collection's limit
+A large timeline query SHALL start its field's index for any caller who may read the field while the collection keeps fewer indexes than a fixed limit, counting every index built or building. At the limit, only the collection's owner SHALL start another, whatever connector boundary limits the owner's connection; any other caller SHALL be refused `TIMELINE_INDEX_LIMIT`, told to ask the owner. A direct-path selection that fits the Records budget SHALL answer whatever the limit.
+
+#### Scenario: A guest starts an index while the collection has room
+- **WHEN** a guest asks for a large `status` timeline on a collection that keeps fewer indexes than the limit
+- **THEN** the query is refused `TIMELINE_WARMING`, and a later query after the build returns the spans from the index
+
+#### Scenario: A guest at the limit is told to ask the owner
+- **WHEN** a guest asks for a large `status` timeline on a collection that already keeps the limit of indexes, none of them on `status`
+- **THEN** the query is refused `TIMELINE_INDEX_LIMIT` with the limit and a remediation that names asking the owner, and no index of `status` is built
+
+#### Scenario: Two guests race for the last place
+- **WHEN** two guests each ask for a large timeline on a different field while the collection has room for one more index
+- **THEN** the store builds only one of the two indexes, and the other guest, refused `TIMELINE_WARMING` the first time, is refused `TIMELINE_INDEX_LIMIT` when it asks again after the store has seeded the winner
+
+#### Scenario: The owner's indexes count toward the limit
+- **WHEN** the owner's own queries have built the limit of indexes, and a guest asks for a large `status` timeline
+- **THEN** the guest is refused `TIMELINE_INDEX_LIMIT`
+
+#### Scenario: The owner starts an index past the limit
+- **WHEN** the owner asks for a large `status` timeline on a collection that already keeps the limit of indexes
+- **THEN** the query is refused `TIMELINE_WARMING`, and the store builds the `status` index
+
+#### Scenario: A small selection at the limit answers directly
+- **WHEN** a guest asks for a timeline whose selected rows hold at most the direct bound of versions, on a collection at the limit, and the read fits the Records budget
+- **THEN** the reply returns the spans from the versions
+
+#### Scenario: Removing a field frees its index's place
+- **WHEN** a field with an index is removed from the collection
+- **THEN** its index is dropped and the collection has room for another
+
+#### Scenario: A retype to another scalar type keeps the place
+- **WHEN** a field with an index is retyped from string to integer
+- **THEN** its index is reset and rebuilt, and it keeps its place toward the limit
 
 ### Requirement: Timeline facts are part of verified history
 Stated effective times, past points and corrections SHALL be append-only, written in the same transaction as their write, and covered by that transaction's event hash, so that history verification from the first transaction detects a changed or removed fact. Store schema 22 SHALL add them. A defaulted effective time SHALL NOT be stored, so history written before schema 22 reads with basis `written`.

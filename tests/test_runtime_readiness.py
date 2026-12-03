@@ -856,6 +856,25 @@ def test_runtime_readiness_publishes_the_live_cutover_block(monkeypatch) -> None
         readiness.reset()
 
 
+@pytest.mark.parametrize("state", ["running", "finished", "skipped", "failed", None])
+def test_runtime_readiness_publishes_the_matrix_warm_state_and_nothing_before_activation(state) -> None:
+    """The unattended install tells a worker that predates the field (no key) from one that is
+    warming (running): the key must follow the registry and never default to a state."""
+    from exomem import readiness, runtime_readiness
+
+    readiness.reset()
+    try:
+        if state is not None:
+            readiness.set_matrix_warm(state)
+        snapshot = runtime_readiness.runtime_readiness(mcp_tool_surface_sha256="a" * 64)
+        if state is None:
+            assert "matrix_warm" not in snapshot
+        else:
+            assert snapshot["matrix_warm"] == {"state": state}
+    finally:
+        readiness.reset()
+
+
 def _journal_ok(tmp_path: Path, monkeypatch, content: bytes | None) -> bool | None:
     from exomem.runtime_readiness import _measure_observability
 

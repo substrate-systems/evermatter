@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from exomem import page_ids
+
 
 def _terminal_module():
     try:
@@ -378,7 +380,7 @@ def test_full_keeps_every_key_the_old_replayed_record_compact_reply_carried() ->
     _full_loses_nothing_the_old_compact_reply_carried(
         {
             "affected_paths", "after_container_hash", "after_item_hash", "audit_correlation",
-            "before_container_hash", "before_item_hash", "collection_id", "idempotency_key",
+            "before_container_hash", "before_item_hash", "collection_id", "id", "idempotency_key",
             "item_key", "mutated", "ok", "operation", "outcome", "paths", "payload_hash",
             "receipt_id", "replayed", "request_id", "status", "warnings_count",
         },
@@ -843,6 +845,8 @@ def test_record_replay_terminal_is_not_presented_as_a_new_commit() -> None:
         "after_item_hash": "a" * 64,
         "after_container_hash": "b" * 64,
         "outcome": "replayed",
+        # A replay names the row at the version the first write committed, so the next edit can use it.
+        "id": page_ids.part_id("22222222-2222-4222-8222-222222222222", "a" * 64),
     }
     assert _operational(terminal) == {
         "ok": True,

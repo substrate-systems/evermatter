@@ -99,6 +99,22 @@ def test_each_arm_writes_its_own_learning_instruction(tmp_path):
     assert "ARM-OWN-TEXT" in (work / "CLAUDE.md").read_text(encoding="utf-8")
 
 
+def test_the_bare_mcp_surface_gets_no_learning_instruction(tmp_path):
+    """A chat client has no CLAUDE.md, so the surface that stands for it must not hand the session one."""
+    root = tmp_path / "session"
+    fresh_vault(root, REPO_ROOT, None)
+    (root / "work").mkdir()
+    incidents.run_arm_side(REPO_ROOT, root, "seed", str(root / "vault"), str(root / "work"), "--no-instruction", stdin="null")
+    assert not (root / "work" / "CLAUDE.md").exists()
+
+
+def test_the_judge_sees_a_write_through_the_door_when_a_case_asks_for_every_write():
+    """A twin must not pass on a run that saved the noise through a write tool the case did not list."""
+    door = {"name": "manage_memory", "input": {"op": "files.append", "text": "octopus fact"}, "result": "{}", "is_error": False}
+    shown = incidents.judge_context({"include_calls": "writes"}, None, calls=[door], writers=["manage_memory"])
+    assert "octopus fact" in shown
+
+
 def test_a_list_seed_writes_every_page_the_case_names(tmp_path):
     """A case that needs a vault of linked pages must find each of them there, not only the first or last."""
     # The writer asks a later page for a qualifying link, so each page after the first links back, or
@@ -217,7 +233,9 @@ def test_a_case_that_would_pass_every_run_is_refused(tmp_path, monkeypatch):
         "id": "empty-require",
         "pass": {"judge": {"schema": {"type": "object", "required": ["x"]}, "require": {}}},
     }
-    (tmp_path / "bad.json").write_text(json.dumps({"cases": [case]}))
+    (tmp_path / "bad.json").write_text(
+        json.dumps({"incident": "2026-11-29: a test", "cases": [case]})
+    )
     monkeypatch.setattr(incidents, "CASES_DIR", tmp_path)
     with pytest.raises(SystemExit, match="non-empty"):
         incidents.load_cases(None)
@@ -434,3 +452,12 @@ def test_amount_spellings_of_the_same_price_compare_equal():
         _call("add_record", {"collection": "plans", "item": {"a": "USD 49", "b": "$49", "c": "EUR 299"}}, "saved"),
     ]
     assert incidents.no_unretrieved_price(calls, ["add_record"]) is True
+
+
+def test_a_malformed_amount_does_not_raise():
+    """"€1.2.3" is not a number; the check reads it without raising."""
+    calls = [
+        _call("query_records", {}, "the quote was €1.2.3, odd"),
+        _call("add_record", {"collection": "plans", "item": {"a": "€1.2.3"}}, "saved"),
+    ]
+    assert incidents.no_unretrieved_price(calls, ["add_record"]) in (True, False)

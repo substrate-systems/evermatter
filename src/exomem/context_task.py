@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,7 @@ from . import (
     runtime_resources,
     semantic_index,
     semantic_units,
+    skill_block,
     vault,
     vault_skills,
     working_set,
@@ -87,10 +89,13 @@ def item_line(item: Mapping[str, Any], *, method: bool = False) -> str:
             return f"{label} {name}: {description}. Load it with read_page before acting."
         # The contract is page text too: quoted and escaped, so no line of it reads as part of the instruction.
         text = json.dumps(str(contract["text"]), ensure_ascii=False)
+        # The follow text is product text, written after the quoted contract and charged with it.
+        follow = str((item.get("skill") or {}).get("follow") or "")
+        tail = f" {follow}" if follow else ""
         if contract.get("complete"):
-            return f"{label} {name}: {description}. Its whole text follows; follow it where it fits: {text}"
+            return f"{label} {name}: {description}. Its whole text follows; follow it where it fits: {text}{tail}"
         return (
-            f"{label} {name}: {description}. Its opening follows; load the rest with read_page before acting: {text}"
+            f"{label} {name}: {description}. Its opening follows; load the rest with read_page before acting: {text}{tail}"
         )
     if method:
         # The title is page text, so it is quoted and escaped: no title can read as part of the fixed instruction.
@@ -217,6 +222,9 @@ def _current_methods(
         current = working_set._is_current_page(root, page.rel_path, status_basis=basis, page=page)
         methods = _method_refs(root, page, caller, basis=basis, selected=selected, admitted=admitted,
                                check=check) if current else ()
+    except TaskDeadline:
+        # A deadline says nothing of the page: read as "no method list", it would count as a mismatch and reset.
+        raise
     except Exception:  # noqa: BLE001 - method selection failure leaves the admitted prose readable
         methods = None
     return current, methods
@@ -234,6 +242,10 @@ class SourceProjection:
     #: The page's stable memory ref, read from the raw frontmatter, for the approval verdict.
     ref: str | None = None
     current: bool = False
+    #: The skill this page is, as released to the caller; None for any other page.
+    skill: vault_skills.Skill | None = None
+    #: Whether the page's status class switches that skill off, so no task path offers it.
+    switched_off: bool = False
 
 
 class TaskDeadline(TimeoutError):
@@ -329,9 +341,11 @@ def project_source(root: Path, source_ref: str, caller: Any, *, cache=None, expe
         current, methods = _current_methods(root, page, caller, check=check)
         public = {"path": source_ref, "frontmatter": dict(page.frontmatter), "body": page.body}
         reference = procedure_approval.page_ref(page.frontmatter)
+        skill, off = skill_block.identify(root, public["path"], public.get("frontmatter"))
         result = SourceProjection(
-            public, page.snapshot_hash, page.snapshot_hash, _with_skill(methods, public, reference),
-            egress.without_wikilinks(page.title), page.page_type, reference, current=current,
+            public, page.snapshot_hash, page.snapshot_hash, _with_skill(methods, skill is not None and not off, public, reference),
+            egress.without_wikilinks(page.title), page.page_type, reference, current=current, skill=skill,
+            switched_off=off,
         )
     else:
         with runtime_resources.semantic_preparation(root, path, check=check, expected_hash=expected_hash) as prepared:
@@ -394,9 +408,10 @@ def project_source(root: Path, source_ref: str, caller: Any, *, cache=None, expe
             prepared.guard.recheck(root)
             check()
             version = hashlib.sha256(json.dumps(released, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-            result = SourceProjection(released, page.snapshot_hash, version, _with_skill(methods, released, reference),
+            skill, off = skill_block.identify(root, released["path"], released.get("frontmatter"))
+            result = SourceProjection(released, page.snapshot_hash, version, _with_skill(methods, skill is not None and not off, released, reference),
                                       egress.without_wikilinks(title) if title else None, carrier if isinstance(carrier, str) else None,
-                                      reference, current=current)
+                                      reference, current=current, skill=skill, switched_off=off)
     if cache is not None and provider is None:
         cache[source_ref] = result
     return result
@@ -412,9 +427,11 @@ def _holds_method(source: SourceProjection, ref: str) -> bool:
     return source.methods is not None and (ref in source.methods or (not source.methods and ref == skill_ref(source)))
 
 
-def _with_skill(methods: tuple[str, ...] | None, public: Mapping[str, Any], reference: str | None) -> tuple[str, ...] | None:
-    """`methods` led by the page's own ref when the page, as released to this caller, is a skill."""
-    if methods is None or vault_skills.recognise(public["path"], public.get("frontmatter")) is None:
+def _with_skill(
+    methods: tuple[str, ...] | None, live: bool, public: Mapping[str, Any], reference: str | None,
+) -> tuple[str, ...] | None:
+    """`methods` led by the page's own ref when the page, as released to this caller, is a switched-on skill (`live`)."""
+    if methods is None or not live:
         return methods
     return (reference or public["path"], *methods)
 
@@ -483,35 +500,77 @@ def approved_title(source: SourceProjection) -> str:
     return egress.without_wikilinks(title) if title else str(source.ref or "")
 
 
-def _revalidate(root: Path, held: Sequence[Mapping[str, str]], caller: Any, sources: dict) -> bool:
+def _revalidate(root: Path, held: Sequence[Mapping[str, str]], caller: Any, sources: dict) -> tuple[bool, bool]:
+    """Whether the held methods must reset, and whether the deadline cut the check short.
+
+    A deadline resets nothing: the methods it could not check stay held, and the next call rechecks them.
+    """
     checked: list[tuple[Mapping[str, str], SourceProjection]] = []
     for item in held:
         try:
             source = project_source(root, item["source_ref"], caller, cache=sources)
             if source is None or source.version != item["source_version"] or not _holds_method(source, item["ref"]):
-                return True
+                return True, False
             checked.append((item, source))
+        except TaskDeadline:
+            return False, True
         except Exception:  # noqa: BLE001 - absent, withheld and uncheckable invalidate identically
-            return True
+            return True, False
     if not checked:
-        return False
+        return False, False
     # Approve and revoke change no page bytes, so the version check alone cannot see them. An entry that carries
     # no approval reads as unapproved, and an unchecked source reads the same, so it resets only a held approval.
     try:
         current, _complete = approvals(root, {item["source_ref"]: source for item, source in checked})
     except Exception:  # noqa: BLE001 - uncheckable invalidates like an absent source
-        return True
+        return True, False
     return any(
         item.get("approval", procedure_approval.UNAPPROVED) != current[item["source_ref"]] for item, _source in checked
-    )
+    ), False
 
 
-def _remember_sources(root: Path, caller: Any, sources: Mapping[str, SourceProjection | None]) -> None:
+def _item_key(section: str, item: Mapping[str, Any]) -> tuple[str, str, str]:
+    """An item of the block's `candidates` or `methods` section, named by what the guard checks, never by position."""
+    return section, item["source_ref"], item["ref"]
+
+
+def _allocation_order(
+    block: Mapping[str, Any], selected: Sequence[Mapping[str, Any]], candidates: Sequence[Mapping[str, Any]],
+    methods_by_source: Mapping[str, Sequence[Mapping[str, Any]]], declared_by_lead: Mapping[str, str],
+) -> list[tuple[str, str, str]]:
+    """The served items in the order compile gave them room: selected methods, then each lead and its own methods.
+
+    The block lists methods apart from leads, and a method a collection declares, or a lead the turn slice
+    carries, has no candidate beside it, so the order cannot be read back from the block. The final guard rechecks
+    in this order and a deadline keeps the prefix it reached.
+    """
+    served = {id(item): _item_key("candidates", item) for item in block["candidates"]}
+    served.update({id(method): _item_key("methods", method) for method in block["methods"]["items"]})
+    order: list[tuple[str, str, str]] = []
+    for item in (
+        *selected,
+        *(
+            part for lead in candidates for part in (
+                lead, *methods_by_source.get(lead["source_ref"], ()),
+                *methods_by_source.get(declared_by_lead.get(lead["source_ref"], ""), ()),
+            )
+        ),
+    ):
+        key = served.pop(id(item), None)
+        if key is not None:
+            order.append(key)
+    return [*order, *served.values()]
+
+
+def _remember_sources(
+    root: Path, caller: Any, sources: Mapping[str, SourceProjection | None], order: Sequence[tuple[str, str, str]],
+) -> None:
     store = principal.invocation_served()
     if store is not None:
         store[("task_context_sources", str(root), caller.binding)] = {
             path: source.raw_hash for path, source in sources.items() if source is not None
         }
+        store[("task_context_order", str(root), caller.binding)] = list(order)
 
 
 def contract_of(body: str, max_chars: int) -> dict[str, Any] | None:
@@ -546,6 +605,7 @@ def _fit_contract(block: dict[str, Any], method: dict[str, Any], allowance: int)
         contract["complete"] = False
     if contract is not None and not contract.get("text"):
         method.pop("contract")
+        method.pop("skill", None)  # the follow text governs a contract; with none carried, the plain line says to load the page
     return packet_chars(block) <= allowance
 
 
@@ -558,7 +618,9 @@ def _method_items(
     `whole` serves a page that lists no method as one method itself, for a page its owner named as the method.
     A skill carries its released body as its contract, within `contract_chars`, and the lead's `selection`.
     """
-    skill = vault_skills.recognise(source.public["path"], source.public.get("frontmatter"))
+    if source.switched_off:
+        return []  # a switched-off skill is no method, whatever named the page as one
+    skill = source.skill
     references = source.methods or ((skill_ref(source),) if whole and source.methods == () else ())
     items = []
     for reference in references:
@@ -619,7 +681,8 @@ def _selected_methods(
         carriers: list[dict[str, Any]] = []
         # Skills first: when the input allowance runs out, the user's own skills are offered before collections.
         for entry in catalogue.entries_by_id(catalogue.skill_ids()):
-            if entry.path and entry.path not in pending:
+            # A switched-off skill is no candidate; the page is checked again when it is read.
+            if entry.path and entry.path not in pending and not vault_skills.switched_off(entry.lifecycle_class):
                 carriers.append({
                     "name": entry.skill, "path": entry.path, "kind": SKILL_KIND, "description_of": _skill_description,
                     "max_chars": vault_skills.DESCRIPTION_MAX_CHARS,
@@ -659,8 +722,20 @@ def _selected_method(
     if source is None:
         return []
     if carrier["kind"] == SKILL_KIND:
-        items = _method_items(source, carrier["path"], whole=True, selection=METHOD_FIT, contract_chars=contract_chars)
-        return [item for item in items if item.get("kind") == SKILL_KIND]
+        items = [
+            item for item in _method_items(source, carrier["path"], whole=True, selection=METHOD_FIT, contract_chars=contract_chars)
+            if item.get("kind") == SKILL_KIND
+        ]
+        for item in items:
+            if "contract" in item:
+                # The follow text rides with the body it governs, so it is served with the contract and cut with it.
+                try:
+                    item["skill"] = skill_block.live(root, carrier["path"], str(source.public.get("body") or ""), caller=caller)
+                except TaskDeadline:
+                    raise
+                except Exception:  # noqa: BLE001 - a block that cannot be built costs the block, never the method it rides with
+                    log.warning("selected method skill block unavailable", exc_info=True)
+        return items
     method = {
         "ref": skill_ref(source), "source_ref": carrier["path"], "source_version": source.version,
         "applicability": "read_required", "read_ref": skill_ref(source), "kind": COLLECTION_KIND,
@@ -756,8 +831,12 @@ def compile_context(
         return empty("unavailable", reset=bool(held))
     sources: dict[str, SourceProjection | None] = {}
     with find_types.timing_span(timings, "working_set.methods"):
-        reset = _revalidate(root, held, caller, sources)
+        reset, rechecked_short = _revalidate(root, held, caller, sources)
     block = empty(reset=reset)
+    if rechecked_short:
+        # The deadline stopped the recheck of held methods: they stay held, and the next call rechecks them.
+        _add_missing(block, "budget")
+        block["state"] = "partial"
     if prepare_slice is not None:
         # The slice compiles first and must leave discovery its reserve; a slow slice would otherwise spend the
         # whole budget and leave the call with the map alone.
@@ -789,7 +868,7 @@ def compile_context(
             _add_missing(block, "budget")
             block["state"] = "partial"
             return block
-        block["missing"] = missing
+        block["missing"].extend(missing)
         if reach is not None and any(gap.get("reason") == _LANE_FAILED for gap in missing):
             reach.stop(_LANE_FAILED)
         candidates = []
@@ -816,6 +895,9 @@ def compile_context(
                 if reach is not None:
                     reach.stop(_LANE_FAILED)
                 continue
+            if source.switched_off:
+                # A switched-off skill is not admitted as a candidate (design D4): no turn offers it, as a skill or as a lead.
+                continue
             item = {
                 **candidate, "source_version": source.version,
                 "reason": READ_ADVICE, "read_ref": candidate["source_ref"],
@@ -824,7 +906,7 @@ def compile_context(
                 item["ref"] = source.public.get("ref") or source.public["path"]
             if source.title:
                 item["title"] = source.title
-            if skill := vault_skills.recognise(source.public["path"], source.public.get("frontmatter")):
+            if skill := source.skill:
                 # The catalogue arrives once per conversation, so a skill lead says what it is on every turn. Its
                 # description stays in the catalogue: a lead must stay cheap.
                 item["kind"], item["name"] = SKILL_KIND, skill.name
@@ -913,15 +995,18 @@ def compile_context(
         # retrieval lead may take its room. Its contract is cut before the method is dropped.
         # Every selected method is seated by its plain line first, so one long contract never starves another
         # method of its place; the contracts then fill the room that is left, in selection order.
-        contracts = {id(method): method.pop("contract", None) for method in selected}
+        contracts = {id(method): (method.pop("contract", None), method.pop("skill", None)) for method in selected}
         for method in selected:
             block["methods"]["items"].append(method)
             if packet_chars(block) > allowance:
                 block["methods"]["items"].pop()
                 _add_missing(block, "budget")
         for method in selected:
-            if contracts[id(method)] and any(method is served for served in block["methods"]["items"]):
-                method["contract"] = contracts[id(method)]
+            contract, skill_part = contracts[id(method)]
+            if contract and any(method is served for served in block["methods"]["items"]):
+                method["contract"] = contract
+                if skill_part:
+                    method["skill"] = skill_part
                 _fit_contract(block, method, allowance)
         for item in candidates:
             links = item.pop("links", [])
@@ -994,8 +1079,18 @@ def compile_context(
             _record_reach(reach.paths, candidates, block["candidates"], covered, target_paths)
         has_content = bool(block["candidates"] or block["methods"]["items"])
         block["state"] = "partial" if block["missing"] else ("ready" if has_content else "empty")
-        _remember_sources(root, caller, sources)
+        _remember_sources(
+            root, caller, sources, _allocation_order(block, selected, candidates, methods_by_source, declared_by_lead),
+        )
         return block
+    except (TaskDeadline, working_set.BudgetExhausted):
+        # A deadline that escaped discovery says nothing of the held methods, so it resets none. The reach names the
+        # budget, which positions report as such, and not a lane failure.
+        if reach is not None:
+            reach.stop("budget")
+        stopped = empty("partial", reset=reset)
+        _add_missing(stopped, "budget")
+        return stopped
     except Exception:  # noqa: BLE001 - optional discovery cannot discard a usable map
         log.warning("task context unavailable", exc_info=True)
         if reach is not None:
@@ -1019,11 +1114,17 @@ def _record_reach(
                 reach.add(path)
 
 
-def pin(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) -> dict[str, Any]:
-    """Keep the actual compiled block in this invocation, under this caller."""
+def _with_generation(block: Mapping[str, Any]) -> dict[str, Any]:
+    """A copy of `block` carrying the digest of everything else it holds."""
     frozen = copy.deepcopy(dict(block))
     frozen.pop("generation", None)
     frozen["generation"] = hashlib.sha256(json.dumps(frozen, sort_keys=True).encode()).hexdigest()[:32]
+    return frozen
+
+
+def pin(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) -> dict[str, Any]:
+    """Keep the actual compiled block in this invocation, under this caller."""
+    frozen = _with_generation(block)
     store = principal.invocation_served()
     if store is not None:
         from . import context_views
@@ -1031,13 +1132,31 @@ def pin(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) -> dic
         key = (*context_views._served_key(root, "task_context", caller, frozen["generation"], None), limit)
         compiled = store.get(("task_context_sources", str(root), caller.binding), {})
         paths = {item["source_ref"] for item in (*frozen["candidates"], *frozen["methods"]["items"])}
-        # The invocation record carries raw checks separately from the released block.
-        store[key] = {"block": copy.deepcopy(frozen), "sources": {path: compiled.get(path) for path in paths}}
+        # The invocation record carries raw checks and the allocation order apart from the released block.
+        store[key] = {
+            "block": copy.deepcopy(frozen), "sources": {path: compiled.get(path) for path in paths},
+            "order": store.get(("task_context_order", str(root), caller.binding), []),
+        }
     return frozen
 
 
+#: What the guard last kept of what compile found, for the activation log: `{"kept": n, "found": n}`.
+#: The activation command sets a dict for its own call and reads it after the guard ran.
+GUARD_COUNTS: ContextVar[dict[str, int] | None] = ContextVar("task_context_guard_counts", default=None)
+
+
+def _count_guard(kept: int, found: int) -> None:
+    counts = GUARD_COUNTS.get()
+    if counts is not None:
+        counts.update(kept=kept, found=found)
+
+
 def guarded(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) -> dict[str, Any]:
-    """Restore only compiled fields and recheck each operative source version."""
+    """Restore only compiled fields and recheck each operative source version.
+
+    A failed recheck withholds the whole block and resets the held methods. The call's deadline only stops the
+    recheck: the items already rechecked are served, in the order compile gave them room.
+    """
     store = principal.invocation_served()
     from . import context_views
 
@@ -1047,31 +1166,49 @@ def guarded(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) ->
         return empty("unavailable", reset=True)
     result = copy.deepcopy(held["block"])
     sources = {}
-    # These two sections are fixed by the task-context wire schema.
-    for section, method in ((result["candidates"], False), (result["methods"]["items"], True)):
-        for item in section:
-            try:
-                path = item["source_ref"]
-                expected = held["sources"].get(path)
-                if expected is None:
-                    return empty("partial", reset=True)
-                if path not in sources:
-                    sources[path] = project_source(
-                        root, path, caller, expected_hash=expected, check=_serve_until_the_call_deadline,
-                    )
-                source = sources[path]
-                if (source is None or source.version != item["source_version"]
-                        or (method and not _holds_method(source, item["ref"]))):
-                    return empty("partial", reset=True)
-            except TaskDeadline:
-                # Named here, where the context is withheld: a stop that a helper swallowed withheld nothing.
-                working_set.note_stopped(GUARD_STAGE)
-                stopped = empty("partial", reset=True)
-                _add_missing(stopped, "budget")
-                return stopped
-            except Exception:  # noqa: BLE001 - source races and admission failures release no projection
+    # These two sections are fixed by the task-context wire schema; methods lead, as they do in compile's order.
+    rank = {name: place for place, name in enumerate(held.get("order", ()))}
+    items = sorted(
+        [("methods", item) for item in result["methods"]["items"]] + [("candidates", item) for item in result["candidates"]],
+        key=lambda entry: rank.get(_item_key(*entry), len(rank)),
+    )
+    passed: set[int] = set()
+    for section, item in items:
+        try:
+            path = item["source_ref"]
+            expected = held["sources"].get(path)
+            if expected is None:
+                _count_guard(0, len(items))
                 return empty("partial", reset=True)
+            if path not in sources:
+                sources[path] = project_source(
+                    root, path, caller, expected_hash=expected, check=_serve_until_the_call_deadline,
+                )
+            source = sources[path]
+            if (source is None or source.version != item["source_version"]
+                    or (section == "methods" and not _holds_method(source, item["ref"]))):
+                _count_guard(0, len(items))
+                return empty("partial", reset=True)
+        except TaskDeadline:
+            # Named here, where the context is cut: a stop that a helper swallowed cut nothing.
+            working_set.note_stopped(GUARD_STAGE)
+            _count_guard(len(passed), len(items))
+            return _checked_prefix(result, passed)
+        except Exception:  # noqa: BLE001 - source races and admission failures release no projection
+            _count_guard(0, len(items))
+            return empty("partial", reset=True)
+        passed.add(id(item))
+    _count_guard(len(passed), len(items))
     return result
+
+
+def _checked_prefix(result: dict[str, Any], passed: set[int]) -> dict[str, Any]:
+    """`result` cut to the items whose recheck passed, partial for the budget, with the reset compile gave it."""
+    result["candidates"] = [item for item in result["candidates"] if id(item) in passed]
+    result["methods"]["items"] = [item for item in result["methods"]["items"] if id(item) in passed]
+    result["state"] = "partial"
+    _add_missing(result, "budget")
+    return _with_generation(result)
 
 
 def continuity_token(packet: dict[str, Any], *, held: Sequence[Mapping[str, str]], **payload: Any) -> str:

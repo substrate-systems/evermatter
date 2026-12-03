@@ -830,6 +830,7 @@ _REMAINING = {
     "coordination_status": (None, (_row("writer-status", "bootstrap"),)),
     "inspect_captured_sources": (None, (_row("inventory", "read_memory"),)),
     "inspect_name_drift": (None, (_row("name_drift", "check_memory"),)),
+    "inspect_source_url": (None, (_row("by_url", "read_memory"),)),
     "inspect_capture_erasure_policy": (None, (_row("erasure_policy", "read_memory"),)),
     "reserve_source_capture": (None, (_row("reserve_capture", "reserve_capture", verb="saved"),)),
     "settle_source_capture": (None, (_row("settle_capture", "settle_capture", verb="updated"),)),
@@ -918,7 +919,7 @@ _REMAINING = {
         _row("suggest-relations", "read_connections", ("path", "draft_title", "draft_body", "include_model_suggestions", "limit")),
         _row("context", "read_connections", ("path", "query", "unit_ref", "categories", "kinds", "depth", "relation_types", "node_types", "max_nodes", "max_edges", "traversal_profile", "limit", "max_body_chars", "entity_family")),
         _row("graph-context", "read_connections", ("path", "query", "unit_ref", "categories", "kinds", "depth", "relation_types", "node_types", "max_nodes", "max_edges", "traversal_profile", "limit", "max_body_chars", "entity_family")),
-        _row("inbound-links", "read_connections", ("target", "path")),
+        _row("inbound-links", "read_connections", ("target", "path", "continuation", "limit")),
         _row("resolve-entity", "read_connections", ("name", "entity_type", "entity_family", "limit"), ("name",)),
         _row("resolve-relation", "read_connections", ("path", "target", "query", "requested_relation", "limit", "continuation")),
         _row("create-entity", "change_connections", ("entity_type", "entity_family", "registry_scope", "name", "slug", "summary", "why_in_kb", "tags", "connections", "affiliation", "relationship", "domain", "language", "repo", "license", "used_in", "decided", "project", "decision_status", "aliases", "identity_decision", "facets", "relations", "ref"), ("name",), verb="saved", custody=_custody("create", "entity_type", "name")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb and the `ref` field changed.
@@ -982,7 +983,7 @@ _REMAINING = {
         # Protocol steps: every reply names the caller's next step, so none may queue behind a busy
         # boundary. Cancel releases session-private bytes, so the lease classifies it as a read.
         _row("upload", "upload_memory", ("lane", "expected_sha256", "hold", "import_identity",
-                                         "size_bytes", "scope", "category", "description"),
+                                         "size_bytes", "filename", "scope", "category", "description"),
              verb="updated", queues_when_busy=False),
         _row("download", "read_upload", ("artifact", "artifacts", "expected_sha256"),
              queues_when_busy=False),
@@ -1169,6 +1170,7 @@ def _maintenance_rows():
             ("backfill-ids", "dry_run", True, (), ()),
             ("capture-metadata", "dry_run", True, ("recover", "originals_root"), ("recover", "originals_root")),
             ("convert-originals", "dry_run", True, (), ()),
+            ("markdown-originals", "dry_run", True, (), ()),
             ("reconcile", "dry_run", False, ("rebuild_graph",), ())):
         fields = ("categories", "dry_run", "rebuild_embeddings", "rebuild_graph", "detail", "legacy_sample_limit", *read_extra)
         for value in (True, False, None):

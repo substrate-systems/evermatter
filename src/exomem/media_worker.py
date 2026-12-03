@@ -14,6 +14,7 @@ are returned to the host. Inline mode preserves a deterministic test/debug path.
 
 from __future__ import annotations
 
+import base64
 import collections
 import contextlib
 import hashlib
@@ -211,6 +212,8 @@ _LOCK_UNAVAILABLE_RECHECK_SECONDS = 30.0
 _SUPERVISE_POLL_SECONDS = 0.5
 #: How often the supervisor checks the eviction target between jobs (D3, M3).
 _EVICTION_INTERVAL_SECONDS = 60.0
+#: The handed-off offloads and scene frames one pass of the hand-off thread takes; the next pass takes the rest.
+_HANDOFF_PASS_LIMIT = 32
 #: Backstop for the writes a signature comparison cannot separate from its own.
 #: Two of them: a foreign worker pid dying without writing anything at all, and
 #: a commit that lands between `needs_worker()`'s read and the signature taken
@@ -354,6 +357,26 @@ def _hydration_outcome(error: Exception) -> _ProcessOutcome:
     if error.code == media_store.HYDRATION_TOO_LARGE_CODE:
         return _ProcessOutcome(BLOCKED, str(error), media_jobs.HYDRATION_TOO_LARGE)
     raise error
+
+
+#: How a failed offload settles: it waits for shared capacity or a busy writer and spends no attempt
+#: (`_OFFLOAD_WAIT`), or it fails (`_OFFLOAD_FAIL`).
+_OFFLOAD_WAIT = "wait"
+_OFFLOAD_FAIL = "fail"
+
+
+def _offload_disposition(error: BaseException) -> str:
+    """The one rule for an offload's failure, which the child and the serving process both settle by.
+
+    The child's `run_child` also defers any stage's transient `OpError`, by the same codes.
+    """
+    from . import media_store
+
+    if isinstance(error, media_store.MediaStoreError) and error.code == media_store.STORE_BUSY_CODE:
+        return _OFFLOAD_WAIT  # D12, choice 3: a wait for the shared capacity spends no attempt
+    if isinstance(error, OpError) and error.code in _TRANSIENT_OPERATION_CODES:
+        return _OFFLOAD_WAIT
+    return _OFFLOAD_FAIL
 
 
 def _content_digest(path: Path) -> str | None:
@@ -564,6 +587,8 @@ class MediaWorker:
         self._set_aside: dict[tuple[int, int], float] = {}
         #: The results of a failed batch, still to be bisected, in batch order.
         self._suspects: list[tuple[int, int]] = []
+        #: The thread that completes the handed-off offloads and scene frames, one result at a time.
+        self._handoff_thread: threading.Thread | None = None
         #: A stop of the dead child that the ledger has not recorded yet: its kind, cell and settings.
         self._unrecorded_stop: tuple[str, media_brakes.CellMemory, media_brakes.Settings] | None = None
         #: The child whose abort `_record_allocation_abort` counted as a memory stop, so a replayed exit counts once.
@@ -692,6 +717,9 @@ class MediaWorker:
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=5)
+        handoff = self._handoff_thread
+        if handoff is not None and handoff is not threading.current_thread():
+            handoff.join(timeout=5)  # an offload in progress ends before the store shuts down, or the wait ends
 
     def join(self, timeout: float | None = None) -> None:
         """Block until the queue drains — used in tests."""
@@ -771,6 +799,8 @@ class MediaWorker:
         # Offload runs before extraction can hand a blocked result to the parent.
         # A store outage leaves its generation pending while extraction continues.
         if job.do_offload:
+            if (handed := self._hand_offload_to_parent(job)) is not None:
+                return handed
             try:
                 media_store.offload(self._vault_root, job.binary_path, batch=self._offload_batch, job=job)
             except (media_store.MediaStoreError, held_fs.HeldFsError, reserved_paths.ReservedPathLeafError, OSError) as error:
@@ -807,14 +837,41 @@ class MediaWorker:
         if outcome.state == _HANDOFF:
             return outcome
         if offload_error is not None:
-            # An offload that waits for the shared capacity spends no attempt (D12, choice 3).
-            if isinstance(offload_error, media_store.MediaStoreError) and offload_error.code == media_store.STORE_BUSY_CODE:
+            if _offload_disposition(offload_error) == _OFFLOAD_WAIT:
                 if not (job.do_ocr or job.do_clip or job.do_reembed):
                     return _ProcessOutcome(_RETURNED, str(offload_error))
                 # The other stages ran, so the row keeps only its offload stage when it completes.
                 return outcome
             raise offload_error
         return outcome
+
+    def _hands_work_to_parent(self) -> bool:
+        """Whether this process, a child with a job ledger, cannot commit to the vault's store and leaves that to the parent."""
+        from .vault_store import media as store_media
+
+        return self._store is not None and not store_media.hop_available(self._vault_root)
+
+    def _hand_offload_to_parent(self, job: _Job) -> _ProcessOutcome | None:
+        """Leave an offload to the serving process when this one cannot publish it; None when it can.
+
+        A store-mode vault commits the reference that an offload publishes only on the store thread,
+        which the media child does not have. The parent offloads the original itself, so a result
+        of kind ``offload`` carries no payload: the parent reads the original, as a claim does.
+        """
+        if not self._hands_work_to_parent():
+            return None
+        expected_binary = self._identity(job)
+        if expected_binary is None:
+            return None  # the offload itself says what it found, as before
+        if not self._store.record_result(
+            job,
+            kind="offload",
+            sidecar_before_hash=content_hash(""),  # an offload reads no sidecar; the result requires the field
+            binary_identity=_result_binary_identity(expected_binary),
+            payload={},
+        ):
+            return _ProcessOutcome(_RETURNED, "the offload hand-off to the serving process was not recorded")
+        return _ProcessOutcome(_HANDOFF)
 
     def _process_original(self, job: _Job) -> _ProcessOutcome:
         outcome = _ProcessOutcome(_COMPLETE)
@@ -823,7 +880,11 @@ class MediaWorker:
         if outcome.state == _HANDOFF:
             return outcome
         if job.do_clip:
-            self._run_clip(job)
+            # A handed-off result ends the claim, so a claim whose extraction came out blocked or stale
+            # keeps the CLIP vectors and gives up the frames, which only add to them.
+            frames_end_the_claim = outcome.state == _COMPLETE or not self._hands_work_to_parent()
+            if self._run_clip(job) if frames_end_the_claim else self._run_clip(job, hand_off_frames=False):
+                return _ProcessOutcome(_HANDOFF)  # the parent completes the CLIP stage's frames; the other stages queue
         if job.do_reembed:
             self._run_reembed(job)
         return outcome
@@ -2074,14 +2135,17 @@ class MediaWorker:
                 )
         return False
 
-    def _run_clip(self, job: _Job) -> None:
+    def _run_clip(self, job: _Job, *, hand_off_frames: bool = True) -> bool:
         """CLIP-embed an image (one vector) or a video (per-keyframe vectors) so it's
-        findable by visual content — video at the specific moment, not as one blur."""
+        findable by visual content — video at the specific moment, not as one blur.
+
+        True when a video's scene frames went to the parent, which commits them (`_persist_scene_frames`).
+        """
         if not embeddings.clip_enabled():
             # A job queued before CLIP was turned off skips it, as the scan does.
-            return
+            return False
         if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
-            return
+            return False
         from . import face_scan, face_store, media_processing, media_store
 
         is_video = job.media_type == "video"
@@ -2094,7 +2158,7 @@ class MediaWorker:
         expected_binary = self._identity(job)
         if expected_binary is None:
             log.warning("CLIP skip %s: media identity unavailable", job.binary_path.name)
-            return
+            return False
         try:
             with media_store.logical_view(self._vault_root, job.binary_path) as view:
                 if is_video and scene_frames.scene_frames_enabled():
@@ -2116,12 +2180,12 @@ class MediaWorker:
                     keyframes = None
         except embeddings.ClipUnavailable as e:
             log.warning("CLIP unavailable for %s: %s", job.binary_path.name, e)
-            return
+            return False
         except runtime_resources.ModelBusyError:
             raise
         except Exception:  # noqa: BLE001 — a bad image must not kill the worker
             log.exception("CLIP embedding failed for %s", job.binary_path.name)
-            return
+            return False
         # The CLIP commit writes only the CLIP index, which no semantic input or canonical
         # page reads, so it must not advance the commit generation and stale the stamps of
         # concurrent writes. Scene frames take their own mutation_guard, after this one is released.
@@ -2132,19 +2196,19 @@ class MediaWorker:
         face_page: tuple[str, float] | None = None
         with clip_guard:
             if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
-                return
+                return False
             if self._identity(job) != expected_binary:
                 log.warning(
                     "CLIP result stale for %s; changed media was not indexed",
                     job.binary_path.name,
                 )
-                return
+                return False
             try:
                 rel = job.binary_path.resolve().relative_to(self._vault_root.resolve()).as_posix()
                 mtime = media_processing.held_path(self._vault_root, job.binary_path).stat().st_mtime
             except (ValueError, OSError) as e:
                 log.warning("CLIP skip %s: %s", job.binary_path.name, e)
-                return
+                return False
             if is_video:
                 self._clip_index.upsert_frames(rel, frames, mtime)
                 log.info("CLIP-indexed %s (%d keyframes)", job.binary_path.name, len(frames))
@@ -2162,12 +2226,14 @@ class MediaWorker:
             # The frames take their own hold once the projection guard is released: encoding them
             # runs with no boundary held, and only the commit of their files holds it.
             assert parent_clip_samples is not None and scene_pairs is not None
-            self._persist_scene_frames(
+            return self._persist_scene_frames(
                 job,
                 scene_pairs,
                 parent_clip_samples=parent_clip_samples,
                 expected_binary=expected_binary,
+                hand_off=hand_off_frames,
             )
+        return False
 
     def _persist_scene_frames(
         self,
@@ -2176,29 +2242,29 @@ class MediaWorker:
         *,
         parent_clip_samples: tuple[projected_retrieval.ProjectionClipSample, ...],
         expected_binary: tuple[tuple[int, int, int, int, int], str | None] | None = None,
-    ) -> None:
+        hand_off: bool = True,
+    ) -> bool:
         """Write scene JPEGs + pending sidecars, then queue each frame for OCR only.
 
         Soft-fails entirely: the video's vectors are already upserted, so a frame
         persistence failure only costs the viewable frames, never the search index.
         OCR jobs go through the normal queue (`do_clip=False` — frame children never
         get their own ClipIndex rows; the parent video's vectors own visual search).
-        """
-        def result_holds() -> bool:
-            if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
-                return False
-            if expected_binary is not None and self._identity(job) != expected_binary:
-                log.warning(
-                    "scene-frame result stale for %s; changed media was not persisted",
-                    job.binary_path.name,
-                )
-                return False
-            return True
 
+        True when the frames went to the parent: a store-mode vault commits them only on the
+        store thread, which the media child does not have (`_hand_scene_frames_to_parent`).
+        """
+        if self._hands_work_to_parent():
+            if not hand_off:
+                log.info("scene frames for %s dropped: this claim has another outcome to settle", job.binary_path.name)
+                return False
+            return self._hand_scene_frames_to_parent(
+                job, pairs, parent_clip_samples=parent_clip_samples, expected_binary=expected_binary
+            )
         # Encoding the JPEGs and rendering their sidecars needs no vault state, so it runs before
         # the boundary is taken; the hold below only publishes the prepared files.
-        if not result_holds():
-            return
+        if not self._scene_frames_hold(job, expected_binary):
+            return False
         try:
             prepared = scene_frames.prepare_scene_frames(
                 self._vault_root,
@@ -2208,13 +2274,84 @@ class MediaWorker:
             )
         except Exception:  # noqa: BLE001 — persistence is strictly additive
             log.exception("scene frame persistence failed for %s", job.binary_path.name)
-            return
-        if prepared is None:
-            return
+            return False
+        if prepared is not None:
+            self._commit_prepared_scene_frames(job, prepared, expected_binary)
+        return False
+
+    def _scene_frames_hold(
+        self,
+        job: _Job,
+        expected_binary: tuple[tuple[int, int, int, int, int], str | None] | None,
+    ) -> bool:
+        """Whether the video and its sidecar are still the ones that the frames were decoded from."""
+        if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
+            return False
+        if expected_binary is not None and self._identity(job) != expected_binary:
+            log.warning(
+                "scene-frame result stale for %s; changed media was not persisted",
+                job.binary_path.name,
+            )
+            return False
+        return True
+
+    def _hand_scene_frames_to_parent(
+        self,
+        job: _Job,
+        pairs: list,
+        *,
+        parent_clip_samples: tuple[projected_retrieval.ProjectionClipSample, ...],
+        expected_binary: tuple[tuple[int, int, int, int, int], str | None] | None,
+    ) -> bool:
+        """Record the encoded frames and their CLIP vectors for the parent to commit; True once recorded.
+
+        Soft-fails like the commit does: a frame set that cannot be recorded costs only the viewable frames.
+        """
+        if expected_binary is None or not self._scene_frames_hold(job, expected_binary):
+            return False
+        try:
+            content, _guard = read_guarded_text(self._vault_root, job.sidecar_path)
+            payload = {
+                "frames": [
+                    {
+                        "rep_ts": float(scene.rep_ts),
+                        "jpeg": None if jpeg is None else base64.b64encode(jpeg).decode("ascii"),
+                    }
+                    for scene, jpeg in scene_frames.encode_jpegs(pairs)
+                ],
+                "clip_samples": [
+                    {"ms": sample.frame_timestamp_ms, "vector": list(sample.vector)}
+                    for sample in parent_clip_samples
+                ],
+            }
+            recorded = self._store.record_result(
+                job,
+                kind="scene_frames",
+                sidecar_before_hash=content_hash(content),
+                binary_identity=_result_binary_identity(expected_binary),
+                payload=payload,
+            )
+        except Exception:  # noqa: BLE001 — persistence is strictly additive
+            log.exception("scene frame hand-off failed for %s", job.binary_path.name)
+            return False
+        if not recorded:
+            log.warning("scene frames for %s were not handed to the parent", job.binary_path.name)
+        return recorded
+
+    def _commit_prepared_scene_frames(
+        self,
+        job: _Job,
+        prepared: scene_frames.PreparedSceneFrames,
+        expected_binary: tuple[tuple[int, int, int, int, int], str | None] | None,
+    ) -> bool:
+        """Publish prepared frames under one hold, fan them out, and queue each for OCR; closes ``prepared``.
+
+        False when the vault boundary stayed busy, so the caller may try again.
+        """
         publication_intents: list[object] = []
 
         def commit():
-            if not result_holds():
+            if not self._scene_frames_hold(job, expected_binary):
                 return None
             # Dropped here as well as in the commit, so no receipt names a frame that a moved page reserves.
             prepared.drop_reserved()
@@ -2248,9 +2385,9 @@ class MediaWorker:
             log.info(
                 "scene frames for %s skipped: the vault boundary stayed busy", job.binary_path.name
             )
-            return
+            return False
         if committed is None:
-            return
+            return True
         written, handoff, receipts, epoch_published = committed
         # The frames are committed. Their index fan-out runs with no boundary held.
         self._complete_deferred_graph_completion(
@@ -2283,6 +2420,7 @@ class MediaWorker:
             log.info(
                 "scene frames: wrote %d frame(s) for %s", len(written), job.binary_path.name
             )
+        return True
 
     def _launch_child(self) -> subprocess.Popen:
         args = [
@@ -2720,12 +2858,115 @@ class MediaWorker:
                     log.warning("media parent blocked presentation deferred", exc_info=True)
         if gated and not self._publication_due():
             return False
+        self._start_handoff()
         # Set-aside results can fill the front of the queue; the window leaves room for a whole batch behind them.
-        results = self._store.pending_results(limit=media_publication.BATCH_RESULT_LIMIT + len(self._set_aside))
+        results = self._store.pending_results(
+            limit=media_publication.BATCH_RESULT_LIMIT + len(self._set_aside), handoff=False
+        )
         if results:
             self._publish_parent_results(results)
         self._floor_opens_at = None  # the queue changed; the next gated drain reads it again
         return True
+
+    def _start_handoff(self) -> None:
+        """Start the thread that completes the results only this process can commit (`media_jobs.HANDOFF_KINDS`).
+
+        One thread runs at a time and works through the results that waited when it started. An offload
+        copies a whole original, so it runs beside the supervisor, which keeps watching the child.
+        """
+        assert self._store is not None
+        thread = self._handoff_thread
+        if thread is not None and thread.is_alive():
+            return
+        keys = self._store.pending_result_keys(limit=_HANDOFF_PASS_LIMIT, handoff=True)
+        if not keys:
+            return
+        self._handoff_thread = threading.Thread(
+            target=self._complete_handoffs, args=(keys,), name="exomem-media-handoff", daemon=True
+        )
+        self._handoff_thread.start()
+
+    def _complete_handoffs(self, keys: list[tuple[int, int]]) -> None:
+        """Complete the results that these keys name, loading one payload at a time."""
+        assert self._store is not None
+        try:
+            for key in keys:
+                if self._stop_event.is_set():
+                    return
+                try:
+                    for result in self._store.pending_results(limit=1, keys=[key], handoff=True):
+                        self._complete_handoff(result)
+                except Exception:  # noqa: BLE001 - the result stays recorded; the next pass completes it
+                    log.warning("media handoff deferred for job %s", key[0], exc_info=True)
+        finally:
+            self._offload_batch.end()
+            self._wake.set()  # the stages that the hand-off left queued are claimable now
+
+    def _complete_handoff(self, result: media_jobs.MediaJobResult) -> None:
+        assert self._store is not None
+        if result.job.claim_revision != result.claim_revision:
+            self._store.discard_result(result)  # a newer claim owns the job; this packet is superseded
+        elif result.kind == "offload":
+            self._complete_offload_handoff(result)
+        else:
+            self._complete_scene_frames_handoff(result)
+
+    def _complete_offload_handoff(self, result: media_jobs.MediaJobResult) -> None:
+        """Offload the original that the child left to this process, then settle the claim as the child would."""
+        from . import media_store
+
+        assert self._store is not None
+        job = result.job
+        try:
+            media_store.offload(self._vault_root, job.binary_path, batch=self._offload_batch, job=job)
+        except Exception as error:  # noqa: BLE001 - an offload's failure is settled by `_offload_disposition`
+            if _offload_disposition(error) == _OFFLOAD_WAIT:
+                settled = self._store.return_result_for_retry(result, str(error))
+            else:
+                log.warning("media offload of %s failed", job.binary_path.name, exc_info=True)
+                settled = self._store.terminalize_result(
+                    result, state=media_jobs.FAILED, error=f"{type(error).__name__}: {error}"
+                )
+        else:
+            self._store.complete_offload(job)
+            settled = self._store.finalize_result(result, requeue_remaining=True)
+        if not settled:
+            self._store.discard_result(result)  # the claim moved on; a result that nothing settles would repeat
+
+    def _complete_scene_frames_handoff(self, result: media_jobs.MediaJobResult) -> None:
+        """Commit the scene frames that the child encoded, then settle the CLIP stage as the child would.
+
+        Scene frames are additive: the video's CLIP vectors are already stored, so a frame set that is
+        stale or cannot be committed is dropped and the stage still ends.
+        """
+        assert self._store is not None
+        job = result.job
+        current = self._identity(job)
+        if current is not None and _result_binary_identity(current) == result.binary_identity:
+            try:
+                frames = result.payload["frames"]
+                pairs = [
+                    (
+                        embeddings.Scene(frame["rep_ts"], frame["rep_ts"], frame["rep_ts"], 0.0),
+                        None if frame["jpeg"] is None else base64.b64decode(frame["jpeg"]),
+                    )
+                    for frame in frames
+                ]
+                samples = tuple(
+                    projected_retrieval.ProjectionClipSample(sample["ms"], tuple(sample["vector"]))
+                    for sample in result.payload["clip_samples"]
+                )
+                prepared = scene_frames.prepare_scene_frames(
+                    self._vault_root, job.binary_path, pairs, parent_clip_samples=samples
+                )
+                if prepared is not None and not self._commit_prepared_scene_frames(job, prepared, current):
+                    return  # the boundary stayed busy; the recorded result waits for the next pass
+            except Exception:  # noqa: BLE001 - persistence is strictly additive
+                log.exception("scene frame persistence failed for %s", job.binary_path.name)
+        else:
+            log.warning("scene-frame result stale for %s; changed media was not persisted", job.binary_path.name)
+        if not self._store.finalize_result(result, requeue_remaining=True):
+            self._store.discard_result(result)  # the claim moved on; a result that nothing settles would repeat
 
     def _publication_due(self) -> bool:
         """Whether a batch may take the boundary now: foreground writes are quiet, or a result has waited its floor.

@@ -7,14 +7,14 @@ Allow an authenticated user to select Exomem engagement through an agent and rec
 
 ### Requirement: Agent-accessible prominence selection
 
-The system SHALL expose one canonical inspect/set/clear operation through MCP, REST and CLI for Off, Light, Balanced and Maximal. Inspect SHALL be read-only and SHALL report the identity-wide value, each saved context value, the request's detected context and the effective level. Set SHALL return the resulting effective contract and durable revision, and require the revision returned by a prior inspect. Set without a context SHALL write the identity-wide value exactly as before; set with a context SHALL write only that context. Clear SHALL require a context and the inspected revision and SHALL remove only that context value.
+The system SHALL let an authenticated user inspect and change the Off, Light, Balanced or Maximal level, identity-wide or per context. Over MCP this is `memory_settings`, guarded by the revision the server recorded at the session's last show. REST and the CLI keep one inspect, set and clear operation that requires the inspected revision. Inspect SHALL be read-only and SHALL report each saved value, the detected context and the effective level.
 
 #### Scenario: Each level survives a new request
 - **WHEN** an authenticated user inspects and sets any supported level
 - **THEN** a subsequent bootstrap for the same principal and vault reports that level and its contract without a service restart
 
 #### Scenario: A stale update cannot overwrite a later choice
-- **WHEN** a set uses a revision older than the currently stored preference
+- **WHEN** a set uses a revision older than the currently stored preference, copied by a REST or CLI caller or recorded by the server at an MCP show
 - **THEN** it is refused without changing the preference and asks the caller to inspect again
 
 #### Scenario: Invalid selection has no side effects
@@ -26,8 +26,12 @@ The system SHALL expose one canonical inspect/set/clear operation through MCP, R
 - **THEN** the identity-wide value is untouched by both operations, the clear leaves no coding value and clearing an absent context reports no mutation
 
 #### Scenario: An existing client keeps its three-argument set
-- **WHEN** a client sets a level with only the action, level and expected revision
+- **WHEN** a REST or CLI client sets a level with only the action, level and expected revision
 - **THEN** the identity-wide value changes and no context value is created or changed
+
+#### Scenario: Set and clear return the result
+- **WHEN** a set or a clear succeeds on any surface
+- **THEN** the reply carries the resulting effective level; on REST and the CLI it also carries the durable revision
 
 ### Requirement: Preference identity and vault isolation
 

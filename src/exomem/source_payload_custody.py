@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import (
+    context_refs,
     generated_fragment_store,
     held_fs,
     memory_refs,
@@ -32,7 +33,9 @@ class _Payload:
 
 def _bind_declarations(root: Path, reference: str, primary: vault.PlannedWrite,
                        writes: Sequence[vault.PlannedWrite], auxiliaries) -> dict[Path, source_custody.OriginalBinding]:
-    if not isinstance(primary.content, str) or memory_refs.ref_from_markdown(primary.content) != reference:
+    if not isinstance(primary.content, str) or context_refs.stored(
+        memory_refs.ref_from_markdown(primary.content)
+    ) != context_refs.stored(reference):
         raise OpError("SOURCE_CUSTODY_TARGET_CHANGED", "Source payload differs from its allocation")
     source_hash = vault.content_hash(primary.content)
     originals = vocabulary_auxiliaries.declared_originals(root, auxiliaries)

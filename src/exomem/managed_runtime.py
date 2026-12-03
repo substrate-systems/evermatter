@@ -1,0 +1,80 @@
+"""Where a managed service keeps its runtime records, read from its installed unit.
+
+The command-line tool and doctor run outside the service. The unit's `ExecStart` is the one place that names
+the runtime directory, so they read it there instead of guessing a location.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import stat
+from pathlib import Path
+from typing import Any
+
+#: The unit `scripts/install-service.sh` installs for the default managed service.
+DEFAULT_UNIT_NAME = "exomem.service"
+#: The report of the latest unattended install. `scripts/upgrade.sh` writes the file by this name; keep them in step.
+UNATTENDED_REPORT = "unattended-install.json"
+_MAX_REPORT_BYTES = 64 * 1024
+
+
+def default_unit_path() -> Path:
+    config = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    return (Path(config) if config else Path.home() / ".config") / "systemd" / "user" / DEFAULT_UNIT_NAME
+
+
+def runtime_dir(unit: Path | None = None) -> Path | None:
+    """The runtime directory the managed unit passes its supervisor, or None when there is no such unit."""
+    try:
+        text = (unit or default_unit_path()).read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    for line in text.splitlines():
+        if not line.startswith("ExecStart="):
+            continue
+        try:
+            words = shlex.split(line.partition("=")[2])
+            if words[1:4] != ["-m", "exomem.service_manager", "serve"]:
+                continue
+            found = Path(words[words.index("--runtime-dir") + 1])
+        except (ValueError, IndexError):
+            return None
+        return found if found.is_absolute() else None
+    return None
+
+
+def active_worker_python(runtime: Path | None = None) -> str | None:
+    """The interpreter of the worker release the supervisor serves, or None when it records none."""
+    from .service_manager import ReleaseRecords
+
+    runtime = runtime or runtime_dir()
+    if runtime is None:
+        return None
+    try:
+        active = ReleaseRecords(runtime).active()
+    except (OSError, ValueError):
+        return None
+    python = (active or {}).get("python")
+    return python if isinstance(python, str) and python else None
+
+
+def read_unattended_report(runtime: Path) -> dict[str, Any] | None:
+    """The latest unattended install's report, or None when none was written.
+
+    Raises ValueError for a report another user could read or change, or one that is not a JSON object.
+    """
+    path = runtime / UNATTENDED_REPORT
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("the report is not an owner-only regular file")
+    if info.st_size > _MAX_REPORT_BYTES:
+        raise ValueError("the report is larger than any report this tool writes")
+    report = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(report, dict):
+        raise ValueError("the report is not a JSON object")
+    return report

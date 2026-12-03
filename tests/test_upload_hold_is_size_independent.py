@@ -288,7 +288,7 @@ def _source_session_upload(vault: Path, name: str) -> dict:
 def _source_capture_upload(vault: Path, name: str) -> dict:
     data = _upload_bytes(name)
     return server_transfer._capture_source_under_guard(
-        writer_lease.get_manager(), vault, schema.load_source_schema(vault), title=f"Upload {name}",
+        vault, schema.load_source_schema(vault), title=f"Upload {name}",
         filename=name, stream=io.BytesIO(data), content_type=None, source_type="session", domain=None,
         add_module=add, max_bytes=len(data),
     )

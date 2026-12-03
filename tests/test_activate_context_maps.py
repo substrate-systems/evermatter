@@ -54,8 +54,22 @@ def _capture_chars(packet: dict) -> int:
 
 
 def _without_response_id(packet: dict) -> dict:
-    """Compare all served content while fresh row IDs identify separate responses."""
-    return {key: value for key, value in packet.items() if key != "served_context_id"}
+    """Compare all served content while fresh row IDs identify separate responses.
+
+    A Records entry also names the clock time of its own read, which differs between two calls by design.
+    """
+    out = {key: value for key, value in packet.items() if key != "served_context_id"}
+    records = out.get("records")
+    if isinstance(records, dict) and records.get("entries"):
+        entries = []
+        for entry in records["entries"]:
+            entry = dict(entry)
+            if "read_at" in entry:
+                entry["summary"] = entry["summary"].replace(f"read at {entry['read_at'][11:16]} UTC", "read at <time> UTC")
+                entry["read_at"] = "<time>"
+            entries.append(entry)
+        out["records"] = {**records, "entries": entries}
+    return out
 
 
 def test_the_default_mode_is_maps_and_anchors_is_the_rollback(vault: Path, monkeypatch: pytest.MonkeyPatch, caplog) -> None:

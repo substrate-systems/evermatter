@@ -49,11 +49,11 @@ A Records or Planning read SHALL resolve a link value that is neither a ref, a p
 
 A Records or Planning read SHALL return a top-level link value that names no page the reader can open as saved when `egress.caller_restricted` is false for that reader. An `_access.yaml` exclusion SHALL NOT make the owner restricted. A filter on that field SHALL match the saved text, and a saved view whose top-level link filter value names no page SHALL be admitted. A value left out for want of the link index SHALL stay left out. The read SHALL decide the reader once.
 
-#### Scenario: A row ref that the read cannot check is text
+#### Scenario: A flat-grammar query checks the row refs of a page together
 
-- **WHEN** a flat-grammar Records or Planning query, which has no row lookup, returns a link that holds a row ref
-- **THEN** an unrestricted reader gets the row ref back as saved text, listed in `links_without_page`
-- **AND** a restricted reader gets no value for it
+- **WHEN** a flat-grammar Records or Planning query on a store returns links that hold row refs
+- **THEN** each reader gets back the ref of each row that it may read, and the query looks up the rows of each collection those refs name in one batch, however many refs the page holds
+- **AND** a ref to a row that the reader may not read, or that does not exist, reads like a value that names no page: an unrestricted reader gets it back as saved text, listed in `links_without_page`, and a restricted reader gets no value for it
 
 #### Scenario: The owner reads a saved value that names no page
 
@@ -74,6 +74,11 @@ A Records or Planning read SHALL return a top-level link value that names no pag
 - **WHEN** the owner groups by, takes the distinct values of, or aggregates a link field that holds a value naming no page
 - **THEN** `links_without_page` lists that value
 
+#### Scenario: A full page leaves room for the list
+
+- **WHEN** the owner's flat-grammar query returns a page that fills the response bound and lists saved link values
+- **THEN** the page ends sooner, so the page and `links_without_page` together stay within the bound
+
 #### Scenario: A long saved text is listed cut
 
 - **WHEN** a reply returns a saved link text longer than 120 characters
@@ -92,6 +97,11 @@ A reader for whom `egress.caller_restricted` is true, including the owner on a c
 
 - **WHEN** a restricted reader reads one row that links a page withheld from that reader and one that links a missing page
 - **THEN** both rows leave out the field alike, and the reply carries no `links_without_page`
+
+#### Scenario: A plan's hierarchy node reads as its row does
+
+- **WHEN** a restricted reader expands a Planning query's hierarchy, and a plan above the selected row links a page withheld from that reader
+- **THEN** that plan's node leaves out the link exactly as the plan's row does, and the reply carries no ref of the withheld page
 
 ### Requirement: Collection creation suggests extending an overlapping collection
 

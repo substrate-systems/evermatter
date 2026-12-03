@@ -46,7 +46,7 @@ The platform SHALL pin a minimum cell release, and admission SHALL refuse a cell
 ### Requirement: Cell workloads run a closed pod template
 
 The admission policy SHALL accept a cell StatefulSet or Job only when its whole pod template has an allowlisted shape. Every container and init container SHALL meet all of these:
-- it runs the fixed process preamble, followed by `exomem` and one subcommand from the closed set;
+- it runs the fixed process preamble followed by `exomem` and a pinned subcommand, or the fixed backup verification command;
 - it has no lifecycle hooks;
 - its probes are `httpGet` on the cell's own fixed ports and paths;
 - its volume mounts are exactly the known pairs for its subcommand, with no `subPath`;
@@ -83,11 +83,16 @@ No cell workload SHALL run a shell command string that the controller assembles.
 - **WHEN** a cell's scheduled backup runs
 - **THEN** its Job runs `exomem cell-backup` with no destination argument, and admission accepts it
 
+#### Scenario: Repository verification runs
+
+- **WHEN** a cell's repository verification runs
+- **THEN** admission accepts only its pinned read-only check with the expected arguments and Secret mapping. The Job mounts no cell data. After migration, it uses trusted generation evidence and opens the repository with the cell-owned password, which stays outside controller custody.
+
 ### Requirement: Data moves only to destinations that a signed grant names
 
 A cell SHALL run an export, import or restore only when it holds a grant that Substrate signed for that cell, that operation and that operation ID, and that has not expired. The cell SHALL verify the grant against the pinned grant verifying key.
 
-Before the cell moves data, it SHALL parse each URL that it uses and check three things:
+Before export or import, the cell SHALL parse each presigned URL and check three things:
 - the host equals the pinned object-store endpoint;
 - the path is the pinned bucket, then the grant's object key;
 - the object key sits under the cell's own prefix.
@@ -110,6 +115,11 @@ A refused operation SHALL log a cataloged, content-free event that names the cel
 
 - **WHEN** the controller starts a restore Job without a restore grant for that snapshot
 - **THEN** the cell refuses the restore and leaves its volume unchanged
+
+#### Scenario: A restore carries a grant for another source
+
+- **WHEN** the selected restic snapshot or clone source differs from the source bound to the signed grant
+- **THEN** the cell refuses the restore before changing its volume
 
 ### Requirement: Exports and imports are encrypted to recipients the controller cannot replace
 
@@ -209,7 +219,7 @@ The custodian SHALL run outside every namespace that the controller can write, o
 
 Until Substrate holds the grant key, the custodian SHALL hide and delete nothing. A cell deletion SHALL remove the cell's staged export and import objects. It SHALL raise a content-free cleanup alert only for a cell created before the switch. For that cell, the operator SHALL delete its key and every file version under its prefix in the old, unlocked bucket, only after confirming that Substrate set the cell's desired state to deleted. The controller SHALL hold no bucket-wide credential in the old provider account that can read, write or delete files. It MAY hold one key that can only list the media bucket there. Until a cell created before the switch migrates to the locked bucket, the controller SHALL hold only that cell's stored key, limited to the cell's prefix. The grace period SHALL end at the `purge_after` that Substrate signs in the deletion grant, never at a time the controller wrote.
 
-A key watcher SHALL run outside the cluster, at least hourly, with keys that can only list keys, buckets and files and read bucket retention, encryption and replication settings. It SHALL match each single-purpose key by its key ID, and each per-cell key by its exact bucket, prefix shape and capability set, with at most one key per prefix. It SHALL accept a key of the purge shape only for a cell in Substrate's deletion set. It SHALL raise an alert for every other key, for every backup bucket setting that differs from its pinned value, for every failure to authenticate or list, and for every missed run. Its alerts SHALL use a receiver credential that no in-cluster component holds.
+A key watcher SHALL run outside the cluster, at least hourly, with keys that can only list keys, buckets and files and read bucket retention, encryption and replication settings and the retention of each file in the backup bucket. It SHALL match each single-purpose key by its key ID, and each per-cell key by its exact bucket, prefix shape and capability set, with at most one key per prefix. It SHALL accept a key of the purge shape only for a cell in Substrate's deletion set. It SHALL raise an alert for every other key, for every backup bucket setting that differs from its pinned value, for every failure to authenticate or list, and for every missed run. Its alerts SHALL use a receiver credential that no in-cluster component holds.
 
 #### Scenario: The controller's keys are searched for key creation
 

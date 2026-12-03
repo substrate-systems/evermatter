@@ -280,7 +280,9 @@ def create_file(
     if is_markdown:
         parsed_frontmatter, _, _ = vault_module.parse_frontmatter(full_text)
         excluded = first_excluded_field(parsed_frontmatter)
-        if excluded is None and parsed_frontmatter.get("type") == "collection":
+        if excluded is None and note_types.Basis(vault_root).selects(
+            parsed_frontmatter.get("type"), note_types.collection_manifest
+        ):
             excluded = vault_module.excluded_field_in_collection_frontmatter(
                 parsed_frontmatter
             )
@@ -422,7 +424,7 @@ def create_file(
             relation_review.RelationReviewError,
         ) as error:
             raise CreateFileError(error.code, error.reason, list(error.missing)) from error
-        warnings.extend(committed.review_field_warnings())
+        warnings.extend(committed.receipt_warnings())
         creation = committed.as_dict()
     elif existing_file and overwrite and is_markdown:
         try:
@@ -456,7 +458,7 @@ def create_file(
             )
         except semantic_writes.SemanticWriteError as error:
             raise CreateFileError(error.code, error.reason) from error
-        warnings.extend(committed.review_field_warnings())
+        warnings.extend(committed.receipt_warnings())
         semantic = committed.as_dict()
     else:
         writes = list(log_plan.writes)
@@ -533,10 +535,10 @@ def _guard_tier2_stable_identity(
             "use the explicit backfill/replace workflow",
         ) from error
 
-    before_present = "exomem_id" in before
-    after_present = "exomem_id" in after
-    before_id = memory_refs.normalize_id(before.get("exomem_id"))
-    after_id = memory_refs.normalize_id(after.get("exomem_id"))
+    before_held = memory_refs.read_identity(before)
+    after_held = memory_refs.read_identity(after)
+    before_present, before_id = before_held.present, before_held.id
+    after_present, after_id = after_held.present, after_held.id
     changed = (
         (before_id is not None and after_id != before_id)
         or (before_id is None and after_id is not None)

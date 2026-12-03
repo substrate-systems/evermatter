@@ -378,9 +378,11 @@ def admitted_among(vault_root: Path, rels: Iterable[str]) -> frozenset[str]:
     from .vault_store import read
 
     _fingerprint, predicate = access.indexable_filter(root)
+    # Each identity's spelling is tested once, for the store read and for the decision below.
+    canonical = {rel for rel in wanted if _canonical_relative(rel)}
     queried = dict.fromkeys(wanted)
     for rel in wanted:
-        if not _canonical_relative(rel):
+        if rel not in canonical:
             normalized = _vault_relative(root, root / rel)
             if normalized is not None:
                 queried[normalized] = None
@@ -391,7 +393,7 @@ def admitted_among(vault_root: Path, rels: Iterable[str]) -> frozenset[str]:
         return frozenset(
             rel for rel in wanted if (
                 # Store keys have a canonical relative spelling. Do not let an alias skip validation.
-                _stored_admits(root, rel, True) if held(rel) and _canonical_relative(rel)
+                _stored_admits(root, rel, True) if rel in canonical and held(rel)
                 else is_recall_candidate(root, root / rel)
             )
         )
@@ -400,12 +402,14 @@ def admitted_among(vault_root: Path, rels: Iterable[str]) -> frozenset[str]:
         _HELD_PASS.reset(token)
 
 
+#: The path components that a canonical relative spelling never has. An empty component is what an
+#: empty identity, a leading, a trailing or a doubled separator leaves.
+_NON_CANONICAL_PARTS = frozenset({"", ".", ".."})
+
+
 def _canonical_relative(rel: str) -> bool:
     """Whether joining this identity to a root preserves its exact relative spelling."""
-    return (
-        bool(rel) and not rel.startswith("/") and "\\" not in rel and "\x00" not in rel
-        and all(part not in {"", ".", ".."} for part in rel.split("/"))
-    )
+    return "\\" not in rel and "\x00" not in rel and _NON_CANONICAL_PARTS.isdisjoint(rel.split("/"))
 
 
 def _stored_admits(root: Path, rel: str, stored: bool) -> bool:

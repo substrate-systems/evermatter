@@ -43,6 +43,7 @@ from filelock import ReadWriteLock, Timeout
 
 from . import (
     call_spans,
+    context_refs,
     durable_write,
     mutation_journal,
     mutation_lock,
@@ -140,6 +141,10 @@ REMOTE_MAINTENANCE_REMEDIATION = (
 # set_take/set_frontmatter_field sub-modes) and `observe_memory` ->
 # `commit_existing`. `EXOMEM_WIDE_MUTATION_BOUNDARY` restores today's
 # wide-boundary behavior for every command in this set.
+#: The HTTP upload doors' commit operations, named once for the dispatcher and the doors.
+UPLOAD_PRESERVE = "upload_preserve"
+UPLOAD_CAPTURE = "upload_capture"
+UPLOAD_MANIFEST = "upload_manifest"
 _NARROW_BOUNDARY_COMMANDS = frozenset(
     {
         "remember",
@@ -149,6 +154,11 @@ _NARROW_BOUNDARY_COMMANDS = frozenset(
         "record_memory",
         "plan_memory",
         "preserve_artifacts",
+        # The HTTP upload doors' commits (`server_transfer._commit_on_writer`): each leaf takes the
+        # absorbing guard itself, so only its acquire waits and the commit body runs once.
+        UPLOAD_PRESERVE,
+        UPLOAD_CAPTURE,
+        UPLOAD_MANIFEST,
     }
 )
 _EXPLICIT_RETRY_TTL_SECONDS = 24 * 60 * 60.0
@@ -207,6 +217,7 @@ _WINDOWS_SECRET_ENVELOPE_HEADER_BYTES = 10
 _WINDOWS_SECRET_ENVELOPE_MAX_CIPHERTEXT = (
     _WINDOWS_SECRET_ENVELOPE_MAX_BYTES - _WINDOWS_SECRET_ENVELOPE_HEADER_BYTES
 )
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _WINDOWS_SECRET_ENTROPY_DOMAIN = b"exomem-graph-commit-receipt-dpapi:v1\0"
 logger = logging.getLogger(__name__)
 _mutation_logger = logging.getLogger("exomem.calls")
@@ -268,7 +279,9 @@ _MUTATION_REQUEST_BUDGET_SECONDS = 60.0
 _TERMINAL_DELIVERY_RESERVE_SECONDS = 5.0
 
 
-def acknowledgement_budget_deadline(entry: float | None = None) -> float:
+def acknowledgement_budget_deadline(
+    entry: float | None = None, budget: request_budget.RequestBudget | None = None
+) -> float:
     """When the derived acknowledgement must stop waiting, on the monotonic clock.
 
     Two bounds, and the earlier one wins. The entry-based value is the lease's
@@ -282,12 +295,16 @@ def acknowledgement_budget_deadline(entry: float | None = None) -> float:
     interrupted by either bound; what expiry changes is that the terminal is
     reported with `derived_sync` still pending, rather than held back until
     everything derived has been proven.
+
+    ``budget`` is the request's own, bound at the connector (`request_budget.current`). A caller
+    at a door that binds none passes the budget it paces itself by (`curation._call_budget`).
     """
     started = _fast_ack_monotonic() if entry is None else float(entry)
     deadline = (
         started + _MUTATION_REQUEST_BUDGET_SECONDS - _TERMINAL_DELIVERY_RESERVE_SECONDS
     )
-    budget = request_budget.current()
+    if budget is None:
+        budget = request_budget.current()
     if budget is None:
         return deadline
     return min(deadline, budget.deadline - request_budget.DELIVERY_RESERVE_SECONDS)
@@ -1500,8 +1517,9 @@ def _derived_acknowledgement_pending(result: Any, error: BaseException) -> Any:
     # about; say nothing at all rather than assert `not_required` for a job
     # whose ref could not be resolved.
     advisory_ref = getattr(error, "advisory_result_ref", None)
-    if isinstance(advisory_ref, str) and advisory_ref.startswith(
-        "exomem://write-advisory-result/"
+    if (
+        isinstance(advisory_ref, str)
+        and context_refs.parse_ref(advisory_ref, context_refs.WRITE_ADVISORY_RESULT) is not None
     ):
         terminal["advisory_sync"] = "pending"
         terminal["advisory_result_ref"] = advisory_ref
@@ -7602,13 +7620,11 @@ class LeaseManager:
         # A maintenance job's start only claims a row and launches a thread, and its
         # cancel only flags one; neither touches the vault. A job's own dispatch
         # (`plan_id` and `dry_run=False`) holds the boundary in short holds in its leaf
-        # (`maintenance_jobs.chunk_hold`), so a job can start while another writer holds
+        # (`maintenance_jobs.in_hold`), so a job can start while another writer holds
         # the boundary. `EXOMEM_WIDE_MUTATION_BOUNDARY` widens a job start and dispatch like
         # every other narrow row. It never widens a cancel: that must stay able to stop a
         # job that holds the wide boundary, so it needs no switch to be safe.
-        narrow_maintenance_job_cancel = (
-            command.name == "maintain_memory" and kwargs.get("mode") == maintenance_jobs.MODE_CANCEL
-        )
+        narrow_maintenance_job_cancel = command.name == "maintain_memory" and maintenance_jobs.is_job_cancel(kwargs)
         narrow_maintenance_job = (
             command.name == "maintain_memory"
             and maintenance_jobs.is_job_write(kwargs)
@@ -9750,6 +9766,12 @@ def _collection_store_thread(func):
             current = request_server()
             if current is not None and current.root == Path(injected[0]).resolve():
                 return func(command, *injected, **kwargs)
+            from . import maintenance_jobs
+
+            if command.name == "maintain_memory" and maintenance_jobs.is_job_cancel(kwargs):
+                # A cancel flags the job's row and its stop signal, and writes no page. On the store
+                # thread it would wait behind a hold of the job that it stops.
+                return func(command, *injected, **kwargs)
 
             import_request = kwargs.get("import_request")
             # Import status is a read-only protocol mode; polling must preserve maintenance backoff.
@@ -9829,6 +9851,39 @@ def _collection_store_thread(func):
     return wrapped
 
 
+def _continuing_call_outcome(func):
+    """Tell the caller of an unconfirmed continuing call that the same call made again goes on.
+
+    The one place both routes of an unconfirmed outcome pass through, with the action's name known:
+    an in-process write raises it out of `LeaseManager.invoke`, a store-routed write from the
+    request thread's wait on the store thread (`CollectionStoreRuntime._call`).
+    """
+
+    @wraps(func)
+    def wrapped(command, *injected, **kwargs):
+        try:
+            return func(command, *injected, **kwargs)
+        except OpError as error:
+            if (
+                error.code == "MUTATION_ACKNOWLEDGEMENT_PENDING"
+                and injected
+                and isinstance(injected[0], (str, os.PathLike))
+            ):
+                try:
+                    kept = curation_module.progress_is_kept(Path(injected[0]), command.name, kwargs)
+                except Exception:  # noqa: BLE001 - this text never replaces the pending outcome it annotates
+                    kept = False
+                if kept:
+                    # Its caller holds no replay identity (each call has its own request id).
+                    error.remediation = curation_module.CONTINUES_WHEN_REPEATED_REMEDIATION
+                    error.details.update(
+                        fate=curation_module.CONTINUES_WHEN_REPEATED_FATE, retryable=True
+                    )
+            raise
+
+    return wrapped
+
+
 def _foreground_priority_request(func):
     """Run every dispatched command, read or write, ahead of in-process bulk work.
 
@@ -9855,6 +9910,7 @@ def _foreground_priority_request(func):
 @_fixed_projected_command_completion
 @_restricted_refusal_floor
 @_request_prominence_context
+@_continuing_call_outcome
 @_collection_store_thread
 @_foreground_priority_request
 def invoke_command(
@@ -9876,7 +9932,7 @@ def invoke_command(
     )
     from .reserved_paths import (
         _owner_authority_scope,
-        mutation_remediation,
+        mutation_refusal,
         reserved_preflight,
     )
 
@@ -9977,11 +10033,7 @@ def invoke_command(
     if reserved_hit is not None:
         if read_only:
             raise OpError("NOT_FOUND", "path does not exist")
-        raise OpError(
-            "RESERVED_PATH",
-            "path is reserved for its owning subsystem",
-            mutation_remediation(reserved_hit.classification.descriptor_id),
-        )
+        raise mutation_refusal(reserved_hit)
 
     # process_media already owns a stable public input error. Preserve it once
     # reserved-path routing has had its required first refusal opportunity.
@@ -9994,12 +10046,8 @@ def invoke_command(
         # stored handle for 600 s after a cancel would hand back a dead job.
         implicit_idempotency_scope = None
         dispatch_command = replace(command, leaf=maintenance_jobs.start_leaf(command, injected, kwargs))
-    if (
-        implicit_idempotency_scope is not None
-        and command.name == "maintain_memory"
-        and kwargs.get("mode") == "curation"
-        and isinstance(kwargs.get("curation_action"), str)
-        and kwargs["curation_action"] in curation_module.CONTINUING_ACTIONS
+    if implicit_idempotency_scope is not None and curation_module.continues_when_repeated(
+        command.name, kwargs
     ):
         # A continuing action (resume, relocate) advances as far as one call's budget allows, and
         # every call carries the same arguments, so the call's own request id joins the scope: a
@@ -10080,6 +10128,7 @@ def invoke_command(
                 # The same fixed phase labels as the read-only path below.
                 with body_meter as measured, call_spans.span("command.body", measured):
                     result = _invoke()
+                call_spans.mark("command.write_leaf_returned")
                 with call_spans.span("command.terminal_filter"):
                     try:
                         return postfilter(command.name, result, injected[0], request_kwargs=kwargs)

@@ -1561,6 +1561,7 @@ def derive_key(salt: str, kind: str, audience: str, value: object) -> str:
 
 
 #: Domain of `thread_mac`, so the salt keys nothing else's MAC by accident.
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _THREAD_MAC_DOMAIN = "exomem-continuity-thread-v1"
 
 
@@ -2044,7 +2045,7 @@ def cited_paths(vault_root: Path, sources: Iterable[object]) -> list[str]:
         text = text.split("|", 1)[0].strip()
         if not text:
             continue
-        if text.lower().startswith(memory_refs.REF_PREFIX):
+        if memory_refs.has_ref_prefix(text):
             try:
                 text = memory_refs.resolve_identifier_read_only(vault_root, text)
             except Exception:  # noqa: BLE001 - an unresolvable ref names nothing

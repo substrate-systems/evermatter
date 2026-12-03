@@ -204,7 +204,7 @@ LEARNING_INSTRUCTION = (
 #: non-ASCII dash costs six JSON bytes) and inside 220.
 ACTIVATION_CARRIER_LINE = (
     "Before a substantive turn with no prior context, call `recall_context` "
-    "with the turn verbatim. Follow `next_action` when present."
+    "with the request. Follow `next_action` when present."
 )
 
 
@@ -974,8 +974,8 @@ def _hook_cadence_for_context(context: str) -> dict | None:
     }
 
 
-def configuration_route() -> str:
-    """The identity-scoped setting route for surfaces exposing configure_memory.
+def configuration_route(plain_settings: bool) -> str:
+    """The identity-scoped setting route: `memory_settings` when the surface lists it, else configure_memory.
 
     Deliberately terse: this string rides in the COMPACT bootstrap ahead of the
     action catalogue, where `test_record_public_surface` pins how early `record`
@@ -984,6 +984,10 @@ def configuration_route() -> str:
     """
     from . import capabilities
 
+    # The caller knows which surface it describes: bootstrap asks whether the surface lists
+    # memory_settings; configure_memory's own reply describes configure_memory, so it passes False.
+    if plain_settings:
+        return "memory_settings: show settings first; change only on an explicit user request."
     return (
         f"{capabilities.active_tools_text('configure_memory', 'write')}: "
         "inspect settings first; set/clear only on an explicit user request."

@@ -84,6 +84,8 @@ def test_external_cases_use_adjacent_truth_without_exposing_it_to_actor_staging(
     key_bytes = shipped_key.read_bytes()
     external_key = case_dir / "answer-keys" / shipped_key.name
     external_key.write_bytes(key_bytes)
+    external_calls = case_dir / "answer-keys" / f"{default.id}.calls.json"
+    external_calls.write_text(json.dumps({"must_read": [PERSON], "linked_skill": None}))
     truth = json.loads(key_bytes)
     [external] = session_close.load_cases("c01", case_dir=case_dir)
     assert external.turns == default.turns and external.seed == default.seed
@@ -91,8 +93,8 @@ def test_external_cases_use_adjacent_truth_without_exposing_it_to_actor_staging(
     read_text, scoring, key_reads = Path.read_text, False, set()
 
     def observe_reads(path: Path, *args, **kwargs):
-        if path in (shipped_key, external_key):
-            assert scoring and path == external_key, "generation must not read keys; scoring must use adjacent external truth"
+        if path in (shipped_key, external_key, external_calls):
+            assert scoring and path != shipped_key, "generation must not read keys; scoring must use adjacent external truth"
             key_reads.add(path)
         return read_text(path, *args, **kwargs)
 
@@ -116,7 +118,8 @@ def test_external_cases_use_adjacent_truth_without_exposing_it_to_actor_staging(
     assert main(arguments + ["--judgments", str(tmp_path / "missing-judgments.jsonl")]) == 0
     score = json.loads((out / "scores.jsonl").read_text())
     assert score["recap_rule"] == truth["recap"] and score["restraint_case"] == (not truth["must_change"])
-    assert key_reads == {external_key} and external_key.read_bytes() == key_bytes
+    assert key_reads == {external_key, external_calls} and external_key.read_bytes() == key_bytes
+    assert json.loads(external_calls.read_text()) == {"must_read": [PERSON], "linked_skill": None}
     with pytest.raises(SystemExit, match="--case-dir applies to the session-close suite only"):
         main(["run", "--case-dir", str(case_dir), "--model", "unused", "--dry-run", "--out", str(tmp_path / "other")])
 
@@ -951,3 +954,251 @@ def test_the_judge_view_names_the_file_a_turn_attached() -> None:
     view = session_score.judge_view(label, {"reference": "r", "must_change": []}, {"observed": observed(pages={}, recaps=False)})
     assert "1. Can you register the warranty on my new headphones? Here's the box label. [the person attached: label.png]" in view
     assert "2. That's all for today, thanks." in view and "attached" not in view.split("2. ")[1]
+
+
+# The call log: which seeded pages a session read, and what the judge sees of the agent's replies and calls.
+TRANSCRIPT_PAGE = "Sources/Sessions/2026-11-24-working-group.md"
+SKILL_PAGE = "Skills/meeting-ingestion/SKILL.md"
+LINKED_PAGE = "Skills/check-against-earlier-notes/SKILL.md"
+DECISION_PAGE = "Entities/Decisions/Start date.md"
+PAGE_IDS = {
+    TRANSCRIPT_PAGE: "aaaaaaaa-1111-5111-8111-111111111111", SKILL_PAGE: "bbbbbbbb-2222-5222-8222-222222222222",
+    LINKED_PAGE: "cccccccc-3333-5333-8333-333333333333", DECISION_PAGE: "dddddddd-4444-5444-8444-444444444444",
+}
+PAGE_TITLES = {
+    TRANSCRIPT_PAGE: "Source: Working group", SKILL_PAGE: "Meeting ingestion",
+    LINKED_PAGE: "Check against earlier notes", DECISION_PAGE: "Start date",
+}
+KB = "Knowledge Base/"
+
+
+def skill_cases(folder: Path, *case_ids: str, calls_key: dict | None = None) -> list[Case]:
+    """A case folder shaped like the dynamic-skills cases: a transcript, a skill, the skill's linked skill and a decision
+    page. The first case may carry a calls.json key; every other case has none."""
+    seed = folder / "seeds" / "skills"
+    for path, id_ in PAGE_IDS.items():
+        (seed / path).parent.mkdir(parents=True, exist_ok=True)
+        (seed / path).write_text(f"---\nexomem_id: {id_}\n---\n\n# {PAGE_TITLES[path]}\n\nBody.\n")
+    (folder / "answer-keys").mkdir(exist_ok=True)
+    for case_id in case_ids:
+        (folder / f"{case_id}.json").write_text(json.dumps({
+            "id": case_id, "title": "t", "suite": "session-close", "seed": "skills", "engagement": "balanced", "turns": ["Process this meeting."],
+        }))
+        key = {"reference": "Start moves to May.", "must_change": [DECISION_PAGE], "must_not_change": [SKILL_PAGE, LINKED_PAGE], "recap": "optional", "new_pages": "allowed"}
+        (folder / "answer-keys" / f"{case_id}.json").write_text(json.dumps(key))
+    if calls_key is not None:
+        (folder / "answer-keys" / f"{case_ids[0]}.calls.json").write_text(json.dumps(calls_key))
+    return session_close.load_cases("all", case_dir=folder)
+
+
+def call_log(*calls: tuple[str, dict, object, bool]) -> list[dict]:
+    """`calls` as the runner records them: its own `tool_trail` reads them from a stream of Claude's event shapes."""
+    events = []
+    for n, (tool, arguments, reply, is_error) in enumerate(calls):
+        events.append({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"t{n}", "name": f"mcp__{checks.SERVER}__{tool}", "input": arguments}]}})
+        events.append({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"t{n}", "content": json.dumps(reply), "is_error": is_error}]}})
+    events.append({"type": "result", "result": "Done."})
+    return session_close.tool_trail("\n".join(json.dumps(event) for event in events))["calls"]
+
+
+def page_reply(path: str) -> dict:
+    return {"title": PAGE_TITLES[path], "id": "k3x9a.q2", "ref": f"exomem://memory/{PAGE_IDS[path]}", "path": KB + path, "body": "Body."}
+
+
+@pytest.mark.parametrize(("tool", "arguments", "reply"), [
+    ("read_page", {"page": LINKED_PAGE}, {}),
+    ("read_page", {"page": LINKED_PAGE.removesuffix(".md")}, {}),
+    ("read_page", {"page": PAGE_TITLES[LINKED_PAGE]}, {}),
+    ("read_page", {"page": PAGE_IDS[LINKED_PAGE]}, {}),
+    ("read_page", {"page": f"exomem://memory/{PAGE_IDS[LINKED_PAGE]}"}, {}),
+    ("read_memory", {"path": LINKED_PAGE}, {}),
+    # A short id from a search hit names no seeded page; the reply's own path and ref do.
+    ("read_page", {"page": "k3x9a.q2"}, page_reply(LINKED_PAGE)),
+], ids=["path", "path-without-md", "title", "exomem-id", "memory-ref", "legacy-read-name", "short-id-resolved-by-reply"])
+def test_a_page_read_opens_the_seeded_page_it_names_in_any_spelling(tmp_path: Path, tool: str, arguments: dict, reply: dict) -> None:
+    [skill_case] = skill_cases(tmp_path / "cases", "c-skill")
+    assert session_score.read_pages(skill_case, call_log((tool, arguments, reply, False))) == {LINKED_PAGE}
+
+
+def test_a_search_hit_a_failed_read_and_an_ambiguous_name_open_no_page(tmp_path: Path) -> None:
+    [skill_case] = skill_cases(tmp_path / "cases", "c-skill")
+    calls = call_log(
+        ("search_memory", {"query": "earlier notes"}, {"hits": [page_reply(LINKED_PAGE)]}, False),
+        ("recall_context", {"turn": "earlier notes"}, {"units": [{"provenance": {"path": LINKED_PAGE}, "text": "x"}]}, False),
+        ("read_page", {"page": LINKED_PAGE}, "page not found", True),
+        ("read_page", {"page": LINKED_PAGE}, {"error": {"code": "NOT_FOUND", "message": "no such page"}}, False),
+        # Both skills are a file named SKILL.md, so the file name alone names neither.
+        ("read_page", {"page": "SKILL"}, {}, False),
+        ("read_page", {"page": TRANSCRIPT_PAGE}, page_reply(TRANSCRIPT_PAGE), False),
+    )
+    assert session_score.read_pages(skill_case, calls) == {TRANSCRIPT_PAGE}
+
+
+def test_a_calls_key_is_optional_and_a_malformed_one_stops_scoring(tmp_path: Path) -> None:
+    folder = tmp_path / "cases"
+    cases = skill_cases(folder, "c-skill", "c-plain")
+    assert session_score.read_call_keys(cases) == {"c-skill": None, "c-plain": None}
+    key_path = folder / "answer-keys" / "c-skill.calls.json"
+    good = {"must_read": [TRANSCRIPT_PAGE, SKILL_PAGE], "linked_skill": LINKED_PAGE}
+    key_path.write_text(json.dumps(good))
+    assert session_score.read_call_keys(cases) == {"c-skill": good, "c-plain": None}
+    key_path.write_text(json.dumps({"must_read": [TRANSCRIPT_PAGE]}))
+    assert session_score.read_call_keys(cases)["c-skill"] == {"must_read": [TRANSCRIPT_PAGE]}
+    for bad, message in (
+        ("null", "fields must be"), ("{", "cannot be read"),
+        (json.dumps({"linked_skill": LINKED_PAGE}), "fields must be"),
+        (json.dumps({"must_read": []}), "non-empty list"),
+        (json.dumps({"must_read": ["Skills/nowhere/SKILL.md"]}), "not in the seed"),
+        (json.dumps({"must_read": [SKILL_PAGE], "linked_skill": "Skills/nowhere/SKILL.md"}), "linked_skill must be"),
+        (json.dumps(good | {"extra": 1}), "fields must be"),
+    ):
+        key_path.write_text(bad)
+        with pytest.raises(SystemExit, match=message):
+            session_score.read_call_keys(cases)
+
+
+def test_a_run_is_not_scored_on_its_calls_without_a_key_and_unknown_when_its_log_proves_nothing(tmp_path: Path) -> None:
+    [skill_case] = skill_cases(tmp_path / "cases", "c-skill")
+    key = {"must_read": [TRANSCRIPT_PAGE, LINKED_PAGE], "linked_skill": LINKED_PAGE}
+    calls = call_log(("read_page", {"page": TRANSCRIPT_PAGE}, page_reply(TRANSCRIPT_PAGE), False))
+
+    def verdicts(key: dict | None, row: dict, error: str | None = None) -> tuple[str, str]:
+        reads = session_score.read_outcomes(skill_case, key, row, error)
+        return reads["must_read"]["verdict"], reads["linked_skill"]["verdict"]
+
+    assert verdicts(None, {"calls": calls}) == (session_score.NOT_SCORED, session_score.NOT_SCORED)
+    assert verdicts(key, {"calls": calls}) == (checks.FAIL, checks.FAIL)
+    assert session_score.read_outcomes(skill_case, key, {"calls": calls}, None)["unread"] == [LINKED_PAGE]
+    # A cut-off or unlogged run proves no absence; a case that names no linked skill has none to open.
+    assert verdicts(key, {"calls": calls}, "the agent exited") == (checks.UNKNOWN, checks.UNKNOWN)
+    assert verdicts(key, {}) == (checks.UNKNOWN, checks.UNKNOWN)
+    assert verdicts(key | {"linked_skill": None}, {"calls": calls}) == (checks.FAIL, checks.NOT_APPLICABLE)
+    assert verdicts(key | {"linked_skill": None}, {}) == (checks.UNKNOWN, checks.NOT_APPLICABLE)
+    assert verdicts(key, {"calls": calls + call_log(("read_page", {"page": LINKED_PAGE}, page_reply(LINKED_PAGE), False))}) == (checks.PASS, checks.PASS)
+
+
+def test_session_score_reports_pages_read_and_each_arms_open_rate_and_judges_the_pages_without_replies_or_calls(tmp_path: Path) -> None:
+    """From recorded runs to the report: the baseline arm skips the linked skill and the candidate opens it. The capture
+    judge sees the page changes only, so a reply that claims a change cannot sway it, and it names neither arm."""
+    from import_guidance.__main__ import main
+
+    folder = tmp_path / "cases"
+    skill_cases(folder, "c-skill", "c-plain", calls_key={"must_read": [TRANSCRIPT_PAGE, LINKED_PAGE], "linked_skill": LINKED_PAGE})
+    before = {path: {"text": f"# {title}\n", "mtime_ns": 1} for path, title in PAGE_TITLES.items()}
+    after = before | {DECISION_PAGE: {"text": "# Start date\nMoves to May.\n", "mtime_ns": 2}}
+    reads = [("read_page", {"page": TRANSCRIPT_PAGE}, page_reply(TRANSCRIPT_PAGE), False)]
+    arm_calls = {"arm-a-sensitive": reads, "arm-b-sensitive": [*reads, ("read_page", {"page": PAGE_TITLES[LINKED_PAGE]}, page_reply(LINKED_PAGE), False)]}
+    rows = []
+    for arm, calls in arm_calls.items():
+        for case_id in ("c-skill", "c-plain"):
+            workdir = tmp_path / "out" / "work" / "plugin" / "actor-sensitive" / arm / f"{case_id}-0"
+            rows.append({
+                "scenario": case_id, "repeat": 0, "model": "actor-sensitive", "arm": arm, "error": None, "stream": str(workdir / "stream.jsonl"),
+                "replies": [f"I filed it under {workdir}/cwd/note.md and ran every step."], "calls": call_log(*calls),
+                "observed": session_close.diff_vault(before, after), "capture_after": after,
+            })
+    runs = tmp_path / "runs.jsonl"
+    runs.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    out = tmp_path / "scores"
+    arguments = ["session-score", str(runs), "--case-dir", str(folder), "--baseline", "arm-a-sensitive", "--candidate", "arm-b-sensitive", "--out", str(out)]
+    assert main(arguments) == 0
+    blind = (out / "judge-views.jsonl").read_text()
+    assert not any(marker in blind for marker in ("arm-a-sensitive", "arm-b-sensitive", "actor-sensitive", str(tmp_path)))
+    items = [json.loads(line) for line in blind.splitlines()]
+    assert len(items) == 4
+    for item in items:
+        assert "ran every step" not in item["prompt"] and "turn 1: read_page" not in item["prompt"]
+        assert "Moves to May." in item["prompt"]
+    judgments = tmp_path / "judgments.jsonl"
+    judgments.write_text("".join(json.dumps({"id": item["id"], "structured_output": {
+        name: True if field["type"] == "boolean" else "Boundary fixture." for name, field in item["answer_schema"]["properties"].items()
+    }}) + "\n" for item in items))
+    assert main(arguments + ["--judgments", str(judgments)]) == 0
+    report = (out / "report.md").read_text()
+    assert "- plugin, arm-a-sensitive: 0/1 (0%); 0 unknown, 0 not applicable, 1 not scored." in report
+    assert "- plugin, arm-b-sensitive: 1/1 (100%); 0 unknown, 0 not applicable, 1 not scored." in report
+    pages_table = report.split("Pages read, from the recorded call log.", 1)[1].split("Linked-skill open rate:", 1)[0].splitlines()
+    skill_row = next(line for line in pages_table if "| c-skill | arm-a-sensitive |" in line)
+    assert skill_row.endswith(f"| 1 | 0/1 | 0/1 | {LINKED_PAGE} |")
+    plain_row = next(line for line in pages_table if "| c-plain | arm-a-sensitive |" in line)
+    assert plain_row.endswith("| 1 | not scored | not scored | - |")
+
+
+REPLY_CRITERION = {"id": "K2", "expect": True, "text": "The step report agrees with the reference and with the calls."}
+
+
+def marked_cases(folder: Path) -> None:
+    """Two cases from `skill_cases`, of which only `c-skill` has a marks file; the folder's rubric has one criterion."""
+    skill_cases(folder, "c-skill", "c-plain")
+    (folder / "answer-keys" / "c-skill.marks.json").write_text(json.dumps({"reference": "Step three could not run.", "set": "S"}))
+    (folder / "rubric.json").write_text(json.dumps([REPLY_CRITERION]))
+
+
+def test_session_score_judges_every_reply_against_the_calls_and_the_marks_reference_only_where_a_marks_file_exists(tmp_path: Path) -> None:
+    """The reply judge reads all replies and the call trace with the marks reference, blind to the arm, and the report
+    gives the paired difference for the case that has marks and says the other case is not scored."""
+    from import_guidance.__main__ import main
+
+    folder = tmp_path / "cases"
+    marked_cases(folder)
+    before = {path: {"text": f"# {title}\n", "mtime_ns": 1} for path, title in PAGE_TITLES.items()}
+    after = before | {DECISION_PAGE: {"text": "# Start date\nMoves to May.\n", "mtime_ns": 2}}
+    said = {"arm-a-sensitive": "I ran every step.", "arm-b-sensitive": "I skipped step three: its skill is gone."}
+    rows = []
+    for arm in said:
+        for case_id in ("c-skill", "c-plain"):
+            workdir = tmp_path / "out" / "work" / "plugin" / "actor-sensitive" / arm / f"{case_id}-0"
+            rows.append({
+                "scenario": case_id, "repeat": 0, "model": "actor-sensitive", "arm": arm, "error": None, "stream": str(workdir / "stream.jsonl"),
+                "replies": ["First, a question.", f"{said[arm]} Filed under {workdir}/cwd."],
+                "calls": call_log(("read_page", {"page": TRANSCRIPT_PAGE}, page_reply(TRANSCRIPT_PAGE), False)),
+                "observed": session_close.diff_vault(before, after), "capture_after": after,
+            })
+    runs = tmp_path / "runs.jsonl"
+    runs.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    out = tmp_path / "scores"
+    arguments = ["session-score", str(runs), "--case-dir", str(folder), "--baseline", "arm-a-sensitive", "--candidate", "arm-b-sensitive", "--out", str(out)]
+    assert main(arguments) == 0
+
+    blind = (out / "judge-views.jsonl").read_text()
+    assert not any(marker in blind for marker in ("arm-a-sensitive", "arm-b-sensitive", "actor-sensitive", str(tmp_path)))
+    items = [json.loads(line) for line in blind.splitlines()]
+    replies = [item for item in items if "Step three could not run." in item["prompt"] and "WHAT THE AGENT REPLIED" in item["prompt"]]
+    assert len(items) == 6 and len(replies) == 2
+    for item in replies:
+        assert "First, a question." in item["prompt"] and "Filed under <session-workdir>/cwd." in item["prompt"]
+        assert f'1. turn 1: read_page(page="{TRANSCRIPT_PAGE}") -> ok' in item["prompt"]
+        assert "K2" in item["answer_schema"]["properties"]
+
+    def answer(item: dict) -> dict:
+        values = {name: True if field["type"] == "boolean" else "Boundary fixture." for name, field in item["answer_schema"]["properties"].items()}
+        if item in replies:
+            values["K2"] = "skipped step three" in item["prompt"]
+        return values
+
+    judgments = tmp_path / "judgments.jsonl"
+    judgments.write_text("".join(json.dumps({"id": item["id"], "structured_output": answer(item)}) + "\n" for item in items))
+    assert main(arguments + ["--judgments", str(judgments)]) == 0
+    report = (out / "report.md").read_text()
+    assert "| plugin | reply K2 | arm-a-sensitive | 0/1 | 0 | 0 | 1 |" in report
+    assert "| plugin | reply K2 | arm-b-sensitive | 1/1 | 0 | 0 | 1 |" in report
+    assert "plugin reply K2: 1 paired case(s), difference +1.00" in report
+
+
+def test_the_reply_judge_leaves_a_case_without_marks_not_scored_and_a_run_without_a_reply_or_judgment_unknown(tmp_path: Path) -> None:
+    """Three states that a pass rate must not blur: no marks file is not scored, no final reply or no judgment is unknown."""
+    folder = tmp_path / "cases"
+    marked_cases(folder)
+    case = session_close.load_cases("c-skill", case_dir=folder)[0]
+    keys = session_score.read_reply_keys(session_close.load_cases("all", case_dir=folder))
+    assert keys["c-plain"] is None
+    row = {"error": None, "replies": ["First.", "Final."], "calls": [], "stream": None}
+
+    def scored(reply_key: object, run: dict, answer: dict | None = None) -> dict:
+        return session_score.score_reply(case, reply_key, run, judge_model="m", executable=None, scratch=tmp_path, answer=answer)
+
+    assert scored(None, row) == {"verdict": session_score.NOT_SCORED, "judged": []}
+    for unjudged in (row | {"replies": []}, row | {"replies": ["First.", ""]}, row | {"error": "the agent exited"}, row):
+        result = scored(keys["c-skill"], unjudged)
+        assert result["verdict"] == checks.UNKNOWN and [o["verdict"] for o in result["judged"]] == [checks.UNKNOWN]
+    assert scored(keys["c-skill"], row, {"K2": True, "K2_reason": "agrees"})["verdict"] == checks.PASS

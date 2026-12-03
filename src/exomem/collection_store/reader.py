@@ -9,7 +9,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from typing import Any
 
-from .. import call_spans, record_formats
+from .. import call_spans, query_data, record_formats
 from .. import structured_collections as collections
 from . import connection, governance, typed_storage
 
@@ -107,14 +107,14 @@ class StoreAdapter:
         if grammar is not None and grammar.note_field is not None and grammar.note_field not in fields:
             fields.append(grammar.note_field)
         records = []
-        for item in items:
+        every = [{name: values[name] for name in fields if name in values}
+                 for values in (json.loads(item["values_json"]) for item in items)]
+        if self.project_values is not None:
+            with call_spans.span("store.project_values"):
+                every = query_data.project_rows(self.project_values, every)
+        for item, values in zip(items, every, strict=True):
             source = collections.SourceVersion(row_source(manifest, item), item.get("public_version") or self.writer._version(item))
-            stored = json.loads(item["values_json"])
-            values = {name: stored[name] for name in fields if name in stored}
             identity = collections.ItemIdentity(manifest.collection_id, item["item_key"])
-            if self.project_values is not None:
-                with call_spans.span("store.project_values"):
-                    values = self.project_values(values)
             records.append(record_formats.Record(
                 identity,
                 values,

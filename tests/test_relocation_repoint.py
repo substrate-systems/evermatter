@@ -274,6 +274,35 @@ def test_a_move_that_repoints_a_source_commits_only_with_a_current_preview_diges
     assert source.read_text(encoding="utf-8") == captured.replace(_link(NOTE), _link(MOVED_NOTE))
 
 
+def test_a_move_repoints_only_the_live_links_of_an_append_only_source(vault: Path) -> None:
+    """A Source that quotes the moved page's link in code, refused as "text outside a link target".
+
+    The move rewrote every link by one grammar and the pointer-write proof counted them by
+    another, so a link in code or after an unclosed fence made the proof refuse the whole move.
+    """
+    _with_identity(vault, NOTE)
+    source = vault / SOURCE
+    live = f"See {_link(NOTE)} for tuning."
+    quoted = f"Written as `{_link(NOTE)}` in running text."
+    unclosed = f"```text\n{_link(NOTE)}\n"
+    source.write_text(
+        source.read_text(encoding="utf-8") + f"\n{live}\n\n{quoted}\n\n{unclosed}", encoding="utf-8"
+    )
+    before = source.read_text(encoding="utf-8")
+
+    preview = move_file.move_file(vault, old_path=NOTE, new_path=MOVED_NOTE, preview=True)
+    moved = move_file.move_file(
+        vault, old_path=NOTE, new_path=MOVED_NOTE, preview_digest=preview.preview_digest
+    )
+
+    repointed = live.replace(_link(NOTE), _link(MOVED_NOTE))
+    assert source.read_text(encoding="utf-8") == before.replace(live, repointed)
+    [record_id] = moved.pointer_writes
+    assert [span["after"] for span in pointer_write.load_record(vault, record_id)["spans"]] == [
+        MOVED_NOTE.removesuffix(".md")
+    ]
+
+
 def test_a_committed_move_names_the_append_only_pages_it_repointed(vault: Path, connector) -> None:
     """A receipt that reports only the moved page, so the agent and the person never learn that
     the move also changed a Source the call did not name."""

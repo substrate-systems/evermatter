@@ -45,6 +45,7 @@ from . import (
     build_record,
     capabilities,
     context_catalogue,
+    context_refs,
     context_roles,
     domain_profiles,
     find_types,
@@ -76,13 +77,21 @@ from .vocabulary import registry
 from .working_set_resolve import AnchorFacts, ResolvedAnchor, anchor_ref, anchor_visible
 from .working_set_runtime import CACHE_SIZE, READY, UNAVAILABLE
 
-MAP_REF = "exomem://map"
-UNFILED_REF = "exomem://map/unfiled"
-TOPIC_REF_PREFIX = "exomem://map/topic/"
-PROFILE_REF_PREFIX = "exomem://profile/"
-BRIEF_REF_PREFIX = "exomem://brief/"
-ANCHOR_PROFILE_PREFIX = PROFILE_REF_PREFIX + "anchor/"
-TOPIC_PROFILE_PREFIX = PROFILE_REF_PREFIX + "topic/"
+# The view references' namespaces; `parse_view_ref` reads them after the scheme, in either scheme.
+_MAP = "map"
+_UNFILED = "map/unfiled"
+_TOPIC = "map/topic/"
+_PROFILE = "profile/"
+_BRIEF = "brief/"
+_ANCHOR_PROFILE = _PROFILE + "anchor/"
+_TOPIC_PROFILE = _PROFILE + "topic/"
+MAP_REF = f"{context_refs.SCHEME}://{_MAP}"
+UNFILED_REF = f"{context_refs.SCHEME}://{_UNFILED}"
+TOPIC_REF_PREFIX = f"{context_refs.SCHEME}://{_TOPIC}"
+PROFILE_REF_PREFIX = f"{context_refs.SCHEME}://{_PROFILE}"
+BRIEF_REF_PREFIX = f"{context_refs.SCHEME}://{_BRIEF}"
+ANCHOR_PROFILE_PREFIX = f"{context_refs.SCHEME}://{_ANCHOR_PROFILE}"
+TOPIC_PROFILE_PREFIX = f"{context_refs.SCHEME}://{_TOPIC_PROFILE}"
 # Profile sections are the existing packet sections fixed by the read contract.
 PROFILE_SECTIONS = ("current_state", "units", "pointers")
 # The two reasons a profile marker may give: the working-set contract's truncation and disclosure notices.
@@ -188,27 +197,31 @@ class ViewTarget:
 
 def in_view_namespace(ref: str) -> bool:
     """Whether `ref` belongs to the views. A ref that does but names no view is NOT_FOUND."""
-    return ref == MAP_REF or ref.startswith((MAP_REF + "/", PROFILE_REF_PREFIX, BRIEF_REF_PREFIX))
+    rest = context_refs.parse_ref(ref)
+    return rest is not None and (rest == _MAP or rest.startswith((_MAP + "/", _PROFILE, _BRIEF)))
 
 
 def parse_view_ref(ref: str) -> ViewTarget | None:
     """The view a ref names, or None when it matches none of the supported ref shapes."""
-    if ref == MAP_REF:
+    rest = context_refs.parse_ref(ref)
+    if rest is None:
+        return None
+    if rest == _MAP:
         return ViewTarget(VIEW_MAP)
-    if ref == UNFILED_REF:
+    if rest == _UNFILED:
         return ViewTarget(VIEW_UNFILED)
-    for prefix, kind in ((TOPIC_REF_PREFIX, VIEW_TOPIC), (TOPIC_PROFILE_PREFIX, PROFILE_TOPIC)):
-        if not ref.startswith(prefix):
+    for prefix, kind in ((_TOPIC, VIEW_TOPIC), (_TOPIC_PROFILE, PROFILE_TOPIC)):
+        if not rest.startswith(prefix):
             continue
-        key = ref[len(prefix):]
+        key = rest[len(prefix):]
         if key and len(key) <= TOPIC_KEY_MAX_CHARS and "/" not in key:
             return ViewTarget(kind, key)
-    if ref.startswith(BRIEF_REF_PREFIX):
-        key = ref[len(BRIEF_REF_PREFIX):]
+    if rest.startswith(_BRIEF):
+        key = rest[len(_BRIEF):]
         if key and len(key) <= TOPIC_KEY_MAX_CHARS and "/" not in key:
             return ViewTarget(VIEW_BRIEF, key)
-    if ref.startswith(ANCHOR_PROFILE_PREFIX):
-        encoded = ref[len(ANCHOR_PROFILE_PREFIX):]
+    if rest.startswith(_ANCHOR_PROFILE):
+        encoded = rest[len(_ANCHOR_PROFILE):]
         if encoded and len(encoded) <= ANCHOR_REF_MAX_CHARS and "/" not in encoded:
             try:
                 key = unquote(encoded, errors="strict")
@@ -1620,6 +1633,19 @@ def _activation_packet(
                 prepare_slice()
             packet["turn_slice"] = slice_block
             packet["budget"]["used_chars"] += slice_packet_chars(slice_block)
+        if positions is not None:
+            from . import positions as positions_block
+
+            # Compiled as soon as the task context has recorded its reach, before the recurrence pointers, the
+            # profiles and the skills. Those are optional catalogues, and the positions answer for the pages the
+            # task context served, so a spent budget cuts them first. The block has its own bound, the vault's
+            # `positions_max_chars`, so it neither reduces `max_chars` nor counts as spent from it.
+            with find_types.timing_span(timings, "working_set.positions"):
+                try:
+                    packet["positions"] = positions(prepared.caller)
+                except Exception:  # noqa: BLE001 - optional positions must leave the map and the task context available
+                    log.warning("positions unavailable", exc_info=True)
+                    packet["positions"] = positions_block._empty("unavailable")  # noqa: SLF001
         # Attached last of the turn-reading blocks: the pointers size from what
         # is LEFT after the map, the task context and the slice, so they never
         # cost another lane an item.
@@ -1667,17 +1693,6 @@ def _activation_packet(
                 except Exception:  # noqa: BLE001 - optional skills must leave the map, stance and turn context available
                     log.warning("skills unavailable", exc_info=True)
                     packet["skills"] = skills_context._empty("unavailable")  # noqa: SLF001
-        if positions is not None:
-            from . import positions as positions_block
-
-            # Compiled once the task context has recorded its reach. The block has its own bound, the vault's
-            # `positions_max_chars`, so it neither reduces `max_chars` nor counts as spent from it.
-            with find_types.timing_span(timings, "working_set.positions"):
-                try:
-                    packet["positions"] = positions(prepared.caller)
-                except Exception:  # noqa: BLE001 - optional positions must leave the map and the task context available
-                    log.warning("positions unavailable", exc_info=True)
-                    packet["positions"] = positions_block._empty("unavailable")  # noqa: SLF001
         packet["abstained"] = False
         packet.pop("abstention", None)
         return packet
@@ -1995,10 +2010,15 @@ def _sign(secret: bytes, body: str) -> str:
     return hmac.new(secret, body.encode("ascii"), hashlib.sha256).hexdigest()
 
 
+def _token_view(ref: str) -> str:
+    """The view a token binds: its ref hashed in the stored spelling, to survive a scheme change."""
+    return _digest(context_refs.stored(ref))
+
+
 def _mint(secret: bytes, ref: str, caller: CallerView, generation: str, offset: int) -> str:
     payload = {
         "v": _TOKEN_VERSION,
-        "view": _digest(ref),
+        "view": _token_view(ref),
         "caller": caller.binding,
         "generation": generation,
         "offset": offset,
@@ -2025,7 +2045,7 @@ def _open(secret: bytes, token: str, ref: str, caller: CallerView) -> tuple[str,
             or type(minted) is not int
             or offset < 0
             or payload["caller"] != caller.binding
-            or payload["view"] != _digest(ref)
+            or payload["view"] != _token_view(ref)
         ):
             raise ValueError("token is not for this view and caller")
         if not 0 <= _clock() - minted <= CONTINUATION_TTL_SECONDS:

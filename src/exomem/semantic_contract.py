@@ -48,7 +48,7 @@ from . import (
 from . import find as find_module
 from .cli_ops import OpError, relation_review_stable_id_remediation
 from .kbdir import managed_join, managed_split_parts
-from .memory_refs import ID_FIELD, normalize_id
+from .memory_refs import normalize_id, read_identity
 from .semantic_units import SemanticUnitDocument, SourceSpan
 from .structure_promotion import BREADTH_SLUG_SUFFIXES, BREADTH_TAGS
 from .vocabulary import instances
@@ -279,6 +279,9 @@ class SemanticPageState:
     # (admits append-only Sources) and deliberately tracked separately, because
     # `eligible_governed_paths` gates the empty-corpus bootstrap disposition.
     connectable_target: bool = False
+    # A live collection manifest: a target only for a relation whose object endpoints name collections.
+    # Kept apart from `connectable_target`, so a prose link to a collection still connects nothing.
+    collection_target: bool = False
     # Compiled eligibility under the owner's note types, without the lifecycle
     # class: the source of the activation census.
     structurally_compiled: bool = False
@@ -516,11 +519,7 @@ class StableIdentityCensus:
         """Derive stable UUID ownership from already-built page states."""
         entries: list[StableIdentityEntry] = []
         for state in states:
-            raw_identity = state.frontmatter.get(ID_FIELD)
-            identity: str | None = None
-            if raw_identity is not None:
-                identity = normalize_id(raw_identity)
-            entries.append(StableIdentityEntry(state.path, identity))
+            entries.append(StableIdentityEntry(state.path, read_identity(state.frontmatter).id))
         return cls(tuple(entries))
 
     def as_dict(self) -> dict[str, Any]:
@@ -1607,7 +1606,10 @@ def enrich_page_state(
     connectable = state.structurally_placed_connectable and type_basis.selects(
         page_type, note_types.connectable
     )
-    needed = governed or compiled or connectable
+    manifest = state.structurally_placed and type_basis.selects(
+        page_type, note_types.collection_manifest
+    )
+    needed = governed or compiled or connectable or manifest
     classification = (
         status_basis.classify(state.frontmatter.get("status"), path=state.path, frontmatter=state.frontmatter)
         if needed
@@ -1629,12 +1631,33 @@ def enrich_page_state(
         eligible_governed=governed and live,
         eligible_compiled=compiled and live,
         connectable_target=connectable and live,
+        collection_target=manifest and live,
         status_class=classification.lifecycle_class,
         status_unregistered=classification.unregistered,
         status_dependency=status_basis.dependency,
         status_unavailable=unavailable_status,
         type_basis=type_basis,
     )
+
+
+def authored_body(body: str, rel_path: str) -> tuple[str, dict[str, Any]]:
+    """The page body that the semantic parse reads, and the positions of the prose it carries.
+
+    Reserved attribution is not authored semantic content: it is blanked, keeping positions and line
+    numbers for the surrounding prose. The name-mention walk reads a page's prose through this too.
+    """
+    from . import provenance
+
+    owned = provenance.parse_owned_origin(body, owner_path=rel_path).spans
+    # This separately versioned namespace holds parser positions, never caller decisions.
+    prose_carriers = {
+        "format": 1, "body_length": len(body), "owned": owned,
+        "withheld": provenance.withheld_spans(body, owner_path=rel_path),
+    }
+    for start, end in reversed(owned):
+        request_budget.checkpoint()
+        body = body[:start] + re.sub(r"[^\n]", " ", body[start:end]) + body[end:]
+    return body, prose_carriers
 
 
 def _parse_page_state(
@@ -1665,22 +1688,10 @@ def _parse_page_state(
     page_type_value = frontmatter.get("type")
     page_type = str(page_type_value) if page_type_value else None
     projects = _page_projects(frontmatter)
-    normalized_id = normalize_id(frontmatter.get(ID_FIELD))
+    normalized_id = read_identity(frontmatter).id
     registry = relation_registry or globals()["relation_registry"].core_registry()
     language = language_registry or semantic_language_registry.core_registry()
-    from . import provenance
-
-    # Reserved attribution is not authored semantic content. Blank it before
-    # parsing, retaining positions and line numbers for the surrounding prose.
-    owned = provenance.parse_owned_origin(body, owner_path=rel_path).spans
-    # This separately versioned namespace holds parser positions, never caller decisions.
-    prose_carriers = {
-        "format": 1, "body_length": len(body), "owned": owned,
-        "withheld": provenance.withheld_spans(body, owner_path=rel_path),
-    }
-    for start, end in reversed(owned):
-        request_budget.checkpoint()
-        body = body[:start] + re.sub(r"[^\n]", " ", body[start:end]) + body[end:]
+    body, prose_carriers = authored_body(body, rel_path)
     candidates = semantic_units.scan_semantic_units(body, path=rel_path)
     document = semantic_units.parse_semantic_units(
         body,
@@ -1724,6 +1735,7 @@ def _parse_page_state(
             continue
         seen_link_targets.add(key)
         body_links.append((target, line))
+    # Keeps its bytes: this kind label is stored in derived state, and it names no frontmatter key.
     identity_kind = "exomem_id" if normalized_id is not None else "path"
     identity = normalized_id or rel_path
     resolved_review_fingerprint = review_fingerprint
@@ -2359,10 +2371,26 @@ class PublishedCorpusSnapshot:
     checkpoint: freshness.FreshnessCheckpoint | None
     _owns: Callable[[str], bool] | None = field(default=None, repr=False)
 
-    def pages(self) -> Iterator[tuple[str, SemanticPageState]]:
+    @property
+    def store_revision(self) -> int | None:
+        """The canonical store revision that the published page facts cover."""
+        return _store_census_revision(self.census) if self._owns is not None else None
+
+    def pages(self, *, path_prefix: str = "") -> Iterator[tuple[str, SemanticPageState]]:
         """Expose only pages covered by this publication's proof."""
-        for path, page in self._corpus.pages.items():
-            if self._owns is None or self._owns(path):
+        if not path_prefix:
+            for path, page in self._corpus.pages.items():
+                if self._owns is None or self._owns(path):
+                    yield path, page
+            return
+        entries = self._corpus.resolver_entries
+        start = bisect.bisect_left(entries, path_prefix, key=operator.itemgetter(0))
+        for index in range(start, len(entries)):
+            path, _title = entries[index]
+            if not path.startswith(path_prefix):
+                break
+            page = self._corpus.pages.get(path)
+            if page is not None and (self._owns is None or self._owns(path)):
                 yield path, page
 
     def source_hash(self, path: str) -> str | None:
@@ -2587,7 +2615,9 @@ def borrow_link_snapshot(
     must not queue behind that. An outside edit the watcher has seen but not yet
     published does not decline the borrow; the lender's answer is the last
     published generation, and the caller decides each page's existence and
-    visibility live.
+    visibility live. In a store-mode vault the stored pages are proved current by the store's
+    revision; the files that the store does not own are as of the last build or the last
+    outside-change commit that moved it.
 
     The reason is the first one this borrow declined on, which `link_corpus_coming` reads.
     `declined` receives the same reason as one closed `declined_<reason>` counter, for telemetry.
@@ -2599,12 +2629,26 @@ def borrow_link_snapshot(
         if declined is not None:
             declined[f"declined_{reason}"] = 1
 
+    root = Path(vault_root)
+    if _store_census_owns(root) is not None:
+        # A store-mode vault keeps no freshness registry live and drops the corpus event caption at
+        # each commit on purpose, so the file-mode proof below can never hold. The store-mode proof
+        # is the configuration census (it holds the store revision) and needs no walk or lock. It
+        # proves the stored pages. The files that the store does not own are lent as of the last
+        # build, like the pending outside edits that the file-mode borrow tolerates: the watcher's
+        # importer commits each outside change to one (`StoreChange.refresh`), and that commit moves
+        # this corpus (`advance_corpus_for_store_commit`); every corpus build proves them by a walk.
+        published = borrow_published_corpus(root)
+        if published is None:
+            decline(CORPUS_ABSENT)
+            return None, CORPUS_ABSENT
+        return _link_snapshot(published._corpus, published._corpus.identity_census._reference_owners), None
     if not _CORPUS_CONTEXT_UPDATE_LOCK.acquire(blocking=False):
         decline(LOCK_BUSY)
         return None, LOCK_BUSY
     try:
         snapshot = current_reference_identity_snapshot(
-            Path(vault_root), on_decline=decline, tolerate_external_pending=True
+            root, on_decline=decline, tolerate_external_pending=True
         )
     finally:
         _CORPUS_CONTEXT_UPDATE_LOCK.release()
@@ -2614,6 +2658,12 @@ def borrow_link_snapshot(
     if not isinstance(context, SemanticCorpusContext):
         decline("context_unusable")
         return None, reasons[0]
+    return _link_snapshot(context, snapshot.reference_owners), None
+
+
+def _link_snapshot(
+    context: SemanticCorpusContext, reference_owners: Mapping[str, tuple[str, ...]]
+) -> LinkSnapshot:
     return LinkSnapshot(
         _WikilinkResolverView(
             full_paths=context.resolver_full_paths,
@@ -2622,8 +2672,8 @@ def borrow_link_snapshot(
             titles=context.resolver_titles,
             candidates_by_key=context.resolver_candidates_by_key,
         ),
-        snapshot.reference_owners,
-    ), None
+        reference_owners,
+    )
 
 
 def link_corpus_coming(vault_root: Path, declined: str | None) -> bool:
@@ -4566,6 +4616,13 @@ def _event_miss_reason(
     return "config_changed"
 
 
+def _record_store_thread_corpus_work(root: Path, counter: str) -> None:
+    from .collection_store.runtime import on_store_thread
+
+    if on_store_thread(root):
+        metrics.inc_counter(counter)
+
+
 def _build_corpus_context_with_census(
     vault_root: Path,
     *,
@@ -4671,6 +4728,8 @@ def _build_corpus_context_with_census(
                         started = time.perf_counter()
                         # No changed page: only the store revision moved, as a commit of no page
                         # that a build reads moves it. The context stands for the new census.
+                        if changed_paths:
+                            _record_store_thread_corpus_work(root, "exomem_store_thread_corpus_reconciles_total")
                         context = entry[1] if not changed_paths else _reconcile_markdown_delta(
                             root,
                             entry[1],
@@ -4816,6 +4875,7 @@ def _build_corpus_context_with_census(
                     join_deadline=join_deadline,
                 )
         started = time.perf_counter()
+        _record_store_thread_corpus_work(root, "exomem_store_thread_corpus_builds_total")
         context = _build_corpus_context_uncached(
             root,
             candidate=candidate,
@@ -4852,6 +4912,7 @@ def _build_corpus_context_with_census(
                         stable_census = None
                         break
                     if changed_paths:
+                        _record_store_thread_corpus_work(root, "exomem_store_thread_corpus_reconciles_total")
                         context = _reconcile_markdown_delta(
                             root,
                             context,
@@ -4940,6 +5001,10 @@ def _build_corpus_context_uncached(
         if rel_path != candidate_path:
             eligible[rel_path] = disk_path
 
+    # One basis for the whole build: a basis for each page would load the note-type registry once a page.
+    # The census that captions the build holds the overlay, so a build that stands read one overlay.
+    owner_type_basis = note_types.Basis(root, owner_local=True)
+
     def consume(rel_path: str, source: str) -> None:
         if capture_inventory.raw_path(root, rel_path):
             raw_inputs[rel_path] = capture_inventory.input_from_bytes(root, rel_path, source.encode("utf-8"))
@@ -4950,6 +5015,7 @@ def _build_corpus_context_uncached(
                 source,
                 relation_registry=relation_definitions,
                 language_registry=language,
+                owner_type_basis=owner_type_basis,
                 retain_candidates=False,
             )
 
@@ -5067,8 +5133,7 @@ def _strict_page_identity(rel: str, source: str) -> str | None:
             error.code,
             f"could not safely inspect stable identity at {rel}",
         ) from error
-    raw_identity = frontmatter.get(ID_FIELD)
-    return None if raw_identity is None else normalize_id(raw_identity)
+    return read_identity(frontmatter).id
 
 
 def _build_identity_census(
@@ -6017,6 +6082,7 @@ def _structural_relation_reasons(
     registry: relation_registry.RelationRegistry,
     corpus: SemanticCorpusContext,
     target_paths: frozenset[str],
+    manifest_targets: bool = False,
 ) -> tuple[list[str], Any]:
     """Checks both qualification lanes agree on, so they cannot drift apart.
 
@@ -6025,7 +6091,8 @@ def _structural_relation_reasons(
     target, not point at itself, and carry an active in-scope registry entry.
     Only family and origin policy differ between the lanes, and each applies its
     own on top of this. Both endpoints' eligibility depends on their lifecycle
-    class, so an endpoint without one refuses the qualification.
+    class, so an endpoint without one refuses the qualification. `manifest_targets` lets a live
+    collection manifest be the target of a relation whose object endpoints name collections.
     """
     require_page_status(corpus.pages.get(fact.logical_source_path))
     if fact.target_status == "resolved":
@@ -6059,7 +6126,11 @@ def _structural_relation_reasons(
     if fact.target_status == "resolved":
         if fact.logical_source_path not in corpus.eligible_governed_paths:
             reasons.append("ineligible_target")
-        if fact.logical_target_path not in target_paths and not mutual_supersession:
+        if (
+            fact.logical_target_path not in target_paths
+            and not mutual_supersession
+            and not (manifest_targets and _admits_manifest(registry, definition, target_page))
+        ):
             reasons.append("ineligible_target")
         source_endpoint = fact.logical_source_ref or fact.logical_source_path
         target_endpoint = fact.logical_target_ref or fact.logical_target_path
@@ -6088,6 +6159,23 @@ def _structural_relation_reasons(
     return reasons, definition
 
 
+def _admits_manifest(
+    registry: relation_registry.RelationRegistry,
+    definition: relation_registry.RelationDefinition | None,
+    target: SemanticPageState | None,
+) -> bool:
+    """Whether the relation's object endpoints, its own or its parent's, name collections and `target` is a live manifest.
+
+    This reads the declared endpoints and the page's note-type role; it compares no relation key.
+    """
+    if definition is None or target is None or not target.collection_target:
+        return False
+    endpoints = registry.endpoints_of(definition.key)
+    return endpoints is not None and relation_endpoints.names_role(
+        endpoints.object, note_types.PACK_ONLY_ROLE
+    )
+
+
 def qualify_relation(
     fact: RelationFact,
     *,
@@ -6097,10 +6185,15 @@ def qualify_relation(
     """Whether ``fact`` is a deliberate typed epistemic edge.
 
     Registry-marked generic associations and associative relations do not qualify.
-    Frontmatter only counts for a relation that replaces; targets must be eligible governed pages.
+    Frontmatter only counts for a relation that replaces; targets must be eligible governed pages,
+    or live collection manifests for a relation whose endpoints name collections.
     """
     reasons, definition = _structural_relation_reasons(
-        fact, registry=registry, corpus=corpus, target_paths=corpus.eligible_governed_paths
+        fact,
+        registry=registry,
+        corpus=corpus,
+        target_paths=corpus.eligible_governed_paths,
+        manifest_targets=True,
     )
     if definition is not None and registry.has(definition.key, "associative"):
         reasons.append("excluded_family")
@@ -7208,6 +7301,68 @@ def _profile_topic_findings(page: SemanticPageState, vault_root: Path) -> list[C
     return []
 
 
+def _self_mark_findings(
+    page: SemanticPageState, corpus: SemanticCorpusContext, before: SemanticPageState | None
+) -> list[ContractFinding]:
+    """The owner's self mark (an `identity` page field): a boolean, on an allowed type, on one live page.
+
+    The type is judged by the entity type's `self_identity` attribute, never by its key. A second holder
+    refuses only the write that sets the mark: a mark that two pages already carry is reported by the
+    `owner_page` state, and it blocks no unrelated edit of either page.
+    """
+    from . import page_fields
+
+    findings: list[ContractFinding] = []
+    for name in sorted(page_fields.identity_fields(corpus.vault_root)):
+        if name not in page.frontmatter:
+            continue
+        identity = ("frontmatter", name)
+        if type(page.frontmatter[name]) is not bool:
+            findings.append(ContractFinding(
+                code="INVALID_SELF_MARK", severity="error", path=page.path, span=None,
+                detail=f"{name} must be a boolean", remediation=f"Set {name} to true or false.",
+                governed_element_identity=identity, resolved_rule=("semantic_contract", name, "boolean"),
+            ))
+            continue
+        if page.frontmatter[name] is not True:
+            continue
+        types = entity_type_registry(corpus.vault_root)
+        if not types.carries_self_mark(str(page.frontmatter.get("entity_type") or "")):
+            allowed = ", ".join(types.self_identity_ids)
+            findings.append(ContractFinding(
+                code="SELF_MARK_TYPE", severity="error", path=page.path, span=None,
+                detail=f"{name}: true marks the owner's own page, and this page's entity type does not allow it",
+                remediation=(
+                    f"Remove {name} from this page, or set it on a page whose entity type is one of: {allowed}."
+                ),
+                governed_element_identity=identity, resolved_rule=("semantic_contract", name, "entity_type"),
+            ))
+        if before is not None and before.frontmatter.get(name) is True:
+            continue
+        status_basis = lifecycle_statuses.Basis(corpus.vault_root)
+        # A page whose lifecycle class cannot be told holds the mark until someone shows it does not.
+        holders = sorted(
+            f'{other.path} ("{other.title}")'
+            for other in corpus.pages.values()
+            if other.path != page.path and other.frontmatter.get(name) is True
+            # A mark on a type that cannot carry it claims nothing, so it holds nothing either.
+            and types.carries_self_mark(str(other.frontmatter.get("entity_type") or ""))
+            and (other.status_class or status_basis.classify(
+                other.frontmatter.get("status"), path=other.path, frontmatter=other.frontmatter
+            ).lifecycle_class) in (None, "live")
+        )
+        if holders:
+            findings.append(ContractFinding(
+                code="SELF_MARK_HELD", severity="error", path=page.path, span=None,
+                detail=f"{name}: true is already set on {', '.join(holders)}, and one live page can carry it",
+                remediation=(
+                    f"Remove {name} from {holders[0]} first, after the owner confirms which page is theirs."
+                ),
+                governed_element_identity=identity, resolved_rule=("semantic_contract", name, "single_holder"),
+            ))
+    return findings
+
+
 def _raw_findings(
     page: SemanticPageState,
     contracts: memory_schema.ResolvedMemoryContracts,
@@ -7246,6 +7401,7 @@ def _raw_findings(
             governed_element_identity=("frontmatter", "stance"),
             resolved_rule=("semantic_contract", "stance", "boolean"),
         ))
+    findings.extend(_self_mark_findings(page, corpus, before))
     findings.extend(_profile_topic_findings(page, corpus.vault_root))
     findings.extend(_diagnostic_findings(page))
     minimum_finding = _missing_semantic_unit_finding(page)

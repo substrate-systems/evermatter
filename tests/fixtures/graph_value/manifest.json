@@ -101,11 +101,12 @@
   "operation_inventory": {
     "exomem": {
       "mcp": {
-        "configure_memory": {"classification": "excluded", "reason": "engagement preferences control agent participation and do not change the knowledge graph measured by this benchmark"},
+        "memory_settings": {"classification": "excluded", "reason": "engagement preferences control agent participation and do not change the knowledge graph measured by this benchmark"},
         "coordination_status": {"classification": "excluded", "reason": "process coordination is harness preflight, not knowledge behavior"},
         "inspect_captured_sources": {"classification": "excluded", "reason": "captured-Source inventory pages publication state for an external identity system; the graph-value corpus declares no Source identities, and dedicated inventory tests cover this read"},
         "inspect_capture_erasure_policy": {"classification": "excluded", "reason": "host erasure policy for one external identity system changes no knowledge graph measured by this benchmark; dedicated erasure-policy tests cover this read"},
         "inspect_name_drift": {"classification": "excluded", "reason": "lists file names that differ from their titles; the benchmark measures knowledge behavior, and dedicated name-drift tests cover this read"},
+        "inspect_source_url": {"classification": "excluded", "reason": "looks up Sources saved at one web address before a link save; the graph-value corpus declares no source addresses, and dedicated link-save tests cover this read"},
         "reserve_source_capture": {"classification": "excluded", "reason": "exact capture-admission protocol for service integrators; the benchmark captures through capture_source, and dedicated capture-attempt tests cover reservation"},
         "settle_source_capture": {"classification": "excluded", "reason": "exact capture-admission protocol for service integrators; the benchmark captures through capture_source, and dedicated capture-attempt tests cover settlement"},
         "erase_captured_source": {"classification": "excluded", "reason": "service erasure of one captured Source incarnation; the graph-value corpus enrolls no Source for erasure, and dedicated erasure tests cover this operation"},
@@ -149,6 +150,7 @@
         "inspect_captured_sources": {"classification": "excluded", "reason": "captured-Source inventory pages publication state for an external identity system; the graph-value corpus declares no Source identities, and dedicated inventory tests cover this read"},
         "inspect_capture_erasure_policy": {"classification": "excluded", "reason": "host erasure policy for one external identity system changes no knowledge graph measured by this benchmark; dedicated erasure-policy tests cover this read"},
         "inspect_name_drift": {"classification": "excluded", "reason": "lists file names that differ from their titles; the benchmark measures knowledge behavior, and dedicated name-drift tests cover this read"},
+        "inspect_source_url": {"classification": "excluded", "reason": "looks up Sources saved at one web address before a link save; the graph-value corpus declares no source addresses, and dedicated link-save tests cover this read"},
         "reserve_source_capture": {"classification": "excluded", "reason": "exact capture-admission protocol for service integrators; the benchmark captures through capture_source, and dedicated capture-attempt tests cover reservation"},
         "settle_source_capture": {"classification": "excluded", "reason": "exact capture-admission protocol for service integrators; the benchmark captures through capture_source, and dedicated capture-attempt tests cover settlement"},
         "erase_captured_source": {"classification": "excluded", "reason": "service erasure of one captured Source incarnation; the graph-value corpus enrolls no Source for erasure, and dedicated erasure tests cover this operation"},

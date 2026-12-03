@@ -1051,12 +1051,14 @@ def run_setup(
         )
     if do_hooks:
         try:
-            hook_module.install_hook(
+            hooks = hook_module.install_hook(
                 hook_dir=str(home / "hooks") if home else None,
                 settings_path=str(home / "settings.json") if home else None,
                 wire=True,
             )
             report("hooks", "[done] installed + wired")
+            if warning := hook_module.stamp_warning(hooks):
+                report("hooks", f"[warning: {warning}]")
         except FileNotFoundError as e:
             report("hooks", f"[failed: {e}]")
         except OSError as e:

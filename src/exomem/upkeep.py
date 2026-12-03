@@ -33,11 +33,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import dreamer_families, dreamer_store, review_state
+from . import context_refs, dreamer_families, dreamer_store, review_state
 
 log = logging.getLogger(__name__)
 
-UPKEEP_PREFIX = "exomem://review/upkeep/"
+UPKEEP_NAMESPACE = f"{review_state.REVIEW_NAMESPACE}upkeep/"
+UPKEEP_PREFIX = f"{context_refs.SCHEME}://{UPKEEP_NAMESPACE}"
 DEFAULT_REVIEW_LIMIT = 10
 MAX_REVIEW_LIMIT = 50
 _REVIEW_STATES = frozenset({"open", "all", "snoozed", "dismissed"})
@@ -85,7 +86,7 @@ CONTEXT_EVIDENCE_CHARS = 600
 
 
 def is_upkeep_ref(value: str) -> bool:
-    return str(value or "").strip().startswith(UPKEEP_PREFIX)
+    return context_refs.parse_ref(str(value or "").strip(), UPKEEP_NAMESPACE) is not None
 
 
 def upkeep_ref(cid: str) -> str:
@@ -93,10 +94,10 @@ def upkeep_ref(cid: str) -> str:
 
 
 def parse_upkeep_ref(value: str) -> str:
-    raw = str(value or "").strip()
-    if not raw.startswith(UPKEEP_PREFIX):
+    rest = context_refs.parse_ref(str(value or "").strip(), UPKEEP_NAMESPACE)
+    if rest is None:
         raise ValueError(f"INVALID_REVIEW_REFERENCE: expected {UPKEEP_PREFIX}<id>")
-    cid = raw[len(UPKEEP_PREFIX) :].lower()
+    cid = rest.lower()
     if len(cid) != 24 or any(char not in "0123456789abcdef" for char in cid):
         raise ValueError(f"INVALID_REVIEW_REFERENCE: invalid upkeep reference {value!r}")
     return cid

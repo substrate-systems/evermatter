@@ -129,7 +129,7 @@
     }
   },
   "add_record": {
-    "description": "Add a row to a Records collection: something that happened or is tracked, such as a purchase. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep the user's words, your proposals and outside claims in separate fields.",
+    "description": "Add a row to a Records collection: something that happened or is tracked, such as a purchase. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep what the user stated, your proposals and outside claims in separate fields.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -527,7 +527,7 @@
         },
         "span": {
           "type": "string",
-          "description": "The claim's exact text, when its id is unknown."
+          "description": "The claim's stored text, when its id is unknown."
         },
         "verdict": {
           "type": "string",
@@ -713,7 +713,7 @@
             "plans.history",
             "writer.status",
             "maintenance.name_drift",
-            "settings.inspect",
+            "sources.by_url",
             "graph.map",
             "files.overview",
             "files.folders",
@@ -778,6 +778,7 @@
             "maintenance.backfill_ids",
             "maintenance.capture_metadata",
             "maintenance.convert_originals",
+            "maintenance.markdown_originals",
             "maintenance.reconcile",
             "maintenance.path_variants",
             "maintenance.job",
@@ -855,8 +856,6 @@
             "plans.create",
             "plans.revise",
             "plans.rebaseline",
-            "settings.set",
-            "settings.clear",
             "imports.save_manifest",
             "imports.copy_as_sources",
             "imports.compile_selected",
@@ -876,8 +875,6 @@
             "media.replicate",
             "media.attach_speech",
             "media.rename_speakers",
-            "review.set_family",
-            "review.set_envelope",
             "review.decide_vocabulary",
             "review.question",
             "connections.create_entity",
@@ -930,6 +927,7 @@
             "maintenance.backfill_ids",
             "maintenance.capture_metadata",
             "maintenance.convert_originals",
+            "maintenance.markdown_originals",
             "maintenance.reconcile",
             "maintenance.path_variants",
             "maintenance.cancel_job",
@@ -963,6 +961,44 @@
       "required": [
         "operation"
       ]
+    }
+  },
+  "memory_settings": {
+    "description": "See and change how Evermatter works for the person, and what it is doing for them now. Call it with nothing to show the settings and the current state; change or reset a setting only when the person asks.",
+    "inputSchema": {
+      "properties": {
+        "change": {
+          "type": "object",
+          "description": "Settings to change, by name, such as {\"involvement\": \"light\"}. Only when the person asks."
+        },
+        "reset": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Settings to return to their defaults, by name."
+        },
+        "context": {
+          "enum": [
+            "coding",
+            "conversation"
+          ],
+          "type": "string",
+          "description": "conversation or coding: change only that context's involvement; without it the change applies everywhere."
+        },
+        "why": {
+          "type": "string",
+          "description": "Why the person wants it; kept with a notice change."
+        },
+        "detail": {
+          "enum": [
+            "compact",
+            "full"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
     }
   },
   "query_plan_items": {
@@ -1036,7 +1072,7 @@
     }
   },
   "query_records": {
-    "description": "Find an exact title across Records, query one collection, or list collections with no arguments. Check here before saying what the person owns or bought.",
+    "description": "Find a stored title across Records, query one collection, or list collections with no arguments. Check here before saying what the person owns or bought.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -1044,7 +1080,7 @@
         },
         "title": {
           "type": "string",
-          "description": "Exact work title. Use with collection, limit or more only."
+          "description": "The full title as stored. Use with collection, limit or more only."
         },
         "filters": {
           "items": {
@@ -1086,7 +1122,7 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Columns to return."
+          "description": "Columns to return; rows keep their id."
         },
         "sort_by": {
           "type": "string"
@@ -1170,13 +1206,13 @@
     }
   },
   "recall_context": {
-    "description": "Recall what memory holds for the user's message; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Records rows are not read here: check query_records before saying what the person has.",
+    "description": "Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. records holds the newest rows it reached; for a header without rows, run its call.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "turn": {
           "default": "",
-          "description": "The user's message, word for word; never a summary.",
+          "description": "The current request to find context for, not the conversation.",
           "type": "string"
         },
         "max_chars": {
@@ -1216,7 +1252,7 @@
           "additionalProperties": false,
           "properties": {
             "focus": {
-              "description": "Your own short note of the subject, kept apart from the user's words.",
+              "description": "Your own short note of the subject, kept apart from turn.",
               "maxLength": 240,
               "type": "string"
             },
@@ -1262,7 +1298,7 @@
         },
         "trigger": {
           "default": "user_turn",
-          "description": "task_refresh when the subject changed without a new message: same turn, new subject in conversation.focus.",
+          "description": "task_refresh for a new subject but no new message, or next_action asks: same turn, subject in conversation.focus.",
           "enum": [
             "user_turn",
             "task_refresh"
@@ -1300,11 +1336,12 @@
     }
   },
   "save_episode": {
-    "description": "Save a recap of this session: what was worked on, decided and left open. Call once at a stopping point when policy allows.",
+    "description": "Save a recap of this session: what was worked on, decided and left open. Give at least one of the three. Call once at a stopping point when policy allows.",
     "inputSchema": {
       "properties": {
         "summary": {
           "description": "One line, at most 180 characters.",
+          "maxLength": 180,
           "type": "string"
         },
         "episode": {
@@ -1312,40 +1349,53 @@
           "description": "The episode value from an earlier save in this conversation; omit the first time."
         },
         "subject": {
+          "description": "What this session was about, in a few words.",
+          "maxLength": 120,
           "type": "string"
         },
         "worked_on": {
           "items": {
+            "maxLength": 200,
             "type": "string"
           },
-          "type": "array"
+          "maxItems": 5,
+          "type": "array",
+          "description": "What was worked on, one item per line."
         },
         "decided": {
           "items": {
+            "maxLength": 200,
             "type": "string"
           },
-          "type": "array"
+          "maxItems": 5,
+          "type": "array",
+          "description": "What was decided, one item per line."
         },
         "open": {
           "items": {
+            "maxLength": 200,
             "type": "string"
           },
+          "maxItems": 5,
           "type": "array",
           "description": "What was left open."
         },
         "said": {
           "items": {
+            "maxLength": 300,
             "type": "string"
           },
+          "maxItems": 3,
           "type": "array",
-          "description": "Up to three verbatim user statements."
+          "description": "Up to three facts the person stated."
         },
         "about": {
           "items": {
             "type": "string"
           },
+          "maxItems": 3,
           "type": "array",
-          "description": "Pages this concerns, by title."
+          "description": "Pages this concerns, by their exomem:// ref."
         },
         "client": {
           "type": "string"
@@ -1366,7 +1416,8 @@
         }
       },
       "required": [
-        "summary"
+        "summary",
+        "subject"
       ],
       "type": "object"
     }
@@ -1389,7 +1440,7 @@
         },
         "text": {
           "type": "string",
-          "description": "The exact text to keep."
+          "description": "The text to keep, unchanged."
         },
         "files": {
           "items": {
@@ -1462,7 +1513,7 @@
     }
   },
   "save_source": {
-    "description": "Keep original material exactly as it came. Attach files in files; never retype them.",
+    "description": "Keep original material unchanged. Attach files in files; never retype them.",
     "inputSchema": {
       "properties": {
         "title": {
@@ -1732,7 +1783,7 @@
     }
   },
   "upload_files": {
-    "description": "Keep attached files, or get a way to send a file too large to attach. With `files`, evidence with scope and category is saved as save_evidence saves it; other files go to save_source or save_evidence. Without `files`, follow the reply's next step.",
+    "description": "For a Source or Evidence file on disk, give `expected_sha256`, `size_bytes`, and `filename`. Follow the reply to send it. Attached evidence with scope and category saves on arrival. Use save_source or save_evidence for other attachments.",
     "inputSchema": {
       "properties": {
         "lane": {
@@ -1751,7 +1802,11 @@
         "size_bytes": {
           "minimum": 0,
           "type": "integer",
-          "description": "Exact Source bytes."
+          "description": "File size in bytes."
+        },
+        "filename": {
+          "type": "string",
+          "description": "File name. Give it with size_bytes."
         },
         "import_identity": {
           "type": "string",

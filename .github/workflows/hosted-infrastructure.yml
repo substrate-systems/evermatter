@@ -259,8 +259,16 @@ jobs:
           tar --extract --gzip --file "$RUNNER_TEMP/helm.tar.gz" --directory "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/linux-amd64" >> "$GITHUB_PATH"
           uv run --frozen python infra/scripts/helm_dependencies.py infra/helm/platform --helm "$RUNNER_TEMP/linux-amd64/helm"
-      - name: Prove scoped startup, negative permissions and CA rotation
+      - name: Prove scoped startup, negative permissions, CA rotation and attested image admission
+        shell: bash
         env:
           RUN_K3S_ADMISSION_TEST: "1"
           RUN_IMAGE_ADMISSION_RUNTIME_TEST: "1"
-        run: HELM_BIN="$(command -v helm)" uv run --frozen pytest -q -s tests/test_hosted_k3s_admission.py -k image_admission_runtime
+        run: |
+          HELM_BIN="$(command -v helm)" uv run --frozen pytest -q -s -rs tests/test_hosted_k3s_admission.py -k image_admission_runtime \
+            | tee "${RUNNER_TEMP}/image-admission-runtime.txt"
+          # The attested-image cases read the public registry and Sigstore's log: a skip must fail the job, never pass it.
+          if grep -q '^SKIPPED \[' "${RUNNER_TEMP}/image-admission-runtime.txt"; then
+            echo "::error::an image admission runtime case was skipped"
+            exit 1
+          fi

@@ -12,7 +12,9 @@ from pathlib import Path
 
 import pytest
 from test_activate_context_maps import _activate
-from test_context_catalogue import _built, _write
+from test_context_catalogue import _built, _page, _write
+from test_context_task_context import _activate_within
+from test_keep_found_context import _deadline_after_guard_checks
 from test_working_set_index import _seed_structure
 
 from exomem import context_fit, context_task, lexstore
@@ -89,6 +91,22 @@ def test_a_selected_skill_is_served_first_with_its_whole_contract(vault: Path, m
     assert {"label": "kiln-firing", "description": "Fire bisque and glaze loads safely and log the result."} in offered
     # Its method item routes to it, so it is not served a second time as a plain lead.
     assert SKILL not in [item["source_ref"] for item in packet["task_context"]["candidates"]]
+
+
+def test_a_skill_block_that_cannot_be_built_costs_the_block_and_not_the_selected_method(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The follow text is an addition to the method; a failed lookup of the skills it links must not take the method with it."""
+    _seed(vault)
+    _judge(monkeypatch, {"methods": ["kiln-firing"]})
+
+    def broken(*_args: object, **_kwargs: object) -> dict:
+        raise RuntimeError("the lookup of linked skills failed")
+
+    monkeypatch.setattr(context_task.skill_block, "live", broken)
+    (method,) = _selected(_activate(vault, turn=TURN, max_chars=6000))
+    assert method["contract"] == {"text": SKILL_BODY.strip(), "complete": True}
+    assert "skill" not in method
 
 
 def test_a_skill_the_judgment_declines_stays_a_lead_and_is_never_a_method(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -221,3 +239,69 @@ def test_an_unreadable_carrier_index_costs_the_judgment_not_the_turn(vault: Path
     packet = _activate(vault, turn=TURN, max_chars=6000)
     assert packet["task_context"]["method_fit"]["state"] == "unavailable"
     assert packet["task_context"]["state"] != "unavailable"
+
+
+def test_a_deadline_during_the_guard_keeps_the_selected_method_before_any_lead(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The guard rechecked the leads before the methods, so a deadline between two rechecks kept a lead and dropped
+    the method the judgment chose for the turn."""
+    # With the slice on it carries the lead, and task context lists none beside it.
+    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
+    _page(vault, "saturday-glaze-pots", body=f"{TURN}\n")
+    _seed(vault)
+    _judge(monkeypatch, {"methods": ["kiln-firing"]})
+    whole, _ = _activate_within(vault, 50, turn=TURN, max_chars=6000)
+    assert _selected(whole) and whole["task_context"]["candidates"]
+
+    rechecked = _deadline_after_guard_checks(monkeypatch, checks=1)
+    packet, _ = _activate_within(vault, 50, turn=TURN, max_chars=6000)
+
+    assert [item["read_ref"] for item in _selected(packet)] == [SKILL]
+    assert packet["task_context"]["candidates"] == [] and rechecked == [SKILL]
+    assert packet["task_context"]["methods"]["reset"] is False
+
+
+def _seed_two_skills(vault: Path, status: str = "") -> None:
+    """The kiln skill, whose last step links a second skill that carries `status`."""
+    _write(
+        vault, SKILL,
+        "---\nname: kiln-firing\ndescription: Fire bisque and glaze loads safely and log the result.\n---\n\n"
+        + SKILL_BODY + "4. Run [[Skills/cone-check/SKILL]] on the result.\n",
+    )
+    state = f"status: {status}\n" if status else ""
+    _write(
+        vault, "Knowledge Base/Skills/cone-check/SKILL.md",
+        f"---\nname: cone-check\ndescription: Check a cone result against the firing log.\n{state}---\n\n1. Compare.\n",
+    )
+    _seed_structure(vault)
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+
+
+def test_a_selected_skill_carries_how_to_follow_it_and_the_skill_it_links(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The follow text must arrive with the contract: a turn that never reads the page still needs the ask to report steps."""
+    from exomem import skill_block
+
+    _seed_two_skills(vault)
+    _judge(monkeypatch, {"methods": ["kiln-firing"]})
+
+    (method,) = _selected(_activate(vault, turn=TURN, max_chars=6000))
+
+    assert method["skill"] == {
+        "follow": skill_block.FOLLOW,
+        "skills": [{"name": "cone-check", "ref": "Knowledge Base/Skills/cone-check/SKILL.md"}],
+    }
+
+
+def test_a_switched_off_skill_is_not_offered_to_the_judgment_or_served_as_a_method(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_two_skills(vault, status="archived")
+    offered = _judge(monkeypatch, {"methods": ["cone-check"]})
+
+    packet = _activate(vault, turn=TURN, max_chars=6000)
+
+    assert [method["label"] for method in offered if method["label"].startswith("cone")] == []
+    assert any(method["label"] == "kiln-firing" for method in offered)
+    assert _selected(packet) == []

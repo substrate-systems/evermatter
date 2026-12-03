@@ -21,8 +21,10 @@ from test_page_citations import publish
 from test_working_set_index import _seed_structure
 
 from exomem import (
+    commands,
     lexstore,
     page_citations,
+    read_next_action,
     record_governance,
     request_budget,
     subject_records,
@@ -167,6 +169,42 @@ def test_a_turn_naming_a_person_and_the_ledger_gets_their_sums_unknowns_and_newe
     assert lead(packet, MARA_REF)["cited_by_count"] == 4 and "cited_by" not in lead(packet, MARA_REF)
     assert "subject_records" not in packet.get("task_context", {})
     assert packet["budget"]["used_chars"] <= packet["budget"]["limit_chars"]
+
+
+def test_a_total_past_the_integer_range_refuses_the_pair(store, monkeypatch, corpus_cache_on):
+    build(store, monkeypatch, rows=(
+        ("r1", MARA_REF, 2**63 - 1, "settled", "2026-11-01", "largest integer"),
+        ("r2", MARA_REF, 1, "provisional", "2026-11-02", "one more"),
+    ))
+
+    packet = _activate(store.root, turn=TURN)
+    [entry] = blocks(packet)
+    assert entry["state"] == "unavailable" and entry["reason"]
+    assert "total" not in entry and "by_state" not in entry
+    assert "state" not in packet["subject_records"]
+
+
+def test_an_integer_that_json_extract_would_round_refuses_the_pair(store, monkeypatch, corpus_cache_on):
+    build(store, monkeypatch, layout="markdown-items", rows=(
+        ("r1", MARA_REF, 2**63, "settled", "2026-11-01", "out-of-range integer"),
+        ("r2", MARA_REF, 1, "provisional", "2026-11-02", "one more"),
+    ))
+
+    [entry] = blocks(_activate(store.root, turn=TURN))
+    assert entry["state"] == "unavailable" and entry["reason"]
+    assert "total" not in entry and "by_state" not in entry
+
+
+def test_distinct_integer_states_that_sqlite_would_merge_refuse_the_pair(store, monkeypatch, corpus_cache_on):
+    fields = FIELDS.replace("type: enum, enum: [settled, provisional]", "type: integer")
+    build(store, monkeypatch, layout="markdown-items", fields=fields, rows=(
+        ("r1", MARA_REF, 10, 2**63, "2026-11-01", "first state"),
+        ("r2", MARA_REF, 20, 2**63 + 1, "2026-11-02", "second state"),
+    ))
+
+    [entry] = blocks(_activate(store.root, turn=TURN))
+    assert entry["state"] == "unavailable" and entry["reason"]
+    assert "total" not in entry and "by_state" not in entry
 
 
 @pytest.mark.parametrize("layout", ["sqlite", "markdown-items"], ids=["typed rows", "json rows"])
@@ -335,6 +373,54 @@ def test_a_request_whose_task_context_ran_out_of_time_still_serves_the_sums(worl
     assert packet["task_context"]["state"] == "partial"
     [entry] = blocks(packet)
     assert entry["state"] == "ready" and entry["total"] == {"sum": 80, "rows": 4}
+
+
+def test_a_packet_whose_lanes_spend_all_their_room_still_carries_the_named_persons_sums(world, monkeypatch):
+    """Lanes that spend every character they are given leave the ledger entry, charged after them, no room, not
+    even for a stub, unless the room is held back first (seen on 1 Dec 2026). Here the lanes spend their whole budget."""
+    compose = commands._op_activate_context_body
+
+    def spending_everything(vault_root, turn, max_chars, **kwargs):
+        packet = compose(vault_root, turn, max_chars, **kwargs)
+        given = working_set.clamp_budget(max_chars) - read_next_action.MAX_CHARS - kwargs.get("reserved_chars", 0)
+        packet["budget"]["used_chars"] = max(packet["budget"]["used_chars"], given)
+        return packet
+
+    monkeypatch.setattr(commands, "_op_activate_context_body", spending_everything)
+    packet = _activate(world.root, turn=TURN)
+    [entry] = blocks(packet)
+    assert entry["state"] == "ready" and entry["total"] == {"sum": 80, "rows": 4}
+    assert packet["budget"]["used_chars"] <= packet["budget"]["limit_chars"]
+
+
+def test_a_turn_that_touches_no_ledger_holds_back_no_room(world):
+    assert subject_records.reserve(world.root, "what is Mara reading", 5700) == 0
+    assert subject_records.reserve(world.root, TURN, 5700) == int(5700 * subject_records.RESERVE_SHARE)
+    assert subject_records.reserve(world.root, TURN, 2000) == subject_records.RESERVE_FLOOR
+
+
+def test_a_turn_that_touches_no_ledgers_claims_admits_no_collection(world, monkeypatch):
+    """Every turn asks for a reserve, so a turn no ledger claims must not pay for a ledger's admission."""
+    statements = []
+    opened = runtime.read_session
+
+    @contextlib.contextmanager
+    def traced(*args, **kwargs):
+        with opened(*args, **kwargs) as session:
+            session.connection.set_trace_callback(statements.append)
+            yield session
+
+    monkeypatch.setattr(runtime, "read_session", traced)
+
+    def statements_per_call():
+        statements.clear()
+        assert subject_records.reserve(world.root, "what is Mara reading", 5700) == 0
+        return [sql for sql in statements if not sql.startswith("PRAGMA")]  # the session's own bookkeeping
+
+    # The second call is the steady cost: the first may read a manifest it has not seen. What is left is the
+    # catalogue: the link fields and the manifests that declare `subject`, with no collection admitted.
+    statements_per_call()
+    assert len(statements_per_call()) == 2
 
 
 def test_the_sums_read_the_store_twice_however_many_rows_cite_the_person(world, monkeypatch):

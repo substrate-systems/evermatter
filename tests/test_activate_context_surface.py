@@ -647,6 +647,12 @@ def test_the_server_instructions_skip_a_turn_a_hook_already_activated() -> None:
     assert "task_refresh" in text
 
 
+def test_the_server_instructions_stay_within_the_900_character_bound() -> None:
+    """conversation-aware-activation, 'Instructions point at the tool and stay
+    short': the bound SHALL NOT be raised."""
+    assert len(server.SERVER_INSTRUCTIONS) <= 900
+
+
 def test_every_key_of_a_real_packet_is_classified(activation_vault):
     """The compact projection's classification runs on a real assembled packet,
     not only the fixture in test_recall_summary."""
@@ -675,4 +681,10 @@ def test_every_key_of_a_real_packet_is_classified(activation_vault):
             f"relevant_due_refs: {item_key}" for item_key in item
             if item_key not in recall_summary.DUE_ITEM_KEEP and item_key not in ITEM_DIAGNOSTICS
         ]
+    for block_name in recall_summary._TOP_LEVEL_ITEM_LISTS:
+        for item in packet.get(block_name) or []:
+            bad += [
+                f"{block_name}: {item_key}" for item_key in item
+                if item_key not in recall_summary.ITEM_KEEP and item_key not in ITEM_DIAGNOSTICS
+            ]
     assert not bad, "unclassified packet keys: " + ", ".join(bad)

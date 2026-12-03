@@ -135,7 +135,15 @@ class _Publisher:
                 if self.dirty == dirty:
                     self.dirty = None
             return
-        head = manager._publish_collection_store(token, deadline=now + 30)
+        from .. import metrics
+
+        try:
+            head = manager._publish_collection_store(token, deadline=now + 30)
+        except connection.CollectionStoreError:
+            metrics.inc_counter("exomem_store_publication_refused_total")
+            raise
+        if head is None:
+            metrics.inc_counter("exomem_store_publication_refused_total")
         with self.condition:
             if head is None:
                 self.retry = time.monotonic() + _BUSY_RETRY_SECONDS
@@ -914,6 +922,10 @@ IMPORT_IDLE_SECONDS = 1.0
 IMPORT_RETRY_SECONDS = 30.0
 #: First retry of a missing derived source; repeated stops back off to IMPORT_RETRY_SECONDS.
 DERIVED_RETRY_SECONDS = 2.0
+#: How long the idle scope-set tick waits before it reads the epoch again. A policy-document edit or a change of
+#: the connector requirement moves the epoch with no write to the store, and an edit of the access file never moves
+#: it. A write wakes every tick; the read costs a policy load and a file read.
+SCOPES_IDLE_SECONDS = 30.0
 #: Rows per derived backfill batch; each tick runs one batch for one building collection.
 BACKFILL_BATCH_ROWS = 128
 #: Paths per pending-view publication window: one collection's summary pages at their bounds.
@@ -1478,14 +1490,35 @@ def _call_site(frame):
     """The nearest caller outside the plumbing as ``module:function:line``, without the package prefixes."""
     from ..stack_sites import caller_site
 
-    return caller_site(frame, skip_modules=_CALL_PLUMBING).removeprefix("exomem.").removeprefix("governance.")
+    site = caller_site(frame, skip_modules=_CALL_PLUMBING, module_prefix="exomem.")
+    return site.removeprefix("exomem.").removeprefix("governance.")
+
+
+@contextmanager
+def _store_thread_occupancy(execution, site, request_id=None):
+    from .. import metrics
+    from ..log_events import log_event
+
+    started = time.perf_counter()
+    cpu_started = time.thread_time()
+    try:
+        yield
+    finally:
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        cpu_ms = (time.thread_time() - cpu_started) * 1000
+        labels = {"execution": execution, "site": site}
+        metrics.observe_duration_ms("exomem_store_thread_occupancy_ms", elapsed_ms, labels)
+        metrics.observe_duration_ms("exomem_store_thread_cpu_ms", cpu_ms, labels)
+        log_event(logger, logging.DEBUG, "store_thread_occupancy", fields={
+            **labels, "request_id": request_id, "elapsed_ms": elapsed_ms, "cpu_ms": cpu_ms,
+        })
 
 
 class _Call:
     """One request handed to the store thread, run in a copy of the caller's context."""
 
     def __init__(self, work, *, wake_maintenance=True, read_only=False, initial=None, execution="store",
-                 take_before=None):
+                 take_before=None, site=None):
         import contextvars
 
         from ..writer_lease import active_store_attempt
@@ -1500,6 +1533,7 @@ class _Call:
         self.checkpoint = request_budget.current_checkpoint() if read_only else None
         self.initial = initial  # the caller's ownership proof, which only a read-only request may carry
         self.execution = execution
+        self.site = site
         self.take_before = take_before
         self.client = None
         self.thread = threading.get_ident()  # the caller, which keeps any boundary it holds while it waits here
@@ -1549,8 +1583,9 @@ class StoreServer:
         # When each maintenance tick is next due; between two requests the most overdue one runs.
         self._ticks = {
             "create": 0.0, "import": 0.0, "backfill": 0.0, "views": 0.0, "derived": 0.0,
-            "registry": 0.0, "anchors": 0.0,
+            "registry": 0.0, "anchors": 0.0, "scopes": 0.0,
         }
+        self._scope_retry = None  # when the scope-set pass next tries its unresolved rows, made at its first tick
         self._served_at = 0.0  # when the store thread last finished a request
         self._slice_ended = 0.0  # when the store thread last finished a slice of derivation
         self._slice_cut = False  # whether that slice ended at its deadline with intents still due
@@ -1617,14 +1652,13 @@ class StoreServer:
         (``work.pages``, 1 when it does not say), ``refused`` is 1 when the call raised and
         ``wake`` is 1 when it asked to wake maintenance."""
         fields = {"pages": getattr(work, "pages", 1), "refused": 0, "wake": int(bool(wake_maintenance))}
-        # The frame walk is paid only on the MCP path, where the span records.
-        on_path = call_spans.MCP_CALL_TOKEN.get() is not None
-        name = f"store.call@{_call_site(sys._getframe(1))}"[:call_spans.NAME_MAX_CHARS] if on_path else "store.call"
+        site = _call_site(sys._getframe(1))
+        name = f"store.call@{site}"[:call_spans.NAME_MAX_CHARS]
         with call_spans.span(name, fields):
             try:
                 return self._call(
                     work, wake_maintenance=wake_maintenance, read_only=read_only,
-                    extend=extend, on_refusal=on_refusal, initial=initial, execution=_execution,
+                    extend=extend, on_refusal=on_refusal, initial=initial, execution=_execution, site=site,
                 )
             except BaseException:
                 fields["refused"] = 1
@@ -1673,7 +1707,7 @@ class StoreServer:
         if checkpoint is not None:
             checkpoint()
 
-    def _call(self, work, *, wake_maintenance, read_only, extend, on_refusal, initial, execution="store"):
+    def _call(self, work, *, wake_maintenance, read_only, extend, on_refusal, initial, execution="store", site=None):
         from .. import save_answer, write_intake
         from ..cli_ops import OpError
 
@@ -1707,7 +1741,7 @@ class StoreServer:
 
         refusal = None
         request = _Call(work, wake_maintenance=wake_maintenance, read_only=read_only, initial=initial,
-                        execution=execution, take_before=take_before)
+                        execution=execution, take_before=take_before, site=site)
         if record_request:
             from .. import runtime_resources
             from ..governance.principal import effective_principal
@@ -2074,6 +2108,12 @@ class StoreServer:
         with self._condition:
             return self._request_active or self._maintenance_running or bool(self._requests)
 
+    def has_queued_requests(self):
+        """Whether a request waits for the store thread now. Work that visits the thread in units
+        ends its unit for one (``maintenance_jobs.hold_is_spent``)."""
+        with self._condition:
+            return bool(self._requests)
+
     def permits_records_snapshot(self):
         from ..governance.authorization_request import records_snapshot_principal
         from ..governance.egress import unrestricted_source_access
@@ -2115,6 +2155,9 @@ class StoreServer:
         return _closed(self.manager)
 
     def _run(self):
+        from ..command_surface import canonical_request_id, peek_request_id
+        from ..writer_lease import active_mutation_request_id
+
         try:
             while not self._stopping():
                 # Routing demand can precede queue insertion; yield outside every checkout before checking the queue.
@@ -2134,10 +2177,14 @@ class StoreServer:
                 name = self._next_tick(now)
                 request = self._take(self._idle_wait(name, now))
                 if request is not None:
-                    if request.execution == "record":
-                        self._start_record_request(request)
-                        continue
-                    self._serve(request)
+                    request_id = canonical_request_id(request.context.run(active_mutation_request_id))
+                    if request_id is None:
+                        request_id = canonical_request_id(request.context.run(peek_request_id))
+                    with _store_thread_occupancy(request.execution, request.site, request_id):
+                        if request.execution == "record":
+                            self._start_record_request(request)
+                            continue
+                        self._serve(request)
                     served = self._served_at = time.monotonic()
                     if request.wake_maintenance:
                         # The request may have started a job, revised a declaration or left views pending.
@@ -2190,8 +2237,9 @@ class StoreServer:
             if not store_mode.store_mode_for_reads(self.root):
                 derivation.settled(self.root)
                 return
-            with (self._competing_maintenance(), principal.library_scope(), preview_store(self.root, self.runtime) as writer,
-                  state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot()):
+            with (self._competing_maintenance("derive"), principal.library_scope(),
+                  preview_store(self.root, self.runtime) as writer, state_paths.outside_resolution_scope(),
+                  policy.outside_request_policy_snapshot()):
                 if self._derivation_handle is not writer.handle:
                     with derivation.scope(self.root):
                         derivation.started(self.root, writer)
@@ -2222,6 +2270,7 @@ class StoreServer:
         ``WAL_RETRY_SECONDS`` by a copy that also truncates the file, so the first try after the reader
         closes empties the WAL, and ``wal_record`` says how many wait and whose snapshot is the oldest.
         """
+        from .. import metrics
         from ..vault_store import derivation
         from .preview import preview_store
 
@@ -2248,12 +2297,13 @@ class StoreServer:
             # that is due to try the frames past the limit again.
             if not small and changes == self._checkpointed_changes and not retry_due:
                 return
-            with (self._competing_maintenance(), preview_store(self.root, runtime) as writer,
+            with (self._competing_maintenance("checkpoint"), preview_store(self.root, runtime) as writer,
                   derivation.scope(self.root)):
                 if small:
                     self._wal_pending = 0  # a file this small holds no frames past the limit
                 else:
                     _, self._wal_pending = writer.handle.checkpoint_frames(passive=not over)
+                    metrics.set_gauge("exomem_store_wal_frames_last_copy", self._wal_pending)
                 self._record_wal(writer.handle, runtime.path, now)
             # Read after the record's own commit, which is no change that the next copy is owed for.
             self._checkpointed_changes = handle.connection.total_changes
@@ -2360,10 +2410,11 @@ class StoreServer:
                 self._condition.notify_all()
 
     @contextmanager
-    def _competing_maintenance(self):
+    def _competing_maintenance(self, site):
         self._maintenance_running = True
         try:
-            yield
+            with _store_thread_occupancy("tick", site):
+                yield
         finally:
             self._maintenance_running = False
 
@@ -2385,7 +2436,7 @@ class StoreServer:
                 return any(not starved or request.thread == holder for request in self._requests)
 
         try:
-            with self._competing_maintenance(), mutation_lock.ending_waits(waited_on):
+            with self._competing_maintenance(name), mutation_lock.ending_waits(waited_on):
                 yield
         except mutation_lock.WaitEnded:
             pass  # the caller's `_ticks` assignment did not run, so the tick keeps its age
@@ -2984,6 +3035,48 @@ class StoreServer:
         return {rederive.ADVANCED: 0.0, rederive.WAITING: DERIVED_RETRY_SECONDS}.get(
             outcome, IMPORT_IDLE_SECONDS
         )
+
+    def _scopes_tick(self):
+        """Derive the stored scope sets that a commit did not write, or that a new epoch made old.
+
+        The job is ``vault_store.scope_pass``: one bounded transaction per tick, resumed from the store's own
+        cursor after a restart, and never while the registry pass or an intent is due. A plain read decides
+        first, as the registry tick does, so a tick with nothing to do opens no writer.
+        """
+        from ..governance import policy, principal
+        from ..vault_store import derivation, rederive, scope_pass
+        from ..vault_store import mode as store_mode
+        from .preview import preview_store
+
+        if self.runtime is None or self._idle_released():
+            return SCOPES_IDLE_SECONDS
+        if self._scope_retry is None:
+            self._scope_retry = scope_pass.Retry()
+        try:
+            if not store_mode.store_mode_for_reads(self.root):
+                return IMPORT_RETRY_SECONDS
+            with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
+                outcome = scope_pass.pending(reader, self.root, self._scope_retry)
+                if outcome == rederive.READY and derivation.due(reader):
+                    # Committed pages derive first; the pass derives rows that are current.
+                    outcome = rederive.WAITING
+            if outcome == rederive.READY:
+                # Derived rows only, so the batch holds no vault boundary, as a drain does.
+                with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
+                      state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot(),
+                      derivation.scope(self.root)):
+                    outcome = scope_pass.settle(self.root, writer, self._scope_retry)
+        except Exception:  # noqa: BLE001 - a refused batch leaves the rows behind the store, and a later tick retries
+            logger.warning(
+                "the scope sets of the vault store could not advance; retrying later",
+                exc_info=True,
+            )
+            return IMPORT_RETRY_SECONDS
+        if outcome in (rederive.ADVANCED, rederive.WAITING):
+            return 0.0 if outcome == rederive.ADVANCED else DERIVED_RETRY_SECONDS
+        # Rows that stayed unresolved wait for their own delay, which may fall due before the next look at the epoch.
+        retry = self._scope_retry
+        return min(SCOPES_IDLE_SECONDS, retry.wait(time.monotonic())) if retry.due else SCOPES_IDLE_SECONDS
 
     def _aside(self):
         """Whether background work ends after its current batch or window, which only frees the store sooner.

@@ -34,7 +34,7 @@ COMMITTED, ARCHIVED = "committed", "archived"
 #: Why a recorded item file was not removed: its bytes are not the ones the store published, or it is gone.
 CHANGED, MISSING = "changed", "missing"
 #: The one storage strategy that converts; a member of ``structured_collections.SUPPORTED_STORAGE``.
-MARKDOWN_ITEMS = "markdown-items"
+MARKDOWN_ITEMS = collections.MARKDOWN_ITEMS_STORAGE
 #: The reserved tree under the vault's state root (reserved_paths "collection-archive").
 ARCHIVE_TREE = ".collection-archive"
 _MANIFEST = "manifest.json"

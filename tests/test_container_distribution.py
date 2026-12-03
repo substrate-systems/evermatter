@@ -120,8 +120,20 @@ def test_release_builds_cloud_images_natively_without_discovery_tags() -> None:
         for step in native["steps"]
         if step.get("uses", "").startswith("docker/build-push-action")
     ]
-    assert {step["id"] for step in builds} == {"cloud-build", "cellctl-build"}
+    assert {step["id"] for step in builds} == {"cloud-build", "cellctl-build", "key-custodian-build", "av-lgpl-build"}
+    stage = next(step for step in builds if step["id"] == "av-lgpl-build")
+    assert stage["with"]["outputs"] == "type=cacheonly"
+    assert "env.DRY_RUN != 'true'" in stage["with"]["cache-to"]
+    cache_artifacts = [
+        step["with"]["name"]
+        for step in native["steps"]
+        if step.get("uses", "").startswith(("actions/upload-artifact", "actions/download-artifact"))
+        and "av-lgpl-cache" in step["with"]["name"]
+    ]
+    assert cache_artifacts and all("matrix.arch" in name for name in cache_artifacts)
     for step in builds:
+        if step is stage:
+            continue
         role = step["id"].removesuffix("-build")
         assert f"fromJSON(env.IMAGES).{role}.publish" in step["if"]
         assert "!cancelled()" in step["if"]
@@ -131,8 +143,6 @@ def test_release_builds_cloud_images_natively_without_discovery_tags() -> None:
         assert "push-by-digest=true" in step["with"]["outputs"]
         assert "env.DRY_RUN != 'true'" in step["with"]["outputs"]
         assert "tags" not in step["with"]
-        assert "matrix.arch" in step["with"]["cache-from"]
-        assert "matrix.arch" in step["with"]["cache-to"]
     writes = [
         step
         for step in native["steps"]
@@ -143,7 +153,11 @@ def test_release_builds_cloud_images_natively_without_discovery_tags() -> None:
         or "steps.digests.outcome == 'success'" in step.get("if", "")
         for step in writes
     )
-    digests = next(step for step in native["steps"] if step.get("uses", "").startswith("actions/upload-artifact"))
+    digests = next(
+        step
+        for step in native["steps"]
+        if step.get("uses", "").startswith("actions/upload-artifact") and "digests" in step["with"]["name"]
+    )
     assert digests["with"]["overwrite"] is True
     assert "github.run_id" in digests["with"]["name"]
     assert "github.run_attempt" not in digests["with"]["name"]
@@ -187,7 +201,7 @@ def test_serialized_publisher_attests_every_role_built_elsewhere_after_recovery(
     assert "release-image-publication" in publisher["concurrency"]["group"]
     steps = {step["id"]: step for step in publisher["steps"] if "id" in step}
     assert "release_recovery.py images" in steps["recover"]["run"]
-    for role in ("cloud", "cellctl"):
+    for role in ("cloud", "cellctl", "key-custodian"):
         join = steps[f"{role}-build"]
         assert f'join-image --tag "$TAG" --image {role}' in join["run"]
         assert "env.DRY_RUN != 'true'" in join["if"]

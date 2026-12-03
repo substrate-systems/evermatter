@@ -28,7 +28,11 @@ UNKEYED_TAG = 255
 SEEK_LIMIT = 256
 #: How many requests the in-memory set holds; a full set takes no new one until the next seed drains it.
 _REQUEST_LIMIT = 64
-_requests: dict[str, set[tuple[str, str]]] = {}
+#: The most timeline indexes a collection keeps for any reader who may see the field. Past it, only the owner
+#: (`timeline_query._owner`) starts another: each index is kept current by every write to the collection.
+FIELD_LIMIT = 4
+#: Each store's pending (collection_id, field) requests, and whether the owner asked past the limit.
+_requests: dict[str, dict[tuple[str, str], bool]] = {}
 _requests_guard = threading.Lock()
 
 
@@ -65,12 +69,12 @@ def _store(store_path) -> str:
     return str(Path(store_path).resolve())
 
 
-def request(store_path, collection_id: str, field: str) -> None:
-    """Ask the serving store thread to build this field's index."""
+def request(store_path, collection_id: str, field: str, *, past_limit: bool = False) -> None:
+    """Ask the serving store thread to build this field's index; `past_limit` lets it pass `FIELD_LIMIT`."""
     with _requests_guard:
-        pending = _requests.setdefault(_store(store_path), set())
-        if len(pending) < _REQUEST_LIMIT:
-            pending.add((collection_id, field))
+        pending = _requests.setdefault(_store(store_path), {})
+        if (collection_id, field) in pending or len(pending) < _REQUEST_LIMIT:
+            pending[(collection_id, field)] = pending.get((collection_id, field), False) or past_limit
 
 
 def requested(store_path) -> bool:
@@ -78,10 +82,11 @@ def requested(store_path) -> bool:
         return bool(_requests.get(_store(store_path)))
 
 
-def take(store_path) -> list[tuple[str, str]]:
-    """The pending requests of a store, which the caller seeds in its transaction."""
+def take(store_path) -> list[tuple[str, str, bool]]:
+    """The pending (collection_id, field, past_limit) requests of a store, which the caller seeds in its
+    transaction."""
     with _requests_guard:
-        return sorted(_requests.pop(_store(store_path), ()))
+        return sorted((*key, past) for key, past in _requests.pop(_store(store_path), {}).items())
 
 
 def state(conn, collection_id: str, field: str) -> tuple[int, str, int, bool] | None:
@@ -89,6 +94,11 @@ def state(conn, collection_id: str, field: str) -> tuple[int, str, int, bool] | 
     found = conn.execute("SELECT field_key,encoding_hash,built_through,ready FROM field_span_state "
                          "WHERE collection_id=? AND field_path=?", (collection_id, field)).fetchone()
     return None if found is None else (found[0], found[1], found[2], bool(found[3]))
+
+
+def held(conn, collection_id: str) -> int:
+    """How many timeline indexes the collection keeps, built or building."""
+    return conn.execute("SELECT count(*) FROM field_span_state WHERE collection_id=?", (collection_id,)).fetchone()[0]
 
 
 def ready(conn, manifest, field: str) -> int | None:
@@ -112,17 +122,21 @@ def progress(conn, collection_id: str, field: str) -> dict[str, int]:
     return {"percent_built": 100 if not total else min(99, built * 100 // total)}
 
 
-def seed(conn, manifest, field: str) -> None:
+def seed(conn, manifest, field: str, *, past_limit: bool = False) -> None:
     """Give a requested field a warming state row, or reset one whose encoding is out of date.
 
-    A field that is no longer a declared scalar gets none. An out-of-date index is one that an earlier key
-    format built; a query cannot use it, and without this reset only a write to the collection would rebuild it.
+    A field that is no longer a declared scalar gets none, and neither does a field asked for within the limit
+    once the collection keeps `FIELD_LIMIT` indexes: two readers that each found room may not both take it. An
+    out-of-date index is one that an earlier key format built; a query cannot use it, and without this reset only
+    a write to the collection would rebuild it.
     """
     kind = indexable(manifest, field)
     if kind is None:
         return
     found = state(conn, manifest.collection_id, field)
     if found is None:
+        if not past_limit and held(conn, manifest.collection_id) >= FIELD_LIMIT:
+            return
         conn.execute("INSERT INTO field_span_state(collection_id,field_path,encoding_hash,built_through,ready) "
                      "VALUES(?,?,?,0,0)", (manifest.collection_id, field, encoding_hash(kind)))
     elif found[1] != encoding_hash(kind):

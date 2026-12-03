@@ -180,8 +180,8 @@ def codex_config_path() -> Path:
     return codex_home() / "config.toml"
 
 
-def codex_mcp_name(path: Path) -> str | None:
-    """The accepted server key that Codex's config registers, or None."""
+def codex_mcp_entry(path: Path) -> tuple[str, dict] | None:
+    """The (key, entry) that Codex's config registers under an accepted server key, or None."""
     if not path.is_file():
         return None
     try:
@@ -191,7 +191,15 @@ def codex_mcp_name(path: Path) -> str | None:
     servers = document.get("mcp_servers")
     if not isinstance(servers, dict):
         return None
-    return next((name for name in SERVER_NAMES if name in servers), None)
+    name = next((name for name in SERVER_NAMES if name in servers), None)
+    entry = servers.get(name) if name else None
+    return (name, entry if isinstance(entry, dict) else {}) if name else None
+
+
+def codex_mcp_name(path: Path) -> str | None:
+    """The accepted server key that Codex's config registers, or None."""
+    found = codex_mcp_entry(path)
+    return found[0] if found else None
 
 
 def default_claude_config_path(environ: dict[str, str]) -> Path:

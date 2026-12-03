@@ -1683,6 +1683,7 @@ def test_the_all_profile_holds_every_core_family() -> None:
         "partnership",
         "production",
         "question",
+        "recording",
         "refinement",
         "relation",
         "residence",

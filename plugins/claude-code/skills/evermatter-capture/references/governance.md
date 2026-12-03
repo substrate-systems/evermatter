@@ -150,7 +150,7 @@ competing. Say why in `why`.
 - An upkeep proposal comes from the background worker, with its evidence, the governed route that would act on
   it and the triage decisions. A proposal bound to a fingerprint dismisses or snoozes against that fingerprint.
 - To set a whole signal family aside, call
-  `manage_memory(operation="review.set_family", arguments={"ref": <family ref>, "action": "quiet", "why": ...})`.
+  `memory_settings(change={"notices": {<family>: "quiet"}}, why=...)`.
   `quiet` drops the family from the default review union, from every due-state carrier and from write-path
   advisories, while it stays reachable on explicit request. `off` also drops it from explicit category review.
   `normal` restores it. Audit measurement is never affected. A quiet family is silent, not clean.

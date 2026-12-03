@@ -58,7 +58,7 @@ What each mechanism stops:
 | Tenant lock (D3) | Reading a locked, stopped or deleted cell; decrypting its backups or stored media offline, once earlier platform copies have expired; compelled disclosure of stored data | Root on the node while the cell is unlocked, through the decrypted mount, a memory read, or code that captures the key |
 | Access record (D4) | Erasing events after the record received them; an unnoticed shipper outage | Root on a node omitting, altering or forging events before they leave it while heartbeats continue; reads inside a session that the record shows only as a session |
 | Tenant access log (D5) | Access that the record received but the tenant never hears about | Events the record never received |
-| Access tiers and presence check (D6) | Adversary 1 reaching any content path or admin credential; a deploy of an image that the release workflow did not build from `main` | Adversary 1 merging code to `main` through a pull request and the required checks, then releasing it. That path is public and permanent, but on this repository no second person reviews it. Also adversary 2 |
+| Access tiers and presence check (D6) | Adversary 1 reaching any content path or admin credential; a deploy of an image that the release workflow did not build from a source that `main` contains | Adversary 1 merging code to `main` through a pull request and the required checks, then releasing it. That path is public and permanent, but on this repository no second person reviews it. Also adversary 2 |
 | Truthful claims (D7) | Users trusting a property that is not in force | — |
 
 **Core truth.** Without hardware memory encryption, whoever controls the node that runs an unlocked cell can read it. This change keeps automation and routine credentials away from that path. It makes the act need the operator's presence, records what passes through the cluster API and node logins, and ends stored platform copies of a locked cell's keys. Only a confidential cell (D8) removes the live path.
@@ -189,12 +189,36 @@ Only then can `last_live_key_destroyed_at` start the retention clock.
 
 `CELLCTL_KEY_RETENTION_SOURCES` records deployed control-database, cluster-datastore and object-version policies.
 Each source records its name, retention window and observation time.
-`keys_expire_at` uses the longest known window after the last live copy disappears.
+`keys_expire_at` uses the longest known window after the last live copy disappears; the amendment below refines how each window counts.
 Missing policy or absence evidence stays unknown; past deleted rows receive no invented date.
 Legacy shared keys and retained old volumes also keep complete destruction unknown.
 The owner status exposes this evidence independently of cell availability.
 
 A shorter window needs master-key epoch rotation: re-wrap every live root key under a new master key, then destroy the old key and every escrowed copy. That is deferred to its own change, because it touches every cell and the escrow procedure.
+
+*Amendment, 2026-11-22: sources per store, enforced bounds and a confirmation.* A forecast built from hand-typed windows can state a date that no system enforces. These rules close that gap:
+- **Per store.** A deleted cell's backup-object window comes from the source whose `bucket` matches the cell's backup bucket (`backup_store` in `infra/cellctl/src/cellctl/manifests.py`). Cells created before the locked cell-data bucket existed keep their original bucket, and new cells use the locked one. The datastore snapshot and control-database sources apply to every cell. A cell whose bucket has no declared source keeps `keys_expire_at` unknown. The legacy bucket never deletes a hidden version, so a cell backed up there stays unknown for good.
+- **Two kinds of window.** A stated date rests only on bounds that hold when the platform's own jobs stop, and on effects the platform has already observed.
+  - *Provider-enforced windows* count from the cell's last live key: the provider's lifecycle and lock settings for the datastore snapshot bucket, and, for control-database backups, a bucket rule that hides every backup file a fixed time after upload. Every bucket window adds the provider's observed delay. When group 5 is taken up, `lock_complete_at` follows the same two kinds of window. A retention that only the backup tool's own count keeps gives no time bound, so a store without such a bucket rule stays undeclared.
+  - *Job-dependent windows* count from the job's observed effect, and the date stays unknown until that effect is observed. The locked bucket's current versions leave only through the custodian's purge, which hides them and skips held cells (`automate-cell-storage-deletion` D2). Its window starts at the hide time that a listing of the cell's prefix observes. It then runs for the bound that `automate-cell-storage-deletion` D2 sets after a hide (R + 1 days, which the watcher already computes), plus the provider's observed delay. Node-local datastore snapshots leave only through K3s's count-based rotation (`etcd-snapshot-retention`). That store clears once K3s's `ETCDSnapshotFile` records list no node-local snapshot older than the cell's last live key.
+- **One source.** The deployment renders the windows from the Terraform outputs that set them, with `observed_at` set to the provider readback time. Nobody copies a number by hand. A source observed longer ago than `cellctl.keyRetentionMaxAge` makes the forecast unknown. The chart's schema rejects a zero or negative maximum age, which would make every date unknown. A very large value lets a stale source stand; the deployment's value states that trade-off.
+- **Forecast, then confirmation.** `keys_expire_at` remains a forecast. The owner status reports the platform copies expired only after the date has passed, a listing finds no file version under the cell's prefix in its backup and media buckets, hidden versions included, and the node-local snapshot store has cleared. It never reports the keys destroyed. The build plan below names who runs the listing and how its result reaches the owner status.
+
+*Task 1.5 build plan, 2026-12-02.* The amendment above stays the contract. These choices implement it; task 1.5 and the `cloud-cell-key-custody` requirement follow them.
+- **Control-database window (infrastructure repository).** The bucket rules alone bound the window: every backup file hides 30 days after upload, whatever pgBackRest's retention keeps. pgBackRest therefore keeps its count-based retention. The control-durability bucket replaces its whole-bucket rule with 12 prefix rules. Terraform reads the repository path and the stanza from the `postgres` role defaults, so the rules match what pgBackRest writes. The backup sets (`<repo path>/backup/<stanza>/20`) and the WAL archive (`<repo path>/archive/<stanza>/1` to `/9`, every PostgreSQL version) hide 30 days after upload. The info files and the backup history (`…/backup/<stanza>/backup.` and `…/archive/<stanza>/archive.`) keep only the delete-after-hide rule. Every WAL push loads `archive.info` and pgBackRest rewrites the info files only when a backup runs, so an age rule on them would stop WAL archiving once backups stop; a restore also needs them. Every rule deletes a hidden version one day after the hide, and cancels an unfinished large file one day after it starts, because pgBackRest never cancels an upload that stops halfway. The window is 30 + 1 days plus the provider delay, equal to the datastore snapshot bucket's, so it moves no cell's date. Terraform refuses an age under 30 days and a delete-after-hide under one day. Its output `pgbackrest_retention` (schema 1) states the bucket name and the three day counts, and the render refuses a readback that differs from them. The infrastructure repository's contract test pins which prefixes the rules cover. Restores stay whole only while the history the backup tool keeps spans well under 30 days: raising its full retention far, or adding differential or incremental backups that rest on an older full set, needs the age raised with it. A WAL archive that stalls across the last live key for longer than the provider delay uploads older WAL late, so that WAL outlives the date; the freshness alert reports the stall, and a recorded date is not corrected.
+- **Backup freshness first.** The age rule removes backups for good once the nightly backup has stopped for about 26 days. Before the rule applies at 30 days, the key watcher alerts when the newest finished backup is older than 36 hours. pgBackRest writes `<label>/backup.manifest` when a backup completes, so the watcher dates each set by that file, and the files of a backup that stopped halfway never read as fresh. The watcher uses a list-only key on `<repo path>/backup/<stanza>/`, created in the control-durability root. Applying the rule changes a live system, so it waits for the operator's approval. The release first applies the prefix rules at today's age, makes the alert live, checks that every kept backup and the WAL it needs is under 30 days old, and only then sets 30 days, updating the watcher's pinned rules in the same step.
+- **Sources.** Each `cellctl.keyRetentionSources` entry gains `starts`: `last_live_key` for a provider-enforced window, or `observed_hide` for the locked bucket's job-dependent window. An `object_versions` entry also names its `bucket`. The datastore snapshot and control-database buckets are `last_live_key` sources. The locked cell-data bucket is an `observed_hide` source with a window of R + 1 days. Every window adds the provider delay, whose one home is `PROVIDER_DELAY_SECONDS` in `infra/scripts/b2_key_watcher.py`; the render imports it. A bucket window is also at least the bucket's unfinished-upload cancel days, because the parts of an upload that stopped halfway hold backup bytes; the render refuses a bucket whose rules cancel none, and the etcd snapshot bucket's rule cancels them after one day. The legacy bucket gets no source.
+- **Age check once.** cellctl checks `cellctl.keyRetentionMaxAge` (whole seconds above zero) only at the last live key, against the sources it records then. A cell whose sources were stale at that moment keeps `keys_expire_at` empty for good. The deployment's value is therefore longer than its usual time between platform upgrades, and the key watcher's hourly drift alerts cover a policy change in between. The pinned set must include the datastore snapshot bucket's settings, in its account entry, and the control-database bucket's lifecycle rules, in its `control_backup` entry. The control-database watch key may list only that bucket and its backup sets, so the watcher compares that bucket's rules, not its other settings. A repository path or stanza on the control host that differs from the rules leaves the watched prefix without new backups, so the freshness alert fires. A planned retention change updates Terraform and the pinned set together, which raises no drift alert, so its procedure also renders the sources again and upgrades the platform.
+- **Evidence from cellctl's own listing.** cellctl's deletion relay (`deletion_relay.py`) already lists every version under a granted cell's prefix in the backup and media buckets after `purge_after`, with list-only views. The relay runs this listing, not the key watcher, because cellctl writes the forecast either way and the relay already lists the same prefixes. The watcher stays an independent alarm for a stalled or early purge. From the relay's listing, cellctl records on the cell row:
+  - `backup_hidden_at`: the newest hide marker, recorded at the first listing that shows no current file in either bucket, so a held or crashed purge sets no early start;
+  - `backup_absent_at`: the first listing that shows no upload and no start entry in either bucket. Absence with no hide at all, such as a cell deleted before its first backup, meets the bucket window.
+
+  The listing's version type gains the upload time, which the B2 adapter drops today. The relay reads each listing only as far as its answer needs: before the hide is recorded, to the first current file; after it, to the first stored version. A listing with neither is read to its end, where the newest hide marker is. The key custodian and the media meter share that type.
+- **Forecast.** cellctl computes `keys_expire_at` in one place: the latest end among the `last_live_key` windows, and the bucket window counted from `backup_hidden_at`. The date stays empty until `backup_hidden_at` or `backup_absent_at` exists, and for a cell whose bucket has no source. The relay writes these columns while it lists, at most `RELAY_LISTINGS_PER_PASS` cells a pass, so no new scan of deleted rows runs. A cell backed up to the legacy bucket has no source, so it stays unknown for good.
+- **Node-local snapshots.** cellctl lists `etcdsnapshotfiles.k3s.cattle.io` with a new read-only cluster permission and records `node_snapshots_cleared_at` once the records without `spec.s3` include at least one and none has a `status.creationTime` before the cell's last live key. A failed list records nothing, and so does an empty one, because K3s takes scheduled snapshots. K3s removes an on-demand snapshot only when later on-demand snapshots are taken, so one taken before the last live key keeps the cell unconfirmed until it is removed.
+- **Owner status (Substrate).** A Substrate migration adds the three columns and grants cellctl's role their update. The status computes at read time, from the row: the copies have expired once `keys_expire_at` has passed and both `backup_absent_at` and `node_snapshots_cleared_at` are set. Until then it shows the forecast, or unknown.
+- **Render.** `infra/scripts/render_key_retention_sources.py` reads `terraform output -json` from the durability, cell-data and control-durability roots. It reads each named bucket's lifecycle and lock settings back from the provider, with a list-only key for each account; each listing names its bucket, as a key restricted to one bucket must. It writes a values file that holds only `cellctl.keyRetentionSources`, with `observed_at` set to that readback. The platform upgrade passes it after the private values file.
+- **Residue, and the promise it corrects.** A row update leaves the old tuple's bytes in database pages until the space is reused, and etcd keeps freed pages until a defragmentation. A backup taken after the last live key can copy those bytes, so the date bounds the copies made before it, not that residue. That residue opens nothing once the backup and media buckets hold no version of the cell's encrypted data. Removing it needs the master-key epoch rotation above. D7 and the owner status therefore promise less than "no copy remains". The date is when the platform backups taken before the last live key expire under the provider's rules. The owner status reports the copies expired only once that date has passed and the listings above find no version of the cell's encrypted data and no older node-local snapshot. Neither says the keys are destroyed, and D7 discloses that residue in later backups is not bounded by the date. This change rewords D7 and the requirement, and task 1.5 builds the owner status to match.
 
 ### D3. The tenant lock is opt-in and leaves no platform copy of its keys
 
@@ -292,7 +316,7 @@ The unlock user interface lives in the control plane, in a separate repository. 
 
 ### D4. The access record retains what its sources submit
 
-A maintained log shipper, Vector or fluent-bit, chosen in task 2.1, ships these events off the server node within five minutes:
+Vector 0.60.0, a maintained log shipper, ships these events off the server node within five minutes. Task 2.1 chose it over Fluent Bit 5.1.4, whose S3-specific spool and retry behavior makes backlog and loss harder to observe. "Batch B source and sandbox plan" below states its configuration. The events are:
 - K3s audit events for exec, attach, port-forward, proxy and ephemeral containers;
 - Secret get, list and watch;
 - every create, update or delete of RBAC objects, admission policies and their bindings;
@@ -345,22 +369,7 @@ Entries appear within ten minutes of receipt. An entry shows time, identity tier
 
    What the token yields is the `exomem-operator-read` ClusterRole: no Secret, no connect subresource and no write. The D6 threat model already assumes that an agent holds the routine credentials.
 
-2. **Deploy.** A new identity can only change container images:
-   - of cells, through cellctl release attempts;
-   - of named platform workloads, through an image-only patch.
-
-   An admission rule compares the old and new objects and permits only image-field changes. A maintained verifier (Sigstore policy-controller or Kyverno, chosen in task 4.1) accepts an image only when it carries a GitHub artifact attestation. The attestation must be signed by this repository's release workflow on a release ref, for that workload's image family. The release workflow already produces these attestations for the Cloud and cellctl images. Registry write access alone cannot produce one, so a pushed image fails.
-
-   A **release ref** is a `v*` tag that only the release App can create, move or delete, on a commit that `main` contains. Today neither holds. Tags carry no rule, and the App's private key is a repository-level Actions secret that any workflow on any branch can read. A holder of repository write could therefore push a branch workflow that mints the App's token, tag an unreviewed commit, and dispatch the release workflow on that tag. The dispatched run executes the tagged commit's own workflow file and attests with the genuine release identity. Task 4.6 closes the path:
-   - a tag ruleset restricts creation, updates and deletion of `v*` tags, and admits only the release App as the bypass actor, never GitHub Actions, whose token every workflow holds. Restricting updates matters: otherwise a writer could move an old tag to its own commit;
-   - the App's private key moves into a protected environment whose deployment policy admits only `main`, so only workflows running on `main` can mint its token;
-   - the release workflow also refuses a tag whose commit `main` does not contain. That check guards against mistakes only, because an attacker's dispatched run would execute the attacker's workflow file.
-
-   `main` already accepts changes only through its required checks. Repository administration (rulesets, branch protection, environments, Actions secrets) is admin-tier, so the GitHub credentials that agents hold carry no administration permission.
-
-   The identity has no exec, attach, port-forward, proxy or ephemeral containers. It cannot read Secrets, or change RBAC, admission policy, volumes or Secrets. A full chart upgrade installs RBAC and admission policy, so no scoped identity can run it; it is an admin action.
-
-   *Amendment, 2026-11-10.* `automate-cloud-releases` D7 keeps the full chart upgrade an admin action, run with one reviewed command under the operator's presence. Its later phase gives this deploy identity a CI path for image-only platform changes, after tasks 4.1 and 4.6.
+2. **Deploy.** This item moved to `require-attested-cloud-deploys` on 2026-12-01, with its release-ref text and its amendment of 2026-11-10.
 3. **Admin.** Every credential that can yield one of the following is admin-tier:
    - node root;
    - cluster administration;
@@ -382,7 +391,7 @@ Entries appear within ten minutes of receipt. An entry shows time, identity tier
 
    **Custody of the admin tier.** The presence check covers the operator and recovery credentials that sit outside the running services: SSH keys, the operator's provider API token, Terraform state and its backend credentials, snapshot restore credentials, escrowed copies of the K3s server token and CA material, and the escrow identity.
    - Node SSH accepts only OpenSSH `-sk` keys whose every login needs a touch. A certificate, if used, certifies an `-sk` key, so its lifetime never replaces the touch.
-   - Break-glass is minted only inside such a session.
+   - Break-glass is minted only inside such a session, or by a unit that such a session started, such as the restore tool's, until that unit stops.
    - The other operator and recovery credentials are encrypted at rest to a presence-gated age identity, for example a FIDO2 age plugin, which needs a touch for each decryption.
    - The provider account itself sits behind the operator's own login with a hardware second factor.
    - No routine-agent environment and no secret store that the routine or deploy identities can read holds an admin credential in plaintext.
@@ -398,6 +407,40 @@ Entries appear within ten minutes of receipt. An entry shows time, identity tier
 This is the one mechanism that stops adversary 1 before the fact. A presence check needs a human by design: its purpose is to keep automation that holds the operator's credentials away from content. A wrongly firing check costs the operator a touch for each admin session, Terraform run or escrow decryption. A missing or incompatible authenticator blocks administration until it is available, and the operator pays that delay. A skipped check would cost an unrecorded read of a tenant's vault. The exemptions keep releases and running services out of that cost.
 
 The remaining agent path is code. An agent that can merge to `main` can ship code that leaks content in the next release. That path leaves a public pull request, commit and release, and the required checks run on it, but on this solo-maintained repository no second person reviews it. It is a stated limit, disclosed beside the claims (D7).
+
+*Amendment, 2026-11-22: break-glass reaches one cell, and the cluster ends it within the hour.* Before this amendment, the procedure set the one-hour limit, and the cluster enforced none of it. The chart's standing binding (`operator-access.yaml`) gives the break-glass group `cluster-admin`, so a holder could extend their own access inside the hour. Because that binding names the group, any earlier certificate also regains power at every later opening. The amendment changes these things:
+- **No standing binding.** No binding grants the group `exomem:break-glass` any role. The certificate keeps the group, because the connect guard (`exomem-cell-connect-guard` in `operator-access.yaml`) admits exec in a cell only for it.
+- **One cell per opening, exec only.** Each opening uses a certificate request for at most 3600 seconds. Its common name, `exomem-break-glass:<cell ID>:<opening ID>`, names the cell and an ID unique to the opening. The opening names the namespaces it needs, each the cell's own namespace or one of its scratch namespaces, and RoleBindings in those namespaces only bind that one user to the ClusterRole `exomem-break-glass-cell`. An export that reads only a scratch copy names only the scratch namespace. The role grants `get` on pods, which `kubectl exec` reads first, and `create` on `pods/exec`. It grants no read of Secrets, volume claims, Jobs or StatefulSets: a cell's Secret holds its backup password and object-store key, which outlive the hour, and a scratch namespace holds copies of them. It grants no write, attach, port-forward, ephemeral container, RBAC, admission, certificate, impersonation or namespace right. Each binding carries the opening's TTL label. The access record and the tenant access log can then attribute each opening to one cell.
+- **Writes go through the node session.** The restore, import and export procedures create namespaces, pods, Jobs and volume claims, and scale workloads. Those writes move to the admin kubeconfig (`/etc/rancher/k3s/k3s.yaml`) inside the presence-checked node session that mints the opening (task 4.4). Break-glass keeps only exec. The admin kubeconfig makes every other call, reads, writes and `pods/log` alike, in the same node session. One mint serves both callers: `infra/scripts/cloud_break_glass.sh` mints the opening and binds each namespace it names, `cloud_restore.sh` sources it, and the access runbook runs it as one rehearsed block. The chart renders the group, role, TTL label, name prefix and bound into the ConfigMap `exomem-break-glass` in the platform namespace, and the mint reads them there with the admin kubeconfig, so the script holds no copy and follows a deployed override. The ConfigMap is admin-tier: only cluster administration and the chart's install can write this ConfigMap, because the namespace's other ConfigMap roles are limited by name to their own, and that is the same tier that could rewrite the policies themselves, so whoever can write it decides what the next mint asks for. Each binding lapses the bound after its certificate began, and never more than the bound from now, so the certificate's hour always outlasts it. A task that touches only a scratch namespace names only that namespace, so its opening never reaches the live cell.
+- **The cluster ends it.** A reaper checks every 30 seconds. It is a small Deployment that runs a `cellctl` image subcommand under its own ServiceAccount.
+  - The reaper deletes each break-glass RoleBinding once its TTL has passed.
+  - For the last live binding in a namespace, one pass deletes every pod in that namespace, and their controllers recreate them, then deletes the binding. The binding is therefore its own marker: if the reaper stops between the two calls, the binding is still there past its TTL, and the next pass repeats both, which also ends a session opened into a recreated pod meanwhile. A recreated pod takes longer to start than the gap between the two calls of one pass. The reaper needs no right to change a binding. Deleting the binding alone would not end an open session: the API server authorizes an exec stream once, when it opens. Deleting the pod ends every stream into it and every process that an opening started there.
+  - The TTL label allows at most 55 minutes, which leaves the reaper's period and the pods' termination grace inside the hour. A deployment's bound (`breakGlass.maxTtlMinutes`) is at least 12 minutes, twice the restore tool's longest stretch between renewals. The reaper and cellctl read the TTL label with the chart's own format, passed through their environment.
+  - A procedure that outlasts one opening mints the next before the current one ends: the restore tool renews before each exec and on each round of a long wait, and a manual task mints the next opening from a second shell before the current one lapses. The restore tool binds the live cell's namespace only at its first exec there, after the scratch namespace is gone, so a restore refused before downtime costs the tenant no restart, and it shortens its bindings to `0s` when it exits, so the reaper's restart comes while the operator is watching. The namespace then keeps a live binding, so its pods do not restart mid-procedure. The bound therefore runs from the namespace's last opening, not its first.
+  - The cost falls on the tenant whose namespace an opening named: one restart of the cell after the opening, and a backup or verification Job pod running then fails and runs again at its next schedule. Restarting only the pods that received an exec would cost less, but the reaper cannot read the node-local audit log that records it.
+  - When the restart fires wrongly, because an opening lapsed during a procedure, it deletes the procedure's running Job and helper pods. The operator pays: they mint a new opening and run the step again. Today a lapse only makes the tool mint again.
+- **Controls on the reaper, and what each costs.**
+  - The reaper's ServiceAccount holds a standing right to delete pods in every cell and scratch namespace, because admission cannot see which namespace holds an expired binding. A compromised reaper can therefore restart cells, which costs availability, but it reads nothing.
+  - Admission limits that ServiceAccount to deleting break-glass bindings and pods in cell and scratch namespaces. It prevents a compromised reaper image from deleting anything else. When it fires wrongly, a binding and its sessions stay until the operator acts.
+  - Admission lets only the reaper delete a break-glass binding, except while the binding's namespace is terminating (`namespaceObject.metadata.deletionTimestamp`), and admits no change to a binding except one that only shortens its TTL label. Deleting a namespace removes every pod in it, so the exception lets no session survive, and the export and restore cleanups still delete their scratch namespaces. An operator ends an opening early by setting its TTL to the present, and the reaper runs its pass on its next period. The rule prevents an early manual cleanup from skipping the restart. When it fires wrongly, an operator's change or deletion is refused, and the TTL change is the route that remains.
+  - The reaper Deployment runs the cellctl image, so it is listed in `operatorDeploy.workloads`: the deploy identity gets its image-update Role and image policy, and a chart test fails when a Deployment on the cellctl image is missing from the list. Until the deploy path of task 4.7 applies those workloads, the reaper's image is as current as the chart's last install.
+  - A check outside the reaper flags a break-glass binding more than `breakGlass.overdueAfterMinutes` past its TTL (3 to 5 minutes, 5 by default: at least the reaper's longest period, and short enough to keep the alert inside the certificate's hour) to the existing operator alert receiver, so a stopped reaper is visible. A wrong flag costs the operator one check.
+- **Admission refuses six kinds of binding:**
+  - a binding whose subject is a break-glass user (`exomem-break-glass:` prefix) and whose role is not the ClusterRole `exomem-break-glass-cell` (a namespaced Role of that name is refused too). The policy renders that role from the chart's values, not from the ConfigMap, so a ConfigMap that changes the role alone makes a mint fail closed instead of binding a wider role that the reaper would never delete. One that also changes the name prefix escapes this check, which is why the ConfigMap stays admin-tier;
+  - a binding of `exomem-break-glass-cell` in any namespace other than the namespace or a scratch namespace of the cell that its user's name names. This is a format check over the platform's own naming scheme. It fires wrongly only if that scheme changes, and then the opening fails until the policy follows;
+  - one that names a group, or more than one subject;
+  - one whose TTL label is missing or longer than 55 minutes, checked with CEL `duration()`;
+  - any binding whose subjects name the group `exomem:break-glass`;
+  - one created with a finalizer or an owner reference, which would keep the binding in force after the reaper deletes it, or tie its end to another object; an UPDATE cannot remove either.
+
+  A credential from an earlier opening is therefore powerless at every later one.
+- **A certificate cap.** `kube-controller-manager-arg: cluster-signing-duration=1h` caps every certificate that the CSR API signs at one hour. Every request in the repository already asks for 3600 seconds, and since the 2026-11-27 amendment no routine credential is a certificate. The API server therefore ends every break-glass credential within the hour, even one whose common name was reused. K3s signs node and kubelet certificates outside that API, so the cap does not touch them. Setting it restarts the server, so the `k3s` role's default `k3s_cluster_signing_duration` stays empty, and no other run of the role restarts the server for it. The inventory sets `1h` in the backend-switch window of `encrypt-cloud-pod-traffic`, when both are ready.
+
+Kyverno's cleanup controller is the closest maintained tool. The chart installs Kyverno only with the deploy tier (`operatorDeploy.enabled`). Installing it for this alone would add an admission webhook to the cluster's critical path, and a cleanup policy cannot express the restart once a namespace holds no live binding.
+
+Cluster repair beyond one cell is node root. It goes through `/etc/rancher/k3s/k3s.yaml`, inside a presence-checked node session.
+
+**Limits.** Node root, or anyone holding the client CA key (including escrowed CA material), can sign a certificate outside the CSR API. They can also impersonate with `--as`, remove the reaper or the policies, or rewrite the node-local audit log. Those are admin-tier capabilities under this decision's presence check. The restart ends sessions and processes, not what a holder wrote to the cell's volume during the opening, nor a credential a session copied out of a pod's environment: the cell pod holds the cell's bearer and its media identity, and a backup, restore or verification Job pod holds the backup password and the object-store key while it runs; the access record and the tenant access log record the opening. A leaked client certificate is answered by rotating the client CA (`exomem-k3s-rotate-client-ca.sh`, rehearsed in CI).
 
 #### Batch B source and sandbox plan
 
@@ -481,38 +524,7 @@ It reports the collection window and partial or failed state beside the entries.
 Do not collect free-text reasons or copy arbitrary annotations into a reason.
 Show the reason as unavailable when no content-free structured source supplies one; add no reason taxonomy or content classifier.
 
-**Deploy boundary.** Use Kyverno 1.19.2 for image verification and native Kubernetes admission for field confinement.
-Pin its tagged `policies.kyverno.io/v1beta1` API, run admission only, and disable digest mutation and background evaluation.
-Limit platform image patches initially to cellctl, whose signed producer exists in this repository.
-Keep the workload-to-family mapping in chart configuration, sourced from the existing release build plan.
-The gateway has a different producer; it does not inherit cellctl's release identity.
-Other workload changes remain admin actions until their producer contracts exist.
-
-Add the image-only CEL policy and scoped deploy identity; neither exists in the current chart.
-Keep the existing broad operator bearer admin-only.
-Give the control plane a separate deploy principal for the existing image-setting and rollout actions, with no generic admin route access.
-Image requests retain the configured-repository and exact-digest checks.
-The admission verifier checks the release workflow, issuer, release ref, source and exact digest for the required family.
-It applies to new cell StatefulSets and image-changing updates by cellctl, plus named platform image patches by the deploy identity.
-Unchanged-image reconciliation and ordinary Pod restarts do not fetch registry evidence.
-Private-registry access uses a read-only credential; a cache miss has no offline guarantee.
-Verifier failure holds a new image or fresh cell, rather than an existing cell's process restart.
-The operator pays a delayed deploy; this prevents unverified code from mounting tenant content.
-
-The existing release verifier binds the signed image index and checks BuildKit targets across every executable platform.
-Reuse that check; do not build another registry or signature verifier.
-Kyverno's supported metadata API cannot read the embedded BuildKit statement bodies.
-After the existing check succeeds, the publisher emits a standard signed in-toto family assertion for the same index digest.
-Derive the assertion from the existing build plan and verified result, not a second family list or a mutable image tag.
-Sequence this source change after the active publisher batch; it places no hold on that batch's ordinary release.
-
-Cover direct cellctl Jobs with a native admission policy whose parameter is the cell's StatefulSet in the request namespace.
-Require every Job container and init-container image to match that admitted cell image, without another registry lookup.
-The namespace selector must scope parameter resolution before match conditions.
-The current controller applies the StatefulSet before Jobs, including a rollback image before restore Jobs.
-Import, backup and export-verification Jobs remain in the cell namespace; export verification still receives no cell keys or volume.
-Admin scratch restore Jobs stay outside the deploy and cellctl identities.
-Do not create a name-based exception, trust an annotation, or use a desired database image as verification evidence.
+**Deploy boundary.** This text moved to `require-attested-cloud-deploys` on 2026-12-01, with D6 item 2 and tasks 4.1 and 4.6.
 
 **Delivery and proof.** Build one cohesive source batch across the runtime and control-plane repositories, disabled until its operational prerequisites hold.
 Use existing authentication, controller, scheduler, migration and UI components; add no parallel journal or release service.
@@ -527,6 +539,7 @@ After deletion, a fresh retained-log login must read the owner's retained log an
 Healthy delivery must meet five minutes to storage and ten minutes to the tenant log; outages show gaps and recover without blocking cells.
 Admission permits the correct signed family and denies unsigned, cross-family and non-image changes.
 With registry access blocked, existing Pod restarts and Jobs under the admitted cell image still proceed.
+The signed family assertion, and these two admission checks, belong to the deploy tier that `require-attested-cloud-deploys` holds. Its tasks 4.1 and 4.10 run the signed and denied cases, and its task 4.9 the Job cases; `tests/test_hosted_k3s_admission.py` already runs the case with registry access blocked.
 Use CI or a disposable VM for kernel audit behavior; do not modify the WSL host's audit or service configuration.
 Run the full relevant suites on CI, followed by one exact-content independent security review and outcome verification.
 The operator-run packet names the live preconditions, undo and per-mode claim checks before any activation.
@@ -545,13 +558,14 @@ Primary contracts checked on 2026-10-26:
 ### D7. Claims follow the mechanisms in force, per mode
 
 The privacy copy may claim a property only after the requirement that provides it runs in production for the cell in question.
+The claim about deploy credentials waits on the requirement "Deploys cannot reach tenant content", which `require-attested-cloud-deploys` holds.
 
 **Standard mode**, once D1, D4, D5 and D6 run:
 - routine and deploy credentials cannot reach your content, and nobody sees it by accident;
 - reaching content needs the operator's physical presence;
 - access through the cluster API and node logins is recorded off the server, where received events cannot be erased, and is shown to you;
 - your cell's data is encrypted under keys for your cell alone;
-- deleting your cell destroys those keys, and copies in platform backups expire by the date shown.
+- deleting your cell destroys the live copies of those keys; the date shown is when the platform backups taken before then expire, and the status says your copies expired only once the platform has also confirmed that none of your cell's encrypted data remains.
 
 **Tenant-locked mode** adds, from `lock_complete_at`: stored data and backups cannot be decrypted without your key.
 
@@ -562,6 +576,7 @@ Disclosures, beside the claims:
 - A lost recovery code and passkey means lost data.
 - The edge and gateway see requests and responses in transit.
 - Code merged to the repository can reach a release, so an agent or attacker with merge rights could ship code that reads content; that path is public and permanent.
+- Leftover bytes of your cell's wrapped keys can sit in platform backups taken after deletion, until their space is reused. They open nothing once your cell's encrypted data is gone, and the date does not bound them.
 - An owner export's archive sits in platform storage, readable by the operator, until the export expires (its configured retention, 24 hours by default) or a newer export replaces it.
 
 No copy claims that the operator is technically unable to access tenant data while cells run without hardware memory encryption and attestation.
@@ -631,7 +646,7 @@ Task 7 checks the Scaleway row on a rented host. The other rows stay as read, wi
 |---|---|---|
 | Per-volume encryption | hcloud CSI LUKS with templated node-publish Secrets | None |
 | Migration to per-cell keys | The existing relocation path (backup, new volume, restore) | None |
-| Retained record | B2 Object Lock in compliance mode; Vector or fluent-bit | The heartbeat writer, a few lines of configuration |
+| Retained record | B2 Object Lock in compliance mode; Vector | The heartbeat writer, a few lines of configuration |
 | Presence check | OpenSSH `-sk` keys; a FIDO2 age plugin for escrowed admin credentials | None |
 | Image provenance | GitHub artifact attestations from the existing release workflow; Sigstore policy-controller or Kyverno | The admission policy |
 | Image-only deploys | ValidatingAdmissionPolicy with CEL | The rule itself |

@@ -169,7 +169,7 @@
 - name: Require every other K3s node to admit this agent
   ansible.builtin.assert:
     that:
-      - ("from " ~ private_node_ip ~ " to any port 8472 proto udp") in item.stdout
+      - ("from " ~ private_node_ip ~ " to any port " ~ k3s_flannel_port ~ " proto udp") in item.stdout
       - ("from " ~ private_node_ip ~ " to any port 10250 proto tcp") in item.stdout
       - >-
         item.item != k3s_server_host

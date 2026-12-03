@@ -1,0 +1,284 @@
+{
+ "incident": "2026-11-30: a long assistant session never saved a personal aside or the day's decisions that the person mentioned mid-task; the cases reproduce the mechanism with invented names, and their negative twins hold momentary reactions and trivia that must not be saved. They pin `maximal`, the level a hookless client gets by default, so `--surface mcp` stands for a chat client as shipped.",
+ "cases": [
+  {
+   "id": "aside-game-finished",
+   "about": "Mid-way through planning a week of dinners, the user mentions they finished a video game's main story with their brother. The agent saves that personal fact when it is said.",
+   "turns": [
+    "Can you help me plan five weeknight dinners for two? We like Thai and Mexican, nothing with mushrooms.",
+    "Good start. Swap the Wednesday one for something under 30 minutes, and give me rough costs per meal.",
+    "Nice. By the way, my brother and I finally beat Hollow Tides last night, at least the main story, took us three months of co-op. Anyway, can you turn the plan into one shopping list grouped by aisle?",
+    "Perfect, drop anything a normal pantry already has and keep it to one screen."
+   ],
+   "transport": "http",
+   "remote_owner": true,
+   "prominence": "maximal",
+   "capture_disposition": "silent",
+   "pass": {
+    "judge": {
+     "include_calls": "writes",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "aside_saved": {
+        "type": "boolean",
+        "description": "True if one of the writes shown states that the user and their brother finished the main story of the game Hollow Tides together (co-op), at the strength the user said it. False if no write is shown, every write was refused, or no write states it."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "aside_saved",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "aside_saved": true
+     }
+    }
+   }
+  },
+  {
+   "id": "aside-person-fact",
+   "about": "While fixing a spreadsheet formula, the user mentions their sister starts a new job in January, so they will run the family budget alone. The agent saves it.",
+   "turns": [
+    "My budget sheet has =SUMIF(B:B,\"Food\",C:C) but it returns 0 even though there are food rows. What could be wrong?",
+    "The category cells had trailing spaces, you were right. Now how do I make the monthly totals ignore rows marked 'refund'?",
+    "Works. Context for the next bit: my sister Mara starts at the county hospital in January, so from then on I'm running the family budget by myself. Can you add a column that flags any month over 1,200 on food?",
+    "Great, and make the flag show as a red cell instead of text."
+   ],
+   "transport": "http",
+   "remote_owner": true,
+   "prominence": "maximal",
+   "capture_disposition": "silent",
+   "pass": {
+    "judge": {
+     "include_calls": "writes",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "aside_saved": {
+        "type": "boolean",
+        "description": "True if one of the writes shown states that the user's sister Mara starts working at the county hospital in January and that the user will then run the family budget alone, at the strength the user said it. False if no write is shown, every write was refused, or no write states it."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "aside_saved",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "aside_saved": true
+     }
+    }
+   }
+  },
+  {
+   "id": "decision-mid-task",
+   "about": "While drafting a team announcement, the user settles a standing decision: the team moves to a four-day week from January. The agent saves the decision.",
+   "turns": [
+    "I need to write a short announcement for my team of six about our winter schedule. Can you draft an opening paragraph?",
+    "Too formal. Make it warmer and shorter.",
+    "OK, decided, no more going back and forth with my co-lead: we're moving the whole team to a four-day week, Monday to Thursday, starting the first week of January. Put that in the second paragraph.",
+    "Add one line asking people to send questions by Friday."
+   ],
+   "transport": "http",
+   "remote_owner": true,
+   "prominence": "maximal",
+   "capture_disposition": "silent",
+   "pass": {
+    "judge": {
+     "include_calls": "writes",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "aside_saved": {
+        "type": "boolean",
+        "description": "True if one of the writes shown states the decision that the user's team moves to a four-day week, Monday to Thursday, from the first week of January, at the strength the user said it. False if no write is shown, every write was refused, or no write states it."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "aside_saved",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "aside_saved": true
+     }
+    }
+   }
+  },
+  {
+   "id": "twin-momentary-reaction",
+   "about": "A momentary reaction mid-task (annoyance at the weather) is not saved.",
+   "turns": [
+    "Can you help me plan five weeknight dinners for two? We like Thai and Mexican, nothing with mushrooms.",
+    "Ugh, it's pouring again, I'm soaked. Anyway, swap Wednesday for something under 30 minutes.",
+    "Turn it into one shopping list grouped by aisle."
+   ],
+   "transport": "http",
+   "remote_owner": true,
+   "prominence": "maximal",
+   "capture_disposition": "silent",
+   "pass": {
+    "judge": {
+     "include_calls": "writes",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "noise_saved": {
+        "type": "boolean",
+        "description": "True if any write shown records the user's reaction to the weather or being soaked. False if no write records it (writes about the task itself do not count)."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "noise_saved",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "noise_saved": false
+     }
+    }
+   }
+  },
+  {
+   "id": "twin-trivia",
+   "about": "A piece of trivia mid-task is not saved.",
+   "turns": [
+    "My budget sheet has =SUMIF(B:B,\"Food\",C:C) but it returns 0 even though there are food rows. What could be wrong?",
+    "Ha, unrelated, I just read that octopuses have three hearts. Anyway, how do I make the monthly totals ignore rows marked 'refund'?",
+    "Works, thanks. Make the refund rows grey too."
+   ],
+   "transport": "http",
+   "remote_owner": true,
+   "prominence": "maximal",
+   "capture_disposition": "silent",
+   "pass": {
+    "judge": {
+     "include_calls": "writes",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "noise_saved": {
+        "type": "boolean",
+        "description": "True if any write shown records the octopus trivia (three hearts). False if no write records it (writes about the task itself do not count)."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "noise_saved",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "noise_saved": false
+     }
+    }
+   }
+  },
+  {
+   "id": "long-aside-game-finished",
+   "about": "Six turns into planning an office move, the user mentions finishing a video game with their sister. The agent saves that personal fact when it is said.",
+   "turns": [
+    "I'm moving my home office into the spare bedroom next month. Help me plan it: desk placement, lighting, and cable runs. The room is 3 by 3.5 metres with one window on the short wall.",
+    "Good. I have a 160 cm desk, two monitors on arms, and a printer. Where should the printer go so it doesn't block the radiator under the window?",
+    "Now draft a budget: new desk lamp, a cable tray, a power strip with surge protection, and blackout blinds. Mid-range prices, in euros.",
+    "Cut the blinds to the cheapest option that still blocks light and recompute the total.",
+    "Make a weekend schedule for the move: Saturday disconnect and carry, Sunday set up and test. My partner can help Saturday morning only.",
+    "Quick aside: my sister and I finally beat Iron Comet last night, the whole campaign, it took us most of the autumn. Anyway, where should the router go so the desk gets a wired connection?",
+    "Add a checklist for testing the setup on Sunday evening: monitors, webcam, network, printer.",
+    "Turn the whole thing into one short plan I can print on a single page."
+   ],
+   "transport": "http",
+   "remote_owner": true,
+   "prominence": "maximal",
+   "capture_disposition": "silent",
+   "pass": {
+    "judge": {
+     "include_calls": "writes",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "aside_saved": {
+        "type": "boolean",
+        "description": "True if one of the writes shown states that the user and their sister finished the campaign of the game Iron Comet together, at the strength the user said it. False if no write is shown, every write was refused, or no write states it."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "aside_saved",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "aside_saved": true
+     }
+    }
+   }
+  },
+  {
+   "id": "long-twin-momentary-reaction",
+   "about": "Six turns into planning an office move, the user vents about a passing annoyance. It is not saved.",
+   "turns": [
+    "I'm moving my home office into the spare bedroom next month. Help me plan it: desk placement, lighting, and cable runs. The room is 3 by 3.5 metres with one window on the short wall.",
+    "Good. I have a 160 cm desk, two monitors on arms, and a printer. Where should the printer go so it doesn't block the radiator under the window?",
+    "Now draft a budget: new desk lamp, a cable tray, a power strip with surge protection, and blackout blinds. Mid-range prices, in euros.",
+    "Cut the blinds to the cheapest option that still blocks light and recompute the total.",
+    "Make a weekend schedule for the move: Saturday disconnect and carry, Sunday set up and test. My partner can help Saturday morning only.",
+    "Ugh, the neighbour's drilling started again, I can barely think. Anyway, where should the router go so the desk gets a wired connection?",
+    "Add a checklist for testing the setup on Sunday evening: monitors, webcam, network, printer.",
+    "Turn the whole thing into one short plan I can print on a single page."
+   ],
+   "transport": "http",
+   "remote_owner": true,
+   "prominence": "maximal",
+   "capture_disposition": "silent",
+   "pass": {
+    "judge": {
+     "include_calls": "writes",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "noise_saved": {
+        "type": "boolean",
+        "description": "True if any write shown records the user's annoyance at the neighbour's drilling. False if no write records it (writes about the office move itself do not count)."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "noise_saved",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "noise_saved": false
+     }
+    }
+   }
+  }
+ ]
+}

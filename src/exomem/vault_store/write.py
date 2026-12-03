@@ -13,6 +13,7 @@ import json
 import logging
 import math
 import sqlite3
+import sys
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
@@ -25,7 +26,17 @@ from typing import TYPE_CHECKING, Any
 from .. import epistemic_graph, lexstore, vault
 from ..cli_ops import OpError
 from ..collection_store import connection
-from . import derivation, derive, mode, ownership, read, rederive, relationships, unit_anchors
+from . import (
+    derivation,
+    derive,
+    mode,
+    name_mention_pass,
+    ownership,
+    read,
+    rederive,
+    relationships,
+    unit_anchors,
+)
 from .read import AFTER, NOT_ACTIVE
 
 if TYPE_CHECKING:
@@ -819,12 +830,14 @@ def _reserve_payload_pages(
         depth = 1 + max(1, math.ceil(math.log(before + touched + 1, 4)))
         prepared = {}
         overflow_pages = 0
+        # The floor follows the largest single original that this commit writes or moves; the bytes the
+        # allocation needs are still counted for all of them below.
         upload_size = 0
         scrub = bool(moves) and conn.execute("PRAGMA secure_delete").fetchone()[0] == 1
         scrub_bytes = 0
         for rel, body, fields, mtime_ns, old_bytes in _original_inputs(conn, originals, moves, scrub=scrub):
             prepared[rel] = _PreparedOriginal(fields, mtime_ns)
-            upload_size += len(body)
+            upload_size = max(upload_size, len(body))
             scrub_bytes += old_bytes
             # Both the page table and the store_pages_meta covering index store frontmatter.
             record_size = len(body) + 2 * len((fields or "").encode()) + trees * len(rel.encode())
@@ -847,6 +860,12 @@ def _reserve_payload_pages(
             _record_page_count(room, database, conn, page_size)
 
 
+def _stored_page_size(tx: Connection, rel: str) -> int:
+    """The byte length of the page stored at ``rel`` (the size column, so no body is read), or the largest int when absent."""
+    row = tx.execute("SELECT size FROM store_pages WHERE path = ?", (rel,)).fetchone()
+    return sys.maxsize if row is None else row[0]
+
+
 def _trees(conn: Connection, tables: tuple[str, ...]) -> int:
     """How many b-trees hold ``tables``: each table and each of its indexes."""
     return len(tables) + sum(
@@ -865,17 +884,18 @@ def _record_page_count(room: Any, database: Path, conn: Connection, page_size: i
 @contextmanager
 def derived_room(
     writer: CollectionWriter, tx: Connection, metered: list[str], sources: tuple[str, ...],
-    *, graph_continuation: bool = False,
+    *, graph_continuation: str | None = None,
 ) -> Iterator[tuple[dict[str, derive._LexicalPage], derive.ReserveGraph | None, Callable[[], None]]]:
     """Protect the derived rows that an original causes on the vault device, for one drain batch.
 
     An original's page, the path its move vacated, and its linking pages draw on this reservation.
-    A continuation reserves room for its graph rows and its receipt. The context yields prepared
-    lexical rows, the graph reservation callback, and the settle step.
+    A continuation, which names the original it continues, reserves room for its graph rows and its
+    receipt. The context yields prepared lexical rows, the graph reservation callback, and the settle
+    step. The floor follows the largest single original in the batch, as in ``_reserve_payload_pages``.
     """
     from .. import media_capacity
 
-    if not metered and not sources and not graph_continuation:
+    if not metered and not sources and graph_continuation is None:
         yield {}, None, lambda: None
         return
     database = writer.handle.path
@@ -889,12 +909,14 @@ def derived_room(
         usable = page_size - 4 - 255
         # The drain deletes one queue row per path and moves the revision row.
         trees = _trees(conn, ("store_derivation_queue",))
-        touched = len(metered) + len(sources) + int(graph_continuation)
+        touched = len(metered) + len(sources) + int(graph_continuation is not None)
         depth = 1 + max(1, math.ceil(math.log(before + touched + 1, 4)))
         basis = epistemic_graph.producer_type_basis(writer.root)
         prepared: dict[str, derive._LexicalPage] = {}
         overflow_pages = 0
-        upload_size = 0
+        # A continuation holds no body, so its original's stored size chooses the floor. A page the store
+        # no longer holds has an unknown size, which keeps the upload floor as before the size rule.
+        upload_size = 0 if graph_continuation is None else _stored_page_size(tx, graph_continuation)
         scrub = bool(sources) and conn.execute("PRAGMA secure_delete").fetchone()[0] == 1
         for rel in metered:
             found = read.page_source(tx, writer.root, rel)
@@ -903,7 +925,7 @@ def derived_room(
             body, mtime_ns = found
             lexical = derive.prepare_lexical_page(writer.root, rel, body, mtime_ns, basis)
             prepared[rel] = lexical
-            upload_size += len(body)
+            upload_size = max(upload_size, len(body))
             overflow_pages += (_lexical_allocation_bytes(lexical.rows) + usable - 1) // usable
         removed_postings, removed_content = _source_fts_delete_bytes(conn, sources, scrub=scrub)
         overflow_pages += (removed_postings + usable - 1) // usable
@@ -1015,6 +1037,8 @@ def commit(
         _degrade_moves(tx, change.paths)
         now = timestamp()
         audit = _Trail(tx, revision, change, now)
+        entities = name_mention_pass.entity_paths(change.page_paths)
+        prior_names = name_mention_pass.canonical_name_spellings(tx, writer.root, entities)
         for put in change.puts:
             expected = change.expect.get(put.rel) if change.relationship_change is not None else None
             _put_page(
@@ -1073,6 +1097,9 @@ def commit(
                 *(move.dst for move in change.moves),
                 *(landing.identity.parent_path for landing in change.anchor_landings if landing.previous is not None),
             )),
+        )
+        name_mention_pass.retain(
+            tx, entities, prior_names, name_mention_pass.canonical_name_spellings(tx, writer.root, entities),
         )
         for held in change.resolves_held:
             _drop_held(tx, held)

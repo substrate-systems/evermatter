@@ -179,7 +179,7 @@ def _refs(packet: dict) -> list[str]:
 #: A policy that withholds the store's pages leaves the map's one batched decision. Sharing one decision among the
 #: components is the store's own follow-up; until then, more requests here mean a new component or a per-page one.
 STORE_REQUESTS = {
-    "owner": {"unresolved turn": 2, "phrase turn": 4, "title turn": 4, "follow-up": 4, "ask_memory": 2},
+    "owner": {"unresolved turn": 2, "phrase turn": 3, "title turn": 3, "follow-up": 3, "ask_memory": 2},
     "owner_with_policy": {"unresolved turn": 2, "phrase turn": 3, "title turn": 3, "follow-up": 3, "ask_memory": 2},
     "external": {"unresolved turn": 1, "phrase turn": 1, "title turn": 1, "follow-up": 1, "ask_memory": 1},
 }
@@ -229,12 +229,15 @@ def test_a_command_asks_the_store_once_for_all_its_pages(
     # The body and the terminal pass each decide every page; policy withholds an external caller's
     # store pages before the terminal pass, so only its body asks.
     passes = 1 if caller == "external" else 2
-    assert [(span["count"], span["fields"]["pages"], span["fields"]["refused"], span["fields"]["wake"])
-            for span in store_spans] == [(passes, passes * count, 0, 0)]
-    # The site is the code that asked, not the plumbing between it and the store.
-    assert not store_spans[0]["name"].split("@", 1)[1].startswith(
-        ("collection_store.", "published_admission", "functools", "contextlib", "unknown")
-    )
+    # The diagnostic spans can group several calls from one site.
+    assert sum(span["count"] for span in store_spans) == passes
+    for span in store_spans:
+        fields = span["fields"]
+        assert (fields["pages"], fields["refused"], fields["wake"]) == (span["count"] * count, 0, 0)
+        # The site names the caller outside the store plumbing.
+        assert not span["name"].split("@", 1)[1].startswith(
+            ("collection_store.", "published_admission", "functools", "contextlib", "unknown")
+        )
     assert SHARED in found and "collection_store" not in warming
     if caller == "external":
         assert not found & set(pages), "the policy withholds the Records pages from this caller"
@@ -447,6 +450,26 @@ def test_bounding_the_text_of_many_store_pages_asks_the_store_once(
 
     assert len(store_requests.kwargs) == 1, "a page asked the store on a request of its own"
     assert together == alone
+
+
+@pytest.mark.timeout(180)
+def test_task_context_decides_the_catalogues_store_pages_on_one_request(
+    service, store_requests: StoreRequests  # noqa: F811
+) -> None:
+    """Task context offers the catalogue pages the caller may see. Under a file policy each store page went to
+    the store on a request of its own, so a catalogue with a hundred record collections queued a hundred."""
+    from exomem import context_views, working_set
+
+    root = service.root
+    pages = _seed(root, "owner_with_policy")
+    catalogue = _built(root)
+    with request_scope(OWNER):
+        caller = context_views.CallerView.current(root)
+        store_requests.kwargs.clear()
+        entries = working_set._task_entries(root, catalogue, caller)
+
+    assert len(store_requests.kwargs) == 1, "a catalogue page asked the store on a request of its own"
+    assert set(pages) <= {entry.path for entry in entries}
 
 
 @pytest.mark.timeout(180)

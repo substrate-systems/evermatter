@@ -134,3 +134,33 @@ defects (`error`): the vault cannot be exported or opened on Windows or default 
 folders, preview the merge with `maintenance.path_variants` ([vault care](vault-care.md#maintenancepath_variants));
 a group with a file in it is renamed by hand. Names equal only after NFKC folding and dropping separators
 are candidates (`info`) for a human call; nothing merges them.
+
+## Owner identity
+
+`owner_identity` (run by default) reports two or more live pages that carry the owner's own mark (the
+`self` field). The finding (`warn`) names every page, and none of them is the owner's page until one is
+chosen. Ask the owner which page is theirs, then clear the mark on each page they say is not theirs with
+`edit_memory`. A second finding names any page that carries the mark on an entity type that cannot hold it
+(only a type that sets `self_identity` can); such a page claims nothing. The check reads the stored catalogue
+and reports coverage `unknown` when it cannot say yet; that is not a clean result.
+
+## Skills
+
+`skill_findings` (run by default, owner only) reports the owner's skills that are not served as written. It lists the
+catalogue's skill pages and opens only the live skills' pages, and it reports only: no finding blocks a write, a turn or
+the catalogue.
+Each kind has `meta.class`, and a kind lists at most 50 findings, then one `omitted` finding with the count.
+
+- `broken_link` (`warn`): a live skill's text links a page whose last path segment is `SKILL`, and that page does not
+  exist or is switched off. `meta.cause` says which. Propose: link the skill's current page, or remove the link. A
+  link by bare title that names no page is normal and is not reported.
+- `duplicate_name` (`warn`): two or more live skills share a `name`. Propose: give each its own name.
+- `missing_fields` (`warn`): a `SKILL.md` page outside Sources and Evidence has no text `name` and text
+  `description`, so it is no skill. A write that leaves a page like that says so on its receipt.
+- `not_checked` (`info`): skill pages that changed since the catalogue last read them. Run the audit again later.
+
+Skills whose status class is not live are switched off, usually on purpose, so they are no finding and add no work. The
+audit reports their count and up to five paths under `metadata.switched_off_skills`, as information; check the list
+for a skill that an imported status switched off by mistake.
+
+When `meta.coverage.skill_findings` is `unknown`, the catalogue is not built yet, so no skill was checked.

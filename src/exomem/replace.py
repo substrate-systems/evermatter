@@ -750,7 +750,7 @@ def replace(
     return ReplaceResult(
         rel_old_with_ext,
         prepared.destination,
-        [*prepared.warnings, *committed.review_field_warnings()],
+        [*prepared.warnings, *committed.receipt_warnings()],
         memory_refs.ReferenceIndex(root).ref_for_path(rel_old_with_ext),
         memory_refs.memory_ref(prepared.identity),
         committed.as_dict(),

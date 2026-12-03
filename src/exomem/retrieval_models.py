@@ -119,6 +119,12 @@ class PageHit(TypedDict):
     media_type: NotRequired[str]
     media_file: NotRequired[str]
     capture_date_source: NotRequired[str]
+    # A picture hit's display label: shown only, never searched or linked.
+    label: NotRequired[str]
+    # A note hit's pictures: `path`, `label`, `media_type` and `media_file` of each, at most three per result page.
+    pictures: NotRequired[list[dict[str, str]]]
+    # True when the result page's three pointers ran out before this note's linked pictures did.
+    pictures_truncated: NotRequired[bool]
     clip_match_at: NotRequired[str]
     scene_frame: NotRequired[str]
     scene_match_at: NotRequired[str]

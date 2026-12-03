@@ -24,7 +24,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Literal
 
-from .. import document_containers, find_corpus, held_fs, memory_refs, originals, reserved_paths
+from .. import context_refs, document_containers, find_corpus, held_fs, memory_refs, originals, reserved_paths
 from ..find_types import ParsedPage
 from ..kbdir import managed_root_rel, managed_split_parts
 from . import companions
@@ -35,7 +35,7 @@ _MEMO_MAX = 4096
 _ASSIGNMENT_UNSET = object()
 #: The frontmatter fields `markdown_subject` reads, through `ParsedPage`
 #: and `find_corpus.all_projects`. A stored summary keeps these for membership.
-FRONTMATTER_INPUTS = ("type", "project", "projects", "tags", "classes", memory_refs.ID_FIELD)  # nosemgrep: ep-word-set -- the closed frontmatter fields this kernel reads
+FRONTMATTER_INPUTS = ("type", "project", "projects", "tags", "classes", *memory_refs.IDENTITY_KEYS)  # nosemgrep: ep-word-set -- the closed frontmatter fields this kernel reads
 _MEMO: OrderedDict[tuple[str, str, int, int, bool, str, frozenset[str] | None], frozenset[str]] = OrderedDict()
 _SNAPSHOT_MEMO: OrderedDict[tuple[str, str, str, str, frozenset[str] | None], frozenset[str]] = OrderedDict()
 _PATH_MEMO: OrderedDict[
@@ -192,7 +192,10 @@ def _scope_matches(scope: Scope, subject: MetadataSubject) -> bool:
         return any(value.lower() in candidates for value in values)
 
     def refs(values):
-        return _matches_refs(values, subject.path) or any(ref in values for ref in subject.refs)
+        # A policy may name a subject's reference in either scheme.
+        return bool(values) and (_matches_refs(values, subject.path) or not {
+            context_refs.stored(value) for value in values
+        }.isdisjoint(map(context_refs.stored, subject.refs)))
 
     positive = (
         _matches_paths(scope.paths, subject.path)
@@ -296,7 +299,8 @@ class MarkdownSubject(MetadataSubject):
 def markdown_subject(page: ParsedPage) -> MarkdownSubject:
     """Normalize the page's selector inputs once, for scalar and stored-fact readers alike."""
     classes = page.frontmatter.get("classes") or []
-    identity = memory_refs.normalize_id(page.frontmatter.get(memory_refs.ID_FIELD))
+    held = memory_refs.read_identity(page.frontmatter)
+    identity = held.id
     return MarkdownSubject(
         path=page.rel_path,
         refs=(memory_refs.memory_ref(identity),) if identity is not None else (),
@@ -305,7 +309,7 @@ def markdown_subject(page: ParsedPage) -> MarkdownSubject:
         types=(page.page_type.lower(),) if page.page_type is not None else (),
         classes=tuple(str(value).lower() for value in classes) if isinstance(classes, list) else (),
         frontmatter_valid=page.frontmatter_valid,
-        identity_valid=memory_refs.ID_FIELD not in page.frontmatter or identity is not None,
+        identity_valid=not held.present or identity is not None,
     )
 
 
@@ -637,6 +641,23 @@ def inheritance_edge(
             and page.parent == scene_frames.frames_dir_for(video)):
         return InheritanceEdge(FRAME_EDGE, parent_media + ".md")
     return None
+
+
+def inheriting_folders(parent: str) -> tuple[str, ...]:
+    """The store folders whose pages `inheritance_edge` can give the page at `parent` as their parent; pure.
+
+    A frame sits directly in its video's frames folder, which this builds with the same
+    `frames_dir_for` that `inheritance_edge` compares against. A page there inherits only when its
+    own facts say so, which `inheritance_edge` decides. No parts folder is named: an unmarked
+    Source's parts folder is dot-named, which the store does not own, and a RAW-marked Source's
+    parts are RAW-marked, which hold no scope-set row.
+    """
+    from .. import scene_frames
+
+    # A page named ".md" alone names no video, as `inheritance_edge` reads it.
+    if not parent.endswith(".md") or not (video := Path(parent.removesuffix(".md"))).name:
+        return ()
+    return (scene_frames.frames_dir_for(video).as_posix(),)
 
 
 def _edge_of(page: ParsedPage) -> InheritanceEdge | None:

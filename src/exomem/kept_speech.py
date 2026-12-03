@@ -205,6 +205,7 @@ def examine(
     count = extraction_parts.count_of(fields)
     sha, size = str(fields.get("binary_sha256", "")).lower(), fields.get("binary_size")
     recorded = len(sha) == 64 and isinstance(size, int) and not isinstance(size, bool)
+    # The speech capture writes its sidecar as `type: source`; this checks that record.
     if (
         fields.get("type") != "source" or fields.get("media_type") != media_type or not recorded
         or expect is not None and (sha, size) != expect

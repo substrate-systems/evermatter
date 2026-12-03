@@ -264,10 +264,13 @@ def governed_frontmatter_reason(
         return None
     # Deferred: `semantic_language_registry` imports this module. The vocabulary still has
     # exactly one definition, the verdict registry.
-    from . import semantic_labels, semantic_language_registry, semantic_units
+    from . import note_types, semantic_labels, semantic_language_registry, semantic_units
 
     normalized_type = str(page_type or "").strip().casefold()
-    if normalized_type != "experiment":
+    # `outcome` is a typed field of the note types that declare it (the shipped experiment and
+    # its promoted children); the page's own vault decides which types those are.
+    definition = note_types.Basis(page[0] if page is not None else None).resolve(page_type).note_type
+    if definition is None or "outcome" not in definition.fields:
         return (
             "`outcome:` is an experiment-only field; this page has type "
             f"{normalized_type or 'none'}. Record how a non-experiment "
@@ -491,7 +494,43 @@ _FM_OPEN = "(?:\ufeff)?---\\r?\\n"
 _FM_CLOSE = r"(?:\r?\n|(?<=\n))---(?:\r?\n|\Z)"
 _FM_PATTERN = re.compile(r"^" + _FM_OPEN + r"(.*?)" + _FM_CLOSE + r"(.*)", re.DOTALL)
 _FM_OPEN_BYTES = re.compile((r"^" + _FM_OPEN).encode("utf-8"))
+_BYTE_ORDER_MARK = b"\xef\xbb\xbf"
 _FM_CLOSE_BYTES = re.compile(_FM_CLOSE.encode("utf-8"))
+# The grammar above allows one byte-order mark, so a fence behind several never matches it.
+# Such a page opens a fence all the same: its metadata is ambiguous, never proof of none.
+_FM_FENCE_PREFIX = re.compile(r"^\ufeff*---")
+_FM_FENCE_PREFIX_BYTES = re.compile(rb"^(?:\xef\xbb\xbf)*---")
+_REPEATED_MARKS_MESSAGE = (
+    "frontmatter fence sits behind more than one byte-order mark: "
+    "remove the extra byte-order marks before the opening fence"
+)
+
+
+def opens_frontmatter_fence(data: str | bytes, *, custody: bool = False) -> bool:
+    """Whether a page opens a frontmatter fence behind any run of byte-order marks.
+
+    A caller asks it only after the grammar (`_FM_PATTERN`, `_FM_OPEN_BYTES`) refused the page: then a
+    fence that is still there means unreadable metadata. Custody readers also recognise a fence with a
+    lone carriage return so an unsupported line ending cannot make them miss possible metadata.
+    """
+    if isinstance(data, bytes):
+        prefix = _FM_FENCE_PREFIX_BYTES.match(data)
+        return prefix is not None and data.startswith((b"\n", b"\r" if custody else b"\r\n"), prefix.end())
+    prefix = _FM_FENCE_PREFIX.match(data)
+    return prefix is not None and data.startswith(("\n", "\r" if custody else "\r\n"), prefix.end())
+
+
+def _unreadable_custody_frontmatter(data: str | bytes) -> FrontmatterError:
+    mark = _BYTE_ORDER_MARK if isinstance(data, bytes) else "\ufeff"
+    if data.startswith(mark * 2):
+        reason = _REPEATED_MARKS_MESSAGE
+    elif not opens_frontmatter_fence(data):
+        reason = "frontmatter opening fence must use LF or CRLF line endings"
+    else:
+        reason = "frontmatter block is not terminated"
+    return FrontmatterError("INVALID_FRONTMATTER", reason)
+
+
 _LOCK_NAMESPACES = frozenset(
     {"activation-manifest", "semantic-creation", "lexical-catalog-publication"}
 )
@@ -3503,6 +3542,7 @@ class _BatchWorkspace:
                                     device = os.fstat(parent.descriptor).st_dev
                                     chunks = copied.enter_context(contextlib.closing(media_capacity.metered_chunks(
                                         artifact.allocation_vault, device, chunks,
+                                        upload_size=os.fstat(artifact.descriptor).st_size,
                                     )))
                             published = held_fs.publish_bytes(
                                 filesystem,
@@ -8663,11 +8703,16 @@ def read_frontmatter_header(
             reserve(min(max_bytes, len(header) + size))
         return stream.readline(size) if line else stream.read(size)
 
-    # A failed opener is ordinary prose, including an arbitrarily long first line.
+    # Read the opening fence without reading a potentially long line of prose.
     header = bytearray()
     header.extend(read(3))
-    if header == b"\xef\xbb\xbf":
-        header.extend(read(3))
+    while header and len(header) % 3 == 0 and header == _BYTE_ORDER_MARK * (len(header) // 3):
+        if len(header) >= max_bytes:
+            raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter exceeds its byte budget")
+        more = read(3)
+        if not more:
+            return b""  # a file of byte-order marks alone is an empty note
+        header.extend(more)
     if not header.endswith(b"---"):
         return b""
     header.extend(read(1))
@@ -8675,6 +8720,9 @@ def read_frontmatter_header(
         header.extend(read(1))
     opening = _FM_OPEN_BYTES.fullmatch(header)
     if opening is None:
+        raw = bytes(header)
+        if opens_frontmatter_fence(raw, custody=True):
+            raise _unreadable_custody_frontmatter(raw)
         return b""
     start = len(header)
     while True:
@@ -8718,8 +8766,8 @@ def parse_frontmatter(
     m = _FM_PATTERN.match(text)
     if not m:
         # These delimiters are the fixed frontmatter format, not a rule about prose meaning.
-        if custody and text.removeprefix("\ufeff").startswith(("---\n", "---\r\n")):
-            raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter block is not terminated")
+        if custody and opens_frontmatter_fence(text, custody=True):
+            raise _unreadable_custody_frontmatter(text)
         return {}, text, None
     fm_text = m.group(1)
     body = m.group(2)
@@ -9855,6 +9903,16 @@ def store_pages_named(vault_root: Path, stem: str) -> list[str] | None:
     return _at_store_snapshot(vault_root, named)
 
 
+def inbound_pages_named(vault_root: Path, stem: str) -> list[str]:
+    """Return the paths the inbound index knows by this basename."""
+    stored = store_pages_named(vault_root, stem)
+    if stored is not None:
+        return stored
+    data = _inbound_index(vault_root)
+    with _INBOUND_INDEX_LOCK:
+        return sorted(data.stem_paths.get(stem, ()))
+
+
 def _at_store_snapshot(vault_root: Path, read_rows: Callable[[Any], Any]) -> Any:
     """``read_rows(connection)`` at this request's store snapshot, or None when the vault reads
     files (or its records stopped saying store mode, so the file index decides)."""
@@ -9920,7 +9978,7 @@ def lineage_link_targets(vault_root: Path, target_rel_path: str) -> tuple[str, .
     if not has_block:
         front = {}
     claimed = page_lineage.iter_claims(
-        rel, front, memory_refs.normalize_id(front.get(memory_refs.ID_FIELD)),
+        rel, front, memory_refs.read_identity(front).id,
         relayout_record.load(root),
     )
     kept: list[str] = []
@@ -9930,9 +9988,7 @@ def lineage_link_targets(vault_root: Path, target_rel_path: str) -> tuple[str, .
             holder, _held_body, held_block = parse_frontmatter(
                 held.decode("utf-8", errors="replace")
             )
-            if held_block is not None and memory_refs.normalize_id(
-                holder.get(memory_refs.ID_FIELD)
-            ) is not None:
+            if held_block is not None and memory_refs.read_identity(holder).id is not None:
                 continue
         kept.append(prior)
     return tuple(kept)
@@ -11061,6 +11117,54 @@ def _bare_name_matches(
     ), "prior stem"
 
 
+def _stage_candidates(
+    resolver: WikilinkResolver,
+    contains: Callable[[str], bool],
+    axis: str,
+    key: str,
+    *,
+    visible: Callable[[str], bool] | None,
+) -> list[WikilinkCandidate]:
+    """The pages that one resolution step (`wikilink_lookup_stages`) matches."""
+    if axis == "path":
+        keys: Iterable[str] = (key,) if contains(key) else ()
+    elif axis == "stem":
+        keys = resolver.stems.get(key, ())
+    else:
+        keys = resolver.titles.get(key, ())
+    return wikilink_candidates(
+        resolver.candidates_by_key, keys, title_key=key if axis == "title" else None, visible=visible,
+    )
+
+
+def wikilink_candidate_paths(target: str, vault_root: Path, resolver: WikilinkResolver) -> frozenset[str]:
+    """Every page that the wikilink `target` names for some reader.
+
+    A reader's resolution (`normalize_wikilink` with its `visible` filter) names one of these pages
+    or none: the matches of every resolution step, with no page hidden, and each live page that left
+    the link's path or file name. A link counts as linking each of them, whoever reads it.
+    """
+    cleaned = wikilink_page_key(split_wikilink_target(target)[0])
+    if not cleaned:
+        return frozenset()
+    contains = resolver.full_paths.__contains__
+    found = {
+        candidate.path for axis, key in wikilink_lookup_stages(target)
+        for candidate in _stage_candidates(resolver, contains, axis, key, visible=None)
+    }
+
+    def claimed(claims: Any) -> list[str]:
+        held = [*claims.claimants(cleaned), *claims.claimants(managed_join(cleaned))]
+        return [*held, *claims.stem_claimants(cleaned)] if "/" not in cleaned else held
+
+    # The resolver's kept claims answer the common case, a name that no page left, with no read.
+    if claimed(_kept_claims(resolver, vault_root)):
+        found.update(candidate.path for candidate in _live_claimants(
+            claimed(_current_claims(resolver, vault_root)), resolver, contains, targeted=False, visible=None,
+        ))
+    return frozenset(found)
+
+
 def _normalize_wikilink(
     target: str,
     vault_root: Path,
@@ -11136,16 +11240,7 @@ def _normalize_wikilink(
 
     if not targeted:
         def prepared(axis: str, key: str) -> WikilinkMatches:
-            if axis == "path":
-                keys = (key,) if contains(key) else ()
-            elif axis == "stem":
-                keys = resolver.stems.get(key, ())
-            else:
-                keys = resolver.titles.get(key, ())
-            return WikilinkMatches(tuple(wikilink_candidates(
-                resolver.candidates_by_key, keys,
-                title_key=key if axis == "title" else None, visible=visible,
-            )), True)
+            return WikilinkMatches(tuple(_stage_candidates(resolver, contains, axis, key, visible=visible)), True)
 
         selected = select_wikilink(target, prepared)
         if selected.status == "resolved":
@@ -11706,6 +11801,7 @@ def prepend_log_entry(
     if provenance is not None:
         # The fixed fence token versions the operation-log protocol, not vocabulary.
         encoded = json.dumps(provenance, ensure_ascii=False, sort_keys=True).replace("`", "\\u0060")
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         new_entry += f"\n```exomem-operation-v1\n{encoded}\n```\n"
     new_entry = with_newline(new_entry, newline)
     if new_entry in log_text:
@@ -11951,6 +12047,7 @@ def _operation_log_entries(text: str, parser: MarkdownIt) -> list[dict[str, Any]
         stop = sections[index + 1] if index + 1 < len(sections) else len(tokens)
         entry: dict[str, Any] = {"date": stamp, "op": op, "path": title}
         for token in tokens[at:stop]:
+            # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
             if token.type != "fence" or token.info != "exomem-operation-v1" or token.level != 0:
                 continue
             try:

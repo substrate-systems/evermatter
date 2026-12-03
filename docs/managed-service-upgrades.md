@@ -100,6 +100,14 @@ not start an older release over a possibly migrated state root. Supervisor or
 host restarts interrupt public connections and require normal client
 reconnection.
 
+A failure after the stop and before promotion keeps a running standby, and the
+handoff record shows `"standby": "retained"`. The `pending` record names the
+step that failed in `failed_step`. `--resume` repeats the stop proof and any
+migrator, then promotes that standby, recorded as `promoted_retained`. A
+retained standby that exited or lost cutover readiness is discarded, and the
+resume starts the target cold, recorded as `cold:<reason>`. A failed promotion
+or a supervisor shutdown stops the retained standby.
+
 A handoff that is taking minutes is not the same thing as a failed one. Read
 `--status` before reaching for `--resume`: a transition still in flight reports
 `phase: upgrading` with a `transition` id and a `pending` record naming the
@@ -180,6 +188,177 @@ clients to authorize again. If startup fails, leave the unit stopped and
 inspect the journal and retained state before another change; do not silently
 start an older release over migrated state.
 
+## Refresh the launcher unattended
+
+The offline procedure above restarts the unit, so it needs an operator at the terminal. When
+the launcher has drifted from the release that serves, `scripts/upgrade.sh` can run the same
+procedure as one command, with the same proofs. An unattended install then hands off the
+target release.
+
+```sh
+bash scripts/upgrade.sh --unattended
+bash scripts/upgrade.sh --refresh-launcher
+bash scripts/upgrade.sh --refresh-launcher --package-version VERSION
+bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition
+bash scripts/upgrade.sh --resume
+```
+
+`--unattended` refreshes the launcher only when a trigger below fires, then stages and hands
+off the target release. With no trigger, it stages and hands off the target release as a
+plain `scripts/upgrade.sh` does, and stops nothing.
+
+`--refresh-launcher` skips the trigger check and always refreshes. It refreshes the launcher
+only and stages no release. Add `--package-version VERSION` to stage and hand off that
+release after the refresh. After a worker rollback, a plain `--refresh-launcher` therefore
+moves the launcher to the release that serves and does not hand off the release that you
+rolled back.
+
+Both options take the same `--profile` and `--unit-file` as an ordinary upgrade, and both
+are for managed units only. The launcher receives the release that serves now, with the
+extras of `--profile`.
+
+Either option starts the run as a transient user unit named
+`exomem-unattended-upgrade-<service id>.service`, so a closed terminal does not end it
+between the stop and the start. The script runs `systemctl --user reset-failed` on that unit
+before each run, and starts it without `--collect`. A run that stops leaves its unit failed
+until the next run resets it. A second run is refused while the first is active.
+
+### Triggers
+
+A refresh is due when any one of these holds. The script reads each from its own source.
+
+- `upgrade_blocker`: the supervisor's `--status` reports one, as "A supervisor older than the
+  vault's state" describes.
+- `supervisor_revision`: the serving release is newer than the launcher's, and the installed
+  `service_manager.py`, `service_ingress.py`, `service_upgrade.py`, `local_ingress.py` and
+  `artifact_lifecycle.py` differ between the two venvs. The script digests the files without
+  importing them. A rollback to an older worker never refreshes the launcher downward.
+- `launcher_support_unproven`: the worker's `/health/ready` reports `original_storage` held for
+  that reason.
+
+A fix outside those five modules reaches a host through `--refresh-launcher`, which installs
+the serving release into the launcher and stages nothing.
+
+### Preconditions
+
+Before any of these checks, a run refuses when an earlier refresh left its transition
+receipt and the unit is stopped. It prints the resume command, exits 1 and keeps the
+earlier report, so `evermatter doctor` still shows the stopped service. No status can be
+read from a stopped unit, so a new run cannot help there.
+
+The script then checks these in order. A failed check stops nothing, writes the report and
+exits 1.
+
+1. The supervisor is ready, with no transition in flight and no transition receipt left by an
+   earlier run.
+2. The active worker runs from its own intact release directory, not the launcher.
+3. The unit's main process is the only listener on its port.
+4. No full lexical repair is running.
+5. The serving release resolves as a launcher install (`uv pip install --dry-run`).
+6. The launcher's frozen package set installs from the local uv cache with `uv pip install
+   --offline` into a throwaway venv under the run's scratch directory, which the script then
+   deletes. The venv needs disk for the launcher's packages. A failure here means the
+   rollback would not work, so the run does not stop the unit.
+7. The vault backup is configured and a new backup run completes with no findings. The script
+   exports `EXOMEM_VAULT_PATH`, `EXOMEM_STATE_ROOT` and `EXOMEM_VAULT_BACKUP_CONFIG` from
+   `service.env` for it, under any of their names, and runs it with the active worker's
+   interpreter.
+8. The quiet check: consecutive status reads over a bounded window show no active and no
+   queued request. A request in flight keeps the window busy and the run stops.
+
+### The stop and the refresh
+
+1. Read the unit's control group. A value that cannot prove the stop afterwards ends the run,
+   and nothing stops.
+2. Create the transition receipt and capture the main process.
+3. Run `systemctl --user kill --kill-whom=main --signal=SIGTERM` for the unit. When that
+   fails, the script signals the captured main process directly. When that fails too, it
+   withdraws the receipt and stops nothing.
+4. Wait for that process to exit, within a bounded time.
+5. Run `systemctl --user stop` for the unit at once. The unit has `Restart=always` and
+   `RestartSec=5`, so a late stop meets a new supervisor.
+6. Prove the process, the listener and the unit's cgroup are gone.
+7. Copy `service.env` and the unit to `.before-maintenance` files.
+8. Install the serving release into the launcher, then start the unit.
+9. Check `--status`, `/health/ready` and that unauthenticated `/mcp` answers 401. The wait
+   for `phase: ready` lasts as long as the supervisor's own cold-start window.
+10. Wait for the full warm: the lexical repair is done and the readiness `matrix_warm` field
+    is no longer `running`.
+11. For `--unattended`, or when `--package-version` names a release, stage the target
+    release and hand off through the managed upgrade path.
+
+A serving release that predates `matrix_warm` cannot report that state. The script waits for
+the lexical repair, then for a settle window, and records the warm state as `unknown`.
+The window, `EXOMEM_UNATTENDED_SETTLE`, has a floor value that no measurement set. Size it
+from a rehearsal on a large vault before you rely on it.
+
+When the launcher install fails, the script reinstalls the frozen set with `uv pip install
+--offline`, starts the unit and verifies it. The report names the failed install and the
+version restored. When the reinstall fails too, or the start or the check fails, the script
+leaves the unit stopped and exits 1. It never starts an older worker and never resumes on
+its own. The failure leaves the receipt with its process proof. The report's `next_step`
+names the resume command with the options of the failed run. Correct the cause, then run
+it: `bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`. It proves the
+stop again and continues from the install. A second `--unattended` does not work here: it
+refuses, names the same command and keeps the report.
+
+A target handoff can also fail after the refresh. When the old worker still serves, the
+report says so: run the install again. When the status cannot be read, the report says
+`unknown`. When the old worker stopped, the supervisor waits in `recovery-required`, and
+nothing resumes on its own. The report's `next_step` names the step to take before
+`bash scripts/upgrade.sh --resume`:
+
+- For the collections migrator outcome `timed_out`, wait for the writer lease time-to-live.
+- For the outcome `unsafe`, rename the superseded store, as "A migrator that timed out or
+  left the store unsafe" describes.
+- For any other failure, the report names the step that failed. Fix its cause first.
+
+A later unattended run that finds the transition still waiting writes the same report and
+stages nothing.
+
+A step after the handoff can fail too, such as the CLI sync. The new release serves by then.
+The report says `serving_new_release` and names the step `post_switch`. Run the install
+again to repeat those steps.
+
+A run that SIGTERM or SIGINT ends writes its failed report first. Past the stop, it leaves
+the unit stopped, and the report names the resume command.
+
+### Where a stopped run shows
+
+Nothing pushes an alert. The run leaves these local surfaces, and an operator or a scheduled
+job must read them.
+
+- The transient unit stays failed. `systemctl --user status
+  exomem-unattended-upgrade-<service id>.service` shows it, and its journal holds the run's
+  output.
+- The report, `unattended-install.json` in the managed runtime directory, is an owner-only
+  file (0600) in an owner-only directory. It names the outcome (`running`, `completed` or
+  `failed`), the step that the run reached or failed at, the state of the unit (`unchanged`,
+  `serving`, `serving_new_release`, `stopped` or `unknown`), the next step and the warm
+  state. The next run replaces it, so a later success clears an old failure. A run that
+  refuses because an earlier refresh left the unit stopped does not replace it.
+- `evermatter doctor` shows the report as `upgrade.unattended`: `fail` while a run has left
+  the service stopped or could not confirm that it runs, `warn` for a refusal that changed
+  nothing, a failure after the switch or a run that never wrote its end, `pass` otherwise.
+
+A report with `unit_state: stopped` means the service is down. Read the journal of the
+service id named in the report, then follow `next_step`.
+
+### Settings
+
+The waits below are for rehearsal and tests. The defaults are safe for a host.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `EXOMEM_UNATTENDED_QUIET_READS` | 5 | Consecutive quiet status reads that the quiet check needs. |
+| `EXOMEM_UNATTENDED_QUIET_INTERVAL` | 2 | Seconds between those reads. |
+| `EXOMEM_UNATTENDED_QUIET_WINDOW` | 60 | Seconds the quiet check waits, in whole intervals. |
+| `EXOMEM_UNATTENDED_TERM_WAIT` | 30 | Seconds to wait for the main process after SIGTERM. |
+| `EXOMEM_UNATTENDED_SETTLE` | 120 | Seconds to settle when the release has no `matrix_warm` field. |
+| `EXOMEM_UNATTENDED_POLL` | 2 | Seconds between readiness reads while waiting. |
+
+The warm and verify waits use the unit's `EXOMEM_COLD_START_SECONDS`.
+
 ## Rehearse a release on a copy
 
 Rehearse each release on a copy of the live vault and state before you install
@@ -218,9 +397,32 @@ Write a separate assessment against the revised criterion. Reuse evidence only
 while its relevant artifact, runtime, workload and conditions match; refresh
 the affected proof when they change.
 
-The copy needs disk for the vault and the state directory, plus one release
-environment. The throwaway service needs memory for two workers during the
-standby warm. Set its `MemoryMax` from the serving worker's resident size.
+`scripts/managed_install_rehearsal.py` runs the steps below for an unattended install and judges the four
+checks. Run `python scripts/managed_install_rehearsal.py --target-version VERSION --memory-max SIZE --out DIR`
+from a checkout whose environment has the product installed. The script behaves as follows:
+
+- It refuses to start unless every path and port is isolated from the live service, and unless the scratch
+  filesystem has room for the vault copy, the state copy and the release environments.
+- It builds the copy's launcher at the live launcher's version, at `--launcher-version`, or
+  from the local wheel that `--launcher-wheel PATH` names. Use the wheel to rehearse a
+  supervisor change before its release is on the package index: build the wheel from the
+  checkout with `uv build --wheel`. The report records the wheel's file name and SHA-256.
+  The wheel's version must not be older than the serving release. An unattended install
+  otherwise refreshes the copy's launcher to the serving release before the handoff.
+- It copies the vault and the state through SQLite's backup API.
+- It runs `upgrade.sh --unit-file <unit> --unattended --package-version VERSION` against the copy.
+- It writes `report.json` in `--out`, with every decline, error and unknown attribution it saw.
+- A pass removes the copy. A hold keeps the copy and names its path in the report.
+
+The script links its unit file into the user manager's runtime directory instead of using `systemd-run`.
+A transient unit disappears when it stops, and the unattended launcher refresh stops and starts the unit.
+It also gives the copy a backup config in its own scratch root, because the unattended install requires a
+configured backup. The numbered steps below stay the manual route.
+
+The copy needs disk for the vault and the state directory, plus the launcher,
+the worker and one staged release environment. The throwaway service needs
+memory for two workers during the standby warm. Set its `MemoryMax` from the
+serving worker's resident size.
 
 The first start on a copy always repairs the catalog once. The freshness
 checkpoint covers each page's absolute path and change time, and a copy keeps
@@ -232,33 +434,39 @@ a transient user unit. Keep its paths short: the control sockets under the
 runtime directory have a 104-byte limit.
 
 1. Create the scratch root: `install -d -m 700 /tmp/xr /tmp/xr/{managed,home,logs,lease,cwd,state}`.
-2. Create the launcher with `uv venv /tmp/xr/launcher` and the serving version's package and profile extras.
-3. When no import or bulk apply is running, copy the vault to `/tmp/xr/vault`.
-4. Compute the copy's state key with the key command below.
-5. Create the state leaf: `install -d -m 700 /tmp/xr/state/KEY`.
-6. Copy the live vault state directory into the state leaf with the state copy command below.
-7. Set `vault_identity` in `/tmp/xr/state/KEY/.state-migration.json` to `KEY` with a JSON editor.
-8. Write `/tmp/xr/rehearsal.env` with mode 600 from the template below.
-9. Pick two free loopback ports as `PORT` and `LOCAL_PORT`.
-10. Unless `/tmp/xr/home/local-token` exists from this `rehearsal.env`, issue a local session with the issue command below.
-11. Start the transient unit with the `systemd-run` command below.
-12. Wait until `curl http://127.0.0.1:PORT/health/ready` answers 200 and the latest repair event is `lexical_repair_finished`.
-13. Run `/tmp/xr/launcher/bin/python -m exomem.service_upgrade --runtime-dir /tmp/xr/managed --status` and confirm `phase: ready` with no pending transition.
-14. In a second terminal, start the probe loop below.
-15. Note the log-selection time, then switch with the `service_upgrade` command below.
-16. Read `last_transition.handoff` in the printed result; expect the completed handoff record.
-17. After handoff completes and target readiness returns 200, record the observation start; expect both conditions to hold.
-18. Poll `/health/ready` and read subsequent repair events for 2700 seconds from that start; expect all four checks to pass.
-19. Create `/tmp/xr/stop-probes` and let the current pair finish; expect the caller loop to stop after the window.
-20. Count failed reads and writes with the check command below; expect 0 and 0.
-21. Stop the unit: `systemctl --user stop exomem-rehearsal.service`.
-22. To rehearse the next release from this one, keep `/tmp/xr`. Otherwise remove it: `rm -rf /tmp/xr`.
+2. Create the launcher with `uv venv /tmp/xr/launcher`, then install the live launcher's version with the profile extras.
+3. Create the worker with `uv venv /tmp/xr/worker`, then install the serving version with the profile extras.
+4. When no import or bulk apply is running, copy the vault to `/tmp/xr/vault`.
+5. Compute the copy's state key with the key command below.
+6. Create the state leaf: `install -d -m 700 /tmp/xr/state/KEY`.
+7. Copy the live vault state directory into the state leaf with the state copy command below.
+8. Set `vault_identity` in `/tmp/xr/state/KEY/.state-migration.json` to `KEY` with a JSON editor.
+9. Write `/tmp/xr/rehearsal.env` with mode 600 from the template below.
+10. Pick two free loopback ports as `PORT` and `LOCAL_PORT`.
+11. Unless `/tmp/xr/home/local-token` exists from this `rehearsal.env`, issue a local session with the issue command below.
+12. Start the transient unit with the `systemd-run` command below.
+13. Wait until `curl http://127.0.0.1:PORT/health/ready` answers 200 and the latest repair event is `lexical_repair_finished`.
+14. Run `/tmp/xr/launcher/bin/python -m exomem.service_upgrade --runtime-dir /tmp/xr/managed --status` and confirm `phase: ready` with no pending transition.
+15. In a second terminal, run `rm -f /tmp/xr/stop-probes`, then start the probe loop below.
+16. Note the log-selection time, then switch with the `service_upgrade` command below.
+17. Read `last_transition.handoff` in the printed result; expect the completed handoff record.
+18. After handoff completes and target readiness returns 200, record the observation start; expect both conditions to hold.
+19. Poll `/health/ready` and read subsequent repair events for 2700 seconds from that start; expect all four checks to pass.
+20. Create `/tmp/xr/stop-probes` and let the current pair finish; expect the caller loop to stop after the window.
+21. Count failed reads and writes with the check command below; expect 0 and 0.
+22. Stop the unit: `systemctl --user stop exomem-rehearsal.service`.
+23. To rehearse the next release from this one, keep `/tmp/xr`. Otherwise remove it: `rm -rf /tmp/xr`.
+
+Read the live launcher's version for step 2 with `<launcher-python> -m exomem --version`,
+and the serving version for step 3 from `active.version` in the private status.
+The copy's launcher runs the supervisor, so a launcher at the serving version
+would hide a supervisor change that the live launcher does not have.
 
 Use the pre-switch time only to select handoff logs. The fixed 45-minute
 observation window starts after the completed handoff and target readiness.
 
 ```sh
-/tmp/xr/launcher/bin/python -c 'from pathlib import Path; from exomem.state_paths import vault_state_key; print(vault_state_key(Path("/tmp/xr/vault")))'
+/tmp/xr/worker/bin/python -c 'from pathlib import Path; from exomem.state_paths import vault_state_key; print(vault_state_key(Path("/tmp/xr/vault")))'
 ```
 
 The service writes its state while you copy it. The state copy command copies
@@ -343,7 +551,7 @@ The issue command runs in a subshell from the empty working directory, so a
 `.env` file elsewhere cannot override the copy's signing key or storage:
 
 ```sh
-( cd /tmp/xr/cwd && set -a && . /tmp/xr/rehearsal.env && /tmp/xr/launcher/bin/exomem auth issue-local --client rehearsal --output /tmp/xr/home/local-token )
+( cd /tmp/xr/cwd && set -a && . /tmp/xr/rehearsal.env && /tmp/xr/worker/bin/exomem auth issue-local --client rehearsal --output /tmp/xr/home/local-token )
 ```
 
 The probe loop sends one MCP read and one MCP write, then waits 30 seconds.
@@ -355,7 +563,6 @@ ships in 0.149.0 and later, so rehearse from 0.149.0 or a newer release.
 Run the loop:
 
 ```sh
-rm -f /tmp/xr/stop-probes
 TOKEN=$(cat /tmp/xr/home/local-token); : > /tmp/xr/calls.log
 while [ ! -e /tmp/xr/stop-probes ]; do
   NOW=$(date -u +%H:%M:%S)
@@ -388,7 +595,7 @@ show-environment` first, and add `-p UnsetEnvironment=NAME` to the unit for each
 variable there that reaches a live or external system.
 
 ```sh
-systemd-run --user --collect --unit=exomem-rehearsal.service -p Type=simple -p MemoryMax=MEMORY_LIMIT -p KillMode=control-group -p SendSIGKILL=yes -p TimeoutStopSec=30 -p EnvironmentFile=/tmp/xr/rehearsal.env -p WorkingDirectory=/tmp/xr/cwd /tmp/xr/launcher/bin/python -m exomem.service_manager serve --runtime-dir /tmp/xr/managed --worker-python /tmp/xr/launcher/bin/python --host 127.0.0.1 --port PORT --unit-name exomem-rehearsal.service
+systemd-run --user --collect --unit=exomem-rehearsal.service -p Type=simple -p MemoryMax=MEMORY_LIMIT -p KillMode=control-group -p SendSIGKILL=yes -p TimeoutStopSec=30 -p EnvironmentFile=/tmp/xr/rehearsal.env -p WorkingDirectory=/tmp/xr/cwd /tmp/xr/launcher/bin/python -m exomem.service_manager serve --runtime-dir /tmp/xr/managed --worker-python /tmp/xr/worker/bin/python --host 127.0.0.1 --port PORT --unit-name exomem-rehearsal.service
 ```
 
 ```sh
@@ -611,7 +818,8 @@ list after a promotion means the worker is paying the whole warm again.
 | --- | --- | --- |
 | Standby warm | 300 s | `EVERMATTER_STANDBY_WARM_SECONDS` in the unit's environment file |
 | Cutover (pause to the migrator) | 40 s | supervisor `transition_timeout` |
-| Drain of active finite requests | 30 s | within the cutover budget |
+| Drain of active finite requests | 30 s per attempt, up to 3 attempts | within the cutover budget |
+| Drain retries (patience window) | the standby warm budget | `EVERMATTER_STANDBY_WARM_SECONDS` |
 | Replacement readiness after the stop | 300 s, never under 120 s | `EVERMATTER_COLD_START_SECONDS` |
 | Detached stream reattachment | 40 s | ingress `reattach_budget` |
 
@@ -633,11 +841,32 @@ Admission is unchanged through the longer wait: ingress stays paused, and a
 request that outlasts its own 45-second queue budget is answered explicitly as
 undispatched rather than held. It is never left queued without a bound.
 
+A drain attempt that a long request holds does not discard the standby. The
+supervisor gives admission back to the serving worker, which answers the calls
+that queued behind the pause, and keeps the standby warm. Before each attempt it
+waits until no finite request has run longer than 5 seconds, then pauses and
+drains again. It makes at most 3 attempts inside a patience window equal to the
+warm budget. When the attempts or the window run out, it discards the standby
+and the existing worker keeps serving. The handoff record shows the attempts
+and up to 5 requests that held the last failed attempt, each named by method,
+path and, for an MCP call, its tool, never by its arguments:
+
+```json
+{"handoff": {"standby": "discarded", "reason": "the drain was held",
+             "drain": {"attempts": 3,
+                       "holders": [{"call": "POST /mcp search", "age_s": 52.4}]}}}
+```
+
+`scripts/upgrade.sh` then reports that the service is still serving and names
+the first holder; run the upgrade again once that call has finished.
+
 A candidate that does not reach cutover readiness inside the warm budget is
-stopped, the handoff record names the component it was waiting on, and the
-existing worker keeps serving. The upgrade then falls back to the one-worker
-sequence — reported in the handoff record, never silent. A release that predates
-standby mode reports `"standby": "unsupported"` and takes the same path.
+discarded, and the existing worker keeps serving. The handoff record shows
+`"standby": "discarded"` and names the component the candidate was waiting on.
+The upgrade then ends without a stop: it reports that the current worker is
+still serving, and nothing falls back to a cold start. Only a release that
+predates standby mode, reported as `"standby": "unsupported"`, takes the
+one-worker sequence: stop, migrate, then start the replacement cold.
 
 ### Polling a transition
 
@@ -648,7 +877,8 @@ connection open for it would turn any client read timeout into a false failure
 while promotion proceeded regardless. Poll `--status` for the outcome: it
 carries `transition` (in flight) and `last_transition` (the finished record,
 including the handoff). `scripts/upgrade.sh` does this for you, with a deadline
-covering the warm, the cutover and the cold-start budgets — a client that gives
+covering the warm, the drain retries' patience window, the cutover and the
+cold-start budgets — a client that gives
 up sooner would report a failure for a handoff that was still going to succeed.
 
 ### The migration record
@@ -765,7 +995,8 @@ Shared original storage and held-upload cancellation also require lifecycle
 support from the launcher and the upgrade operator. A new worker alone cannot
 activate either format. The worker accepts support only through its launch
 arguments; an inherited environment setting cannot supply it. Update an older
-launcher through the offline maintenance procedure before you convert
+launcher through the offline maintenance procedure, or with
+`bash scripts/upgrade.sh --unattended` ("Refresh the launcher unattended"), before you convert
 originals or cancel held uploads. Until then, a conversion refuses with
 `ORIGINAL_POOL_LIFECYCLE_REQUIRED` and moves nothing.
 
@@ -845,8 +1076,10 @@ interpreter verification failed; current admission unchanged".
 
 To recover in both cases:
 
-1. Install the serving release into the launcher venv through the offline maintenance described above.
-2. Run `bash scripts/upgrade.sh` again with the release you want.
+1. Install the serving release into the launcher venv. Run `bash scripts/upgrade.sh --unattended`, which does it and then
+   runs the upgrade. Or run `bash scripts/upgrade.sh --refresh-launcher`, which does it and stages nothing, or follow the
+   offline maintenance described above by hand.
+2. If you refreshed with `--refresh-launcher` or by hand, run `bash scripts/upgrade.sh` again with the release you want.
 
 The upgrade then runs, and `--status` shows `upgrade_blocker` as `null`.
 
@@ -1090,7 +1323,8 @@ Admission during handoff allows at most 64 queued requests, 64 MiB total and
 32 MiB per request. A queued request has 45 seconds from reservation, including
 body intake. The cutover has a 40-second deadline, with up to 30 seconds for
 active finite requests to drain. If draining expires, the old worker keeps
-serving. Requests refused before dispatch report that they were not executed;
+serving and answers the queued requests, and the supervisor retries the drain
+as described under Budgets. Requests refused before dispatch report that they were not executed;
 requests already dispatched are never replayed.
 
 A queued request's 45 seconds is deliberately shorter than the replacement

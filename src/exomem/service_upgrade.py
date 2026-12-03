@@ -517,18 +517,21 @@ def _stage_into(
 
 
 def _transition_budget() -> float:
-    """How long an accepted transition may take: warm, cutover, cold start.
+    """How long an accepted transition may take: warm, drain retries, cutover, cold start.
 
     The supervisor warms the candidate beside the serving worker before it
-    pauses anything, and once it has stopped the old worker it waits out the
+    pauses anything, retries a held drain within a patience window equal to
+    the warm budget, and once it has stopped the old worker it waits out the
     cold-start window for the replacement to report ready. Reporting failure
     while the supervisor is still legitimately waiting is what sends an
     operator to `--resume` in the middle of a handoff that was going to
-    succeed, so this covers both budgets, with room for a busy host.
+    succeed, so this covers every one of those budgets, with room for a busy
+    host.
     """
     from .service_manager import cold_start_window, standby_warm_budget
 
-    return standby_warm_budget() + cold_start_window() + 120.0
+    warm = standby_warm_budget()
+    return warm + warm + cold_start_window() + 120.0
 
 
 def _wait_for_target(

@@ -80,6 +80,30 @@ def test_a_lead_lists_typed_links_first_and_adds_no_neighbour_as_a_lead(vault: P
     assert all("graph" not in item["origins"] for item in task["candidates"])
 
 
+def test_a_lead_lists_an_ended_relation_last_and_marks_it_as_history(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ended relation is authored first and still comes after the current one; only it says it ended."""
+    former = _linked(vault, "former-relative")
+    current = _linked(vault, "current-relative")
+    lead = _page(vault, "alignment-visit", body=(
+        f"{LEAD_BODY}\n"
+        f"## Claim\n\n- id: former\n- relations: kin_of: [[{former.removesuffix('.md')}]]\n- until: 2020-06-30\n\n"
+        "The visit lead was a relative of the former contact.\n\n"
+        f"## Claim\n\n- id: current\n- relations: kin_of: [[{current.removesuffix('.md')}]]\n\n"
+        "The visit lead is a relative of the current contact.\n"
+    ))
+    monkeypatch.setattr(
+        find, "borrow_query_resolver",
+        lambda root, visible=None, **kwargs: find._get_query_resolver(root),
+    )
+
+    links = _lead(_discover(vault, monkeypatch), lead)["links"]
+
+    assert [(link["relation"], link["target_ref"], link.get("history", False)) for link in links] == [
+        ("kin_of", current, False),
+        ("kin_of", former, True),
+    ]
+
+
 def test_a_lead_with_more_links_than_five_counts_the_rest(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A heavily linked page lists five links and says how many it left out, never a silent cut."""
     targets = [_linked(vault, f"reference-{index}") for index in range(7)]
@@ -89,6 +113,25 @@ def test_a_lead_with_more_links_than_five_counts_the_rest(vault: Path, monkeypat
     assert len(item["links"]) == 5
     assert item["links_omitted"] == 2
     assert {link["target_ref"] for link in item["links"]} <= set(targets)
+
+
+def test_a_lead_naming_more_entities_than_the_graph_reads_says_its_count_is_a_floor(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The graph reads a bounded share of a lead's mentions, so the links left out count only those it read.
+    The count read as exact; the lead now says more exist, and the hook line says so too."""
+    titles = [f"Calibration Rig {number:02}" for number in range(22)]
+    for title in titles:
+        entity = vault / f"Knowledge Base/Entities/Libraries/{title}.md"
+        entity.parent.mkdir(parents=True, exist_ok=True)
+        entity.write_text(f"---\ntitle: {title}\ntype: entity\nentity_type: library\nstatus: active\n---\n", encoding="utf-8")
+    lead = _page(vault, "alignment-visit", body=f"{LEAD_BODY}\nThe visit checks {', '.join(titles)}.\n")
+    packet = _discover_packet(vault, monkeypatch)
+    item = _lead(packet["task_context"], lead)
+    assert (len(item["links"]), item["links_omitted"], item.get("links_truncated")) == (5, 15, True)
+    lines = hook._format_map_with_slice(packet, 8000, "")[0].splitlines()
+    position = next(index for index, line in enumerate(lines) if line.startswith("- task lead:") and lead in line)
+    assert lines[position + 1].endswith("(+15 or more)")
 
 
 def test_links_spend_only_the_allowance_that_every_lead_leaves(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -28,6 +28,7 @@ from types import SimpleNamespace
 import pytest
 import test_media_store as media_store_suite
 import test_vault_store_read_write as read_write
+from test_evidence_custody_default import LABEL, _send, upload_env  # noqa: F401
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_media_store import _offload, _volume
 from test_scene_frames import _FakeImg, _scene
@@ -144,6 +145,60 @@ def commit(root, **change):
             writer, write.StoreChange(write.Origin.GOVERNED, "served test", **change)
         )
     )
+
+
+def test_store_occupancy_times_served_work_from_the_take(stored, service, caplog):  # noqa: F811
+    import logging
+
+    from exomem import command_surface, metrics
+
+    server = runtime._SERVERS[stored.resolve()]
+    occupied, finish = threading.Event(), threading.Event()
+    releasing = {}
+    request_id = "af1500ff-95be-4c48-b035-879ef526c423"
+
+    def occupy():
+        occupied.set()
+        assert finish.wait(10)
+
+    def read_at_take():
+        releasing["taken"] = time.perf_counter()
+
+    def read():
+        with command_surface.mcp_request_correlation(request_id):
+            server.call(read_at_take, read_only=True, wake_maintenance=False)
+
+    holder = threading.Thread(target=lambda: server.call(occupy))
+    caller = threading.Thread(target=read)
+    with caplog.at_level(logging.DEBUG, logger=runtime.__name__):
+        holder.start()
+        try:
+            assert occupied.wait(10)
+            caller.start()
+            deadline = time.monotonic() + 10
+            while not server.has_queued_requests():
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+            queued_at = time.perf_counter()
+            time.sleep(0.2)
+        finally:
+            finish.set()
+            holder.join(10)
+            if caller.ident is not None:
+                caller.join(10)
+        # A following take cannot start before the preceding occupancy record.
+        server.call(lambda: None, read_only=True, wake_maintenance=False)
+
+    occupancy = [record.fields for record in caplog.records
+                 if getattr(record, "event", None) == "store_thread_occupancy"]
+    [entry] = [fields for fields in occupancy if fields["request_id"] == request_id]
+    assert any(fields["execution"] == entry["execution"] and fields["request_id"] is None
+               for fields in occupancy)
+    assert 0 <= entry["cpu_ms"] <= entry["elapsed_ms"] + 1
+    assert entry["elapsed_ms"] < (releasing["taken"] - queued_at) * 1000
+    assert any(histogram["name"] == "exomem_store_thread_occupancy_ms"
+               and histogram["labels"] == {"execution": entry["execution"], "site": entry["site"]}
+               for histogram in metrics.snapshot()["histograms"])
 
 
 @pytest.mark.parametrize(("visible_name", "fragment", "hidden_body", "outcome"), [
@@ -2293,3 +2348,46 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
     timeout = get_manager()._mutation_timeout_seconds
     assert max(max(times) for times in holds.values()) < timeout / 4
     assert max(b_busy) < timeout / 4 and max(q_busy) < timeout / 4
+
+
+def test_an_http_upload_commits_on_the_store_thread(stored, upload_env, monkeypatch):  # noqa: F811
+    """A request worker that took the vault boundary itself was refused VAULT_STORE_OFF_THREAD.
+
+    The refusal reached both doors: a ticket that saves on arrival answered `held` with a failed save, and
+    the plain upload answered 400. MCP's save_evidence stored the same file, because it commits through the
+    dispatcher that hops to the store thread.
+    """
+    import httpx
+    from fastmcp import FastMCP
+
+    from exomem import server_transfer
+    from exomem.governance import principal
+
+    root, who, app = upload_env
+    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "sekret")
+    plain = FastMCP("plain-upload")
+    server_transfer.register_transfer_routes(plain, vault_root=root, media_worker=None)
+
+    async def post_plain():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=plain.http_app()), base_url="https://capture.example",
+        ) as client:
+            return await client.post(
+                "/upload", headers={"Authorization": "Bearer sekret"},
+                files={"file": ("receipt.png", LABEL + b" receipt", "image/png")},
+                data={"scope": "northwind-hp7", "category": "receipts"},
+            )
+
+    with store_thread(stored):
+        with principal.request_scope(who):
+            ticket = commands.op_transfer_artifact(
+                root, operation="upload", lane="evidence", scope="northwind-hp7", category="warranty",
+            )
+        arrived = _send(app, ticket["token"])
+        posted = asyncio.run(post_plain())
+
+    assert arrived.status_code == 201, arrived.text
+    assert arrived.json()["state"] == "stored", arrived.json()
+    assert arrived.json()["hash"] == hashlib.sha256(LABEL).hexdigest()
+    assert posted.status_code == 201, posted.text
+    assert posted.json()["hash"] == hashlib.sha256(LABEL + b" receipt").hexdigest()

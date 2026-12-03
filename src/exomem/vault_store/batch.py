@@ -184,12 +184,13 @@ def commit_batch(
     from .. import trash_metadata
 
     caller_writes = trash_metadata.prepare_binding_changes(root, caller_writes)
-    # A lifecycle commit with no page to write carries no curation witness: nothing to witness.
+    # A lifecycle commit with no page to write and no page moved carries no curation witness.
+    landed = _landed_hashes(lifecycle)
     augmented, witness = (
         curation_witness.augment_batch(
-            caller_writes, vault_root=root, planned_write=vault.PlannedWrite
+            caller_writes, vault_root=root, planned_write=vault.PlannedWrite, landed=landed
         )
-        if caller_writes
+        if caller_writes or landed
         else ([], None)
     )
     heat = working_set_heat.begin_commit(root, (write.path for write in caller_writes))
@@ -237,6 +238,26 @@ def commit_batch(
 
             writer_lease.defer_until_terminal_persisted(lambda: _derived_report(root, rels))
     return [write.path for write in caller_writes]
+
+
+def _landed_hashes(lifecycle: Lifecycle | None) -> dict[str, str]:
+    """The hash of the bytes that each lifecycle move lands at its destination.
+
+    A moved page travels in the store transaction, not as a planned write, so a curation witness
+    that binds the page's postcondition reads its hash here. The finalizer only reads it. A move
+    that keeps its page's bytes lands the bytes that its source expectation names.
+    """
+    if lifecycle is None:
+        return {}
+    landed: dict[str, str] = {}
+    for move in lifecycle.moves:
+        if move.body is not None:
+            landed[move.dst] = hashlib.sha256(move.body).hexdigest()
+            continue
+        expected = lifecycle.expect.get(move.src)
+        if expected is not None and expected.sha256 is not None:
+            landed[move.dst] = expected.sha256
+    return landed
 
 
 def _require_v1_authority(root: Path) -> None:

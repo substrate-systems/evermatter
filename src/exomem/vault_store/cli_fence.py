@@ -72,9 +72,10 @@ ACCESS: dict[str, Declaration] = {
     # Reports; it names store mode itself and stays reachable where a vault is refused.
     "doctor": _NONE,
     "install-info": _NONE,
-    # Session administration and client attachment name no vault.
+    # Session administration, client attachment and link saves name no vault: they talk to a service.
     "auth": _NONE,
     "attach": _NONE,
+    "save": _NONE,
     # Reports resource posture and the store's own mode record.
     "status": _NONE,
     # With --vault it warms the vault's lexical caches, which are file-mode projections.
@@ -132,6 +133,11 @@ ACCESS: dict[str, Declaration] = {
     "backup status": _NONE,
     "backup run": _NONE,
     "backup restore": _NONE,
+    # The Cloud backup Job copies the cell volume. Its vault check follows the store's mode, and it reads companions
+    # only through the cell-media-* commands below.
+    "cell-backup": _SELF_FENCED,
+    # Replaces the vault and the store's state together, so a store-mode cell must stay restorable.
+    "cell-restore": _NONE,
     # The cloud client talks to the cloud service and reads no local vault.
     "cloud": _NONE,
     # The cell jobs: imports into and exports from the vault, and creates it when absent.

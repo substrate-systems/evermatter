@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import inspect
@@ -10,13 +11,43 @@ from exomem import commands as commands_module
 from exomem import server
 
 SCAFFOLD_SKILL = Path(__file__).resolve().parents[1] / "src/exomem/_scaffold/_Schema/SKILL.md"
+SCHEMA_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "mcp_tool_schemas.json"
 
 
-def test_the_instructions_still_ask_for_the_message_verbatim() -> None:
+def test_the_instructions_ask_for_the_request_not_the_users_words() -> None:
+    """The Claude plugin directory refuses a tool field that asks for the user's own
+    messages copied word for word. Recall needs the request,
+    not a byte-exact copy. The tool-schema fixture pins the field descriptions; the
+    server instructions are checked here."""
     text = server.SERVER_INSTRUCTIONS
-    assert "word for word" in text
+    assert "with their request as turn" in text
     assert "skip it if a hook injected this turn's context" in text
     assert "`next_action`" in text
+
+
+def test_no_published_description_uses_the_copying_words_the_directory_cites() -> None:
+    """The Claude plugin directory's policy names "exact" and "do not paraphrase" as the wording that
+    marks a field asking for the user's messages copied word for word. A regenerated snapshot
+    that brings one back would fail the next directory scan, so the published text stays free
+    of them. The list is the directory's two cited words plus two synonyms we add: a closed
+    set of copying instructions, not a guess at meaning."""
+    cited = ("exact", "verbatim", "word for word", "paraphrase")
+    texts = [server.SERVER_INSTRUCTIONS]
+
+    def collect(value: object) -> None:
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if key == "description" and isinstance(child, str):
+                    texts.append(child)
+                else:
+                    collect(child)
+        elif isinstance(value, list):
+            for child in value:
+                collect(child)
+
+    collect(json.loads(SCHEMA_FIXTURE.read_text(encoding="utf-8")))
+    found = [(word, text) for text in texts for word in cited if word in text.lower()]
+    assert found == []
 
 
 def test_the_instructions_point_at_the_tool_and_stay_within_the_length_bound() -> None:
@@ -64,9 +95,9 @@ def test_the_engagement_reference_states_bounds_attachments_origin_and_no_attach
         "attachment",
         "origin",
         "focus",
-        "not the user's words",
+        "not part of the request",
         "reads no attachment",
-        "verbatim",
+        "current request",
     ):
         assert required in section, required
 
@@ -74,6 +105,6 @@ def test_the_engagement_reference_states_bounds_attachments_origin_and_no_attach
 def test_the_scaffold_line_names_conversation_and_attachments_generically() -> None:
     text = SCAFFOLD_SKILL.read_text(encoding="utf-8")
     line = next(line for line in text.splitlines() if "also pass `conversation`" in line)
-    assert "focus" in line and "attachment" in line and "never rewrite the turn" in line
-    assert "call `recall_context` with the turn verbatim" in text
+    assert "focus" in line and "attachment" in line and "current request" in line
+    assert "call `recall_context` with the request." in text
     assert "Follow `next_action`" in text

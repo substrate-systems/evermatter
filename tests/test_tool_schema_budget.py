@@ -96,13 +96,28 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `media.process` publishes, in 164 B each.
 # `response_detail` (compact|full) on recall_context added exactly 176 wire B on 2026-12-01
 # (speak-plainly-to-agents) — the only growth the design's budget decision allows.
+# Publishing the leaf's own save_episode contract (subject required, worked_on, decided, per-item
+# length and count bounds) grew the wire to 33,867 B on 2026-11-30 (speak-plainly follow-ups);
+# the total rounds the measurement up to 10.
+# `memory_settings` (add-plain-settings-tool) added 1,009 wire B and the five moved door
+# operation names left the door enums; the wire measures 34,783 B, the tool's ceiling is its
+# measured size rounded up to 10, and the total rounds the measurement up to 10.
+# `about`'s item bound on save_episode and the two envelope settings memory_settings gained
+# (link_suggestions, structure_suggestions) grew the wire to 34,808 B (PR #3477 review
+# follow-ups); each ceiling rounds the measurement up to 10, and so does the total.
 # `upload_files.files`, the attached file handles the call routes through the save tools, and the read door's
-# `uploads.status` operation added 641 wire B on 2026-11-30 (route-attachments-on-upload).
-# `effective_at` on `add_record` and `edit_record`, when the written values took effect, `corrects` in
-# `edit_record.options`, which names the earlier write that an edit corrects, and `query_records.timeline`, one field's
-# values over effective time, added 456 B (record-value-timeline): the three ceilings rise to 1,500 B, 1,040 B and
-# 1,310 B, and the total rises 455 B, the growth less the 1 B it left unused before.
-TOTAL_BUDGET = 33_400 + 176 + 641 + 455
+# `uploads.status` operation joined on 2026-11-30 (route-attachments-on-upload).
+# `effective_at` on `add_record` and `edit_record`, `corrects` in `edit_record.options` and
+# `query_records.timeline` added 456 B (record-value-timeline). Merged with this file's own growth the
+# wire measures 36,006 B and query_records 1,322 B; the total and that ceiling round up to 10.
+# The door operation `maintenance.markdown_originals`, the owner's repair of Markdown originals stored as `.md.bin`, added
+# 55 B to the two door enums (extract-legacy-markdown-originals); the wire measures 36,061 B, and the total and
+# `inspect_memory` round up to 10.
+# The read door's `sources.by_url` operation (add-link-capture) took the wire to 36,078 B and inspect_memory to
+# 2,345 B; both round up to 10. With recall_context's later growth the total again rounds the wire up to 10.
+# `upload_files` declares an Evidence file name with an exact size for allowance admission before the ticket
+# is issued, adding 77 B; the wire measures 36,162 B and the total rounds it up to 10.
+TOTAL_BUDGET = 36_170
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -122,19 +137,20 @@ TOOL_CEILINGS: dict[str, int] = {
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
-    "inspect_memory": 2320,
+    "inspect_memory": 2350,
     "list_review_items": 750,
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).
     "manage_memory": 2760,
+    "memory_settings": 1030,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on
     # 2026-11-25 (legacy arguments on a derived collection).
-    "query_records": 1310,
+    "query_records": 1330,
     "read_instructions": 780,
     "read_page": 800,
     "recall_context": 2930,
-    "save_episode": 1220,
+    "save_episode": 1600,
     "save_evidence": 1650,
     "save_source": 1850,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
@@ -142,7 +158,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # A pointer to edit_note's supersede_observation joined 2026-11-24
     # (add-unit-level-supersession).
     "supersede_note": 1410,
-    "upload_files": 1730,
+    "upload_files": 1810,  # the declared Evidence `filename` (declared-upload-allowance)
 }
 
 #: A Cloud cell serves the local surface minus the tools it withholds plus the Cloud-only

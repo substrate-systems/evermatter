@@ -16,6 +16,13 @@
         name: k3s
         tasks_from: private_link.yml
 
+    # Every node, before the next play changes any node's firewall: a node that
+    # cannot run the flannel backend stops the run with nothing switched.
+    - name: Check what the flannel backend needs on every node
+      ansible.builtin.include_role:
+        name: k3s
+        tasks_from: flannel_backend.yml
+
 # Every K3s node first gets the same base hardening and its converged
 # inter-node firewall, so that no agent's join can race a peer that has not
 # admitted it yet (add-cloud-node-provisioning N4/N5).
