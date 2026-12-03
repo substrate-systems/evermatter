@@ -354,9 +354,53 @@ Tests, one per commit kind. Each asserts that the counter advances by one and th
 
 `EXOMEM_STORE_WRITE_WORKER` is read on every save and is off by default. Off, a save runs as before: the whole command on the store thread, a corpus build or reconcile allowed there, no builder wake and no reader advance. The commit counter, its path record, the corpus key on the commit point and the advance of `on_store_commit` by the record are not switched. The process holds one resident corpus context, so the key cannot differ between two saves. The 2.1 check shows the key sound. As a result, the paired arms of the drill do not measure the gain of the key. The comparison with the "before" of 1.7, taken on main, includes it.
 
+## Evidence: advice after the commit (tasks 2.9 to 2.11)
+
+**Mechanism.** Behind the switch, the request worker opens a collector (`write_advice.py`) before it sends the leaf to the store thread. The store thread runs the leaf in a copy of the worker's context, so a commit there finds the collector. The commit (`semantic_writes.commit_existing`, the creation commit and `op_preserve`) registers its advice and leaves a slot in its result. The terminal's vocabulary advice and the resolver warm register the same way. After the leaf returns, the worker runs the advice in four steps:
+
+1. Writes of review state that need no snapshot, on the worker.
+2. The reads and release decisions, in a served snapshot bound as the writer, with the store-thread fallback of the filter.
+3. The writes that need the answer of step 2, on the worker.
+4. The due-state count, inside the snapshot that releases the reply.
+
+A batch scope and a Source capture keep their advice in the leaf, because their terminals depend on it.
+
+**Where the outcome record lives (2.10).** The idempotent outcome lives in the `IdempotencyStore` under the state directory, not in the collection store. The leaf stores the outcome with a mark that its advice is not attached. Before the reply leaves, the worker replaces that row with the outcome and its advice in one update by key (`_advance_completed_terminal`). No store-thread unit is needed. A crash between the two keeps the mark, so a replay answers `sync: unavailable` with the reason `advice_not_attached`.
+
+**Records routing (2.9).** Routing runs in the served snapshot, after the commit. It reads the saved page and decides release through the bound writer, as the store-thread path does. It reads the maintained claims projection (`routing_targets(projected=True)`), as the leaf did.
+
+**Advice that cannot run (2.10).** When neither a snapshot nor the store-thread fallback runs step 2, the reply and the stored outcome carry `sync: unavailable` with the reason, and a replay returns it. Step 1 still runs: `promotions.record_page_write`, the capture-sweep ledger record, and the vocabulary notice with its `take_advisory`. The due-state delta still runs in step 3.
+
+**Deviation: two writes need the answer of step 2.** The observation delta takes the routing answer as input. Without it, a delta would either remove the page's observation or record a guess. The worker therefore skips it only when step 2 did not run. The entry heals at the page's next save or at `due_state.reconcile`. The carrier notice is reserved only when the carrier read ran. Without that read there is no notice to reserve.
+
+**Due-state count (2.10).** The delta runs on the worker, outside the snapshot. The count (`affected_block_for_write`) runs in the snapshot that releases the reply, inside its `due_state_advisory` boundary, under the caller's principal. It counts only the saved page's items (`affected_paths`), so a page hidden from the caller cannot enter it.
+
+**The vocabulary carrier (2.11).** The carrier probes each hold once with no wait, and never waits. The tag notice keeps the shared optional deadline of `after_commit`.
+
+**The resolver warm (2.11).** The warm runs on the worker after the commit. Only an edit of an existing page warms. In store mode no watcher seeds the freshness registry, so the preflight records no freshness and the warm does not run, before or after this change. The test holds the freshness steady to prove where the warm runs when it does.
+
+**A cut reply with a result reference (2.8): not testable in store mode.** A store-mode page save commits through `vault_store.batch.commit_batch`. It returns before the fast-acknowledgement seam (`prepare_active_derived_batch` in `vault.py`), so no store-mode save issues a result reference. A cut store-mode reply therefore never carries one.
+
+**Cost of the new path, per save that defers advice.**
+
+- One more served snapshot open, or one store-thread turn when none opens.
+- One walk of the leaf result to fill the slots, bounded by the size of the result.
+- One update by key of the outcome row.
+- The reads are the queries that the leaf ran before, moved off the store thread. No per-item query is added.
+
+**Tests** (`tests/test_vault_store_served.py`):
+
+- `test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives`, for the owner and a restricted caller;
+- `test_a_worker_save_whose_advice_cannot_run_says_so_and_keeps_its_review_state`;
+- `test_a_worker_save_reserves_its_carrier_notice_while_the_store_thread_is_busy`;
+- `test_a_worker_edit_warms_the_resolver_off_the_store_thread`;
+- `test_a_served_save_queues_its_filter_when_the_writer_cannot_lend_a_snapshot`, for the reply and the advice in each of the four cases.
+
 ## Known gaps
 
 **Old debt, not fixed here.** After a derivation slice is cut, the store thread serves its queued requests before the next slice (`_derive_owed` in `collection_store/runtime.py`). A whole-leaf save served then can read `graph_unit_links` that lag the current commit. S1 does not change this. The pin rule of S2 avoids it for a split save.
+
+**Found while proving 2.10, not fixed here.** A restricted writer's save on a store vault fails with `COLLECTION_NOT_FOUND` once a summary collection hidden from that writer exists. It fails with the switch off as well. The connector boundary's membership check (`_membership_sets`) asks `projection_subjects` about the summary page. `summary_release` then refuses instead of answering "not admitted", and the refusal is not one that the check absorbs. The tests of 2.10 hide an items collection instead.
 
 ## Open questions
 
@@ -365,6 +409,6 @@ Tests, one per commit kind. Each asserts that the counter advances by one and th
 **Open for evidence, not for the operator:**
 
 - Answered: the commit counter and the commit path record are sound (task 2.1, "Evidence: the soundness check").
-- Where the outcome record lives, and whether the advice attach is one short store-thread unit (task 2.10). The commit unit of S2 also needs it (task 3.5).
+- Answered: where the outcome record lives, and that the advice attach needs no store-thread unit (task 2.10, "Evidence: advice after the commit"). The commit unit of S2 also needs it (task 3.5).
 - Why the `config_changed` and `registry_not_live` corpus-cache misses fire (task 2.12).
 - Whether S2 runs, by the rule in D7 (task 2.15).

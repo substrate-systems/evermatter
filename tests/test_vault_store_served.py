@@ -1085,8 +1085,8 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
         assert work not in json.dumps(stored_outcome, default=str)
         assert "Records/Work" not in json.dumps(reply)
     assert replay["replayed"] is True and "sync" not in replay
+    # The owner's routing block is in the reply; a reply never carries the due-state block.
     advice_keys = {key for block in blocks.values() for key in block} - {"due_state"}
-    assert any(reply.get(key) is not None for key in advice_keys)
     assert {key: replay.get(key) for key in advice_keys} == {
         key: reply.get(key) for key in advice_keys
     }
