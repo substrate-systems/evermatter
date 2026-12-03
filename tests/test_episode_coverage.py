@@ -507,7 +507,7 @@ def _seed_entity(vault: Path) -> None:
     )
 
 
-def _create_thesis(vault: Path) -> dict:
+def _create_thesis(vault: Path, source_ref: str) -> dict:
     reviewed = _route(
         vault,
         "thesis",
@@ -521,6 +521,8 @@ def _create_thesis(vault: Path) -> dict:
                     "args": {
                         "title": "Indigo vat thesis",
                         "slug": "indigo-vat-thesis",
+                        # A source names its own relation, which a later leaf can accept.
+                        "sources": [source_ref],
                         "content": (
                             "## Observations\n\n- [finding] Indigo vats keep a stable warm"
                             " bath. ^indigo-vat-thesis\n\n"
@@ -553,7 +555,7 @@ def _accept_link(vault: Path) -> dict:
         item
         for group in review["groups"]
         for item in group["items"]
-        if item["from"] == THESIS and item["to"] == ENTITY
+        if item["from"] == THESIS and item["method"] == "frontmatter_sources"
     )
     expected_hash = next(g["content_hash"] for g in review["groups"] if g["path"] == THESIS)
     reviewed = _route(
@@ -569,12 +571,12 @@ def _accept_link(vault: Path) -> dict:
                     "args": {
                         "ref": item["ref"],
                         "expected_hash": expected_hash,
-                        "why": "The thesis names the supplier it depends on.",
+                        "why": "The thesis is derived from the recap it cites.",
                         "expected_fingerprint": item["fingerprint"],
                     },
                 }
             ],
-            target=ENTITY,
+            target=item["to"],
         ),
     )
     executed = _resume(vault, reviewed)
@@ -584,9 +586,9 @@ def _accept_link(vault: Path) -> dict:
 
 
 def _chained(vault: Path) -> dict:
-    _record(vault)
+    recap = _record(vault)
     _seed_entity(vault)
-    _create_thesis(vault)
+    _create_thesis(vault, recap["source"]["ref"])
     return _accept_link(vault)
 
 
@@ -622,9 +624,9 @@ def test_a_missing_receipt_breaks_the_chain(vault: Path, owner, enabled) -> None
 
 
 def test_an_unrecorded_edit_between_leaves_breaks_the_chain(vault: Path, owner, enabled) -> None:
-    _record(vault)
+    recap = _record(vault)
     _seed_entity(vault)
-    _create_thesis(vault)
+    _create_thesis(vault, recap["source"]["ref"])
     # The page changes between the two leaves, outside the episode: the later
     # leaf's recorded starting state no longer equals the earlier leaf's result.
     page = vault / THESIS
@@ -762,9 +764,10 @@ def _linked_insight(vault: Path, slug: str, memory_id: str) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         f"---\ntype: insight\nexomem_id: {memory_id}\ntitle: {slug}\nstatus: active\n"
-        "created: 2026-09-20\nupdated: 2026-09-20\nsources: []\ntags: []\n---\n\n"
-        "## Observations\n\n- [finding] Indigo vats keep a stable warm bath. ^seed\n\n"
-        f"## Relations\n\nSee [[{ENTITY.removesuffix('.md')}]].\n",
+        "created: 2026-09-20\nupdated: 2026-09-20\n"
+        # A source names its own relation; a prose link would name none, and a plan leaf cannot choose one.
+        f'sources:\n  - "[[{ENTITY.removesuffix(".md")}]]"\ntags: []\n---\n\n'
+        "## Observations\n\n- [finding] Indigo vats keep a stable warm bath. ^seed\n",
         encoding="utf-8",
     )
     return f"{INSIGHTS}/{slug}.md"
