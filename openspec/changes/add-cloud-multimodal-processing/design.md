@@ -126,7 +126,6 @@ Reuse wins where it fits.
   M-CLIP Large measured 1,023.14 ms and 1,580,996 KiB, despite stronger published retrieval results.
   Both reached minimum cosine 0.99999988 against their fp32 references.
   Large remains an upgrade candidate; it is not a second query path in this delivery.
-  It changes the query encoder only; image tags retain their existing text encoder and calibrated threshold.
   An image encoder or vector-space change remains separate work under the image tasks and D8.
   The selected query artifact must include its trained projection, not only the transformer backbone.
   Its numerical agreement check includes the tokenizer, pooling, projection, normalisation and recorded sequence limit.
@@ -139,11 +138,11 @@ Reuse wins where it fits.
   - **Precision.** The image model ships at its reference precision, as an fp32 ONNX build. No image relevance fixture exists, so nothing could gate an int8 build (`shared-model-runtime`; change `ship-models-as-shared-onnx`, design D3, explains why int8 cannot meet the 0.9999 bound). int8 waits until such a fixture exists.
   - **One rule for the space.** A same-precision substitution that passes cosine ≥ 0.9999 keeps the vector space, and its new artifact identity is recorded. So an fp32 ONNX build of today's `clip-ViT-B-32` keeps every stored vector of a personal install. Another model or another precision is another space.
   - The record names the space, not the writer of each row. Rows that PyTorch wrote stay in the kept space on the strength of the substitution's parity proof.
-  - Values calibrated on a space carry across a space-keeping substitution; the image-tags threshold (`EXOMEM_IMAGE_TAGS_THRESHOLD`) is one. A space change voids them until they are calibrated again.
+  - Calibrated values carry across a substitution that keeps the vector space. A space change requires new calibration.
   - **Recorded space.** Today the image vector sidecar (`.clip.sqlite`) records no vector space: `clip_index` fixes the width at 512 and stores no model. This change extends the `multilingual-recall` space rule to that sidecar: it records model, width, precision and artifact identity. A legacy sidecar with rows and no record is read as `clip-ViT-B-32` at 512 dimensions and full precision.
 - **Image captions.** Optionally, a small pinned-weight, frozen captioner writes one descriptive sentence per image, chosen by the same benchmark-then-measure rule. The caption joins the image's OCR text in ordinary multilingual semantic search, so a full-sentence question in any language finds the photo, and the assistant can read what the photo shows.
   - The captioner is never an instruction-following model. The authority matrix in `openspec/config.yaml` admits pinned-weight frozen captioners as transducers, default-off because they emit prose. It puts an instruction-following generative model out of bounds in every modality pairing, except as an instrument.
-  - The hook exists today as `EXOMEM_VISION_CAPTION`, off by default. Its default checkpoint (`Salesforce/blip-image-captioning-large`) runs through the transformers pipeline on torch, so Cloud needs a build that meets the shared model runtime rule.
+  - A selected captioner needs a pinned build that meets the shared model runtime rule.
   - It ships behind its own D7 switch after images.
 - **HEIC.** Use the released `pillow-heif` 1.8.1 wheels through the shared image-codec dependency.
   The Python wrapper uses BSD-3-Clause; its bundled libheif 1.23.6 and libde265 1.1.3 use LGPLv3.
@@ -363,4 +362,3 @@ Run on the owner-sized cell with that engine's backlog active:
 - The agreement bounds for the known-content subsets and the drain-time bound are stated before each run.
 - Resolved: installing a new OCR pack does not re-extract images whose OCR completed without it. Completed text stays unchanged, and no reprocessing mode exists. A pack or OCR fix that changes the text of real tenant sidecars reopens this (task 2.5).
 - Resolved: Cloud cells serve `process_media` (`adopt-exomem-cloud-plain-cells` task 2.3a). The `read_media` exclusion stays, because the image does not ship video decoding.
-- Zero-shot image tags (`EXOMEM_IMAGE_TAGS`) reuse the loaded image model and score an English tag vocabulary. If D5 selects another image model, the tags follow it, and their threshold needs recalibration.

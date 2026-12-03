@@ -21,14 +21,8 @@ from typing import Any
 # Product copy (design decision 3). Never add sentences; never read turn text.
 # --------------------------------------------------------------------------- #
 
-_SUMMARY_LEADS = (
-    "Memory found <n> leads for this message, including <titles>. "
-    "Open one with read_page before relying on it."
-)
-_SUMMARY_LEAD_ONE = (
-    "Memory found one lead for this message: <titles>. "
-    "Open it with read_page before relying on it."
-)
+_SUMMARY_LEADS = "Memory found <n> leads for this message, including <titles>."
+_SUMMARY_LEAD_ONE = "Memory found one lead for this message: <titles>."
 _SUMMARY_NONE = "Nothing in the part of memory that was searched matches this message."
 _SUMMARY_INCOMPLETE = "Memory could not search everything; see limits."
 _SUMMARY_HELD = "What you hold from your earlier recall in this conversation still applies."
@@ -50,6 +44,8 @@ _LIMIT_DID_NOT_FIT = "More leads matched than this reply could hold; ask again w
 _LIMIT_UNAVAILABLE = "Part of memory could not be read this time (<blocks>)."
 _LIMIT_STALE = "Recent changes may not be searchable yet."
 _LIMIT_COLLECTIONS_REACHED = "Records were not searched. <names> may hold rows for this; read them with query_records before relying on this answer."
+_LIMIT_PLANNING_REACHED = "Planning items were not read for <names>."
+_LIMIT_PLANNING_ROUTE = " Use <tool> if the answer depends on current plans."
 _LIMIT_INCOMPLETE_RECORDS = "Recall serves only the newest rows of the Records collections it reaches, and this recall was incomplete: check query_records before saying what the person has, bought or planned."
 _LIMIT_COLLECTIONS_UNAVAILABLE = "The list of Records collections could not be loaded; query_records lists them."
 
@@ -166,6 +162,8 @@ ITEM_KEEP = frozenset(
         "updated",
         "as_of",
         "kind",
+        "collection_profile",
+        "collection_read_tool",
         "label",
         "lines",
         "state",
@@ -236,11 +234,10 @@ def _served_collections(packet: Mapping[str, Any]) -> set[str]:
     return served
 
 
-def _collection_names(packet: Mapping[str, Any]) -> list[str]:
-    """Titles of the collections among this turn's items whose rows the reply does not serve, at most three."""
-    served = _served_collections(packet)
+def _collection_names(items: list[Mapping[str, Any]], served: set[str]) -> list[str]:
+    """Titles of up to three collection leads whose rows the reply does not serve."""
     names = []
-    for item in _items(packet.get("skills"), "turn_items") + _items(packet.get("turn_slice")):
+    for item in items:
         if item.get("kind") == _COLLECTION_KIND and not {item.get("ref"), item.get("path")} & served:
             name = _title(item)
             if name and name not in names:
@@ -264,7 +261,8 @@ def _limits(packet: Mapping[str, Any]) -> list[str]:
     reasons = {str(e.get("reason") or "") for e in entries}
 
     fired = dict.fromkeys(
-        ("out_of_time", "did_not_fit", "unavailable", "collections_unavailable", "stale", "collections_reached", "incomplete_records"),
+        ("out_of_time", "did_not_fit", "unavailable", "collections_unavailable", "stale", "collections_reached",
+         "planning_reached", "incomplete_records"),
         False,
     )
     abstained = bool(packet.get("abstained"))
@@ -307,8 +305,20 @@ def _limits(packet: Mapping[str, Any]) -> list[str]:
         or packet.get("lag")
     )
 
-    reached = _collection_names(packet)
+    slice_items = _items(packet.get("turn_slice"))
+    reached = _collection_names(
+        _items(packet.get("skills"), "turn_items")
+        + [item for item in slice_items if item.get("collection_profile") == "records"],
+        _served_collections(packet),
+    )
+    planning_items = [item for item in slice_items if item.get("collection_profile") == "planning"]
+    planning = _collection_names(planning_items, set())
+    planning_tool = next((item["collection_read_tool"] for item in planning_items if item.get("collection_read_tool")), "")
+    planning_sentence = _LIMIT_PLANNING_REACHED.replace("<names>", _join_names(planning)) if planning else ""
+    if planning_sentence and planning_tool:
+        planning_sentence += _LIMIT_PLANNING_ROUTE.replace("<tool>", planning_tool)
     fired["collections_reached"] = bool(reached)
+    fired["planning_reached"] = bool(planning)
     fired["incomplete_records"] = (
         any(fired[cause] for cause in ("out_of_time", "did_not_fit", "unavailable", "collections_unavailable", "stale"))
         and _collections_listed(packet)
@@ -328,15 +338,16 @@ def _limits(packet: Mapping[str, Any]) -> list[str]:
         "collections_reached": (
             _LIMIT_COLLECTIONS_REACHED.replace("<names>", _join_names(reached)) if reached else ""
         ),
+        "planning_reached": planning_sentence,
         "incomplete_records": _LIMIT_INCOMPLETE_RECORDS,
     }
     # Order and cap: keep at most four, dropping from the end except that a
-    # records sentence is always kept when it fired.
-    record_causes = ("collections_unavailable", "collections_reached", "incomplete_records")
+    # collection route is always kept when it fired.
+    collection_causes = ("collections_unavailable", "collections_reached", "planning_reached", "incomplete_records")
     kept = [cause for cause in fired if fired[cause]][:_LIMIT_CAP]
-    for cause in (c for c in fired if fired[c] and c in record_causes and c not in kept):
+    for cause in (c for c in fired if fired[c] and c in collection_causes and c not in kept):
         for index in range(len(kept) - 1, -1, -1):
-            if kept[index] not in record_causes:
+            if kept[index] not in collection_causes:
                 kept.pop(index)
                 break
         else:
@@ -364,6 +375,9 @@ def _user_summary(packet: Mapping[str, Any], limits: list[str], *, empty_turn: b
             summary = _SUMMARY_LEADS.replace("<n>", str(len(leads))).replace(
                 "<titles>", _join_names(titles or [""])
             )
+        if any(item.get("collection_profile") != "planning" for item in leads):
+            lead = "it" if len(leads) == 1 else "one"
+            summary += f" Open {lead} with read_page before relying on it."
     elif _any_unchanged(packet):
         summary = _SUMMARY_HELD
     else:
