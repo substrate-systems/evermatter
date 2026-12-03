@@ -79,8 +79,25 @@ def stored_body(root, rel):
     return rows(root, "SELECT body FROM store_pages WHERE path = ?", rel)[0][0]
 
 
-def test_replaying_a_full_index_receipt_keeps_store_recall_admitted(stored):
-    from exomem import deferred_index, index_sync, lexstore
+@pytest.mark.parametrize("store_rows", ["old_schema", "pending_derivation"])
+def test_replaying_a_full_index_receipt_keeps_store_recall_admitted(stored, writer, monkeypatch, store_rows):
+    from exomem import deferred_index, index_sync, lexstore, readiness
+    from exomem.vault_store import derivation
+
+    if store_rows == "old_schema":
+        with writer.handle.transaction() as tx:
+            tx.execute(
+                "UPDATE meta SET value = ? WHERE key = 'schema_version'",
+                (str(lexstore.SCHEMA_VERSION - 1),),
+            )
+    else:
+        original = stored_body(stored, ALPHA)
+        edited = original.replace(b"lighthouse keeper", b"lighthouse warden")
+        assert edited != original
+        with monkeypatch.context() as patch:
+            patch.setattr(derivation, "SLICE_SECONDS", 0)
+            write.commit(writer, put(ALPHA, edited))
+        assert rows(stored, "SELECT path FROM store_derivation_queue WHERE path = ?", ALPHA) == [(ALPHA,)]
 
     file_catalogue = lexstore.lexical_path(stored)
     with closing(sqlite3.connect(file_catalogue)) as old, old:
@@ -91,7 +108,14 @@ def test_replaying_a_full_index_receipt_keeps_store_recall_admitted(stored):
     assert lexstore.store_rows_serve(stored)
     assert deferred_index.add_full(stored, [ALPHA]) == 1
 
-    index_sync.drain_deferred_work(stored)
+    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(stored))
+    readiness.reset()
+    try:
+        readiness.mark_ready("retrieval_catalog")
+        index_sync.drain_deferred_work(stored)
+        assert readiness.is_ready("retrieval_catalog")
+    finally:
+        readiness.reset()
 
     assert lexstore.repair_progress(stored) is None
     assert deferred_index.snapshot_full(stored, paths={ALPHA}) == []

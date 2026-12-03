@@ -6221,15 +6221,13 @@ def upsert_after_write(vault_root: Path, written_paths: list[Path]) -> bool:
     first search builds it whole. The database owns the lexical rows in store
     mode, even when startup replays a receipt created in file mode.
     """
-    from . import find_corpus
-
     if not _catalog_usable():
         return True
     md = _lexical_markdown(written_paths)
     if not md or not lexical_path(vault_root).exists():
         return True
     try:
-        if find_corpus.store_serves(vault_root):
+        if store_rows_serve(vault_root):
             return True
         get_store(vault_root).upsert_paths(md)
     except Exception as e:  # noqa: BLE001
@@ -6250,6 +6248,8 @@ def apply_watcher_batch(
     if not (md or removed_rel_paths) or not lexical_path(vault_root).exists():
         return True
     try:
+        if store_rows_serve(vault_root):
+            return True
         return get_store(vault_root).apply_watcher_batch(md, removed_rel_paths)
     except Exception as e:  # noqa: BLE001
         log.warning("lexical watcher batch skipped (%s)", e)
@@ -6263,6 +6263,8 @@ def delete_after_remove(vault_root: Path, removed_rel_paths: list[str]) -> bool:
     if not removed_rel_paths or not lexical_path(vault_root).exists():
         return True
     try:
+        if store_rows_serve(vault_root):
+            return True
         # A deferred delete schedules its repair but leaves the rows in place until then.
         return get_store(vault_root).delete_rel_paths(removed_rel_paths) is not False
     except Exception as e:  # noqa: BLE001
@@ -6557,7 +6559,8 @@ def _custody_apply(
     that, because a degraded component is precisely the case where a stale row
     would otherwise survive under a receipt that says it did not.
     """
-    if not _custody_catalogue_live(vault_root):
+    # The store owns both its current rows and any pending derivation.
+    if not _custody_catalogue_live(vault_root) or store_rows_serve(vault_root):
         return
     # One query for the whole batch, then one decision per path: a receipt
     # naming a hundred paths must not cost a hundred connections to the store
@@ -6625,7 +6628,7 @@ def _corpus_custody_verify(
     `holds_content_identities` is the exact probe: it compares every value the
     catalogue derives from a page's bytes and then serves.
     """
-    if not _custody_catalogue_live(vault_root):
+    if not _custody_catalogue_live(vault_root) or store_rows_serve(vault_root):
         return ()
     expected: dict[str, str | None] = {}
     for rel in rel_paths:
