@@ -6,24 +6,34 @@ import asyncio
 import base64
 import binascii
 import hashlib
+import json
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
+import anyio
 import httpx
 import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
 
+from . import cloud_cell
 from .cloud_worker_identity import (
     TOKEN_MAX_BYTES,
     BoundWorker,
     WorkerNotAuthenticated,
+    WorkerReviewUnavailable,
     authenticate_worker,
 )
 
 REGISTRATION_PATH = "/internal/v1/import-recipient/register"
 _AUDIENCE = "exomem-import-recipient-registration"
 _PROOF_SECONDS = 10
+_REGISTRATION_TIMEOUT = 3
+_REGISTRATION_REQUEST_BYTES = 2048
 # The protected registration protocol fixes the JWT fields.
 _PROOF_FIELDS = frozenset({"aud", "iat", "exp", "pod_uid", "token_sha256"})
 
@@ -32,6 +42,13 @@ _PROOF_FIELDS = frozenset({"aud", "iat", "exp", "pod_uid", "token_sha256"})
 class VerifiedServingReplyKey:
     public_key: bytes
     expires_at: int
+
+
+@dataclass(frozen=True, slots=True)
+class ImportRegistrationTarget:
+    cell_id: str
+    storage_binding_id: str
+    worker: BoundWorker
 
 
 def registration_request(key: Ed25519PrivateKey, *, pod_uid: str, token: bytes) -> dict[str, str]:
@@ -90,3 +107,70 @@ async def verify_registration_request(
     if type(expires_at) is not int or expires_at <= time.time() or asyncio.get_running_loop().time() >= deadline:
         raise WorkerNotAuthenticated
     return VerifiedServingReplyKey(public, expires_at)
+
+
+async def _registration_body(request: Request) -> tuple[dict, str]:
+    content = bytearray()
+    async for chunk in request.stream():
+        if len(content) + len(chunk) > _REGISTRATION_REQUEST_BYTES:
+            raise WorkerNotAuthenticated
+        content.extend(chunk)
+    body = json.loads(content)
+    if not isinstance(body, dict) or not isinstance(proof := body.get("proof"), str):
+        raise WorkerNotAuthenticated
+    # This claimed Pod only selects a candidate. TokenReview and the signed proof identify it.
+    selector = jwt.decode(proof, options={"verify_signature": False}).get("pod_uid")
+    pod_uid = cloud_cell.canonical_app_id(selector)
+    if pod_uid is None:
+        raise WorkerNotAuthenticated
+    return body, pod_uid
+
+
+def protected_import_registration_route(
+    *,
+    api: httpx.AsyncClient,
+    audience: str,
+    target_for_pod: Callable[[str], Awaitable[ImportRegistrationTarget | None]],
+    mount_is_current: Callable[[ImportRegistrationTarget], Awaitable[bool]],
+    store_key: Callable[[ImportRegistrationTarget, VerifiedServingReplyKey], Awaitable[dict | None]],
+    concurrency: int,
+) -> Route:
+    """Expose the private executor's one serving registration operation."""
+    capacity = anyio.CapacityLimiter(concurrency)
+    headers = {"Cache-Control": "no-store"}
+
+    def unavailable() -> JSONResponse:
+        return JSONResponse({"code": "IMPORT_REGISTRATION_NOT_READY"}, status_code=503, headers=headers)
+
+    async def register(request: Request) -> JSONResponse:
+        values = request.headers.getlist("authorization")
+        if len(values) != 1 or not values[0].startswith("Bearer ") or len(values[0]) > TOKEN_MAX_BYTES + 7:
+            return JSONResponse({"code": "IMPORT_REGISTRATION_REFUSED"}, status_code=401, headers=headers)
+        try:
+            capacity.acquire_nowait()
+        except anyio.WouldBlock:
+            return JSONResponse({"code": "IMPORT_REGISTRATION_BUSY"}, status_code=429,
+                                headers={**headers, "Retry-After": "1"})
+        try:
+            deadline = asyncio.get_running_loop().time() + _REGISTRATION_TIMEOUT
+            async with asyncio.timeout_at(deadline):
+                body, pod_uid = await _registration_body(request)
+                target = await target_for_pod(pod_uid)
+                if target is None or target.worker.pod_uid != pod_uid:
+                    return unavailable()
+                verified = await verify_registration_request(
+                    api=api, token=values[0][7:], body=body, expected=target.worker, audience=audience,
+                    deadline=deadline,
+                )
+                if not await mount_is_current(target):
+                    return unavailable()
+                receipt = await store_key(target, verified)
+                return JSONResponse(receipt, headers=headers) if receipt is not None else unavailable()
+        except (WorkerNotAuthenticated, jwt.PyJWTError, ValueError, RecursionError):
+            return JSONResponse({"code": "IMPORT_REGISTRATION_REFUSED"}, status_code=401, headers=headers)
+        except (TimeoutError, WorkerReviewUnavailable):
+            return unavailable()
+        finally:
+            capacity.release()
+
+    return Route(REGISTRATION_PATH, register, methods=["POST"])
