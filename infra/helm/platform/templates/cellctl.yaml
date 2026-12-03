@@ -938,7 +938,6 @@ spec:
           variables.target.metadata.?labels == dyn(oldObject).metadata.?labels &&
           variables.target.metadata.?finalizers == dyn(oldObject).metadata.?finalizers &&
           variables.target.metadata.?ownerReferences == dyn(oldObject).metadata.?ownerReferences
-    {{- if $closedWorkload }}
     - name: checksPodTemplate
       expression: >-
         request.operation != 'DELETE' && request.?subResource.orValue('') == '' &&
@@ -952,6 +951,7 @@ spec:
     - name: importRegistration
       expression: >-
         request.resource.resource == 'statefulsets' && variables.importRegistrationNamespace
+    {{- if $closedWorkload }}
     {{- if $allowImportRegistration }}
     - name: validImportProjection
       expression: >-
@@ -1218,6 +1218,12 @@ spec:
             dyn(oldObject).metadata.?labels.orValue({})[?'exomem.io/import-registration']
           : !('exomem.io/import-registration' in variables.labels))
       message: Only the platform may set or remove a namespace's import registration label.
+    # A retained egress policy still selects this label after chart rollback.
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (('exomem.io/import-registration' in variables.podLabels) == variables.importRegistration &&
+          (!variables.importRegistration || variables.podLabels['exomem.io/import-registration'] == 'true'))
+      message: Only the protected serving Pod may carry the import registration egress label.
     # 3. Every container and init container image cellctl runs must be
     # digest-pinned from one of the configured cell repositories, each matched
     # in full.
@@ -1300,11 +1306,6 @@ spec:
                (m.name == 'import-reply' && m.mountPath == '/run/exomem/import-reply' && !m.?readOnly.orValue(false))))
             {{- end }}))
       message: A serving cell must mount only its own data, temporary directory and declared media files.
-    - expression: >-
-        !variables.checksPodTemplate ||
-        (('exomem.io/import-registration' in variables.podLabels) == variables.importRegistration &&
-          (!variables.importRegistration || variables.podLabels['exomem.io/import-registration'] == 'true'))
-      message: Only the protected serving Pod may carry the import registration egress label.
     {{- if $allowImportRegistration }}
     - expression: >-
         !variables.checksPodTemplate ||

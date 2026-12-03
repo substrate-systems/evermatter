@@ -4654,7 +4654,7 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     cell_id, ordinary_cell_id, registration_cell_id = _cell_id(), _cell_id(), _cell_id()
     registration_url = "https://exomem-protected-executor.exomem-cloud.svc:8770/internal/v1/import-recipient/register"
     model_env = {"EXOMEM_DISABLE_CLIP": "1"}
-    documents = _render_platform("templates/cellctl.yaml", settings=(
+    settings = (
         *ARTIFACT_BROKER_ARGS,
         "--set", "cloudGateway.artifactTransportEnabled=true",
         "--set", "operatorDeploy.enabled=true",
@@ -4676,7 +4676,8 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         "--set-string", "cellctl.b2Endpoint=https://older-backup.example",
         "--set-string", "cellctl.b2BucketName=older-backups",
         "--set-json", _cell_repositories(STANDIN_REPOSITORY),
-    ))
+    )
+    documents = _render_platform("templates/cellctl.yaml", settings=settings)
     _apply_server_side(k3s.name, [doc for doc in documents if doc["kind"] != "Deployment"])
     deployment = next(doc for doc in documents if doc["kind"] == "Deployment" and doc["metadata"]["name"] == "cellctl")
     env = {entry["name"]: entry.get("value") for entry in deployment["spec"]["template"]["spec"]["containers"][0]["env"]}
@@ -4799,7 +4800,7 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
 
     premature = render_statefulset(replace(ordinary_spec, import_registration_url=registration_url))
     result = dry_run(premature)
-    assert result.returncode != 0 and "mount only its own data" in result.stderr, result.stderr
+    assert result.returncode != 0 and "registration egress label" in result.stderr, result.stderr
     requested_namespace = render_namespace(replace(ordinary_spec, cell_id=_cell_id()))
     requested_namespace["metadata"]["labels"]["exomem.io/import-registration"] = "true"
     result = dry_run(requested_namespace)
@@ -4911,3 +4912,26 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         "--type=merge", "--patch", '{"spec":{"replicas":1}}', "--dry-run=server", controller,
     ], check=False)
     assert denied.returncode != 0 and "exomem-cellctl-scope" in denied.stderr, denied.stderr
+
+    # A previous SSA apply can leave this separate policy in place across a chart rollback.
+    _apply_server_side(k3s.name, [registration_egress])
+    compatibility = _render_platform("templates/cellctl.yaml", settings=(
+        *settings,
+        "--set", "cellOperations.allowProtectedImportRegistration=false",
+        "--set", "cellOperations.enforcePodTemplates=false",
+    ))
+    _apply_server_side(k3s.name, [
+        item for item in compatibility
+        if item["kind"] == "ValidatingAdmissionPolicy" and item["metadata"]["name"] == "exomem-cellctl-scope"
+    ])
+
+    def compatibility_settled():
+        policy = json.loads(_kubectl(k3s.name, ["get", "validatingadmissionpolicy",
+                                              "exomem-cellctl-scope", "-o=json"]).stdout)
+        status = policy.get("status", {})
+        return status.get("observedGeneration") == policy["metadata"]["generation"]
+
+    _wait_for(compatibility_settled, timeout=30, description="admission to load the compatibility policy")
+    assert dry_run(backup).returncode == 0
+    result = dry_run(unrelated)
+    assert result.returncode != 0 and "registration egress label" in result.stderr, result.stderr
