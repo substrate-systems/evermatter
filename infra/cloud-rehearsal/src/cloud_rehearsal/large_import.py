@@ -768,15 +768,34 @@ def read_cell(ctx: Context) -> dict[str, Any] | None:
     return json.loads(result.stdout)
 
 
+def read_import_job_volume(ctx: Context) -> dict[str, Any] | None:
+    """Use the same filesystem reading while the import Job holds the cell's claim."""
+    from cellctl.manifests import JOB_KIND_LABEL
+
+    from .drill import FILESYSTEM_USE
+
+    namespace = namespace_name(ctx.a.cell_id)
+    pods = ctx.kube_json("get", "pods", "--namespace", namespace, "--selector", f"{JOB_KIND_LABEL}=import")["items"]
+    for pod in pods:
+        containers = pod.get("status", {}).get("containerStatuses") or []
+        if not any(item["name"] == "import" and "running" in item.get("state", {}) for item in containers):
+            continue
+        result = ctx.kubectl("exec", "--namespace", namespace, pod["metadata"]["name"],
+                             "--container", "import", "--", "python3", "-c", FILESYSTEM_USE)
+        used, total = map(int, result.stdout.split())
+        return {"volume_used": used, "volume_total": total, "volume_reader": "import_job"}
+    return None
+
+
 class Sampler:
     """Reads the volume, the cell's memory and the runner's disk every few seconds, labelled by phase.
 
-    Each peak is a lower bound: the true peak can fall between two ticks, and no tick reads the cell
-    while an import or discard Job holds its volume.
+    Each peak is a lower bound: the true peak can fall between two ticks or during a gap without a reader.
     """
 
-    def __init__(self, ctx: Context, plan: LargeImportPlan) -> None:
-        self.ctx, self.plan = ctx, plan
+    def __init__(self, ctx: Context, *, node: drill_cluster.Agent | None = None, sample_import_job: bool = False) -> None:
+        self.ctx, self.node = ctx, node
+        self.sample_import_job = sample_import_job
         self.label = "setup"
         self.rows: list[dict[str, Any]] = []
         self._stop = asyncio.Event()
@@ -789,9 +808,17 @@ class Sampler:
             row.update(read_cell(self.ctx) or {})
         except Exception as error:  # noqa: BLE001 - an unread tick stays unknown
             row["cell_error"] = type(error).__name__
-        if self.plan.node is not None:
+        if self.sample_import_job:
+            if row.get("volume_used") is not None:
+                row["volume_reader"] = "runtime"
+            else:
+                try:
+                    row.update(read_import_job_volume(self.ctx) or {})
+                except Exception as error:  # noqa: BLE001 - the Job can exit between listing and exec
+                    row["job_error"] = type(error).__name__
+        if self.node is not None:
             try:
-                row.update(thin_usage(self.plan.node))
+                row.update(thin_usage(self.node))
             except Exception as error:  # noqa: BLE001 - an unread tick stays unknown
                 row["lvm_error"] = type(error).__name__
         return row
@@ -1286,10 +1313,10 @@ async def discard(ctx: Context, agent: Agent, plan: LargeImportPlan, folder: Fol
     return leftover, [] if gone is True else ["the stage folder is still in the vault after the discard"]
 
 
-async def wait_index(ctx: Context, plan: LargeImportPlan) -> dict[str, Any]:
-    """Wait until every index queue has been empty on three readings. Reported, never a pass criterion."""
+async def wait_index(ctx: Context, *, deadline: float | None = None) -> dict[str, Any]:
+    """Report whether every index queue was empty on three successive readings before the deadline."""
     started = time.monotonic()
-    deadline = min(started + DRAIN_TIMEOUT, plan.deadline)
+    deadline = min(started + DRAIN_TIMEOUT, deadline) if deadline is not None else started + DRAIN_TIMEOUT
     polls: list[dict[str, int | None]] = []
     while True:
         try:
@@ -1365,7 +1392,7 @@ async def run_folder(ctx: Context, agent: Agent, plan: LargeImportPlan, out: dic
         leftover, criteria["discarded"] = await discard(ctx, agent, plan, folder)
     criteria["residual"] = fixture.check_residual(folder.entries, folder.residual) + leftover
     with phase("index_drain"):
-        folder.report["index_queues"] = await wait_index(ctx, plan)
+        folder.report["index_queues"] = await wait_index(ctx, deadline=plan.deadline)
     await asyncio.to_thread(enospc_count, ctx, space)
     folder.report["pod_after_index"] = await asyncio.to_thread(pod_health, ctx)
     with phase("source_check"):
@@ -1511,7 +1538,7 @@ async def _stage_body(ctx: Context, plan: LargeImportPlan) -> None:
     if in_cell != [plan.ceiling, plan.reserve]:
         raise RuntimeError(f"the cell's adoption ceiling and import reserve are {in_cell}, "
                            f"the fixture and the volume were sized for {[plan.ceiling, plan.reserve]}")
-    agent, sampler = Agent(ctx.a.client, plan), Sampler(ctx, plan)
+    agent, sampler = Agent(ctx.a.client, plan), Sampler(ctx, node=plan.node)
     task = asyncio.create_task(sampler.run())
     space: dict[str, int] = {}
     folders: dict[str, dict[str, list[str]] | None] = {"notes": None, "media": None}
