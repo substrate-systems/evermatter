@@ -9374,8 +9374,12 @@ def schedule_store_corpus_warm(vault_root: Path, *, stop: threading.Event) -> bo
     if stop.is_set() or not semantic_contract.corpus_context_cache_enabled():
         return False
     return _schedule_resolver_warm(
-        vault_root, _STORE_CORPUS_WARMS, semantic_contract.publish_store_corpus, "exomem-store-corpus-warm",
-        stop=stop, optional=False,
+        vault_root,
+        _STORE_CORPUS_WARMS,
+        semantic_contract.publish_store_corpus,
+        "exomem-store-corpus-warm",
+        stop=stop,
+        optional=False,
     )
 
 

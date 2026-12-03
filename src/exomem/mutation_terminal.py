@@ -2284,7 +2284,9 @@ def with_unavailable_worker_advice(terminal: Mapping[str, Any], reason: str) -> 
     """Keep the content-free advice state with the canonical terminal until it is projected."""
     if not is_canonical_terminal(terminal):
         return terminal
-    return source_result_attribution.carry(terminal, {**terminal, "_worker_advice_unavailable": reason})
+    return source_result_attribution.carry(
+        terminal, {**terminal, "_worker_advice_unavailable": reason}
+    )
 
 
 def replayed_terminal(
@@ -2701,7 +2703,11 @@ def project_terminal(
         )
     )
     advice_reason = result.get("_worker_advice_unavailable")
-    advice_sync = {"state": "unavailable", "reason": advice_reason} if isinstance(advice_reason, str) else None
+    advice_sync = (
+        {"state": "unavailable", "reason": advice_reason}
+        if isinstance(advice_reason, str)
+        else None
+    )
     if detail == "legacy":
         if advice_sync is not None and isinstance(leaf, Mapping):
             return source_result_attribution.carry(leaf, {**leaf, "sync": advice_sync})

@@ -36,7 +36,15 @@ from exomem.cli_ops import OpError
 from exomem.collection_store import connection, preview, runtime
 from exomem.curation import CurationError
 from exomem.governance import artifact_census
-from exomem.vault_store import availability, commit_paths, derivation, projection, read, verify, write
+from exomem.vault_store import (
+    availability,
+    commit_paths,
+    derivation,
+    projection,
+    read,
+    verify,
+    write,
+)
 from exomem.vault_store import batch as store_batch
 from exomem.vault_store import mode as store_mode
 
@@ -418,7 +426,8 @@ def test_commit_path_history_requires_a_full_rebuild_after_a_gap():
     with closing(sqlite3.connect(":memory:")) as conn:
         conn.execute("CREATE TABLE store_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         before = commit_paths.point(conn)
-        commit_paths.record(conn, (f"Notes/{number}.md" for number in range(commit_paths.PAGE_DELTA_LIMIT + 1)))
+        bulk = (f"Notes/{number}.md" for number in range(commit_paths.PAGE_DELTA_LIMIT + 1))
+        commit_paths.record(conn, bulk)
         after_bulk = commit_paths.point(conn)
         assert before == 0 and after_bulk == before + 1
         assert commit_paths.since(conn, before) is None

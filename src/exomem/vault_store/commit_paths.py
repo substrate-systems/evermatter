@@ -30,9 +30,11 @@ def record(conn, paths) -> None:
         names.add(path)
         if len(names) > PAGE_DELTA_LIMIT:
             break
-    entry = json.dumps([current, sorted(names) if len(names) <= PAGE_DELTA_LIMIT else None], separators=(",", ":"))
+    recorded = sorted(names) if len(names) <= PAGE_DELTA_LIMIT else None
+    entry = json.dumps([current, recorded], separators=(",", ":"))
     conn.executemany(
-        "INSERT INTO store_meta(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        "INSERT INTO store_meta(key,value) VALUES (?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         ((_HEAD, str(current)), (_slot(current), entry)),
     )
 
@@ -55,7 +57,11 @@ def since(conn, start: int) -> tuple[int, frozenset[str]] | None:
             recorded, paths = json.loads(rows[slot])
         except (KeyError, ValueError, TypeError):
             return None
-        if recorded != at or not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+        if (
+            recorded != at
+            or not isinstance(paths, list)
+            or not all(isinstance(path, str) for path in paths)
+        ):
             return None
         changed.update(paths)
         if len(changed) > PAGE_DELTA_LIMIT:

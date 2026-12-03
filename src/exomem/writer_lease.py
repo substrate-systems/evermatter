@@ -3545,9 +3545,13 @@ class IdempotencyStore:
                         conn.execute("ALTER TABLE mutations ADD COLUMN commit_secret BLOB")
                     conn.execute(
                         "CREATE TABLE IF NOT EXISTS terminal_withheld ("
-                        "request_id TEXT PRIMARY KEY NOT NULL, reason TEXT NOT NULL, recorded_at REAL NOT NULL)"
+                        "request_id TEXT PRIMARY KEY NOT NULL, reason TEXT NOT NULL, "
+                        "recorded_at REAL NOT NULL)"
                     )
-                    conn.execute("CREATE INDEX IF NOT EXISTS terminal_withheld_retention ON terminal_withheld(recorded_at)")
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS terminal_withheld_retention "
+                        "ON terminal_withheld(recorded_at)"
+                    )
                 if not path.exists():  # pragma: no cover - sqlite always creates the database
                     raise RuntimeError("idempotency runtime database was not created")
                 if os.name != "nt":
@@ -4823,16 +4827,20 @@ class IdempotencyStore:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "DELETE FROM terminal_withheld WHERE rowid IN ("
-                "SELECT rowid FROM terminal_withheld WHERE recorded_at <= ? ORDER BY recorded_at LIMIT 128)",
+                "SELECT rowid FROM terminal_withheld WHERE recorded_at <= ? "
+                "ORDER BY recorded_at LIMIT 128)",
                 (now - _EXPLICIT_RETRY_TTL_SECONDS,),
             )
             conn.execute(
                 "INSERT INTO terminal_withheld(request_id, reason, recorded_at) VALUES (?, ?, ?) "
-                "ON CONFLICT(request_id) DO UPDATE SET reason=excluded.reason, recorded_at=excluded.recorded_at",
+                "ON CONFLICT(request_id) DO UPDATE SET reason=excluded.reason, "
+                "recorded_at=excluded.recorded_at",
                 (request_id, reason, now),
             )
 
-    def _with_replay_advice_state(self, result: Mapping[str, Any], request_id: Any) -> Mapping[str, Any]:
+    def _with_replay_advice_state(
+        self, result: Mapping[str, Any], request_id: Any
+    ) -> Mapping[str, Any]:
         from .mutation_terminal import with_unavailable_worker_advice
 
         if not isinstance(request_id, str):
@@ -7921,7 +7929,8 @@ class LeaseManager:
         )
         if not worker_terminal:
             return public
-        # A legacy result and a Records replay can omit commit evidence from their public projection.
+        # A legacy result and a Records replay can omit commit evidence from their public
+        # projection.
         committed = is_canonical_terminal(result) and (
             result.get("state") == "committed" or result.get("status") == "replayed"
         )
@@ -8348,7 +8357,8 @@ class LeaseManager:
                 run,
                 wake_maintenance=True,
                 extend=extension,
-                # The queue refuses a write it never took, or still holds, before `invoke` can journal it.
+                # The queue refuses a write it never took, or still holds, before `invoke` can
+                # journal it.
                 on_refusal=partial(_record_store_queue_refusal, command, call_kwargs, server.root),
             )
 
@@ -8566,11 +8576,14 @@ class LeaseManager:
                 from .collection_store import connection as store_connection
 
                 error = store_connection.busy("collection store handoff is in progress")
-                # The release worker measures the cause at admission, while the decision still holds the lock.
+                # The release worker measures the cause at admission, while the decision still
+                # holds the lock.
                 if self._stop.is_set() or self._store_closed:
                     error.details["store_admission"] = "store_closed"
+                elif self._store_publishing:
+                    error.details["store_admission"] = "store_publication"
                 else:
-                    error.details["store_admission"] = "store_publication" if self._store_publishing else "store_handoff"
+                    error.details["store_admission"] = "store_handoff"
                 attempt = _ACTIVE_STORE_ATTEMPT.get()
                 if attempt is not None and not (self._stop.is_set() or self._store_closed):
                     # A handoff refuses only a thread that is not already a store borrower, and the
@@ -9612,7 +9625,9 @@ class _WorkerTerminal:
     canonical_request_id: str
 
 
-_WORKER_WRITE_ROUTE: ContextVar[_WorkerWriteRoute | None] = ContextVar("exomem_worker_write_route", default=None)
+_WORKER_WRITE_ROUTE: ContextVar[_WorkerWriteRoute | None] = ContextVar(
+    "exomem_worker_write_route", default=None
+)
 
 
 def _collection_store_thread(func):
@@ -9664,7 +9679,9 @@ def _collection_store_thread(func):
                 write = not (read_only or import_status)
                 routing = None
                 if write and store_runtime.worker_writes_enabled():
-                    routing = store_runtime.route_with_proof(command.name, injected[0], kwargs, write=True)
+                    routing = store_runtime.route_with_proof(
+                        command.name, injected[0], kwargs, write=True
+                    )
                     if routing.store_mode_write:
                         assert routing.server is not None
                         token = _WORKER_WRITE_ROUTE.set(_WorkerWriteRoute(routing.server, kwargs))
@@ -9673,13 +9690,18 @@ def _collection_store_thread(func):
                         finally:
                             _WORKER_WRITE_ROUTE.reset(token)
                 if write and _writes_absorb_contention():
-                    routed = (routing.server if routing is not None
-                              else store_runtime.route(command.name, injected[0], kwargs, write=True))
+                    routed = (
+                        routing.server
+                        if routing is not None
+                        else store_runtime.route(command.name, injected[0], kwargs, write=True)
+                    )
                     if routed is not None:
                         return get_manager()._attempt_store_write(func, command, injected, kwargs, routed)
                     return func(command, *injected, **kwargs)
                 if routing is None:
-                    routing = store_runtime.route_with_proof(command.name, injected[0], kwargs, write=write)
+                    routing = store_runtime.route_with_proof(
+                        command.name, injected[0], kwargs, write=write
+                    )
                 server = routing.server
                 # Row lists carry a bounded proof of their contributors. Named bodies,
                 # aggregates, timelines and audit history use the ordinary store route.
@@ -9797,7 +9819,11 @@ def _worker_write_reply(server: StoreServer, run, command_name, vault_root, kwar
         return server.read_write_terminal(filter_bound)
 
     def withheld(failure, *, committed, advisory_ref=None, canonical_request_id=request_id):
-        reason = failure.reason if isinstance(failure, TerminalReadUnavailable) else "terminal_filter_failed"
+        reason = (
+            failure.reason
+            if isinstance(failure, TerminalReadUnavailable)
+            else "terminal_filter_failed"
+        )
         mark = {"state": "unavailable", "reason": reason}
         details = {"request_id": request_id, "withheld": mark}
         if committed is True:
@@ -9805,15 +9831,24 @@ def _worker_write_reply(server: StoreServer, run, command_name, vault_root, kwar
             try:
                 server.manager.idempotency.record_terminal_withheld(canonical_request_id, reason)
             except (OSError, sqlite3.Error, RuntimeError) as error:
-                logger.warning("committed terminal withheld record unavailable (%s)", type(error).__name__)
+                logger.warning(
+                    "committed terminal withheld record unavailable (%s)", type(error).__name__
+                )
                 reply["diagnostics"] = {"withheld_record": "unavailable"}
-            if (isinstance(advisory_ref, str) and len(advisory_ref) <= 256
-                    and context_refs.parse_ref(advisory_ref, context_refs.WRITE_ADVISORY_RESULT) is not None):
+            if (
+                isinstance(advisory_ref, str)
+                and len(advisory_ref) <= 256
+                and context_refs.parse_ref(advisory_ref, context_refs.WRITE_ADVISORY_RESULT)
+                is not None
+            ):
                 reply["advisory_result_ref"] = advisory_ref
             return reply
         if committed is False:
-            raise OpError("MUTATION_REPLY_WITHHELD", "the store could not release this write's refusal",
-                          details={**details, "committed": False}) from None
+            raise OpError(
+                "MUTATION_REPLY_WITHHELD",
+                "the store could not release this write's refusal",
+                details={**details, "committed": False},
+            ) from None
         raise OpError(
             "MUTATION_ACKNOWLEDGEMENT_PENDING", "the store could not release this write's outcome",
             details={**details, "status": "uncertain", "committed": None},
@@ -9823,10 +9858,16 @@ def _worker_write_reply(server: StoreServer, run, command_name, vault_root, kwar
         terminal = run()
     except BaseException as leaf_error:
         committed = leaf_error.details.get("committed") if isinstance(leaf_error, OpError) else None
-        if getattr(leaf_error, "committed", None) is True or isinstance(leaf_error, _ReceiptOnlyCleanupFailure):
+        if getattr(leaf_error, "committed", None) is True or isinstance(
+            leaf_error, _ReceiptOnlyCleanupFailure
+        ):
             committed = True
         try:
-            release(partial(postfilter_error, command_name, leaf_error, vault_root, request_kwargs=kwargs))
+            release(
+                partial(
+                    postfilter_error, command_name, leaf_error, vault_root, request_kwargs=kwargs
+                )
+            )
         except (Exception, request_budget.ReadBudgetExhausted) as failure:  # noqa: BLE001 - never emit an unfiltered error
             return withheld(failure, committed=committed)
         raise
@@ -9863,7 +9904,8 @@ def invoke_command(
 ) -> Any:
     worker_route = _WORKER_WRITE_ROUTE.get()
     if worker_route is not None:
-        # Consume this dispatch's route before any command can invoke another command in the same context.
+        # Consume this dispatch's route before any command can invoke another command in the
+        # same context.
         _WORKER_WRITE_ROUTE.set(None)
         mutation_request_id = mutation_request_id or str(uuid.uuid4())
 
@@ -10028,8 +10070,12 @@ def invoke_command(
                         return _invoke_leaf()
 
                 return get_manager()._attempt_store_write(
-                    run, command, injected, {**worker_route.arguments, "mutation_request_id": mutation_request_id},
-                    worker_route.server, keep_store=True,
+                    run,
+                    command,
+                    injected,
+                    {**worker_route.arguments, "mutation_request_id": mutation_request_id},
+                    worker_route.server,
+                    keep_store=True,
                 )
             return _invoke_leaf()
         finally:
@@ -10088,8 +10134,14 @@ def invoke_command(
                     with body_meter as measured, call_spans.span("command.body", measured):
                         return _invoke()
 
-                return _worker_write_reply(worker_route.server, run_leaf, command.name, injected[0], kwargs,
-                                           mutation_request_id)
+                return _worker_write_reply(
+                    worker_route.server,
+                    run_leaf,
+                    command.name,
+                    injected[0],
+                    kwargs,
+                    mutation_request_id,
+                )
             try:
                 # The same fixed phase labels as the read-only path below.
                 with body_meter as measured, call_spans.span("command.body", measured):

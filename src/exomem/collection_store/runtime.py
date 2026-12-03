@@ -1436,13 +1436,15 @@ def on_store_thread(vault_root) -> bool:
 def worker_writes_enabled() -> bool:
     """Whether a save takes the S1 path of ``keep-saves-off-the-store-thread``; off by default.
 
-    Every save reads ``EXOMEM_STORE_WRITE_WORKER`` again, so one process serves both arms. When it is
-    on, a store-mode save runs only its leaf on the store thread and filters its reply on the worker,
-    and a corpus build or reconcile on the store thread is refused and handed to the background
-    builder. Off restores those paths as they were. The commit counter, its path record and the
-    corpus key on it serve both arms, because one process holds one resident context.
+    Every save reads ``EXOMEM_STORE_WRITE_WORKER`` again, so one process serves both arms. When
+    it is on, a store-mode save runs only its leaf on the store thread and filters its reply on
+    the worker, and a corpus build or reconcile on the store thread is refused and handed to the
+    background builder. Off restores those paths as they were. The commit counter, its path
+    record and the corpus key on it serve both arms, because one process holds one resident
+    context.
     """
-    return os.environ.get("EXOMEM_STORE_WRITE_WORKER", "").strip().lower() in ("1", "true", "yes", "on")
+    value = os.environ.get("EXOMEM_STORE_WRITE_WORKER", "")
+    return value.strip().lower() in ("1", "true", "yes", "on")
 
 
 def request_corpus_warm(vault_root) -> bool:
@@ -1543,7 +1545,10 @@ _TERMINAL_SNAPSHOT_OPEN_SECONDS = 0.1
 
 class _TerminalSnapshotOpen(request_budget.ReadCheckpoint):
     def __init__(self) -> None:
-        super().__init__(request_budget.RequestBudget(seconds=_TERMINAL_SNAPSHOT_OPEN_SECONDS), bound_store_reads=True)
+        super().__init__(
+            request_budget.RequestBudget(seconds=_TERMINAL_SNAPSHOT_OPEN_SECONDS),
+            bound_store_reads=True,
+        )
         self.opened = False
 
     def __call__(self) -> None:
@@ -1743,9 +1748,14 @@ class StoreServer:
                 raise
             raise TerminalReadUnavailable("store_disabled") from None
 
-        with request_budget.checking(None), call_spans.span("store.terminal_fallback", {fallback_reason: 1}):
+        with (
+            request_budget.checking(None),
+            call_spans.span("store.terminal_fallback", {fallback_reason: 1}),
+        ):
             try:
-                return self.call(work, wake_maintenance=False, read_only=True, _execution="terminal")
+                return self.call(
+                    work, wake_maintenance=False, read_only=True, _execution="terminal"
+                )
             except connection.CollectionStoreError as error:
                 if error.code != capability.DISABLED:
                     raise
@@ -1877,7 +1887,10 @@ class StoreServer:
                         reason = "store_closed" if self._closed else "terminal_read_not_taken"
                         refusal = TerminalReadUnavailable(reason)
                     else:
-                        refusal = self._busy_refusal(f"the collection store did not take this request within the {wait_name}")
+                        refusal = self._busy_refusal(
+                            "the collection store did not take this request within the "
+                            f"{wait_name}"
+                        )
                     break
                 self._condition.wait(remaining)
         if refusal is not None:
@@ -1986,7 +1999,9 @@ class StoreServer:
             if refreshing:
                 raise connection.busy("the collection changed before a fresh snapshot could be admitted")
             if not queue:
-                refusal = connection.busy("the store has no open writer to read beside, and this read never queues")
+                refusal = connection.busy(
+                    "the store has no open writer to read beside, and this read never queues"
+                )
                 if admission is not None:
                     refusal.details["store_admission"] = admission
                 raise refusal
@@ -2023,7 +2038,9 @@ class StoreServer:
             checkout = scope.enter_context(ExitStack())
             handle = None
             # A service's runtime that is not yet reporting resolves its takeover in a checkout on the store thread.
-            opening = runtime is None or runtime._bootstrap and not runtime.reporting_ready(manager._fencing_token)
+            opening = runtime is None or (
+                runtime._bootstrap and not runtime.reporting_ready(manager._fencing_token)
+            )
             token = None
             if not opening:
                 capability.require_not_disabled(self.root)
@@ -2049,7 +2066,9 @@ class StoreServer:
                 elif opening:
                     admission = "store_bootstrap"
                 else:
-                    admission = "store_idle_release" if token is None else "store_writer_unavailable"
+                    admission = (
+                        "store_idle_release" if token is None else "store_writer_unavailable"
+                    )
                 return ordinary(scope, bounded_records=records_query, admission=admission)
             entry = None if initial is None or collection is None else initial.selected(self.root, collection)
             if records_query and entry is None:
@@ -3421,8 +3440,11 @@ class StoreServer:
             self._closed = True
             for request in self._requests:
                 request.taken = True
-                request.error = (TerminalReadUnavailable("store_closed") if request.execution == "terminal"
-                                 else connection.busy("the collection store is shutting down"))
+                request.error = (
+                    TerminalReadUnavailable("store_closed")
+                    if request.execution == "terminal"
+                    else connection.busy("the collection store is shutting down")
+                )
                 request.done.set()
                 self._record_requests.discard(request)
             self._requests.clear()

@@ -561,7 +561,9 @@ def test_a_cold_keyed_and_unkeyed_save_leave_the_corpus_build_to_startup(stored,
     ("snapshot", "compact"), ("open_timeout", "compact"),
     ("started_filter_busy", "compact"), ("started_filter_busy", "legacy"),
 ])
-def test_a_served_save_filters_only_once_after_the_store_leaf(stored, monkeypatch, release_route, detail):
+def test_a_served_save_filters_only_once_after_the_store_leaf(
+    stored, monkeypatch, release_route, detail
+):
     from test_collection_store_s1_gate import _until
 
     from exomem import request_budget, semantic_contract
@@ -647,12 +649,19 @@ def test_a_restricted_keyed_save_replays_through_the_worker_filter(stored, tmp_p
     monkeypatch.delenv("EXOMEM_STORE_WRITE_WORKER", raising=False)
     govern(stored, ALPHA)
     writer = grant_writer(
-        stored, tmp_path, monkeypatch, protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
-        writable_paths=["Notes/**"], capture_paths=["Knowledge Base/Notes"], config_dir=tmp_path.parent,
+        stored,
+        tmp_path,
+        monkeypatch,
+        protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+        writable_paths=["Notes/**"],
+        capture_paths=["Knowledge Base/Notes"],
+        config_dir=tmp_path.parent,
     )("external")
     command = next(c for c in commands.product_commands_for("mcp") if c.name == "remember")
     arguments = {**QUOKKA, "content": QUOKKA["content"].replace("[[Alpha]]", "[[Beta]]")}
-    arguments.update(idempotency_key="quokka-restricted-replay", idempotency_principal_scope="external")
+    arguments.update(
+        idempotency_key="quokka-restricted-replay", idempotency_principal_scope="external"
+    )
     filters = []
     postfilter = egress.postfilter
 
@@ -680,7 +689,9 @@ def test_a_restricted_keyed_save_replays_through_the_worker_filter(stored, tmp_p
 
 
 @pytest.mark.parametrize("taken", [False, True])
-def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(stored, monkeypatch, taken):
+def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
+    stored, monkeypatch, taken
+):
     from test_collection_store_s1_gate import _until
 
     from exomem import semantic_contract
@@ -719,13 +730,19 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(store
             try:
                 if not taken:
                     blocker = threading.Thread(
-                        target=lambda: server.call(hold_store, read_only=True, wake_maintenance=False),
+                        target=lambda: server.call(
+                            hold_store, read_only=True, wake_maintenance=False
+                        ),
                     )
                     blocker.start()
                     assert hold_entered.wait(5)
                 with monkeypatch.context() as queue:
                     queue.setattr(server, "read_beside", open_refused)
-                    queue.setattr(server, "_deadlines", lambda entry, *_a, **_k: (False, entry + 0.5, entry + 0.5))
+                    queue.setattr(
+                        server,
+                        "_deadlines",
+                        lambda entry, *_a, **_k: (False, entry + 0.5, entry + 0.5),
+                    )
                     return terminal(work)
             finally:
                 release_hold.set()
@@ -748,11 +765,16 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(store
 
     assert replay["replayed"] is True
     assert replay["sync"] == {"state": "unavailable", "reason": reason}
-    assert store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md") == [(replay["path"],)]
+    rows = store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md")
+    assert rows == [(replay["path"],)]
 
 
-@pytest.mark.parametrize("cause", ["store_handoff", "store_publication", "store_bootstrap", "store_idle_release"])
-def test_a_served_save_queues_its_filter_when_the_writer_cannot_lend_a_snapshot(stored, monkeypatch, cause):
+@pytest.mark.parametrize(
+    "cause", ["store_handoff", "store_publication", "store_bootstrap", "store_idle_release"]
+)
+def test_a_served_save_queues_its_filter_when_the_writer_cannot_lend_a_snapshot(
+    stored, monkeypatch, cause
+):
     from concurrent.futures import ThreadPoolExecutor
 
     from test_collection_store_s1_gate import _until
@@ -807,11 +829,13 @@ def test_a_served_save_queues_its_filter_when_the_writer_cannot_lend_a_snapshot(
                     assert publishing.wait(10)
                 else:
                     old_token = manager._fencing_token
-                    assert manager._release_collection_store(old_token, deadline=time.monotonic() + 15,
-                                                             drain_views=False)
+                    assert manager._release_collection_store(
+                        old_token, deadline=time.monotonic() + 15, drain_views=False
+                    )
                     assert server._idle_released()
                     if cause == "store_bootstrap":
-                        # The coordinator has granted the new token and takeover has yet to admit it.
+                        # The coordinator has granted the new token and takeover has yet to
+                        # admit it.
                         lease.enter_context(manager._store_condition)
                         token = manager.ensure_writer(cause="startup").fencing_token
                         assert token != old_token and not server.runtime.reporting_ready(token)
@@ -845,7 +869,9 @@ def test_a_served_save_queues_its_filter_when_the_writer_cannot_lend_a_snapshot(
 
 
 @pytest.mark.parametrize("cause", ["store_closed", "store_disabled"])
-def test_a_committed_save_keeps_a_content_free_outcome_when_its_store_stops_serving(stored, monkeypatch, cause):
+def test_a_committed_save_keeps_a_content_free_outcome_when_its_store_stops_serving(
+    stored, monkeypatch, cause
+):
     from test_collection_store_s1_gate import _until
 
     from exomem import semantic_contract
@@ -879,14 +905,19 @@ def test_a_committed_save_keeps_a_content_free_outcome_when_its_store_stops_serv
             # Keep the service open to test the rollback marker independently of shutdown.
             with closing(sqlite3.connect(connection.store_path(stored))) as db:
                 with db:
-                    db.execute("INSERT INTO store_meta(key, value) VALUES(?, '1')", (capability.DISABLED_KEY,))
+                    db.execute(
+                        "INSERT INTO store_meta(key, value) VALUES(?, '1')",
+                        (capability.DISABLED_KEY,),
+                    )
                 try:
                     assert capability.records_summary_disabled(stored)
                     return terminal(work)
                 finally:
                     # Let the fixture close and publish normally after this read.
                     with db:
-                        db.execute("DELETE FROM store_meta WHERE key = ?", (capability.DISABLED_KEY,))
+                        db.execute(
+                            "DELETE FROM store_meta WHERE key = ?", (capability.DISABLED_KEY,)
+                        )
 
         # An unkeyed save as the MCP surface sends it: its retry scope makes a repeat a replay.
         unkeyed = {**QUOKKA, "slug": slug, "implicit_idempotency_scope": "terminal-cut-session"}
@@ -901,8 +932,11 @@ def test_a_committed_save_keeps_a_content_free_outcome_when_its_store_stops_serv
         "withheld": {"state": "unavailable", "reason": cause},
     }
     # The cut save's own result never reached the filter; only the replay of the retry did.
-    assert reply["request_id"] and [result.get("replayed") for result in filters] == [True] * (retried is not None)
-    ((path,),) = store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md")
+    assert reply["request_id"]
+    assert [result.get("replayed") for result in filters] == [True] * (retried is not None)
+    ((path,),) = store_rows(
+        stored, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md"
+    )
     assert path not in json.dumps(reply)
     with server.manager.idempotency._connect(read_only=True) as db:
         rows = db.execute("SELECT request_id, reason FROM terminal_withheld").fetchall()
@@ -913,7 +947,9 @@ def test_a_committed_save_keeps_a_content_free_outcome_when_its_store_stops_serv
         assert retried["sync"] == {"state": "unavailable", "reason": cause}
 
 
-def test_a_keyed_store_records_replay_keeps_the_row_label_through_the_worker_filter(stored, monkeypatch):
+def test_a_keyed_store_records_replay_keeps_the_row_label_through_the_worker_filter(
+    stored, monkeypatch
+):
     from test_collection_store_s1_gate import LATER
     from test_collection_store_writer import CID
 
@@ -950,12 +986,14 @@ def test_a_keyed_store_records_replay_keeps_the_row_label_through_the_worker_fil
     assert replay_receipt["request_id"] == saved["diagnostics"]["operational"]["request_id"]
     assert worker_replay == store_replay
     assert filters == [True, True, False]
-    assert store_rows(stored, "SELECT item_key FROM items WHERE collection_id = ? AND item_key = ?", CID, LATER) == [
-        (LATER,),
-    ]
+    assert store_rows(
+        stored, "SELECT item_key FROM items WHERE collection_id = ? AND item_key = ?", CID, LATER
+    ) == [(LATER,)]
 
 
-def test_a_restricted_store_records_replay_withholds_the_same_row_through_both_filters(stored, tmp_path, monkeypatch):
+def test_a_restricted_store_records_replay_withholds_the_same_row_through_both_filters(
+    stored, tmp_path, monkeypatch
+):
     from granted_writer import grant_writer
     from test_collection_store_s1_gate import LATER
     from test_collection_store_writer import CID
@@ -978,8 +1016,15 @@ def test_a_restricted_store_records_replay_withholds_the_same_row_through_both_f
     )
     command = next(c for c in commands.product_commands_for("mcp") if c.name == "record_memory")
     label = "Panel dispatch"
-    arguments = dict(action="append", collection=CID, item={"title": label}, item_key=LATER,
-                     why="track dispatch", idempotency_key="restricted-dispatch", idempotency_principal_scope="external")
+    arguments = dict(
+        action="append",
+        collection=CID,
+        item={"title": label},
+        item_key=LATER,
+        why="track dispatch",
+        idempotency_key="restricted-dispatch",
+        idempotency_principal_scope="external",
+    )
     filters = []
     postfilter = egress.postfilter
 
@@ -1005,9 +1050,9 @@ def test_a_restricted_store_records_replay_withholds_the_same_row_through_both_f
     assert label not in json.dumps(worker_replay)
     assert label not in [row.get("title") for row in visible["rows"]]
     assert filters == [True, True, False]
-    assert store_rows(stored, "SELECT item_key FROM items WHERE collection_id = ? AND item_key = ?", CID, LATER) == [
-        (LATER,),
-    ]
+    assert store_rows(
+        stored, "SELECT item_key FROM items WHERE collection_id = ? AND item_key = ?", CID, LATER
+    ) == [(LATER,)]
 
 
 def test_a_search_right_after_a_save_finds_the_page_and_the_graph_its_link(

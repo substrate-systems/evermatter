@@ -3265,9 +3265,9 @@ def _stored_page_census(root: Path, view: Any) -> list[tuple[str, str, int, int]
 def _config_census(root: Path) -> tuple[tuple[str, str, int, int], ...] | None:
     """O(1) freshness stamp for non-Markdown semantic inputs.
 
-    In store mode it also holds the canonical commit point, so a commit that a file event never reports
-    still retires a cached context, and the two ``store_meta`` revisions that an overlay change and
-    a finished registry pass move.
+    In store mode it also holds the canonical commit point, so a commit that a file event never
+    reports still retires a cached context, and the two ``store_meta`` revisions that an overlay
+    change and a finished registry pass move.
     """
     owned = _store_census_owns(root)
     if owned is None:
@@ -3378,7 +3378,10 @@ def _store_identity_current(root: Path, identity: StoreIdentity) -> bool:
     try:
         # Not the request's own snapshot: that one stands at the preflight's revision.
         with read.snapshot(root, join_request=False) as view:
-            return view.revision == identity.revision and _configuration_entries(root, owned, view) == identity.entries
+            return (
+                view.revision == identity.revision
+                and _configuration_entries(root, owned, view) == identity.entries
+            )
     except (connection.CollectionStoreError, OSError, ValueError):
         return False
 
@@ -4072,8 +4075,13 @@ def publish_store_corpus(vault_root: Path, *, wait: bool = False) -> bool:
         with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
             live = _config_census(root)
             latest = None if live is None else _store_census_point(live)
-            if (point is None or latest is None or latest < point
-                    or _without_commit_point(live) != _without_commit_point(_stored_config_census(built.census))):
+            recorded = _stored_config_census(built.census)
+            if (
+                point is None
+                or latest is None
+                or latest < point
+                or _without_commit_point(live) != _without_commit_point(recorded)
+            ):
                 return False
             with _CORPUS_CONTEXT_CACHE_LOCK:
                 if _CORPUS_CONTEXT_CACHE.get(key) is not previous:
@@ -4229,7 +4237,9 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
                     continue
                 consume(rel, source, identity=identity, member=member)
                 if capture_inventory.raw_path(root, rel):
-                    raw_inputs[rel] = capture_inventory.input_from_bytes(root, rel, source.encode("utf-8"))
+                    raw_inputs[rel] = capture_inventory.input_from_bytes(
+                        root, rel, source.encode("utf-8")
+                    )
 
             with read.snapshot(root, join_request=False, holder="store-corpus-build") as view:
                 if view.revision < revision or store_identity(view.connection) != lineage:
@@ -4262,7 +4272,9 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
                 StableIdentityCensus(tuple(identities.values()), tuple(reference_only.values())),
             )
             inventory = capture_inventory.CaptureInventory.build(
-                root, raw_inputs, store_identity=(lineage["store_id"], lineage["instance_id"], revision),
+                root,
+                raw_inputs,
+                store_identity=(lineage["store_id"], lineage["instance_id"], revision),
             )
         if (
             inventory.type_dependency != capture_type_dependency
@@ -4283,10 +4295,17 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
             checked_point = _store_census_point(checked)
             if checked_point is None or checked_point < point:
                 return None
-    except (connection.CollectionStoreError, state_migration.StateMigrationManifestError, sqlite3.Error, OSError):
+    except (
+        connection.CollectionStoreError,
+        state_migration.StateMigrationManifestError,
+        sqlite3.Error,
+        OSError,
+    ):
         return None
 
-    context = replace(context, capture_inventory=inventory, unparsed_titles=MappingProxyType(unparsed))
+    context = replace(
+        context, capture_inventory=inventory, unparsed_titles=MappingProxyType(unparsed)
+    )
     census = tuple(sorted((*disk, *stored_entries.values(), *final)))
     return StoreCorpusBuild(context, census, f"{language.schema_version}:{language.content_hash}")
 
@@ -4294,11 +4313,12 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
 def advance_corpus_for_store_commit(vault_root: Path, *, for_reader: bool = False) -> bool:
     """Advance the resident census to a pinned canonical commit through its retained path history.
 
-    A commit's hook reads the latest commit and leaves the files that the store does not own to the
-    next reader. A reader whose store-hit missed (``for_reader``) advances to its own pin, never past
-    it, and also patches each of those files that its walk finds changed, so that it pays a page delta
-    where it would otherwise reconcile every stored page (task 2.4). Any other change is left to the
-    builder: a delta over the limit, a lag past the record, or a changed registry, overlay or policy.
+    A commit's hook reads the latest commit and leaves the files that the store does not own to
+    the next reader. A reader whose store-hit missed (``for_reader``) advances to its own pin,
+    never past it, and also patches each of those files that its walk finds changed, so that it
+    pays a page delta where it would otherwise reconcile every stored page (task 2.4). Any other
+    change is left to the builder: a delta over the limit, a lag past the record, or a changed
+    registry, overlay or policy.
     """
     from .vault_store import commit_paths, read
 
@@ -4350,7 +4370,8 @@ def advance_corpus_for_store_commit(vault_root: Path, *, for_reader: bool = Fals
                     relation_definitions=relation_definitions, language=language, patch_only=True,
                 )
             else:
-                # Derivation changes the inventory's raw revision witness while its inputs stay the same.
+                # Derivation changes the inventory's raw revision witness while its inputs stay
+                # the same.
                 context = entry[1]
                 inventory = context.capture_inventory
                 if (inventory is not None and inventory.store_identity is not None
@@ -4379,7 +4400,8 @@ def _moved_unowned_pages(root: Path, census: tuple) -> tuple[str, ...] | None:
     """The files that the store does not own whose walk entry differs from ``census``.
 
     None when the walk cannot be trusted, or when a change is one that no page delta applies
-    (``_markdown_census_delta``). The walk costs a stat of each such file, as a store-hit's proof does.
+    (``_markdown_census_delta``). The walk costs a stat of each such file, as a store-hit's proof
+    does.
     """
     disk = _disk_page_census(root)
     if disk is None:
@@ -4879,9 +4901,10 @@ def _event_miss_reason(
 ) -> str:
     """Name why the event-hit proof failed, for the walk's log line; reads only.
 
-    A store-mode vault is proved by the store, not by events, and its freshness registry is live only
-    after a warm-up seeds it, so its miss is named by the store proof that failed
-    (``_store_resident_entry``). Naming it by the registry called every such miss ``registry_not_live``.
+    A store-mode vault is proved by the store, not by events, and its freshness registry is live
+    only after a warm-up seeds it, so its miss is named by the store proof that failed
+    (``_store_resident_entry``). Naming it by the registry called every such miss
+    ``registry_not_live``.
     """
     store_mode = _store_census_owns(root) is not None
     with _CORPUS_CONTEXT_CACHE_LOCK:
@@ -4897,7 +4920,9 @@ def _event_miss_reason(
             return "caption_none"
         if caption != checkpoint:
             bridge = freshness.delta_since(root, "vault", caption)
-            return "caption_behind_bridge_complete" if bridge.complete else "caption_behind_bridge_incomplete"
+            if bridge.complete:
+                return "caption_behind_bridge_complete"
+            return "caption_behind_bridge_incomplete"
     if language_hash != f"{language.schema_version}:{language.content_hash}":
         return "language_registry_changed"
     if (entry[1].registry.core_version, entry[1].registry.extension_hash) != (
