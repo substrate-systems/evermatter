@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.222.0](https://github.com/substrate-systems/evermatter/compare/v0.221.1...v0.222.0) (2026-12-03)
+
+
+### Features
+
+* **cloud:** let gateway proofs authenticate cell requests ([#3618](https://github.com/substrate-systems/evermatter/issues/3618)) ([0ccec7a](https://github.com/substrate-systems/evermatter/commit/0ccec7a58e78e9906321da9caa5845e6cd08c682))
+* **cloud:** record when deleted backups should expire ([#3637](https://github.com/substrate-systems/evermatter/issues/3637)) ([41bced3](https://github.com/substrate-systems/evermatter/commit/41bced3378ac117940178ab48c79a0612a11cec2))
+
+
+### Bug Fixes
+
+* **search:** skip duplicate search rebuilds during receipt replay ([#3608](https://github.com/substrate-systems/evermatter/issues/3608)) ([025e741](https://github.com/substrate-systems/evermatter/commit/025e74161d3211b770330f63b1191cf729664535))
+
+
+### Performance
+
+* **import:** start filing large mailboxes sooner ([#3635](https://github.com/substrate-systems/evermatter/issues/3635)) ([4861c2f](https://github.com/substrate-systems/evermatter/commit/4861c2f444c56c2f09c158f62242bbe93d4f05ad))
+
 ## [0.221.1](https://github.com/substrate-systems/evermatter/compare/v0.221.0...v0.221.1) (2026-12-03)
 
 
