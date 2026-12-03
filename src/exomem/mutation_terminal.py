@@ -2687,6 +2687,11 @@ def project_terminal(
     if not is_canonical_terminal(result):
         return result
     raw_leaf = result["leaf_result"]
+    if "_worker_advice_unavailable" in result:
+        from . import write_advice
+
+        # A stored outcome whose advice its request worker never attached keeps the slots.
+        raw_leaf = write_advice.fill(raw_leaf, {})
     capture_sweep = _capture_sweep_projection(raw_leaf)
     undeclared_referents = _undeclared_referents_projection(raw_leaf)
     relation_advisory = (

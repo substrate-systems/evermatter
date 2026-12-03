@@ -5895,28 +5895,26 @@ def op_preserve(
     # The facets the sidecar's own frontmatter carries, so `claims.match`
     # decides an Evidence write exactly as the recompute will.
     routing_facets = {"type": ["source"], "tags": routing_tags}
+    from . import write_advice
+
+    observation = {
+        "path": str(result.sidecar_path or ""),
+        "ref": str(result.ref or ""),
+        "terms": routing_terms,
+        "aliases": (str(result.path or ""),),
+        "facets": routing_facets,
+    }
+    if (collector := write_advice.current(vault_root)) is not None:
+        # A store-mode save routes on its request worker, after the commit.
+        payload[write_advice.SLOT_KEY] = collector.defer(
+            semantic_writes.TermsRoutingAdvice(vault_root, **observation)
+        )
+        return payload
     with call_spans_module.span("post_commit.records_routing"):
         routing = semantic_writes._records_routing_from_terms(
             vault_root, routing_terms, routing_facets
         )
-    try:
-        from . import due_state
-
-        with (
-            call_spans_module.meter(*call_spans_module.PROJECTION_WRITE_FIELDS) as measured,
-            call_spans_module.span("post_commit.observation_delta", measured),
-        ):
-            due_state.apply_observation_write_delta(
-                vault_root,
-                path=str(result.sidecar_path or ""),
-                observation_ref=str(result.ref or ""),
-                terms=routing_terms,
-                routing=routing,
-                observation_aliases=(str(result.path or ""),),
-                facets=routing_facets,
-            )
-    except Exception:  # noqa: BLE001 -- due-state advice never breaks Evidence custody
-        log.debug("Evidence observation due-state delta failed (non-fatal)", exc_info=True)
+    semantic_writes.terms_observation_delta(vault_root, routing=routing, **observation)
     delivered_routing = semantic_writes._records_routing_for_delivery(
         vault_root, routing
     )

@@ -947,6 +947,218 @@ def test_a_committed_save_keeps_a_content_free_outcome_when_its_store_stops_serv
         assert retried["sync"] == {"state": "unavailable", "reason": cause}
 
 
+FAUNA = "55555555-5555-4555-8555-555555555555"
+
+
+def fauna_collection(root):
+    """A Records collection that claims a census of quokkas, so the QUOKKA save routes to it.
+
+    It is created through the served door, and the due-state projection is reconciled after it.
+    """
+    from test_collection_store_writer import CID, manifest_path, manifest_text
+
+    from exomem import due_state
+
+    path = manifest_path().replace("Work", "Fauna")
+    text = manifest_text().replace(CID, FAUNA).replace("title: Work", "title: Fauna").replace(
+        "lifecycle: active\n", "lifecycle: active\nclaims:\n  terms: [quokka, census]\n"
+    )
+    call(root, "record_memory", action="create", manifest_path=path, manifest_text=text,
+         why="declared routing")
+    with request_scope(owner_principal(surface="mcp")):
+        runtime._SERVERS[root.resolve()].call(lambda: due_state.reconcile(root))
+    return path
+
+
+@pytest.mark.parametrize("caller", ["owner", "restricted"])
+def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
+    stored, tmp_path, monkeypatch, caller
+):
+    """The worker runs a save's advice after the leaf, in a snapshot bound as the writer.
+
+    Defect: advice computed off the store thread, outside the writer's views or under another
+    principal, routes to a Records collection or counts an item that the caller may not see. Or
+    the advice never reaches the stored outcome, so a replay loses it.
+    """
+    from granted_writer import grant_writer
+    from test_collection_store_s1_gate import _until
+
+    from exomem import semantic_contract, write_advice
+    from exomem.collection_store.preview import bound_writer
+    from exomem.governance.principal import effective_principal
+
+    monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    # The Fauna collection is withheld from the external audience.
+    govern(stored, "Knowledge Base/Records/Fauna/**")
+    principal = owner_principal(surface="mcp")
+    arguments = {**QUOKKA, "idempotency_key": f"advice-{caller}"}
+    if caller == "restricted":
+        principal = grant_writer(
+            stored, tmp_path, monkeypatch, protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+            writable_paths=["Notes/**"], capture_paths=["Knowledge Base/Notes"],
+            config_dir=tmp_path.parent,
+        )("external")
+        arguments.update(
+            content=QUOKKA["content"].replace("[[Alpha]]", "[[Beta]]"),
+            idempotency_principal_scope="external",
+        )
+    runs, outcomes = [], []
+    inside, merged = write_advice.Run.inside, write_advice.Run.merged
+
+    def observed_inside(run):
+        runs.append((run, runtime.on_store_thread(stored), bound_writer(stored) is not None,
+                     effective_principal()))
+        return inside(run)
+
+    def observed_merged(run, **kwargs):
+        outcome = merged(run, **kwargs)
+        outcomes.append(outcome)
+        return outcome
+
+    monkeypatch.setattr(write_advice.Run, "inside", observed_inside)
+    monkeypatch.setattr(write_advice.Run, "merged", observed_merged)
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "remember")
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        fauna = fauna_collection(stored)
+        with request_scope(principal):
+            reply = writer_lease.invoke_command(command, stored, **arguments)
+            replay = writer_lease.invoke_command(command, stored, **arguments)
+            ((run, on_store, bound, seen),) = runs
+
+            def store_thread_advice():
+                assert runtime.on_store_thread(stored) and bound_writer(stored) is not None
+                return {
+                    slot: {**advice.inside(), **advice.due()}
+                    for slot, advice in run.collector.entries.items()
+                }
+
+            expected = runtime._SERVERS[stored.resolve()].call(
+                store_thread_advice, read_only=True, wake_maintenance=False
+            )
+
+    assert (on_store, bound, seen) == (False, True, principal)
+    blocks = {
+        slot: {
+            name: value for name, value in advice.items()
+            if name != "_routing" and value is not None
+        }
+        for slot, advice in expected.items()
+    }
+    (stored_outcome,) = outcomes
+    assert stored_outcome["leaf_result"] == write_advice.fill(run.canonical["leaf_result"], blocks)
+    assert write_advice.SLOT_KEY not in json.dumps(stored_outcome, default=str)
+    assert "_worker_advice_unavailable" not in stored_outcome
+    (advice,) = expected.values()
+    routing, due = advice["_routing"], advice.get("due_state")
+    if caller == "owner":
+        assert routing["collection"] == fauna
+        assert reply["records_routing"]["collection"] == fauna
+        assert due["scope"] == "affected_paths"
+    else:
+        assert routing is None and "records_routing" not in reply
+        assert fauna not in json.dumps(stored_outcome, default=str)
+        assert "Fauna" not in json.dumps(reply)
+    assert replay["replayed"] is True and "sync" not in replay
+    advice_keys = {key for block in blocks.values() for key in block} - {"due_state"}
+    assert any(reply.get(key) is not None for key in advice_keys)
+    assert {key: replay.get(key) for key in advice_keys} == {
+        key: reply.get(key) for key in advice_keys
+    }
+
+
+def test_a_worker_save_whose_advice_cannot_run_says_so_and_keeps_its_review_state(
+    stored, monkeypatch
+):
+    """Defect: when no snapshot and no store-thread turn is left for the advice, the reply and the
+    stored outcome drop it without a word, or the review-state writes that need no snapshot are
+    skipped with it."""
+    from test_collection_store_s1_gate import _until
+
+    from exomem import capture_sweep, due_state, promotions, semantic_contract
+
+    monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    writes = {}
+
+    def on_thread(name, real):
+        def observed(*args, **kwargs):
+            writes.setdefault(name, []).append(runtime.on_store_thread(stored))
+            return real(*args, **kwargs)
+
+        return observed
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    arguments = {**QUOKKA, "idempotency_key": "advice-unavailable"}
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        fauna_collection(stored)
+        for module, name in (
+            (promotions, "record_page_write"),
+            (due_state, "apply_write_delta"),
+            (capture_sweep, "check_and_record"),
+        ):
+            monkeypatch.setattr(module, name, on_thread(name, getattr(module, name)))
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_advice", no_turn_left)
+            reply = call(stored, "remember", **arguments)
+        replay = call(stored, "remember", **arguments)
+
+    unavailable = {"state": "unavailable", "reason": "terminal_read_not_taken"}
+    assert reply["path"] and reply["sync"] == unavailable
+    assert "records_routing" not in reply
+    assert replay["replayed"] is True and replay["sync"] == unavailable
+    assert writes == {
+        "record_page_write": [False], "apply_write_delta": [False], "check_and_record": [False]
+    }
+
+
+def test_a_worker_save_reserves_its_carrier_notice_off_the_store_thread(stored, monkeypatch):
+    """Defect: the carrier's notice, which writes review state, is reserved on the store thread or
+    left out of the stored outcome that a replay reads."""
+    from test_collection_store_s1_gate import _until
+
+    from exomem import (
+        semantic_contract,
+        topic_carrier_considerations,
+        vocabulary_notifications,
+        vocabulary_projection,
+        write_advice,
+    )
+
+    monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    work, notice = object(), {"kind": "carrier", "path": "a page the carrier names"}
+    taken, outcomes = [], []
+    merged = write_advice.Run.merged
+
+    def take(_root, items):
+        taken.append((list(items), runtime.on_store_thread(stored)))
+        return notice
+
+    def observed_merged(run, **kwargs):
+        outcomes.append(merged(run, **kwargs))
+        return outcomes[-1]
+
+    monkeypatch.setattr(vocabulary_projection, "proven_empty_for_write", lambda *a, **k: True)
+    monkeypatch.setattr(topic_carrier_considerations, "after_write", lambda *a, **k: work)
+    monkeypatch.setattr(vocabulary_notifications, "take_advisory", take)
+    monkeypatch.setattr(write_advice.Run, "merged", observed_merged)
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        reply = call(stored, "remember", **QUOKKA, idempotency_key="carrier-notice")
+
+    assert reply["path"] and "sync" not in reply
+    assert taken == [([work], False)]
+    (stored_outcome,) = outcomes
+    assert stored_outcome["vocabulary_advisory"] == notice
+    assert stored_outcome["vocabulary_sync"]["state"] == "current"
+
+
 def test_a_keyed_store_records_replay_keeps_the_row_label_through_the_worker_filter(
     stored, monkeypatch
 ):

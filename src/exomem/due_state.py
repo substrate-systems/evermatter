@@ -5399,6 +5399,22 @@ def block_for_write(
     )
     if payload is None:
         return None
+    return affected_block_for_write(vault_root, rel_path, payload=payload, today=today)
+
+
+def affected_block_for_write(
+    vault_root: Path,
+    rel_path: str,
+    *,
+    payload: dict[str, Any],
+    today: dt.date | None = None,
+) -> dict[str, Any] | None:
+    """The serve half of `block_for_write`, over the projection its `apply_write_delta` returned.
+
+    A store-mode save runs the delta on its request worker and this serve in the served snapshot
+    bound as the writer, because counting is an egress decision
+    (``keep-saves-off-the-store-thread``).
+    """
     from .governance import egress as egress_module
 
     with egress_module.disclosure_boundary(Path(vault_root), "due_state_advisory"):

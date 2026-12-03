@@ -1719,6 +1719,17 @@ class StoreServer:
 
     def read_write_terminal(self, work):
         """Release a write over a snapshot of its store, or queue the same work before it starts."""
+        return self._read_after_write(work, "store.terminal_fallback")
+
+    def read_write_advice(self, work):
+        """Run a write's advice as ``read_write_terminal`` releases its reply, in its own snapshot.
+
+        The advice and the reply each open one, because the advice's review-state writes run
+        between them on the request worker (``write_advice``).
+        """
+        return self._read_after_write(work, "store.advice_fallback")
+
+    def _read_after_write(self, work, fallback_span):
         from ..cli_ops import OpError
         from . import capability
 
@@ -1750,7 +1761,7 @@ class StoreServer:
 
         with (
             request_budget.checking(None),
-            call_spans.span("store.terminal_fallback", {fallback_reason: 1}),
+            call_spans.span(fallback_span, {fallback_reason: 1}),
         ):
             try:
                 return self.call(
