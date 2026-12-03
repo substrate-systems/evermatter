@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 
 import pytest
 from test_collection_store_s1_gate import _until
@@ -154,6 +155,22 @@ def test_an_owner_read_answers_while_a_job_holds_the_store_thread_and_an_export_
     assert flushed and flushed[0], "the export flush finishes after the hold ends"
     assert held["rows"] == idle["rows"]
     assert held["snapshot"] == idle["snapshot"]
+
+
+def test_a_held_row_whose_metadata_cannot_be_read_refuses_the_read_instead_of_failing(service):
+    """A damaged held row has no stored metadata. The release's census of held rows refuses the
+    read, as the catalog refuses an unreadable collection, instead of failing with an internal
+    error."""
+    root = service.root
+    with closing(sqlite3.connect(runtime.connection.store_path(root))) as database, database:
+        database.execute(
+            "INSERT INTO held_candidates (held_id, collection_id, kind, candidate_json) "
+            "VALUES ('held-without-metadata', ?, 'write-refusal', '{}')", (CID,),
+        )
+    with pytest.raises(OpError) as refused:
+        call(root, "record_memory", **QUERY)
+
+    assert refused.value.code == "COLLECTION_NOT_FOUND", refused.value
 
 
 def test_reads_that_open_no_row_snapshot_answer_while_an_export_flush_waits(service, monkeypatch):
