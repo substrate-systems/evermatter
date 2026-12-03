@@ -649,11 +649,11 @@ class CollectionStoreRuntime:
             )
         self._identity = (head.store_id, head.instance_id)
 
-    def _admit(self, token, *, reads=False, holding=None):
+    def _admit(self, token, *, reads=False):
         from .takeover import SCHEMA_PENDING
 
         if self.manager.config.enabled:
-            self.manager.validate_fencing_token(token, holding=holding)
+            self.manager.validate_fencing_token(token)
         # Reads of an unadmitted copy continue, except while its migration fails: the
         # refusal then names the failure and its retry, and reads never repeat the attempt.
         if not self.reporting_ready(token) and not (
@@ -2204,6 +2204,7 @@ class StoreServer:
         from ..governance.authorization_request import require_current_wire_origin
         from ..vault_store import mode as vault_store_mode
         from ..vault_store import read as vault_store_read
+        from ..writer_lease import lease_lock_waits
         from . import capability, derived_rows, ownership
         from .governance import _StaleQueryHistoryProjection
         from .preview import preview_store
@@ -2277,9 +2278,9 @@ class StoreServer:
                 if token is None or handle is None or handle._closed or runtime._writer_token != token:
                     return None
                 try:
-                    # Only a read that holds a reader slot bounds its waits for the lease's lock.
-                    runtime._admit(token, reads=True,
-                                   holding=None if borrow else lock_waits.holding)
+                    # Only a snapshot read bounds its waits for the lease's lock.
+                    with lease_lock_waits(lock_waits.holding) if not borrow else nullcontext():
+                        runtime._admit(token, reads=True)
                 except OpError as error:
                     if error.code != "WRITER_FENCED":
                         raise
@@ -2380,7 +2381,8 @@ class StoreServer:
             def verify_query_authority():
                 verify_lease_held()
                 try:
-                    runtime._admit(token, reads=True, holding=lock_waits.holding)
+                    with lease_lock_waits(lock_waits.holding):
+                        runtime._admit(token, reads=True)
                 except OpError as error:
                     if error.code != "WRITER_FENCED":
                         raise
@@ -2395,7 +2397,8 @@ class StoreServer:
                     # Take a current coordinator sample after receipt preparation, before the local pin.
                     try:
                         with request_budget.checking(deadline.admission_checkpoint()):
-                            manager.validate_fencing_token(token, holding=lock_waits.holding)
+                            with lease_lock_waits(lock_waits.holding):
+                                manager.validate_fencing_token(token)
                     except OpError as error:
                         if error.code != "WRITER_FENCED":
                             raise

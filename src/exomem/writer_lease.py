@@ -240,6 +240,21 @@ _ACTIVE_DIRECT_MUTATION_GUARDS: ContextVar[tuple[tuple[str, Path], ...]] = Conte
 _PROGRESS_CHECK: ContextVar[bool] = ContextVar("exomem_progress_check", default=False)
 # True only while `invoke_command` runs a command its declared access classifies as a read.
 _INVOCATION_READS: ContextVar[bool] = ContextVar("exomem_invocation_reads", default=False)
+# How `validate_fencing_token` takes the manager lock, set only around one snapshot read's check.
+_LEASE_LOCK_HOLDING: ContextVar[Callable[[Any], Any] | None] = ContextVar(
+    "exomem_lease_lock_holding", default=None)
+
+
+@contextmanager
+def lease_lock_waits(holding: Callable[[Any], Any]) -> Iterator[None]:
+    """Take the manager lock in ``validate_fencing_token`` with ``holding``, a snapshot read's
+    bounded wait. Set it only around a check on the read's own thread: queued work copies the
+    context to the store thread."""
+    reset = _LEASE_LOCK_HOLDING.set(holding)
+    try:
+        yield
+    finally:
+        _LEASE_LOCK_HOLDING.reset(reset)
 
 
 @contextmanager
@@ -8347,14 +8362,14 @@ class LeaseManager:
                 return root.resolve(strict=False)
         return None
 
-    def validate_fencing_token(self, fencing_token: int, *, holding=None) -> None:
+    def validate_fencing_token(self, fencing_token: int) -> None:
         """Fail closed unless the command's token is still locally and remotely current.
 
         A progress check (``progress_check``) trusts a fresh local grant: an effect that follows
         it validates again here outside one, and a fence change revokes the token at the coordinator.
-        ``holding`` takes the lock: a snapshot read passes its own bound on the wait.
+        Inside ``lease_lock_waits`` the lock is taken as that block says.
         """
-        holding = holding or request_budget.store_read_lock
+        holding = _LEASE_LOCK_HOLDING.get() or request_budget.store_read_lock
         with holding(self._lock):
             if self._fencing_token != fencing_token:
                 self._raise_fenced(fencing_token)
