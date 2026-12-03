@@ -2153,6 +2153,79 @@ def test_delete_and_recovery_keep_the_warm_private_identity_inventory_current(va
     assert (vault / rel).exists()
 
 
+def test_lifecycle_replacement_preserves_a_marker_changed_during_staging(vault, monkeypatch):
+    from exomem.governance import lifecycle
+
+    root = lifecycle._tombstone_root(vault)
+    root.mkdir(parents=True)
+    marker = root / "marker.json"
+    marker.write_bytes(b'{"state":"pending"}\n')
+    newer = b'{"state":"resolved by another writer"}\n'
+    name_change = lifecycle._lifecycle_name_change
+
+    @contextmanager
+    def edit_after_staging(vault_root):
+        with name_change(vault_root):
+            if any(path != marker for path in root.iterdir()):
+                marker.write_bytes(newer)
+            yield
+
+    monkeypatch.setattr(lifecycle, "_lifecycle_name_change", edit_after_staging)
+    with pytest.raises(lifecycle.LifecycleError, match="LIFECYCLE_PATH_UNSAFE"):
+        lifecycle._write_durable_json(vault, marker, {"state": "committed"})
+    assert marker.read_bytes() == newer
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX ancestor rename while a descendant handle is open")
+def test_lifecycle_removal_preserves_markers_when_an_ancestor_is_exchanged(vault, monkeypatch):
+    from exomem.governance import lifecycle
+
+    root = lifecycle._tombstone_root(vault)
+    root.mkdir(parents=True)
+    marker = root / "marker.json"
+    marker.write_bytes(b'{"state":"original"}\n')
+    displaced = root.parent.with_name("displaced-governance")
+    replacement = b'{"state":"replacement"}\n'
+    name_change = lifecycle._lifecycle_name_change
+
+    @contextmanager
+    def exchange_ancestor_after_open(vault_root):
+        with name_change(vault_root):
+            root.parent.rename(displaced)
+            root.mkdir(parents=True)
+            marker.write_bytes(replacement)
+            yield
+
+    monkeypatch.setattr(lifecycle, "_lifecycle_name_change", exchange_ancestor_after_open)
+    with pytest.raises(lifecycle.LifecycleError, match="LIFECYCLE_PATH_UNSAFE"):
+        lifecycle._unlink_durable(vault, marker)
+    assert marker.read_bytes() == replacement
+    assert (displaced / root.name / marker.name).read_bytes() == b'{"state":"original"}\n'
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink exchange during directory creation")
+def test_lifecycle_directory_creation_refuses_a_redirected_ancestor(vault, tmp_path, monkeypatch):
+    from exomem.governance import lifecycle
+
+    tombstones = lifecycle._tombstone_root(vault)
+    tombstones.mkdir(parents=True)
+    outside = tmp_path / "outside-lifecycle"
+    outside.mkdir()
+    name_change = lifecycle._lifecycle_name_change
+
+    @contextmanager
+    def redirect_missing_directory_parent(vault_root):
+        with name_change(vault_root):
+            tombstones.rmdir()
+            tombstones.symlink_to(outside, target_is_directory=True)
+            yield
+
+    monkeypatch.setattr(lifecycle, "_lifecycle_name_change", redirect_missing_directory_parent)
+    with pytest.raises(lifecycle.LifecycleError, match="LIFECYCLE_PATH_UNSAFE"):
+        lifecycle._validated_operational_directory(vault, lifecycle._recovery_root(vault), create=True)
+    assert not list(outside.iterdir())
+
+
 def _write_restriction_shape(vault: Path, pattern: str, *, shape: str) -> None:
     """Write the SAME restriction two ways, so lifecycle can be diffed on them.
 

@@ -989,6 +989,7 @@ def test_managed_prewarm_defers_a_cold_walk_and_a_coordinated_read_does_not_join
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from exomem import readiness
+    from exomem.cli_ops import OpError
 
     vault_root = tmp_path / "vault"
     (vault_root / "Knowledge Base" / "Notes").mkdir(parents=True)
@@ -1017,10 +1018,11 @@ def test_managed_prewarm_defers_a_cold_walk_and_a_coordinated_read_does_not_join
         assert prewarm_returned.wait(5)
         assert not reserved_paths.identity_catalogue_ready(vault_root)
         with reserved_paths._identity_coordination_scope(vault_root):
-            with pytest.raises(reserved_paths.ReservedPathLeafError) as error:
+            with pytest.raises(OpError) as error:
                 with reserved_paths._generic_identity_catalogue_scope(vault_root):
                     pytest.fail("a read under coordination used an unproved inventory")
-            assert error.value.code == "CAPABILITY_UNAVAILABLE"
+            assert error.value.code == "MUTATION_WARMING"
+            assert error.value.details["warming_component"] == "reserved_identity"
     finally:
         release_scan.set()
         caller.join(5)
