@@ -81,6 +81,25 @@ def test_a_kept_record_redeemed_with_its_fix_is_saved_once_and_closes_its_entry(
     assert _rows(vault) == [("applied", 1, 0)]
 
 
+def test_a_redeemed_save_gives_its_place_under_the_kept_row_cap_to_the_next_refusal(
+    vault: Path, monkeypatch
+) -> None:
+    """Defect: an applied row held its place in the row cap until it aged out, so once a login had
+    redeemed as many saves as the cap allows, no refused save of its was kept for a week."""
+    monkeypatch.setenv("EXOMEM_KEPT_WRITE_MAX_ROWS", "1")
+    mcp, ref = _kept_record(vault, monkeypatch)
+    assert _mcp_call(mcp, "manage_memory", _redeem(ref, {"options": None}))["redeemed"] == {
+        "ref": ref, "state": "applied"}
+
+    refused = _mcp_call(mcp, "add_record", {
+        "collection": LEDGER_COLLECTION_PATH, "item": ledger_item(), "why": "a second entry",
+        "options": {"colour": "blue"},
+    })["error"]
+
+    assert refused["kept"]["ref"] != ref
+    assert sorted(_rows(vault)) == [("applied", 1, 0), ("kept", 1, 1)]
+
+
 def test_a_redeem_refused_again_returns_the_same_entry_to_kept_with_the_new_refusal(
     vault: Path,
     monkeypatch,

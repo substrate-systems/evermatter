@@ -11,6 +11,7 @@ import json
 import sqlite3
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -31,10 +32,13 @@ from test_write_intake import (
 from exomem import (
     cli_ops,
     commands,
+    metrics,
     operation_entries,
+    request_budget,
     write_intake,
     write_intake_access,
     write_intake_capacity,
+    write_intake_target,
 )
 from exomem import server as server_module
 from exomem import write_intake_kept as kept
@@ -173,6 +177,77 @@ def test_the_kept_caps_hold_outside_early_receipts_mode(vault: Path, monkeypatch
     assert (second.intake_id, second.not_kept) == (None, "scope_rows")
     with write_intake._write(vault) as conn:  # noqa: SLF001
         assert not write_intake_capacity._installed(conn)  # noqa: SLF001
+
+
+def _misses(cause: str) -> int:
+    """The inputs not kept for `cause`, as `/metrics.json` reports them."""
+    return sum(counter["value"] for counter in metrics.snapshot()["counters"]
+               if counter["name"] == kept.MISSES_METRIC and counter["labels"] == {"cause": cause})
+
+
+def test_a_slow_target_read_leaves_the_kept_row_without_its_key_within_the_bound(
+        vault: Path, monkeypatch) -> None:
+    """Defect: the kept row's target read ran outside the kept write's bound, so a slow collection
+    read held the busy answer past its time limit."""
+    stopped = []
+
+    def slow_collection_read(*_args, **_kwargs):
+        # A store read checks its allowance between steps (`request_budget.checkpoint`).
+        for _ in range(500):
+            try:
+                request_budget.checkpoint()
+            except request_budget.ReadBudgetExhausted:
+                stopped.append("stopped at its share of the bound")
+                raise
+            time.sleep(0.01)
+        return "collection-a", "row-a"
+
+    monkeypatch.setattr(write_intake_target, "key", slow_collection_read)
+    attempt = replace(_owner_attempt("record_memory", action="append", collection="Ledger",
+                                     item={"title": "Field notes"}, why="first entry"), form="leaf")
+
+    keeping = kept.keep(vault, attempt)
+
+    assert stopped == ["stopped at its share of the bound"]
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        assert conn.execute("SELECT state, target_collection FROM intake WHERE id = ?",
+                            (keeping.intake_id,)).fetchall() == [("kept", None)]
+
+
+def test_a_save_too_large_to_keep_says_so_and_counts_the_miss(vault: Path, monkeypatch) -> None:
+    """Defect: an input over the argument limit was dropped with no count, and the reply did not
+    say that its size was the reason."""
+    monkeypatch.setattr(write_intake, "MAX_ARGUMENT_BYTES", 64)
+    sent = {"collection": "Planning/Roadmap", "item": "Ship the beta " * 8,
+            "why": "agreed at review"}
+    before = _misses("too_large")
+
+    error = _mcp_call(_mcp(monkeypatch), "add_plan_item", sent)["error"]
+
+    assert "Your input was not kept, because it is too large to keep" in error["message"]
+    assert "intake list" not in error["message"]
+    assert _misses("too_large") == before + 1
+    assert _kept_rows(vault) == []
+
+
+def test_a_save_refused_at_a_full_kept_cap_names_the_owner_review_and_counts_the_miss(
+        vault: Path, monkeypatch) -> None:
+    """Defect: a personal install's full cap dropped inputs with no count for the alert, and the
+    owner had no command to find the kept saves that fill it."""
+    monkeypatch.setenv("EXOMEM_KEPT_WRITE_MAX_ROWS", "1")
+    mcp = _mcp(monkeypatch)
+    first = {"collection": "Planning/Roadmap", "item": "Ship the beta", "why": "agreed at review"}
+    second = {**first, "item": "Ship the release"}
+    assert _mcp_call(mcp, "add_plan_item", first)["error"]["kept"]["ref"]
+    before = _misses("scope_rows")
+
+    error = _mcp_call(mcp, "add_plan_item", second)["error"]
+
+    assert error["message"].endswith(
+        "Kept saves are full: the owner can review them, or run `evermatter intake list` on the "
+        "vault's host.")
+    assert _misses("scope_rows") == before + 1
+    assert [row["arguments"] for row in _kept_rows(vault)] == [first]
 
 
 def test_a_store_from_the_previous_release_upgrades_in_place(vault: Path) -> None:

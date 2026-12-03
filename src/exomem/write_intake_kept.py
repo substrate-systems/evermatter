@@ -17,7 +17,6 @@ import json
 import logging
 import os
 import sqlite3
-import threading
 import time
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
@@ -39,8 +38,11 @@ KEPT_STATES = (KEPT, REDEEMING)
 GRACE_SECONDS = 600.0
 #: The kept write's own wait, inside the write budget; a miss answers `kept: unavailable`.
 WRITE_BOUND_SECONDS = 0.2
+#: The target key's read takes at most this share of the kept write's bound, so a slow collection
+#: read leaves the row without its key and never delays the busy answer.
+_KEY_SHARE = 0.5
 #: The charge formula of the kept totals. A store whose totals carry another version is recounted.
-FORMULA_VERSION = 1
+FORMULA_VERSION = 2
 #: The cell totals' key in the kept totals table. No recorded scope takes it: a scope is a JSON array, the legacy
 #: scope "" or the invalid marker (`write_intake_access.recorded_scope`).
 _CELL = "*"
@@ -120,14 +122,16 @@ class Keeping:
     created: bool = False
 
 
-_MISSES_LOCK = threading.Lock()
-#: Events since this process started, for the operator's alert: `unavailable` and each cap.
-MISSES: dict[str, int] = {}
+#: Each input not kept, by its `NotKept` cause, and the time of the last one (`/metrics.json`).
+MISSES_METRIC = "exomem_kept_write_misses_total"
+LAST_MISS_METRIC = "exomem_kept_write_last_miss_unixtime"
 
 
 def _count_miss(cause: str) -> None:
-    with _MISSES_LOCK:
-        MISSES[cause] = MISSES.get(cause, 0) + 1
+    from . import metrics
+
+    metrics.inc_counter(MISSES_METRIC, {"cause": cause})
+    metrics.set_gauge(LAST_MISS_METRIC, int(time.time()))
     if cause == "unavailable":
         log.warning("a refused save's input could not be kept within its bound")
     else:
@@ -144,7 +148,10 @@ def digest(arguments: Any) -> str:
 
 
 def _kept_rows(row: str) -> str:
-    return f"(CASE WHEN {row}.kept_custody = 1 AND {row}.superseded_at IS NULL THEN 1 ELSE 0 END)"
+    # A row holds a place while it keeps an input: a redeem, a settlement or a later save that
+    # closes it drops its arguments, and a row written past a cap never held one.
+    return (f"(CASE WHEN {row}.kept_custody = 1 AND {row}.superseded_at IS NULL "
+            f"AND {row}.arguments IS NOT NULL THEN 1 ELSE 0 END)")
 
 
 def _kept_bytes(row: str) -> str:
@@ -322,9 +329,13 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float = WRITE_BOUND_SECON
     """
     from . import write_intake
 
+    # One bound covers the whole kept write: the target key's read takes at most its share, and the
+    # upsert has what is left.
+    started = time.monotonic()
     if attempt.target is None:
         # Read before any cap can drop the input, so a row written without it still has its key.
-        attempt = replace(attempt, target=_written_key(vault_root, attempt) or ())
+        key_deadline = started + bound * _KEY_SHARE
+        attempt = replace(attempt, target=_written_key(vault_root, attempt, key_deadline) or ())
     encoded = write_intake._json(attempt.arguments) if attempt.keeps_input else None  # noqa: SLF001
     size = len(encoded.encode("utf-8")) if encoded is not None else 0
     if size > write_intake.MAX_ARGUMENT_BYTES:
@@ -337,7 +348,7 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float = WRITE_BOUND_SECON
     limits = limits or Limits.configured()
     try:
         try:
-            return _keep(vault_root, attempt, encoded, size, time.monotonic() + bound, limits)
+            return _keep(vault_root, attempt, encoded, size, started + bound, limits)
         except _NotPrepared:
             # Once in a store's life: creating it or adding the kept schema takes longer than the bound, and
             # failing open there would lose the first refused input of every new store.
@@ -555,8 +566,18 @@ _NOT_KEPT_BECAUSE = {  # nosemgrep: ep-word-dict -- keyed by the closed `NotKept
     "scope_bytes": "this connection's kept saves already fill the space they may use",
     "cell_rows": "this vault already holds as many kept saves as it may",
     "cell_bytes": "this vault's kept saves already fill the space they may use",
-    "too_large": "it is larger than the 4 MiB a kept save may hold",
+    "too_large": "it is too large to keep: a kept save holds at most {limit} MiB",
 }
+
+
+def _because(not_kept: str) -> str:
+    """Why an input was not kept, with the argument limit read from the intake."""
+    from . import write_intake
+
+    mebibytes = write_intake.MAX_ARGUMENT_BYTES // (1024 * 1024)
+    return _NOT_KEPT_BECAUSE[not_kept].format(limit=mebibytes)
+
+
 _RESEND = "Send the save again with the correction."
 _NOT_CONFIRMED_LEAD = "Not confirmed:"
 _FULL_ON_PERSONAL = ("Kept saves are full: the owner can review them, or run `evermatter intake list` on the "
@@ -734,15 +755,19 @@ def _leaf_of(
     return surface.leaf_spelling(route, arguments)
 
 
-def _written_key(vault_root: Path, attempt: Attempt) -> tuple[str, str | None] | None:
+def _written_key(vault_root: Path, attempt: Attempt,
+                 deadline: float) -> tuple[str, str | None] | None:
     """The target key of a row about to be written, read from its arguments as its login reads them.
 
-    Read here, not when the call starts, so a save that commits pays no collection read for it.
+    Read here, not when the call starts, so a save that commits pays no collection read for it. The
+    read stops at `deadline`, as a bounded store read stops (`request_budget.ReadCheckpoint`).
     """
-    from . import commands, write_intake, write_intake_target
+    from . import commands, request_budget, write_intake, write_intake_target
     from .command_surface import resolve_command
     from .governance.principal import request_scope
 
+    budget = request_budget.RequestBudget(seconds=max(0.0, deadline - time.monotonic()))
+    check = request_budget.ReadCheckpoint(budget, bound_store_reads=True)
     try:
         tool = (attempt.surface or {}).get("tool")
         leaf = _leaf_of(attempt.command, attempt.arguments, attempt.form, tool)
@@ -750,8 +775,12 @@ def _written_key(vault_root: Path, attempt: Attempt) -> tuple[str, str | None] |
         custody = None if leaf is None or command is None else commands.save_custody(command, leaf)
         if custody is None:
             return None
-        with request_scope(write_intake.restore_principal(attempt.principal)):
+        with request_scope(write_intake.restore_principal(attempt.principal)), \
+                request_budget.checking(check):
             return write_intake_target.key(vault_root, custody, leaf)
+    except request_budget.ReadBudgetExhausted:
+        log.debug("a kept row's target key was not read within its share of the kept write's bound")
+        return None
     except Exception:  # noqa: BLE001 - a row without a key is kept; only no later save closes it
         log.debug("a kept row's target key could not be read", exc_info=True)
         return None
@@ -1077,7 +1106,7 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
         }
         if keeping.not_kept is not None:
             # Past a cap the row records how the save ended, without its input (`Attempt.ending`).
-            because = _NOT_KEPT_BECAUSE[keeping.not_kept]
+            because = _because(keeping.not_kept)
             error.kept_fate = (  # type: ignore[attr-defined]
                 f"{found} Your input was not kept, because {because}; this save is listed as "
                 f"{ref}.")
@@ -1102,7 +1131,7 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
         error.kept = "not_kept"  # type: ignore[attr-defined]
         full = f" {_FULL_ON_PERSONAL}" if keeping.not_kept != "too_large" and _personal() else ""
         error.kept_fate = (  # type: ignore[attr-defined]
-            f"Your input was not kept, because {_NOT_KEPT_BECAUSE[keeping.not_kept]}. {resend}{full}"
+            f"Your input was not kept, because {_because(keeping.not_kept)}. {resend}{full}"
         )
     error.kept_diagnostics = {"not_kept": keeping.not_kept}  # type: ignore[attr-defined]
 
@@ -1125,5 +1154,7 @@ def _mark_busy(error: BaseException, keeping: Keeping, fill: str | None) -> None
         error.kept_diagnostics = {"not_kept": keeping.not_kept}  # type: ignore[attr-defined]
     else:
         error.kept = "not_kept"  # type: ignore[attr-defined]
-        error.kept_fate = f"Your input was not kept, because {_NOT_KEPT_BECAUSE[keeping.not_kept]}."  # type: ignore[attr-defined]
+        because = _because(keeping.not_kept)
+        fate = f"Your input was not kept, because {because}."
+        error.kept_fate = fate  # type: ignore[attr-defined]
         error.kept_diagnostics = {"not_kept": keeping.not_kept}  # type: ignore[attr-defined]

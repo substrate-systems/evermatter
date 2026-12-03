@@ -11,7 +11,7 @@ import threading
 from pathlib import Path
 
 from test_write_intake import _ledger_declaring_a_status, _record_a_draft_entry, _status_call
-from test_write_no_loss import _command
+from test_write_no_loss import _command, _misses
 
 from exomem import agent_refusal, cli_ops, write_intake
 from exomem import write_intake_kept as kept
@@ -85,7 +85,7 @@ def test_an_input_that_cannot_be_kept_still_says_not_confirmed_and_never_invites
     kept._prepare(vault)  # noqa: SLF001 - the store exists, so the hold below is a held write lock, not a missing store
     keep = kept.keep
     monkeypatch.setattr(kept, "keep", lambda root, attempt: keep(root, attempt, bound=0.3))
-    before = kept.MISSES.get("unavailable", 0)
+    before = _misses("unavailable")
     locked, release = threading.Event(), threading.Event()
 
     def hold() -> None:
@@ -104,7 +104,7 @@ def test_an_input_that_cannot_be_kept_still_says_not_confirmed_and_never_invites
         release.set()
         holder.join(10)
 
-    assert error.kept == "unavailable" and kept.MISSES["unavailable"] == before + 1
+    assert error.kept == "unavailable" and _misses("unavailable") == before + 1
     reply = agent_refusal.reply(
         cli_ops.public_refusal(error), error, command="record_memory", called=leaf, parameters=(), write=True,
         full=False, envelope={},
