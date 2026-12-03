@@ -571,19 +571,6 @@ def test_a_done_stage_lists_at_most_100_left_out_files_and_counts_them_all(vault
     assert [item["path"] for item in left_out["items"]] == sorted(item["path"] for item in left_out["items"])
 
 
-def _spy_on_file_calls(monkeypatch) -> list[str]:
-    """The name of the thread that makes each `file` call."""
-    callers: list[str] = []
-    real = adoption_run.file
-
-    def spy(*args, **kwargs):
-        callers.append(threading.current_thread().name)
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(adoption_run, "file", spy)
-    return callers
-
-
 @pytest.mark.parametrize("proof_only", [False, True], ids=["bearer", "proof-only"])
 def test_a_wake_call_after_the_login_ended_registers_the_stage_under_the_new_login_and_files_nothing_itself(
     vault: Path, cloud_cell, monkeypatch, proof_only: bool,
@@ -611,18 +598,30 @@ def test_a_wake_call_after_the_login_ended_registers_the_stage_under_the_new_log
         monkeypatch.setenv(PROOF_PUBLIC_KEY_ENV, proof_key.decode("ascii"))
     else:
         monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", "t" * 64)
-    callers = _spy_on_file_calls(monkeypatch)
+    resumed_login = principal_module.cloud_owner_principal(CELL, surface="mcp")
+    callers: list[tuple[str, str | None]] = []
+    real_file = adoption_run.file
+
+    def observe_file(*args, **kwargs):
+        callers.append((threading.current_thread().name, principal_module.effective_principal().issuer_family))
+        return real_file(*args, **kwargs)
+
+    monkeypatch.setattr(adoption_run, "file", observe_file)
+    command = write_intake.command_named("adoption_studio")
     import_filing.start(vault)
     try:
         started = time.monotonic()
-        reply = _file_call(vault, import_id, wait=False)
+        with principal_module.request_scope(resumed_login):
+            reply = writer_lease.invoke_command(
+                command, vault, action="file", path=f"_Imports/{import_id}", wait=False)
         answered_in = time.monotonic() - started
         view = _wait_for(vault, import_id, "done")
     finally:
         import_filing.stop(vault)
 
     assert reply["state"] == "working" and reply["needs"] == [] and reply["mutated"] is False
-    assert answered_in < 5 and "MainThread" not in callers and set(callers) == {"exomem-import-filer"}
+    assert answered_in < 5
+    assert set(callers) == {("exomem-import-filer", cloud_owner["issuer_family"])}
     assert view["state"] == "done" and len(_sources(vault)) == len(FILES)
 
 
