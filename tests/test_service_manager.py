@@ -150,6 +150,10 @@ class _Runtime:
         self.events = []
         self.pid = 100
         self.failure = None
+        self.readiness = {}
+
+    async def serving_readiness(self, target):
+        return self.readiness
 
     async def inspect(self, target):
         self.events.append("inspect")
@@ -1685,6 +1689,37 @@ def test_upgrade_keeps_a_ready_standby_while_a_slow_worker_stops(tmp_path):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("readiness", "holds_for"),
+    [
+        ({"matrix_warm": {"state": "running"}}, "embedding matrix"),
+        ({"retrieval": {"repair": {"phase": "building"}}}, "full lexical repair"),
+    ],
+)
+def test_upgrade_keeps_the_old_worker_serving_until_its_warm_finishes(tmp_path, readiness, holds_for):
+    async def scenario():
+        manager, ingress, runtime, target = _standby_supervisor(tmp_path)
+        runtime.readiness = readiness
+
+        result = await manager.upgrade(target)
+
+        assert not result["ok"] and holds_for in result["error"]
+        assert manager.phase == "ready" and runtime.pid == 100
+        assert manager.records.pending() is None
+        assert "stop" not in runtime.events and "detach" not in ingress.events
+        assert ingress.events[-1] == ("resume", None)
+        assert "discard-standby" in runtime.events
+
+        # Older workers omit the matrix field. A targeted repair can continue.
+        runtime.readiness = {"retrieval": {"repair": {"phase": "targeted"}}}
+        result = await manager.upgrade(target)
+
+        assert result["ok"], result
+        assert runtime.pid == 200 and manager.phase == "ready"
+
+    asyncio.run(scenario())
+
+
 def test_an_owned_forward_over_the_stop_allowance_blocks_migration_and_promotion(tmp_path):
     """A live callback must retain recovery state instead of allowing a replacement to own its state."""
     async def scenario():
@@ -1714,7 +1749,9 @@ def test_an_owned_forward_over_the_stop_allowance_blocks_migration_and_promotion
             # the status names the step to fix before resuming.
             assert result["handoff"]["standby"] == "retained"
             assert "discard-standby" not in runtime.events
-            assert manager.status()["pending"]["failed_step"] == "stopping"
+            for record in (result["handoff"], manager.status()["pending"]):
+                assert record["failed_step"] == "stopping"
+                assert record["error_kind"] == "TimeoutError"
             release.set()
             await asyncio.to_thread(worker.join)
             resumed = await manager.upgrade(None, resume=True)

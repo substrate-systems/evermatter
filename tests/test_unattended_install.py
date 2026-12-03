@@ -746,17 +746,32 @@ def test_an_unconfigured_backup_stops_nothing(tmp_path: Path) -> None:
     assert "not configured" in world.report()["detail"]
 
 
-def test_the_backup_runs_with_the_services_own_settings_not_the_operators_shell(tmp_path: Path) -> None:
-    """The unit, not the shell, says which vault and which backup config the service uses. Fails when a backup
-    covers another vault, or reports "not configured" because the shell lacks the unit's settings."""
+def test_the_backup_prefers_the_services_own_settings(tmp_path: Path) -> None:
     require_posix_executable_scripts()
     world = _world(tmp_path)
-    result = world.run("--unattended", env={"EXOMEM_VAULT_PATH": "/operator/shell/vault", "EVERMATTER_STATE_ROOT": "/operator/shell/state"})
+    result = world.run("--unattended", env={
+        "EXOMEM_VAULT_PATH": "/operator/shell/vault",
+        "EVERMATTER_STATE_ROOT": "/operator/shell/state",
+        "EXOMEM_VAULT_BACKUP_CONFIG": "/operator/shell/backup.toml",
+    })
 
     assert result.returncode == 0, result.stderr + result.stdout
     runs = world.lines("backup run")
     assert runs == [
         f"backup run vault={tmp_path / 'vault'} state={tmp_path / 'state'} config={tmp_path / 'backup.toml'}"
+    ]
+
+
+def test_the_invoking_shell_can_supply_a_missing_service_backup_config(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path, backup_configured=False)
+    config = tmp_path / "invocation backup.toml"
+
+    result = world.run("--unattended", env={"EVERMATTER_VAULT_BACKUP_CONFIG": str(config)})
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert world.lines("backup run") == [
+        f"backup run vault={tmp_path / 'vault'} state={tmp_path / 'state'} config={config}"
     ]
 
 
@@ -771,6 +786,9 @@ def test_the_throwaway_venv_of_the_offline_proof_is_deleted(tmp_path: Path) -> N
     assert venv_calls, "the offline proof builds a real throwaway venv"
     assert str(world.runtime / "unattended.") in venv_calls[0]
     assert not list(world.runtime.glob("unattended.*"))
+    next_step = world.report()["next_step"]
+    assert f"uv pip freeze --python {world.config['launcher_python']} > freeze.txt" in next_step
+    assert "uv pip install --python rollback-proof/bin/python -r freeze.txt while online" in next_step
 
 
 # --- The trigger: a newer release whose supervisor modules differ -------------------------------------------------
@@ -1274,7 +1292,14 @@ def test_the_shell_names_only_repair_phases_that_readiness_reports() -> None:
         check=True,
     )
 
-    assert named.stdout.split() and set(named.stdout.split()) <= runtime_readiness._LEXICAL_REPAIR_PHASES
+    from exomem.service_manager import _serving_warm_hold
+
+    phases = runtime_readiness._LEXICAL_REPAIR_PHASES
+    supervisor_allows = {
+        phase for phase in phases
+        if _serving_warm_hold({"retrieval": {"repair": {"phase": phase}}}) is None
+    }
+    assert supervisor_allows and set(named.stdout.split()) == supervisor_allows
 
 
 def test_the_shell_names_the_report_file_as_the_reader_does() -> None:

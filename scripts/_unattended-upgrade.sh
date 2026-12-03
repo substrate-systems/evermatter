@@ -99,14 +99,15 @@ unattended_refuse_after_stop() {
 # --collect, so a failed run stays a failed unit until the next run resets it. No --pipe, so a caller that
 # ends leaves the run going.
 unattended_in_transient_unit() {
-    local unit name state empty=0 setenv=() outcome
+    local unit name state empty=0 setenv=() outcome backup_config
     unit="$(unattended_unit_name)"
     command -v systemd-run >/dev/null 2>&1 || die "systemd-run not found; the unattended install needs a systemd user manager"
     if systemctl --user is-active --quiet "$unit"; then
         die "an unattended install is already running as $unit; follow it with: journalctl --user -u $unit -f"
     fi
     systemctl --user reset-failed "$unit" 2>/dev/null || true
-    setenv=(--setenv="EXOMEM_UNATTENDED_RUN=$SERVICE_ID")
+    backup_config="$(exomem_process_setting EXOMEM_VAULT_BACKUP_CONFIG)"
+    setenv=(--setenv="EXOMEM_UNATTENDED_RUN=$SERVICE_ID" --setenv="EXOMEM_VAULT_BACKUP_CONFIG=$backup_config")
     # The user manager's environment is not this shell's. Forward what the run reads from it.
     for name in PATH HOME XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR \
         XDG_BIN_HOME UV_CACHE_DIR UV_INDEX_URL UV_EXTRA_INDEX_URL UV_TOOL_DIR UV_TOOL_BIN_DIR \
@@ -264,14 +265,17 @@ unattended_triggers() {
     UNATT_TRIGGERS="${triggers[*]:-}"
 }
 
-# D4: back up, and prove the backup, under the active worker's interpreter and the unit's own settings.
+# D4: use the active worker's interpreter and the unit's vault and state settings.
 unattended_backup() {
     local config started result
     unattended_step precondition:backup
     config="$(exomem_unit_env_value "$UNIT_FILE" EXOMEM_VAULT_BACKUP_CONFIG "$VENV_PYTHON")" || config=""
+    if [[ -z "$config" ]]; then
+        config="$(exomem_process_setting EXOMEM_VAULT_BACKUP_CONFIG)"
+    fi
     [[ -n "$config" ]] || unattended_die unchanged \
-        "configure the vault backup in the service environment (docs/personal-vault-backup.md), then run bash scripts/upgrade.sh --unattended again" \
-        "the vault backup is not configured: EXOMEM_VAULT_BACKUP_CONFIG is empty in the service environment"
+        "provide EXOMEM_VAULT_BACKUP_CONFIG in the service or invoking environment, then run bash scripts/upgrade.sh --unattended again" \
+        "the vault backup is not configured: EXOMEM_VAULT_BACKUP_CONFIG is empty in both environments"
     started="$(date +%s)"
     (
         exomem_export_setting EXOMEM_VAULT_PATH "$VAULT"
@@ -320,7 +324,7 @@ unattended_quiet() {
 
 # D3: every precondition of the stop. A failed one stops nothing.
 unattended_preconditions() {
-    local main_pid listeners repair body freeze
+    local main_pid listeners repair body freeze launcher_python
     unattended_step precondition:supervisor_ready
     [[ "$(json_get "$STATUS" 't = s.get("transition"); print("ready" if s.get("phase") == "ready" and s.get("pending") is None and (t is None or (s.get("last_transition") or {}).get("transition") == t) else "not ready")')" == "ready" ]] \
         || unattended_die unchanged "read the transition with: $VENV_PYTHON -m exomem.service_upgrade --runtime-dir $RUNTIME_DIR --status" \
@@ -369,12 +373,13 @@ unattended_preconditions() {
     # install into a throwaway venv proves that the local cache can rebuild the launcher if the install fails.
     unattended_step precondition:offline_rollback_install
     freeze="$UNATT_SCRATCH/launcher-freeze.txt"
+    printf -v launcher_python '%q' "$VENV_PYTHON"
     UNATT_ROLLBACK_VERSION="$(exomem_installed_version "$VENV_PYTHON" || true)"
     { [[ -n "$UNATT_ROLLBACK_VERSION" ]] \
         && uv pip freeze --python "$VENV_PYTHON" >"$freeze" 2>/dev/null \
         && uv venv --python "$VENV_PYTHON" "$UNATT_SCRATCH/rollback-proof" >/dev/null 2>&1 \
         && uv pip install --offline --python "$UNATT_SCRATCH/rollback-proof/bin/python" -r "$freeze" >/dev/null 2>&1; } \
-        || unattended_die unchanged "fill the uv cache with the launcher's packages (run the previous release's install while online), then run again" \
+        || unattended_die unchanged "in an empty directory, freeze with uv pip freeze --python $launcher_python > freeze.txt, create a venv with uv venv --python $launcher_python rollback-proof, then run uv pip install --python rollback-proof/bin/python -r freeze.txt while online and retry the upgrade" \
             "the launcher's package set does not install offline from the uv cache"
     rm -rf -- "$UNATT_SCRATCH/rollback-proof"
 

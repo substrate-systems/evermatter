@@ -199,6 +199,9 @@ class Handoff(Launcher):
         self.serving = False
         await super().stop(timeout)
 
+    async def serving_readiness(self, target):
+        return {"status": "ready"}
+
     async def start_standby(self, target, timeout):
         # What the standby process runs as the last step of its warm, beside the serving worker,
         # in the environment the launcher gives it.

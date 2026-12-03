@@ -338,6 +338,16 @@ def _recognized_reason(value: str | None) -> str | None:
     return UNRECOGNIZED_REASON
 
 
+def _serving_warm_hold(payload: dict[str, Any]) -> str | None:
+    if (payload.get("matrix_warm") or {}).get("state") == "running":
+        return "the serving worker is still warming its embedding matrix"
+    repair = ((payload.get("retrieval") or {}).get("repair") or {}).get("phase")
+    # Keep these readiness phases in step with unattended_full_repair in scripts/_unattended-upgrade.sh.
+    if repair and repair not in {"idle", "targeted"}:
+        return "the serving worker is running a full lexical repair"
+    return None
+
+
 def unready_reason(payload: Any) -> str | None:
     """Name what an unready worker last reported waiting on, or ``None``.
 
@@ -870,7 +880,7 @@ class Supervisor:
                         "ok": False,
                         "error": "could not record the transition; current worker is still serving",
                     }
-            compatibility_refused = False
+            refusal_before_stop = None
             cutover_started = False
             # A standby offered promotion may already own state; before that it owns nothing.
             promoting = False
@@ -880,6 +890,14 @@ class Supervisor:
                 # The separate readiness budget starts after the stop and offline preparation.
                 cutover = Deadline(deadline.remaining(CUTOVER_SECONDS))
                 async with asyncio.timeout(cutover.remaining(CUTOVER_SECONDS)):
+                    if not resume:
+                        serving = self.records.active() or self.initial_target
+                        async with asyncio.timeout(cutover.remaining(2)):
+                            readiness = await self.runtime.serving_readiness(serving)
+                        warm_hold = _serving_warm_hold(readiness)
+                        if warm_hold is not None:
+                            refusal_before_stop = f"{warm_hold}; current worker is still serving; try again once it finishes"
+                            raise RuntimeError(refusal_before_stop)
                     cutover_started = True
                     await self.ingress.detach_streams()
                     # Enrollment may have changed during standby warming or
@@ -895,7 +913,7 @@ class Supervisor:
                         else:
                             migrate, reason = self._migration_declared(target)
                     except Exception:  # noqa: BLE001 - pre-stop refusal keeps the serving worker
-                        compatibility_refused = True
+                        refusal_before_stop = "candidate state compatibility changed; refused before stop"
                         raise
                     # Resume always repeats the stop proof, including a timed-out
                     # migrator or failed candidate retained by this supervisor.
@@ -995,8 +1013,8 @@ class Supervisor:
             # case -- it cancels the transition task, makes ingress
             # unavailable, discards the standby and stops the worker -- and
             # writing a `failed` record here would misreport a shutdown as one.
-            except Exception:  # noqa: BLE001 - every post-stop failure must retain recovery state
-                if compatibility_refused or (not resume and not cutover_started):
+            except Exception as error:  # noqa: BLE001 - every post-stop failure must retain recovery state
+                if refusal_before_stop or (not resume and not cutover_started):
                     # Before detachment starts, failure leaves the serving worker untouched.
                     # Leave the cutover timeout before cleanup; a slow discard
                     # must not turn a pre-stop refusal into worker downtime.
@@ -1011,9 +1029,8 @@ class Supervisor:
                     return {
                         "ok": False,
                         "error": (
-                            "candidate state compatibility changed; refused before stop"
-                            if compatibility_refused
-                            else "upgrade failed before stream detachment; current worker is still serving"
+                            refusal_before_stop
+                            or "upgrade failed before stream detachment; current worker is still serving"
                         ),
                     }
                 self.phase = "recovery-required"
@@ -1024,6 +1041,8 @@ class Supervisor:
                 failed_step = "collections-rerun" if rerunning else pending.get("phase")
                 if failed_step == "failed":
                     failed_step = pending.get("failed_step")
+                error_kind = _recognized_reason(type(error).__name__)
+                handoff.update(failed_step=failed_step, error_kind=error_kind)
                 if (
                     standby is not None
                     and not promoting
@@ -1058,10 +1077,9 @@ class Supervisor:
                 waiting = getattr(self.runtime, "replacement_waiting", None)
                 if waiting:
                     handoff["replacement_waiting"] = waiting
-                # Error text from subprocesses can contain configuration or
-                # vault content. Retain phase and identity, not arbitrary text.
+                # Error text from subprocesses can contain configuration or vault content.
                 self.records.phase(
-                    "failed", worker_pid=self.runtime.pid, failed_step=failed_step
+                    "failed", worker_pid=self.runtime.pid, failed_step=failed_step, error_kind=error_kind
                 )
                 try:
                     await self.runtime.stop(timeout=5)
@@ -2133,6 +2151,9 @@ class WorkerRuntime:
             return {}
         payload = ready.json()
         return payload if isinstance(payload, dict) else {}
+
+    async def serving_readiness(self, target: dict[str, Any]) -> dict[str, Any]:
+        return await self._probe(self.client, target)
 
     def _verified_for(self, target: dict[str, Any]):
         """The verified probe of exactly this target, or None."""
