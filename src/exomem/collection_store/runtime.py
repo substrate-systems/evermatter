@@ -1529,12 +1529,13 @@ def on_store_thread(vault_root) -> bool:
 
 
 def drains(vault_root) -> bool:
-    """Whether a store thread in this process derives ``vault_root``'s rows at once: it runs, its
-    store is open, its lease is not idle-released, and it is deriving or between turns that derive first. It
-    derives at the start of a turn, before it takes a queued request, so while it runs a request, a unit or a
-    tick, or serves the queue ahead of a cut slice's next one, the rows cannot arrive within a read's wait.
-    A read waits for them only when the thread derives at once (``vault_store.read.request_snapshot``);
-    otherwise it answers at once from its snapshot and says what lags. It takes no lock but the queue's."""
+    """Whether a store thread in this process derives ``vault_root``'s rows soon: it runs, its
+    store is open, its lease is not idle-released, and it is deriving, between turns that derive
+    first, or running a request, after which its next turn derives. While it runs a unit or a tick,
+    or serves the queue ahead of a cut slice's next one, the rows cannot arrive within a read's wait
+    (``StoreServer.derives_soon``). A read waits for them only when the thread derives soon
+    (``vault_store.read.request_snapshot``); otherwise it answers at once from its snapshot and says
+    what lags. It takes no lock but the queue's."""
     server = _SERVERS.get(Path(vault_root).resolve())
     return (
         server is not None
@@ -1542,7 +1543,7 @@ def drains(vault_root) -> bool:
         and server.runtime is not None
         and not server._stopping()
         and not server._idle_released()
-        and server.derives_at_once()
+        and server.derives_soon()
     )
 
 
@@ -1668,7 +1669,8 @@ class StoreServer:
         self.session = self.runtime = None
         self.refusal = ("COLLECTION_STORE_UNAVAILABLE", "the collection store is opening")
         self._stack = None
-        self._request_active = False
+        # The request that this thread runs. A record request runs on a worker of its own instead.
+        self._running = None
         self._maintenance_running = False
         self._deriving = False  # the thread is inside `_derive_owed`, which also counts as maintenance running
         self._retry_at = 0.0
@@ -2706,24 +2708,27 @@ class StoreServer:
         """The retryable refusal of a read that did not finish within its completion deadline."""
         return self._busy_refusal("the collection store did not finish this read within its completion deadline")
 
-    def derives_at_once(self):
-        """Whether the thread derives owed rows before it starts anything that would outlast a read's wait.
+    def derives_soon(self):
+        """Whether the thread derives owed rows before it starts work that outlasts a read's wait.
 
-        True while it derives (`_derive_owed`) and between turns, where a turn derives first and takes the queue
-        after. False while it runs a request, a unit or a tick, and between two turns that serve the queue first
-        (`_serves_queue_first`): the derivation then comes after the queued requests, which a read cannot outwait.
+        True while it derives (`_derive_owed`), between turns, and while it runs a request: a turn
+        derives first and takes the queue after, and the next turn starts when the request ends.
+        False while it runs a unit or a tick, which can outlast the read's wait, and between two
+        turns that serve the queue first (`_serves_queue_first`): the derivation then comes after
+        the queued requests, which a read cannot outwait.
         """
         with self._condition:
             if self._deriving:
                 return True
-            return not (self._request_active or self._maintenance_running or self._serves_queue_first())
+            unit = self._running is not None and self._running.execution == "unit"
+            return not (unit or self._maintenance_running or self._serves_queue_first())
 
     def _serves_queue_first(self):
         """Whether the next turn takes the queued requests before it derives the rows that are owed.
 
         A slice that its deadline cut leaves the queue to be served first, until a slice's worth of serving has
         passed since it ended. A slice that finished the queue yields to nothing. `_derive_owed` and
-        `derives_at_once` both read this, so a read never waits for a turn that skips derivation.
+        `derives_soon` both read this, so a read never waits for a turn that skips derivation.
         """
         from ..vault_store import derivation
 
@@ -3182,7 +3187,7 @@ class StoreServer:
                 request.taken = True
                 if request.checkpoint is not None:
                     request.checkpoint.take()
-                self._request_active = request.execution != "record"
+                self._running = None if request.execution == "record" else request
                 self._condition.notify_all()
                 return request
             return None
@@ -3308,7 +3313,7 @@ class StoreServer:
                 request.result = StoreUnitOutcome(request.result, request.error, committed)
                 request.error = None
             with self._condition:
-                self._request_active = False
+                self._running = None
                 request.done.set()
 
     @contextmanager

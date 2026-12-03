@@ -621,7 +621,8 @@ def test_a_read_beside_a_unit_on_the_store_thread_answers_at_once_and_says_the_r
         stalled.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
         saved = call(stored, "remember", **QUOKKA, response_detail="full")["diagnostics"]["leaf_result"]
         call(stored, "manage_memory_file", operation="move", old_path=ALPHA, new_path=archived)
-        unit = threading.Thread(target=lambda: server.call(occupy, wake_maintenance=False))
+        unit = threading.Thread(
+            target=lambda: server.call_store_unit(occupy, wake_maintenance=False))
         unit.start()
         try:
             assert entered.wait(5)
@@ -639,6 +640,40 @@ def test_a_read_beside_a_unit_on_the_store_thread_answers_at_once_and_says_the_r
     assert saved["path"] not in [hit["path"] for hit in found["hits"]]
     assert "not yet in the search" in found["notice"]
     assert read.DERIVED_BEHIND in str(refused.value), refused.value
+
+
+def test_a_search_right_after_a_save_finds_the_page_once_another_request_ends(
+    stored, service, monkeypatch
+):
+    """Defect: a search right after a save answered at once without the saved page while another
+    request held the store thread, though the thread derives the page as soon as that request
+    ends. The bounded wait for an acknowledged save's rows holds while a request runs (design
+    D10)."""
+    server = runtime._SERVERS[stored.resolve()]
+    entered, release = threading.Event(), threading.Event()
+
+    def occupy():
+        entered.set()
+        release.wait(30)
+
+    with monkeypatch.context() as stalled:
+        stalled.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
+        saved = call(stored, "remember", **QUOKKA, response_detail="full")
+        saved = saved["diagnostics"]["leaf_result"]
+        request = threading.Thread(target=lambda: server.call(occupy, wake_maintenance=False))
+        request.start()
+        assert entered.wait(5)
+    derivation.owe(stored.resolve())  # only the store thread's next turn derives the saved page
+    ending = threading.Timer(0.3, release.set)
+    ending.start()
+    try:
+        found = call(stored, "ask_memory", query="quokka population")
+    finally:
+        release.set()
+        ending.join()
+        request.join(10)
+
+    assert saved["path"] in [hit["path"] for hit in found["hits"]]
 
 
 @contextmanager

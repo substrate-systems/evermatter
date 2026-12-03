@@ -804,12 +804,28 @@ def test_a_store_read_that_outlasts_its_acceptance_still_takes_a_briefly_held_le
         assert server.read_beside(body, initial=None, progress=False, borrow=False) == "answered"
 
 
-def test_a_reader_waits_for_derivation_only_while_the_store_thread_is_between_turns(service):
-    """Only the store thread derives, at the start of a turn, so a wait while it runs a unit cannot end early."""
+def test_a_reader_waits_for_derivation_beside_a_request_and_never_beside_a_unit(service):
+    """Only the store thread derives, at the start of a turn. A request ends into the next turn,
+    but a unit can outlast a read's wait, so a wait for rows beside a unit could not end early
+    (design D10)."""
     root, server = service.root, runtime._server(service.root)
+    entered, release = threading.Event(), threading.Event()
+
+    def occupy():
+        entered.set()
+        assert release.wait(30)
+
     _until(lambda: runtime.drains(root))
     with store_thread_held(server):
-        assert not runtime.drains(root)
+        assert runtime.drains(root)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        unit = worker.submit(server.call_store_unit, occupy, wake_maintenance=False)
+        assert entered.wait(5)
+        try:
+            assert not runtime.drains(root)
+        finally:
+            release.set()
+            unit.result(timeout=15)
     _until(lambda: runtime.drains(root))
 
 
