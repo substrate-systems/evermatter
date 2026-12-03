@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -525,17 +526,24 @@ def _unit_name(unit: str) -> str:
     return unit if unit.endswith(".service") else f"{unit}.service"
 
 
-def _request_unit_stop(unit: str) -> bool:
-    """Return False only when systemd explicitly rejected the transaction."""
+def _stop_bus_command() -> list[str]:
+    executable = shutil.which("dbus-send")
+    if executable is None:
+        raise ValueError("dbus-send is required for a protected stop")
     bus = os.environ.get("DBUS_SESSION_BUS_ADDRESS")
     if not bus:
         runtime = os.environ.get("XDG_RUNTIME_DIR")
         if not runtime:
             raise ValueError("the user bus address is unavailable")
         bus = f"unix:path={runtime}/bus"
+    return [executable, f"--bus={bus}"]
+
+
+def _request_unit_stop(unit: str) -> bool:
+    """Return False only when systemd explicitly rejected the transaction."""
     result = subprocess.run(
         [
-            "dbus-send", f"--bus={bus}", "--print-reply=literal", "--reply-timeout=5000",
+            *_stop_bus_command(), "--print-reply=literal", "--reply-timeout=5000",
             f"--dest={_SYSTEMD}", "/org/freedesktop/systemd1", f"{_SYSTEMD}.Manager.StopUnit",
             f"string:{_unit_name(unit)}", "string:fail",
         ],
@@ -619,6 +627,7 @@ def install_grace_helper(directory: Path, unit: str, unit_file: Path, python: Pa
     unit_name = _unit_name(unit)
     if any(not path.is_absolute() for path in (directory, unit_file, python)) or unit_file.name != unit_name:
         raise ValueError("the selected unit does not match the managed definition")
+    _stop_bus_command()
     open_fd, _ = _pidfd_functions()
     pidfd = open_fd(os.getpid())
     os.close(pidfd)

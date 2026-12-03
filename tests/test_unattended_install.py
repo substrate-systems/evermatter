@@ -243,7 +243,8 @@ def launcher_or_active(which, args):
     if args[:1] == ["-I"] and args[1].endswith("managed_stop.py"):
         action, *values = args[2:]
         if action == "capability":
-            print("supported" if which == "active" and CONFIG.get("protected_stop") else "legacy")
+            protected = not CONFIG.get("legacy_launcher") if which == "launcher" else CONFIG.get("protected_stop")
+            print("supported" if protected else "legacy")
             return 0
         if action == "binding-digest":
             print("test-binding")

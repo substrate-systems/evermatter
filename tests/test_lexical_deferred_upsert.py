@@ -46,8 +46,9 @@ def live_catalogue(tmp_path: Path):
     lexstore.clear_stores()
 
 
+@pytest.mark.parametrize("recovery_ticks", [True, False], ids=["retry", "shutdown"])
 def test_catalogue_reproves_a_targeted_repair_deferred_by_a_managed_stop(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_catalogue,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_catalogue, recovery_ticks: bool,
 ) -> None:
     from exomem import managed_stop
 
@@ -70,8 +71,12 @@ def test_catalogue_reproves_a_targeted_repair_deferred_by_a_managed_stop(
         key = tmp_path.resolve()
         record = lexstore._managed_repair_record(key)
         assert not record.exists()
-        assert lexstore.retry_pending_repair(key)
+        if recovery_ticks:
+            assert lexstore.retry_pending_repair(key)
+        else:
+            lexstore.preserve_pending_managed_repair(key)
         assert record.is_file()
+        assert lexstore.repair_progress(tmp_path) is None
         with lexstore._REPAIRS_LOCK:
             assert key not in lexstore._REPAIRS_IN_FLIGHT
             lexstore._DEFERRED_UPSERTS.pop(key)

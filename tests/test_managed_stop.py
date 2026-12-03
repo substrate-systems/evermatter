@@ -98,6 +98,20 @@ def test_an_abandoned_prepared_intent_cannot_stop_work(tmp_path: Path) -> None:
     permit.close()
 
 
+def test_a_missing_dispatch_client_prevents_installing_the_stop_helper(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(managed_stop.shutil, "which", lambda name: None)
+    unit_file = tmp_path / "example.service"
+    unit_file.write_text("[Service]\nExecStart=/bin/true\n")
+    managed = tmp_path / "managed"
+    managed.mkdir()
+
+    with pytest.raises(ValueError, match="dbus-send"):
+        managed_stop.install_grace_helper(managed, "example", unit_file, Path(sys.executable))
+
+    assert not list(managed.iterdir())
+    assert not unit_file.with_name("example.service.d").exists()
+
+
 @pytest.mark.skipif(
     os.environ.get("EXOMEM_RUN_MANAGED_SYSTEMD_TESTS") != "1",
     reason="Explicit isolated systemd user-unit integration run",

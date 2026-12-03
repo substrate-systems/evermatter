@@ -483,7 +483,7 @@ class LocalRuntimeActivation:
 
     def _stop_background_workers(self) -> None:
         """Stop workers already owned by this activation during shutdown."""
-        from . import import_filing, maintenance_jobs, working_set_runtime, write_intake
+        from . import import_filing, lexstore, maintenance_jobs, working_set_runtime, write_intake
 
         # First, so no queued save starts a replay while the workers below stop; a replay in
         # flight is claimed by this process and re-claimed after the restart.
@@ -497,6 +497,7 @@ class LocalRuntimeActivation:
         with self._lock:
             # The retry lock prevents any later repair scheduling after stop.
             self._catalogue_stop.set()
+            lexstore.wake_managed_repair_recovery()
         if self.graph_drain is not None:
             from . import graph_drain
 
@@ -544,6 +545,7 @@ class LocalRuntimeActivation:
                 if label == "semantic drain":
                     semantic_failure = error
                 log.warning("%s runtime shutdown failed", label, exc_info=True)
+        lexstore.preserve_pending_managed_repair(self.vault_root)
         from . import dreamer
 
         # Hosting covers a worker the setting started after this activation.
@@ -744,7 +746,7 @@ class LocalRuntimeActivation:
 
         backoff = CATALOGUE_RECOVERY_FIRST_BACKOFF_SECONDS
         restored_stop_repair = False
-        while not self._catalogue_stop.wait(backoff):
+        while lexstore.wait_for_repair_request(self._catalogue_stop, backoff):
             with self._lock:
                 if self._shutdown.is_set() or self._catalogue_stop.is_set():
                     return
