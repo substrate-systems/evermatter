@@ -437,19 +437,20 @@ def drop(conn: sqlite3.Connection, intake_id: str) -> tuple[str, ...]:
     return ids
 
 
-def _states(file_states: str | None) -> list[Mapping[str, Any]]:
+def states(file_states: str | None) -> list[Mapping[str, Any]]:
+    """A row's `file_states`, read leniently: a value it cannot read names no file."""
     try:
-        states = json.loads(file_states) if file_states else []
+        values = json.loads(file_states) if file_states else []
     except ValueError:
         return []
-    if not isinstance(states, list):
+    if not isinstance(values, list):
         return []
-    return [state for state in states if isinstance(state, Mapping)]
+    return [value for value in values if isinstance(value, Mapping)]
 
 
 def pinned_ids(file_states: str | None) -> tuple[str, ...]:
     return tuple(
-        str(state["pin"]) for state in _states(file_states)
+        str(state["pin"]) for state in states(file_states)
         if state.get("state") == "pinned" and state.get("pin")
     )
 
@@ -457,7 +458,7 @@ def pinned_ids(file_states: str | None) -> tuple[str, ...]:
 def saved_before(file_states: str | None) -> list[dict[str, Any]]:
     """The files of a partly saved row that its first attempt stored, as receipts name them."""
     return [{key: value for key, value in state.items() if key != "state"}
-            for state in _states(file_states) if state.get("state") == "stored"]
+            for state in states(file_states) if state.get("state") == "stored"]
 
 
 def release(vault_root: Path, ids: Iterable[str]) -> None:
@@ -471,3 +472,74 @@ def release(vault_root: Path, ids: Iterable[str]) -> None:
         return
     for pin_id in ids:
         private_state.remove(store / f"{pin_id}.bin", store / f"{pin_id}.json")
+
+
+# --------------------------------------------------------------------------- links never staged
+
+#: The state of a file whose link its row dropped at the grace end: its bytes were never staged.
+LINK_DROPPED = "link_dropped"
+
+
+def _fetched_link(value: Any) -> bool:
+    """A file reference that the call would fetch: neither a held upload nor a pinned file."""
+    from .held_uploads import is_held_reference
+
+    return isinstance(value, str) and not is_held_reference(value) and not is_handle(value)
+
+
+def names_link(arguments: Any) -> bool:
+    """Whether a kept row's stored call names a file by a link that it would fetch.
+
+    A staged file is pinned by then, so such a link's bytes were never staged.
+    """
+    if isinstance(arguments, Mapping):
+        return _fetched_link(arguments.get(_REFERENCE)) or any(
+            names_link(value) for value in arguments.values())
+    if isinstance(arguments, list):
+        return any(names_link(value) for value in arguments)
+    return False
+
+
+def without_links(arguments: Any) -> tuple[Any, list[dict[str, Any]]]:
+    """`arguments` with each fetched link removed from its file, and each such file's state."""
+    dropped: list[dict[str, Any]] = []
+
+    def walk(value: Any) -> Any:
+        if isinstance(value, Mapping):
+            if _fetched_link(value.get(_REFERENCE)):
+                dropped.append({"state": LINK_DROPPED, **{
+                    key: value[key] for key in (_FILE_ID, "file_name") if key in value}})
+                return {key: child for key, child in value.items() if key != _REFERENCE}
+            return {key: walk(child) for key, child in value.items()}
+        if isinstance(value, list):
+            return [walk(child) for child in value]
+        return value
+
+    return walk(arguments), dropped
+
+
+def unattached(arguments: Any, file_states: str | None) -> tuple[list[str], list[Any]]:
+    """The files whose link the row dropped and that `arguments` still send without one, by name,
+    and every file handle that `arguments` send, as a redeem's `overrides` would repeat them."""
+    dropped = {str(state.get(_FILE_ID)): state for state in states(file_states)
+               if state.get("state") == LINK_DROPPED}
+    missing: list[str] = []
+    handles: list[Any] = []
+
+    def walk(value: Any) -> None:
+        if isinstance(value, Mapping):
+            if _FILE_ID in value:
+                handles.append(value)
+            state = dropped.get(str(value.get(_FILE_ID)))
+            if state is not None and _REFERENCE not in value:
+                missing.append(str(state.get("file_name") or value.get(_FILE_ID)))
+                return
+            for child in value.values():
+                walk(child)
+        elif isinstance(value, list):
+            for child in value:
+                walk(child)
+
+    if dropped:
+        walk(arguments)
+    return missing, handles

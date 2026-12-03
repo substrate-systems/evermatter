@@ -32,7 +32,9 @@ from exomem import (
     private_state,
     upload_handoff,
     write_intake,
+    write_intake_kept,
     write_intake_pins,
+    write_intake_sweep,
 )
 from exomem.cli_ops import OpError
 from exomem.governance.principal import local_owner_principal
@@ -261,3 +263,51 @@ def test_a_capture_busy_after_some_files_keeps_the_rest_and_its_redeem_sends_onl
     assert [(vault / file["path"]).read_bytes() for file in saved["saved_before"]] == [
         _PHOTO + bytes([0]), _PHOTO + bytes([1]),
     ]
+
+
+def _after_the_grace(monkeypatch) -> None:
+    later = time.time() + write_intake_kept.GRACE_SECONDS + 1
+    monkeypatch.setattr(write_intake_kept, "_now", lambda: later)
+
+
+def test_a_kept_link_never_fetched_goes_at_the_grace_end_and_its_redeem_asks_for_the_file(
+    vault: Path, managers, monkeypatch
+) -> None:
+    """Defect: a kept row held a signed link for good, and its redeem fetched it long after the
+    link had expired."""
+    link = {"file_id": "att-1", "download_url": "https://files.invalid/card.png?signature=s1",
+            "file_name": "card.png"}
+    # Refused before anything is fetched: the archive form is not one the call takes.
+    sent = {"scope": "Clinic", "category": "Appointments", "files": [link], "archive": "tar"}
+    with pytest.raises(OpError) as refused:
+        _send(_command("preserve_artifacts"), vault, sent, principal=_OWNER)
+    ref = refused.value.kept["ref"]
+    write_intake_sweep.sweep(vault)
+    assert "files.invalid" in _kept_row(vault, ref)["arguments"]
+
+    _after_the_grace(monkeypatch)
+    write_intake_sweep.sweep(vault)
+    redeem = {"ref": ref, "action": "redeem-save", "overrides": {"archive": None}}
+    with pytest.raises(OpError) as asked:
+        _send(_command("triage_memory"), vault, redeem, principal=_OWNER)
+
+    assert "files.invalid" not in _kept_row(vault, ref)["arguments"]
+    assert asked.value.code == "KEPT_FILE_LINK_DROPPED"
+    assert "card.png" in asked.value.message
+    assert _kept_row(vault, ref)["state"] == "kept"
+
+
+def test_a_kept_file_that_was_staged_stays_pinned_past_the_grace_end(
+    vault: Path, managers, monkeypatch
+) -> None:
+    """Defect: the grace-end drop would take a staged file's handle with the links."""
+    _writer, holder = managers
+    with _local_session("session-a"):
+        ref = _kept_evidence_save(vault, holder, monkeypatch, _held_photo(vault)["file"])
+    before = _kept_row(vault, ref)["arguments"]
+
+    _after_the_grace(monkeypatch)
+    write_intake_sweep.sweep(vault)
+
+    assert _kept_row(vault, ref)["arguments"] == before
+    assert len(_pinned_files(vault)) == 1

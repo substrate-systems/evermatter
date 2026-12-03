@@ -74,6 +74,8 @@ _COLUMNS = (
     ("redeem_fill", "TEXT"),
     # The decision an agent prepared for the person to confirm (`write_intake_settle`).
     ("prepared_decision", "TEXT"),
+    # When the row's grace ends for a link that it names and never staged (`drop_links`).
+    ("links_until", "REAL"),
 )
 #: The index of the claim an open receipt names, on the column that only such a receipt adds.
 REPLAY_KEY_INDEX = ("CREATE INDEX IF NOT EXISTS intake_replay_key ON intake(replay_key) "
@@ -225,6 +227,8 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_target "
                  "ON intake(target_collection, target_item, state, scope) WHERE target_collection IS NOT NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS intake_claim_key ON intake(claim_key) WHERE claim_key IS NOT NULL")
+    conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_links ON intake(links_until) "
+                 "WHERE links_until IS NOT NULL")
     # The dead-claim sweep's skips (`claims_named`): a redeem's own claim, and an open receipt's
     # claim where the store has receipts that name one (`write_intake._add_replay_key` indexes a
     # column it adds later).
@@ -416,7 +420,7 @@ def _transaction(vault_root: Path, deadline: float) -> Iterator[sqlite3.Connecti
 
 def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, deadline: float,
           limits: Limits) -> Keeping:
-    from . import write_intake
+    from . import write_intake, write_intake_pins
 
     with _transaction(vault_root, deadline) as conn:
         now = time.time()
@@ -459,6 +463,7 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
         intake_id = uuid.uuid4().hex
         # Only a row that keeps the input takes the attempt's files.
         pins = encoded is not None and bool(attempt.files)
+        names_link = encoded is not None and write_intake_pins.names_link(attempt.arguments)
         collection, item = (tuple(attempt.target) + (None, None))[:2]
         write_intake._add_declaration_marker(conn)  # noqa: SLF001 - one seek; an upgraded store lacks the column
         seq = conn.execute(
@@ -466,9 +471,9 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
             "next_attempt_at, error_code, error, finished_at, argument_form, argument_digest, attempt_count, "
             "scope, target_collection, target_item, claim_key, told_at, kept_custody, write_attempt, outcome, "
             # A kept row never replays, so it cannot change a declaration before a later save does.
-            "redeem_fill, declaration_change, file_states, pinned_bytes) "
+            "redeem_fill, declaration_change, file_states, pinned_bytes, links_until) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 1, ?, ?, ?, 0, "
-            "?, ?)",
+            "?, ?, ?)",
             (
                 intake_id, attempt.command, encoded, write_intake._json(dict(attempt.principal)),  # noqa: SLF001
                 write_intake._json(dict(attempt.surface)) if attempt.surface else None,  # noqa: SLF001
@@ -480,6 +485,7 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
                 attempt.fill,
                 write_intake._json(list(attempt.files)) if pins else None,  # noqa: SLF001
                 attempt.pinned_bytes if pins else 0,
+                now + GRACE_SECONDS if names_link else None,
             ),
         ).lastrowid
         if attempt.title:
@@ -487,6 +493,49 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
             conn.execute("INSERT INTO intake_titles (seq, title) VALUES (?, ?)", (seq, attempt.title))
         bump_sequence(conn)
         return Keeping(intake_id, attempts=1, not_kept=full, created=encoded is not None)
+
+
+def _now() -> float:
+    return time.time()
+
+
+def drop_links(vault_root: Path, *, limit: int) -> int:
+    """Drop each link that a kept or failed row names and never staged, once its grace ends.
+
+    A staged file is pinned instead, so the row keeps it. Each file whose link goes is recorded in
+    `file_states`, and a redeem asks for it again (`write_intake_pins.unattached`). One bounded
+    write transaction over the rows that name such a link; returns the number of rows read.
+    """
+    from . import write_intake, write_intake_pins
+
+    deadline = time.monotonic() + write_intake._STORE_TIMEOUT_SECONDS  # noqa: SLF001
+    try:
+        with _transaction(vault_root, deadline) as conn:
+            rows = conn.execute(
+                "SELECT id, state, arguments, file_states FROM intake INDEXED BY intake_kept_links "
+                "WHERE links_until IS NOT NULL AND links_until <= ? AND state != ? "
+                "ORDER BY links_until LIMIT ?",
+                (_now(), REDEEMING, limit),
+            ).fetchall()
+            updates = []
+            for row in rows:
+                arguments = row["arguments"]
+                if arguments is None or row["state"] not in (KEPT, write_intake.FAILED):
+                    updates.append((arguments, row["file_states"], row["id"]))
+                    continue
+                kept, dropped = write_intake_pins.without_links(json.loads(arguments))
+                states = [*write_intake_pins.states(row["file_states"]), *dropped]
+                encode = write_intake._json  # noqa: SLF001
+                updates.append((encode(kept), encode(states), row["id"]))
+            conn.executemany(
+                "UPDATE intake SET arguments = ?, file_states = ?, links_until = NULL WHERE id = ?",
+                updates,
+            )
+            if updates:
+                bump_sequence(conn)
+            return len(updates)
+    except (_NotPrepared, FileNotFoundError):
+        return 0
 
 
 def _key_text(value: Any) -> str | None:

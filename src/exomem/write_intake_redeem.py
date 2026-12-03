@@ -156,6 +156,7 @@ class _Taken:
         self.scope = row["scope"]
         self.pins = write_intake_pins.pinned_ids(row["file_states"])
         self.saved = write_intake_pins.saved_before(row["file_states"])
+        self.file_states = row["file_states"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,6 +298,17 @@ def _merged_call(
 
     surface_commands = commands.product_commands_for("mcp")
     merged = merge(row.arguments, overrides)
+    missing, handles = write_intake_pins.unattached(merged, row.file_states)
+    if missing:
+        # The row dropped a link that it never staged, at its grace end (`drop_links`).
+        raise OpError(
+            "KEPT_FILE_LINK_DROPPED",
+            f"the link to {', '.join(missing)} was dropped when this kept save's grace ended, "
+            "so the file must be attached again.",
+            "Send the save's whole file list in `overrides`, with a new `download_url` for each "
+            "file named; the diagnostics list the files that the save sends now.",
+            details={"committed": False, "attach_again": missing, "files": handles},
+        )
     if row.form == "wire" and isinstance(row.tool, str):
         # The typed tool's own wire model and translation, which name every failing field.
         command, leaf = public_surface().resolve(
