@@ -2616,11 +2616,24 @@ def _reevaluate_existing(
 class _StoredHistoryRequest:
     root: Path
     primary: ExistingPreflight
+    key: _StoredHistoryKey
 
-    @property
-    def key(self) -> _StoredHistoryKey:
-        return (self.root, self.primary.path, self.primary.before_hash,
-                self.primary.after.source_hash, self.primary.after.identity)
+    @classmethod
+    def of(cls, root: Path, primary: ExistingPreflight) -> _StoredHistoryRequest:
+        """Key the census by what it reads.
+
+        That is the stored page, its identity's directory and the admission metadata. A rerun of
+        the same edit can stamp a new `updated:` time, which changes none of them, so the rerun
+        reuses the census. Publication rechecks the history itself.
+        """
+        from . import vocabulary_auxiliaries
+
+        subjects = vocabulary_auxiliaries.admission_subjects(
+            root, primary_path=primary.path, current_source=primary.before_source,
+            proposed_source=primary.after_source, require_identity=True,
+        )
+        key = (root, primary.path, primary.before_hash, primary.after.identity, subjects)
+        return cls(root, primary, key)
 
     def collect(self) -> relation_review._StoredLifecycleScan | None:
         from . import vocabulary_auxiliaries
@@ -2643,7 +2656,7 @@ class _PrepareStoredHistory(BaseException):
         self.request = request
 
 
-_StoredHistoryKey = tuple[Path, str, str, str, str]
+_StoredHistoryKey = tuple[Path, str, str, str, tuple[Any, ...]]
 _StoredHistoryNames = tuple[tuple[str, ...], vault.DirectoryCensusGuard]
 _STORED_HISTORY: contextvars.ContextVar[dict[_StoredHistoryKey, relation_review._StoredLifecycleScan | None] | None] = (
     contextvars.ContextVar("semantic_stored_history", default=None)
@@ -2701,7 +2714,7 @@ def _stage_stored_lifecycle_history(
     slot = relation_review.lifecycle_prepared_path(root, preflight.after.identity).relative_to(root).as_posix()
     if not read.serves(root, slot):
         return None
-    request = _StoredHistoryRequest(root, preflight)
+    request = _StoredHistoryRequest.of(root, preflight)
     if request.key not in history:
         raise _PrepareStoredHistory(request)
     stored = history[request.key]
@@ -2839,7 +2852,7 @@ def _commit_existing_locked(
             stored_history = None
             if staged_lifecycle is not None:
                 expected, stored_history = staged_lifecycle
-                if _StoredHistoryRequest(root, preflight).key != expected:
+                if _StoredHistoryRequest.of(root, preflight).key != expected:
                     raise SemanticWriteError("STALE_SEMANTIC_WRITE", "lifecycle history changed; retry the edit")
             elif _STORED_HISTORY.get() is not None:
                 slot = relation_review.lifecycle_prepared_path(root, preflight.after.identity).relative_to(root).as_posix()

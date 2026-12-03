@@ -385,27 +385,23 @@ class PrimaryAdmission:
     """Prepare one primary proof for an auxiliary census, or recheck it for one path."""
 
     prepare: Callable[[], PreparedAdmission]
+    # The current and proposed page metadata that decides which auxiliary paths are admitted.
+    subjects: tuple[Any, ...] = ()
 
     def __call__(self, path: str) -> bool:
         return self.prepare()(path)
 
 
-def primary_admission(
+def admission_subjects(
     vault_root: Path, *, primary_path: str, current_source: str, proposed_source: str,
-    primary_guard: Any, require_identity: bool = False,
-) -> PrimaryAdmission:
-    """Admit bound auxiliary paths without inspecting candidate leaves.
-
-    This prevents denied siblings from influencing edits. A false refusal costs
-    the caller that edit; unrelated namespaces keep independent admission.
-    """
-    from . import access, context_refs, find_corpus, state_paths, vault
-    from .governance import connector_boundary, membership, policy
-    from .governance.principal import effective_principal
+    require_identity: bool = False,
+) -> tuple[Any, ...]:
+    """The metadata of the primary's current and proposed page that auxiliary admission reads."""
+    from . import context_refs, find_corpus
+    from .governance import membership
     from .memory_refs import memory_ref, read_identity
 
     root = Path(vault_root).resolve()
-    who = effective_principal()
     subjects = []
     identity = None
     for source in (current_source, proposed_source):
@@ -421,6 +417,28 @@ def primary_admission(
             tags=tuple(page.tags), types=(page.page_type.lower(),) if page.page_type is not None else (),
             classes=tuple(str(value).lower() for value in classes) if isinstance(classes, list) else (),
         ))
+    return tuple(subjects)
+
+
+def primary_admission(
+    vault_root: Path, *, primary_path: str, current_source: str, proposed_source: str,
+    primary_guard: Any, require_identity: bool = False,
+) -> PrimaryAdmission:
+    """Admit bound auxiliary paths without inspecting candidate leaves.
+
+    This prevents denied siblings from influencing edits. A false refusal costs
+    the caller that edit; unrelated namespaces keep independent admission.
+    """
+    from . import access, state_paths, vault
+    from .governance import connector_boundary, membership, policy
+    from .governance.principal import effective_principal
+
+    root = Path(vault_root).resolve()
+    who = effective_principal()
+    subjects = admission_subjects(
+        root, primary_path=primary_path, current_source=current_source,
+        proposed_source=proposed_source, require_identity=require_identity,
+    )
     proposed_hash = _hash(proposed_source)
 
     def check_primary() -> tuple[policy.Policy, frozenset[str]]:
@@ -462,7 +480,7 @@ def primary_admission(
 
         return PreparedAdmission((access_basis, compiled.fingerprint, denied), admit)
 
-    return PrimaryAdmission(prepare)
+    return PrimaryAdmission(prepare, subjects)
 
 
 def lifecycle_admission(
@@ -490,7 +508,7 @@ def lifecycle_admission(
         return replace(admit, allows=direct_child)
 
     # Missing or empty directories cannot invoke the census predicate.
-    admit = PrimaryAdmission(prepare)
+    admit = PrimaryAdmission(prepare, primary.subjects)
     if not admit(f"{directory}/prepared.json"):
         raise ValueError("WRITE_REFUSED: target is unavailable")
     return admit

@@ -1719,6 +1719,121 @@ def test_denied_lifecycle_history_is_scanned_away_from_the_writer(stored, monkey
     assert stored_body(stored, denied[0]) == b"{}\n"
 
 
+def _served_page_with_a_lifecycle_record(stored):  # noqa: F811
+    """The lifecycle page on a store-mode vault; returns the page identity's history directory."""
+    from exomem.collection_store import preview
+
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(stored, handle)
+        token = preview._BOUND.set((stored.resolve(), writer, False))
+        try:
+            _page_with_a_lifecycle_record(stored, writer, related=True)
+            projector.Projector(stored, run=lambda work: work(writer)).run_pass()
+        finally:
+            preview._BOUND.reset(token)
+    slot = relation_review.load_lifecycle_prepared(stored, LIFECYCLE_PAGE_ID)
+    return slot.reference.removesuffix("/prepared.json")
+
+
+@pytest.mark.parametrize("operation", ["edit", "overwrite"])
+def test_an_edit_lands_when_its_history_census_outlasts_the_second_it_stamped(
+    stored, monkeypatch, operation,  # noqa: F811
+):
+    """Defect: each run of an untokened edit stamps the current second, and the census was keyed by
+    the edit's bytes. A census that crossed a second made the next run ask for another census, and
+    the third run refused the edit as stale although its history never changed."""
+    import datetime as dt
+
+    import yaml
+
+    from exomem import temporal
+    from exomem.collection_store import edit_back
+
+    directory = _served_page_with_a_lifecycle_record(stored)
+    monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0)
+    real_now, elapsed = temporal.now, []
+
+    def clock():
+        # Each census of the page's history takes two seconds on this clock.
+        return real_now() + dt.timedelta(seconds=2 * len(elapsed))
+
+    monkeypatch.setattr(temporal, "now", clock)
+    census = relation_review._stored_slot_names
+
+    def slow_census(view, relative, admission):
+        if relative == directory:
+            elapsed.append(relative)
+        return census(view, relative, admission)
+
+    monkeypatch.setattr(relation_review, "_stored_slot_names", slow_census)
+    changed = "Read about the dock in"
+    if operation == "edit":
+        tool, arguments = "edit_memory", {
+            "path": LIFECYCLE_PAGE, "why": "Clarify the dock reference.", "operation": {
+                "kind": "replace_string", "old_string": "The dock is described in",
+                "new_string": changed,
+            },
+        }
+    else:
+        # Frontmatter passed apart from the body gets its `updated:` stamp on each run.
+        _, frontmatter, body = stored_body(stored, LIFECYCLE_PAGE).decode().split("---\n", 2)
+        fields = yaml.safe_load(frontmatter)
+        del fields["updated"]
+        tool, arguments = "manage_memory_file", {
+            "operation": "create", "path": LIFECYCLE_PAGE, "frontmatter": fields, "overwrite": True,
+            "allow_curated": True, "content": body.replace("The dock is described in", changed),
+        }
+
+    with store_thread(stored):
+        call(stored, tool, idempotency_key="tide-table", **arguments)
+
+    assert changed.encode() in stored_body(stored, LIFECYCLE_PAGE)
+
+
+def test_history_that_changes_during_an_edits_census_is_not_published_over(
+    stored, monkeypatch,  # noqa: F811
+):
+    """The census reads the history away from the writer, so the history can change before the edit
+    publishes. Publication must see the change: an alias saved after the census refuses the edit."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from test_vault_store_served import commit
+
+    from exomem.collection_store import edit_back
+
+    directory = _served_page_with_a_lifecycle_record(stored)
+    monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0)
+    before = stored_body(stored, LIFECYCLE_PAGE)
+    census = relation_review._stored_slot_names
+    counted, resume = threading.Event(), threading.Event()
+
+    def census_then_wait(view, relative, admission):
+        names = census(view, relative, admission)
+        if relative == directory and not counted.is_set():
+            counted.set()
+            assert resume.wait(10)
+        return names
+
+    monkeypatch.setattr(relation_review, "_stored_slot_names", census_then_wait)
+    with store_thread(stored), ThreadPoolExecutor(max_workers=1) as work:
+        edit = work.submit(
+            call, stored, "edit_memory", path=LIFECYCLE_PAGE, idempotency_key="tide-table",
+            why="Clarify the dock reference.", operation={
+                "kind": "replace_string", "old_string": "The dock is described in",
+                "new_string": "Read about the dock in",
+            },
+        )
+        try:
+            assert counted.wait(8)
+            commit(stored, puts=(write.PagePut(f"{directory}/not-a-decision.json", b"{}\n"),))
+        finally:
+            resume.set()
+        with pytest.raises(ValueError, match="RELATION_REVIEW_ALIAS"):
+            edit.result(timeout=12)
+
+    assert stored_body(stored, LIFECYCLE_PAGE) == before
+
+
 @pytest.mark.parametrize("withheld_history", [False, True])
 def test_withheld_history_does_not_change_a_scoped_writers_decision_limit(
     served, writer, public_matter_writer, withheld_history,  # noqa: F811
