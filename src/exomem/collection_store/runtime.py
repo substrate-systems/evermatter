@@ -55,6 +55,10 @@ _COMMIT_MOVED = object()
 #: checkout admitted, as `await_open` looks for the store's opening. Each look reads a few
 #: attributes under the queue's lock.
 _WRITER_LOOK_SECONDS = 0.05
+#: How often a read that waits for its caller's own save looks at the queue again. A write that
+#: the queue refuses leaves it without ending its wait (``_Call.done``), and each look walks the
+#: queue under its lock.
+_OWN_WRITE_LOOK_SECONDS = 0.05
 #: What `_call` returns for a request that it withdrew before the store thread took it.
 _WITHDRAWN = object()
 
@@ -1615,6 +1619,31 @@ def _store_thread_occupancy(execution, site, request_id=None):
         })
 
 
+def _request_session():
+    """The request's local-ingress session, or None off local ingress."""
+    from .. import local_ingress
+
+    grant = local_ingress.current_grant()
+    return grant.session_id if grant is not None else None
+
+
+def _same_writer(request, session, client):
+    """Whether ``request`` is a write of the reader with this session and client key."""
+    # The client key names a door, which one owner's sessions share; a session names one caller.
+    if request.session is not None and session is not None:
+        return request.session == session
+    return request.client == client
+
+
+def _may_share_collection(written, read):
+    """Whether a write naming the selector ``written`` may change the collection ``read`` names."""
+    from ..memory_refs import normalize_id
+
+    # Only two collection ids prove two collections apart; a title or a path may name either one.
+    written_id, read_id = normalize_id(written), normalize_id(read)
+    return written_id is None or read_id is None or written_id == read_id
+
+
 class _Call:
     """One request handed to the store thread, run in a copy of the caller's context."""
 
@@ -1632,6 +1661,8 @@ class _Call:
         self.site = site
         self.take_before = take_before
         self.client = None
+        self.session = None  # a client write's local-ingress session, whose reads wait for it
+        self.collection = None  # the collection selector that a client write names, if any
         self.thread = threading.get_ident()  # the caller, which keeps any boundary it holds while it waits here
         self.taken = False
         self.done = threading.Event()
@@ -1731,7 +1762,8 @@ class StoreServer:
         self.thread.start()
 
     def call(self, work, *, wake_maintenance=True, read_only=False, extend=None, on_refusal=None, initial=None,
-             client_write=False, _execution="store", _accept_until=None, _withdraw_when=None):
+             client_write=False, collection=None, _execution="store", _accept_until=None,
+             _withdraw_when=None):
         """Run ``work`` on the store thread and return its result or raise its error.
 
         ``read_only`` says the work changes nothing, so it runs under one view of path
@@ -1743,8 +1775,9 @@ class StoreServer:
         ``on_refusal(error, waited_seconds)`` hears a write refusal this queue makes
         itself, just before the caller gets it: a timeout in the queue, or accepted work
         still running. A refusal the work or ``extend`` raises reaches the caller from there.
-        ``client_write`` marks a write that a client sent: that client's store reads queue behind it
-        (``client_write_pending``), as an acquisition request's do.
+        ``client_write`` marks a write that a client sent, and ``collection`` is the selector it
+        names: that caller's store reads wait for it (``_await_own_writes``), as for an acquisition
+        request.
 
         One ``store.call@<site>`` span covers admission, queue and serve, so a slow site
         survives the ledger's span cap. ``pages`` is how many pages the work decides
@@ -1761,16 +1794,17 @@ class StoreServer:
                     work, wake_maintenance=wake_maintenance, read_only=read_only,
                     extend=extend, on_refusal=on_refusal, initial=initial, execution=_execution, site=site,
                     accept_until=_accept_until, withdraw_when=_withdraw_when,
-                    client_write=client_write,
+                    client_write=client_write, collection=collection,
                 )
             except BaseException:
                 fields["refused"] = 1
                 raise
 
-    def call_record_request(self, work, *, wake_maintenance=True, extend=None, on_refusal=None):
+    def call_record_request(self, work, *, wake_maintenance=True, extend=None, on_refusal=None,
+                            collection=None):
         """Accept one bounded acquisition envelope; its short SQL units still use ordinary store calls."""
         return self.call(work, wake_maintenance=wake_maintenance, extend=extend, on_refusal=on_refusal,
-                         _execution="record")
+                         collection=collection, _execution="record")
 
     def call_store_unit(self, work, *, wake_maintenance=True):
         """Return one unit's result, failure and commit observation after checkout cleanup finishes."""
@@ -1826,6 +1860,7 @@ class StoreServer:
     def _call(
         self, work, *, wake_maintenance, read_only, extend, on_refusal, initial,
         execution="store", site=None, accept_until=None, withdraw_when=None, client_write=False,
+        collection=None,
     ):
         from .. import write_intake
         from ..cli_ops import OpError
@@ -1864,6 +1899,7 @@ class StoreServer:
         if record_request or client_write:
             # Whom the acquisition pool limits, and whose store reads wait for this write.
             request.client = reader_gate.request_client()
+            request.session, request.collection = _request_session(), collection
         if record_request:
             from .. import runtime_resources
 
@@ -1989,7 +2025,9 @@ class StoreServer:
         the Records deadline, row-visit allowance and lifetime on either snapshot route; ``records_query`` also
         reads on the detached Records snapshot under its release proof (a Records query is both). ``borrow`` False is the
         snapshot route of every store read (design D2): the read takes no checkout and no reader of the writer
-        handle, so only a move of the lease holds it, and it reads on a reader of its own.
+        handle, so only a move of the lease holds it, and it reads on a reader of its own. Such a
+        read that may queue first waits, to its acceptance deadline, for its caller's own saves on
+        this store (``_await_own_writes``), so its snapshot holds them.
 
         For title preflight, pass the selector and profile. A resolved path routes the request internally.
         An ambiguity names its candidates in the reply and checks their release before emitting a receipt.
@@ -2001,6 +2039,7 @@ class StoreServer:
         # A read beside never wakes maintenance; `served` becomes 1 once the snapshot route answers it.
         fields = {"pages": getattr(work, "pages", 1), "refused": 0, "wake": 0, "served": 0}
         from ..cli_ops import OpError, _AuditBudgetExhausted
+        from .source_dependencies import request_server
 
         on_path = call_spans.MCP_CALL_TOKEN.get() is not None
         name = (f"store.read_beside@{_call_site(sys._getframe(1))}"[:call_spans.NAME_MAX_CHARS] if on_path
@@ -2014,6 +2053,13 @@ class StoreServer:
                 initial_checkpoint = request_budget.current_checkpoint()
                 acceptance = self._deadlines(entry, initial_checkpoint)[2]
                 lock_waits = _LeaseLockWaits(acceptance - entry)
+                if (queue and slot and (records_query or not borrow)
+                        and reader_gate.current() is None
+                        and threading.current_thread() is not self.thread
+                        and request_server() is not self):
+                    # A snapshot cannot hold a save of this caller that the store thread runs or
+                    # has queued. A read inside a store request or another read is that save's own.
+                    self._await_own_writes(acceptance, collection)
                 if queue and borrow and not records_query:
                     # A read that borrows the checkout waits out a store handoff as the queue does, to the same
                     # deadline, before a Records budget starts. The snapshot route waits only for a move of the lease.
@@ -2276,12 +2322,6 @@ class StoreServer:
             if not borrow and not title_preflight:
                 from .. import access
 
-                client = reader_gate.request_client()
-                if queue and not refreshing and self.client_write_pending(client):
-                    # The snapshot cannot hold the caller's own save that the store thread
-                    # still runs or has queued. Until the reply names such a save (design D9,
-                    # task 6.1), the read queues behind it.
-                    return ordinary(scope, "own_write_pending")
                 access_state = access.bounded_policy_state(self.root)
                 if access_state is not None and access_state[1]["excluded"]:
                     return ordinary(scope, "access_exclusions",
@@ -2746,15 +2786,37 @@ class StoreServer:
         return (bool(self._requests) and self._slice_cut
                 and time.monotonic() - self._slice_ended < derivation.SLICE_SECONDS)
 
-    def client_write_pending(self, client):
-        """Whether a write that ``client`` sent runs on this store or waits for it (design D9).
+    def _own_writes(self, session, client, collection):
+        """The writes of this caller that run on this store or wait for it (design D9).
 
         It walks the queue under its lock and visits each queued or running request once. The number
         of request workers bounds them, so it reads no store and costs no query.
         """
         with self._condition:
-            return any(request is not None and request.client == client
-                       for request in (self._running, *self._requests, *self._record_requests))
+            return [request for request in (self._running, *self._requests, *self._record_requests)
+                    if request is not None and request.client is not None
+                    and not request.done.is_set() and _same_writer(request, session, client)
+                    and _may_share_collection(request.collection, collection)]
+
+    def _await_own_writes(self, until, collection):
+        """Wait beside the store thread until the caller's own writes on this store end (design D9).
+
+        The read then takes its snapshot, which holds them. A write that outlasts ``until``, the
+        read's acceptance deadline, ends the read with ``QUERY_BUSY``: never rows without it.
+        """
+        session, client = _request_session(), reader_gate.request_client()
+        pending = self._own_writes(session, client, collection)
+        if not pending:
+            return
+        with call_spans.span("store.own_write_wait"):
+            while pending:
+                left = until - time.monotonic()
+                if left <= 0:
+                    raise connection.readers_busy(
+                        "your own save on this store is still running, so this read waited for it; "
+                        "send the same read again shortly to see it")
+                pending[0].done.wait(min(left, _OWN_WRITE_LOOK_SECONDS))
+                pending = self._own_writes(session, client, collection)
 
     def has_queued_requests(self):
         """Whether a request waits for the store thread now. Work that visits the thread in units

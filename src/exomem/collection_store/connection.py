@@ -112,7 +112,7 @@ def busy(message: str):
 READ_REMEDIES = {
     "QUERY_RELEASE_CHANGED": "The collection, the rules or the writer changed while this read ran; "
                              "send the same read again.",
-    "QUERY_BUSY": "Retry shortly; the store's readers are in use.",
+    "QUERY_BUSY": "Send the same read again shortly.",
 }
 
 
@@ -125,7 +125,8 @@ def release_changed(message: str):
 
 
 def readers_busy(message: str):
-    """The refusal of a read that no snapshot reader could serve: retryable, nothing committed."""
+    """The refusal of a read that could not start in time, because no snapshot reader was free
+    or the caller's own save still ran: retryable, nothing committed."""
     from ..cli_ops import OpError
 
     return OpError("QUERY_BUSY", message, READ_REMEDIES["QUERY_BUSY"],

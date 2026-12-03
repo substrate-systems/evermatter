@@ -8500,6 +8500,7 @@ class LeaseManager:
                         else partial(server.call, read_only=False, client_write=True))
                 return call(
                     run,
+                    collection=kwargs.get("collection"),
                     wake_maintenance=True,
                     extend=extend,
                     # The queue refuses a write it never took, or still holds, before `invoke` can journal it.
@@ -9853,6 +9854,7 @@ def _collection_store_thread(func):
                         return server.call_record_request(
                             lambda: func(command, *injected, **kwargs),
                             on_refusal=partial(_record_store_queue_refusal, command, kwargs, server.root),
+                            collection=kwargs.get("collection"),
                         )
                     if read_only:
                         from .collection_store import connection as store_connection
@@ -9867,6 +9869,7 @@ def _collection_store_thread(func):
                         wake_maintenance=not (read_only or import_status),
                         read_only=read_only,
                         client_write=not (read_only or import_status),
+                        collection=kwargs.get("collection"),
                         # The queue refuses before `invoke` runs, so a refused write records itself here.
                         on_refusal=None if read_only else partial(
                             _record_store_queue_refusal, command, kwargs, server.root
