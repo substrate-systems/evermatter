@@ -1706,6 +1706,38 @@ def test_an_anchor_prepares_again_when_the_saver_queues_another_unit_of_the_page
     assert all(unit_anchors.lookup(served, unit.unit_ref) for unit in units[:2])
 
 
+@pytest.mark.parametrize("failure", [
+    ValueError("WRITE_REFUSED: target is unavailable"),
+    relation_review.RelationReviewError("RELATION_REVIEW_IO", "review artifact cannot be opened"),
+], ids=["admission refused", "history unreadable"])
+def test_only_an_admission_refusal_ends_an_anchor_request_in_preparation(
+    served, writer, monkeypatch, failure,  # noqa: F811
+):
+    """Defect: preparation ended the request on any ValueError, so a passing failure to read the
+    page's review history dropped the anchor for good, as if admission had refused the saver."""
+    units, who, request, _ = _prepared_first_anchor(served, writer, monkeypatch)
+    plan = semantic_writes.plan_anchor_lifecycle
+
+    def fail(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(semantic_writes, "plan_anchor_lifecycle", fail)
+    unit_anchors.run(writer, request, unit_anchors.prepare(served, request, who, time.time()))
+    monkeypatch.setattr(semantic_writes, "plan_anchor_lifecycle", plan)
+
+    attempts = rows(
+        served, "SELECT attempts FROM store_unit_anchor_requests WHERE unit_ref = ?", request.unit_ref,
+    )
+    if isinstance(failure, relation_review.RelationReviewError):
+        assert attempts == [(1,)]
+        (due,) = unit_anchors.pending(writer.connection, time.time())
+        unit_anchors.run(writer, due, unit_anchors.prepare(served, due, who, time.time()))
+        assert unit_anchors.lookup(served, units[0].unit_ref)
+    else:
+        assert attempts == []
+        assert unit_anchors.lookup(served, units[0].unit_ref) is None
+
+
 @pytest.mark.parametrize("publication_check", [1, 2], ids=["entry", "completion"])
 @pytest.mark.parametrize("operation", ["anchor", "observation"])
 def test_publication_refuses_a_lifecycle_alias_admitted_after_planning(

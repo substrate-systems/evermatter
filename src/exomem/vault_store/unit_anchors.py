@@ -449,8 +449,8 @@ def prepare(root: Path, request: PendingAnchor, who: RequestPrincipal, now: floa
             semantic_writes.SemanticWriteError):
         # A pending or stale lifecycle transition leaves the anchor queued for a fresh read.
         return Outcome.RETRY
-    except ValueError:  # Admission declined the original saver or the page.
-        return Outcome.ENDED
+    except ValueError as error:
+        return _refused_or_retried(error)
     except OpError as error:
         if error.code != "DUPLICATE_SEMANTIC_ANCHOR":
             raise
@@ -498,13 +498,21 @@ def _publish(writer: CollectionWriter, request: PendingAnchor, prepared: Prepare
     except (held_fs.HeldFsError, OSError, projector.BoundaryBusy, write.StoreConflict,
             vault.PathGuardError, request_budget.ReadBudgetExhausted):
         return Outcome.RETRY
-    except ValueError:
-        return Outcome.ENDED
+    except ValueError as error:
+        return _refused_or_retried(error)
     except OpError as error:
         if error.code != "DUPLICATE_SEMANTIC_ANCHOR":
             raise
         return Outcome.ENDED
     return prepared.landings
+
+
+def _refused_or_retried(error: ValueError) -> Outcome:
+    """Admission's refusal of the saver or the page ends a request; any other failure retries."""
+    from .held import WRITE_REFUSED
+
+    # Admission refuses with this protocol code, the one a held resolve also reads.
+    return Outcome.ENDED if str(error).partition(":")[0] == WRITE_REFUSED else Outcome.RETRY
 
 
 def _eligible_refs(tx: Connection, request: PendingAnchor, unanchored: Iterable[str], now: float) -> frozenset[str]:
