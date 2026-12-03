@@ -769,11 +769,12 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
     assert rows == [(replay["path"],)]
 
 
+@pytest.mark.parametrize("door", ["reply", "advice"])
 @pytest.mark.parametrize(
     "cause", ["store_handoff", "store_publication", "store_bootstrap", "store_idle_release"]
 )
 def test_a_served_save_queues_its_filter_when_the_writer_cannot_lend_a_snapshot(
-    stored, monkeypatch, cause
+    stored, monkeypatch, cause, door
 ):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -806,7 +807,9 @@ def test_a_served_save_queues_its_filter_when_the_writer_cannot_lend_a_snapshot(
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
         server = runtime._SERVERS[stored.resolve()]
         manager = server.manager
-        release_reply, open_snapshot = server.read_write_terminal, server.read_beside
+        # The save's advice opens its own snapshot before the reply's (`write_advice`).
+        released = "read_write_advice" if door == "advice" else "read_write_terminal"
+        release_reply, open_snapshot = getattr(server, released), server.read_beside
 
         def after_leaf(work):
             assert threading.current_thread() is worker
@@ -858,12 +861,13 @@ def test_a_served_save_queues_its_filter_when_the_writer_cannot_lend_a_snapshot(
                     spans.extend(call_spans.pop_call_spans(cause))
                     call_spans.MCP_CALL_TOKEN.reset(trace)
 
-        monkeypatch.setattr(server, "read_write_terminal", after_leaf)
+        monkeypatch.setattr(server, released, after_leaf)
         reply = call(stored, "remember", **QUOKKA)
 
-    assert reply["path"] and "withheld" not in reply
-    assert calls == [server.thread]
-    fallbacks = [span for span in spans if span["name"] == "store.terminal_fallback"]
+    assert reply["path"] and "withheld" not in reply and "sync" not in reply
+    assert calls == [server.thread if door == "reply" else worker]
+    fallback = "store.advice_fallback" if door == "advice" else "store.terminal_fallback"
+    fallbacks = [span for span in spans if span["name"] == fallback]
     assert len(fallbacks) == 1 and fallbacks[0]["count"] == 1
     assert fallbacks[0]["fields"][cause] == 1
 
@@ -960,8 +964,13 @@ def fauna_collection(root):
     from exomem import due_state
 
     path = manifest_path().replace("Work", "Fauna")
-    text = manifest_text().replace(CID, FAUNA).replace("title: Work", "title: Fauna").replace(
-        "lifecycle: active\n", "lifecycle: active\nclaims:\n  terms: [quokka, census]\n"
+    # A vault with a store keeps a new collection's rows there.
+    text = (
+        manifest_text().replace(CID, FAUNA).replace("title: Work", "title: Fauna")
+        .replace(
+            "strategy: markdown-items\n  source: Items\n", "strategy: sqlite\n  source: Summary\n"
+        )
+        .replace("lifecycle: active\n", "lifecycle: active\nclaims:\n  terms: [quokka, census]\n")
     )
     call(root, "record_memory", action="create", manifest_path=path, manifest_text=text,
          why="declared routing")
@@ -1117,9 +1126,11 @@ def test_a_worker_save_whose_advice_cannot_run_says_so_and_keeps_its_review_stat
     }
 
 
-def test_a_worker_save_reserves_its_carrier_notice_off_the_store_thread(stored, monkeypatch):
-    """Defect: the carrier's notice, which writes review state, is reserved on the store thread or
-    left out of the stored outcome that a replay reads."""
+def test_a_worker_save_reserves_its_carrier_notice_while_the_store_thread_is_busy(
+    stored, monkeypatch
+):
+    """Defect: the carrier's notice, which writes review state, waits for a busy store thread or
+    is reserved there, or is left out of the stored outcome that a replay reads."""
     from test_collection_store_s1_gate import _until
 
     from exomem import (
@@ -1133,12 +1144,18 @@ def test_a_worker_save_reserves_its_carrier_notice_off_the_store_thread(stored, 
     monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
     monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
     work, notice = object(), {"kind": "carrier", "path": "a page the carrier names"}
-    taken, outcomes = [], []
+    taken, outcomes, blockers = [], [], []
     merged = write_advice.Run.merged
+    hold_entered, release_hold = threading.Event(), threading.Event()
 
     def take(_root, items):
         taken.append((list(items), runtime.on_store_thread(stored)))
+        release_hold.set()
         return notice
+
+    def hold_store():
+        hold_entered.set()
+        assert release_hold.wait(10)
 
     def observed_merged(run, **kwargs):
         outcomes.append(merged(run, **kwargs))
@@ -1150,7 +1167,25 @@ def test_a_worker_save_reserves_its_carrier_notice_off_the_store_thread(stored, 
     monkeypatch.setattr(write_advice.Run, "merged", observed_merged)
     with store_thread(stored):
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
-        reply = call(stored, "remember", **QUOKKA, idempotency_key="carrier-notice")
+        server = runtime._SERVERS[stored.resolve()]
+        advise = server.read_write_advice
+
+        def busy_store(advice):
+            # Another request holds the store thread until the notice is taken.
+            blockers.append(threading.Thread(
+                target=lambda: server.call(hold_store, read_only=True, wake_maintenance=False)
+            ))
+            blockers[0].start()
+            assert hold_entered.wait(5)
+            return advise(advice)
+
+        monkeypatch.setattr(server, "read_write_advice", busy_store)
+        try:
+            reply = call(stored, "remember", **QUOKKA, idempotency_key="carrier-notice")
+        finally:
+            release_hold.set()
+            for blocker in blockers:
+                blocker.join(10)
 
     assert reply["path"] and "sync" not in reply
     assert taken == [([work], False)]
