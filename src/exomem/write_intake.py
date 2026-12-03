@@ -3419,7 +3419,8 @@ def _listed_tool(command: str) -> str:
     return tools[0] if tools else capabilities.NO_LISTED_TOOL
 
 
-def _unsettled_sentence(names: list[str], own: int, own_failed: int, others: int, unmatched: int) -> str:
+def _unsettled_sentence(names: list[str], own: int, own_failed: int, others: int, unmatched: int,
+                        kept_names: Sequence[str] = (), kept: int = 0) -> str:
     sentences = []
     if own:
         from . import capabilities
@@ -3434,6 +3435,13 @@ def _unsettled_sentence(names: list[str], own: int, own_failed: int, others: int
             f"Check {_plural(own, 'it', 'them')} with {route} before you tell the user "
             f"{_plural(own, 'it is', 'they are')} saved."
         )
+    if kept:
+        listed = ", ".join(kept_names)
+        if kept > len(kept_names):
+            listed += f" and {kept - len(kept_names)} more"
+        each = _plural(kept, "it", "each one")
+        sentences.append(f"Not saved earlier: {listed}. The input is kept: fix what the refusal "
+                         f"named, then redeem {each} with the call in its entry.")
     if own_failed:
         sentences.append("The owner clears a failed save with `evermatter intake dismiss <ref>` on the machine "
                          "that hosts the vault. It can only be cleared there.")
@@ -3454,8 +3462,12 @@ def _unsettled_sentence(names: list[str], own: int, own_failed: int, others: int
 def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, Any] | None:
     """The caller's `unsettled_writes` block, read from current state before the final release check.
 
-    Reading consumes nothing: a save leaves the block only when it is applied, or failed and dismissed.
+    Reading consumes nothing: a save leaves the block only when it is applied, or failed and
+    dismissed. A kept row joins it once the grace after the reply that named it ends, and leaves
+    it when it is redeemed, superseded or dismissed.
     """
+    from .write_intake_kept import GRACE_SECONDS, KEPT, fill_sentence, redeem_call
+
     drainer = drainer_for(vault_root)
     revision = drainer.unsettled_revision() if drainer is not None else 0
     if revision is None:
@@ -3464,6 +3476,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
 
     details = _stored_details_admitted(vault_root, effective_principal())
     queued_before = time.time() - intake_wait_seconds()
+    told_before = time.time() - GRACE_SECONDS
     try:
         deadline = time.monotonic() + _UNSETTLED_READ_SECONDS
         with _store(vault_root, mode="read", deadline=deadline) as conn:
@@ -3472,8 +3485,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             if not write_intake_access.indexed(conn):
                 return dict(_UNKNOWN_UNSETTLED)
             any_unsettled = conn.execute(
-                "SELECT 1 FROM intake_receipt_counts WHERE state IN (?, ?, ?) AND n > 0 LIMIT 1",
-                (*_OPEN_STATES, FAILED),
+                "SELECT 1 FROM intake_receipt_counts WHERE state IN (?, ?, ?, ?) AND n > 0 LIMIT 1",
+                (*_OPEN_STATES, FAILED, KEPT),
             ).fetchone()
             if any_unsettled is None:
                 if drainer is not None:
@@ -3484,7 +3497,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             columns = (f"intake.id, intake.command, scope_row.state, scope_row.seq, "
                        f"{'title_row.title' if titled else 'NULL'} AS title")
             titles = " LEFT JOIN intake_titles AS title_row ON title_row.seq = scope_row.seq" if titled else ""
-            failed_rows, queued_rows, own_failed, own_queued = [], [], 0, 0
+            failed_rows, queued_rows, kept_rows = [], [], []
+            own_failed, own_queued, own_kept = 0, 0, 0
             for scope in scopes:
                 failed_rows += conn.execute(
                     f"SELECT {columns} FROM intake_scoped_receipts AS scope_row INDEXED BY intake_receipt_scope "
@@ -3514,6 +3528,27 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                     (scope, queued_before),
                 ).fetchone()[0]
                 own_queued += max(0, open_total - waiting)
+                # Only a scope that holds a kept row reads the kept columns, so a store from the
+                # previous release is never asked for them. The scope's kept caps bound the rows
+                # that these two reads visit.
+                holds_kept = conn.execute(
+                    "SELECT 1 FROM intake_receipt_counts WHERE scope = ? AND state = ? AND n > 0",
+                    (scope, KEPT),
+                ).fetchone()
+                if holds_kept is not None:
+                    named = ("FROM intake_scoped_receipts AS scope_row "
+                             "INDEXED BY intake_receipt_scope "
+                             f"JOIN intake USING (seq){titles} WHERE scope_row.receipt_scope = ? "
+                             "AND scope_row.state = ? AND intake.superseded_at IS NULL "
+                             "AND COALESCE(intake.told_at, 0) <= ?")
+                    kept_rows += conn.execute(
+                        f"SELECT {columns}, intake.redeem_fill {named} "
+                        "ORDER BY scope_row.seq DESC LIMIT ?",
+                        (scope, KEPT, told_before, _UNSETTLED_LIMIT),
+                    ).fetchall()
+                    own_kept += conn.execute(
+                        f"SELECT COUNT(*) {named}", (scope, KEPT, told_before),
+                    ).fetchone()[0]
             all_failed = conn.execute(
                 "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE state = ?", (FAILED,),
             ).fetchone()[0]
@@ -3529,23 +3564,39 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
         return dict(_UNKNOWN_UNSETTLED)
     others = max(0, all_failed - own_failed - older_unresolved)
     own = own_failed + own_queued
-    if not own and not others and not older_unresolved:
+    if not own and not own_kept and not others and not older_unresolved:
         return None
-    # Failed saves first, newest first, then the saves that have waited longest.
-    rows = (sorted(failed_rows, key=lambda row: -row["seq"]) + sorted(queued_rows, key=lambda row: row["seq"]))
-    saves = [{"ref": ref_for(row["id"]), "state": row["state"],
-              **({"title": row["title"]} if isinstance(row["title"], str) and row["title"].strip()
-                 else {"command": _listed_tool(row["command"])})} for row in rows[:_UNSETTLED_LIMIT]]
+    # Failed saves, newest first, then kept saves, newest first, then the saves that have waited
+    # longest.
+    rows = (sorted(failed_rows, key=lambda row: -row["seq"])
+            + sorted(kept_rows, key=lambda row: -row["seq"])
+            + sorted(queued_rows, key=lambda row: row["seq"]))
+    saves = []
+    for row in rows[:_UNSETTLED_LIMIT]:
+        save = {"ref": ref_for(row["id"]), "state": row["state"],
+                **({"title": row["title"]} if isinstance(row["title"], str) and row["title"].strip()
+                   else {"command": _listed_tool(row["command"])})}
+        if row["state"] == KEPT:
+            save["redeem"] = redeem_call(save["ref"], row["redeem_fill"])
+            if row["redeem_fill"]:
+                save["fill"] = fill_sentence(row["redeem_fill"])
+        saves.append(save)
+    names = {save["ref"]: save.get("title") or f"untitled ({save['command']})" for save in saves}
     block: dict[str, Any] = {
         "state": "ready",
-        "summary": _unsettled_sentence([save.get("title") or f"untitled ({save['command']})" for save in saves], own,
-                                       own_failed, others, older_unresolved),
+        "summary": _unsettled_sentence(
+            [names[save["ref"]] for save in saves if save["state"] != KEPT], own, own_failed,
+            others, older_unresolved,
+            [names[save["ref"]] for save in saves if save["state"] == KEPT], own_kept,
+        ),
         "saves": saves,
         "queued": own_queued,
         "failed": own_failed,
-        "truncated": own > len(saves),
+        "truncated": own + own_kept > len(saves),
         **_coverage(complete),
     }
+    if own_kept:
+        block["kept"] = own_kept
     if others:
         block["other_logins_failed"] = others
     if older_unresolved:
@@ -3670,8 +3721,27 @@ def _applied_result(row: sqlite3.Row) -> dict[str, Any] | None:
     return outcome
 
 
+def _kept_columns(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row]) -> dict[int, sqlite3.Row]:
+    """The kept columns of the rows in a kept state, in one lookup.
+
+    Only a store that holds such a row has them, so a store from the previous release is never
+    asked for them.
+    """
+    from .write_intake_kept import KEPT_STATES
+
+    sequences = [row["seq"] for row in rows if row["state"] in KEPT_STATES]
+    if not sequences:
+        return {}
+    marks = ", ".join("?" for _ in sequences)
+    return {kept["seq"]: kept for kept in conn.execute(
+        "SELECT seq, attempt_count, superseded_at, redeem_fill FROM intake "
+        f"WHERE seq IN ({marks})", sequences,
+    )}
+
+
 def _view(
     row: sqlite3.Row, *, full: bool, position: int | None, details: bool = True, local_recovery: bool = False,
+    kept: sqlite3.Row | None = None,
 ) -> dict[str, Any]:
     state = row["state"]
     view: dict[str, Any] = {
@@ -3717,6 +3787,18 @@ def _view(
             view["error"] = {"code": write_intake_access.COMMITTED_FAILURE_CODE, "outcome": {"committed": True}}
         else:
             view["error"] = _restricted_error(row)
+    if kept is not None:
+        # A refused save whose input is kept: the refusal counts its attempts, and its redeem
+        # names the override that an edit by a key alone leaves to fill.
+        from . import write_intake_kept
+
+        view["attempts"] = kept["attempt_count"]
+        view["superseded"] = kept["superseded_at"] is not None
+        if details and row["error"]:
+            view["error"] = json.loads(row["error"])
+        view["redeem"] = write_intake_kept.redeem_call(view["ref"], kept["redeem_fill"])
+        if kept["redeem_fill"]:
+            view["fill"] = write_intake_kept.fill_sentence(kept["redeem_fill"])
     if row["state"] == APPLIED:
         view["finished_at"] = _iso(row["finished_at"])
         if full and details:
@@ -4086,15 +4168,17 @@ def _list_receipts(
     conn: sqlite3.Connection, scopes: write_intake_access.Scopes, cap: int, *, details: bool,
     after: tuple[str, int] | None = None,
 ) -> list[sqlite3.Row]:
-    """Open saves in arrival order, then failed saves newest first, from just after `after`."""
+    """Open saves in arrival order, then failed and kept saves newest first, after `after`."""
+    from .write_intake_kept import KEPT_STATES
+
     segment, after_seq = after if after is not None else (_OPEN_SEGMENT, None)
     rows = []
     if segment == _OPEN_SEGMENT:
         rows = _seek_receipts(conn, scopes, _OPEN_STATES, after_seq, cap, newest_first=False, details=details)
     if len(rows) < cap:
         failed_after = after_seq if segment == _FAILED_SEGMENT else None
-        rows += _seek_receipts(conn, scopes, (FAILED,), failed_after, cap - len(rows), newest_first=True,
-                               details=details)
+        rows += _seek_receipts(conn, scopes, (FAILED, *KEPT_STATES), failed_after, cap - len(rows),
+                               newest_first=True, details=details)
     return rows
 
 
@@ -4172,7 +4256,7 @@ def read(
             if not write_intake_access.can_release(principal, exact=True):
                 raise reference_unavailable(started_at)
         details = _stored_details_admitted(vault_root, principal)
-        row, position = None, None
+        row, position, kept = None, None, None
         try:
             reader = _bounded_receipt_snapshot(vault_root) if signed else _store(vault_root, mode="read")
             with reader as conn:
@@ -4188,19 +4272,32 @@ def read(
                     row = conn.execute(f"SELECT {columns} FROM intake WHERE id = ?", (intake_id,)).fetchone()
                     if row is not None and row["state"] in _OPEN_STATES and write_intake_access.row_matches(row, scopes):
                         position = _position(conn, row["seq"], scopes)
+                    if row is not None:
+                        kept = _kept_columns(conn, [row]).get(row["seq"])
         except (FileNotFoundError, _ScopedRetryUnavailable):
             row = None
         if row is None:
             raise reference_unavailable(started_at if signed else None)
         local_recovery = principal is None or principal.administrative_ingress
-        view = _view(row, full=True, position=position, details=details, local_recovery=local_recovery)
+        view = _view(row, full=True, position=position, details=details,
+                     local_recovery=local_recovery, kept=kept)
+        from .write_intake_kept import KEPT, REDEEMING
+
         summaries = {  # nosemgrep: ep-word-dict -- keyed by this store's own closed row states.
             QUEUED: "Accepted and waiting. Check the receipt for its outcome.",
             APPLYING: "Being applied now, not confirmed yet.",
             APPLIED: "Saved: the queued save was applied.",
             FAILED: "The queued save failed. Check its outcome and the refusal below before sending it again.",
+            KEPT: "Not saved: the save was refused, and its input is kept. Fix what the refusal "
+                  "below names, then redeem it with the call below.",
+            REDEEMING: "Being redeemed now, not confirmed yet.",
         }
         summary = summaries[view["state"]]
+        if view.get("superseded"):
+            summary = ("Not saved: a later save to the same target replaced this one. Its input "
+                       "is still kept, and the call below redeems it.")
+        if view.get("fill") and view["state"] == KEPT:
+            summary += f" {view['fill']}"
         if view["state"] == QUEUED and row["commit_reached"]:
             summary = "Accepted. The commit is unconfirmed."
         progress = _stored_files(view.get("outcome") if view["state"] != FAILED else view.get("error"))
@@ -4252,11 +4349,12 @@ def read(
             counts = _counts(conn, scopes)
             # One extra row shows whether another page follows.
             rows = _list_receipts(conn, scopes, cap + 1, details=details, after=after)
+            kept = _kept_columns(conn, rows[:cap])
             coverage = _coverage(write_intake_access.complete_coverage(conn, scopes))
             if after is not None and after[0] == _OPEN_SEGMENT and not coverage:
                 position = _open_before(conn, scopes, after[1])
     except FileNotFoundError:
-        counts, rows, coverage = {}, [], {}
+        counts, rows, kept, coverage = {}, [], {}, {}
     more, rows = len(rows) > cap, rows[:cap]
     # Open saves come first in arrival order, so a running count of them is each one's queue position.
     items = []
@@ -4265,11 +4363,15 @@ def read(
             position += 1
             items.append(_view(row, full=False, position=None if coverage else position, details=details))
         else:
-            items.append(_view(row, full=False, position=None, details=details))
+            items.append(_view(row, full=False, position=None, details=details,
+                               kept=kept.get(row["seq"])))
+    from .write_intake_kept import KEPT
+
     page: dict[str, Any] = {
         "user_summary": _summary_line(counts),
         "items": items,
-        "counts": {state: counts.get(state, 0) for state in (QUEUED, APPLYING, FAILED, APPLIED)},
+        "counts": {state: counts.get(state, 0)
+                   for state in (QUEUED, APPLYING, FAILED, APPLIED, KEPT)},
         "truncated": more,
         **coverage,
     }

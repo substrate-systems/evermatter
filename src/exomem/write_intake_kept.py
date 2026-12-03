@@ -69,6 +69,9 @@ _COLUMNS = (
     ("kept_custody", "INTEGER NOT NULL DEFAULT 0"),
     ("resolved_target", "TEXT"),
     ("resolved_guard", "TEXT"),
+    # The override a redeem leaves to fill with the row's current id (`Capture.fill`), so a
+    # reply names it without reading the stored arguments.
+    ("redeem_fill", "TEXT"),
 )
 #: The columns whose change moves a row's kept charge; SQLite runs `AFTER UPDATE OF` only for these.
 CHARGE_COLUMNS = ("seq", "state", "scope", "arguments", "kept_custody", "superseded_at", "pinned_bytes")  # nosemgrep: ep-word-set -- intake column names, fixed by this schema.
@@ -275,6 +278,8 @@ class Attempt:
     write_attempt: str | None = None
     #: What an `applied` or `failed` row records of how it ended (`outcome`): inferred applied, or outcome unknown.
     outcome: Mapping[str, Any] | None = None
+    #: The override its redeem leaves to fill with the row's current id (`Capture.fill`).
+    fill: str | None = None
 
 
 def keep(vault_root: Path, attempt: Attempt, *, bound: float = WRITE_BOUND_SECONDS,
@@ -382,8 +387,8 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str, size: int, deadline:
             "next_attempt_at, error_code, error, finished_at, argument_form, argument_digest, attempt_count, "
             "scope, target_collection, target_item, claim_key, told_at, kept_custody, write_attempt, outcome, "
             # A kept row never replays, so it cannot change a declaration before a later save does.
-            "declaration_change) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 1, ?, ?, 0)",
+            "redeem_fill, declaration_change) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 1, ?, ?, ?, 0)",
             (
                 intake_id, attempt.command, encoded, write_intake._json(dict(attempt.principal)),  # noqa: SLF001
                 write_intake._json(dict(attempt.surface)) if attempt.surface else None,  # noqa: SLF001
@@ -392,6 +397,7 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str, size: int, deadline:
                 attempt.form, argument_digest, attempt.scope,
                 _key_text(collection), _key_text(item), attempt.claim_key, told_at, attempt.write_attempt,
                 write_intake._json(dict(attempt.outcome)) if attempt.outcome else None,  # noqa: SLF001
+                attempt.fill,
             ),
         ).lastrowid
         if attempt.title:
@@ -448,6 +454,12 @@ def redeem_call(ref: str, fill: str | None = None) -> dict[str, Any]:
     if fill is not None:
         arguments["overrides"] = {fill: ROW_ID_SLOT}
     return {"tool": REDEEM_TOOL, "arguments": {"operation": REDEEM_OPERATION, "arguments": arguments}}
+
+
+def fill_sentence(fill: str) -> str:
+    """Where the agent finds the row's current id for the override that a redeem leaves to fill."""
+    return (f"Before you redeem it, set `{fill}` to the row's current id: the add or edit "
+            "reply gives it, and so does a query of the collection.")
 
 
 def _stored_call(command: Any, leaf: Mapping[str, Any]) -> tuple[ArgumentForm, dict[str, Any], str | None]:
@@ -519,7 +531,7 @@ class Capture:
     #: The call's own id: every write of one call carries it, so a second write changes nothing.
     attempt: str
     #: The argument a redeem leaves for the agent to fill with the row's current id, when an edit named its row by a
-    #: key alone. Read only by the reply that names the row, so a stored capture drops it.
+    #: key alone. The row keeps it, so every later reply that names the row names the slot too.
     fill: str | None = None
 
     def encode(self) -> str | None:
@@ -530,6 +542,7 @@ class Capture:
             "command": self.command, "arguments": self.arguments, "form": self.form, "tool": self.tool,
             "principal": self.principal, "surface": self.surface, "scope": self.scope,
             "target": list(self.target), "title": self.title, "attempt": self.attempt,
+            "fill": self.fill,
         })
         argument_size = len(write_intake._json(self.arguments).encode("utf-8"))  # noqa: SLF001
         return text if argument_size <= write_intake.MAX_ARGUMENT_BYTES else None
@@ -541,6 +554,7 @@ class Capture:
             command=data["command"], arguments=data["arguments"], form=data["form"], tool=data.get("tool"),
             principal=data["principal"], surface=data.get("surface"), scope=data["scope"],
             target=tuple(data.get("target") or ()), title=data.get("title"), attempt=data["attempt"],
+            fill=data.get("fill"),
         )
 
     def attempted(self, refusal: Mapping[str, Any], *, told: bool = True, claim_key: str | None = None,
@@ -551,7 +565,7 @@ class Capture:
             scope=self.scope, error_code=str(refusal.get("code") or "OP_ERROR"),
             error={key: refusal[key] for key in ("code", "message", "remediation") if refusal.get(key) is not None},
             target=self.target, claim_key=claim_key, told=told, title=self.title, write_attempt=self.attempt,
-            state=state, outcome=outcome,
+            state=state, outcome=outcome, fill=self.fill,
         )
 
 
@@ -747,10 +761,7 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
         error.kept = {"ref": ref, "redeem": redeem_call(ref, fill)}  # type: ignore[attr-defined]
         error.kept_fate = f"Your input is kept as {ref}."  # type: ignore[attr-defined]
         if fill is not None:
-            error.kept_fate += (  # type: ignore[attr-defined]
-                f" Before you redeem it, set `{fill}` to the row's current id: the add or edit reply gives it, and so"
-                " does a query of the collection."
-            )
+            error.kept_fate += f" {fill_sentence(fill)}"  # type: ignore[attr-defined]
         error.kept_diagnostics = {"kept_state": KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
         return
     # An unconfirmed save may have landed, so a resend there waits for the agent's own check.

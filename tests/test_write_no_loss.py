@@ -393,7 +393,9 @@ def test_a_busy_undeclared_record_value_is_kept_without_a_candidate_and_never_qu
     try:
         with pytest.raises(OpError) as refused:
             _send(_command("record_memory"), vault, call, scope="principal:session-b")
-        assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
+        listed = write_intake.read(vault)["items"]
+        open_refs = [item["ref"] for item in listed if item["state"] in ("queued", "applying")]
+        assert open_refs == [first]
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")
@@ -440,3 +442,69 @@ def test_an_edit_that_stated_a_version_is_kept_with_a_redeem_that_needs_no_slot(
     for leaf in (versioned, guarded):
         error = _kept_edit(vault, leaf)
         assert error.kept["redeem"]["arguments"]["arguments"] == {"ref": error.kept["ref"]}
+
+
+def _key_alone_edit(vault: Path) -> tuple[dict, str]:
+    """A refused `edit_record` that named its row by a record key alone, kept as the seam does."""
+    key = "11111111-2222-4333-8444-555555555555"
+    wire = {"collection": "Records/Repairs", "record": key, "changes": {"colour": "green"},
+            "why": "repainted"}
+    leaf = {"action": "update", "collection": "Records/Repairs", "item_id": key,
+            "changes": {"colour": "green"}, "why": "repainted"}
+    return wire, _kept_edit(vault, leaf, wire=wire).kept["ref"]
+
+
+def test_a_kept_edit_reads_as_kept_with_its_arguments_and_the_row_id_left_to_fill(
+    vault: Path,
+) -> None:
+    """Defect: reading a kept save's reference failed, so a later session found neither its
+    input nor its redeem."""
+    wire, ref = _key_alone_edit(vault)
+
+    read = write_intake.read(vault, ref=ref)
+
+    view = read["queued_write"]
+    assert (view["state"], view["superseded"], view["attempts"]) == ("kept", False, 1)
+    assert view["arguments"] == wire
+    assert view["error"]["code"] == "INVALID_ARGUMENT"
+    assert view["redeem"]["arguments"]["arguments"] == {
+        "ref": ref, "overrides": {"record": kept.ROW_ID_SLOT},
+    }
+    assert read["user_summary"].startswith("Not saved:")
+    assert "set `record` to the row's current id" in read["user_summary"]
+
+
+def test_the_list_of_saves_names_and_counts_a_kept_save(vault: Path) -> None:
+    """Defect: the queued-write list left kept saves out, so only the one reply that named a
+    reference could find them."""
+    ref = write_intake.ref_for(kept.keep(vault, _owner_attempt()).intake_id)
+
+    page = write_intake.read(vault)
+
+    assert [(item["ref"], item["state"]) for item in page["items"]] == [(ref, "kept")]
+    assert page["items"][0]["redeem"]["arguments"]["arguments"] == {"ref": ref}
+    assert page["counts"]["kept"] == 1
+
+
+def test_a_kept_save_is_named_on_the_owners_replies_once_its_grace_ends(vault: Path) -> None:
+    """Defect: a kept save was named by one reply only, so an input the agent forgot waited
+    unseen."""
+    _wire, ref = _key_alone_edit(vault)
+    owner = local_owner_principal(surface="mcp")
+    with request_scope(owner):
+        inside_grace = write_intake.with_unsettled_writes(vault, {"user_summary": "Recalled."})
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute("UPDATE intake SET told_at = told_at - ?", (kept.GRACE_SECONDS + 1,))
+
+    with request_scope(owner):
+        after_grace = write_intake.with_unsettled_writes(vault, {"user_summary": "Recalled."})
+
+    assert "unsettled_writes" not in inside_grace
+    block = after_grace["unsettled_writes"]
+    (save,) = block["saves"]
+    assert (save["ref"], save["state"], block["kept"]) == (ref, "kept", 1)
+    assert save["redeem"]["arguments"]["arguments"]["overrides"] == {
+        "record": kept.ROW_ID_SLOT,
+    }
+    assert "set `record` to the row's current id" in save["fill"]
+    assert after_grace["user_summary"].startswith("Recalled. Not saved earlier: ")

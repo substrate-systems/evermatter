@@ -4567,7 +4567,7 @@ def test_scope_backfill_resumes_with_a_queued_head_and_unavailable_alias_issuer(
     with resumed._condition:
         assert resumed._condition.wait_for(lambda: not resumed._scope_index_needed, timeout=5)
     activity = _send(review, vault, {"mode": "queued-write"}, principal=sender, scope=None)
-    assert activity["counts"] == {"applied": 0, "applying": 0, "failed": 1, "queued": 1}
+    assert activity["counts"] == {"applied": 0, "applying": 0, "failed": 1, "queued": 1, "kept": 0}
     assert {item["ref"] for item in activity["items"]} == {first, queued}
 
     def poll(ref, principal):
