@@ -260,7 +260,8 @@ def _bound_item(
     _require_item_id_alone(action, given)
     bound = collection_refs.bind_item(
         lambda **kw: plan_memory(vault_root, "query", lifecycle="all", **kw),
-        collection=str(collection), item_id=item_id, profile="planning",
+        collection=str(collection), profile="planning",
+        item_id=collection_refs.row_reference(item_id, profile="planning"),
     )
     return {
         "plan_id": bound["item_key"], "expected_item_version": bound["expected_item_version"],

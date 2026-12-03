@@ -121,17 +121,22 @@ class Custody:
 
 
 def _states_version(value: Any) -> bool:
-    """A versioned row id, or the JSON object text of one row's id and version, states a version."""
+    """A versioned row id, or JSON object text that carries a version, states a version.
+
+    Text with the row's key alone states none (`collection_refs.row_reference`).
+    """
     from . import page_ids
+    from .collection_refs import ITEM_VERSION_COLUMN
 
     if not isinstance(value, str):
         return False
     if page_ids.is_page_id(value):
         return True
     try:
-        return isinstance(json.loads(value), dict)
+        named = json.loads(value)
     except ValueError:
         return False
+    return isinstance(named, dict) and ITEM_VERSION_COLUMN in named
 
 
 def _value_at(arguments: Mapping[str, Any], path: tuple[str, ...]) -> Any:

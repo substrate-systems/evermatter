@@ -508,3 +508,35 @@ def test_a_kept_save_is_named_on_the_owners_replies_once_its_grace_ends(vault: P
     }
     assert "set `record` to the row's current id" in save["fill"]
     assert after_grace["user_summary"].startswith("Recalled. Not saved earlier: ")
+
+
+def test_an_edit_kept_with_its_row_as_key_alone_json_text_leaves_the_row_id_to_fill(
+    vault: Path,
+) -> None:
+    """Defect: JSON text with the row's key alone states no version, yet its redeem asked for
+    none."""
+    key = "11111111-2222-4333-8444-555555555555"
+    leaf = {"action": "update", "collection": "Records/Repairs",
+            "item_id": json.dumps({"record_id": key}), "changes": {"colour": "green"},
+            "why": "repainted"}
+
+    error = _kept_edit(vault, leaf)
+
+    overrides = error.kept["redeem"]["arguments"]["arguments"]["overrides"]
+    assert overrides == {"item_id": kept.ROW_ID_SLOT}
+
+
+def test_a_row_sent_as_an_object_is_refused_with_the_form_that_names_it_and_kept(
+    vault: Path, monkeypatch,
+) -> None:
+    """Defect: an agent that copied the query row's key and version as an object met a bare type
+    error that named no accepted form."""
+    sent = {"collection": "Records/Repairs",
+            "record": {"record_id": "r-1", "item_version": "v1"},
+            "changes": {"colour": "green"}, "why": "repainted"}
+
+    error = _mcp_call(_mcp(monkeypatch), "edit_record", sent)["error"]
+
+    assert error["code"] == "INVALID_ARGUMENT"
+    assert "name the row by its id as text" in error["message"]
+    assert error["kept"]["ref"].startswith(write_intake.REF_PREFIX)

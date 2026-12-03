@@ -227,6 +227,7 @@ def record_memory(
                                             "expected_item_version": expected_item_version})
         from .collection_store import preview
 
+        item_id = collection_refs.row_reference(item_id, profile="records")
         # A reader guards no write, so the id names its row at any version.
         bound = preview.bind_row(vault_root, str(collection), item_id, stale_ok=reads_history) or collection_refs.bind_item(
             lambda **kw: record_memory(vault_root, "query", **kw),

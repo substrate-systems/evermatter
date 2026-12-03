@@ -233,6 +233,27 @@ def _not_a_record_key(written_by: str, queried_by: str) -> AfterValidator:
     return AfterValidator(check)
 
 
+def _row_id_text(written_by: str, queried_by: str) -> BeforeValidator:
+    """Refuse a row named by anything but text, with the form that names it.
+
+    An agent that copies the query row's key and version as an object meets the accepted form here,
+    instead of a bare type error. JSON text of that object is read by the row binder.
+    """
+
+    def check(value: Any) -> Any:
+        if isinstance(value, str):
+            return value
+        from .collection_refs import ID_SLOT_RULE
+
+        raise PydanticCustomError(
+            "row_id_text",
+            "name the row by its id as text: the row `id` from the "
+            f"{written_by} reply, or the row's {ID_SLOT_RULE} from {queried_by}",
+        )
+
+    return BeforeValidator(check, json_schema_input_type=str)
+
+
 #: The id, title or path of one page, as the page tools take it.
 Page = Annotated[str, Field(description="Page title or id.")]
 
@@ -1095,7 +1116,8 @@ def _add_record(wire: dict[str, Any], ctx: Context) -> Translated:
 
 class EditRecord(Wire):
     collection: str
-    record: Annotated[str, _not_a_record_key("add_record or edit_record", "query_records")] = Field(
+    record: Annotated[str, _row_id_text("add_record or edit_record", "query_records"),
+                      _not_a_record_key("add_record or edit_record", "query_records")] = Field(
         description="The row id from query_records, or the row's own id when the collection has an id column.")
     changes: dict[str, Any] = Field(description="Columns to change, by name.")
     why: str
@@ -1145,8 +1167,11 @@ def _add_plan_item(wire: dict[str, Any], ctx: Context) -> Translated:
 
 class EditPlanItem(Wire):
     collection: str
-    plan_item: Annotated[str, _not_a_record_key("add_plan_item or edit_plan_item", "query_plan_items")] = Field(
-        description="The item id that query_plan_items returned.")
+    plan_item: Annotated[
+        str,
+        _row_id_text("add_plan_item or edit_plan_item", "query_plan_items"),
+        _not_a_record_key("add_plan_item or edit_plan_item", "query_plan_items"),
+    ] = Field(description="The item id that query_plan_items returned.")
     why: str
     changes: dict[str, Any] | None = Field(default=None, description="Columns to change, by name.")
     status: str | None = Field(default=None, description="Move to this status; a refused move names the allowed ones.")
