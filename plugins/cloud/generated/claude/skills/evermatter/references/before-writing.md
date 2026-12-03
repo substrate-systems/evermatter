@@ -34,6 +34,12 @@ transcribe a name (from audio, an image or a partial mention), say so in the pag
 that guess to the canonical title. Link to a page by the title the tools return. For a name in another
 script, see [Names in another script](writing.md#names-in-another-script).
 
+When the user states how two people or things relate, even in passing, record that relation as a typed
+edge in the same turn, within the engagement level. "I talked to Dana, who is Sam's wife" gives
+`- spouse_of [[Sam]]` on Dana's page. When the text only puts two names together, as in "Dana and Sam
+both came", write no relation: the names stay wikilinks, and a weak relation such as `knows` is not
+a stand-in for one that was never stated.
+
 ### Vocabulary consideration
 
 Before saving durable knowledge, check whether the material calls for reuse, enrichment, a justified new

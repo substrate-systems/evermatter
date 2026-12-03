@@ -1653,12 +1653,13 @@ def page_view(page: Any, type_basis: Basis) -> dict[str, Any]:
         captured = temporal.parse(frontmatter["capture_date"])
         out["capture_date"] = frontmatter["capture_date"] if captured is None else captured.day
         out["capture_date_source"] = capture_dates.recorded_source(frontmatter.get("capture_date_source"))
-    elif file_kind in capture_metadata.KINDS and page.emitted_parent is None and "captured" in frontmatter:
-        # A photo or video whose file stated no date still has the day it entered the vault. That day
-        # is derived here, labelled with the fallback source, and stored nowhere, so it can never be
-        # mistaken for a date that the file stated. A scene frame or a part page is no media sidecar.
-        entered = temporal.parse(frontmatter["captured"])
-        if entered is not None:
+    elif file_kind in capture_metadata.KINDS and page.emitted_parent is None:
+        # A scene frame or a part page gets no fallback day.
+        saved = capture_dates.iso_day(frontmatter.get(capture_metadata.CAPTURE_SAVED_DATE))
+        if saved is not None:
+            out["capture_date"] = date.fromisoformat(saved)
+            out["capture_date_source"] = capture_dates.source_for("saved-name")
+        elif (entered := temporal.parse(frontmatter.get("captured"))) is not None:
             out["capture_date"] = entered.day
             out["capture_date_source"] = capture_dates.source_for("captured-field")
     for position in sorted(capture_metadata.LOCATION_FIELDS):

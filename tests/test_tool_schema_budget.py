@@ -117,7 +117,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # 2,345 B; both round up to 10. With recall_context's later growth the total again rounds the wire up to 10.
 # `upload_files` declares an Evidence file name with an exact size for allowance admission before the ticket
 # is issued, adding 77 B; the wire measures 36,162 B and the total rounds it up to 10.
-TOTAL_BUDGET = 36_170
+# The weak-relation preview wording also counts toward the wire budget.
+TOTAL_BUDGET = 36_190
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {

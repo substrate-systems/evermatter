@@ -625,6 +625,12 @@ _DECLARED_UNBOUNDED_JOINS = {
         "flight.done.wait",
     ): "startup/standby warm joins its shared build lifetime; interactive joins retain two seconds",
     (
+        "semantic_contract.py",
+        "publish_store_corpus",
+        "flight.done.wait",
+    ): "S1 startup, standby and link-index warms join the store corpus build's lifetime; only "
+    "warm_corpus_context passes wait=True, and no request thread calls it",
+    (
         "cloud_import_client.py",
         "_ciphertext",
         "process.wait",

@@ -11,6 +11,7 @@ import pytest
 
 from exomem import media_engines, media_jobs
 from exomem import vault as vault_module
+from exomem.capture_metadata import CaptureFacts
 from exomem.media_worker_child import _VaultLock
 
 
@@ -179,6 +180,24 @@ def test_processing_finalization_retirement_and_discard_preserve_the_offload_row
     store.discard(processing)
     assert store.get(offload_id).do_offload
     assert store.claim_next().id == offload_id
+
+
+def test_pending_extraction_keeps_day_precision_and_its_legacy_capture_projection(vault: Path) -> None:
+    store = media_jobs.MediaJobStore(vault)
+    store.enqueue(_job(vault))
+    claimed = store.claim_next()
+    capture = CaptureFacts(date="2024-06-01", date_source="camera-exif", saved_date="2024-06-03", width=640)
+
+    assert store.record_result(
+        claimed, kind="extraction", sidecar_before_hash="a" * 64,
+        binary_identity={"stat": [1, 2, 3, 4, 5], "sha256": "b" * 64},
+        payload={"text": "reading room", "engine": "test", **media_jobs.extraction_capture_fields(capture)},
+    )
+
+    [result] = store.pending_results()
+    assert result.payload["text"] == "reading room"
+    assert result.payload["capture"] == {"pixel_width": 640}
+    assert media_jobs.extraction_capture(result.payload) == capture
 
 
 def test_result_custody_rejects_a_refunded_stale_claim(vault: Path) -> None:
