@@ -17,11 +17,13 @@ from exomem.cloud_export_readback import (
 from exomem.cloud_worker_identity import BoundWorker
 
 
-@pytest.mark.parametrize("provider_version", ["committed", "previous", "query-authentication"])
-def test_readback_checks_the_provider_version_and_keeps_credentials_out_of_urls(provider_version: str, caplog) -> None:
-    archive = CommittedExport("exports/cell-example/example.age", "committed", 12)
+@pytest.mark.parametrize("problem", [None, "previous", "query-authentication", "different-host", "different-object",
+                                    "different-bucket", "different-host-header", "mutable-version"])
+def test_readback_checks_the_pinned_object_and_version_before_returning_bytes(problem: str | None, caplog) -> None:
+    archive = CommittedExport("exports/cell-example/example.age", "null" if problem == "mutable-version" else "committed", 12)
     worker = BoundWorker("cell-example", "pack", "account-uid", "pack-job", "pod-uid")
     audience = "https://executor.example"
+    bucket = httpx.URL("https://storage.example/staging/")
     reviewed = []
     requests = []
     active = True
@@ -36,22 +38,32 @@ def test_readback_checks_the_provider_version_and_keeps_credentials_out_of_urls(
             }},
         }})
 
-    def sign(committed: CommittedExport, requested_range: str) -> httpx.Request:
-        assert committed == archive and requested_range == "bytes=4-7"
-        url = "https://storage.example/exports/cell-example/example.age?versionId=committed"
-        if provider_version == "query-authentication":
-            url += "&X-Amz-Signature=synthetic-query-credential"
-        return httpx.Request("GET", url, headers={
+    def sign(target: httpx.URL, requested_range: str) -> httpx.Request:
+        assert str(target) == "https://storage.example/staging/exports/cell-example/example.age?versionId=committed"
+        assert requested_range == "bytes=4-7"
+        if problem == "query-authentication":
+            target = target.copy_add_param("X-Amz-Signature", "synthetic-query-credential")
+        elif problem == "different-host":
+            target = target.copy_with(host="foreign.example")
+        elif problem == "different-object":
+            target = target.copy_with(path="/staging/exports/cell-example/another.age")
+        elif problem == "different-bucket":
+            target = target.copy_with(path="/different/exports/cell-example/example.age")
+        signed = httpx.Request("GET", target, headers={
             "Authorization": "AWS4-HMAC-SHA256 synthetic-header-credential",
             "Range": requested_range, "Accept-Encoding": "identity",
         })
+        if problem == "different-host-header":
+            signed.headers["Host"] = "foreign.example"
+        return signed
 
     def storage(request: httpx.Request) -> httpx.Response:
         requests.append(request.headers["Range"])
         assert request.url.params["versionId"] == archive.version_id
         assert request.headers["Authorization"] == "AWS4-HMAC-SHA256 synthetic-header-credential"
         return httpx.Response(206, headers={
-            "X-Amz-Version-Id": provider_version, "Content-Range": "bytes 4-7/12", "Content-Length": "4",
+            "X-Amz-Version-Id": "previous" if problem == "previous" else archive.version_id,
+            "Content-Range": "bytes 4-7/12", "Content-Length": "4",
         }, stream=httpx.ByteStream(b"seal"))
 
     async def verify() -> None:
@@ -60,10 +72,17 @@ def test_readback_checks_the_provider_version_and_keeps_credentials_out_of_urls(
             httpx.AsyncClient(base_url="https://kubernetes.example", transport=httpx.MockTransport(token_review)) as kube,
             httpx.AsyncClient(transport=httpx.MockTransport(storage)) as provider,
         ):
-            reader = await open_readback(kubernetes_api=kube, storage=provider, worker_token="test-worker-token",
+            connect = open_readback(kubernetes_api=kube, storage=provider, worker_token="test-worker-token",
                                          expected_worker=worker, audience=audience, archive=archive,
+                                         staging_bucket_url=bucket,
                                          deadline=asyncio.get_running_loop().time() + 1, sign_read=sign, active=lambda: active)
-            if provider_version == archive.version_id:
+            if problem == "mutable-version":
+                with pytest.raises(ReadbackRefused):
+                    await connect
+                assert not requests
+                return
+            reader = await connect
+            if problem is None:
                 assert await reader.read(4, 4) == b"seal"
                 assert await reader.read(4, 4) == b"seal"
                 active = False
@@ -73,15 +92,15 @@ def test_readback_checks_the_provider_version_and_keeps_credentials_out_of_urls(
             else:
                 with pytest.raises(ReadbackRefused):
                     await reader.read(4, 4)
-                assert requests == ([] if provider_version == "query-authentication" else ["bytes=4-7"])
+                assert requests == (["bytes=4-7"] if problem == "previous" else [])
 
     with caplog.at_level(logging.INFO, logger="httpx"):
         asyncio.run(verify())
-    assert reviewed == ["/apis/authentication.k8s.io/v1/tokenreviews"]
+    assert reviewed == ([] if problem == "mutable-version" else ["/apis/authentication.k8s.io/v1/tokenreviews"])
     assert "synthetic-query-credential" not in caplog.text
     assert "synthetic-header-credential" not in caplog.text
     if requests:
-        assert "https://storage.example/exports/cell-example/example.age?versionId=committed" in caplog.text
+        assert "https://storage.example/staging/exports/cell-example/example.age?versionId=committed" in caplog.text
 
 
 @pytest.mark.parametrize("expire_during", ["signer", "buffered-response"])
@@ -101,12 +120,11 @@ def test_a_range_cannot_cross_the_attempt_deadline(expire_during, monkeypatch) -
             }},
         }})
 
-    def sign(committed, requested_range):
+    def sign(target, requested_range):
         nonlocal elapsed
         if expire_during == "signer":
             elapsed = 120
-        return httpx.Request("GET", "https://storage.example/exports/cell-example/example.age",
-                             params={"versionId": committed.version_id}, headers={
+        return httpx.Request("GET", target, headers={
                                  "Range": requested_range, "Accept-Encoding": "identity",
                                  "Authorization": "AWS4-HMAC-SHA256 synthetic-header-credential",
                              })
@@ -128,6 +146,7 @@ def test_a_range_cannot_cross_the_attempt_deadline(expire_during, monkeypatch) -
         ):
             reader = await open_readback(kubernetes_api=kube, storage=provider, worker_token="test-worker-token",
                                          expected_worker=worker, audience=audience, archive=archive,
+                                         staging_bucket_url=httpx.URL("https://storage.example/staging"),
                                          deadline=clock() + 60, sign_read=sign, active=lambda: True)
             with monkeypatch.context() as test_clock:
                 test_clock.setattr(loop, "time", lambda: clock() + elapsed)
