@@ -47,7 +47,8 @@ from . import (
     runtime_resources,
     vecstore,
 )
-from .clip_index import CLIP_DIM, ClipIndex
+from .clip_index import CLIP_DIM as CLIP_DIM
+from .clip_index import ClipIndex
 from .embedding_index import VECTOR_DIM as VECTOR_DIM  # the legacy width, re-exported
 from .embedding_index import EmbeddingIndex, PageScorer, expected_parent_state
 from .perceptual_hash import average_hash as _avg_hash
@@ -565,27 +566,6 @@ def embed_clip_text(query: str) -> np.ndarray:
         with runtime_resources.model_admission(), _turn_for(model)():
             vec = model.encode([query])[0]
     return vec.astype(np.float32, copy=False)
-
-
-def embed_clip_texts(texts: list[str]) -> np.ndarray:
-    """Batch-encode texts into CLIP space → float32 `(N, 512)`, L2-normalized.
-
-    Same shared image+text space as `embed_image`, so a cosine between an image vector
-    and these text vectors is a valid zero-shot match score. Used to embed the fixed
-    image-tag vocabulary once (image_tags). Raises ClipUnavailable when CLIP is missing.
-    """
-    if not texts:
-        return np.zeros((0, CLIP_DIM), dtype=np.float32)
-    if _clip_image_lane_is_onnx():
-        # Tags score against CLIP's original text tower, which only the torch lane serves.
-        raise ClipUnavailable("image tags need the sentence-transformers CLIP text tower")
-    try:
-        model = get_clip_model()
-    except ImportError as e:
-        raise ClipUnavailable(f"sentence-transformers not installed: {e}") from e
-    with CLIP_GUARD.active(), runtime_resources.model_execution():
-        vecs = model.encode(texts, convert_to_numpy=True, normalize_embeddings=True)
-    return vecs.astype(np.float32, copy=False)
 
 
 CLIP_VIDEO_FRAMES = 8  # frame budget for the unknown-duration sequential fallback
