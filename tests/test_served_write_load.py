@@ -630,7 +630,7 @@ def test_the_overlay_window_on_the_s1_arm_reads_against_its_own_limit():
         )[metric]["verdict"]
 
     assert verdict(limit) == "within bar", "one window per cell must reach a verdict"
-    # A window that never ends is recorded as the rest of its half, which outlasts the limit.
+    # The task 1.4 harness will record a window that never ends as the rest of its half, past this limit.
     assert verdict(limit + 1) == "outside bar"
 
 
