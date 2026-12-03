@@ -173,6 +173,25 @@ def test_a_held_row_whose_metadata_cannot_be_read_refuses_the_read_instead_of_fa
     assert refused.value.code == "COLLECTION_NOT_FOUND", refused.value
 
 
+def test_store_reads_answer_when_the_governance_folder_outgrows_the_release_policy_check(service):
+    """Defect: once `_Governance` held more entries than the bounded release-policy check
+    counts, such as one receipt per structured-files plan, every store read refused as retryable
+    `QUERY_TIMEOUT`, and no retry could clear it. A read whose release the check cannot prove
+    queues, as before this change."""
+    from exomem.governance import policy
+
+    root = service.root
+    idle = call(root, "record_memory", **QUERY)
+    plans = policy.governance_root(root) / "structured-files"
+    plans.mkdir(parents=True, exist_ok=True)
+    for number in range(300):
+        (plans / f"plan-{number}.json").write_text("{}", encoding="utf-8")
+
+    assert call(root, "record_memory", action="describe")
+    assert call(root, "record_memory", action="inspect", collection=CID)
+    assert call(root, "record_memory", **QUERY)["rows"] == idle["rows"]
+
+
 def test_reads_that_open_no_row_snapshot_answer_while_an_export_flush_waits(service, monkeypatch):
     """Every store read takes the snapshot route (design D2): none waits for a handoff or counts as a borrower (D12)."""
     from test_records_read_routes_agree import a_collection_with_a_link
@@ -1992,3 +2011,27 @@ def test_title_ambiguity_proves_a_large_legacy_policy_while_the_store_thread_is_
         assert set(answer.value.details["candidates"]) == {A_PATH, manifest_path()}
         assert "2 collections are titled" in answer.value.message
         assert [event["event_type"] for event in receipts.event_records(root)[len(before):]] == ["disclosure"]
+
+
+def test_an_ambiguous_title_answers_when_the_governance_folder_outgrows_the_title_release_check(
+    service,
+):
+    """Defect: once the walk of the legacy policy files met more entries than the title release
+    counts, `_release_title_ambiguity` answered `QUERY_RELEASE_CHANGED` on every try, and no retry
+    could clear it. An ambiguity whose release that walk cannot prove queues, as before this
+    change."""
+    from test_collection_store_s1_gate import A_PATH
+    from test_collection_store_writer import manifest_path
+
+    from exomem.governance import policy
+
+    root = service.root
+    plans = policy.governance_root(root) / "structured-files"
+    plans.mkdir(parents=True, exist_ok=True)
+    for number in range(600):
+        (plans / f"plan-{number}.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(OpError) as answer:
+        call(root, "record_memory", **{**QUERY, "collection": "Work"})
+
+    assert answer.value.code == "AMBIGUOUS_COLLECTION", answer.value
+    assert set(answer.value.details["candidates"]) == {A_PATH, manifest_path()}

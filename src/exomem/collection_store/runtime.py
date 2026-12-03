@@ -2277,12 +2277,16 @@ class StoreServer:
                 if empty_policy is False:
                     return ordinary(scope, "release_policy",
                                     rules_changed="the release policy changed while this read ran")
+                # A check that ran out of time raises from its own checkpoint. One that could
+                # not prove the policy, such as past its entry cap or at an unfamiliar entry,
+                # fails the same way on every try, so the read queues, where the store thread
+                # loads the whole policy (design D5).
                 if empty_policy is None:
-                    raise connection.read_allowance_spent(
-                        "the Records release policy could not be verified within its read allowance")
+                    return ordinary(scope, "release_policy_unproven",
+                                    rules_changed="the release policy changed while this read ran")
                 if access_state is None:
-                    raise connection.read_allowance_spent(
-                        "the Records Access policy could not be verified within its read allowance")
+                    return ordinary(scope, "access_policy_unproven",
+                                    rules_changed="the Access rules changed while this read ran")
                 scope.enter_context(access.bind_bounded_policy(self.root, access_state))
                 if not self.permits_records_snapshot():
                     # The queued allowance serves only the owner's snapshot proof, so another caller keeps the plain queue.
@@ -2591,14 +2595,16 @@ class StoreServer:
             finally:
                 if reader.in_transaction:
                     reader.execute("ROLLBACK")
+            unproven = False
             if ambiguous is not None:
                 try:
                     with pin_release():
                         ownership_scope.require_release_current()
-                        self._release_title_ambiguity(
+                        unproven = not self._release_title_ambiguity(
                             ambiguous, reader, title_preflight, admit_release, verify_query_authority,
                         )
-                        ownership_scope.finish()
+                        if not unproven:
+                            ownership_scope.finish()
                 except _StaleQueryHistoryProjection:
                     refreshed.append(True)
                     stale = True
@@ -2608,16 +2614,26 @@ class StoreServer:
                     refreshed.append(True)
                     stale = True
                 else:
-                    raise ambiguous
+                    if not unproven:
+                        raise ambiguous
             if moved:
                 scope.close()
                 return _COMMIT_MOVED
             if stale:
                 return _StaleSnapshot(False)
+            if unproven:
+                return ordinary(scope, "title_release_unproven",
+                                rules_changed="the release rules changed while this title was read")
             return ordinary(scope, "read_wrote_store")
 
     def _release_title_ambiguity(self, error, reader, title_preflight, admit_release, verify_writer):
-        """Authorize one candidate list and commit its matching disclosure at the release cutoff."""
+        """Authorize one candidate list and commit its matching disclosure at the release cutoff.
+
+        True once released. False, before any disclosure, where the state that the cutoff compares
+        cannot be read, such as a legacy policy walk past its entry cap: that fails alike on every
+        try, so the read queues (design D5). A change of that state during the release still
+        withholds the candidates.
+        """
         from .. import access, record_governance
         from ..governance import connector_boundary, egress, lifecycle, policy
         from ..governance.authorization_request import require_current_wire_origin
@@ -2644,7 +2660,7 @@ class StoreServer:
             if (access_state is None or policy_state is None or policy_guard is None
                     or tombstones.marker_revision is None
                     or lifecycle.FAIL_CLOSED_TOMBSTONE in tombstones.paths):
-                raise proof_changed()
+                return False
             with access.bind_bounded_policy(root, access_state):
                 candidates = record_governance.require_current_title_candidates(
                     root, paths, selector=selector, profile=profile,
@@ -2684,6 +2700,7 @@ class StoreServer:
             if not egress.emit_boundary_receipt(disclosure, admit_connection=at_cutoff):
                 at_cutoff()
         error.released = True
+        return True
 
     def missed_read(self):
         """The retryable refusal of a read that did not finish within its completion deadline."""
