@@ -54,14 +54,16 @@ The adversary has code execution inside the `cellctl` pod, with its environment,
 ### D1. A cell accepts a request only with a valid gateway proof
 
 Today the static per-cell bearer is the cell's gate, and the gateway's Ed25519 proof is an added layer. The change reverses this:
-- The cell requires a valid proof for every request: `mcp`, `upload` and `download`.
+- The cell requires a valid proof on `/mcp`, `/upload` and `/download`. Health probes and cell discovery on the service port remain credential-free.
 - The fleet bearer key is retired, so neither `cellctl` nor the gateway holds it.
 - The cell's health-only port (`cell-recall-lagging`) stays unauthenticated and content-free, as before.
 
 **Migration.**
-1. The cell accepts either the bearer or the proof for one release, and logs which one each request used.
-2. Once the logs show no bearer-only requests for that release, the cell refuses the bearer.
+1. For one release, Cloud's stateless MCP transport accepts either credential and records which ones verified. Upload and download require their request-bound proofs throughout.
+2. Before MCP requires the proof, verify that each target cell runs the report-mode image on stateless Streamable HTTP. For each cell, find a successful HTTP access event and a `proof=valid`, `verdict=pass` credential event with the same `request_id`. Require exactly one record of each kind for that cell and ID. Send a gateway-signed MCP check to an idle cell to produce a pair. Account for all callers in Task 2.3 and check for legitimate bearer-only requests over the complete release. Delay enforcement if a cell or caller lacks evidence.
 3. `cellctl` stops rendering `cell-token`, and the chart drops the bearer key Secret.
+
+Before the observation window, establish a retained export of the cells' JSONL logs tagged by cell and pod. Keep `cloud_request_credential`, `http_request` and `log_write_error` events. Verify coverage through log rotation and pod replacement. Any reported loss, ambiguous join or unknown coverage leaves the evidence incomplete.
 
 Why not keep a per-cell random bearer? `cellctl` would still render it. A signed proof needs a private key that only the gateway holds, and a fixed public key that the admission policy pins (D2).
 
@@ -422,24 +424,26 @@ The dual-accept plan for each caller:
 
 | Caller | Today | Change |
 |---|---|---|
-| `/mcp` | Requires the bearer; reports the proof | Task 3.4 accepts a valid proof alone and binds the owner from it. Task 5.1 requires the proof |
+| `/mcp` | Requires the bearer; reports the proof | On Cloud's stateless transport, task 3.4 accepts a valid proof alone and binds the owner from it. Task 5.1 requires the proof |
 | `/upload`, `/download` | Require the bearer and a proof bound to the request | Task 3.4 accepts the proof alone |
-| Cell startup and ID readers | Require the token, and read the cell's own ID through it | Task 3.4 makes the token optional, and every reader listed above takes the ID from `EXOMEM_CLOUD_CELL_ID` |
+| Cell startup and ID readers | Require the token, and read the cell's own ID through it | Task 3.4 requires a gateway proof key or a configured bearer. Every reader listed above takes the ID from `EXOMEM_CLOUD_CELL_ID` |
 | Gateway | Sends the bearer and the proof, or the bearer alone when signing fails | Task 5.1 refuses a request without the proof. Task 7.1 stops deriving and sending the bearer |
 | In-cell rehearsal probes | Send the bearer with no proof to the served `/mcp` | Task 5.1 refuses them, so before it they move to a path that carries a valid proof |
-| `scripts/passage_evidence_latency.py` | Calls a local cell through the served middleware with the bearer only | Task 5.1 refuses it, so before it the script sends a proof |
-| Scratch restore, `scripts/cell_memory_profile.py`, the benchmark worker | Render or start a cell with a random token | Task 7.1 drops the bearer from the manifest spec and from the local cells |
+| `scripts/passage_evidence_latency.py`, `scripts/cell_memory_profile.py` | Call a local cell's stateless `/mcp` route with the bearer only | Both scripts send a proof before task 5.1 enforces it |
+| Scratch restore, benchmark worker | Render or start a cell with a random token | Task 7.1 drops the bearer from the manifest spec and from the local cells |
 | Rehearsal platform | Seeds the fleet key and gives it to its own gateway | Task 7.1 drops the fleet key from its Secret seed, its gateway and its required settings |
 | `cellctl`, chart | Derive and render the bearer | Task 7.1 stops rendering it and drops the fleet key Secret |
 
-Order: task 5.1 switches only after the rehearsal probes and the latency script carry a proof. Task 7.1 follows task 5.1 and a release whose logs show no bearer-only request (D1 step 2), and it starts only once every cell runs the image of task 3.4. A cell image older than 3.4 does not start without the token.
+Task 5.1 requires the caller changes above and the fleet evidence in D1 step 2. Before task 7.1, confirm coverage of each cell and no bearer-only requests in a release after enforcement. Every cell must run an image that supports task 3.4. A cell image older than 3.4 does not start without the token.
+
+**Task 3.4.** Mount the proof gate on Cloud's stateless Streamable HTTP route. A verified proof supplies the owner and login for one request, and the SDK checks the route's required scopes. Without a verified proof, report mode leaves the bearer gate in charge. Stateful Streamable HTTP and SSE use bearer authentication in report mode and do not bind gateway origins. Proof enforcement requires stateless Streamable HTTP. A bearer-free Cloud HTTP service also requires an effective gateway verification key. The cell reads its identity from `EXOMEM_CLOUD_CELL_ID`. The upload and download routes require a fresh proof for the exact ticket or path before they touch the data.
 
 ### Tasks 3.1 and 3.2: names that the report-mode release fixes
 
 The mode is a constant of the cell image, `cloud_containment.ENFORCE` in `src/exomem/cloud_containment.py`. No environment value, flag or rendered argument selects it, so nothing that `cellctl` writes can switch it. Each check also takes an `enforce` parameter that defaults to the constant, so tests cover the enforce branch. Task 5.1 changes the constant, and the minimum-release floor (D8) then stops a rollback.
 
 Events. Both are in `EVENT_CATALOG`, carry no content and name no token, claim or URL. A serving cell writes them to its JSONL log. A Job writes them to its stderr in the `key=value` form.
-- `cloud_request_credential`, once per `/mcp` request. Fields: `credential` (`both`, `bearer_only`, `proof_only` or `neither`), `proof` (`valid`, `invalid`, `absent` or `unconfigured`), `cell_id` and `verdict`. The `credential` follows from the bearer's validity and the proof's alone. A cell without the proof key reports a valid bearer as `bearer_only`, with `proof` `unconfigured`, so the D1 step-2 query for no bearer-only requests covers that cell too. `/upload` and `/download` log no such event and have no report mode: each already refuses a request without the bearer and a proof bound to the request.
+- `cloud_request_credential`, once per request checked by the MCP proof gate. The event names the cell, the credential (`both`, `bearer_only`, `proof_only` or `neither`), the proof status (`valid`, `invalid`, `absent` or `unconfigured`) and the verdict. It includes the access log's canonical `request_id` when the access log is on. The verdict records proof verification. The HTTP response records the outcome of the request, including the SDK scope check. A cell without a proof key still reports a valid bearer as `bearer_only` so the D1 step-2 query covers it. During report mode an MCP request can still use the bearer alone. Upload and download always require the request-bound proof and have no report mode.
 - `cloud_operation_check`, once per reason for each `cell-export` or `cell-import` run that moves data, or once with `reason=none` when the run passes. Fields: `operation`, `operation_id`, `cell_id`, `reason` and `verdict`. The cell logs `cell_id` only as sixteen base32 characters and `operation_id` only as a canonical UUID, and logs `invalid` otherwise, so no value can add a line to the log.
 - `verdict` is `pass`, `would_refuse` (report mode) or `refused` (enforce mode).
 - The reasons are `grant_missing`, `grant_unconfigured`, `grant_invalid`, `grant_operation`, `grant_request`, `destination_unconfigured`, `url_malformed`, `url_scheme`, `url_userinfo`, `url_host`, `url_path`, `url_foreign_key`, `url_grant_key`, `url_query`, `url_missing`, `check_failed` and `none`.
