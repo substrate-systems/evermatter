@@ -104,7 +104,8 @@ class WriterFenceJournal:
         try:
             async with self._pool.acquire(timeout=2.0) as connection, connection.transaction():
                 previous = await connection.fetchrow(
-                    "SELECT attempt_id, cell_id, operation, manual_restore, closed_at, unmount_evidence_id "
+                    "SELECT attempt_id, cell_id, operation, manual_restore, closed_at, unmount_evidence_id, "
+                    "replacement_writer_id "
                     "FROM exomem_cloud_writer_fences WHERE writer_id = $1 AND fence_generation = $2 FOR UPDATE",
                     fence.writer_id, fence.fence_generation, timeout=2.0,
                 )
@@ -114,10 +115,11 @@ class WriterFenceJournal:
                 if was_active:
                     await connection.execute(
                         "UPDATE exomem_cloud_writer_fences "
-                        "SET unmount_evidence_id = $2, closed_at = clock_timestamp() WHERE writer_id = $1",
-                        fence.writer_id, evidence_id, timeout=2.0,
+                        "SET unmount_evidence_id = $2, closed_at = clock_timestamp(), replacement_writer_id = $3 "
+                        "WHERE writer_id = $1",
+                        fence.writer_id, evidence_id, writer_id, timeout=2.0,
                     )
-                elif previous["unmount_evidence_id"] != evidence_id:
+                elif previous["unmount_evidence_id"] != evidence_id or previous["replacement_writer_id"] != writer_id:
                     return None
                 replacement = await self._open(
                     connection, writer_id, previous["attempt_id"], previous["cell_id"], previous["operation"],
@@ -187,7 +189,7 @@ class WriterFenceJournal:
             return bool(await self._pool.fetchval(
                 "UPDATE exomem_cloud_writer_fences "
                 "SET unmount_evidence_id = $3, closed_at = COALESCE(closed_at, clock_timestamp()) "
-                "WHERE writer_id = $1 AND fence_generation = $2 "
+                "WHERE writer_id = $1 AND fence_generation = $2 AND replacement_writer_id IS NULL "
                 "AND (closed_at IS NULL OR unmount_evidence_id = $3) RETURNING true",
                 fence.writer_id, fence.fence_generation, evidence_id,
             ))
