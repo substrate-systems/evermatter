@@ -2280,15 +2280,6 @@ def as_replay(stored: Any) -> Any:
     return source_result_attribution.carry(stored, {**stored, "replayed": True})
 
 
-def with_unavailable_worker_advice(terminal: Mapping[str, Any], reason: str) -> Mapping[str, Any]:
-    """Keep the content-free advice state with the canonical terminal until it is projected."""
-    if not is_canonical_terminal(terminal):
-        return terminal
-    return source_result_attribution.carry(
-        terminal, {**terminal, "_worker_advice_unavailable": reason}
-    )
-
-
 def replayed_terminal(
     leaf_result: Any,
     *,
@@ -2702,19 +2693,9 @@ def project_terminal(
             "undeclared_referents",
         )
     )
-    advice_reason = result.get("_worker_advice_unavailable")
-    advice_sync = (
-        {"state": "unavailable", "reason": advice_reason}
-        if isinstance(advice_reason, str)
-        else None
-    )
     if detail == "legacy":
-        if advice_sync is not None and isinstance(leaf, Mapping):
-            return source_result_attribution.carry(leaf, {**leaf, "sync": advice_sync})
         return leaf
     compact: dict[str, Any] = {}
-    if advice_sync is not None:
-        compact["sync"] = advice_sync
     # Leaf result fields that share a name with an operational key: the leaf's value is its own
     # data (an episode pass reports its `status`), so the agent keeps it and the terminal's own
     # value goes to `diagnostics.operational`.

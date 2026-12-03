@@ -4686,7 +4686,7 @@ class IdempotencyStore:
                     and leaf.get("outcome") == "committed"
                 ):
                     stored_request_id = stored.get("request_id")
-                    return self._with_replay_advice_state(stored, replayed_terminal(
+                    return replayed_terminal(
                         leaf,
                         request_id=(
                             stored_request_id
@@ -4699,8 +4699,8 @@ class IdempotencyStore:
                         idempotency_key=stored.get("idempotency_key")
                         if isinstance(stored.get("idempotency_key"), str)
                         else None,
-                    ))
-            return self._with_replay_advice_state(stored, as_replay(stored))
+                    )
+            return as_replay(stored)
         if disposition == "committed_failure":
             raise stored
         if disposition == "committed_uncertain":
@@ -4832,35 +4832,6 @@ class IdempotencyStore:
                 "recorded_at=excluded.recorded_at",
                 (request_id, reason, now),
             )
-
-    def _with_replay_advice_state(self, stored: Any, result: Any) -> Any:
-        """On the S1 arm, mark a committed replay whose first reply the worker withheld.
-
-        With the switch off the process never withholds a reply, so it reads no record and returns
-        ``result`` as it is.
-        """
-        from .collection_store import runtime
-        from .mutation_terminal import with_unavailable_worker_advice
-
-        if not (
-            runtime.worker_writes_enabled()
-            and is_canonical_terminal(stored)
-            and stored.get("state") == "committed"
-        ):
-            return result
-        request_id = stored.get("request_id")
-        if not isinstance(request_id, str):
-            return result
-        try:
-            with self._connect(timeout=0.1, read_only=True) as conn:
-                entry = conn.execute(
-                    "SELECT reason FROM terminal_withheld WHERE request_id = ? AND recorded_at > ?",
-                    (request_id, self.clock() - _EXPLICIT_RETRY_TTL_SECONDS),
-                ).fetchone()
-        except (OSError, sqlite3.Error, RuntimeError) as error:
-            logger.warning("replay advice state unavailable (%s)", type(error).__name__)
-            return with_unavailable_worker_advice(result, "advice_state_unavailable")
-        return with_unavailable_worker_advice(result, entry[0]) if entry is not None else result
 
     def _replace_completed(self, key: str, digest: str, result: Any) -> None:
         """Advance a durably committed canonical terminal with derived progress."""
@@ -9811,6 +9782,7 @@ def _foreground_priority_request(func):
 def _worker_write_reply(server: StoreServer, run, command_name, vault_root, kwargs, request_id):
     """Filter the returned or raised leaf payload in the post-write store context."""
     from . import foreground_priority
+    from .collection_store import connection as store_connection
     from .collection_store import ownership
     from .collection_store.runtime import TerminalReadUnavailable
     from .governance.egress import postfilter, postfilter_error
@@ -9850,11 +9822,10 @@ def _worker_write_reply(server: StoreServer, run, command_name, vault_root, kwar
                 reply["advisory_result_ref"] = advisory_ref
             return reply
         if committed is False:
-            raise OpError(
-                "MUTATION_REPLY_WITHHELD",
-                "the store could not release this write's refusal",
-                details={**details, "committed": False},
-            ) from None
+            # Nothing committed, so the same save is safe to send again.
+            refusal = store_connection.busy("the store could not release this write's refusal")
+            refusal.details.update(details)
+            raise refusal from None
         raise OpError(
             "MUTATION_ACKNOWLEDGEMENT_PENDING", "the store could not release this write's outcome",
             details={**details, "status": "uncertain", "committed": None},
@@ -9862,6 +9833,7 @@ def _worker_write_reply(server: StoreServer, run, command_name, vault_root, kwar
 
     try:
         terminal = run()
+        call_spans.mark("command.write_leaf_returned")
     except BaseException as leaf_error:
         committed = leaf_error.details.get("committed") if isinstance(leaf_error, OpError) else None
         if getattr(leaf_error, "committed", None) is True or isinstance(

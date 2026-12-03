@@ -4811,7 +4811,11 @@ def warm_corpus_context(vault_root: Path) -> None:
     root = Path(vault_root)
     from .collection_store import runtime
 
-    if runtime.worker_writes_enabled() and _store_census_owns(root) is not None:
+    if (
+        runtime.worker_writes_enabled()
+        and corpus_context_cache_enabled()
+        and _store_census_owns(root) is not None
+    ):
         if publish_store_corpus(root, wait=True):
             return
         raise _store_corpus_warming(root)
@@ -5142,7 +5146,12 @@ def _build_corpus_context_with_census(
     language = language_registry or semantic_language_registry.core_registry()
     from .collection_store import runtime
 
-    forbid_store_build = runtime.worker_writes_enabled() and runtime.on_store_thread(root)
+    # With the cache off nothing is ever resident and no builder runs, so the build stays here.
+    forbid_store_build = (
+        runtime.worker_writes_enabled()
+        and corpus_context_cache_enabled()
+        and runtime.on_store_thread(root)
+    )
 
     census: tuple | None = None
     cache_key: tuple[str, str] | None = None

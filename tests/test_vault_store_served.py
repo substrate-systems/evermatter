@@ -633,7 +633,7 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
             replay = call(stored, "remember", **QUOKKA, **key, response_detail=detail)
             assert replay["replayed"] is True and read.page_exists(stored, replay["path"])
             assert "withheld" not in replay
-            assert replay["sync"] == {"state": "unavailable", "reason": "terminal_filter_failed"}
+            assert "sync" not in replay, "the leaf stored this save's advice; the replay marked it"
 
     assert invocations == ([True, True] if replay_cut else [True])
     assert filters == ([False, False] if replay_cut else [release_route == "open_timeout"])
@@ -772,7 +772,7 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
         replay = call(stored, "remember", **arguments)
 
     assert replay["replayed"] is True
-    assert replay["sync"] == {"state": "unavailable", "reason": reason}
+    assert "sync" not in replay, "the leaf stored this save's advice; the replay marked it"
     rows = store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md")
     assert rows == [(replay["path"],)]
 
@@ -950,28 +950,80 @@ def test_a_committed_save_keeps_a_content_free_outcome_when_its_store_stops_serv
         rows = db.execute("SELECT request_id, reason FROM terminal_withheld").fetchall()
     assert rows == [(reply["request_id"], cause)]
     if retried is not None:
-        # The retry of a cut save replays it: one page, and advice marked as withheld.
+        # The retry of a cut save replays it: one page, and the advice that its leaf stored.
         assert retried["replayed"] is True and retried["path"] == path
-        assert retried["sync"] == {"state": "unavailable", "reason": cause}
+        assert "sync" not in retried, "the leaf stored this save's advice; the replay marked it"
 
 
-def test_a_replay_with_the_worker_switch_off_never_reads_the_withheld_record(stored, monkeypatch):
-    """Defect that this guards: a process with the switch off reads the record of replies that
-    the worker path withheld, so a failed read turns a committed replay into advice that is
-    unavailable, which that process never produced."""
-    worker_writes(monkeypatch, False)
-    keyed = {**QUOKKA, "slug": "switch-off-replay", "idempotency_key": "switch-off-replay"}
+@pytest.mark.parametrize("enabled", [False, True], ids=["switch-off", "switch-on"])
+def test_a_served_save_marks_where_its_leaf_returned(stored, monkeypatch, enabled):
+    """Defect that this guards: the worker path never marks the leaf's return, so the drill reads
+    every committed save on the S1 arm as missing its worker-side time (task 1.6)."""
+    from test_collection_store_s1_gate import _until
+
+    from exomem import call_spans, command_surface
+
+    worker_writes(monkeypatch, enabled)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
     with store_thread(stored):
-        saved = call(stored, "remember", **keyed)
-        replay = call(stored, "remember", **keyed)
-        server = runtime._SERVERS[stored.resolve()]
-        with server.manager.idempotency._connect() as db:
-            db.execute("DROP TABLE terminal_withheld")
-        unreadable = call(stored, "remember", **keyed)
+        if enabled:
+            _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        request = command_surface.mcp_request_context("leaf-return", tool="remember")
+        with request as token:
+            try:
+                reply = call(stored, "remember", **QUOKKA)
+            finally:
+                call_spans.record_span_since(
+                    "command.write_after_leaf", "command.write_leaf_returned"
+                )
+                names = {span["name"] for span in call_spans.pop_call_spans(token)}
 
-    assert replay["replayed"] is True and replay["path"] == saved["path"]
-    assert unreadable == replay
+    assert reply["path"]
+    assert "command.write_after_leaf" in names
 
+
+def test_a_save_on_the_s1_arm_with_the_corpus_cache_off_builds_as_before(stored, monkeypatch):
+    """Defect that this guards: with the corpus cache off no builder runs and no corpus is ever
+    resident, so the store thread's refusal answered every save `MUTATION_WARMING`."""
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    with store_thread(stored):
+        first = call(stored, "remember", **QUOKKA, slug="cache-off-first")
+        second = call(stored, "remember", **QUOKKA, slug="cache-off-second")
+
+    assert first["path"] and second["path"]
+
+
+def test_a_refusal_whose_filter_cannot_run_answers_a_retryable_busy(stored, monkeypatch):
+    """Defect that this guards: a save that did not commit, and whose refusal the worker could not
+    filter, answered a code with no retry status and no remediation, so a client could not tell
+    that the same save is safe to send again."""
+    from exomem.governance import egress
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    real_invoke = writer_lease.LeaseManager.invoke
+
+    def refuse(manager, command, injected, *args, **kwargs):
+        if command.name == "remember":
+            raise OpError("SAVE_REFUSED", "the private title is taken",
+                          details={"committed": False})
+        return real_invoke(manager, command, injected, *args, **kwargs)
+
+    def filter_fails(*_args, **_kwargs):
+        raise RuntimeError("the terminal filter failed")
+
+    monkeypatch.setattr(writer_lease.LeaseManager, "invoke", refuse)
+    monkeypatch.setattr(egress, "postfilter_error", filter_fails)
+    with store_thread(stored), pytest.raises(OpError) as refused:
+        call(stored, "remember", **QUOKKA)
+
+    public = refused.value.as_public_dict()
+    assert refused.value.code == "COLLECTION_STORE_BUSY"
+    assert refused.value.details["status"] == "retryable"
+    assert refused.value.details["committed"] is False
+    assert refused.value.remediation
+    assert "private title" not in json.dumps(public, default=str)
 
 def test_a_keyed_store_records_replay_keeps_the_row_label_through_the_worker_filter(
     stored, monkeypatch
