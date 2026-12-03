@@ -35,6 +35,15 @@ In operator-selected stopped recovery, admission SHALL permit only the operator-
 - **WHEN** the operator authorizes rollback, the original volume is intact and the Kata handler cannot run a backup
 - **THEN** the platform preserves the original volume and keeps the cell stopped. If the existing backup does not cover all acknowledged writes, the operator selects stopped recovery and verifies a fresh backup. The default runtime resumes on the original volume only after backup verification and recovery Pod drain.
 
+### Requirement: The platform preserves the original volume across runtime transitions
+
+An operator-owned custody hold SHALL bind the original namespace, claim and physical volume from cohort entry through runtime transitions. Admission SHALL prevent the controller from deleting or replacing them, changing the binding or triggering reclamation. The operator SHALL verify that runtime rollback resumes on the held volume.
+
+#### Scenario: The controller attempts namespace or storage removal during a hold
+
+- **WHEN** the controller requests deletion of the held namespace or claim, or a change that would cause its volume to be reclaimed
+- **THEN** admission refuses the request and preserves the held binding
+
 ### Requirement: The operator qualifies Kata before serving tenant data
 
 The operator SHALL qualify the pinned runtime and production storage configuration in an isolated cluster, using a disposable cell and its own backup destination and credentials. Qualification SHALL use a dedicated source host and a separate qualified recovery host. Qualification SHALL preserve existing service and recovery gates. The platform SHALL account for pod overhead in scheduling and namespace quota.
