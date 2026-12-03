@@ -689,13 +689,27 @@ def note_proved_retry_refusal(error: Exception) -> None:
         replay.proved_retry_refusal = error
 
 
-def refusal_receipt_binding() -> tuple[Path, str, str] | None:
-    """The receiving intake store and exact receipt for a replay's no-effect proof."""
+def _refusal_scope(vault_root: Path) -> str:
+    return hashlib.sha256(os.fsencode(store_path(vault_root))).hexdigest()
+
+
+def refusal_receipt_binding() -> tuple[Path, str, str, int] | None:
+    """The receiving intake store, exact receipt and replay generation for a replay's no-effect proof."""
     replay = _REPLAY.get()
     if replay is None:
         return None
-    scope = hashlib.sha256(os.fsencode(store_path(replay.vault_root))).hexdigest()
-    return replay.vault_root, scope, replay.claim.id
+    return replay.vault_root, _refusal_scope(replay.vault_root), replay.claim.id, replay.claim.generation
+
+
+def _retained_refusal(vault_root: Path, intake_id: str, generation: int) -> bool | None:
+    """Whether this replay identity's attempt left a retained refusal; None when the store cannot say in time."""
+    from . import writer_lease
+
+    try:
+        return writer_lease.get_manager().idempotency.holds_refusal(_refusal_scope(vault_root), intake_id, generation)
+    except (OSError, sqlite3.Error, TimeoutError, RuntimeError, OpError):
+        log.warning("write intake could not check save %s for a retained refusal", intake_id, exc_info=True)
+        return None
 
 
 def unsettled_refusal_receipts(vault_root: Path, receipt_ids: Sequence[str]) -> frozenset[str] | None:
@@ -1544,7 +1558,14 @@ def _claim_head(vault_root: Path) -> _Claim | float | None:
                     # outcome-unknown for good; a fresh identity replays the save instead of leaving
                     # it stuck. `commit_reached` is sticky per identity, so an identity that ever
                     # reached its commit (and so may have committed) is never abandoned this way.
-                    generation += 1
+                    # An attempt that stopped after its refusal was retained keeps the identity, so
+                    # the replay reports that refusal instead of running the save again.
+                    retained = _retained_refusal(vault_root, row["id"], generation)
+                    if retained is None:
+                        claimed = _OTHER_OWNER_POLL_SECONDS
+                        break
+                    if not retained:
+                        generation += 1
                 conn.execute(
                     "UPDATE intake SET state = ?, owner = ?, attempts = attempts + 1, updated_at = ?, "
                     "commit_reached = CASE WHEN generation = ? THEN commit_reached ELSE 0 END, "

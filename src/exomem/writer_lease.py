@@ -3575,9 +3575,15 @@ class IdempotencyStore:
                         conn.execute("ALTER TABLE mutations ADD COLUMN refusal_scope TEXT")
                     if "refusal_receipt" not in columns:
                         conn.execute("ALTER TABLE mutations ADD COLUMN refusal_receipt TEXT")
+                    if "refusal_generation" not in columns:
+                        conn.execute("ALTER TABLE mutations ADD COLUMN refusal_generation INTEGER")
                     conn.execute(
                         "CREATE INDEX IF NOT EXISTS mutations_refused_expiry ON mutations (refusal_scope, updated_at, key) "
                         "WHERE state = 'refused'"
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS mutations_refused_receipt "
+                        "ON mutations (refusal_scope, refusal_receipt, refusal_generation) WHERE state = 'refused'"
                     )
                 if not path.exists():  # pragma: no cover - sqlite always creates the database
                     raise RuntimeError("idempotency runtime database was not created")
@@ -3755,6 +3761,23 @@ class IdempotencyStore:
         if type(row[3]) in {int, float} and math.isfinite(row[3]) and row[3] > threshold:
             return True
         return not self._expired_row(row, now, origin.expires_after)
+
+    def holds_refusal(self, scope: str, receipt: str, generation: int) -> bool:
+        """Whether a queued save's attempt under this exact replay identity left its retained refusal.
+
+        A bounded read-only lookup: it never waits on this store's writer, so the intake may ask while
+        it holds its own write lock.
+        """
+        deadline = time.monotonic() + _FOREGROUND_CLAIM_READ_SECONDS
+        with self._connect(timeout=_FOREGROUND_CLAIM_READ_SECONDS, read_only=True) as conn:
+            conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 100)
+            row = conn.execute(
+                "SELECT 1 FROM mutations WHERE state = 'refused' AND refusal_scope = ? AND refusal_receipt = ? "
+                "AND refusal_generation = ? LIMIT 1", (scope, receipt, generation),
+            ).fetchone()
+        if time.monotonic() >= deadline:
+            raise TimeoutError("the retained refusal could not be checked in time")
+        return row is not None
 
     def _validate_existing_runtime_paths(self) -> None:
         """Reject attacker-controlled SQLite/pickle paths before opening them."""
@@ -4964,7 +4987,10 @@ class IdempotencyStore:
         from . import source_result_custody
         from .cli_ops import public_refusal
         from .write_intake import (
-            ACCEPTED_REFUSALS, UNCERTAIN_REFUSALS, note_proved_retry_refusal, refusal_receipt_binding,
+            ACCEPTED_REFUSALS,
+            UNCERTAIN_REFUSALS,
+            note_proved_retry_refusal,
+            refusal_receipt_binding,
         )
 
         refusal = public_refusal(error)
@@ -4986,16 +5012,16 @@ class IdempotencyStore:
         if retryable and not compatible and refusal.get("committed") is not False:
             return False
         binding = refusal_receipt_binding()
-        scope, receipt = (None, None) if binding is None else binding[1:]
+        scope, receipt, generation = (None, None, None) if binding is None else binding[1:]
         try:
             payload = json.dumps({**refusal, "committed": False, "_intake_may_retry": compatible},
                                  allow_nan=False).encode("utf-8")
             with self._connect() as conn:
                 cursor = conn.execute(
                     "UPDATE mutations SET state = 'refused', result = ?, owner = NULL, updated_at = ?, "
-                    "refusal_scope = ?, refusal_receipt = ? "
+                    "refusal_scope = ?, refusal_receipt = ?, refusal_generation = ? "
                     "WHERE key = ? AND digest = ? AND state = 'executing' AND attempt_id = ?",
-                    (payload, self.clock(), scope, receipt, key, digest, attempt.attempt_id),
+                    (payload, self.clock(), scope, receipt, generation, key, digest, attempt.attempt_id),
                 )
             if cursor.rowcount != 1:
                 return False

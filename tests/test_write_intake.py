@@ -5821,3 +5821,107 @@ def test_a_reclaimed_refusal_recovers_if_the_next_attempt_stops_before_commit(
     write_intake._apply(vault, resumed)
     assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "applied"
     assert len(_pages_titled(vault, "Queued save 37")) == 1
+
+
+def test_a_retained_refusal_survives_a_stop_before_the_queue_records_it(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: the service stopped after it stored a queued save's refusal but before the queue recorded it.
+    Recovery replayed the save under a fresh identity, so a save that had been refused still landed."""
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    remember = _command("remember")
+    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(remember, vault, _remember_kwargs(vault, 38)))
+    ref = receipt["queued_write"]["ref"]
+    invoke = write_intake.invoke_in_background
+
+    @wraps(remember.leaf)
+    def refuse(*_args, **_kwargs):
+        # What the commit raises inside its lock, before it writes anything.
+        raise ValueError("LIFECYCLE_TRANSITION_STALE: the page's review record matches neither of its sides")
+
+    def stop_after_the_refusal(who, descriptor, command, *args, **kwargs):
+        with pytest.raises(ValueError, match="LIFECYCLE_TRANSITION_STALE"):
+            invoke(who, descriptor, replace(command, leaf=refuse), *args, **kwargs)
+        raise SystemExit("the service stopped before the queue recorded the refusal")
+
+    with monkeypatch.context() as crash:
+        crash.setattr(write_intake, "invoke_in_background", stop_after_the_refusal)
+        with pytest.raises(SystemExit):
+            write_intake._apply(vault, claim_head(vault))
+    assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "applying"
+
+    write_intake._apply(vault, claim_head(vault))
+
+    settled = write_intake.read(vault, ref=ref)["queued_write"]
+    assert (settled["state"], settled["error"]["code"]) == ("failed", "LIFECYCLE_TRANSITION_STALE")
+    assert _pages_titled(vault, "Queued save 38") == []
+
+
+def test_a_reclaimed_refusal_does_not_wait_on_the_queue_while_it_holds_the_idempotency_store(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: reclaiming a retained refusal held the idempotency store's write lock while it waited for the
+    queue's write lock, so every other save's idempotency claim waited behind an unrelated queue write."""
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    monkeypatch.setattr(write_intake, "FIRST_BACKOFF_SECONDS", 0)
+    remember = _command("remember")
+    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(remember, vault, _remember_kwargs(vault, 39)))
+    ref = receipt["queued_write"]["ref"]
+    invoke = write_intake.invoke_in_background
+
+    @wraps(remember.leaf)
+    def refuse(*_args, **_kwargs):
+        raise OpError("COLLECTION_STORE_BUSY", "the store handoff is in progress",
+                      details={"status": "retryable", "committed": False})
+
+    def acknowledge_after_refusal(who, descriptor, command, *args, **kwargs):
+        with pytest.raises(OpError, match="COLLECTION_STORE_BUSY"):
+            invoke(who, descriptor, replace(command, leaf=refuse), *args, **kwargs)
+        raise OpError("MUTATION_ACKNOWLEDGEMENT_PENDING", "the store missed its acknowledgement",
+                      details={"status": "uncertain", "committed": None})
+
+    with monkeypatch.context() as late:
+        late.setattr(write_intake, "invoke_in_background", acknowledge_after_refusal)
+        write_intake._apply(vault, claim_head(vault))
+    assert _commit_marked_for(vault, ref)
+
+    ready, held, refused = threading.Event(), threading.Event(), threading.Event()
+    outcomes = []
+
+    def reclaim_while_the_queue_is_held(who, descriptor, command, *args, **kwargs):
+        ready.set()
+        assert held.wait(_LAND_SECONDS)
+        try:
+            return invoke(who, descriptor, command, *args, **kwargs)
+        except OpError as error:
+            outcomes.append(error.code)
+            refused.set()
+            raise
+
+    # Without its own bound, the reclaim would wait out this long SQLite wait on the held queue.
+    monkeypatch.setattr(write_intake, "_STORE_TIMEOUT_SECONDS", 120.0)
+    retry = claim_head(vault)
+    with monkeypatch.context() as held_queue:
+        held_queue.setattr(write_intake, "invoke_in_background", reclaim_while_the_queue_is_held)
+        replay = threading.Thread(target=contextvars.copy_context().run, args=(write_intake._apply, vault, retry))
+        replay.start()
+        try:
+            assert ready.wait(_LAND_SECONDS)
+            with write_intake._store(vault, mode="write") as blocker:
+                blocker.execute("BEGIN IMMEDIATE")
+                held.set()
+                refused_while_held = refused.wait(10)
+                blocker.rollback()
+        finally:
+            held.set()
+            replay.join(_LAND_SECONDS)
+    assert refused_while_held and outcomes == ["MUTATION_BUSY"]
+    assert _commit_marked_for(vault, ref)
+
+    write_intake._apply(vault, claim_head(vault))
+    assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "applied"
+    assert len(_pages_titled(vault, "Queued save 39")) == 1
