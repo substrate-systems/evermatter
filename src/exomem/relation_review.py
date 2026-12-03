@@ -75,6 +75,14 @@ def normalize_relation_disposition(value: str | None) -> str | None:
     return "reviewed_none" if value == "reviewed-none" else value
 
 
+_DISPOSITION_REFUSAL = "relation disposition must be 'reviewed_none' or 'reviewed-none'"
+
+
+def disposition_refusal(value: str | None) -> str | None:
+    """The reason a relation disposition is refused, or None: the one check that each semantic write applies."""
+    return None if normalize_relation_disposition(value) in {None, "reviewed_none"} else _DISPOSITION_REFUSAL
+
+
 def _record_prevalidated_commit_outcome(outcome: str) -> None:
     """Record whether an in-lock ``_attempt`` reused pre-boundary validation.
 
@@ -4104,12 +4112,9 @@ def revalidate_prepared_creation_attempt(
     ``structural`` is what the caller's structural evaluation built; see ``_attempt``.
     """
     try:
+        if (refused := disposition_refusal(requested_disposition)) is not None:
+            raise RelationReviewError("INVALID_RELATION_REVIEW", refused)
         requested_disposition = normalize_relation_disposition(requested_disposition)
-        if requested_disposition not in {None, "reviewed_none"}:
-            raise RelationReviewError(
-                "INVALID_RELATION_REVIEW",
-                "relation disposition must be 'reviewed_none' or 'reviewed-none'",
-            )
         token_hash = draft_token_hash(draft_token)
         attempt = _attempt(
             Path(vault_root).absolute(),
@@ -4518,11 +4523,8 @@ def prepare_commit_creation_draft(
         available = {(item.path, item.content) for item in auxiliaries}
         if any((item.path, item.content) not in available for _role, item in derived_auxiliary_writes):
             raise RelationReviewError("INVALID_AUXILIARY_WRITE", "derived auxiliary is not committed")
-        if relation_disposition not in {None, "reviewed_none"}:
-            raise RelationReviewError(
-                "INVALID_RELATION_REVIEW",
-                "relation disposition must be 'reviewed_none' or 'reviewed-none'",
-            )
+        if (refused := disposition_refusal(relation_disposition)) is not None:
+            raise RelationReviewError("INVALID_RELATION_REVIEW", refused)
         _validate_identity(_normalize_source(source), identity)
         auxiliary_digest = _auxiliary_hash(auxiliaries, root)
         preliminary = _attempt(

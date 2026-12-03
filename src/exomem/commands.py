@@ -7645,9 +7645,11 @@ def op_activate_context(
                             # A request that carries a deadline gives the activation the nearer one its operator set.
                             activation_scope.enter_context(request_budget_module.capped(activation_seconds))
                         # Owed before the body runs, so its characters come out of the map's budget
-                        # and a full map cannot starve it.
+                        # and a full map cannot starve it. Each reserve sizes itself from the room the
+                        # reserves before it leave.
+                        later_turns = read_next_action.later_turns_reserve(continuity, requested_chars)
                         capture_policy = capture_carrier_module.current(
-                            continuity, room=requested_chars - read_next_action.MAX_CHARS
+                            continuity, room=requested_chars - read_next_action.MAX_CHARS - later_turns
                         )
                         # A ledger the turn touches holds back its own room the same way, so the packet's other
                         # lanes cannot leave a named person's sums no room. Decided under the declared purpose,
@@ -7656,7 +7658,7 @@ def op_activate_context(
 
                         with principal_module.declared_purpose_scope(purpose):
                             ledger_reserve = subject_records.reserve(
-                                vault_root, turn, requested_chars - read_next_action.MAX_CHARS
+                                vault_root, turn, requested_chars - read_next_action.MAX_CHARS - later_turns
                                 - (capture_policy.reserve if capture_policy else 0),
                             )
                         packet = _op_activate_context_body(
@@ -7675,7 +7677,7 @@ def op_activate_context(
                             trigger=trigger,
                             intent_resolution=intent_resolution,
                             reserved_chars=(capture_policy.reserve if capture_policy else 0) + ledger_reserve
-                            + read_next_action.later_turns_reserve(continuity, requested_chars),
+                            + later_turns,
                             native_skills=vault_skills_module.bounded_native_names(native_skills),
                         )
                         # Spend the reserved move before optional carriers share the public ceiling.
@@ -9682,19 +9684,20 @@ def op_observe_memory(
         `after_hash` as the next `expected_hash`.
     """
     raw_path = str(path or "").strip()
-    if (
-        raw_path.startswith(("/", "\\"))
-        or Path(raw_path).is_absolute()
-        or (
-        len(raw_path) >= 3
-        and raw_path[0].isalpha()
-        and raw_path[1] == ":"
-        and raw_path[2] in {"/", "\\"}
-        )
-    ):
-        raise ValueError(
-            "INVALID_PATH: observe_memory requires a governed KB-relative path or reference"
-        )
+    if (outside := _observation_absolute_path_refusal(raw_path)) is not None:
+        raise outside
+
+    refusal = observe_memory_module.argument_refusal({
+        "operation": operation, "category": category, "content": content, "kind": kind, "tags": tags, "context": context,
+        "relations": relations, "verdict": verdict, "check_by": check_by, "as_of": as_of, "until": until, "id": id,
+        "unit": unit, "unit_ref": unit_ref, "span": span, "expected_hash": expected_hash,
+        "expected_fingerprint": expected_fingerprint, "transition_token": transition_token,
+        "relation_disposition": relation_disposition, "relation_review_hash": relation_review_hash,
+        "relation_review_reason": relation_review_reason, "target_fingerprints": target_fingerprints,
+        "validate_only": validate_only,
+    }, include_compact=False)
+    if refusal is not None:
+        raise refusal.leaf_error() if isinstance(refusal, observe_memory_module.ObserveMemoryError) else refusal
 
     def page_without_walk() -> str | None:
         # The page this call names when finding it reads no more than the page: a vault path, a
@@ -16670,9 +16673,42 @@ def busy_intake_applies(command: Command, arguments: Mapping[str, Any]) -> bool:
     return operations.queues_when_busy(action, arguments)
 
 
+def _observation_absolute_path_refusal(raw_path: str) -> ValueError | None:
+    """The refusal for an `observe_memory` path that names a place outside the KB, from the spelling alone."""
+    if (
+        raw_path.startswith(("/", "\\"))
+        or Path(raw_path).is_absolute()
+        or (
+            len(raw_path) >= 3
+            and raw_path[0].isalpha()
+            and raw_path[1] == ":"
+            and raw_path[2] in {"/", "\\"}
+        )
+    ):
+        return ValueError("INVALID_PATH: observe_memory requires a governed KB-relative path or reference")
+    return None
+
+
+def _arguments_with_defaults(operation: Callable[..., Any], arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """`arguments` with each parameter that the call omitted set to the default of `operation`'s signature.
+
+    The surface drops an argument that equals its default, and the replay runs `operation` with that default.
+    A request check that reads these arguments reads the same default, and states none of its own.
+    """
+    defaults = {
+        name: parameter.default
+        for name, parameter in inspect.signature(operation).parameters.items()
+        if parameter.default is not inspect.Parameter.empty
+    }
+    return {**defaults, **arguments}
+
+
 def _observation_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
+    arguments = _arguments_with_defaults(op_observe_memory, arguments)
+    if (outside := _observation_absolute_path_refusal(str(arguments.get("path") or "").strip())) is not None:
+        return outside
     error = observe_memory_module.argument_refusal(arguments)
-    return None if error is None else error.leaf_error()
+    return error.leaf_error() if isinstance(error, observe_memory_module.ObserveMemoryError) else error
 
 
 def _note_type_value_refusal(
@@ -16693,14 +16729,26 @@ def _note_type_value_refusal(
     except note_types.NoteTypeUnavailable as error:
         return error
     refusal = note_types.write_refusal(basis, note_type, definition)
-    return None if refusal is None else ValueError(f"INVALID_NOTE: {refusal}")
+    if refusal is None:
+        return None
+    # The commit's own error for this refusal (`note._validate`), so the busy reply names the same field.
+    return ValueError(_leaf_error_message(note_module.NoteError("INVALID_NOTE", ["note_type"], refusal)))
+
+
+def _note_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
+    arguments = _arguments_with_defaults(op_remember, arguments)
+    error = note_module.summary_refusal(arguments.get("summary"))
+    return None if error is None else ValueError(_leaf_error_message(error))
 
 
 #: The request-only check of each command whose own arguments can condemn a save before it queues. The keys
 #: are the registry's own command names; each check reads no page.
 _ARGUMENT_REFUSALS: Mapping[str, Callable[[Mapping[str, Any]], Exception | None]] = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its request-only check.
+    "remember": _note_argument_refusal,
     "observe_memory": _observation_argument_refusal,
     "episode_memory": lambda arguments: episode_memory_module.argument_refusal(dict(arguments)),
+    operation_entries.RECORDS.command: record_memory_module.reference_refusal,
+    operation_entries.PLANS.command: plan_memory_module.reference_refusal,
 })
 
 
@@ -16711,21 +16759,26 @@ def refusal_before_queueing(command: Command, arguments: Mapping[str, Any]) -> E
     fail only later. Each check reads no page, so a save that depends on an earlier queued
     save is never refused for what that save has not written yet.
     """
-    if (check := _ARGUMENT_REFUSALS.get(command.name)) is not None:
-        return check(arguments)
+    if reserved := reserved_paths_module.reserved_preflight(command, arguments):
+        return reserved_paths_module.mutation_refusal(reserved)
+    # The tool's own presentation arguments (`response_detail`) sit beside the leaf's arguments on the wire, and
+    # the leaf never sees them, so no early check may read them as a leaf argument.
+    presentation = {name for rendering in _renderings_for(command.name) for name in rendering.tool_arguments}
+    arguments = {key: value for key, value in arguments.items() if key not in presentation}
     rules = _ARGUMENT_RULES.get(command.name)
     operations = None if rules is None else operation_entries.register_operations(command.name)
-    if rules is None or operations is None or operations.selector is None:
-        return None
-    # These rules take the caller's own selector value and refuse an unknown one themselves; the
-    # tool-level arguments its renderings declare are not operation fields.
-    skipped = {operations.selector, *(name for rendering in _renderings_for(command.name)
-                                      for name in rendering.tool_arguments)}
-    fields = {key: value for key, value in arguments.items() if key not in skipped}
-    try:
-        rules.validate(arguments.get(operations.selector), fields)
-    except Exception as error:  # noqa: BLE001 - the command's own refusal, whatever its type
-        return error
+    if rules is not None and operations is not None and operations.selector is not None:
+        # The action rules judge the caller's selector before the action's references.
+        fields = {key: value for key, value in arguments.items() if key != operations.selector}
+        try:
+            rules.validate(arguments.get(operations.selector), fields)
+        except Exception as error:  # noqa: BLE001 - the command's own refusal, whatever its type
+            return error
+    if (check := _ARGUMENT_REFUSALS.get(command.name)) is not None:
+        try:
+            return check(arguments)
+        except Exception:  # noqa: BLE001 - the leaf handles input that the early check cannot judge
+            log.debug("a busy %s save could not be checked before queueing", command.name, exc_info=True)
     return None
 
 
@@ -16752,8 +16805,9 @@ def declared_refusal_before_queueing(
     """The refusal that a save's values get from what the vault declares, or None.
 
     `refusal_before_queueing` reads nothing. This one reads a declaration (a collection's manifest, and for
-    Planning the vault's Planning values), so the intake runs it only for a save that is about to queue. The
-    refusal holds only while no queued save can change that declaration before this one replays: a save of a
+    Planning the vault's Planning values), so the intake runs it only for a save that is about to queue.
+    A refusal for a collection's values holds only while no queued save can
+    change that declaration before this one replays: a save of a
     command that declares `Command.sets_any_frontmatter_field`, whichever page it names, or a save that
     carries a manifest's text (`write_intake.may_change_declaration`, which each queued save keeps). The queue
     is marked before the declaration is read, and only a refusal looks at it again from that mark, each at a
@@ -16762,19 +16816,19 @@ def declared_refusal_before_queueing(
     save. A declaration change made outside the queue and not committed at this check, such as a direct revise
     that holds the boundary or a saved Planning value, is not seen: the check refuses a value that the change
     adds, and the refusal tells the caller to send it again once that change has committed. A Records update
-    also depends on its current row guards, so any open or newly accepted save leaves it to replay.
+    also depends on its current row guards, so any open or newly accepted save leaves that check to replay.
     """
+    from . import request_budget, write_intake
+
     value_refusal = _DECLARED_VALUE_REFUSALS.get(command.name)
     if value_refusal is None:
         return None
-    from . import request_budget, write_intake
-
     budget = request_budget.RequestBudget(seconds=_DECLARED_REFUSAL_SECONDS)
+    leaf_arguments, _ = mutation_terminal_module.split_response_detail(arguments)
     guard_sensitive = command.name == operation_entries.RECORDS.command and arguments.get("action") == "update"
     marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining(), guard_sensitive=guard_sensitive)
     if marker is None:
         return None
-    leaf_arguments, _ = mutation_terminal_module.split_response_detail(arguments)
     refusal = value_refusal(vault_root, leaf_arguments, budget)
     if refusal is None or budget.remaining() <= 0:
         return None

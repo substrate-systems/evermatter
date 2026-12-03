@@ -252,16 +252,23 @@ def _inspection_declared_capture(value: Any) -> dict[str, str] | None:
     return {"method": method}
 
 
+def declared_claims(claims: Mapping[str, Iterable[str]] | None) -> frozenset[str]:
+    """The claim terms a manifest's `claims` lists declare, compared as `effective_claims` compares them."""
+    terms: set[str] = set()
+    for values in (claims or {}).values():
+        terms.update(collection_claims.normalize_terms(values))
+    return frozenset(terms - structure_promotion.BREADTH_TAGS - _GENERIC_CLAIM_TERMS)
+
+
 def effective_claims(
     manifest: collections.CollectionManifest,
     observed: Mapping[str, Mapping[Any, Any]] | None,
 ) -> frozenset[str]:
     """Return declared plus recurring observed claim terms from complete values."""
-    terms: set[str] = set()
-    for values in (manifest.claims or {}).values():
-        terms.update(collection_claims.normalize_terms(values))
+    declared = declared_claims(manifest.claims)
     if observed is None:
-        return frozenset(terms - structure_promotion.BREADTH_TAGS - _GENERIC_CLAIM_TERMS)
+        return declared
+    terms = set(declared)
 
     for name, spec in manifest.schema.fields.items():
         counts = observed.get(name)

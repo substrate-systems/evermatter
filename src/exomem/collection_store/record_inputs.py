@@ -256,7 +256,7 @@ def update(writer, row, manifest, declared, arguments):
 
     effective, stated = timeline.effective_of(arguments.get("effective_at"), now=dt.datetime.now(dt.UTC))
     corrects = arguments.get("corrects")
-    key = records._validate_item_key(arguments["item_key"], manifest=manifest, candidate=arguments["changes"])
+    key = records._validate_item_key(arguments["item_key"], manifest=manifest, candidate=arguments["changes"], for_edit=True)
     before = writer._item(manifest.collection_id, key)
     if before is None:
         raise collections.CollectionError("RECORD_NOT_FOUND", "record key does not exist")
