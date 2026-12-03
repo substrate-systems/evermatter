@@ -133,6 +133,12 @@ def test_a_failed_queued_resend_leaves_the_kept_save_and_its_arguments(
     assert kept_input["arguments"]["content"] == sent["content"]
     assert kept_input["redeem"]["arguments"]["arguments"]["ref"] == kept_ref
 
+    saved = _send(command, vault, sent, scope=None)
+    assert saved["state"] == "committed"
+    applied = write_intake.read(vault, kept_ref)["queued_write"]
+    assert applied["state"] == "applied"
+    assert "arguments" not in applied
+
 
 def _as_previous_release(vault: Path) -> None:
     """Strip the kept schema, as a store that no save of this release has opened yet holds it."""

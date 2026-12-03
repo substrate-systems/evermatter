@@ -3937,6 +3937,10 @@ def _receipt_columns(*, full: bool, details: bool) -> str:
                # The cause of a partly stored batch's failure is a refusal code, which a restricted view keeps.
                f"(CASE WHEN intake.error_code = '{INCOMPLETE_SAVE}' AND json_valid(intake.error) "
                "THEN json_extract(intake.error, '$.cause') END) AS incomplete_cause")
+    if full:
+        # A match is receipt metadata. A restricted exact read keeps it without the stored outcome.
+        columns += (f", CASE WHEN intake.state = '{APPLIED}' AND json_valid(intake.outcome) "
+                    "THEN json_type(intake.outcome, '$.inferred') = 'true' END AS inferred")
     if details:
         columns += ", intake.error"
         if full:
@@ -4038,6 +4042,8 @@ def _view(
             view["fill"] = write_intake_kept.fill_sentence(kept["redeem_fill"])
     if row["state"] == APPLIED:
         view["finished_at"] = _iso(row["finished_at"])
+        if full and row["inferred"]:
+            view.update(status="uncertain", committed=None)
         if full and details:
             view["outcome"] = _applied_result(row)
     if full and details and row["arguments"] is not None:
@@ -4591,6 +4597,8 @@ def read(
                        "Nothing was saved. Fix the rejected rows that the refusal below names and send the save again.")
         elif view["state"] == FAILED and not details:
             summary = "The queued save failed. Its details are unavailable under the current access policy."
+        if row["inferred"]:
+            summary = "The commit is unconfirmed. The target matched the save when checked."
         if verified_at_transport:
             delivery.reference_found = True
         return {"user_summary": summary, "queued_write": view}

@@ -81,6 +81,7 @@ from .mutation_terminal import (
     reused_capture_terminal,
     settled_media_terminal,
     split_response_detail,
+    unapplied_projection,
     valid_collection_receipt,
     valid_structured_files_receipt,
     with_fast_acknowledgement,
@@ -254,6 +255,15 @@ _ACTIVE_DIRECT_MUTATION_GUARDS: ContextVar[tuple[tuple[str, Path], ...]] = Conte
 _PROGRESS_CHECK: ContextVar[bool] = ContextVar("exomem_progress_check", default=False)
 # True only while `invoke_command` runs a command its declared access classifies as a read.
 _INVOCATION_READS: ContextVar[bool] = ContextVar("exomem_invocation_reads", default=False)
+
+
+@dataclass(slots=True)
+class _ResendCommit:
+    # A store thread gets a copy of the request context. Both threads share this evidence.
+    complete: bool = False
+
+
+_RESEND_COMMIT: ContextVar[_ResendCommit | None] = ContextVar("exomem_resend_commit", default=None)
 
 
 @contextmanager
@@ -4620,13 +4630,7 @@ class IdempotencyStore:
                 (key,),
             )
             return None if cursor.rowcount == 1 else row
-        attempt = _ExecutionAttempt(
-            attempt_id=row[5] if isinstance(row[5], str) else row[4] or "",
-            commit_token=row[6] if isinstance(row[6], str) else "",
-            commit_secret=row[7] if isinstance(row[7], bytes) else b"",
-            handle=None,
-        )
-        if row[1] == "executing" and self._exact_evidence(commit_evidence, row[0], attempt):
+        if row[1] == "executing" and self.claim_committed(row, commit_evidence):
             cursor = conn.execute(
                 "UPDATE mutations SET state = 'canonically_committed', owner = NULL, updated_at = ? "
                 "WHERE key = ? AND state IN ('pending', 'reserved', 'executing')",
@@ -8312,13 +8316,21 @@ class LeaseManager:
             result,
             projected,
         )
-        if not worker_terminal:
+        resend_commit = _RESEND_COMMIT.get()
+        if not worker_terminal and resend_commit is None:
             return public
         # A legacy result and a Records replay can omit commit evidence from their public
         # projection.
         committed = is_canonical_terminal(result) and (
             result.get("state") == "committed" or result.get("status") == "replayed"
         )
+        if resend_commit is not None and committed:
+            leaf = result["leaf_result"]
+            resend_commit.complete = (
+                not isinstance(leaf, Mapping) or unapplied_projection(leaf.get("unapplied")) is None
+            )
+        if not worker_terminal:
+            return public
         canonical_request = result.get("request_id") if committed else None
         return _WorkerTerminal(
             public, committed, result.get("advisory_result_ref") if committed else None,
@@ -9790,8 +9802,10 @@ def _busy_write_intake(
 
         # The files a save stages and does not store wait for its exit: a kept row takes them.
         with write_intake_pins.deferral():
+            proof = _ResendCommit()
+            token = _RESEND_COMMIT.set(proof)
             try:
-                return _serve(command, injected, kwargs)
+                return _serve(command, injected, kwargs, proof)
             except Exception as error:
                 # Every synchronous exit passes here once: a refused covered save keeps its input
                 # before the reply.
@@ -9802,6 +9816,8 @@ def _busy_write_intake(
                 )
                 if answer is error:
                     raise
+            finally:
+                _RESEND_COMMIT.reset(token)
             # A partly saved capture answers with its own refusal, which `error` wraps; raised
             # here, outside the handler, so neither exception names the other.
             raise answer
@@ -9810,7 +9826,7 @@ def _busy_write_intake(
         control = invoke_control_arguments()
         return {key: value for key, value in kwargs.items() if key not in control}
 
-    def _serve(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    def _serve(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any], proof: _ResendCommit) -> Any:
         """Run one call, under the answer budget when it is an interactive covered save, and settle a kept resend.
 
         The budget ends in the busy answer, built here while it is still current so the keeper above it keeps the
@@ -9832,11 +9848,18 @@ def _busy_write_intake(
                     if answer is None:
                         raise
                     raise answer from error
-        queued = result.get("queued_write") if isinstance(result, dict) else None
-        if injected and not (isinstance(queued, dict) and queued.get("status") == write_intake.ACCEPTED):
-            # A receipt that only accepted the save proves nothing applied; any other answer is a committed save.
+        queued = result.get("queued_write") if isinstance(result, Mapping) else None
+        committed = proof.complete
+        if isinstance(queued, Mapping):
+            committed = (
+                admission is not None
+                and queued.get("status") == write_intake.COMMITTED
+                and result.get("committed", True) is True
+                and unapplied_projection(result.get("unapplied")) is None
+            )
+        if injected and committed:
             write_intake_kept.settle_resend(injected[0], command, _leaf_arguments(kwargs),
-                                            result if isinstance(result, dict) else None)
+                                            result if isinstance(result, Mapping) else None)
         return result
 
     def _answer_admission(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
