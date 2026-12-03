@@ -1962,11 +1962,12 @@ def render_import_job(spec: CellManifestSpec, item, phase: str, *, deadline_seco
     pod = _job_pod_spec(spec, job_kind="import", command=[], data_read_only=False, repo="")
     container = pod["containers"][0]
     container["command"] = _cell_command(command)
-    container["env"] = _init_env(spec) + [
+    # A closed workload uses the image's import defaults. Older installations keep their render contract.
+    limits = [] if spec.enforce_pod_templates else [
         {"name": "EXOMEM_IMPORT_MAX_MEMBERS", "value": str(MAX_MEMBERS)},
         {"name": "EXOMEM_IMPORT_RESERVE_BYTES", "value": str(RESERVE_BYTES)},
-        *_containment_env(spec),
     ]
+    container["env"] = _init_env(spec) + limits + _containment_env(spec)
     labels = {**_selector_labels(spec), JOB_KIND_LABEL: "import"}
     return {
         "apiVersion": "batch/v1", "kind": "Job",

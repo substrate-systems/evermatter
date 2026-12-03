@@ -4624,3 +4624,108 @@ def test_catalogue_build_admission_denies_placement_and_volume_forgery(k3s: K3sC
         mutate(attack["spec"]["template"]["spec"])
         denied = dry_run(attack)
         assert denied.returncode != 0 and "exomem-cellctl-scope" in denied.stderr, (described, denied.stderr)
+
+
+def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sCluster) -> None:
+    """The native policy must admit each operation while refusing a changed pod shape."""
+    from cellctl.capacity import GIB
+    from cellctl.exports import ExportRow, export_size
+    from cellctl.imports import ImportRow
+    from cellctl.manifests import (
+        ResourceSettings,
+        render_backup_job,
+        render_catalogue_build_job,
+        render_export_job,
+        render_import_job,
+        render_namespace,
+        render_network_policies,
+        render_restic_verify_job,
+        render_restore_job,
+        render_statefulset,
+    )
+
+    from .test_platform_chart_headers import ARTIFACT_BROKER_ARGS, _public_key_pem
+
+    proof_key, grant_key = (_public_key_pem() for _ in range(2))
+    endpoint = "https://backup.example"
+    bucket = "cell-backups"
+    staging_bucket = "cell-staging"
+    documents = _render_platform("templates/cellctl.yaml", settings=(
+        *ARTIFACT_BROKER_ARGS,
+        "--set", "cloudGateway.artifactTransportEnabled=true",
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=example/standin",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+        "--set-string", "operatorDeploy.minimumRelease=1.2.3",
+        "--set", "cellOperations.enforcePodTemplates=true",
+        "--set-json", f"cellOperations.proofPublicKeys={json.dumps([proof_key])}",
+        "--set-json", f"cellOperations.grantPublicKeys={json.dumps([grant_key])}",
+        "--set", "cellctl.cataloguePrewarm=true",
+        "--set-string", f"cellData.endpoint={endpoint}",
+        "--set-string", f"cellData.backupBucketName={bucket}",
+        "--set-string", f"cellData.stagingBucketName={staging_bucket}",
+        "--set-string", "cellctl.b2Endpoint=https://older-backup.example",
+        "--set-string", "cellctl.b2BucketName=older-backups",
+        "--set-json", _cell_repositories(STANDIN_REPOSITORY),
+    ))
+    _apply_server_side(k3s.name, [doc for doc in documents if doc["kind"] != "Deployment"])
+    deployment = next(doc for doc in documents if doc["kind"] == "Deployment" and doc["metadata"]["name"] == "cellctl")
+    env = {entry["name"]: entry.get("value") for entry in deployment["spec"]["template"]["spec"]["containers"][0]["env"]}
+    profile = json.loads(env["CELLCTL_CATALOGUE_BUILD_RESOURCES"])
+    now = datetime.now(UTC)
+    cell_id = _cell_id()
+    image = STANDIN_REPOSITORY + "@sha256:" + "a" * 64
+    spec = CellManifestSpec(
+        cell_id, image, 0, False, hold_kind="backup", hold_started_at=now.isoformat(),
+        enforce_pod_templates=True, proof_public_key=proof_key, grant_public_key=grant_key,
+        object_store_endpoint=endpoint, object_store_bucket=staging_bucket,
+        job_egress_except=tuple(env["CELLCTL_JOB_EGRESS_EXCEPT"].split(",")),
+        catalogue_build_resources=ResourceSettings(profile["requests"]["cpu"], profile["limits"]["cpu"],
+                                                  profile["requests"]["memory"], profile["limits"]["memory"]),
+    )
+    _apply_server_side(k3s.name, [render_namespace(spec), *render_network_policies(spec)])
+    controller = "--as=system:serviceaccount:exomem-cloud:cellctl"
+
+    def dry_run(document):
+        return _kubectl(k3s.name, ["create", "--dry-run=server", "--filename=-", controller],
+                        documents=[document], check=False)
+
+    backup = render_backup_job(spec, bucket_name=bucket, endpoint=endpoint, retention="none",
+                               backup_endpoint=endpoint, backup_bucket=bucket)
+    restore = render_restore_job(spec, bucket_name=bucket, endpoint=endpoint, snapshot_id="a" * 64,
+                                 backup_endpoint=endpoint, backup_bucket=bucket)
+    verification = dict(attempt_id="example", part=1, total=4, download_kib_per_second=100,
+                        deadline_seconds=60, start_before=int(now.timestamp()) + 600, statefulset_uid="test-statefulset")
+    import_item = ImportRow(str(uuid.uuid4()), cell_id, "adopt", 23, 1, "uploaded", now,
+                            ciphertext_sha256="a" * 64, ciphertext_bytes=256)
+    export_item = ExportRow(str(uuid.uuid4()), cell_id, "requested", now,
+                            archive_bytes=64, archive_sha256="a" * 64, archive_version_id="example-version")
+    operations = [render_statefulset(spec), render_prepare_job(spec, node=k3s.name, image=image),
+                  render_catalogue_build_job(spec, deadline_seconds=60, node=k3s.name), backup, restore,
+                  render_restic_verify_job(spec, bucket_name=bucket, endpoint=endpoint, **verification),
+                  render_restic_verify_job(replace(spec, b2_key_id="older-key"), bucket_name="older-backups",
+                                           endpoint="https://older-backup.example", **verification)]
+    operations.extend(render_import_job(spec, import_item, phase, deadline_seconds=60,
+                                        url="https://backup.example/import") for phase in PHASES)
+    operations.extend(render_export_job(spec, export_item, phase, deadline_seconds=60, size=export_size(GIB),
+                                        part_urls=["https://backup.example/export"])
+                      for phase in (PAUSE, PACK, UPLOAD, VERIFY))
+    _wait_for_policies_to_type_check(k3s.name, "exomem-cellctl-scope", "exomem-cellctl-isolation")
+    for operation in operations:
+        result = dry_run(operation)
+        assert result.returncode == 0, (operation["metadata"]["name"], result.stderr)
+
+    # Every change starts from an admitted manifest and alters one independently enforced field.
+    for edit, message in (
+        (lambda pod, c: c.update(workingDir="/tmp"), "may not add process hooks"),
+        (lambda pod, c: c["securityContext"].update(readOnlyRootFilesystem=False), "runtime identity and security contexts"),
+        (lambda pod, c: pod.update(dnsPolicy="Default"), "expected containers, cluster DNS"),
+        (lambda pod, c: c["env"].append({"name": "UNDECLARED_SETTING", "value": "1"}), "declared environment"),
+        (lambda pod, c: pod["volumes"][0]["persistentVolumeClaim"].update(claimName="another-claim"), "own cell storage"),
+        (lambda pod, c: c["command"].append("--undeclared-option"), "declared arguments"),
+    ):
+        modified = copy.deepcopy(backup)
+        pod = modified["spec"]["template"]["spec"]
+        edit(pod, pod["containers"][0])
+        result = dry_run(modified)
+        assert result.returncode != 0 and message in result.stderr, result.stderr
