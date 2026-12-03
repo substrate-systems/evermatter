@@ -279,7 +279,9 @@ class Attempt:
     scope: str
     error_code: str
     error: Mapping[str, Any]
-    target: tuple[Any, ...] = ()
+    #: The target key (`write_intake_target.Key`); None reads it from the arguments when the row
+    #: is written.
+    target: tuple[str | None, str | None] | None = None
     claim_key: str | None = None
     #: A reply names the row: it waits out the grace before the notice counts it.
     told: bool = True
@@ -308,6 +310,9 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float = WRITE_BOUND_SECON
     """
     from . import write_intake
 
+    if attempt.target is None:
+        # Read before any cap can drop the input, so a row written without it still has its key.
+        attempt = replace(attempt, target=_written_key(vault_root, attempt) or ())
     encoded = write_intake._json(attempt.arguments) if attempt.keeps_input else None  # noqa: SLF001
     size = len(encoded.encode("utf-8")) if encoded is not None else 0
     if size > write_intake.MAX_ARGUMENT_BYTES:
@@ -567,7 +572,6 @@ class Capture:
     principal: dict[str, Any]
     surface: dict[str, Any] | None
     scope: str
-    target: tuple[Any, ...]
     title: str | None
     #: The call's own id: every write of one call carries it, so a second write changes nothing.
     attempt: str
@@ -582,7 +586,7 @@ class Capture:
         text = write_intake._json({  # noqa: SLF001
             "command": self.command, "arguments": self.arguments, "form": self.form, "tool": self.tool,
             "principal": self.principal, "surface": self.surface, "scope": self.scope,
-            "target": list(self.target), "title": self.title, "attempt": self.attempt,
+            "title": self.title, "attempt": self.attempt,
             "fill": self.fill,
         })
         argument_size = len(write_intake._json(self.arguments).encode("utf-8"))  # noqa: SLF001
@@ -594,7 +598,7 @@ class Capture:
         return cls(
             command=data["command"], arguments=data["arguments"], form=data["form"], tool=data.get("tool"),
             principal=data["principal"], surface=data.get("surface"), scope=data["scope"],
-            target=tuple(data.get("target") or ()), title=data.get("title"), attempt=data["attempt"],
+            title=data.get("title"), attempt=data["attempt"],
             fill=data.get("fill"),
         )
 
@@ -603,15 +607,7 @@ class Capture:
 
         None where the stored call's route is unclear.
         """
-        if self.form == "leaf":
-            return dict(self.arguments)
-        from .public_tools import TOOLS
-
-        tool = TOOLS.get(self.tool or "")
-        route = None if tool is None else tool.selected_route(self.arguments)
-        if route is None or route.command != self.command:
-            return None
-        return tool.leaf_spelling(route, self.arguments)
+        return _leaf_of(self.command, self.arguments, self.form, self.tool)
 
     def attempted(self, refusal: Mapping[str, Any], *, told: bool = True, claim_key: str | None = None,
                   state: str = KEPT, outcome: Mapping[str, Any] | None = None) -> Attempt:
@@ -620,9 +616,47 @@ class Capture:
             surface={**(self.surface or {}), **({"tool": self.tool} if self.tool else {})} or None,
             scope=self.scope, error_code=str(refusal.get("code") or "OP_ERROR"),
             error={key: refusal[key] for key in ("code", "message", "remediation") if refusal.get(key) is not None},
-            target=self.target, claim_key=claim_key, told=told, title=self.title, write_attempt=self.attempt,
+            claim_key=claim_key, told=told, title=self.title, write_attempt=self.attempt,
             state=state, outcome=outcome, fill=self.fill,
         )
+
+
+def _leaf_of(
+    command: str, arguments: Mapping[str, Any], form: ArgumentForm, tool: str | None
+) -> dict[str, Any] | None:
+    """The grouped command's fields of a stored call; None where its route is unclear."""
+    if form == "leaf":
+        return dict(arguments)
+    from .public_tools import TOOLS
+
+    surface = TOOLS.get(tool or "")
+    route = None if surface is None else surface.selected_route(arguments)
+    if route is None or route.command != command:
+        return None
+    return surface.leaf_spelling(route, arguments)
+
+
+def _written_key(vault_root: Path, attempt: Attempt) -> tuple[str, str | None] | None:
+    """The target key of a row about to be written, read from its arguments as its login reads them.
+
+    Read here, not when the call starts, so a save that commits pays no collection read for it.
+    """
+    from . import commands, write_intake, write_intake_target
+    from .command_surface import resolve_command
+    from .governance.principal import request_scope
+
+    try:
+        tool = (attempt.surface or {}).get("tool")
+        leaf = _leaf_of(attempt.command, attempt.arguments, attempt.form, tool)
+        command = resolve_command(attempt.command, commands.product_commands_for("mcp"))
+        custody = None if leaf is None or command is None else commands.save_custody(command, leaf)
+        if custody is None:
+            return None
+        with request_scope(write_intake.restore_principal(attempt.principal)):
+            return write_intake_target.key(vault_root, custody, leaf)
+    except Exception:  # noqa: BLE001 - a row without a key is kept; only no later save closes it
+        log.debug("a kept row's target key could not be read", exc_info=True)
+        return None
 
 
 def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any]) -> Capture | None:
@@ -657,7 +691,7 @@ def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any]) -> Capture |
     return Capture(
         command=command.name, arguments=stored, form=form, tool=tool, principal=dict(principal),
         surface=write_intake.surface_record(), scope=write_intake_access.recorded_scope(principal),
-        target=custody.target_values(leaf), title=_title(leaf), attempt=uuid.uuid4().hex,
+        title=_title(leaf), attempt=uuid.uuid4().hex,
         fill=_fill_field(command, leaf, custody, form, tool),
     )
 
@@ -725,21 +759,29 @@ def _settle_unknown(vault_root: Any, command: Any, leaf: Mapping[str, Any], erro
     mark(error, keeping, unconfirmed=captured.title or "the change", inferred=inferred)
 
 
-def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any]) -> None:
-    """A covered save committed: close the open `kept` row of the same call, scope and command as applied.
+def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any],
+                  result: Mapping[str, Any] | None = None) -> None:
+    """A covered save committed: settle the open kept rows it answers (decision 15).
 
-    One point read on `intake_kept_attempt` finds it; only a hit takes the write. The row's arguments go, since the
-    save they would redeem has landed. Never raises: a miss leaves the row open for the owner to settle.
+    The open `kept` row of the same call, scope and command closes as applied, and its arguments go,
+    since the save they would redeem has landed. Otherwise a `kept` row, or a `not_landed` one, of
+    the same scope and target is superseded: it keeps its arguments and stays redeemable, and leaves
+    the agent's open saves. Each is one point read; only a hit takes the write. Never raises: a miss
+    leaves the row open for the owner to settle.
     """
     try:
-        _settle_resend(Path(vault_root), command, leaf)
+        _settle_resend(Path(vault_root), command, leaf, result)
     except Exception:  # noqa: BLE001 - settling never changes the save that committed
         log.debug("a resent save's kept row could not be settled", exc_info=True)
 
 
-def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any]) -> None:
-    from . import write_intake
+def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
+                   result: Mapping[str, Any] | None) -> None:
+    from . import write_intake, write_intake_settle, write_intake_target
+    from .commands import save_custody
 
+    if not write_intake.store_path(vault_root).exists():
+        return  # a short-lived process with no store: nothing was ever kept here
     captured = capture(vault_root, command, leaf)
     if captured is None:
         return
@@ -747,24 +789,45 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any]) -> N
     where = ("scope = ? AND command = ? AND argument_digest = ? AND state = ? AND superseded_at IS NULL "
              "AND kept_custody = 1")
     values = (captured.scope, captured.command, argument_digest, KEPT)
+    custody = save_custody(command, leaf)
+    target = None if custody is None else write_intake_target.key(vault_root, custody, leaf, result)
+    # A settled `not_landed` row is `failed`; an outcome-unknown or crash row waits for the owner.
+    same_target = ("target_collection = ? AND target_item = ? AND state IN (?, ?) AND scope = ? "
+                   "AND superseded_at IS NULL AND kept_custody = 1 "
+                   "AND (state = ? OR error_code = ?)")
+    target_values = (*(target or ("", "")), KEPT, write_intake.FAILED, captured.scope, KEPT,
+                     write_intake_settle.NOT_LANDED_CODE)
     deadline = time.monotonic() + WRITE_BOUND_SECONDS
     try:
         with write_intake._store(vault_root, mode="read", deadline=deadline) as conn:  # noqa: SLF001
             found = conn.execute(f"SELECT id FROM intake INDEXED BY intake_kept_attempt WHERE {where} LIMIT 1",
                                  values).fetchone()
+            keyed = target is not None and target[1] is not None
+            superseding = found is None and keyed and conn.execute(
+                f"SELECT 1 FROM intake INDEXED BY intake_kept_target WHERE {same_target} LIMIT 1",
+                target_values,
+            ).fetchone() is not None
     except FileNotFoundError:
         return  # no store yet: nothing was ever kept here
-    if found is None:
+    if found is None and not superseding:
         return
     with _transaction(vault_root, deadline) as conn:
         now = time.time()
-        settled = conn.execute(
-            "UPDATE intake SET state = ?, arguments = NULL, error_code = NULL, outcome = ?, updated_at = ?, "
-            f"finished_at = ? WHERE id = ? AND {where}",
-            (write_intake.APPLIED, write_intake._json({"settled_by_resend": True}),  # noqa: SLF001
-             now, now, found["id"], *values),
-        ).rowcount
-        if settled:
+        if found is not None:
+            settled = write_intake._json({"settled_by_resend": True})  # noqa: SLF001
+            changed = conn.execute(
+                "UPDATE intake SET state = ?, arguments = NULL, error_code = NULL, outcome = ?, "
+                f"updated_at = ?, finished_at = ? WHERE id = ? AND {where}",
+                (write_intake.APPLIED, settled, now, now, found["id"], *values),
+            ).rowcount
+        else:
+            # A superseded row is `kept`: a `not_landed` row leaves the failed saves with it, and
+            # its redeem and owner review read it as every superseded row.
+            changed = conn.execute(
+                "UPDATE intake INDEXED BY intake_kept_target SET superseded_at = ?, state = ?, "
+                f"updated_at = ? WHERE {same_target}", (now, KEPT, now, *target_values),
+            ).rowcount
+        if changed:
             bump_sequence(conn)
 
 

@@ -205,7 +205,7 @@ def _take(
                 unresolved = write_intake_access.unresolved_effect_sql()
                 row = conn.execute(
                     "SELECT state, command, arguments, argument_form, surface, attempt_count, "
-                    "redeem_key, redeem_fill, outcome, kept_custody, target_collection, "
+                    "redeem_key, redeem_fill, outcome, kept_custody, target_item, "
                     f"{unresolved} AS unresolved "
                     "FROM intake WHERE id = ?",
                     (intake_id,),
@@ -234,7 +234,7 @@ def _take(
                 # Nothing to send: the agent sends the save again itself.
                 raise OpError(
                     "KEPT_SAVE_INPUT_MISSING",
-                    write_intake_settle.input_not_kept(row["target_collection"] is not None),
+                    write_intake_settle.input_not_kept(row["target_item"] is not None),
                     "Send the save again once with its full arguments.",
                     details={"committed": False, "ref": ref},
                 )

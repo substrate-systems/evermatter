@@ -3480,6 +3480,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     dismissed. A kept row joins it once the grace after the reply that named it ends, and leaves
     it when it is redeemed, superseded or dismissed.
     """
+    from . import write_intake_kept
     from .write_intake_kept import GRACE_SECONDS, KEPT, fill_sentence, redeem_call
     from .write_intake_settle import NOT_LANDED_CODE, input_not_kept
 
@@ -3510,10 +3511,13 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             # Titles come from their own bounded table: a reply never opens a save's stored arguments.
             titled = details and _has_table(conn, "intake_titles")
             # A failed row that the owner settled as not landed names how to send it again. A
-            # row keeps its digest with its arguments, so the block reads no stored arguments.
+            # row keeps its digest with its arguments, so the block reads no stored arguments. A
+            # store from the previous release has no kept columns until a save writes to it.
+            kept_columns = ("intake.argument_digest IS NOT NULL AS holds, "
+                            "intake.target_item IS NOT NULL AS targeted, "
+                            if write_intake_kept.ready(conn) else "0 AS holds, 0 AS targeted, ")
             columns = ("intake.id, intake.command, scope_row.state, scope_row.seq, "
-                       "intake.error_code, intake.argument_digest IS NOT NULL AS holds, "
-                       "intake.target_collection IS NOT NULL AS targeted, "
+                       f"intake.error_code, {kept_columns}"
                        f"{'title_row.title' if titled else 'NULL'} AS title")
             titles = " LEFT JOIN intake_titles AS title_row ON title_row.seq = scope_row.seq" if titled else ""
             failed_rows, queued_rows, kept_rows = [], [], []
@@ -3758,8 +3762,8 @@ def _kept_columns(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row]) -> dict
         return {}
     marks = ", ".join("?" for _ in sequences)
     return {kept["seq"]: kept for kept in conn.execute(
-        "SELECT seq, attempt_count, superseded_at, redeem_fill FROM intake "
-        f"WHERE seq IN ({marks})", sequences,
+        "SELECT seq, attempt_count, superseded_at, redeem_fill, "
+        f"argument_digest IS NOT NULL AS holds FROM intake WHERE seq IN ({marks})", sequences,
     )}
 
 
@@ -3820,7 +3824,11 @@ def _view(
         view["superseded"] = kept["superseded_at"] is not None
         if details and row["error"]:
             view["error"] = json.loads(row["error"])
-        view["redeem"] = write_intake_kept.redeem_call(view["ref"], kept["redeem_fill"])
+        if kept["holds"]:
+            view["redeem"] = write_intake_kept.redeem_call(view["ref"], kept["redeem_fill"])
+        else:
+            # A `not_landed` row without its input that a later save superseded: nothing to redeem.
+            view["input_kept"] = False
         if kept["redeem_fill"]:
             view["fill"] = write_intake_kept.fill_sentence(kept["redeem_fill"])
     if row["state"] == APPLIED:
@@ -4328,6 +4336,9 @@ def read(
         if view.get("superseded"):
             summary = ("Not saved: a later save to the same target replaced this one. Its input "
                        "is still kept, and the call below redeems it.")
+            if view.get("input_kept") is False:
+                summary = ("Not saved: a later save wrote the same target. This save's input was "
+                           "not kept.")
         if view.get("fill") and view["state"] == KEPT:
             summary += f" {view['fill']}"
         if view["state"] == QUEUED and row["commit_reached"]:

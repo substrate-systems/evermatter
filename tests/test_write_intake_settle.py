@@ -25,8 +25,11 @@ from exomem.governance.principal import local_owner_principal, request_scope
 _SERVICE = "https://memory.example.test"
 
 
-def _unknown_remember(vault: Path, number: int, *, target: tuple = ()) -> str:
-    """A `remember` whose outcome nobody knows, kept with its arguments."""
+def _unknown_remember(vault: Path, number: int, *, target: tuple | None = ()) -> str:
+    """A `remember` whose outcome nobody knows, kept with its arguments.
+
+    `target` is its target key: () has none, and None reads it from the arguments as a save does.
+    """
     principal = write_intake.principal_record(local_owner_principal(surface="mcp"))
     unknown = kept.keep(
         vault,

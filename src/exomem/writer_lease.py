@@ -9572,7 +9572,8 @@ def _busy_write_intake(
         queued = result.get("queued_write") if isinstance(result, dict) else None
         if injected and not (isinstance(queued, dict) and queued.get("status") == write_intake.ACCEPTED):
             # A receipt that only accepted the save proves nothing applied; any other answer is a committed save.
-            write_intake_kept.settle_resend(injected[0], command, _leaf_arguments(kwargs))
+            write_intake_kept.settle_resend(injected[0], command, _leaf_arguments(kwargs),
+                                            result if isinstance(result, dict) else None)
         return result
 
     def _answer_admission(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:

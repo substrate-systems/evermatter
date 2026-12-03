@@ -1,4 +1,10 @@
-"""The target check of an unknown outcome: does the target already hold what the save set?
+"""The target of a covered save: its key, and the check of an unknown outcome against it.
+
+A target key names what a save writes, so a later save to the same target finds a kept row with
+one point lookup (OpenSpec keep-every-write-attempt, decision 15). A collection row's key is its
+collection id and its row's head; any other target's key is its declared target values.
+
+Does the target already hold what the save set?
 
 A save whose outcome is unknown (`MUTATION_OUTCOME_UNKNOWN`) may or may not have committed. Where its operation entry
 names a collection row and the argument that holds the values it sets (`operation_entries.Custody.profile`, `values`),
@@ -9,15 +15,86 @@ that a later write changed, and a target without a reader is checked by the owne
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable, Mapping
 from typing import Any, Literal
 
-from . import collection_profiles, collection_refs, operation_entries, page_ids
+from . import collection_profiles, collection_refs, memory_refs, operation_entries, page_ids
 
 log = logging.getLogger(__name__)
 
 Verdict = Literal["match", "unknown"]
+#: A target key: the collection part and the item part. The item part is `WHOLE` where the target is
+#: one value, and None where no item could be derived: no lookup matches that row.
+Key = tuple[str, str | None]
+WHOLE = ""
+
+
+def key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
+        result: Mapping[str, Any] | None = None) -> Key | None:
+    """The target key of the save `leaf` makes, from its committed `result` where that names a row.
+
+    None where the call names no target. Never raises: an unreadable collection gives no key.
+    """
+    try:
+        return _key(vault_root, custody, leaf, result or {})
+    except Exception:  # noqa: BLE001 - a key that cannot be read only leaves the row to the owner
+        log.debug("a save's target key could not be read", exc_info=True)
+        return None
+
+
+def _key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
+         result: Mapping[str, Any]) -> Key | None:
+    values = custody.target_values(leaf)
+    if custody.profile is None:
+        if values[0] is None:
+            return None
+        rest = values[1:]
+        item = WHOLE if not rest else _text(rest[0]) if len(rest) == 1 else _text(list(rest))
+        return _text(values[0]), item
+    named = dict(zip((path[0] for path in custody.target), values, strict=True))
+    collection, item_key = result.get("collection_id"), result.get("item_key")
+    if isinstance(collection, str) and isinstance(item_key, str):
+        return collection, page_ids.part_head(item_key)
+    return _row_key(vault_root, custody, leaf, named)
+
+
+def _row_key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
+             named: Mapping[str, Any]) -> Key | None:
+    """A collection row's key from the call alone: its collection's id and its row's head."""
+    from . import record_governance, structured_collections
+
+    selector = named.get("collection")
+    if not isinstance(selector, str) or not selector:
+        return None
+    kind, value = _named_row(named)
+    if kind == "key":
+        head: str | None = page_ids.part_head(value)
+    elif kind == "item_id":
+        head = collection_refs.id_head(value)
+    else:
+        head = None
+    collection = memory_refs.normalize_id(selector.strip())
+    if collection is not None and head is not None:
+        return collection, head
+    path = collection_refs.resolve_collection(vault_root, selector, profile=custody.profile or "")
+    manifest = record_governance.resolve_collection_without_receipt(vault_root, path)
+    if head is None:
+        sent = leaf.get(custody.values) if custody.values else None
+        # A row the call names by no key or id: the natural key its values derive, as the save does.
+        derive = structured_collections.derived_item_key
+        derived = derive(manifest, sent) if isinstance(sent, Mapping) else None
+        head = page_ids.part_head(derived) if derived else None
+    return manifest.collection_id, head
+
+
+def _text(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
 
 
 def check(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any]) -> Verdict:
@@ -65,7 +142,18 @@ def _query(vault_root: Any, profile: str) -> Callable[..., Mapping[str, Any]]:
 
 
 def _row_matcher(named: Mapping[str, Any]) -> Callable[[str], bool] | None:
-    """Whether a row's key is the one the save named: by its key argument, else by its versioned id's head.
+    """Whether a row's key is the one the save named: by its key argument, else its id's head."""
+    kind, value = _named_row(named)
+    if kind == "key":
+        return lambda row_key: row_key == value
+    if kind == "item_id":
+        head = collection_refs.id_head(value)
+        return lambda row_key: page_ids.part_head(row_key) == head
+    return None
+
+
+def _named_row(named: Mapping[str, Any]) -> tuple[Literal["key", "item_id", None], str]:
+    """How the save names its row: by its key argument, else by its versioned id, else not at all.
 
     The custody target of a row save is its collection, its versioned id and its key argument (`item_key` or
     `plan_id`), so any other string among them is the key.
@@ -73,9 +161,8 @@ def _row_matcher(named: Mapping[str, Any]) -> Callable[[str], bool] | None:
     key = next((value for name, value in named.items()
                 if name not in ("collection", "item_id") and isinstance(value, str) and value), None)
     if key is not None:
-        return lambda row_key: row_key == key
+        return "key", key
     item_id = named.get("item_id")
     if isinstance(item_id, str) and item_id:
-        head = collection_refs.id_head(item_id)
-        return lambda row_key: page_ids.part_head(row_key) == head
-    return None
+        return "item_id", item_id
+    return None, ""

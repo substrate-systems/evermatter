@@ -185,7 +185,7 @@ def _row(conn: Any, intake_id: str) -> Any:
     )
     return conn.execute(
         f"SELECT kept_custody, prepared_decision, arguments IS NOT NULL AS holds, "
-        f"target_collection IS NOT NULL AS targeted, {title} AS title, "
+        f"target_item IS NOT NULL AS targeted, {title} AS title, "
         f"{write_intake_access.unresolved_effect_sql()} AS unresolved, {_VERSION_COLUMNS} "
         "FROM intake WHERE id = ? AND kept_custody = 1",
         (intake_id,),
