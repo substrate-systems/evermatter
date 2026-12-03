@@ -456,20 +456,25 @@ def test_title_ambiguity_withholds_its_candidates_when_access_changes_during_the
     assert list(receipts.event_records(root)) == before
 
 
-def test_title_ambiguity_withholds_its_candidates_when_access_changes_during_the_final_login_check(
+def test_title_ambiguity_never_names_a_candidate_that_access_revokes_during_the_final_login_check(
     service, monkeypatch,
 ):
     """Defect: the receipt proved Access and the candidates, then waited on the client's login
-    check, and released the old candidates even when Access changed during that wait."""
+    check, and released both candidates although Access revoked one of them during that wait."""
     from test_collection_field_admission import GUEST
+    from test_collection_store_s1_gate import A_PATH
+    from test_collection_store_writer import manifest_path
 
     from exomem import access, record_governance
-    from exomem.governance import authorization_request, receipts
+    from exomem.governance import authorization_request
+    from exomem.kbdir import managed_split
 
     root = service.root
+    call(root, "record_memory", action="append", collection=A_PATH, item={"title": "Filed"},
+         why="file row")
     current_manifests = record_governance.title_candidate_manifests_current
-    before = list(receipts.event_records(root))
-    authenticated, proved, changed = threading.Event(), threading.Event(), threading.Event()
+    access_path = access.access_config_path(root)
+    authenticated, proved, revoked = threading.Event(), threading.Event(), threading.Event()
 
     def note_manifest_proof(*args):
         current = current_manifests(*args)
@@ -479,25 +484,26 @@ def test_title_ambiguity_withholds_its_candidates_when_access_changes_during_the
 
     async def origin_active():
         authenticated.set()
-        if proved.is_set() and not changed.is_set():
-            excluded = "excluded: ['Unrelated/**']\n"
-            access.access_config_path(root).write_text(excluded, encoding="utf-8")
-            changed.set()
+        if proved.is_set() and not revoked.is_set():
+            # Only the store collection is withheld from now on; the file collection stays visible.
+            excluded = f"excluded: ['{managed_split(manifest_path())}']\n"
+            access_path.write_text(excluded, encoding="utf-8")
+            revoked.set()
         return True
 
     async def read():
         origin = authorization_request.WireOrigin(asyncio.get_running_loop(), origin_active)
         with authorization_request.wire_origin_scope(origin):
-            await asyncio.to_thread(read_as, root, GUEST, {**QUERY, "collection": "Work"})
+            return await asyncio.to_thread(read_as, root, GUEST, {**QUERY, "collection": "Work"})
 
     monkeypatch.setattr(record_governance, "title_candidate_manifests_current", note_manifest_proof)
-    with pytest.raises(OpError) as refused:
-        asyncio.run(read())
+    try:
+        reply = asyncio.run(read())
+    finally:
+        access_path.unlink(missing_ok=True)
 
-    assert changed.is_set()
-    assert refused.value.code == "QUERY_RELEASE_CHANGED"
-    assert "candidates" not in refused.value.details
-    assert list(receipts.event_records(root)) == before
+    assert revoked.is_set()
+    assert [row["title"] for row in reply["rows"]] == ["Filed"]
 
 
 def test_title_ambiguity_withholds_when_login_ends_during_the_receipt_writer_check(service, monkeypatch):
