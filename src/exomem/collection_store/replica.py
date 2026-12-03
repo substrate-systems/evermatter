@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import secrets
 import sqlite3
@@ -19,6 +20,8 @@ from .. import held_fs, reserved_paths, state_paths
 from ..cli_ops import OpError
 from ..kbdir import managed_root, managed_root_rel
 from . import authority, connection, legacy_originals, schema, snapshot, tokens
+
+log = logging.getLogger(__name__)
 
 _OWNER = "collection_store.replica"
 _DESCRIPTOR = reserved_paths.REPLICA_DESCRIPTOR_ID
@@ -458,11 +461,15 @@ class _Publisher:
             intent, "build_identity", "file",
         )
 
+    def _owns_stage(self, intent, file):
+        if "build_identity" not in intent:
+            return True  # Older intents only recorded the enclosing workspace.
+        expected = self._stage_identity(intent)
+        return expected is not None and held_fs._same_file_identity(file.identity, expected)
+
     def _check_staged_owner(self, intent, file):
-        if "build_identity" in intent:
-            expected = self._stage_identity(intent)
-            if expected is None or not held_fs._same_file_identity(file.identity, expected):
-                raise _Retry("publication stage identity changed")
+        if not self._owns_stage(intent, file):
+            raise _Retry("publication stage identity changed")
 
     def published(self):
         metadata = _metadata(self.writer)
@@ -701,6 +708,13 @@ class _Publisher:
             for leaf in names:
                 self.check()
                 with self.file(leaf, required=True, parent=self.workspace) as file:
+                    if pending.get("stage_identity") is None and not self._owns_stage(pending, file):
+                        # A cross-volume allocator may die before recording the name.
+                        # Leave the unproved file alone and retry in a fresh workspace.
+                        log.warning("replica recovery kept a workspace with an unrecorded stage")
+                        self.workspace.close()
+                        self.workspace = None
+                        return
                     self._check_staged_owner(pending, file)
                     self.filesystem.unlink(file).require()
                 self.record(leaf, None, parent=self.workspace)

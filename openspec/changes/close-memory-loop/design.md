@@ -1865,7 +1865,9 @@ streaming from the validated descriptor. Register the unpublished stage
 under its own domain. Concurrent copying, validation, and hashing run outside
 identity coordination. Before marking the stage ready, retire the external
 build by its recorded identity. The new reader preserves files that lack
-a matching recorded identity for this format. An earlier reader recovers
+a matching recorded identity for this format. If the allocator dies before
+recording the cross-volume stage, recovery leaves that workspace and uses
+a new one. Only a recorded allocation can receive database bytes. An earlier reader recovers
 the recorded workspace using its existing stage-name checks and may leave
 an external build behind.
 The orderly drain retains its existing exclusion. Publication and retirement

@@ -1038,7 +1038,7 @@ note('entry')
 from pathlib import Path
 from contextlib import contextmanager
 from exomem import held_fs
-from exomem.collection_store import connection, replica, snapshot
+from exomem.collection_store import connection, replica, schema, snapshot
 note('imports-returned')
 root, boundary = Path(sys.argv[1]), sys.argv[2]
 note('filesystem-enter')
@@ -1056,6 +1056,21 @@ def parent(fs, relative, **kwargs):
     return result
 filesystem_type.parent = parent
 original_snapshot = snapshot.staged_collection_snapshot
+if boundary == 'transfer-record':
+    import json
+    rename = filesystem_type.rename
+    def cross_device(fs, source, destination, leaf, **kwargs):
+        if kwargs.get('destination_filesystem') is not None:
+            return held_fs.HeldResult(error=held_fs.HeldFsError('CROSS_DEVICE', 'different volumes'))
+        return rename(fs, source, destination, leaf, **kwargs)
+    filesystem_type.rename = cross_device
+    bookkeeping = replica._Publisher.bookkeeping
+    def interrupt_before_record(publisher, values):
+        raw = values.get(schema.META_PENDING_REPLICA_CUSTODY)
+        if raw and json.loads(raw)['stage_identity'] is not None:
+            os._exit(73)
+        return bookkeeping(publisher, values)
+    replica._Publisher.bookkeeping = interrupt_before_record
 if boundary == 'build':
     def interrupt_validation(*_args, **_kwargs):
         os._exit(73)
@@ -1126,6 +1141,23 @@ def test_hard_death_before_ready_reclaims_only_recorded_staging(store, boundary)
         assert not build.exists()
         assert not list(replica.replica_path(root).parent.glob(".exomem-collection-*"))
         assert _publish(root, reopened).status == "published"
+
+
+def test_death_before_recording_cross_volume_stage_preserves_it_and_allows_a_new_copy(store):
+    root, writer = store
+    writer.close()
+    _crash_staging(root, "transfer-record")
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as reopened:
+        meta = _metadata(reopened)
+        pending = json.loads(meta[schema.META_PENDING_REPLICA_PUBLICATION])
+        custody = json.loads(meta[schema.META_PENDING_REPLICA_CUSTODY])
+        assert custody["build_identity"] is not None and custody["stage_identity"] is None
+        workspace = replica.replica_path(root).parent / pending["workspace_leaf"]
+        stage = workspace / pending["stage_leaf"]
+        assert stage.read_bytes() == b""
+        assert _publish(root, reopened).status == "published"
+        assert stage.read_bytes() == b""
+        assert schema.META_PENDING_REPLICA_PUBLICATION not in _metadata(reopened)
 
 
 @pytest.mark.parametrize("unexpected", ["unrecorded", "unknown", "identity"])
