@@ -4629,7 +4629,8 @@ class IdempotencyStore:
                 # row's own value by its last digit. A row refused again since the read is newer.
                 conn.execute(
                     "WITH settled AS "
-                    "(SELECT value->>0 AS key, value->>1 AS receipt FROM json_each(?)) "
+                    "(SELECT json_extract(value, '$[0]') AS key, json_extract(value, '$[1]') AS receipt "
+                    "FROM json_each(?)) "
                     "DELETE FROM mutations WHERE key IN (SELECT key FROM settled) "
                     "AND state = 'refused' AND refusal_scope IS ? AND updated_at BETWEEN 0 AND ? "
                     "AND EXISTS (SELECT 1 FROM settled WHERE settled.key = mutations.key "
