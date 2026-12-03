@@ -822,7 +822,7 @@ def purge_semantic_only(
     if lexical != "skip" and lexstore.lexical_path(vault_root).exists():
 
         def purge_lexical():
-            if lexical == "serving" and lexstore.store_rows_serve(vault_root):
+            if lexical == "serving" and not lexstore.file_rows_serve(vault_root):
                 return True
             # Suppression still removes recall text when the file catalogue's identity is stale.
             return lexstore.purge_exact_persisted_rows(vault_root, rels)

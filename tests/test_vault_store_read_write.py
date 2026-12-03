@@ -124,7 +124,8 @@ def test_replaying_a_full_index_receipt_keeps_store_recall_admitted(stored, writ
     assert lexstore.search_bm25(stored, "lighthouse", 3, scope="kb")
 
 
-def test_replaying_a_suppressed_record_keeps_the_file_catalogue_idle(stored, monkeypatch):
+@pytest.mark.parametrize("backend", ["auto", "python"])
+def test_replaying_a_suppressed_record_keeps_the_file_catalogue_idle(stored, monkeypatch, backend):
     from test_records_recall_index_sync import _records_manifest
 
     from exomem import deferred_index, index_sync, lexstore, readiness, recall_policy, warmup
@@ -147,6 +148,7 @@ def test_replaying_a_suppressed_record_keeps_the_file_catalogue_idle(stored, mon
     assert deferred_index.add_full(stored, [rel]) == 1
 
     monkeypatch.setenv("EXOMEM_VAULT_PATH", str(stored))
+    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", backend)
     readiness.reset()
     try:
         readiness.manage_runtime()

@@ -285,6 +285,13 @@ def store_rows_serve(vault_root: Path) -> bool:
     return backend() != "python" and find_corpus.store_serves(vault_root)
 
 
+def file_rows_serve(vault_root: Path) -> bool:
+    """Whether the file catalogue serves recall. The Python backend uses neither catalogue."""
+    from . import find_corpus
+
+    return _catalog_usable() and not find_corpus.store_serves(vault_root)
+
+
 def bind_admitted_catalog(vault_root: Path, checkpoints: Mapping[str, object]) -> None:
     """Bind only checkpoints already admitted by this recall's policy proof."""
     root = Path(vault_root).resolve()
@@ -10181,7 +10188,7 @@ class LexicalStore:
                     conn.close()
         except (VaultLockError, sqlite3.Error) as e:
             log.info("lexical exact-row purge deferred (%s)", e)
-            if not _file_repair_is_moot(self.vault_root):
+            if _catalog_usable() and not _file_repair_is_moot(self.vault_root):
                 _schedule_repair(self.vault_root)
             return False
 
