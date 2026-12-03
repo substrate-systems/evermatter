@@ -63,7 +63,7 @@ def _outcomes(note_corpus, registry, *, prior):
     [fact, *_] = sc.writer_authored_facts(note_corpus.pages[NOTE], note_corpus)
     refusal = relation_barrier.evaluate(
         note_corpus.pages[NOTE], note_corpus, prior=None, prior_corpus=prior, operation="create"
-    )
+    ).refusal
     return (
         fact.target_status,
         sc.qualify_relation(fact, registry=registry, corpus=note_corpus).reasons,

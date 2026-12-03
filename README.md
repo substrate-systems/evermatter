@@ -540,9 +540,8 @@ exact queries. YAML, JSONL, XML and TOML exports get bounded text previews.
 These paths need no optional extras; see [source formats](docs/source-formats.md)
 for limits and governance behavior.
 
-`lean` and `hybrid` remain available for constrained machines. Generated image
-captioning and speaker diarization are advanced opt-ins, not requirements for
-the standard multimodal path.
+`lean` and `hybrid` remain available for constrained machines. The standard
+profile offers OCR, ASR, and CLIP. Speaker diarization is optional.
 
 System tools: Tesseract is required for image OCR. On Windows:
 

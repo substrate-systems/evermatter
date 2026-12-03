@@ -192,6 +192,7 @@ tests/test_report_offline.py
 tests/test_retrieve_nudge_conversation.py
 tests/test_retrieve_nudge_journey.py
 tests/test_retrieve_nudge_working_set.py
+tests/test_served_write_load.py
 tests/test_service_installers.py
 tests/test_transactional_writes.py
 tests/test_unattended_install.py

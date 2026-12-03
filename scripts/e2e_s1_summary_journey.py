@@ -964,12 +964,8 @@ class Journey:
         import httpx
         from fastmcp import Client
 
-        (reservation,) = loop._reserve_port_reservations(1)
-        port = int(reservation.getsockname()[1])
-        base_url = f"http://127.0.0.1:{port}"
         env = self.lease_env()
         env.update({
-            "EXOMEM_BASE_URL": base_url,
             "GITHUB_CLIENT_ID": "s1-test-client",
             "GITHUB_CLIENT_SECRET": "s1-test-secret",
             "EXOMEM_GITHUB_USERNAME": "s1-recipient",
@@ -982,26 +978,33 @@ class Journey:
             "EXOMEM_OAUTH_STORAGE_TOKEN": LEASE_TOKEN,
         })
         token_file = self.work / "recipient-token"
-        try:
-            loop._run([
-                str(self.python), str(Path(__file__).resolve()),
-                "--issue-recipient-session", str(token_file),
-                "--python", str(self.python), "--executable", str(self.executable),
-                "--vault", str(self.vault), "--work", str(self.work), "--home", str(self.home),
-            ], env=env, cwd=self.work, timeout=self.timeout)
-        finally:
-            reservation.close()
         log = self.work / "service-recipient.log"
         with log.open("w", encoding="utf-8") as handle:
-            process = subprocess.Popen(self.observed_server(
-                "recipient", "--transport", "http",
-                "--host", "127.0.0.1", "--port", str(port),
-            ), cwd=self.work, env=env, stdout=handle, stderr=subprocess.STDOUT, text=True)
+
+            def launch(port: int) -> subprocess.Popen:
+                # The session names the service's base URL, so each port gets its own session.
+                attempt_env = {**env, "EXOMEM_BASE_URL": f"http://127.0.0.1:{port}"}
+                token_file.unlink(missing_ok=True)
+                loop._run([
+                    str(self.python), str(Path(__file__).resolve()),
+                    "--issue-recipient-session", str(token_file),
+                    "--python", str(self.python), "--executable", str(self.executable),
+                    "--vault", str(self.vault), "--work", str(self.work), "--home", str(self.home),
+                ], env=attempt_env, cwd=self.work, timeout=self.timeout)
+                command = self.observed_server(
+                    "recipient", "--transport", "http", "--host", "127.0.0.1", "--port", str(port)
+                )
+                return subprocess.Popen(
+                    command, cwd=self.work, env=attempt_env, stdout=handle,
+                    stderr=subprocess.STDOUT, text=True,
+                )
+
+            process: subprocess.Popen | None = None
             try:
-                loop._wait_http_ready(
-                    lambda: loop._http_json(f"{base_url}/api/openapi.json", timeout=1)[0] == 200,
-                    proc=process, deadline=time.monotonic() + self.timeout,
-                    log=log, label="recipient service",
+                process, base_url = loop._start_on_free_port(
+                    launch,
+                    lambda url: loop._http_json(f"{url}/api/openapi.json", timeout=1)[0] == 200,
+                    log=log, timeout=self.timeout, label="recipient service",
                 )
                 for bearer in (None, "invalid-s1-token"):
                     # HTTP authentication can refuse with an empty body; only its status is relevant here.
@@ -1015,7 +1018,8 @@ class Journey:
                 ) as client:
                     yield base_url, Session(client, self.timeout)
             finally:
-                loop._terminate(process, self.timeout)
+                if process is not None:
+                    loop._terminate(process, self.timeout)
                 token_file.unlink(missing_ok=True)
 
     def owner_cli(self, *arguments: str, operator: bool = True) -> subprocess.CompletedProcess[str]:
@@ -2300,39 +2304,37 @@ def issue_recipient_session(path: Path) -> int:
 
 def start_coordinator(journey: Journey) -> tuple[subprocess.Popen, Any]:
     """The writer-lease coordinator, a real local HTTP process of the installed wheel."""
-    (reservation,) = loop._reserve_port_reservations(1)
-    port = int(reservation.getsockname()[1])
-    journey.coordinator_url = f"http://127.0.0.1:{port}"
     env = loop._clean_env(journey.home, journey.vault)
     env["EXOMEM_LEASE_COORDINATOR_TOKEN"] = LEASE_TOKEN
     env["EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN"] = OPERATOR_TOKEN
     log_path = journey.work / "coordinator.log"
     handle = log_path.open("w", encoding="utf-8")
-    reservation.close()
-    process = subprocess.Popen(
-        [
-            str(journey.python), "-m", "exomem.lease_coordinator",
-            "--host", "127.0.0.1", "--port", str(port),
-            "--database", str(journey.work / "writer-leases.sqlite"),
-        ],  # fmt: skip
-        cwd=journey.work,
-        env=env,
-        stdout=handle,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-    loop._wait_http_ready(
-        lambda: loop._http_json(
-            f"{journey.coordinator_url}/v1/vaults/{LEASE_VAULT_ID}/lease",
-            token=LEASE_TOKEN,
-            timeout=1.0,
-        )[0]
-        == 200,
-        proc=process,
-        deadline=time.monotonic() + journey.timeout,
-        log=log_path,
-        label="lease coordinator",
-    )
+
+    def launch(port: int) -> subprocess.Popen:
+        return subprocess.Popen(
+            [
+                str(journey.python), "-m", "exomem.lease_coordinator",
+                "--host", "127.0.0.1", "--port", str(port),
+                "--database", str(journey.work / "writer-leases.sqlite"),
+            ],  # fmt: skip
+            cwd=journey.work,
+            env=env,
+            stdout=handle,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+
+    def ready(url: str) -> bool:
+        lease = f"{url}/v1/vaults/{LEASE_VAULT_ID}/lease"
+        return loop._http_json(lease, token=LEASE_TOKEN, timeout=1.0)[0] == 200
+
+    try:
+        process, journey.coordinator_url = loop._start_on_free_port(
+            launch, ready, log=log_path, timeout=journey.timeout, label="lease coordinator"
+        )
+    except BaseException:
+        handle.close()
+        raise
     return process, handle
 
 

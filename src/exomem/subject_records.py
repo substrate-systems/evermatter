@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import sqlite3
 import threading
 from collections import OrderedDict
@@ -51,6 +52,7 @@ from . import (
 from .collection_store import (
     connection,
     index_migrations,
+    native_numbers,
     native_operands,
     reference_index,
     typed_storage,
@@ -80,8 +82,9 @@ _NAMED = "exact_alias"
 #: A field's description is free text with no length bound, and every entry repeats it: a longer one is cut
 #: here, so it can never crowd an entry's sums out of the packet.
 MAX_DESCRIPTION_CHARS = 200
-#: The share of a packet's room that `reserve` holds back for the block when a ledger's claim is in the turn; room
-#: the block leaves unused, as on a turn that names nobody, is room the packet does not send.
+#: The share of a packet's room that `reserve` holds back for the block when a ledger's claim is in the turn. The
+#: composed lanes give it up; room the block leaves unused, as on a turn that names nobody, stays open to the
+#: carriers charged after it.
 RESERVE_SHARE = 0.25
 #: The least `reserve` holds back: one entry's sums form with a description at `MAX_DESCRIPTION_CHARS` and the
 #: block's frame, for a ledger with two states and short titles.
@@ -114,9 +117,9 @@ class Block(NamedTuple):
 
 _UNREADABLE_BLOCK = Block({"reason": _BLOCK_UNREADABLE, "state": "unavailable"}, [], [])
 
-# Whether a manifest declares `subject`, by collection and manifest hash, so a request parses only a changed one.
-# The least recently used answer leaves first.
-_declares: OrderedDict[tuple[str, str], bool] = OrderedDict()
+# A manifest's declared claim terms when it declares `subject`, else None, by collection and manifest hash, so a
+# request parses only a changed one. The least recently used answer leaves first.
+_declares: OrderedDict[tuple[str, str], frozenset[str] | None] = OrderedDict()
 _DECLARES = 256
 _declares_lock = threading.Lock()
 
@@ -310,10 +313,10 @@ class _Reader:
         return Block({"reason": _BLOCK_WARMING, "state": "warming"} if building else {}, entries, cites)
 
     def _declaring(self) -> list[str]:
-        """The collections with a link field whose current manifest declares `subject`, in id order.
+        """The collections with a link field whose current manifest declares `subject` and a claim of the turn, in id order.
 
-        Only these are admitted, so a vault with no ledger pays one statement here and admits nothing; a manifest
-        is read and parsed once per hash.
+        A turn with no matching claims admits nothing. The catalogue takes one statement, and each cache miss
+        reads and parses its manifest. The claims are tested again on the admitted manifest (`_candidate`).
         """
         connection_ = self.session.connection
         found = []
@@ -324,10 +327,11 @@ class _Reader:
                 (json.dumps(sorted(self.declared)),)).fetchall():
             key = (collection_id, digest)
             with _declares_lock:
-                declares = _declares.get(key)
-                if declares is not None:
+                known = key in _declares
+                if known:
+                    claims = _declares[key]
                     _declares.move_to_end(key)
-            if declares is None:
+            if not known:
                 from . import vault
 
                 (text,) = connection_.execute(
@@ -335,14 +339,16 @@ class _Reader:
                     key).fetchone()
                 try:
                     frontmatter = vault.parse_frontmatter(text, strict=True)[0]
-                    declares = frontmatter.get(structured_collections.SUBJECT_KEY) is not None
+                    claims = (record_governance.declared_claims(structured_collections._parse_claims(  # noqa: SLF001 - the manifest parser's own reading of `claims`
+                        frontmatter.get("claims"))) if frontmatter.get(structured_collections.SUBJECT_KEY) is not None
+                        else None)
                 except ValueError:
-                    declares = False  # a manifest that no longer parses is admitted by nothing (`ReadSession._manifest`)
+                    claims = None  # a manifest that no longer parses is admitted by nothing (`ReadSession._manifest`)
                 with _declares_lock:
                     if len(_declares) >= _DECLARES:
                         _declares.popitem(last=False)
-                    _declares[key] = declares
-            if declares:
+                    _declares[key] = claims
+            if claims and collection_claims.matched_claims(self.terms, claims):
                 found.append(collection_id)
         return found
 
@@ -453,6 +459,8 @@ class _Reader:
                 rows = sum(group["rows"] for group in groups)
                 if not rows:
                     return None  # every row that cites the anchor is withheld: the anchor reads as one nothing cites
+                known = [group["sum"] for group in groups if group["sum"] is not None]
+                total = _exact(sum(known), max(group["places"] for group in groups)) if known else None
                 newest = self._newest(lookup, subject, cells, citing) if subject.recent else []
         # SQLite's own errors (an integer sum past int64, an interrupted statement) carry no query error code.
         except (QueryError, ValueError, OverflowError, sqlite3.Error) as error:
@@ -468,9 +476,7 @@ class _Reader:
         if subject.state is not None:
             entry["by_state"] = [{"state": group["state"], "sum": group["sum"], "rows": group["rows"]}
                                  for group in sorted(groups, key=_state_order)]
-        known = [group["sum"] for group in groups if group["sum"] is not None]
-        entry["total"] = {"sum": _exact(sum(known), max(group["places"] for group in groups)) if known else None,
-                          "rows": rows}
+        entry["total"] = {"sum": total, "rows": rows}
         entry["unknown"] = {"measure": sum(group["unknown_measure"] for group in groups),
                             **({"order": sum(group["unknown_order"] for group in groups)}
                                if subject.order is not None else {})}
@@ -505,7 +511,7 @@ class _Reader:
         for row in found:
             state = cells.state_value(row[:width])
             rows, total, places, summed, unknown_measure, unknown_order = row[width:]
-            if rows - summed - unknown_measure:
+            if rows - summed - unknown_measure or (summed and total is None):
                 return None  # a present measure that no SQL sum holds exactly
             # A null state and a missing one are one group; a boolean never merges with its number.
             group = merged.setdefault((type(state).__name__, state), {
@@ -563,7 +569,13 @@ def _exact(total: Any, places: int) -> Any:
     of the values never has more places than they do. Adding 0.0 turns the -0.0 that a sum such as -0.1 - 0.2 + 0.3
     rounds to into 0.0, so no sentence reads "-0.0".
     """
-    return round(total, places) + 0.0 if isinstance(total, float) else total
+    if isinstance(total, float):
+        if not math.isfinite(total):
+            raise OverflowError("the real sum is not finite")
+        return round(total, places) + 0.0
+    if not native_numbers.LOW <= total <= native_numbers.HIGH:
+        raise OverflowError("the integer sum is outside the SQLite integer range")
+    return total
 
 
 def _without_numbers(reason: str, head: Mapping[str, Any], state: str) -> dict[str, Any]:
@@ -671,6 +683,9 @@ class _Cells:
 
         parameters = {"measure_path": path(subject.measure)}
         measure_type = "json_type(i.values_json,:measure_path)"
+        measure = "json_extract(i.values_json,:measure_path)"
+        # SQLite promotes out-of-range JSON integers to REAL and loses their integer precision.
+        summable = f"({measure_type}='real' OR ({measure_type}='integer' AND typeof({measure})='integer'))"
         if subject.state is not None:
             parameters["state_path"] = path(subject.state)
             state = dict(state_inner="json_type(i.values_json,:state_path) AS state_type,"
@@ -691,8 +706,7 @@ class _Cells:
         else:
             order_unknown, newest = "0", "r.row_id DESC"
         return cls(
-            source="items i", row_id="i.row_id", measure="json_extract(i.values_json,:measure_path)",
-            summable=f"{measure_type} IN ('integer','real')",
+            source="items i", row_id="i.row_id", measure=measure, summable=summable,
             measure_unknown=f"coalesce({measure_type},'null')='null'",
             order_unknown=order_unknown, state_join="", **state, order_join="", newest_first=newest,
             parameters=parameters)
@@ -716,4 +730,6 @@ def _json_state(cells: Iterable[Any]) -> Any:
         return None
     if kind in ("true", "false"):
         return kind == "true"
+    if kind == "integer" and type(value) is not int:
+        raise ValueError("a JSON integer state is outside the SQLite integer range")
     return value

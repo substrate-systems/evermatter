@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import subprocess
+import sys
 
 import pytest
 
@@ -11,6 +15,7 @@ from cellctl.manifests import (
     RUNTIME_UID,
     hold_job_name,
     render_backup_job,
+    render_clone_restore_job,
     render_restore_job,
 )
 from tests.test_manifests import _spec  # reuse the fixture builder
@@ -176,7 +181,7 @@ def test_restore_and_backup_are_scoped_to_vault_and_host_leaving_the_volume_root
     restore_container = restore["spec"]["template"]["spec"]["containers"][0]
     script = restore_container["command"][2]
     assert "ulimit -c 0" in script
-    assert script.endswith(f"restic restore {SNAPSHOT_ID} --target / --delete --include /data/vault --include /data/host")
+    assert f"restic restore {SNAPSHOT_ID} --target / --delete --include /data/vault --include /data/host" in script
     assert {"name": "RESTIC_REPOSITORY", "value": repo} in restore_container["env"]
     backup = render_backup_job(spec, bucket_name="exomem-cloud-backups", endpoint=ENDPOINT)
     script = backup["spec"]["template"]["spec"]["containers"][0]["command"][2]
@@ -216,3 +221,54 @@ def test_read_only_backup_scratch_uses_the_existing_job_memory_budget():
             assert volume["emptyDir"]["medium"] == "Memory"
             assert quantity(volume["emptyDir"]["sizeLimit"]) == budget
     assert pod["volumes"][0]["persistentVolumeClaim"]["readOnly"] is True
+
+
+def test_backup_preamble_runs_the_new_command_without_importing_the_probe_target(tmp_path):
+    package = tmp_path / "exomem"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "cell_backup.py").write_text("raise RuntimeError('the probe imported the module')\n")
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    exomem = binary / "exomem"
+    exomem.write_text(f"#!{sys.executable}\nimport json, sys; print(json.dumps(sys.argv[1:]))\n")
+    exomem.chmod(0o755)
+    job = render_backup_job(_held_spec(), bucket_name="old", endpoint=ENDPOINT, retention="hourly",
+                            backup_bucket="pinned", backup_endpoint="https://backups.example")
+    container = job["spec"]["template"]["spec"]["containers"][0]
+    command = container["command"]
+    assert command[0:2] == ["sh", "-c"]
+    assert command[2].startswith("ulimit -c 0 && ") and command[2].endswith('exec "$@"')
+    assert "mkdir " not in command[2]
+    result = subprocess.run(command, env={**os.environ, "PYTHONPATH": str(tmp_path),
+                                          "PATH": f"{binary}:{os.environ['PATH']}"}, capture_output=True, check=True)
+    assert json.loads(result.stdout) == ["cell-backup", "--retention", "hourly", "--captured-at", HOLD_STARTED_AT]
+    env = {entry["name"]: entry for entry in container["env"]}
+    assert env.keys() == {"EXOMEM_CLOUD_CELL_ID", "EXOMEM_CLOUD_BACKUP_ENDPOINT", "EXOMEM_CLOUD_BACKUP_BUCKET",
+                          "RESTIC_REPOSITORY", "RESTIC_PASSWORD", "RESTIC_CACHE_DIR", "TMPDIR",
+                          "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
+    assert env["EXOMEM_CLOUD_BACKUP_BUCKET"]["value"] == "pinned"
+    assert env["EXOMEM_CLOUD_BACKUP_ENDPOINT"]["value"] == "https://backups.example"
+    assert env["RESTIC_REPOSITORY"]["value"] == f"s3:{ENDPOINT}/old/cells/{_held_spec().cell_id}"
+
+
+@pytest.mark.parametrize("from_clone", [False, True])
+def test_restore_places_its_source_after_the_preamble_and_omits_empty_anchors(from_clone):
+    spec = _held_spec()
+    job = (render_clone_restore_job(spec, snapshot_claim="clone") if from_clone
+           else render_restore_job(spec, bucket_name="b", endpoint=ENDPOINT, snapshot_id=SNAPSHOT_ID))
+    container = job["spec"]["template"]["spec"]["containers"][0]
+    assert container["command"][4:] == [
+        "exomem", "cell-restore", *(["--from-clone"] if from_clone else ["--snapshot", SNAPSHOT_ID]),
+    ]
+    script = container["command"][2]
+    if from_clone:
+        assert "mkdir " not in script
+    else:
+        assert script.endswith('mkdir -p /data/scratch/tmp /data/scratch/cache /data/scratch/export && exec "$@"')
+    env = {entry["name"]: entry for entry in container["env"]}
+    assert env.keys() == {"EXOMEM_CLOUD_CELL_ID", "RESTIC_REPOSITORY", "RESTIC_PASSWORD", "RESTIC_CACHE_DIR",
+                          "TMPDIR", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
+    assert env["EXOMEM_CLOUD_CELL_ID"]["value"] == spec.cell_id
+    assert env["RESTIC_CACHE_DIR"]["value"] == "/data/scratch/cache"
+    assert env["TMPDIR"]["value"] == "/data/scratch/tmp"

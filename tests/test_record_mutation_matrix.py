@@ -457,3 +457,59 @@ def test_windows_style_replacement_denials_are_bounded_and_rollback(
         (fixture / "_collection.md").read_bytes(),
         log.read_bytes(),
     ) == before
+
+
+def test_an_item_update_keeps_a_reverted_sensitivity_class_but_cannot_add_one(tmp_path: Path) -> None:
+    """Catches a file-backed update that refuses a row restating the retired class it carries, or that
+    lets another row gain it."""
+    from exomem import records, sensitivity_classes
+    from exomem.vocabulary import registry
+
+    fixture = copy_vehicle_maintenance_fixture(tmp_path)
+    _activity_log(tmp_path)
+    manifest_path = fixture / "_collection.md"
+    manifest_path.write_text(
+        manifest_path.read_text(encoding="utf-8").replace(
+            "    next_due_odometer:\n      type: integer\n",
+            "    next_due_odometer:\n      type: integer\n"
+            "    sensitivity:\n      type: array\n      items:\n        type: string\n",
+        ),
+        encoding="utf-8",
+    )
+    labelled = fixture / "Events/released/2026-06-01-oil.md"
+    labelled.write_text(
+        labelled.read_text(encoding="utf-8").replace(
+            "status: completed\n", "status: completed\nsensitivity: [legal-hold]\n"
+        ),
+        encoding="utf-8",
+    )
+    overlay = sensitivity_classes.registry_path(tmp_path)
+    overlay.parent.mkdir(parents=True, exist_ok=True)
+    overlay.write_text(
+        "schema_version: 1\nentries:\n  legal-hold:\n    label: Legal hold\n    status: deprecated\n",
+        encoding="utf-8",
+    )
+    registry.invalidate(tmp_path)
+    manifest = collections.load_manifest(tmp_path, manifest_path)
+
+    def row(name: str) -> tuple[str, record_formats.Record]:
+        snapshot = record_formats.load_adapter(tmp_path, manifest).read()
+        return snapshot.snapshot, next(
+            item for item in snapshot.records if item.source.path.endswith(name)
+        )
+
+    def update(name: str, changes: dict[str, object]) -> None:
+        container, record = row(name)
+        records.update_record(
+            tmp_path, manifest_path, item_key=record.identity.key, changes=changes,
+            expected_container_hash=container, expected_item_version=record.source.hash,
+            why="Edit one row.",
+        )
+
+    update("2026-06-01-oil.md", {"odometer": 42800, "sensitivity": ["legal-hold"]})
+    with pytest.raises(collections.CollectionError, match="SENSITIVITY_CLASS_UNKNOWN"):
+        update("2026-06-02-bom.md", {"sensitivity": ["legal-hold"]})
+
+    assert row("2026-06-01-oil.md")[1].values["sensitivity"] == ["legal-hold"]
+    assert row("2026-06-01-oil.md")[1].values["odometer"] == 42800
+    assert "sensitivity" not in row("2026-06-02-bom.md")[1].values

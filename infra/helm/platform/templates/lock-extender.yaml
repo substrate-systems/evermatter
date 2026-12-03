@@ -112,6 +112,9 @@ spec:
                 - {{ printf "--window-hours=%d" (int $extender.windowHours) | quote }}
                 - {{ printf "--run-at=%s" $extender.runAt | quote }}
                 - {{ printf "--parallelism=%d" (int $extender.parallelism) | quote }}
+                {{- if $extender.parallelListing }}
+                - "--parallel-listing"
+                {{- end }}
                 - {{ printf "--bucket-id=%s" .Values.cellData.backupBucketId | quote }}
               env:
                 - name: LOCK_EXTENDER_B2_KEY_ID

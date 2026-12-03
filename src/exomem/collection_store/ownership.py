@@ -431,7 +431,7 @@ _READ: ContextVar[ReadScope | None] = ContextVar("collection_ownership_read", de
 
 
 class ReadScope:
-    def __init__(self, root, *, initial=None, check=None, verify=None, records_snapshot=None):
+    def __init__(self, root, *, initial=None, check=None, verify=None, records_snapshot=None, snapshot_release=None):
         # A decision set's resolution scope resolves the root once; `finish` proves it again.
         self.root = state_paths.resolved_vault_path(root, expanduser=False)
         # A proof the caller made earlier skips this scope's own; `finish` still proves again and compares.
@@ -439,6 +439,7 @@ class ReadScope:
         self.check = check
         self.verify = verify
         self.records_snapshot = records_snapshot
+        self.snapshot_release = snapshot_release
         self.store_enrolled = False
         self.finished = False
         self._release_checked = False
@@ -452,8 +453,9 @@ class ReadScope:
             writer = bound_writer(self.root)
             # A reader snapshot needs no boundary: `finish` re-proves the binding, and a torn or changed read
             # differs there. A bound writer's connection is shared with its transactions, so it keeps the guard.
-            guard = nullcontext() if writer is None else _read_guard(
-                _manager(self.root), self.root, "collection_ownership_read")
+            guard = (_read_guard(_manager(self.root), self.root, "collection_ownership_read")
+                     if writer is not None and not isinstance(writer.handle, connection.SnapshotHandle)
+                     else nullcontext())
             with guard:
                 self.initial = resolve(self.root, conn=None if writer is None else writer.connection,
                     private=writer is not None and not production_bound(self.root),
@@ -468,13 +470,18 @@ class ReadScope:
         self.require_release_current()
 
     def require_release_current(self):
-        """Recheck the binding once, before a detached reader checks its contributors."""
-        if self._release_checked or self.initial is None:
+        """Recheck the binding once, before a detached reader checks its contributors.
+
+        A scope that never proved a binding has none to compare, and still runs its `verify`: a snapshot read's
+        check that the lease did not move holds for a read that never asked who owns a path.
+        """
+        if self._release_checked or (self.initial is None and self.verify is None):
             return
         self._release_checked = True
         from .preview import bound_writer, production_bound
 
         check = self.records_snapshot.release_checkpoint() if self.records_snapshot is not None else None
+        refusal = unavailable()
         try:
             # A lend starts with no transaction, and fresh placement bypasses the body's resolution memo,
             # so neither this proof nor the body's WAL snapshot is reused. The binding changes only under the
@@ -486,17 +493,32 @@ class ReadScope:
                     check()
                 writer = bound_writer(self.root)
                 private = writer is not None and not production_bound(self.root)
-                current = resolve(self.root, private=private, path=writer.handle.path if private else None,
-                                  check=self.check)
-                if current.binding == self.initial.binding and (self.verify is None or self.verify()):
+                unchanged = self.initial is None or resolve(
+                    self.root, private=private, path=writer.handle.path if private else None, check=self.check
+                ).binding == self.initial.binding
+                if unchanged and (self.verify is None or self.verify()):
                     if check is not None:
                         check()
                     return
+                if not unchanged and self.verify is not None:
+                    from .governance import _StaleQueryHistoryProjection
+
+                    # A snapshot read whose binding moved, a new collection included, reads once
+                    # more from a fresh pin under a fresh routing proof (`fresh_proof`), as for any
+                    # changed release source. The old payload is withheld either way.
+                    refusal = _StaleQueryHistoryProjection(
+                        "COLLECTION_NOT_FOUND", "collection was not found",
+                    )
         except request_budget.ReadBudgetExhausted:
             if check is None:
                 raise
-        except Exception:  # noqa: BLE001 - an unresolved final binding cannot release the earlier payload
-            pass
+        except Exception as error:  # noqa: BLE001 - an unresolved final binding cannot release the earlier payload
+            from .governance import _StaleQueryHistoryProjection
+
+            # A move of the lease is its own retryable refusal; any other failure leaves the binding unproved.
+            if (isinstance(error, _StaleQueryHistoryProjection)
+                    or getattr(error, "code", None) in ("COLLECTION_STORE_BUSY", "QUERY_RELEASE_CHANGED")):
+                refusal = error
         writer = bound_writer(self.root)
         if writer is not None:
             # A projection decision kept in this scope rests on the binding that it could not prove again.
@@ -506,17 +528,30 @@ class ReadScope:
         collector = egress._collector()
         if collector is not None:
             collector.discard_release_outcomes()
-        raise unavailable()
+        raise refusal
 
 
 @contextmanager
-def read_scope(root, *, finalize=False, initial=None, check=None, verify=None, records_snapshot=None):
+def read_scope(root, *, finalize=False, initial=None, check=None, verify=None, records_snapshot=None,
+               snapshot_release=None, own=False):
+    """The ownership read scope of ``root``, reusing an enclosing one of the same vault.
+
+    ``own`` opens a scope even inside an enclosing one: a store read on its own snapshot
+    proves and finishes its own scope, and a reused scope would spend the enclosing
+    command's one release recheck.
+    """
     previous = _READ.get()
-    if (previous is not None and previous.root == state_paths.resolved_vault_path(root, expanduser=False)
-            and (check is None or previous.check is not None)):
-        yield previous
-        return
-    scope = ReadScope(root, initial=initial, check=check, verify=verify, records_snapshot=records_snapshot)
+    if (not own and previous is not None
+            and previous.root == state_paths.resolved_vault_path(root, expanduser=False)):
+        if check is None or previous.check is not None:
+            yield previous
+            return
+        # A scope nested in a snapshot read's (the title lookup asks for a `check` of its own)
+        # keeps that read's lease check.
+        verify = verify or previous.verify
+        snapshot_release = snapshot_release or previous.snapshot_release
+    scope = ReadScope(root, initial=initial, check=check, verify=verify, records_snapshot=records_snapshot,
+                      snapshot_release=snapshot_release)
     token = _READ.set(scope)
     try:
         yield scope
@@ -526,6 +561,12 @@ def read_scope(root, *, finalize=False, initial=None, check=None, verify=None, r
                 scope.finish()
         finally:
             _READ.reset(token)
+
+
+def fresh_proof(root):
+    """Prove the binding again outside any read scope and resolution memo, to route a fresh try."""
+    with state_paths.outside_resolution_scope(), state_paths.resolution_scope():
+        return ReadScope(root).proof()
 
 
 def current(root, *, conn=None, private=False):

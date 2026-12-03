@@ -77,6 +77,7 @@ class Original:
     origin: str
     #: Where its bytes are, so a candidate can be confirmed against the copy.
     location: Location
+    date_basis: str | None = None
 
 
 def _upright_gray(location: Location):
@@ -201,5 +202,7 @@ def add_archive(pool: Pool, root: Path, *, tick: Callable[[int], None] | None = 
         except Exception:  # noqa: BLE001 - untrusted bytes: a decoder failure means this file is not an original to match
             continue
         if fingerprinted is not None:
-            pool.add(Original(fingerprinted, facts.time, facts.date, path.relative_to(root).as_posix(), location))
+            pool.add(Original(
+                fingerprinted, facts.time, facts.date, path.relative_to(root).as_posix(), location, facts.date_basis
+            ))
     return read

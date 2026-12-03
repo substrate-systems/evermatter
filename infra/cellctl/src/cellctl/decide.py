@@ -13,11 +13,10 @@ that decides which one currently owns the cell.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from .backup_source import MAX_FIGURE
+from .backup_source import MAX_FIGURE, PRUNE_FAILED, SNAPSHOT_ID_RE
 from .backup_window import DEFAULT_BACKUP_WINDOW, within_backup_window
 from .barriers import Barrier
 from .capacity import GIB, pool_takes
@@ -51,8 +50,6 @@ from .state import (
 )
 from .storage_config import DEFAULT_STORAGE, GROWTH_THRESHOLD_PERCENT, LEGACY_CLASS, StorageConfig
 from .upgrade_window import WindowConfig
-
-_SNAPSHOT_ID_RE = re.compile(r"[0-9a-f]{64}")  # always fullmatch: `$` accepts a trailing newline
 
 
 @dataclass(frozen=True)
@@ -263,12 +260,13 @@ def decide(
     # D4: the volume a relocation would replace. reconcile.py starts them
     # owner first, then a bounded number at a time.
     lost_volume = relocation_volume(row, observation, storage)
-    if lost_volume is not None and not can_relocate(row):
+    restore_point = backup_restore_point(row, observation)
+    if lost_volume is not None and restore_point is None:
         # Nothing to restore from, and an empty volume must never stand in
         # for the tenant's: the cell stays where it is for the operator.
         decision = Decision(row_updates={"last_error_code": RELOCATION_NO_BACKUP, "ready": False})
     elif lost_volume is not None and start_relocation:
-        decision = _start_relocation(row, observation, now, lost_volume, row.last_backup_snapshot)
+        decision = _start_relocation(row, observation, now, lost_volume, restore_point)
     elif active_hold == "restore" and observation.statefulset_relocation_volume:
         decision = _continue_relocation(row, observation, now, config)
     elif claim_missing(observation) and row.volume_id is not None:
@@ -343,8 +341,11 @@ def decide(
                 "hold_kind": row_hold_kind(active_hold),
                 "hold_started_at": observation.statefulset_hold_started_at,
             }
-    if "last_backup_snapshot" in decision.row_updates:
-        # Every recorded backup also records the use its Job measured, as of the backup.
+    if restore_point is not None and restore_point != row.last_backup_snapshot:
+        # Prune failed after restic stored this point. Keep it even if relocation has to wait for a slot.
+        decision.row_updates.setdefault("last_backup_snapshot", restore_point)
+    if "last_backup_at" in decision.row_updates:
+        # Every successful backup also records the use its Job measured, as of the backup.
         decision.row_updates = {**decision.row_updates, **usage_updates(
             observation.backup_job_used_bytes, observation.backup_job_total_bytes,
             decision.row_updates.get("last_backup_at"))}
@@ -454,7 +455,7 @@ def _next_backup_backoff(
 
 
 def _valid_snapshot_id(snapshot_id: str | None) -> bool:
-    return snapshot_id is not None and bool(_SNAPSHOT_ID_RE.fullmatch(snapshot_id))
+    return snapshot_id is not None and bool(SNAPSHOT_ID_RE.fullmatch(snapshot_id))
 
 
 def _observe_progress(
@@ -1546,11 +1547,14 @@ def relocation_volume(row: CellRow, observation: ClusterObservation, storage: St
     return None
 
 
-def can_relocate(row: CellRow) -> bool:
-    """A relocation restores the last backup; without a real one there is
-    nothing to restore and the cell stays where it is."""
-
-    return _valid_snapshot_id(row.last_backup_snapshot)
+def backup_restore_point(row: CellRow, observation: ClusterObservation) -> str | None:
+    """Use a failed prune's snapshot from the active backup before a recorded snapshot."""
+    if (observation.statefulset_exists and observation.statefulset_hold_started_at is not None
+            and observation.statefulset_hold_kind in ("backup", SNAPSHOT_BACKUP)
+            and observation.backup_job_failed and observation.backup_job_failure_code == PRUNE_FAILED
+            and _valid_snapshot_id(observation.backup_job_snapshot_id)):
+        return observation.backup_job_snapshot_id
+    return row.last_backup_snapshot if _valid_snapshot_id(row.last_backup_snapshot) else None
 
 
 def _start_relocation(
