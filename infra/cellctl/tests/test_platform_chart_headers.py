@@ -1623,6 +1623,39 @@ def test_cellctl_gets_no_operation_grant_key_while_the_list_is_empty() -> None:
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+@pytest.mark.parametrize("extra_args,retention", [
+    ((), "daily"),
+    (("--set", "cellOperations.hourlyRetentionFloor=true"), "hourly"),
+])
+def test_platform_hourly_floor_selects_the_scheduled_backup_policy(monkeypatch, extra_args, retention) -> None:
+    """The chart selects repository retention without changing the nightly backup's source."""
+    from cellctl.decide import Decision
+    from cellctl.main import build_cluster_config
+    from cellctl.manifests import CellManifestSpec, render_backup_job
+    from cellctl.reconcile import _backup_source
+
+    env = _container_env(_helm_template(*extra_args), "cellctl")
+    monkeypatch.setenv("CELLCTL_B2_BUCKET_NAME", "bucket")
+    monkeypatch.setenv("CELLCTL_B2_ENDPOINT", "https://s3.example")
+    monkeypatch.setenv("CELLCTL_CELL_DATA_BACKUP_BUCKET_NAME", "backup-bucket")
+    monkeypatch.setenv("CELLCTL_CELL_DATA_STAGING_BUCKET_NAME", "staging-bucket")
+    monkeypatch.setenv("CELLCTL_CELL_DATA_ENDPOINT", "https://s3.cell-data.example")
+    monkeypatch.setenv("CELLCTL_HOURLY_RETENTION_FLOOR", env["CELLCTL_HOURLY_RETENTION_FLOOR"]["value"])
+    cluster = build_cluster_config()
+    spec = CellManifestSpec(cell_id="aaaaaaaaaaaaaaaa", image="example/cell:1.2.3", replicas=0, read_only=False,
+                            storage_gib=10, storage_class="cloud-storage", enforce_pod_templates=True,
+                            hold_started_at="2026-01-01T03:00:00+00:00")
+    job = render_backup_job(spec, bucket_name=cluster.object_storage_bucket, endpoint=cluster.object_storage_endpoint,
+                            **_backup_source(Decision(hold_kind=None), spec,
+                                             hourly_retention_floor=cluster.hourly_retention_floor))
+    pod = job["spec"]["template"]["spec"]
+    command = pod["containers"][0]["command"]
+    claim = next(volume["persistentVolumeClaim"]["claimName"] for volume in pod["volumes"] if volume["name"] == "data")
+    assert command[command.index("--retention") + 1] == retention
+    assert claim == "cell-data"
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_cellctl_receives_both_slots_of_each_operation_key() -> None:
     proof, next_proof, grant, next_grant = (_public_key_pem() for _ in range(4))
     documents = _helm_template(

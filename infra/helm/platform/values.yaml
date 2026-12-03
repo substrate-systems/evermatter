@@ -388,6 +388,8 @@ cellOperations:
   proofPublicKeys: []
   # Activate after the workload rollout proves the new command vectors and supported recovery images.
   enforcePodTemplates: false
+  # Select the hourly retention policy for scheduled prunes after the fleet cost is measured.
+  hourlyRetentionFloor: false
 
 # D9: capacity is observed from the cluster (CSINode allocatable + live
 # VolumeAttachments), never a chart constant or a Hetzner server id. The old

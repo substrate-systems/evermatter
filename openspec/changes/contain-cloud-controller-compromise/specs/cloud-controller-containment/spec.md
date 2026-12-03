@@ -58,6 +58,8 @@ The pod SHALL have no ephemeral containers, no `dnsConfig` and no `hostAliases`,
 
 No cell workload SHALL run a shell command string that the controller assembles.
 
+The platform SHALL measure the fleet's retained-byte and cost difference before enabling the hourly retention floor. After cutover, admission SHALL require the floor for every pruning run. It SHALL verify the pruning Job's actual backing and writer fence independently of the controller.
+
 #### Scenario: The controller runs a shell in a cell Job
 
 - **WHEN** the controller's identity writes a Job in a cell namespace whose command is `sh -c` with its own string
@@ -82,6 +84,16 @@ No cell workload SHALL run a shell command string that the controller assembles.
 
 - **WHEN** a cell's scheduled backup runs
 - **THEN** its Job runs `exomem cell-backup` with no destination argument, and admission accepts it
+
+#### Scenario: An hourly-floor repository is moved or rolled back
+
+- **WHEN** a scheduled prune runs after a volume move or a rollback to a supported cell image
+- **THEN** admission requires the hourly retention policy and verifies the pruning Job's actual backing and writer fence independently of the controller
+
+#### Scenario: A pruning source cannot be verified
+
+- **WHEN** a backup Job's physical source, held snapshot lineage or writer fence cannot be verified
+- **THEN** admission refuses pruning and permits the otherwise valid backup command with `none`
 
 #### Scenario: Repository verification runs
 

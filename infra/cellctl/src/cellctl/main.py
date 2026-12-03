@@ -415,6 +415,7 @@ def build_cluster_config() -> ClusterConfig:
         cell_data_backup_bucket=os.environ["CELLCTL_CELL_DATA_BACKUP_BUCKET_NAME"],
         cell_data_staging_bucket=os.environ["CELLCTL_CELL_DATA_STAGING_BUCKET_NAME"],
         cell_data_endpoint=os.environ["CELLCTL_CELL_DATA_ENDPOINT"],
+        hourly_retention_floor=os.environ.get("CELLCTL_HOURLY_RETENTION_FLOOR") == "true",
         key_retention_sources=_retention_sources(),
         key_retention_max_age=_retention_max_age(),
         access_record_enabled=os.environ.get("CELLCTL_ACCESS_RECORD_ENABLED") == "true",

@@ -548,6 +548,7 @@ class ClusterConfig:
     cell_data_backup_bucket: str = ""
     cell_data_staging_bucket: str = ""
     cell_data_endpoint: str = ""
+    hourly_retention_floor: bool = False
     key_retention_sources: tuple[object, ...] = ()
     key_retention_max_age: int | None = None
     access_record_enabled: bool = False
@@ -3909,7 +3910,7 @@ async def _reconcile_row(
                     render_backup_job(
                         spec,
                         **backup_job_store(cluster_config, stored_key=bool(spec.b2_key_id)),
-                        **_backup_source(decision, spec),
+                        **_backup_source(decision, spec, hourly_retention_floor=cluster_config.hourly_retention_floor),
                     ),
                     job_refused,
                 )
@@ -4247,13 +4248,13 @@ def _note_growth(memory: LoopMemory, row: CellRow, observation: ClusterObservati
                f" to {decision.grow_storage_gib} GiB" if decision.grow_storage_gib is not None else "")
 
 
-def _backup_source(decision, spec: CellManifestSpec) -> dict[str, object]:
+def _backup_source(decision, spec: CellManifestSpec, *, hourly_retention_floor: bool = False) -> dict[str, object]:
     """D3: the hourly hold reads its clone and prunes only on its first run
     after 02:00 UTC. No pre-upgrade backup prunes: on a cell without
     snapshot support the prune would hold restic's exclusive lock inside
     the stop (automate-cloud-releases D6). A planned move's stopped backup
-    never prunes either. Every other backup keeps its claim and the nightly
-    prune, as before local storage."""
+    never prunes either. Nightly backups keep their schedule and use the
+    hourly policy when the platform selects the retention floor."""
 
     if decision.hold_kind == SNAPSHOT_BACKUP:
         return {
@@ -4269,7 +4270,7 @@ def _backup_source(decision, spec: CellManifestSpec) -> dict[str, object]:
         return {"retention": "none"}
     if decision.hold_kind == MOVE:
         return {"retention": "none"}
-    return {"retention": "daily"}
+    return {"retention": "hourly" if hourly_retention_floor else "daily"}
 
 
 def _touch_heartbeat(path: str) -> None:
