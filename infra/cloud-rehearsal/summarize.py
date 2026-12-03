@@ -176,12 +176,22 @@ def raw_import(report: dict) -> None:
 
 def home_import(report: dict) -> None:
     run = report["stages"]["home_import"]
-    print("## Home import filed by the cell (file-imports-on-the-cell task 5.1)\n")
-    print(f"- verdict: **{run.get('verdict', 'none: the run did not finish')}** ({run.get('verdict_meaning', '')})")
+    mailbox = run.get("mode") == "mailbox"
+    print("## Mailbox cell-volume rehearsal\n" if mailbox
+          else "## Home import filed by the cell (file-imports-on-the-cell task 5.1)\n")
+    print(f"- verdict: **{run.get('verdict') or 'none: the run did not finish'}** ({run.get('verdict_meaning', '')})")
     fixture = run.get("fixture") or {}
-    print(f"- fixture: {fixture.get('files')} files, {fixture.get('filed')} eligible, "
-          f"{fixture.get('left_by_cell')} left by the cell, {fixture.get('left_by_cli')} left by the CLI")
-    print(f"- restart during filing: {run.get('restart_during_filing')}; restarts: {len(run.get('restarts', []))}")
+    if mailbox:
+        print(f"- fixture: {fixture.get('messages', 'unknown')} messages, {fixture.get('bytes', 'unknown')} bytes")
+        volume = run.get("volume_peak") or {}
+        print(f"- sampled peak increase above the pre-import cell volume: {_mib(volume.get('max_observed_increase_bytes'))} MiB")
+        print(f"- index queues: {run.get('index_queues', {}).get('state', 'unknown')}")
+        if run.get("failure"):
+            print(f"- **stage failed:** {run['failure'].get('message', '')[:600]}")
+    else:
+        print(f"- fixture: {fixture.get('files')} files, {fixture.get('filed')} eligible, "
+              f"{fixture.get('left_by_cell')} left by the cell, {fixture.get('left_by_cli')} left by the CLI")
+        print(f"- restart during filing: {run.get('restart_during_filing')}; restarts: {len(run.get('restarts', []))}")
     for finding in run.get("findings", []):
         print(f"- **finding:** {str(finding)[:600]}")
     print(f"\n**filing view**\n\n```json\n{json.dumps(run.get('filing_view'), indent=2, default=str)[:2000]}\n```")

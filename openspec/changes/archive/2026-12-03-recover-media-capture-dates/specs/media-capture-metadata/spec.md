@@ -77,7 +77,7 @@ A `matched-original` date SHALL also record `capture_date_matched_from`, a page 
 
 ### Requirement: Recovery accepts only a unique match
 
-The owner operation SHALL accept `recover`, which dates an image that states no capture time from a camera-dated image in the vault. A match SHALL be accepted only when one capture time explains the picture: the nearest original is within the match distance, the aspect ratios agree, every original with a different capture time is at least the margin farther, and both pictures agree again at a finer scale. A refused match SHALL leave the sidecar unchanged and be counted under its reason.
+The owner operation SHALL accept `recover` to date an image with no capture time from a camera-dated vault image. A match SHALL require the nearest original within distance, matching aspect ratios, the margin to every original with a different time, and agreement at a finer scale. A refusal SHALL count under its reason and supply no matched date. Independent file or name facts SHALL still apply.
 
 #### Scenario: A re-encoded copy without EXIF
 
@@ -88,7 +88,7 @@ The owner operation SHALL accept `recover`, which dates an image that states no 
 
 - **WHEN** a copy is as close to two originals that state different capture times as to either one
 - **THEN** the copy is unmatched with the reason that another original is nearly as close
-- **AND** its sidecar is unchanged
+- **AND** the copy receives no matched date
 
 #### Scenario: Two copies of one original
 
@@ -99,7 +99,7 @@ The owner operation SHALL accept `recover`, which dates an image that states no 
 
 - **WHEN** an original is a photo of one printed page and a copy without EXIF is a photo of a different page that passes the hash bound
 - **THEN** the copy is unmatched with the reason that the closest original differs at a finer scale
-- **AND** its sidecar is unchanged
+- **AND** the copy receives no matched date
 
 ### Requirement: The owner's folder of originals is read-only and personal-server only
 

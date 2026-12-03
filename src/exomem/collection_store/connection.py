@@ -96,12 +96,18 @@ class CollectionStoreError(RuntimeError):
         self.reason = message
 
 
-def busy(message: str):
-    """The one shape of every COLLECTION_STORE_BUSY a caller sees: retryable, nothing committed."""
+def busy(message: str, *, admission: str | None = None):
+    """The one shape of every COLLECTION_STORE_BUSY a caller sees: retryable, nothing committed.
+
+    ``admission`` names why the store refused admission, for the terminal read's fallback. It stays
+    on the error (``store_admission``) and off the details, so the caller's shape never changes.
+    """
     from ..cli_ops import OpError
 
-    return OpError("COLLECTION_STORE_BUSY", message, "Retry shortly.",
-                   details={"status": "retryable", "committed": False})
+    error = OpError("COLLECTION_STORE_BUSY", message, "Retry shortly.",
+                    details={"status": "retryable", "committed": False})
+    error.store_admission = admission
+    return error
 
 
 def basis_moved(message: str):

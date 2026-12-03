@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import sqlite3
 import sys
 import threading
@@ -995,6 +996,7 @@ class Routed(NamedTuple):
 
     server: StoreServer | None
     proof: object = None
+    store_mode_write: bool = False
 
 
 def route(command, vault_root, arguments, *, write=False):
@@ -1027,7 +1029,7 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
         from ..vault_store import mode as store_mode
 
         if store_mode.store_mode_active(root):
-            return Routed(_store_mode_server(root))
+            return Routed(_store_mode_server(root), store_mode_write=True)
     if command in _CURATION_COMMANDS:
         return Routed(_curation_route(command, root, arguments))
     # This closed review mode can read store Records through file Planning or discover both profiles.
@@ -1436,6 +1438,38 @@ def on_store_thread(vault_root) -> bool:
     return server is not None and server.thread is threading.current_thread()
 
 
+#: The process's arm of the S1 switch, pinned by its first read (``worker_writes_enabled``).
+_WORKER_WRITES: bool | None = None
+
+
+def worker_writes_enabled() -> bool:
+    """Whether this process runs the S1 path of ``keep-saves-off-the-store-thread``; off by default.
+
+    The first call reads ``EXOMEM_STORE_WRITE_WORKER`` and pins the answer for the process's life.
+    In a service that call is the store's start, which starts the background builder on the S1 arm.
+    One process holds one resident corpus, one builder and one queue, so it cannot serve both arms.
+    On, a store-mode save runs only its leaf on the store thread and filters its reply on the
+    worker, the corpus keys on the audit log, and a corpus build or reconcile on the store thread
+    is refused and handed to the builder. Off, every one of those paths runs as before the change.
+    """
+    global _WORKER_WRITES
+    pinned = _WORKER_WRITES
+    if pinned is None:
+        value = os.environ.get("EXOMEM_STORE_WRITE_WORKER", "")
+        pinned = _WORKER_WRITES = value.strip().lower() in ("1", "true", "yes", "on")
+    return pinned
+
+
+def request_corpus_warm(vault_root) -> bool:
+    """Ask the existing store service to warm its corpus outside the writer thread."""
+    server = _server(vault_root)
+    if server is None or server.runtime is None:
+        return False
+    from ..find import schedule_store_corpus_warm
+
+    return schedule_store_corpus_warm(server.root, stop=server.manager._stop)
+
+
 def drains(vault_root) -> bool:
     """Whether a store thread in this process derives ``vault_root``'s rows: it runs, its store is
     open, and its lease is not idle-released. A read waits for those rows only then
@@ -1517,6 +1551,31 @@ def _store_thread_occupancy(execution, site, request_id=None):
         log_event(logger, logging.DEBUG, "store_thread_occupancy", fields={
             **labels, "request_id": request_id, "elapsed_ms": elapsed_ms, "cpu_ms": cpu_ms,
         })
+
+
+_TERMINAL_SNAPSHOT_OPEN_SECONDS = 0.1
+
+
+class _TerminalSnapshotOpen(request_budget.ReadCheckpoint):
+    def __init__(self) -> None:
+        super().__init__(
+            request_budget.RequestBudget(seconds=_TERMINAL_SNAPSHOT_OPEN_SECONDS),
+            bound_store_reads=True,
+        )
+        self.opened = False
+
+    def __call__(self) -> None:
+        # The reader's SQL progress handler keeps this object after the work unbinds the checkpoint.
+        if not self.opened:
+            super().__call__()
+
+
+class TerminalReadUnavailable(Exception):
+    """The store could not release a write's reply. The write owns its own outcome."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 class _Call:
@@ -1671,6 +1730,50 @@ class StoreServer:
         """Return one unit's result, failure and commit observation after checkout cleanup finishes."""
         return self.call(work, wake_maintenance=wake_maintenance, _execution="unit")
 
+    def read_write_terminal(self, work):
+        """Release a write over a snapshot of its store, or queue the same work before it starts."""
+        from ..cli_ops import OpError
+        from . import capability
+
+        allowance = _TerminalSnapshotOpen()
+
+        def release():
+            allowance()
+            allowance.opened = True
+            with request_budget.checking(None):
+                return work()
+
+        try:
+            with request_budget.checking(allowance):
+                return self.read_beside(release, initial=None, progress=False, queue=False)
+        except request_budget.ReadBudgetExhausted:
+            if allowance.opened:
+                raise
+            fallback_reason = "snapshot_open_timeout"
+        except OpError as error:
+            if allowance.opened or error.code != "COLLECTION_STORE_BUSY":
+                raise
+            fallback_reason = getattr(error, "store_admission", None) or "snapshot_busy"
+            if self._closed or self._stopping() or fallback_reason == "store_closed":
+                raise TerminalReadUnavailable("store_closed") from None
+        except connection.CollectionStoreError as error:
+            if allowance.opened or error.code != capability.DISABLED:
+                raise
+            raise TerminalReadUnavailable("store_disabled") from None
+
+        with (
+            request_budget.checking(None),
+            call_spans.span("store.terminal_fallback", {fallback_reason: 1}),
+        ):
+            try:
+                return self.call(
+                    work, wake_maintenance=False, read_only=True, _execution="terminal"
+                )
+            except connection.CollectionStoreError as error:
+                if error.code != capability.DISABLED:
+                    raise
+                raise TerminalReadUnavailable("store_disabled") from None
+
     def _deadlines(self, entry, checkpoint, *, record_request=False):
         """A request's deadlines from ``entry``: whether it is an accepted unit, its completion deadline, and
         its acceptance deadline (the completion deadline capped at the mutation timeout).
@@ -1710,9 +1813,10 @@ class StoreServer:
         from ..cli_ops import OpError
 
         # nosemgrep: ep-word-membership -- These execution modes form the internal request protocol, not caller values.
-        if execution not in ("store", "record", "unit"):
+        if execution not in ("store", "record", "unit", "terminal"):
             raise ValueError("unknown collection request execution mode")
         record_request = execution == "record"
+        terminal_read = execution == "terminal"
 
         checkpoint = request_budget.current_checkpoint() if read_only else None
         # An allowance that starts on take leaves the handoff and queue waits to the unchecked read's bounds.
@@ -1724,7 +1828,8 @@ class StoreServer:
         accepted_unit, completion_deadline, deadline = self._deadlines(entry, waiting_check,
                                                                        record_request=record_request)
         # Once taken, the save owns its outcome. Only the wait to take it spends the intake budget.
-        take_before = None if read_only or accepted_unit else write_intake.busy_wait_cap(initial_attempt=True)
+        take_before = (deadline if terminal_read else None if read_only or accepted_unit
+                       else write_intake.busy_wait_cap(initial_attempt=True))
         if take_before is not None:
             deadline = min(deadline, take_before)
         # The wait ends at the acceptance deadline, which the queue wait below shares.
@@ -1745,7 +1850,11 @@ class StoreServer:
             request.client = (who.issuer_family, who.audience_id, who.client_binding)
             maximum = max(1, runtime_resources.resolve_policy().sync_workers // 2)
         with self._condition:
-            if take_before is not None and time.monotonic() >= take_before:
+            if terminal_read and (self._closed or self._stopping()):
+                refusal = TerminalReadUnavailable("store_closed")
+            elif terminal_read and time.monotonic() >= take_before:
+                refusal = TerminalReadUnavailable("terminal_read_not_taken")
+            elif take_before is not None and time.monotonic() >= take_before:
                 refusal = self._busy_refusal("the collection store did not take this request within the intake wait")
             elif record_request and (len(self._record_requests) >= maximum
                     or any(active.client == request.client for active in self._record_requests)):
@@ -1787,7 +1896,14 @@ class StoreServer:
                         self._record_requests.discard(request)
                     # Built here, where the queue is stable; journaled below, off the lock the store thread takes.
                     wait_name = "intake wait" if intake_expired else "mutation timeout"
-                    refusal = self._busy_refusal(f"the collection store did not take this request within the {wait_name}")
+                    if terminal_read:
+                        reason = "store_closed" if self._closed else "terminal_read_not_taken"
+                        refusal = TerminalReadUnavailable(reason)
+                    else:
+                        refusal = self._busy_refusal(
+                            "the collection store did not take this request within the "
+                            f"{wait_name}"
+                        )
                     break
                 self._condition.wait(remaining)
         if refusal is not None:
@@ -1812,6 +1928,8 @@ class StoreServer:
                 raise request.error
             checkpoint.result_ready()
             completed = True
+        if not completed and terminal_read:
+            raise TerminalReadUnavailable("terminal_read_not_finished")
         if not completed and read_only:
             # A read changes nothing, so a missed deadline is a retryable refusal, not an uncertain commit.
             if checkpoint is not None:
@@ -1889,12 +2007,15 @@ class StoreServer:
 
         manager, runtime = self.manager, self.runtime
 
-        def ordinary(scope, *, bounded_records=False):
+        def ordinary(scope, *, bounded_records=False, admission=None):
             scope.close()
             if refreshing:
                 raise connection.busy("the collection changed before a fresh snapshot could be admitted")
             if not queue:
-                raise connection.busy("the store has no open writer to read beside, and this read never queues")
+                raise connection.busy(
+                    "the store has no open writer to read beside, and this read never queues",
+                    admission=admission,
+                )
             if not records_query:
                 return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
             if not bounded_records:
@@ -1928,7 +2049,11 @@ class StoreServer:
             checkout = scope.enter_context(ExitStack())
             handle = None
             # A service's runtime that is not yet reporting resolves its takeover in a checkout on the store thread.
-            if runtime is not None and not (runtime._bootstrap and not runtime.reporting_ready(manager._fencing_token)):
+            opening = runtime is None or (
+                runtime._bootstrap and not runtime.reporting_ready(manager._fencing_token)
+            )
+            token = None
+            if not opening:
                 capability.require_not_disabled(self.root)
                 checkout.enter_context(manager._collection_store_checkout(
                     wait_for_publication=request_budget.store_read_checkpoint() is None))
@@ -1947,7 +2072,15 @@ class StoreServer:
                             raise
                         handle = None  # the store thread's checkout reacquires, as it does for any read
             if handle is None:
-                return ordinary(scope, bounded_records=records_query)
+                if self._idle_released():
+                    admission = "store_idle_release"
+                elif opening:
+                    admission = "store_bootstrap"
+                else:
+                    admission = (
+                        "store_idle_release" if token is None else "store_writer_unavailable"
+                    )
+                return ordinary(scope, bounded_records=records_query, admission=admission)
             entry = None if initial is None or collection is None else initial.selected(self.root, collection)
             if records_query and entry is None:
                 return ordinary(scope, bounded_records=True)
@@ -2576,6 +2709,10 @@ class StoreServer:
 
         # A start retries the intents that the last run left, before it takes any request.
         derivation.owe(self.root)
+        if worker_writes_enabled():
+            from ..find import schedule_store_corpus_warm
+
+            schedule_store_corpus_warm(self.root, stop=self.manager._stop)
 
     def unserved(self):
         """The refusal for a request that arrives while this vault's store is not open."""
@@ -3338,7 +3475,11 @@ class StoreServer:
             self._closed = True
             for request in self._requests:
                 request.taken = True
-                request.error = connection.busy("the collection store is shutting down")
+                request.error = (
+                    TerminalReadUnavailable("store_closed")
+                    if request.execution == "terminal"
+                    else connection.busy("the collection store is shutting down")
+                )
                 request.done.set()
                 self._record_requests.discard(request)
             self._requests.clear()
