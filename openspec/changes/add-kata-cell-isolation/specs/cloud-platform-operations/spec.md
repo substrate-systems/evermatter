@@ -56,7 +56,7 @@ An operator-owned custody hold SHALL bind the original namespace, claim and phys
 #### Scenario: The operator authorizes a replacement after node loss
 
 - **WHEN** the operator fences the lost source and authorizes node-loss recovery
-- **THEN** the platform retains the original volume. An operator-authorized placement Job binds the replacement claim without writing data. The platform admits a restore only after verifying that binding and the authorized snapshot. It keeps serving stopped until the operator verifies and protects the replacement volume.
+- **THEN** the platform retains the original volume. An operator-authorized placement Job binds the replacement claim with a read-only container mount. The platform admits a restore only after verifying that binding and the authorized snapshot. It keeps serving stopped until the operator verifies and protects the replacement volume.
 
 ### Requirement: The operator qualifies Kata before serving tenant data
 
