@@ -2,7 +2,7 @@
 
 ### Requirement: A Store Read Never Waits For The Store Thread
 
-A read-only invocation that the service routes to a vault's collection store, such as a Records, Planning or curation read, SHALL run on the request's own thread over one snapshot of the store's last commit, whether the store thread is busy or idle. It MUST NOT queue on the store thread, nor wait for page derivation. Whether it takes the snapshot route SHALL depend on the read classification alone, never on a list of command names, actions or arguments.
+A read-only invocation that the service routes to a vault's collection store, such as a Records, Planning or curation read, SHALL run on the request's own thread over one snapshot of the store's last commit. It MUST NOT queue behind store-thread work nor wait for page derivation; after an idle release it waits only for a writer to be admitted again. Routing SHALL use the read classification alone, never a list of command names, actions or arguments.
 
 #### Scenario: A maintenance job holds the store thread
 
@@ -97,7 +97,7 @@ A store read SHALL read one commit through each reader that its body opens besid
 
 ### Requirement: A Store Read Refuses With Its Own Codes
 
-A store read SHALL answer `COLLECTION_STORE_BUSY` only when a move of the lease outlasts its deadline; a step that keeps the lease MUST NOT cause it. A release that changed twice, a rerun that finds the rules or the collection changed, or a collection that kept changing until the read's deadline SHALL answer `QUERY_RELEASE_CHANGED`; no free reader or a locked release read `QUERY_BUSY`; a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each SHALL name the next step.
+A store read SHALL answer `COLLECTION_STORE_BUSY` only when it cannot confirm the lease by its deadline (a lease move, a writer acquisition's lease lock, an admission unit not run), never for a step that keeps the lease. A release changed twice, or rules or a collection changed at a rerun or until the deadline, SHALL answer `QUERY_RELEASE_CHANGED`; no free reader or a locked release read `QUERY_BUSY`; a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each SHALL name the next step.
 
 #### Scenario: A fresh snapshot cannot be served
 
