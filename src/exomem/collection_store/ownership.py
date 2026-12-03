@@ -533,9 +533,16 @@ class ReadScope:
 
 @contextmanager
 def read_scope(root, *, finalize=False, initial=None, check=None, verify=None, records_snapshot=None,
-               snapshot_release=None):
+               snapshot_release=None, own=False):
+    """The ownership read scope of ``root``, reusing an enclosing one of the same vault.
+
+    ``own`` opens a scope even inside an enclosing one: a store read on its own snapshot
+    proves and finishes its own scope, and a reused scope would spend the enclosing
+    command's one release recheck.
+    """
     previous = _READ.get()
-    if previous is not None and previous.root == state_paths.resolved_vault_path(root, expanduser=False):
+    if (not own and previous is not None
+            and previous.root == state_paths.resolved_vault_path(root, expanduser=False)):
         if check is None or previous.check is not None:
             yield previous
             return

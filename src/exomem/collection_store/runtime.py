@@ -2430,6 +2430,7 @@ class StoreServer:
                     verify=None if borrow else verify_query_authority,
                     records_snapshot=snapshot if records_query else None,
                     snapshot_release=admit_owner_snapshot if owner_snapshot else None,
+                    own=not borrow,
                 ))
             if records_query:
                 checkout.close()
