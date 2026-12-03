@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import mailbox
+import subprocess
 import time
 from email.message import EmailMessage
 from pathlib import Path
@@ -78,24 +79,26 @@ async def observe_index(ctx: Context, *, deadline: float | None) -> dict:
     if deadline is not None:
         stop_at = min(stop_at, deadline)
     observations = []
-    while True:
+    last_counts = None
+    state = "timed_out"
+    while time.monotonic() < stop_at:
         try:
             observation = await asyncio.to_thread(exec_json, ctx, INDEX_OBSERVATION, attempts=1)
-        except (CommandFailed, StepFailure, ValueError) as error:
+        except (CommandFailed, StepFailure, ValueError, subprocess.TimeoutExpired) as error:
             observation = {"counts": {"unread": None}, "read_error": str(error)[:300]}
         now = time.monotonic()
         observations.append({"at_seconds": round(now - started, 1), **observation})
+        last_counts = observation["counts"]
+        if now >= stop_at:
+            break
         recent_counts = [reading["counts"] for reading in observations[-DRAIN_POLLS:]]
         if is_drained(recent_counts):
             state = "drained"
             break
-        if now >= stop_at:
-            state = "timed_out"
-            break
         await asyncio.sleep(min(DRAIN_SECONDS, stop_at - now))
-    return {"state": state, "seconds": round(now - started, 1), "polls": len(observations),
+    return {"state": state, "seconds": round(time.monotonic() - started, 1), "polls": len(observations),
             "budget_seconds": round(max(0.0, stop_at - started), 1),
-            "last_counts": recent_counts[-1], "observations": observations}
+            "last_counts": last_counts, "observations": observations}
 
 
 def write_mailbox(path: Path, count: int) -> dict[str, int | str]:
@@ -172,8 +175,6 @@ async def run_mailbox_import(ctx: Context, plan: HomeImportPlan, volume_gib: int
             if out["index_queues"]["state"] != "drained":
                 problems.append("the index queues did not drain before the rehearsal deadline")
         problems.extend(check_no_client_file_call(list(agent.stats()["calls"])))
-        if await volume_state(ctx) != before:
-            problems.append("the cell volume changed during the rehearsal")
     finally:
         await sampler.stop(task)
         samples = sorted(sampler.rows, key=lambda row: row["at"])
@@ -203,4 +204,12 @@ async def run_mailbox_import(ctx: Context, plan: HomeImportPlan, volume_gib: int
         for phase in phases:
             if not any(row["label"] == phase for row in covered):
                 problems.append(f"the cell volume was unreadable throughout {phase}")
+    try:
+        async with asyncio.timeout(60):
+            after = await volume_state(ctx)
+    except (CommandFailed, StepFailure, TimeoutError, ValueError, subprocess.TimeoutExpired) as error:
+        problems.append(f"the final cell volume could not be verified: {type(error).__name__}")
+    else:
+        if after != before:
+            problems.append("the cell volume changed during the rehearsal")
     out["verdict"] = FAIL if problems else PASS

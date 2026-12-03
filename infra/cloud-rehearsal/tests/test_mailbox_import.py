@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import mailbox
+import time
 from types import SimpleNamespace
 
 from cloud_rehearsal import mailbox_import
@@ -77,3 +78,14 @@ def test_index_observation_retains_retries_and_needs_three_successful_empty_read
     assert result["observations"][1]["counts"]["graph_rebuild"] == 1
     assert result["observations"][3]["counts"] == {"unread": None}
     assert result["last_counts"] == empty
+
+
+def test_index_observation_does_not_open_a_poll_after_its_deadline(monkeypatch):
+    def unexpected_poll(*args, **kwargs):
+        raise AssertionError("the observer started a poll after its deadline")
+
+    monkeypatch.setattr(mailbox_import, "exec_json", unexpected_poll)
+    result = asyncio.run(mailbox_import.observe_index(None, deadline=time.monotonic() - 1))
+
+    assert result["state"] == "timed_out"
+    assert result["polls"] == 0 and result["last_counts"] is None
