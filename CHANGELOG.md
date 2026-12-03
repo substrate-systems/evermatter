@@ -5,6 +5,64 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.221.0](https://github.com/substrate-systems/evermatter/compare/v0.220.0...v0.221.0) (2026-12-03)
+
+
+### What's new
+
+- **Evermatter stays up while it saves**
+
+  Evermatter no longer stops without warning when it tidies its saved data at the same moment as an export\, an update or a restart\.
+
+- **Busy saves report mistakes at once**
+
+  When Evermatter is busy\, a save with invalid arguments gets an error explaining what to change before it enters the queue\.
+
+- **Very large running totals**
+
+  Evermatter tells you when a running total is too large to calculate\.
+
+- **Upload retries keep their place**
+
+  When an upload waits for a storage check\, a smaller upload can go through without making the first upload wait for the same check again\.
+
+- **Saves finish faster on large vaults**
+
+  Saving a note in a large vault now spends less time checking how your tags are used across your pages\.
+
+- **Keep context when time runs out**
+
+  When your assistant runs out of time gathering context\, it can show what it found and say which part it left out\.
+
+- **Records report unreadable items**
+
+  Records now tell you when a file you have access to is too large and would otherwise be skipped in your own collection\.
+
+
+### Features
+
+* **cloud:** extend locks on current Cloud backups ([#3605](https://github.com/substrate-systems/evermatter/issues/3605)) ([a12133d](https://github.com/substrate-systems/evermatter/commit/a12133d4e63dd30f61dc5b136c75aa1ad557aea1))
+* **cloud:** run cell backup and restore through subcommands ([#3610](https://github.com/substrate-systems/evermatter/issues/3610)) ([291fca8](https://github.com/substrate-systems/evermatter/commit/291fca84afecf4303c8f2afb42d57da61a8e7dfa))
+
+
+### Bug Fixes
+
+* **cloud:** check restore space and exercise deploy-tier Jobs ([#3599](https://github.com/substrate-systems/evermatter/issues/3599)) ([2868f8d](https://github.com/substrate-systems/evermatter/commit/2868f8d9c01794d7d26990cced18cd4b1e13bdae))
+* **cloud:** repair three test breaks that keep main red ([#3624](https://github.com/substrate-systems/evermatter/issues/3624)) ([ed3083b](https://github.com/substrate-systems/evermatter/commit/ed3083b40696c2993f8946a9d6a72753aa6b1862))
+* **intake:** refuse mistakes in a busy save before it queues ([#3577](https://github.com/substrate-systems/evermatter/issues/3577)) ([b29f040](https://github.com/substrate-systems/evermatter/commit/b29f040ee4e9f6b644d40005bdc757c7b7a6d535))
+* **recall:** keep found context when optional work times out ([#3603](https://github.com/substrate-systems/evermatter/issues/3603)) ([04c5543](https://github.com/substrate-systems/evermatter/commit/04c55436b78584acb7c94f615270cef9fa01d1fe))
+* **recall:** report unsupported running totals as unavailable ([#3615](https://github.com/substrate-systems/evermatter/issues/3615)) ([f6f0c30](https://github.com/substrate-systems/evermatter/commit/f6f0c30464c58d4e2804b04663d1aba44d3eae4b))
+* **records:** report oversized item files to collection owners ([#3597](https://github.com/substrate-systems/evermatter/issues/3597)) ([3d78b11](https://github.com/substrate-systems/evermatter/commit/3d78b1138ac23f10a2d535c4bdddffff6c647672))
+* **store:** stop the WAL checkpoint reading a writer another thread closes ([#3626](https://github.com/substrate-systems/evermatter/issues/3626)) ([d9c8832](https://github.com/substrate-systems/evermatter/commit/d9c8832874f9d881592993d130b9c592309b70e4))
+* **upload:** keep the count for the upload that retried ([#3611](https://github.com/substrate-systems/evermatter/issues/3611)) ([c8e662a](https://github.com/substrate-systems/evermatter/commit/c8e662a64997398b4e83f020e1871a860af5b9d2))
+
+
+### Performance
+
+* **advice:** stop saves paying a store decision per tagged page ([#3625](https://github.com/substrate-systems/evermatter/issues/3625)) ([1a46511](https://github.com/substrate-systems/evermatter/commit/1a46511bead9821f214bbcbf5208aeea2526c692))
+* measure served save time on the store thread ([#3602](https://github.com/substrate-systems/evermatter/issues/3602)) ([8304eb4](https://github.com/substrate-systems/evermatter/commit/8304eb4a2aaabf93743f6f5f0fd2148c2140ae01))
+
+
 ## [0.220.0](https://github.com/substrate-systems/evermatter/compare/v0.219.0...v0.220.0) (2026-12-02)
 
 
