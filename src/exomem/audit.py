@@ -6319,11 +6319,8 @@ def _record_observation_support(
     authored_terms: Iterable[str] | None = None,
 ) -> dict[str, Any] | None:
     link_fields: list[str] = []
-    for name, spec in manifest.schema.fields.items():
-        is_link = spec.type == "link" or (
-            spec.type == "array" and spec.items is not None and spec.items.type == "link"
-        )
-        if (is_link or name == "sources") and _link_targets_observation(
+    for name in _observation_link_fields(manifest):
+        if _link_targets_observation(
             values.get(name),
             page_path=page_path,
             observation_ref=observation_ref,
@@ -6358,6 +6355,24 @@ def _record_observation_support(
             "key_fields": {name: term for name, term in key_terms.items() if term in matched},
         }
     return {"support": "natural_key", "terms": supported} if supported else None
+
+
+def _observation_link_fields(manifest: Any) -> Iterable[str]:
+    for name, spec in manifest.schema.fields.items():
+        if name == "sources" or spec.type == "link" or (
+            spec.type == "array" and spec.items is not None and spec.items.type == "link"
+        ):
+            yield name
+
+
+def _observation_path_links(manifest: Any, values: Mapping[str, Any]) -> Iterable[str]:
+    """Literal path candidates from the fields that can reflect an observation."""
+    for name in _observation_link_fields(manifest):
+        value = values.get(name)
+        for raw in value if isinstance(value, (list, tuple)) else (value,):
+            if not isinstance(raw, str) or context_refs.parse_ref(raw.strip()) is not None:
+                continue
+            yield from WIKILINK_PATTERN.findall(raw) or (raw,)
 
 
 @call_spans.timed("audit.unreflected_observations")

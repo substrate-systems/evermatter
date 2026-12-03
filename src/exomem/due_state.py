@@ -84,6 +84,7 @@ import hashlib
 import json
 import logging
 import os
+import sqlite3
 import tempfile
 import threading
 import time
@@ -106,7 +107,7 @@ from .collection_store.preview import (
     selected_projection_writer,
     selected_writer,
 )
-from .kbdir import managed_join
+from .kbdir import managed_form, managed_join, managed_respell
 from .planning_values import PlanningValues
 
 if TYPE_CHECKING:
@@ -2282,7 +2283,7 @@ def _publish_observation_repairs(root: Path, point: list, end: list, paths, plan
                 move_evidence.pop(path, None)
             moved_reflectors = ()
             if from_move and path in repairs:
-                moved_reflectors = tuple(_moved_reflectors(from_move, repairs[path][0]["observation_ref"], path))
+                moved_reflectors = tuple(_moved_reflectors(from_move, repairs[path][0]))
             if _observation_version_settled(latest, path, stamp) and (
                 not moved_reflectors or prior_no_match == list(stamp or ())
             ):
@@ -3234,13 +3235,16 @@ def _observation_reflectors(bucket: Any, observation_ref: str) -> Iterable[dict[
                 }
 
 
-def _moved_reflectors(bucket: Any, observation_ref: str, path: str) -> Iterable[dict[str, Any]]:
-    for record in _observation_reflectors(bucket, observation_ref):
-        linked_path = record.pop("linked_path", None)
-        stable_fields = record.pop("stable_link_fields", ())
-        if linked_path is not None and linked_path != path:
-            record["link_fields"] = stable_fields
-            if not stable_fields:
+def _moved_reflectors(bucket: Any, signal: Mapping[str, Any]) -> Iterable[dict[str, Any]]:
+    aliases = set(signal["observation_aliases"])
+    for record in _observation_reflectors(bucket, signal["observation_ref"]):
+        path_fields = record.pop("path_link_fields", None)
+        if path_fields is not None:
+            fields = set(record.pop("stable_link_fields", ()))
+            for alias in aliases:
+                fields.update(path_fields.get(alias, ()))
+            record["link_fields"] = sorted(fields)
+            if not fields:
                 if not record.get("key_fields"):
                     continue
                 record["support"] = "natural_key"
@@ -3465,6 +3469,56 @@ def apply_observation_write_delta(
         )
 
 
+def _observation_move_targets(root: Path, moves, manifest, values) -> dict[str, tuple[str, ...]]:
+    """Find the current aliases of parked identities in one canonical snapshot."""
+    from . import audit as audit_module
+    from . import memory_refs, request_budget
+    from .collection_store.connection import CollectionStoreError, CollectionStoreUnavailable
+    from .vault_store import read
+
+    links = set(audit_module._observation_path_links(manifest, values))
+    if not links:
+        return {}
+    wanted = {
+        identity: ref for bucket in moves.values() for entry in _unbucket(bucket)
+        if (ref := (entry.get("component") or {}).get("observation_ref"))
+        if (identity := memory_refs.parse_memory_ref(ref)) is not None
+    }
+    explicit = set()
+    for raw in links:
+        path = managed_form(managed_respell(raw.strip().replace("\\", "/")))
+        if _observation_path(path):
+            explicit.add(path if path.lower().endswith(".md") else f"{path}.md")
+    allowance = request_budget.ReadCheckpoint(
+        request_budget.current() or request_budget.RequestBudget(seconds=request_budget.ACTIVATION_DOOR_BUDGET_SECONDS),
+        bound_store_reads=True,
+        parent=request_budget.current_checkpoint(),
+    )
+    try:
+        with request_budget.checking(allowance), read.snapshot(
+            root, join_request=False, holder="observation-move-targets",
+        ) as view:
+            # The index may lag a move. Check both its candidates and the Record's own literal paths.
+            indexed = memory_refs.store_identity_candidates_at(view.connection, list(wanted))
+            metadata = view.page_metas(explicit | {path for _, path in indexed if _observation_path(path)})
+    except (CollectionStoreError, CollectionStoreUnavailable, OSError, sqlite3.Error,
+            request_budget.ReadBudgetExhausted):
+        log.debug("stored observation aliases unavailable", exc_info=True)
+        return {}
+    targets: dict[str, set[str]] = {}
+    for path, meta in metadata.items():
+        frontmatter = json.loads(meta.frontmatter_json or "{}")
+        if (ref := wanted.get(memory_refs.read_identity(frontmatter).id)) is None:
+            continue
+        companion = frontmatter.get("governance_companion")
+        alias = companion.get("artifact_path") if isinstance(companion, Mapping) else None
+        aliases = targets.setdefault(ref, set())
+        aliases.add(path)
+        if isinstance(alias, str):
+            aliases.add(alias)
+    return {ref: tuple(sorted(paths)) for ref, paths in targets.items()}
+
+
 def _settle_observations_for_record(
     pages: dict[str, Any],
     manifest: Any,
@@ -3474,11 +3528,12 @@ def _settle_observations_for_record(
     today: dt.date,
     affected_paths: set[str] | None = None,
     *,
-    parked: bool = False,
+    move_targets: Mapping[str, tuple[str, ...]] | None = None,
 ) -> None:
     """Refresh one record's reflection support without rescanning Records."""
     from . import audit as audit_module
 
+    parked = move_targets is not None
     for page_path in list(pages):
         retained: list[dict[str, Any]] = []
         changed = False
@@ -3507,24 +3562,30 @@ def _settle_observations_for_record(
             ]
             observation_ref = str(component.get("observation_ref") or "")
             authored_terms = (component.get("terms") or ()) if (parked or neutral) else None
+            targets = move_targets.get(observation_ref, ()) if move_targets is not None else ()
             support = audit_module._record_observation_support(
                 manifest,
                 values,
-                page_path=page_path if parked else str(component.get("page_path") or ""),
+                page_path="" if parked else str(component.get("page_path") or ""),
                 observation_ref=observation_ref,
                 matched_terms=component.get("matched_terms") or (),
-                observation_aliases=() if parked else component.get("observation_aliases") or (),
+                observation_aliases=targets if parked else component.get("observation_aliases") or (),
                 authored_terms=authored_terms,
             )
             if support is not None:
                 reflector = {"path": str(path), "key": str(key), **support}
                 if parked and support.get("link_fields"):
-                    stable = audit_module._record_observation_support(
-                        manifest, values, page_path="", observation_ref=observation_ref,
-                        matched_terms=(), authored_terms=(),
-                    )
-                    reflector["linked_path"] = page_path
-                    reflector["stable_link_fields"] = (stable or {}).get("link_fields", ())
+                    link_fields = support["link_fields"]
+                    reflector["path_link_fields"] = {
+                        target: [name for name in link_fields if audit_module._link_targets_observation(
+                            values.get(name), page_path=target, observation_ref="",
+                        )] for target in targets
+                    }
+                    reflector["stable_link_fields"] = [
+                        name for name in link_fields if audit_module._link_targets_observation(
+                            values.get(name), page_path="", observation_ref=observation_ref,
+                        )
+                    ]
                 if neutral:
                     reflector["collection"] = collection
                 reflectors.append(reflector)
@@ -4057,10 +4118,11 @@ def apply_record_write_delta(
                     )
                     categories[family] = observation_pages
             if pending_moves := current.get(_OBSERVATION_MOVES):
-                # Another move can overtake this window. Publication checks any path-based support against its destination.
                 observation_moves = dict(pending_moves)
-                _settle_observations_for_record(observation_moves, manifest, path, key, values, today,
-                                                parked=True)
+                targets = _observation_move_targets(Path(vault_root), observation_moves, manifest, values)
+                _settle_observations_for_record(
+                    observation_moves, manifest, path, key, values, today, move_targets=targets,
+                )
             _settle_pending_observations(Path(vault_root), manifest, path, key, values, today)
         recurrence = None
         if _recurrence_at_write_time():

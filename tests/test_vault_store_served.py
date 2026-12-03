@@ -1473,6 +1473,73 @@ def test_a_served_read_repairs_an_observation_missed_after_commit(
         assert due is (interleave == "none")
 
 
+@pytest.mark.parametrize("link_to_destination", [True, False])
+def test_a_record_reflects_the_current_observation_across_move_windows(
+    stored, monkeypatch, link_to_destination,
+):
+    from test_collection_store_writer import CID, manifest_path, manifest_text
+
+    from exomem import due_state, records
+    from exomem.collection_store import capability
+    from exomem.collection_store.preview import bound_writer
+
+    worker_writes(monkeypatch)
+    monkeypatch.setattr(records, "_due_state_carrier", record_due_state_carrier)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
+    work = manifest_path().replace("Work", "Census")
+    manifest = (
+        manifest_text().replace(CID, "66666666-6666-4666-8666-666666666666")
+        .replace("title: Work", "title: Census")
+        .replace("strategy: markdown-items\n  source: Items", "strategy: sqlite\n  source: Summary")
+        .replace("natural_key: [title]", "natural_key: [observation]")
+        .replace("    count: {type: integer}", "    observation: {type: link, required: true}")
+        .replace("\n---\n", "\nclaims:\n  match:\n    tags: [wildlife]\n---\n")
+    )
+    intermediate = f"{NOTES}/Later field notes.md"
+    destination = f"{NOTES}/Current field notes.md"
+    background = due_state._in_background
+
+    def control_repair(root, job, work):
+        if job != "observation-repair":
+            background(root, job, work)
+
+    monkeypatch.setattr(due_state, "_in_background", control_repair)
+
+    def coverage():
+        writer = bound_writer(stored)
+        with writer.read_snapshot():
+            return due_state.collection_observation_coverage(
+                stored, work, authorize_path=writer._operation.allows_file,
+            )
+
+    with store_thread(stored), request_scope(owner_principal(surface="mcp")):
+        call(stored, "record_memory", action="create", why="track the census",
+             manifest_path=work, manifest_text=manifest)
+        server = runtime._SERVERS[stored.resolve()]
+        server.call(lambda: due_state.reconcile(stored))
+        saved = call(stored, "remember", **{**QUOKKA, "status": "active", "tags": ["wildlife"]})
+        due_state._repair_observations(stored)
+        before = runtime.read_served(stored, coverage)
+        assert before["complete"] is True and len(before["pending"]) == 1
+
+        monkeypatch.setattr(derivation, "BATCH_PAGES", 2)
+        commit(stored, moves=(write.PageMove(saved["path"], intermediate),))
+        commit(stored, moves=(write.PageMove(intermediate, destination),))
+        due_state._repair_observations(stored)
+        assert intermediate in due_state.load(stored)[due_state._OBSERVATION_MOVES]
+
+        target = destination if link_to_destination else intermediate
+        receipt = call(stored, "record_memory", action="append", collection=work,
+                       item={"title": "Field record", "observation": target}, why="record the census")
+        assert receipt["outcome"] == "committed"
+        due_state._repair_observations(stored)
+        due_state._repair_observations(stored)
+        after = runtime.read_served(stored, coverage)
+        assert after["complete"] is True
+        assert after["pending"] == ([] if link_to_destination else before["pending"])
+
+
 def test_a_recovered_observation_routes_for_each_reader(stored, tmp_path, monkeypatch):
     from granted_writer import grant_writer
     from test_collection_store_s1_gate import _until
