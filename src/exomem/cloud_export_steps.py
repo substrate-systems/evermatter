@@ -339,6 +339,11 @@ class SpoolSink:
         if self._part is not None:
             self._part.flush()
 
+    def close(self) -> None:
+        if self._part is not None:
+            self._part.close()
+            self._part = None
+
     def finish(self) -> dict:
         if self._part is not None and self._part_size:
             self._close_part()
