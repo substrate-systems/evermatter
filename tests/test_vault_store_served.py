@@ -971,6 +971,10 @@ def claimed_work(root):
     from exomem import vault as vault_module
 
     path = manifest_path()
+    server = runtime._SERVERS[root.resolve()]
+    with request_scope(owner_principal(surface="mcp")):
+        if due_state.load(root) is None:
+            server.call(lambda: due_state.reconcile(root))
     front, body, _ = vault_module.parse_frontmatter((root / path).read_text(), strict=True)
     guards = call(root, "record_memory", action="inspect", collection=path)["lifecycle_guards"]
     manifest = "---\n" + yaml.safe_dump(
@@ -979,7 +983,7 @@ def claimed_work(root):
     call(root, "record_memory", action="revise", collection=path, why="declared routing",
          manifest_text=manifest, **guards)
     with request_scope(owner_principal(surface="mcp")):
-        runtime._SERVERS[root.resolve()].call(lambda: due_state.reconcile(root))
+        server.call(lambda: due_state.reconcile(root))
     semantic_contract.warm_corpus_context(root)
     return path
 
@@ -1307,6 +1311,57 @@ def test_a_failed_due_state_advice_count_stays_unavailable_on_replay(stored, mon
 
     assert saved["path"] == replay["path"]
     assert saved["sync"] == replay["sync"] == {"state": "unavailable", "reason": "advice_failed"}
+
+
+def test_records_coverage_recovers_a_save_after_its_worker_exits(stored, monkeypatch):
+    from test_collection_store_s1_gate import _until
+
+    from exomem import due_state, memory_refs, write_advice
+    from exomem import vault as vault_module
+    from exomem.collection_store.preview import bound_writer
+
+    class WorkerExited(BaseException):
+        pass
+
+    def exit_after_commit(_run):
+        raise WorkerExited
+
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    arguments = {
+        **QUOKKA, "status": "active", "idempotency_key": "worker-exited",
+        "relation_disposition": "reviewed_none", "relation_review_reason": "Separate observation",
+    }
+    with store_thread(stored):
+        manifest_path = claimed_work(stored)
+        earlier = call(stored, "remember", status="active", title="Field notes",
+                       summary="A separate observation.", content="## Observations\n\n- [finding] One site closed.\n")
+        assert earlier["path"] and "records_routing" not in earlier
+        with monkeypatch.context() as interrupted:
+            interrupted.setattr(write_advice.Run, "before", exit_after_commit)
+            with pytest.raises(WorkerExited):
+                call(stored, "remember", **arguments)
+
+    monkeypatch.delenv("EXOMEM_SYNC_DUE_STATE_WARM", raising=False)
+    with store_thread(stored):
+        replay = call(stored, "remember", **arguments)
+        assert replay["replayed"] is True
+        assert replay["sync"] == {"state": "unavailable", "reason": "advice_not_attached"}
+        frontmatter, _, _ = vault_module.parse_frontmatter(
+            read.owned_bytes(stored, replay["path"]).decode(), strict=True,
+        )
+        ref = memory_refs.memory_ref(memory_refs.read_identity(frontmatter).id)
+
+        def coverage():
+            writer = bound_writer(stored)
+            with writer.read_snapshot():
+                return due_state.collection_observation_coverage(
+                    stored, manifest_path, authorize_path=writer._operation.allows_file,
+                )
+
+        with request_scope(owner_principal(surface="mcp")):
+            _until(lambda: ref in runtime.read_served(stored, coverage)["pending"], seconds=5)
+            assert runtime.read_served(stored, coverage)["complete"] is True
 
 
 @pytest.mark.parametrize("interleave", ["none", "record", "record_then_edit"])

@@ -2716,8 +2716,10 @@ class StoreServer:
         # A start retries the intents that the last run left, before it takes any request.
         derivation.owe(self.root)
         if worker_writes_enabled():
+            from ..due_state import seed_observation_repair
             from ..find import schedule_store_corpus_warm
 
+            seed_observation_repair(self.root)
             schedule_store_corpus_warm(self.root, stop=self.manager._stop)
 
     def unserved(self):

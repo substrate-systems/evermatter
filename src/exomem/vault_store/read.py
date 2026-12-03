@@ -93,6 +93,15 @@ class Child:
     is_dir: bool
 
 
+@dataclass(frozen=True, slots=True)
+class AuditPageChange:
+    seq: int
+    revision: int
+    path: str | None
+    from_path: str | None
+    at: str
+
+
 @dataclass
 class _PageBatch:
     paths: list[str]
@@ -249,6 +258,14 @@ class StoreSnapshot:
         return self.connection.execute(
             "SELECT COALESCE(MAX(seq), 0) FROM store_audit"
         ).fetchone()[0]
+
+    def audit_page_window(self, after: int, *, limit: int) -> tuple[AuditPageChange, ...]:
+        """The leading audit rows after a point, including both paths of a move."""
+        rows = self.connection.execute(
+            "SELECT seq, revision, path, from_path, at FROM store_audit WHERE seq > ? ORDER BY seq LIMIT ?",
+            (after, limit),
+        )
+        return tuple(AuditPageChange(*row) for row in rows)
 
     def pages_changed_since(
         self, point: int, *, rows: int = AUDIT_ROWS_PER_READ,

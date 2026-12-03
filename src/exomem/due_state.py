@@ -106,6 +106,7 @@ from .collection_store.preview import (
     selected_projection_writer,
     selected_writer,
 )
+from .kbdir import managed_join
 from .planning_values import PlanningValues
 
 if TYPE_CHECKING:
@@ -312,6 +313,7 @@ _WARMING: set[str] = set()
 #: The (vault, job) pairs running in a background worker (`_in_background`): the ownership
 #: rotation and the name-drift refresh. One worker per job and vault at a time.
 _BACKGROUND: set[tuple[str, str]] = set()
+_BACKGROUND_LOCK = threading.Lock()
 
 #: The fallback session key for stdio and CLI, where the transport supplies no
 #: session identity. One key per process lifetime, which is exactly the scope of
@@ -1922,12 +1924,13 @@ def _collection_observation_coverages(
     if payload is None:
         _schedule_reconcile(vault_root, today=effective_now.date(), inline=False)
         return {path: {"complete": False, "unreflected": [], "pending": []} for path in paths}
+    current = _observation_repairs_current(Path(vault_root), payload, authorize_path=authorize_path)
     routing = _routing_snapshot(vault_root, payload, authorize_path)
     neutral_entries: dict[str, dict[str, Any] | None] = {}
     return {
         path: _observation_coverage(
             vault_root, path, payload, authorize_path, routing, effective_now, manifests,
-            neutral_entries,
+            neutral_entries, current,
         )
         for path in paths
     }
@@ -1935,7 +1938,7 @@ def _collection_observation_coverages(
 
 def _observation_coverage(
     vault_root, manifest_path, payload, authorize_path, routing, effective_now, manifests,
-    neutral_entries,
+    neutral_entries, current,
 ):
     """Compose one collection using the batch's current operation and decoded projection."""
     categories = payload.get("categories")
@@ -2012,7 +2015,7 @@ def _observation_coverage(
     return {
         # A partial claims census degrades derived claims, not the observations
         # the projection already tracks: `complete` flags it, the lists answer.
-        "complete": claim_row.get("complete") is True,
+        "complete": current and claim_row.get("complete") is True,
         "unreflected": sorted(open_refs),
         "pending": sorted(pending_refs),
     }
@@ -2024,17 +2027,23 @@ def reconcile(
     today: dt.date | None = None,
     now: dt.datetime | None = None,
     missing_only: bool = False,
+    repair_basis: list[str | int] | None = None,
 ) -> dict[str, Any]:
     """Full recompute plus persist — the healer after out-of-band edits.
 
     The returned payload is the shared cache entry `save` stored; callers read it
     and never edit it.
     """
+    from .collection_store import runtime
+
     existing = load(vault_root) or _UNPERSISTED.get(str(vault_root))
-    revision = _cold_store_revision(vault_root) if missing_only else None
+    recovery = runtime.worker_writes_enabled()
+    revision = _cold_store_revision(vault_root) if missing_only or recovery else None
     # Before the recompute, so the rebuilt projection already holds today's ownership items.
     _rotate_ownership(vault_root, today=today or dt.date.today(), deltas=False)
-    payload = recompute(vault_root, today=today, now=now, serve_claims=missing_only)
+    if repair_basis is not None and revision is None:
+        return {}
+    payload = recompute(vault_root, today=today, now=now, serve_claims=missing_only or repair_basis is not None)
     # The projection is derived and rebuilt from authored state; the emission
     # ledger is a MEASUREMENT of what this vault has told its callers, and a
     # heal is not a reason to forget it.
@@ -2048,16 +2057,26 @@ def reconcile(
     with _LOCK:
         if missing_only and (published := _load_shared(vault_root)) is not None:
             return published
-        if revision is not None and _cold_store_revision(vault_root) != revision:
-            # A write that found the projection missing could not apply its delta.
+        if repair_basis is not None and (_load_shared(vault_root) or {}).get(_OBSERVATION_AUDIT_POINT) != repair_basis:
             return {}
+        if revision is not None:
+            if _cold_store_revision(vault_root) == revision:
+                if recovery:
+                    payload[_OBSERVATION_AUDIT_POINT] = revision[0]
+            elif missing_only or repair_basis is not None:
+                # A write that found the projection missing could not apply its delta.
+                return {}
+            elif existing is not None:
+                for key in (_OBSERVATION_AUDIT_POINT, _OBSERVATION_NO_MATCH):
+                    if key in existing:
+                        payload[key] = existing[key]
         payload["emission"] = _ledger_section(vault_root, existing)
         save(vault_root, payload)
     _remember_unpersisted(vault_root, payload)
     return payload
 
 
-def _cold_store_revision(root: Path) -> tuple[int, int] | None:
+def _cold_store_revision(root: Path) -> tuple[list[str | int], int] | None:
     from .vault_store import mode, read
 
     if not mode.store_mode_for_reads(root):
@@ -2066,7 +2085,240 @@ def _cold_store_revision(root: Path) -> tuple[int, int] | None:
         record_point = view.connection.execute(
             "SELECT COALESCE(MAX(txn_id), 0) FROM txns"
         ).fetchone()[0]
-        return view.audit_point(), record_point
+        return _observation_checkpoint(view), record_point
+
+
+_OBSERVATION_AUDIT_POINT = "observation_audit_point"
+_OBSERVATION_NO_MATCH = "observation_no_match"
+
+
+def _observation_checkpoint(view, through: int | None = None) -> list[str | int]:
+    """The audit position and its witness, even if a restored store reused the sequence."""
+    point = view.audit_point() if through is None else through
+    store_id = view.connection.execute("SELECT value FROM store_meta WHERE key='store_id'").fetchone()[0]
+    row = view.connection.execute(
+        "SELECT revision, path, operation, sha256, at, from_path FROM store_audit WHERE seq=?", (point,),
+    ).fetchone()
+    witness = hashlib.sha256(json.dumps(row).encode()).hexdigest() if row is not None else ""
+    return [store_id, point, witness]
+
+
+def _read_observation_checkpoint(payload: Mapping[str, Any]) -> list[str | int] | None:
+    value = payload.get(_OBSERVATION_AUDIT_POINT)
+    if (isinstance(value, list) and len(value) == 3 and type(value[1]) is int
+            and isinstance(value[0], str) and isinstance(value[2], str)):
+        return value
+    return None
+
+
+def _observation_path(path: str) -> bool:
+    return path.startswith((managed_join("Notes/"), managed_join("Evidence/")))
+
+
+def seed_observation_repair(root: Path) -> None:
+    """Anchor an existing projection before an upgraded worker can take a save."""
+    try:
+        with _LOCK:
+            current = _load_shared(root)
+            if current is None or _read_observation_checkpoint(current) is not None:
+                return
+            revision = _cold_store_revision(root)
+            if revision is not None:
+                save(root, {**current, _OBSERVATION_AUDIT_POINT: revision[0]})
+    except Exception:  # noqa: BLE001 - a derived projection cannot keep the store from opening
+        log.warning("could not anchor observation recovery", exc_info=True)
+
+
+def _observation_repairs_current(root: Path, payload: Mapping[str, Any], *, authorize_path=None) -> bool:
+    """Ask the existing background worker to replay a missed page delta."""
+    from .collection_store import runtime
+    from .governance.egress import unrestricted_content_access
+    from .governance.principal import effective_principal
+    from .vault_store import derivation, mode, read
+
+    point = _read_observation_checkpoint(payload)
+    if point is None or not runtime.worker_writes_enabled() or not mode.store_mode_for_reads(root):
+        return True
+    affected = None
+    try:
+        with read.snapshot(root, holder="observation-repair-check") as view:
+            head = _observation_checkpoint(view)
+            if head == point:
+                return True
+            if authorize_path is not None and head[0] == point[0]:
+                changes = view.audit_page_window(point[1], limit=derivation.BATCH_PAGES)
+                paths = {
+                    path for row in changes for path in (row.path, row.from_path)
+                    if path and _observation_path(path)
+                }
+                versions = view.page_metas(paths)
+                visible = any(
+                    not _observation_version_settled(payload, path, _page_version(versions.get(path)))
+                    and authorize_path(path) for path in paths
+                )
+                if visible or (changes and changes[-1].seq == head[1] and all(row.path for row in changes)):
+                    affected = visible
+    except Exception:  # noqa: BLE001 - serve the verified projection; the next read retries repair
+        pass
+    else:
+        _in_background(root, "observation-repair", lambda: _repair_observations(root))
+    # A global lag or failure is diagnostic only. It cannot change a restricted view.
+    if affected is None:
+        return not unrestricted_content_access(root, effective_principal())
+    return not affected
+
+
+def _repair_observations(root: Path) -> None:
+    """Recover a bounded window without borrowing a store-thread turn."""
+    from . import audit as audit_module
+    from . import (
+        find_corpus,
+        lifecycle_statuses,
+        memory_refs,
+        relation_registry,
+        semantic_language_registry,
+    )
+    from .vault_store import derivation, read
+
+    try:
+        payload = _load_shared(root)
+        point = _read_observation_checkpoint(payload or {})
+        if point is None:
+            return
+        with read.snapshot(root, join_request=False, holder="observation-repair") as view:
+            head = _observation_checkpoint(view)
+            changes = view.audit_page_window(point[1], limit=derivation.BATCH_PAGES)
+            diverged = head[1] < point[1] or _observation_checkpoint(view, point[1]) != point
+            end = _observation_checkpoint(view, changes[-1].seq) if changes else head
+            stamps = {
+                name: (row.revision, row.at) for row in changes for name in (row.path, row.from_path)
+                if name and _observation_path(name)
+            }
+            meta = view.page_metas(stamps)
+            bodies = view.bodies(path for path, version in meta.items() if version.revision == stamps[path][0])
+        if diverged or any(row.path is None for row in changes):
+            # A migration or a replaced store cannot be repaired from the previous audit lineage.
+            reconcile(root, repair_basis=point)
+            return
+        if not changes:
+            return
+        language = semantic_language_registry.load_registry(root)
+        relations = relation_registry.load_registry(root)
+        statuses = lifecycle_statuses.Basis(root)
+        repairs = {}
+        for path, body in bodies.items():
+            page = find_corpus.parse_page(root / path, meta[path].mtime, root, content=body)
+            if page is None:
+                return
+            if not statuses.classify(
+                page.frontmatter.get("status"), path=path, frontmatter=page.frontmatter,
+            ).live:
+                continue
+            identity = memory_refs.read_identity(page.frontmatter).id
+            at = _datetime(stamps[path][1])
+            if not identity or at is None:
+                continue
+            terms, facets = audit_module._observation_page_signal(page, language=language, relations=relations)
+            ref = memory_refs.memory_ref(identity)
+            companion = page.frontmatter.get("governance_companion")
+            alias = companion.get("artifact_path") if isinstance(companion, Mapping) else None
+            aliases = (alias, path) if isinstance(alias, str) else (path,)
+            version = meta[path].revision, meta[path].sha256
+            repairs[path] = (_observation_signal(path, ref, aliases, facets, version, at), terms, at)
+        eligible = {path for path, (revision, _at) in stamps.items()
+                    if path not in meta or meta[path].revision == revision}
+        previous_paths = {}
+        for row in changes:
+            if row.path and row.from_path:
+                previous_paths[row.path] = (row.from_path, *previous_paths.pop(row.from_path, ()))
+        _publish_observation_repairs(root, point, end, eligible, meta, repairs, previous_paths)
+    except Exception:  # noqa: BLE001 - later reads can retry a missed advisory delta
+        log.warning("could not repair observations from committed pages", exc_info=True)
+
+
+def _publish_observation_repairs(root: Path, point: list, end: list, paths, planned, repairs, previous_paths) -> None:
+    from .vault_store import read
+
+    with _LOCK:
+        latest = _load_shared(root)
+        if latest is None or latest.get(_OBSERVATION_AUDIT_POINT) != point:
+            return
+        with read.snapshot(root, join_request=False, holder="observation-repair-publish") as view:
+            if _observation_checkpoint(view, end[1]) != end:
+                return
+            current_versions = view.page_metas(paths)
+        categories = dict(latest.get("categories") or {})
+        routed = dict(categories.get(_OBSERVATION_FAMILY) or {})
+        unrouted = dict(categories.get(_UNROUTED_OBSERVATIONS) or {})
+        previous_buckets = {
+            path: routed.get(path) or unrouted.get(path) for sources in previous_paths.values() for path in sources
+        }
+        no_match = dict(latest.get(_OBSERVATION_NO_MATCH) or {})
+        for path in paths:
+            version, present = planned.get(path), current_versions.get(path)
+            stamp = _page_version(version)
+            if stamp != _page_version(present):
+                # A later audit row names the version this window did not see.
+                continue
+            no_match.pop(path, None)
+            prior = routed.get(path) or unrouted.get(path)
+            if _observation_version_settled(latest, path, stamp):
+                continue
+            routed.pop(path, None)
+            unrouted.pop(path, None)
+            if path in repairs:
+                signal, terms, at = repairs[path]
+                predecessors = (previous_buckets.get(source) for source in previous_paths.get(path, ()))
+                reflectors = {
+                    (row["collection"], row["path"], row["key"]): row
+                    for bucket in chain((prior,), predecessors)
+                    for row in _observation_reflectors(bucket, signal["observation_ref"])
+                }
+                row = _unrouted_observation(signal, terms, reflectors.values())
+                unrouted[path] = _bucket([row], at.date(), now=at)
+        categories[_OBSERVATION_FAMILY] = routed
+        if unrouted:
+            categories[_UNROUTED_OBSERVATIONS] = unrouted
+        else:
+            categories.pop(_UNROUTED_OBSERVATIONS, None)
+        save(root, {**latest, "categories": categories, _OBSERVATION_AUDIT_POINT: end,
+                    _OBSERVATION_NO_MATCH: no_match})
+
+
+def _page_version(meta) -> tuple[int, str] | None:
+    return (meta.revision, meta.sha256) if meta is not None else None
+
+
+def _observation_version_settled(payload: Mapping[str, Any], path: str, version: tuple[int, str] | None) -> bool:
+    categories = payload.get("categories") or {}
+    buckets = [(categories.get(family) or {}).get(path) for family in (_OBSERVATION_FAMILY, _UNROUTED_OBSERVATIONS)]
+    if version is None:
+        return not any(buckets)
+    if (payload.get(_OBSERVATION_NO_MATCH) or {}).get(path) == list(version):
+        return True
+    return any(_observation_source_version(entry.get("component")) == version
+               for bucket in buckets for entry in _unbucket(bucket))
+
+
+def _observation_write_point(root: Path, payload: Mapping[str, Any], path: str, version) -> list[str | int] | None:
+    """Settle a last write, including a no-match, when no earlier observation is owed."""
+    from .vault_store import read
+
+    point = _read_observation_checkpoint(payload)
+    if point is None or version is None:
+        return None
+    try:
+        with read.snapshot(root, holder="observation-delta") as view:
+            head = _observation_checkpoint(view)
+            changes = view.pages_changed_since(point[1]) if _observation_checkpoint(view, point[1]) == point else None
+            if changes is None:
+                return None
+            _, changed = changes
+            if any(name != path and _observation_path(name) for name in changed):
+                return None
+            return head if _page_version(view.page_meta(path)) == version else None
+    except Exception:  # noqa: BLE001 - a later bounded read can replay the audit trail
+        return None
 
 
 def _sync_due_state_warm() -> bool:
@@ -2191,7 +2443,7 @@ def _in_background(root: Path, job: str, work: Callable[[], None]) -> None:
         work()
         return
     key = (str(root), job)
-    with _LOCK:
+    with _BACKGROUND_LOCK:
         if key in _BACKGROUND:
             return
         _BACKGROUND.add(key)
@@ -2205,13 +2457,13 @@ def _in_background(root: Path, job: str, work: Callable[[], None]) -> None:
             with background_scope(root), library_scope():
                 work()
         finally:
-            with _LOCK:
+            with _BACKGROUND_LOCK:
                 _BACKGROUND.discard(key)
 
     try:
         threading.Thread(target=_run, name=f"exomem-{job}", daemon=True).start()
     except RuntimeError:
-        with _LOCK:
+        with _BACKGROUND_LOCK:
             _BACKGROUND.discard(key)
         log.warning("could not start %s for %s", job, root, exc_info=True)
 
@@ -2810,7 +3062,7 @@ def apply_write_deltas(
             # nothing about row groups and must not drop their index.
             "recurrence": current.get("recurrence") or {},
             "role_state": role_index,
-            **_carried_backfill_cursors(current),
+            **_carried_projection_cursors(current),
         }
         _save_unless_unchanged(vault_root, current, updated)
     if source_deferred:
@@ -3096,12 +3348,15 @@ def apply_observation_write_delta(
         neutral = not routing_available or any(
             "link_fields" in record or "key_fields" in record for record in reflectors.values()
         )
+        collection = str(routing.get("collection") or "") if isinstance(routing, Mapping) else ""
+        manifest = _load_manifest(Path(vault_root), collection) if not neutral and collection else None
+        if isinstance(routing, Mapping) and (manifest is None or manifest.semantic_profile != "records"):
+            # A selected route that cannot be confirmed is different from a definite no-match.
+            neutral = True
         replacement: dict[str, Any] | None = None
         if neutral:
             replacement = _unrouted_observation(signal, terms, reflectors.values())
         elif isinstance(routing, Mapping):
-            collection = str(routing.get("collection") or "")
-            manifest = _load_manifest(Path(vault_root), collection) if collection else None
             if manifest is not None and manifest.semantic_profile == "records":
                 from . import audit as audit_module
 
@@ -3147,7 +3402,18 @@ def apply_observation_write_delta(
         other = pages if neutral else unrouted
         bucket = _bucket([replacement], now.date(), now=now) if replacement is not None else None
         _track_batch_path(vault_root, str(path))
-        if bucket == target.get(path) and path not in other:
+        point = _observation_write_point(Path(vault_root), current, path, source_version)
+        prior_no_match = current.get(_OBSERVATION_NO_MATCH) or {}
+        no_match = dict(prior_no_match)
+        if (source_version is not None and point is None and not neutral and bucket is None
+                and _read_observation_checkpoint(current) is not None):
+            # An earlier unfinished write can hold the cursor. Preserve this write's definite absence.
+            no_match[path] = list(source_version)
+        else:
+            no_match.pop(path, None)
+        point_moved = point is not None and point != current.get(_OBSERVATION_AUDIT_POINT)
+        no_match_changed = no_match != prior_no_match
+        if bucket == target.get(path) and path not in other and not point_moved and not no_match_changed:
             return None
         other.pop(path, None)
         if bucket is None:
@@ -3160,7 +3426,8 @@ def apply_observation_write_delta(
         else:
             categories.pop(_UNROUTED_OBSERVATIONS, None)
         return _persist_delta(
-            Path(vault_root), current, categories, now.date(), count_write=False
+            Path(vault_root), current, categories, now.date(), count_write=False, observation_point=point,
+            observation_no_match=no_match if no_match_changed else None,
         )
 
 
@@ -3583,6 +3850,8 @@ def _persist_delta(
     claims: dict[str, Any] | None = None,
     recurrence: dict[str, Any] | None = None,
     count_write: bool = True,
+    observation_point: list[str | int] | None = None,
+    observation_no_match: dict | None = None,
 ) -> dict[str, Any]:
     updated = {
         "version": SCHEMA_VERSION,
@@ -3604,16 +3873,23 @@ def _persist_delta(
         "claims": claims if claims is not None else current.get("claims") or {},
         "recurrence": recurrence if recurrence is not None else current.get("recurrence") or {},
         "role_state": current.get("role_state"),
-        **_carried_backfill_cursors(current),
+        **_carried_projection_cursors(current),
     }
+    if observation_point is not None:
+        updated[_OBSERVATION_AUDIT_POINT] = observation_point
+    if observation_no_match is not None:
+        updated[_OBSERVATION_NO_MATCH] = observation_no_match
     _save_unless_unchanged(vault_root, current, updated)
     return updated
 
 
-def _carried_backfill_cursors(current: Mapping[str, Any]) -> dict[str, Any]:
-    """A write learns nothing about backfill progress; keep what recompute left."""
+def _carried_projection_cursors(current: Mapping[str, Any]) -> dict[str, Any]:
+    """Other deltas preserve the observation audit and backfill progress."""
     cursors = current.get("backfill_cursors")
-    return {"backfill_cursors": dict(cursors)} if isinstance(cursors, dict) else {}
+    return {
+        **({"backfill_cursors": dict(cursors)} if isinstance(cursors, dict) else {}),
+        **{key: current[key] for key in (_OBSERVATION_AUDIT_POINT, _OBSERVATION_NO_MATCH) if key in current},
+    }
 
 
 def _prune_missing_joined(
@@ -4843,6 +5119,8 @@ def _with_unrouted_observations(
     purpose: str | None,
     paths: frozenset[str] | None = None,
 ) -> list[dict[str, Any]]:
+    if payload is not None:
+        _observation_repairs_current(Path(vault_root), payload)
     # The memo holds routed entries. These have to prove current source bytes and route anew.
     unrouted = ((payload or {}).get("categories") or {}).get(_UNROUTED_OBSERVATIONS) or {}
     if paths is not None:
