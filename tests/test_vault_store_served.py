@@ -691,6 +691,8 @@ def test_a_read_by_reference_beside_a_backlog_past_the_cap_refuses_retryably(sto
     page = call(stored, "read_memory", path=saved["ref"])
 
     assert refused.value.code == read.DERIVED_BEHIND
+    assert "still being indexed" in str(refused.value)
+    assert "Nothing was saved" not in str(refused.value), "a read must not speak of a save"
     assert "Retry in a few seconds" in refused.value.remediation
     assert page["path"] == saved["path"]
 
