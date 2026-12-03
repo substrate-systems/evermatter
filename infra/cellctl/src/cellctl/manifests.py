@@ -966,6 +966,8 @@ def _runtime_env(spec: CellManifestSpec) -> list[dict]:
     env = [
         {"name": "EXOMEM_CLOUD_CELL", "value": "1"},
         {"name": "EXOMEM_CLOUD_CELL_ID", "value": spec.cell_id},
+        {"name": "EXOMEM_CLOUD_SERVING_POD_UID",
+         "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.uid"}}},
         {
             "name": "EXOMEM_CLOUD_CELL_TOKEN",
             "valueFrom": {"secretKeyRef": {"name": spec.secret_name, "key": "cell-token"}},
@@ -2020,8 +2022,10 @@ def render_import_job(spec: CellManifestSpec, item, phase: str, *, deadline_seco
     if phase == "cleanup":
         command.append("--keep-adoption")
     if phase == "import":
-        command += ["--request", json.dumps(item.request(), separators=(",", ":")), "--url", url,
-                    *_grant_args(item.operation_grant, kind="import", operation_id=item.import_id)]
+        command += ["--request", json.dumps(item.request(), separators=(",", ":")), "--url", url]
+        if item.protected:
+            command.append("--require-recipient-grant")
+        command += _grant_args(item.operation_grant, kind="import", operation_id=item.import_id)
     pod = _job_pod_spec(spec, job_kind="import", command=[], data_read_only=False, repo="")
     container = pod["containers"][0]
     container["command"] = _cell_command(command)

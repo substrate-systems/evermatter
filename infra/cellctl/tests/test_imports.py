@@ -26,6 +26,21 @@ def test_prepare_waits_for_runtime_and_releases_hold_with_recipient():
     assert ready.import_updates["observed_state"] == "key_ready"
 
 
+def test_protected_prepare_resumes_the_cell_without_saving_a_controller_recipient():
+    row = CellRow(CELL, uuid.uuid4(), 10, 0, "running", None, 1, hold_kind="import", hold_started_at=NOW)
+    item = ImportRow(str(uuid.uuid4()), CELL, "adopt", 4, 1, "requested", NOW,
+                     import_storage_binding_id=uuid.uuid4())
+    stopped = ClusterObservation(statefulset_exists=True, statefulset_image="example:cell", statefulset_hold_kind="import")
+    prepared = ImportJob(succeeded=True, report={"recipient": "age1" + "a" * 58})
+    ready = decide_import(row, item, stopped, {"prepare": prepared}, now=NOW)
+    assert ready.replicas == 1 and ready.hold_kind is None
+    assert ready.import_updates == {"observed_state": "key_ready"}
+
+    resumed = replace(row, hold_kind=None, hold_started_at=None)
+    serving = replace(stopped, statefulset_hold_kind=None, pod_uses_volume=True)
+    assert decide_import(resumed, replace(item, observed_state="key_ready"), serving, {}, now=NOW) is None
+
+
 def test_cancel_and_expiry_stop_active_import_before_cleanup():
     row = CellRow(CELL, uuid.uuid4(), 10, 0, "running", None, 1, hold_kind="import", hold_started_at=NOW)
     item = ImportRow(str(uuid.uuid4()), CELL, "adopt", 4, 1, "cancelled", NOW, recipient="age1" + "a" * 58)

@@ -37,6 +37,7 @@ PUBLIC_KEY_ENV = "EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY"
 PROOF_PUBLIC_KEY_ENV = "EXOMEM_CLOUD_PROOF_PUBLIC_KEY"
 PROOF_NEXT_PUBLIC_KEY_ENV = "EXOMEM_CLOUD_PROOF_NEXT_PUBLIC_KEY"
 PROOF_KEY_INVALID = "CLOUD_PROOF_KEY_INVALID"
+SERVING_POD_UID_ENV = "EXOMEM_CLOUD_SERVING_POD_UID"
 ORIGIN_HEADER = "x-exomem-cloud-origin"
 ROUTE_HEADER = "x-exomem-cloud-upload-route"
 TICKET_HEADER = "x-exomem-cloud-upload-ticket"
@@ -243,12 +244,14 @@ def verify_request(
     refused. An upload needs a proof that names the exact ticket it carries. A
     download needs a proof that names the exact path it requests; there is no
     ticket, so each GET carries its own proof. An import recipient proof names
-    the exact import ID and has its own purpose.
+    the exact import ID and serving Pod, with its own purpose.
     """
     if import_recipient_id is not None and (ticket is not None or download_path is not None):
         return None
     target = import_recipient_id if import_recipient_id is not None else download_path
     extra = {"ticket_sha256"} if ticket is not None else {"target_sha256"} if target is not None else set()
+    if import_recipient_id is not None:
+        extra.add("serving_pod_uid")
     proof = _claims(headers.get(ORIGIN_HEADER), audience=_ORIGIN_AUDIENCE,
                     fields=_PROOF_FIELDS | extra, lifetime=_PROOF_LIFETIME)
     if proof is None:
@@ -261,6 +264,10 @@ def verify_request(
         purpose = "import-recipient" if import_recipient_id is not None else "download"
         if proof["purpose"] != purpose or proof["target_sha256"] != digest:
             return None
+        if import_recipient_id is not None:
+            pod_uid = cloud_cell.canonical_app_id(os.environ.get(SERVING_POD_UID_ENV))
+            if pod_uid is None or proof["serving_pod_uid"] != pod_uid:
+                return None
         return RequestOrigin(_origin(proof), None)
     if ticket is not None:
         digest = hashlib.sha256(ticket.encode("ascii")).hexdigest()
