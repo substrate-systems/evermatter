@@ -450,10 +450,11 @@ if private_record("transition.json") is not None:
 active = private_record("active.json")
 if active is not None:
     target = json.loads(active.read_text(encoding="utf-8"))
-    if not isinstance(target, dict) or set(target) - {"stop_reservation_protocol"} != {"python", "version"}:
+    if not isinstance(target, dict):
         raise SystemExit("managed active release record has an invalid shape")
-    version = target["version"]
-    if target["python"] != launcher or not isinstance(version, str) or not re.fullmatch(r"[0-9][A-Za-z0-9.!+_-]{0,79}", version):
+    # Bootstrap reads release identity. The supervisor owns the other fields.
+    version = target.get("version")
+    if target.get("python") != launcher or not isinstance(version, str) or not re.fullmatch(r"[0-9][A-Za-z0-9.!+_-]{0,79}", version):
         raise SystemExit("managed active release does not identify the launcher")
     print(version)
 PY

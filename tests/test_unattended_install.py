@@ -259,9 +259,11 @@ def launcher_or_active(which, args):
             (Path(values[0]) / "stop-reservation.lock").touch(mode=0o600)
             return 0
         if action == "verify-unit-stop":
-            if "--prior-boot" in values and serving(state) != ("--replacement-worker" in values):
+            if "--prior-boot" in values and serving(state):
                 return 2
             return 2 if CONFIG.get("loaded_stop_binding_changed") else 0
+        if action == "verify-unit-replacement":
+            return 0 if serving(state) and not CONFIG.get("loaded_stop_binding_changed") else 2
         if action == "verify-unit-runtime":
             return 0
         if action == "prepare-unit":
@@ -1292,11 +1294,12 @@ def test_a_launcher_killed_after_clearing_its_stop_intent_still_reports_resume(t
 def _record_reboot(world: World) -> tuple[Path, dict]:
     receipt = world.receipt()
     intent_path = world.runtime / "stop-intent.json"
-    intent = json.loads(intent_path.read_text(encoding="utf-8"))
-    assert intent["attempt"] == receipt["stop_attempt"]
     previous_boot = "00000000-0000-4000-8000-000000000001"
-    assert intent["boot"] == receipt["captured_boot"] != previous_boot
-    intent_path.write_text(json.dumps({**intent, "boot": previous_boot}), encoding="utf-8")
+    assert receipt["captured_boot"] != previous_boot
+    if intent_path.exists():
+        intent = json.loads(intent_path.read_text(encoding="utf-8"))
+        assert intent["attempt"] == receipt["stop_attempt"] and intent["boot"] == receipt["captured_boot"]
+        intent_path.write_text(json.dumps({**intent, "boot": previous_boot}), encoding="utf-8")
     receipt = {**receipt, "captured_boot": previous_boot}
     (world.receipts / "exomem.json").write_text(json.dumps(receipt), encoding="utf-8")
     return intent_path, receipt
@@ -1335,11 +1338,15 @@ def test_a_reboot_after_dispatch_recovers_the_stop_even_if_the_pid_was_reused(tm
     assert len(world.lines("protected stop dispatch")) == 1
 
 
-@pytest.mark.parametrize("interrupted_cleanup", [False, True])
-def test_reboot_retires_the_stop_while_the_replacement_keeps_serving(tmp_path, interrupted_cleanup, monkeypatch):
+@pytest.mark.parametrize("interruption", ["dispatch", "proved_stop", "retirement"])
+def test_reboot_retires_the_stop_while_the_replacement_keeps_serving(tmp_path, interruption, monkeypatch):
     require_posix_executable_scripts()
     world = _world(tmp_path)
-    world.set(protected_stop=True, kill_after_protected_dispatch=True)
+    world.set(
+        protected_stop=True,
+        kill_after_protected_dispatch=interruption != "proved_stop",
+        kill_after_clearing_stop_intent=interruption == "proved_stop",
+    )
     assert world.run("--refresh-launcher").returncode != 0
     install_calls = world.lines("uv pip install")
     intent_path, receipt = _record_reboot(world)
@@ -1347,15 +1354,19 @@ def test_reboot_retires_the_stop_while_the_replacement_keeps_serving(tmp_path, i
     world.update_state(service={"state": "active", "pid": supervisor, "alive": True})
     world.set(
         kill_after_protected_dispatch=False,
-        kill_after_clearing_stop_intent=interrupted_cleanup,
+        kill_after_clearing_stop_intent=interruption == "retirement",
         status={**world.config["status"], "worker_pid": supervisor + 1},
     )
 
     resume = ("--refresh-launcher", "--resume-stopped-transition")
-    if not interrupted_cleanup:
+    if interruption != "retirement":
         resume += ("--package-version", "0.219.0")
+    if interruption == "proved_stop":
+        assert not intent_path.exists() and receipt["phase"] == "stopped"
+        refused = world.run("--unattended")
+        assert refused.returncode != 0 and RESUME_COMMAND in refused.stderr
     resumed = world.run(*resume)
-    if interrupted_cleanup:
+    if interruption == "retirement":
         assert resumed.returncode != 0
         assert world.receipt()["phase"] == "superseded"
         assert not intent_path.exists()
