@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 from test_connector_boundary import SCOPE
 from test_connector_boundary import configured_boundary as configured_boundary
 from test_governance_egress import _external, _reset_caches, write_rule, write_scope
@@ -536,6 +537,23 @@ def test_a_vault_may_remove_its_own_dimension_and_a_filter_naming_it_lists_the_r
     assert raised.value.code == "INVALID_FILTER_VALUE"
     assert "statements" in raised.value.expected
     assert "regulation" not in raised.value.expected
+
+
+def test_an_existing_filter_keeps_matching_after_its_dimension_is_deprecated(tmp_path: Path) -> None:
+    vault = _outlook_vault(tmp_path)
+    filters = {"unit.dimension": {"$eq": "regulation"}}
+    before = _recall_units(vault, filters)
+    assert before
+
+    overlay = language_registry.registry_path(vault)
+    data = yaml.safe_load(overlay.read_text(encoding="utf-8"))
+    data["dimensions"]["regulation"]["status"] = "deprecated"
+    overlay.write_text(yaml.safe_dump(data), encoding="utf-8")
+    find_module.clear_cache()
+
+    groups = []
+    assert _recall_units(vault, filters, dimension_groups_out=groups) == before
+    assert [group.key for group in groups[0].groups] == ["regulation"]
 
 
 # ---------------------------------------------------------------------------

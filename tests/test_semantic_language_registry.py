@@ -629,6 +629,23 @@ def test_a_deprecated_verdict_still_reads_on_a_page_but_no_list_offers_it() -> N
     assert language_registry.registry_proposal(registry) == proposal
 
 
+def test_a_deprecated_dimension_still_reads_without_appearing_in_new_filters() -> None:
+    proposal = _proposal()
+    proposal["dimensions"] = {
+        "affiliations": {
+            "description": "Claims about affiliations",
+            "members": {"kinds": ["claim"]},
+            "status": "deprecated",
+        },
+    }
+    registry = language_registry.load_registry(proposal=proposal)
+
+    assert registry.findings == ()
+    assert registry.resolve_label(semantic_labels.DIMENSIONS, "affiliations") == "affiliations"
+    assert "affiliations" not in registry.label_keys(semantic_labels.DIMENSIONS)
+    assert language_registry.registry_proposal(registry) == proposal
+
+
 def test_a_status_written_as_a_list_is_a_finding_not_a_crash(tmp_path: Path) -> None:
     """Catches a status check that hashes the written value: a list must report, not raise."""
     from exomem.vocabulary import registry as vocabulary_registry

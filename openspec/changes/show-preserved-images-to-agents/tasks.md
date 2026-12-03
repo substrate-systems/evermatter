@@ -32,5 +32,5 @@
 
 ## 6. Acceptance
 
-- [ ] 6.1 After release, show two stored photos through `read_media` in Claude and confirm the model describes them
+- [x] 6.1 After release, show two stored photos through `read_media` in Claude and confirm the model describes them
 - [ ] 6.2 After the ChatGPT connector refresh, show the same two photos in ChatGPT

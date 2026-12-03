@@ -6299,6 +6299,24 @@ def test_an_expired_refusal_row_is_removed_like_any_other_terminal(tmp_path: Pat
     assert _stored_state(database, "intake:1") is None
 
 
+def test_a_failed_refusal_cleanup_does_not_change_the_replayed_outcome(tmp_path, monkeypatch):
+    store = IdempotencyStore(tmp_path / "idempotency.sqlite")
+    with pytest.raises(ValueError, match="LIFECYCLE_TRANSITION_STALE"):
+        store.run("intake:1", "digest", _refuses_before_committing, existing_only=lambda: False)
+
+    def cleanup_blocked(*_args):
+        raise sqlite3.OperationalError("database is locked")
+
+    def unexpected_replay():
+        pytest.fail("the replay ran the save again")
+
+    monkeypatch.setattr(store, "_prune_refusals", cleanup_blocked)
+    with pytest.raises(OpError) as replayed:
+        store.run("intake:1", "digest", unexpected_replay, expires_after=60)
+    assert replayed.value.code == "LIFECYCLE_TRANSITION_STALE"
+    assert replayed.value.as_public_dict()["committed"] is False
+
+
 @pytest.mark.parametrize("permission", ["dispatcher", "requeue"])
 def test_a_proved_reference_refusal_waits_for_retry_permission(tmp_path, permission):
     from dataclasses import replace
