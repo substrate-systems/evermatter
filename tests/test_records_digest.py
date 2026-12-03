@@ -17,6 +17,7 @@ import test_subject_records as ledgers
 from test_activate_context_maps import _activate
 from test_activation_conventions import _override
 from test_collection_row_references import path
+from test_collection_store_writer import create, manifest_path
 from test_collection_store_writer import store as store  # noqa: F401
 from test_context_catalogue import _built
 from test_governance_egress import _external, write_rule, write_scope
@@ -59,7 +60,8 @@ def entry_of(packet, title):
 
 
 def lead(*, match="resolved", evidence=("exact_alias",), manifest=LEDGER_PATH, ref=LEDGER_REF, title="Tab"):
-    return {"kind": "collection", "title": title, "path": manifest, "ref": ref, "match": match,
+    return {"kind": "collection", "collection_profile": "records",
+            "title": title, "path": manifest, "ref": ref, "match": match,
             "evidence": list(evidence)}
 
 
@@ -504,6 +506,16 @@ def test_a_lead_that_is_not_a_collection_gets_no_entry(store, monkeypatch, corpu
     build = world(store, monkeypatch, indexes=BY_DAY)
     page = {"kind": "page", "title": "Tab", "path": LEDGER_PATH, "match": "resolved", "evidence": ["exact_alias"]}
     assert "records" not in digest(build.root, packet_of(page))
+
+
+def test_a_planning_collection_reached_as_a_method_stays_out_of_records(store, monkeypatch, corpus_cache_on):
+    build = world(store, monkeypatch, indexes=BY_DAY)
+    create(store, "planning")
+    packet = packet_of(lead(), task_context={"methods": {"items": [{
+        "kind": "collection", "source_ref": manifest_path("planning"), "title": "Work", "selection": "method_fit",
+    }]}})
+    entries = records(digest(build.root, packet))["entries"]
+    assert [entry["collection"]["title"] for entry in entries] == ["Tab"]
 
 
 def test_strong_collections_beyond_the_cap_are_counted_by_title_and_not_read(store, monkeypatch, corpus_cache_on):

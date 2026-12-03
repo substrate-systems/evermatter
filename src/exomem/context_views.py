@@ -394,6 +394,7 @@ class Row:
     topics: tuple[str, ...]
     lifecycle_class: str | None
     activity: str
+    collection_profile: str = ""
 
     def item(self) -> dict[str, Any]:
         item: dict[str, Any] = {
@@ -413,6 +414,8 @@ class Row:
             item["anchor_kind"] = self.anchor_kind
         if self.kind == KIND_ANCHOR:
             item["profile"] = anchor_profile_ref(self.ref)
+        if self.collection_profile:
+            item["collection_profile"] = self.collection_profile
         if self.path:
             item["path"] = self.path
         return item
@@ -511,6 +514,7 @@ def _row(entry: context_catalogue.Entry, topics: tuple[str, ...], activity: str)
         topics=topics,
         lifecycle_class=entry.lifecycle_class,
         activity=activity,
+        collection_profile=entry.collection_profile,
     )
 
 
@@ -928,7 +932,8 @@ def _compile_profile(prepared: _Prepared) -> View:
 
 def map_item_line(item: Mapping[str, Any]) -> str:
     """Render one map item, including the current state's own date and source when present."""
-    text = f"{item['kind']} {item['title']}"
+    kind = "Planning collection" if item.get("collection_profile") == "planning" else item["kind"]
+    text = f"{kind} {item['title']}"
     if item.get("description"):
         text += f": {item['description']}"
     state = item.get("state")

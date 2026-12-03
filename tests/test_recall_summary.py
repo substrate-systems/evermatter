@@ -323,6 +323,17 @@ class TestLimits:
             "The list of Records collections could not be loaded; query_records lists them."
         ]
 
+    def test_planning_lead_points_to_the_planning_tool(self):
+        packet = {"turn_slice": {"items": [{
+            "kind": "collection", "collection_profile": "planning", "title": "Campsite bookings", "ref": "c1",
+        }]}}
+        recall_summary.attach(packet)
+        compact = recall_summary.project(packet)
+        assert compact["turn_slice"]["items"][0]["collection_profile"] == "planning"
+        assert any("Campsite bookings" in limit and "query_plan_items" in limit for limit in compact["limits"])
+        assert all("query_records" not in limit for limit in compact["limits"])
+        assert "read_page" not in compact["user_summary"]
+
     def test_incomplete_records(self):
         packet = _packet(
             missing=[{"role": "map", "reason": "lane_truncated"}],
