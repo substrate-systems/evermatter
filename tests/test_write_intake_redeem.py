@@ -17,7 +17,7 @@ from textwrap import dedent
 
 import pytest
 from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item, setup_ledger_collection
-from test_write_intake import _Hold, _remember_kwargs, _send
+from test_write_intake import _Hold, _pages_titled, _remember_kwargs, _send
 from test_write_intake import (
     _short_intake_wait as _short_intake_wait,  # noqa: F401 - the autouse fixture
 )
@@ -431,6 +431,26 @@ def _kept_remember(vault: Path, number: int) -> str:
         _send(_command("remember"), vault,
               {**_remember_kwargs(vault, number), "note_type": "no-such-type"})
     return refused.value.kept["ref"]
+
+
+def test_a_preview_override_leaves_the_original_save_available_to_redeem(vault: Path, monkeypatch) -> None:
+    """A preview of a corrected save must not close the row or erase its only input."""
+    mcp = _mcp(monkeypatch)
+    ref = _kept_remember(vault, 88)
+    before = write_intake.read(vault, ref)["queued_write"]["arguments"]
+    correction = {"note_type": None}
+
+    preview = _mcp_call(mcp, "manage_memory", _redeem(ref, {**correction, "validate_only": True}))
+
+    assert preview.get("error", {}).get("code") == "INVALID_ARGUMENT", preview.get("redeemed")
+    assert preview["error"]["kept"]["ref"] == ref
+    kept = write_intake.read(vault, ref)["queued_write"]
+    assert kept["state"] == "kept" and kept["arguments"] == before
+    assert not _pages_titled(vault, before["title"])
+
+    saved = _mcp_call(mcp, "manage_memory", _redeem(ref, correction))
+    assert saved["redeemed"] == {"ref": ref, "state": "applied"}
+    assert len(_pages_titled(vault, before["title"])) == 1
 
 
 def _redeem_and_die(vault: Path, cut: str, ref: str) -> None:

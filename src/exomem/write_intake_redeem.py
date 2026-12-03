@@ -119,6 +119,13 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     kept = None
     try:
         command, injected, leaf = _merged_call(vault_root, taken, overrides or {})
+        if writer_lease._invocation_reads_only(command, leaf):  # noqa: SLF001 - share the dispatcher's classification
+            raise OpError(
+                "INVALID_ARGUMENT",
+                "These overrides select a preview or a read.",
+                "Remove the override that selects it and send the kept save again.",
+                details={"committed": False},
+            )
         custody = commands.save_custody(command, leaf)
         original_leaf = write_intake_kept._leaf_of(  # noqa: SLF001 - as the keep-time read uses it
             taken.command, taken.arguments, taken.form, taken.tool,
