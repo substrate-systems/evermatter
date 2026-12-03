@@ -1661,6 +1661,7 @@ class _Call:
         self.site = site
         self.take_before = take_before
         self.client = None
+        self.client_write = False  # a write that a client sent, which its caller's reads wait for
         self.session = None  # a client write's local-ingress session, whose reads wait for it
         self.collection = None  # the collection selector that a client write names, if any
         self.thread = threading.get_ident()  # the caller, which keeps any boundary it holds while it waits here
@@ -1776,8 +1777,7 @@ class StoreServer:
         itself, just before the caller gets it: a timeout in the queue, or accepted work
         still running. A refusal the work or ``extend`` raises reaches the caller from there.
         ``client_write`` marks a write that a client sent, and ``collection`` is the selector it
-        names: that caller's store reads wait for it (``_await_own_writes``), as for an acquisition
-        request.
+        names: that caller's store reads wait for it (``_await_own_writes``).
 
         One ``store.call@<site>`` span covers admission, queue and serve, so a slow site
         survives the ledger's span cap. ``pages`` is how many pages the work decides
@@ -1800,11 +1800,10 @@ class StoreServer:
                 fields["refused"] = 1
                 raise
 
-    def call_record_request(self, work, *, wake_maintenance=True, extend=None, on_refusal=None,
-                            collection=None):
+    def call_record_request(self, work, *, wake_maintenance=True, extend=None, on_refusal=None):
         """Accept one bounded acquisition envelope; its short SQL units still use ordinary store calls."""
         return self.call(work, wake_maintenance=wake_maintenance, extend=extend, on_refusal=on_refusal,
-                         collection=collection, _execution="record")
+                         _execution="record")
 
     def call_store_unit(self, work, *, wake_maintenance=True):
         """Return one unit's result, failure and commit observation after checkout cleanup finishes."""
@@ -1897,8 +1896,10 @@ class StoreServer:
         request = _Call(work, wake_maintenance=wake_maintenance, read_only=read_only, initial=initial,
                         execution=execution, take_before=take_before, site=site)
         if record_request or client_write:
-            # Whom the acquisition pool limits, and whose store reads wait for this write.
+            # Whom the acquisition pool limits, and whose store reads wait for a client write.
             request.client = reader_gate.request_client()
+        if client_write:
+            request.client_write = True
             request.session, request.collection = _request_session(), collection
         if record_request:
             from .. import runtime_resources
@@ -2787,15 +2788,17 @@ class StoreServer:
                 and time.monotonic() - self._slice_ended < derivation.SLICE_SECONDS)
 
     def _own_writes(self, session, client, collection):
-        """The writes of this caller that run on this store or wait for it (design D9).
+        """The writes of this caller that the store thread runs or has queued (design D9).
 
         It walks the queue under its lock and visits each queued or running request once. The number
-        of request workers bounds them, so it reads no store and costs no query.
+        of request workers bounds them, so it reads no store and costs no query. An acquisition
+        request is not one: it runs beside the store thread for as long as its download, so waiting
+        for it would hold every read of its caller as the queue did.
         """
         with self._condition:
-            return [request for request in (self._running, *self._requests, *self._record_requests)
-                    if request is not None and request.client is not None
-                    and not request.done.is_set() and _same_writer(request, session, client)
+            return [request for request in (self._running, *self._requests)
+                    if request is not None and request.client_write and not request.done.is_set()
+                    and _same_writer(request, session, client)
                     and _may_share_collection(request.collection, collection)]
 
     def _await_own_writes(self, until, collection):

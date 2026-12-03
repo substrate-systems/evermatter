@@ -8497,10 +8497,10 @@ class LeaseManager:
                 if server is None:
                     return run()
                 call = (server.call_record_request if needs_acquisition_request(command.name, kwargs)
-                        else partial(server.call, read_only=False, client_write=True))
+                        else partial(server.call, read_only=False, client_write=True,
+                                     collection=kwargs.get("collection")))
                 return call(
                     run,
-                    collection=kwargs.get("collection"),
                     wake_maintenance=True,
                     extend=extend,
                     # The queue refuses a write it never took, or still holds, before `invoke` can journal it.
@@ -9854,7 +9854,6 @@ def _collection_store_thread(func):
                         return server.call_record_request(
                             lambda: func(command, *injected, **kwargs),
                             on_refusal=partial(_record_store_queue_refusal, command, kwargs, server.root),
-                            collection=kwargs.get("collection"),
                         )
                     if read_only:
                         from .collection_store import connection as store_connection
