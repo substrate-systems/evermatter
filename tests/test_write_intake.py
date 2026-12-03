@@ -5889,24 +5889,34 @@ def test_a_reclaimed_refusal_does_not_wait_on_the_queue_while_it_holds_the_idemp
         write_intake._apply(vault, claim_head(vault))
     assert _commit_marked_for(vault, ref)
 
-    ready, held, refused = threading.Event(), threading.Event(), threading.Event()
-    outcomes = []
+    ready, held, reclaiming = threading.Event(), threading.Event(), threading.Event()
+    prepare_refusal_retry = write_intake.prepare_refusal_retry
 
     def reclaim_while_the_queue_is_held(who, descriptor, command, *args, **kwargs):
         ready.set()
         assert held.wait(_LAND_SECONDS)
-        try:
-            return invoke(who, descriptor, command, *args, **kwargs)
-        except OpError as error:
-            outcomes.append(error.code)
-            refused.set()
-            raise
+        return invoke(who, descriptor, command, *args, **kwargs)
 
-    # Without its own bound, the reclaim would wait out this long SQLite wait on the held queue.
+    def reclaim_inside_the_idempotency_claim():
+        reclaiming.set()
+        prepare_refusal_retry()
+
+    def unrelated_claim_can_write():
+        # What every other save's idempotency claim opens, with its own lock wait.
+        try:
+            with writer_lease.get_manager().idempotency._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.rollback()
+        except sqlite3.OperationalError:
+            return False
+        return True
+
+    # Without its own bound, the reclaim would hold the idempotency claim through this long wait on the queue.
     monkeypatch.setattr(write_intake, "_STORE_TIMEOUT_SECONDS", 120.0)
     retry = claim_head(vault)
     with monkeypatch.context() as held_queue:
         held_queue.setattr(write_intake, "invoke_in_background", reclaim_while_the_queue_is_held)
+        held_queue.setattr(write_intake, "prepare_refusal_retry", reclaim_inside_the_idempotency_claim)
         replay = threading.Thread(target=contextvars.copy_context().run, args=(write_intake._apply, vault, retry))
         replay.start()
         try:
@@ -5914,14 +5924,16 @@ def test_a_reclaimed_refusal_does_not_wait_on_the_queue_while_it_holds_the_idemp
             with write_intake._store(vault, mode="write") as blocker:
                 blocker.execute("BEGIN IMMEDIATE")
                 held.set()
-                refused_while_held = refused.wait(10)
+                assert reclaiming.wait(_LAND_SECONDS)
+                other_claims_proceed = unrelated_claim_can_write()
                 blocker.rollback()
         finally:
             held.set()
             replay.join(_LAND_SECONDS)
-    assert refused_while_held and outcomes == ["MUTATION_BUSY"]
-    assert _commit_marked_for(vault, ref)
+    assert other_claims_proceed
 
-    write_intake._apply(vault, claim_head(vault))
+    if write_intake.read(vault, ref=ref)["queued_write"]["state"] != "applied":
+        # The reclaim may spend its request's wait while the queue is held; the drainer then tries again.
+        write_intake._apply(vault, claim_head(vault))
     assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "applied"
     assert len(_pages_titled(vault, "Queued save 39")) == 1
