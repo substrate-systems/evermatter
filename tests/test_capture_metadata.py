@@ -16,7 +16,7 @@ pytestmark = pytest.mark.frame_codecs
 def _jpeg(
     path: Path, *, original: str | None = None, offset: str | None = None, modified: str | None = None,
     gps: dict[int, object] | None = None, make: str | None = None, model: str | None = None,
-    size: tuple[int, int] = (40, 30),
+    size: tuple[int, int] = (40, 30), xmp: bytes | None = None,
 ) -> Path:
     from PIL import Image
 
@@ -35,7 +35,7 @@ def _jpeg(
     place = exif.get_ifd(0x8825)
     for tag, value in (gps or {}).items():
         place[tag] = value
-    Image.new("RGB", size, (30, 90, 160)).save(path, "JPEG", exif=exif)
+    Image.new("RGB", size, (30, 90, 160)).save(path, "JPEG", exif=exif, xmp=xmp)
     return path
 
 
@@ -67,6 +67,51 @@ def test_a_photo_without_an_offset_records_the_local_time_as_the_camera_wrote_it
     photo = _jpeg(tmp_path / "old.jpg", original="2012:12:25 23:59:58")
 
     assert capture_metadata.read(photo, "image").fields()["capture_time"] == "2012-12-25T23:59:58"
+
+
+def test_gps_time_without_a_position_keeps_utc(tmp_path):
+    photo = _jpeg(tmp_path / "gps.jpg", gps={7: (0.0, 4.0, 38.5), 29: "2023:01:02"})
+
+    fields = capture_metadata.read(photo, "image").fields()
+
+    assert fields["capture_time"] == "2023-01-02T00:04:38Z"
+    assert fields["capture_date"] == "2023-01-02"
+    assert fields["capture_date_basis"] == "utc"
+    assert fields["capture_date_source"] == "camera-exif"
+    assert "capture_lat" not in fields
+
+
+def test_xmp_original_date_without_seconds_wins_over_the_xmp_iptc_date(tmp_path):
+    photo = _jpeg(tmp_path / "original.jpg", xmp=b"""
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                 xmlns:exif="http://ns.adobe.com/exif/1.0/"
+                 xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/">
+          <rdf:Description photoshop:DateCreated="2020-03-14T05:06:07">
+            <exif:DateTimeOriginal>2020-03-15T12:15+02:00</exif:DateTimeOriginal>
+          </rdf:Description>
+        </rdf:RDF>
+    """)
+
+    fields = capture_metadata.read(photo, "image").fields()
+
+    assert fields["capture_date"] == "2020-03-15"
+    assert fields["capture_date_source"] == "camera-exif"
+    assert "capture_time" not in fields
+
+
+def test_iptc_original_date_survives_an_xmp_packet_with_a_dtd(tmp_path):
+    photo = _jpeg(tmp_path / "iptc.jpg", xmp=b'<!DOCTYPE rejected [<!ENTITY x "no">]><rejected>&x;</rejected>')
+    # IPTC IIM date dataset and its Photoshop APP13 resource framing.
+    iim = b"\x1c\x02\x37\x00\x0820200314"
+    app13 = b"Photoshop 3.0\0" + b"8BIM\x04\x04\0\0" + len(iim).to_bytes(4, "big") + iim + b"\0"
+    jpeg = photo.read_bytes()
+    photo.write_bytes(jpeg[:2] + b"\xff\xed" + (len(app13) + 2).to_bytes(2, "big") + app13 + jpeg[2:])
+
+    fields = capture_metadata.read(photo, "image").fields()
+
+    assert fields["capture_date"] == "2020-03-14"
+    assert fields["capture_date_source"] == "camera-exif"
+    assert "capture_time" not in fields
 
 
 def test_a_scan_that_records_only_its_modification_time_has_no_capture_date(tmp_path):
