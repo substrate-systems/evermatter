@@ -2852,13 +2852,15 @@ def test_the_busy_record_check_holds_none_of_the_queued_arguments_in_memory(
                 "item": ledger_item(slug=f"long-note-{number}", exact_text=long_text),
             }, scope=f"principal:session-{number}")
             assert receipt["state"] == "queued"
-    tracemalloc.start()
-    try:
-        refusal = commands.declared_refusal_before_queueing(
-            _command("record_memory"), _status_call(collection, "append", "resolved"), vault)
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
+        # Tracing allocations can push the read past the ordinary request budget on a busy runner.
+        monkeypatch.setattr(commands, "_DECLARED_REFUSAL_SECONDS", _LAND_SECONDS)
+        tracemalloc.start()
+        try:
+            refusal = commands.declared_refusal_before_queueing(
+                _command("record_memory"), _status_call(collection, "append", "resolved"), vault)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
     assert refusal is not None and refusal.code == "SCHEMA_ENUM"
     assert peak < len(long_text), f"the check held {peak} bytes while 4 saves of {len(long_text)} bytes waited"
 

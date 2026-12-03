@@ -17,7 +17,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
 from functools import cache, lru_cache, partial
@@ -47,6 +47,7 @@ from .transaction import DirectoryChangedError, fsync_directory
 SCHEMA = "governance-lifecycle/v1"
 TOMBSTONE_DIR = "deletion-tombstones"
 RECOVERY_DIR = "recovery"
+_GOVERNANCE_TREE = "governance-tree"
 FAIL_CLOSED_TOMBSTONE = "__governance_lifecycle_state_unavailable__"
 MAX_MARKER_BYTES = 256 * 1024
 _RECEIPT_VALIDATION_BACKOFF_SECONDS = 0.25
@@ -143,6 +144,20 @@ def _recovery_root(vault_root: Path) -> Path:
     return _tombstone_root(vault_root) / RECOVERY_DIR
 
 
+@contextmanager
+def _lifecycle_name_change(vault_root: Path) -> Iterator[None]:
+    with (
+        reserved_paths._owner_authority_scope("govern_memory"),
+        reserved_paths._identity_coordination_scope(vault_root, descriptor_ids=(_GOVERNANCE_TREE,)),
+    ):
+        try:
+            yield
+        except BaseException:
+            # A failed effect can leave a private name that the warm catalogue has never seen.
+            reserved_paths.invalidate_identity_catalogue(vault_root)
+            raise
+
+
 def _validated_operational_directory(
     vault_root: Path, directory: Path, *, create: bool
 ) -> Path:
@@ -155,7 +170,8 @@ def _validated_operational_directory(
         raise LifecycleError(
             "LIFECYCLE_PATH_UNSAFE", "lifecycle operational path escaped the vault"
         ) from exc
-    current = Path(vault_root).resolve()
+    root = Path(vault_root).resolve()
+    current = root
     for index, part in enumerate(relative.parts):
         current = current / part
         try:
@@ -164,9 +180,20 @@ def _validated_operational_directory(
             if not create:
                 return current.joinpath(*relative.parts[index + 1 :])
             try:
-                current.mkdir()
-                entry = os.lstat(current)
-            except OSError as exc:
+                # The first component is the managed root. Only its governance tree is private.
+                with _lifecycle_name_change(vault_root) if index > 0 else nullcontext():
+                    current.mkdir(exist_ok=True)
+                    entry = os.lstat(current)
+                    if index > 0:
+                        name = Path(*relative.parts[: index + 1]).as_posix()
+                        with (
+                            held_fs.acquire(root).require() as filesystem,
+                            filesystem.parent(name).require() as held,
+                        ):
+                            reserved_paths._publish_owner_identity_delta(
+                                vault_root, _GOVERNANCE_TREE, put={name: held.identity}, remove={},
+                            )
+            except (OSError, held_fs.HeldFsError, RuntimeError) as exc:
                 raise LifecycleError(
                     "LIFECYCLE_PATH_UNSAFE",
                     "lifecycle operational directory could not be created safely",
@@ -182,7 +209,7 @@ def _validated_operational_directory(
                 "lifecycle operational path is not a real directory",
             )
     try:
-        current.resolve().relative_to(Path(vault_root).resolve())
+        current.resolve().relative_to(root)
     except (OSError, ValueError) as exc:
         raise LifecycleError(
             "LIFECYCLE_PATH_UNSAFE", "lifecycle operational path escaped the vault"
@@ -530,29 +557,87 @@ def _fsync_directory(path: Path) -> None:
 def _write_durable_json(
     vault_root: Path, path: Path, payload: Mapping[str, Any]
 ) -> None:
-    _validated_operational_directory(vault_root, path.parent, create=True)
-    temporary = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
+    parent = _validated_operational_directory(vault_root, path.parent, create=True)
+    path = parent / path.name
+    temporary = parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
     encoded = _canonical(dict(payload)) + b"\n"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    fd = os.open(temporary, flags, 0o600)
+    root = Path(vault_root).resolve()
+    relative = parent.relative_to(root)
+    temporary_name = (relative / temporary.name).as_posix()
     try:
-        with os.fdopen(fd, "wb", closefd=False) as handle:
-            handle.write(encoded)
-            handle.flush()
-            os.fsync(handle.fileno())
-    finally:
-        os.close(fd)
-    os.replace(temporary, path)
-    _fsync_directory(path.parent)
+        with (
+            held_fs.acquire(root).require() as filesystem,
+            filesystem.parent(relative.as_posix()).require() as held_parent,
+        ):
+            with ExitStack() as stage:
+                with _lifecycle_name_change(vault_root):
+                    filesystem.validate_directory(held_parent).require()
+                    fd = os.open(temporary, flags, 0o600)
+                    stage.callback(os.close, fd)
+                    allocated = os.fstat(fd)
+                    with filesystem.file(held_parent, temporary.name, access="identity").require() as held:
+                        if not os.path.samestat(allocated, os.fstat(held.descriptor)):
+                            raise LifecycleError("LIFECYCLE_PATH_UNSAFE", "lifecycle marker changed during creation")
+                        identity = held.identity
+                        reserved_paths._publish_owner_identity_delta(
+                            vault_root, _GOVERNANCE_TREE, put={temporary_name: identity}, remove={},
+                        )
+                with os.fdopen(fd, "wb", closefd=False) as handle:
+                    handle.write(encoded)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            with _lifecycle_name_change(vault_root):
+                filesystem.validate_directory(held_parent).require()
+                with filesystem.file(held_parent, temporary.name, access="identity").require() as staged:
+                    if staged.identity != identity:
+                        raise LifecycleError("LIFECYCLE_PATH_UNSAFE", "lifecycle marker changed before replacement")
+                os.replace(temporary, path)
+                with filesystem.file(held_parent, path.name, access="identity").require() as installed:
+                    if installed.identity != identity:
+                        raise LifecycleError("LIFECYCLE_PATH_UNSAFE", "lifecycle marker changed during replacement")
+                    reserved_paths._publish_owner_identity_delta(
+                        vault_root, _GOVERNANCE_TREE,
+                        put={(relative / path.name).as_posix(): installed.identity},
+                        remove={temporary_name: identity},
+                    )
+    except (held_fs.HeldFsError, RuntimeError) as exc:
+        raise LifecycleError("LIFECYCLE_PATH_UNSAFE", "lifecycle marker identity could not be recorded") from exc
+    _fsync_directory(parent)
 
 
 def _unlink_durable(vault_root: Path, path: Path) -> None:
-    _validated_operational_directory(vault_root, path.parent, create=False)
+    parent = _validated_operational_directory(vault_root, path.parent, create=False)
+    path = parent / path.name
+    root = Path(vault_root).resolve()
+    relative = parent.relative_to(root)
     try:
-        path.unlink()
+        path.lstat()
     except FileNotFoundError:
         return
-    _fsync_directory(path.parent)
+    try:
+        with (
+            held_fs.acquire(root).require() as filesystem,
+            filesystem.parent(relative.as_posix()).require() as held_parent,
+        ):
+            with _lifecycle_name_change(vault_root):
+                filesystem.validate_directory(held_parent).require()
+                marker = filesystem.file(held_parent, path.name, access="identity")
+                if not marker.ok and marker.error.code == "MISSING":
+                    return
+                with marker.require() as held:
+                    identity = held.identity
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+                reserved_paths._publish_owner_identity_delta(
+                    vault_root, _GOVERNANCE_TREE, put={},
+                    remove={(relative / path.name).as_posix(): identity},
+                )
+    except (held_fs.HeldFsError, RuntimeError) as exc:
+        raise LifecycleError("LIFECYCLE_PATH_UNSAFE", "lifecycle marker identity could not be recorded") from exc
+    _fsync_directory(parent)
 
 
 def _marker_payload(operation: LifecycleOperation, *, state: str) -> dict[str, Any]:

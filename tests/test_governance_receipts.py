@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -390,6 +391,43 @@ def test_a_failed_held_open_invalidates_the_catalogue_after_creating_a_part(vaul
     assert receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})["seq"] == 1
     inventory = reserved_paths._baseline_identity_catalogue(vault)
     assert inventory.descriptor_for(reserved_paths._lstat_identity(part)) == "governance-tree"
+
+
+def test_queued_disclosure_leaves_at_its_deadline_during_part_registration(vault, monkeypatch):
+    from exomem.query_engine import runtime as query_runtime
+
+    receipts.append_event(
+        vault, event_type="disclosure", payload={"outcomes": []}, timestamp="2000-01-01T00:00:00Z",
+    )
+    expected = receipts.event_records(vault)
+    check = query_runtime.Deadline(1000).queued_checkpoint()
+    registering, finish = threading.Event(), threading.Event()
+    publish = receipts._publish_receipt_identity
+
+    def blocked_registration(root, path, *, descriptor=None):
+        registering.set()
+        assert finish.wait(timeout=_STUCK_SECONDS)
+        publish(root, path, descriptor=descriptor)
+
+    def append():
+        check.take()
+        with request_budget.checking(check):
+            receipts.append_event(
+                vault, event_type="disclosure", payload={"outcomes": []}, timestamp="2000-02-01T00:00:00Z",
+            )
+
+    monkeypatch.setattr(receipts, "_publish_receipt_identity", blocked_registration)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        appending = worker.submit(append)
+        try:
+            assert registering.wait(timeout=_STUCK_SECONDS)
+            check.budget.deadline = time.monotonic()
+            assert not check.completion_requires_wait()
+        finally:
+            finish.set()
+        with pytest.raises(request_budget.ReadBudgetExhausted):
+            appending.result(timeout=_STUCK_SECONDS)
+    assert receipts.event_records(vault) == expected
 
 
 def test_a_consistent_copy_without_a_local_anchor_reads_as_unanchored_but_valid(
@@ -2077,6 +2115,42 @@ def test_governed_file_delete_records_lifecycle_before_terminal_and_keeps_lineag
     )
     assert len(tombstones) == 1
     assert json.loads(tombstones[0].read_text(encoding="utf-8"))["state"] == "committed"
+
+
+def test_delete_and_recovery_keep_the_warm_private_identity_inventory_current(vault):
+    from exomem.governance import lifecycle
+
+    rel = "Knowledge Base/Notes/Insights/identity-lifecycle.md"
+    (vault / rel).write_text("---\ntype: insight\nstatus: draft\n---\n# Governed lifecycle\n", encoding="utf-8")
+    _write_restricting_policy(vault, "Notes/Insights/identity-lifecycle.md")
+    receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
+    reserved_paths._baseline_identity_catalogue(vault)
+    with reserved_paths._identity_coordination_scope(vault) as before_delete:
+        pass
+
+    with library_scope():
+        deleted = delete_file.delete_file(vault, path=rel, confirm=True)
+
+    with reserved_paths._identity_coordination_scope(vault) as after_delete:
+        assert after_delete != before_delete
+    assert reserved_paths.identity_catalogue_ready(vault)
+    tombstones = lifecycle._tombstone_root(vault)
+    (marker,) = tombstones.glob("*.json")
+    marker_identity = reserved_paths._lstat_identity(marker)
+    inventory = reserved_paths._published_identity_catalogue(vault)
+    assert inventory.descriptor_for(reserved_paths._lstat_identity(tombstones)) == "governance-tree"
+    assert inventory.descriptor_for(marker_identity) == "governance-tree"
+
+    with library_scope():
+        recover_from_trash.recover_from_trash(vault, trash_path=deleted.trash_path)
+
+    with reserved_paths._identity_coordination_scope(vault) as after_recovery:
+        assert after_recovery != after_delete
+    assert reserved_paths.identity_catalogue_ready(vault)
+    inventory = reserved_paths._published_identity_catalogue(vault)
+    assert inventory.descriptor_for(reserved_paths._lstat_identity(lifecycle._recovery_root(vault))) == "governance-tree"
+    assert reserved_paths._identity_key(marker_identity) not in inventory.identities
+    assert (vault / rel).exists()
 
 
 def _write_restriction_shape(vault: Path, pattern: str, *, shape: str) -> None:

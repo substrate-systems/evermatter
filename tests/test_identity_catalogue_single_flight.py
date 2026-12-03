@@ -19,7 +19,16 @@ from pathlib import Path
 
 import pytest
 
-from exomem import call_spans, foreground_priority, request_budget, reserved_paths, writer_lease
+from exomem import (
+    call_spans,
+    commands,
+    foreground_priority,
+    readiness,
+    request_budget,
+    reserved_paths,
+    writer_lease,
+)
+from exomem.cli_ops import OpError
 
 CALLERS = 8
 
@@ -796,10 +805,12 @@ def test_warm_scheduler_starts_nothing_when_warm_or_already_in_flight(
     assert builds == 1
 
 
+@pytest.mark.parametrize("lock_unavailable", [False, True], ids=["walk-failure", "lock-unavailable"])
 def test_promotion_retries_a_failed_walk_without_releasing_publication(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    lock_unavailable: bool,
 ) -> None:
     vault_root = _vault(tmp_path)
     _manager(tmp_path, monkeypatch)
@@ -814,6 +825,8 @@ def test_promotion_retries_a_failed_walk_without_releasing_publication(
         nonlocal builds
         builds += 1
         if builds == 1:
+            if lock_unavailable:
+                raise OpError("MUTATION_LOCK_UNAVAILABLE", "private-detail-that-must-not-be-logged")
             raise RuntimeError("private-detail-that-must-not-be-logged")
         retry_started.set()
         assert finish_retry.wait(20)
@@ -831,7 +844,7 @@ def test_promotion_retries_a_failed_walk_without_releasing_publication(
         assert thread is not None
         try:
             assert retry_started.wait(20)
-            assert "RuntimeError" in caplog.text
+            assert ("MUTATION_LOCK_UNAVAILABLE" if lock_unavailable else "RuntimeError") in caplog.text
             assert "private-detail-that-must-not-be-logged" not in caplog.text
             assert not reserved_paths.identity_catalogue_ready(vault_root)
             assert reserved_paths.identity_projection_wait(vault_root) == float("inf")
@@ -842,6 +855,27 @@ def test_promotion_retries_a_failed_walk_without_releasing_publication(
     assert reserved_paths.identity_catalogue_ready(vault_root)
     assert reserved_paths.identity_projection_wait(vault_root) == 0
     assert builds == 2
+
+
+def test_directory_create_reports_cold_identity_as_retryable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    vault_root = _vault(tmp_path)
+    _manager(tmp_path, monkeypatch)
+    path = "Reference/Reading room"
+    scheduled = []
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    monkeypatch.setattr(reserved_paths, "schedule_identity_catalogue_warm", scheduled.append)
+
+    with pytest.raises(OpError) as error:
+        commands.op_create_file(vault_root, path, kind="dir")
+
+    assert error.value.code == "MUTATION_WARMING"
+    assert error.value.details["warming_component"] == "reserved_identity"
+    assert scheduled == [vault_root]
+    assert not (vault_root / path).exists()
+
+    reserved_paths._baseline_identity_catalogue(vault_root, background=True)
+    assert commands.op_create_file(vault_root, path, kind="dir")["created"]
+    assert (vault_root / path).is_dir()
 
 
 def test_promotion_keeps_publication_paused_when_a_programming_error_stops_the_warm(

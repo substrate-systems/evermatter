@@ -1074,9 +1074,10 @@ def test_a_restored_copy_warms_rather_than_read_a_copied_index(lamps, monkeypatc
     build(lamps)
     stage = tmp_path / "stage"
     stage.mkdir()
-    with snapshot._staged_copy(snapshot._collection_fill(lamps.handle.path), directory=stage,
-                               deadline=time.monotonic() + 10, collection_vault=lamps.root) as artifact:
-        shutil.copy(artifact.path, tmp_path / "restored.sqlite")
+    with monkeypatch.context() as staging:
+        staging.setattr(connection, "store_path", lambda _root: lamps.handle.path)
+        with snapshot.staged_collection_snapshot(lamps.root, directory=stage, deadline=time.monotonic() + 10) as artifact:
+            shutil.copy(artifact.path, tmp_path / "restored.sqlite")
     copy = sqlite3.connect(tmp_path / "restored.sqlite")
     try:
         assert copy.execute("SELECT (SELECT count(*) FROM field_spans),(SELECT count(*) FROM field_span_state)"

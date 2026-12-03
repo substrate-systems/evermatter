@@ -4184,10 +4184,12 @@ def schedule_identity_catalogue_warm(vault_root: Path, *, defer_projections: boo
                         foreground_priority.wait_for_retry(_WARM_FLIGHT_POLL_SECONDS)
                         continue
                     except OpError as error:
-                        if error.code != "MUTATION_BUSY":
+                        if error.code == "MUTATION_BUSY":
+                            foreground_priority.wait_for_retry(_WARM_FLIGHT_POLL_SECONDS)
+                            continue
+                        if error.code != "MUTATION_LOCK_UNAVAILABLE":
                             raise
-                        foreground_priority.wait_for_retry(_WARM_FLIGHT_POLL_SECONDS)
-                        continue
+                        failure = error.code
                     except (OSError, RuntimeError) as error:
                         # The held filesystem and generation reads can recover on another attempt.
                         failure = type(error).__name__
@@ -4284,11 +4286,16 @@ def _baseline_identity_catalogue(vault_root: Path, *, background: bool = False) 
     if not background and (promotion_pending or readiness.runtime_managed()):
         schedule_identity_catalogue_warm(vault_root)
         # A caller holding either boundary would delay the background build by waiting.
-        if not foreground_priority._holds_a_boundary() and request_budget.current() is not None:
+        if (not foreground_priority._holds_a_boundary() and not _identity_coordination_active(vault_root)
+                and request_budget.current() is not None):
             if await_identity_catalogue_warm(vault_root, _flight_wait_seconds()):
                 cached = _warm_baseline_identity_catalogue(vault_root)
         if cached is None:
-            raise ReservedPathLeafError("CAPABILITY_UNAVAILABLE")
+            raise OpError(
+                "MUTATION_WARMING", "the private path catalogue is still warming",
+                "Retry the same request after the path check finishes.",
+                details={"warming_component": "reserved_identity"},
+            )
         return cached
 
     if _identity_coordination_active(vault_root):

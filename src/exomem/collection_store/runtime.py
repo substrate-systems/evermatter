@@ -105,10 +105,14 @@ class _Publisher:
                 return
             try:
                 self.tick()
-            except Exception:  # noqa: BLE001 - a failed publication retries after one interval
+            except Exception:  # noqa: BLE001 - transient errors leave the replica work pending
                 logger.warning("collection store replica publication remains pending", exc_info=True)
                 with self.condition:
-                    self.published, self.foreign = time.monotonic(), False
+                    if not self.foreign:
+                        self.retry = time.monotonic() + PUBLISH_INTERVAL_SECONDS
+                # Commit notifications must not bypass the delay after a failed observation.
+                if manager._stop.wait(_BUSY_RETRY_SECONDS):
+                    return
 
     def tick(self):
         runtime, manager = self.runtime, self.runtime.manager
@@ -117,7 +121,7 @@ class _Publisher:
         # neither has anything to publish.
         if token is None or not runtime.reporting_ready(token):
             with self.condition:
-                self.dirty, self.foreign = None, False
+                self.dirty, self.foreign, self.retry = None, False, None
             return
         self.watch()
         now = time.monotonic()
@@ -129,7 +133,7 @@ class _Publisher:
         # A diverged store waits for the owner; the store is read only when something is due.
         if runtime._meta(schema.META_REPLICA_DIVERGENCE) != [None]:
             with self.condition:
-                self.dirty, self.foreign = None, False
+                self.dirty, self.foreign, self.retry = None, False, None
             return
         if not foreign and runtime.replica_current():
             with self.condition:
@@ -168,8 +172,9 @@ class _Publisher:
         signature = replica_signature(self.runtime.root)
         if signature == self.signature:
             return
+        matches = self.runtime.replica_matches()
         self.signature = signature
-        if not self.runtime.replica_matches():
+        if not matches:
             with self.condition:
                 self.foreign = True
                 self.retry = None

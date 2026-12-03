@@ -1507,6 +1507,8 @@ def _fsync_durable_directories(vault_root: Path, instance_dir: Path) -> None:
 @contextmanager
 def _receipt_name_creation(vault_root: Path, path: Path, check: request_budget.ReadCheckpoint | None):
     """Keep a new receipt name within the KB identity generation proof."""
+    if check is not None:
+        check()
     try:
         path.lstat()
     except FileNotFoundError:
@@ -1517,6 +1519,8 @@ def _receipt_name_creation(vault_root: Path, path: Path, check: request_budget.R
                 deadline=None if check is None else check.budget.deadline,
             ),
         ):
+            if check is not None:
+                check()
             try:
                 yield True
             except BaseException:
@@ -1741,7 +1745,6 @@ def append_event(
             if len(encoded) + 1 > MAX_RECORD_BYTES:
                 raise ReceiptError("receipt record exceeds the bounded tail window")
             path = _receipt_append_target(path, sequence=actual_seq + 1, bytes_to_append=len(encoded) + 1)
-            admit_append(conn)
             with ExitStack() as append:
                 with _receipt_name_creation(vault_root, path, check) as create:
                     fd = append.enter_context(_open_month_fd(instance_dir, path.name, write=True, create=create))
@@ -1752,6 +1755,7 @@ def append_event(
                     offset = output.tell()
                     if offset + len(encoded) + 1 > _RECEIPT_PART_BYTES:
                         raise ReceiptError("receipt part grew before the append")
+                    admit_append(conn)
                     output.write(encoded + b"\n")
                     _crash_point("after_jsonl_write")
                     output.flush()

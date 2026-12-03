@@ -112,7 +112,10 @@ def test_queued_view_hint_waits_during_catalogue_warm_and_survives_it(runtime, m
     assert server.take_view_hints() == (((path, None, False),), False)
 
 
-def test_foreign_replica_fences_writes_during_catalogue_warm(runtime, monkeypatch):
+@pytest.mark.parametrize("metadata_fault", [
+    None, schema.META_LAST_PUBLISHED_REPLICA_SHA256, schema.META_REPLICA_DIVERGENCE,
+], ids=["no-fault", "watch-fault", "publication-fault"])
+def test_foreign_replica_fences_writes_during_catalogue_warm(runtime, monkeypatch, metadata_fault):
     _create(runtime)
     manager = runtime.manager
     token = manager._fencing_token
@@ -122,6 +125,18 @@ def test_foreign_replica_fences_writes_during_catalogue_warm(runtime, monkeypatc
     path.write_bytes(foreign)
     monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: 60.0)
     monkeypatch.setattr(store_runtime, "WATCH_SECONDS", 0.05)
+    failed = False
+    read_meta = runtime._meta
+
+    def temporarily_locked(*keys):
+        nonlocal failed
+        if not failed and metadata_fault in keys:
+            failed = True
+            raise sqlite3.OperationalError("database is locked")
+        return read_meta(*keys)
+
+    if metadata_fault is not None:
+        monkeypatch.setattr(runtime, "_meta", temporarily_locked)
 
     runtime.record_admission(token)
 
@@ -133,6 +148,7 @@ def test_foreign_replica_fences_writes_during_catalogue_warm(runtime, monkeypatc
         with pytest.raises(connection.CollectionStoreError, match="COLLECTION_STORE_DIVERGED"):
             writer.append_record(CID, item={"title": "Refused"}, item_key=KEY, why="capture")
     assert [file.read_bytes() for file in path.parent.glob(".foreign-*")] == [foreign]
+    assert failed is (metadata_fault is not None)
 
 
 def test_a_cached_handle_cannot_bypass_an_older_reader_ceiling_or_leak_a_borrower(runtime, monkeypatch):
