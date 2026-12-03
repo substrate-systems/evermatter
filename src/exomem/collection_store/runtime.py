@@ -1910,7 +1910,7 @@ class StoreServer:
             if allowance.opened or error.code != "COLLECTION_STORE_BUSY":
                 raise
             fallback_reason = getattr(error, "store_admission", None) or "snapshot_busy"
-            if self._closed or self._stopping() or fallback_reason == "store_closed":
+            if self._closed or self._stopping():
                 raise TerminalReadUnavailable("store_closed") from None
         except connection.CollectionStoreError as error:
             if allowance.opened or error.code != capability.DISABLED:
