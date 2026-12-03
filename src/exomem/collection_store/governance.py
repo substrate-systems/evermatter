@@ -793,6 +793,14 @@ def manifest_catalogue(operation, collection_ids, *, store_id, check):
         operation.refuse()
 
 
+def released_item_version(collection_id, item_key, values, *, body=None) -> str:
+    """A read version derived solely from the values and body this response releases."""
+    content = [collection_id, item_key, values]
+    if body is not None:
+        content.append(body)
+    return hashlib.sha256(_json(content).encode()).hexdigest()
+
+
 def _subject_batches(cursor, batch_size, record_visits):
     if record_visits is None:
         yield from iter(partial(cursor.fetchmany, batch_size), [])
@@ -1576,7 +1584,7 @@ class OperationAuthorization:
                                                                max_bytes=256 * 1024, check=lambda: None)
             row["values_json"] = _json(values)
             row["body"] = ""
-            row["public_version"] = hashlib.sha256(_json([cid, row["item_key"], values]).encode()).hexdigest()
+            row["public_version"] = released_item_version(cid, row["item_key"], values)
         visible = hashlib.sha256(_json(sorted((row["item_key"], row["public_version"]) for row in rows)).encode()).hexdigest()
         return rows, visible
 

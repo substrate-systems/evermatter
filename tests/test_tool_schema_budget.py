@@ -120,9 +120,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The weak-relation preview wording also counts toward the wire budget.
 # `query_records.options` names `detail`, and `more` tells callers to resend the same query.
 # Each fragment reply explains how to reassemble the row.
-# `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers): the wire
-# measures 36,307 B and the total rounds it up to 10.
-TOTAL_BUDGET = 36_310
+# `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers).
+# The two closed selectors for current Planning reads keep ordinary query options out of a dated read.
+# The total is the measured wire size of both, merged with the weak-relation wording, rounded up to 10.
+TOTAL_BUDGET = 36_750
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -149,7 +150,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).
     "manage_memory": 2760,
     "memory_settings": 1030,
-    "query_plan_items": 1050,
+    "query_plan_items": 1490,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on
     # 2026-11-25 (legacy arguments on a derived collection).
     "query_records": 1380,

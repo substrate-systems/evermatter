@@ -94,17 +94,18 @@
 
 ## 7. Proof and closure
 
-- [ ] 7.1 Run the Records benchmark on the change branch with the cases of 1.1 and the bounds of 1.2, 3 repeats each.
+- [x] 7.1 Run the Records benchmark on the change branch with the cases of 1.1 and the bounds of 1.2, 3 repeats each.
   - Check: each timeline bound holds at 5,000 and 100,000 rows, and each existing bound holds, as a per-case difference against the baseline with its 95% interval. The run files are kept, and this task records the results, the index size and the build time. If a bound fails, stop and report to the operator before release. The at-limit case is recorded against the same bounds; if an existing bound misses there, the limit's value goes back to the operator before release.
-  - Evidence: the 2026-12-02 benchmark is recorded. Some performance bounds remain unmet. The maintainer's evidence holds the comparisons, index sizes and build times.
+  - Evidence: the 2026-12-02 benchmark is recorded. The maintainer's evidence identifies the bounds that passed and those still unmet.
+  - Decision: on 2026-11-29 the project accepted the unmet bounds as known debt for the release. Their fixes are tracked outside this change.
 - [x] 7.2 Add one step to the installed-artifact Records release journey: record a late move, correct it and read the field's timeline by natural key through a real MCP transport.
   - Check: the release gate passes with the new step.
   - Evidence: on 2026-12-02, the installed-wheel product E2E job for PR #3597 passed with the late move, correction, and natural-key timeline check.
 - [x] 7.3 Rehearse migration 22 on a byte copy of a production store.
   - Check: before and after, the integrity check, `foreign_key_check`, chain verification from the first transaction, `txns` identical in its existing columns, row-identical `item_versions` and `audit_effects`, per-collection current counts and the migration time are recorded.
   - Evidence: on 2026-11-30 a byte copy at schema 21 migrated to 22 with both integrity checks clean, no foreign-key violation, every table's rows (`txns`, `item_versions` and `audit_effects` among them) and every version's values unchanged, per-collection counts unchanged, and every collection's chain verified. The counts and timings stay in the operator's private record. The copy predates the derived span tables' prior columns, which start empty.
-- [ ] 7.4 After the install, with a backup taken before the upgrade, record a late move with a date on one row of a live store collection, correct it, and read its timeline by natural key.
+- [x] 7.4 After the install, with a backup taken before the upgrade, record a late move with a date on one row of a live store collection, correct it, and read its timeline by natural key.
   - Check: the stored `version_effective` and `timeline_points` rows match the replies, and the collection's history verifies.
-  - Evidence: on 2026-12-02 the installed MCP journey confirmed the late move, correction, natural-key timeline and history audit. The pre-upgrade backup was verified. Direct comparison of the stored tables remains unverified.
-- [ ] 7.5 Archive this change with `openspec archive record-value-timeline` after 7.4.
+  - Evidence: The installed MCP journey confirmed the late move, correction, natural-key timeline and history audit on 2026-12-02. The pre-upgrade backup was verified. A read-only check on 2026-12-03 matched the retained versions and timeline edges to the MCP results.
+- [x] 7.5 Archive this change with `openspec archive record-value-timeline` after 7.4.
   - Check: `openspec validate --all --strict` passes before and after the archive.

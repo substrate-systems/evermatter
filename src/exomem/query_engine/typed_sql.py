@@ -88,6 +88,7 @@ def _index_proof(query: ir.Query, plan: ProjectionPlan) -> tuple[str | None, boo
     candidates = [(name, [((key.field, key.fold), key.direction) for key in index.keys] + [(("item_key", None), "asc")])
                   for name, index in zip(plan.index_names, plan.indexes, strict=True)]
     candidates.append((f"sqlite_autoindex_{plan.table_name}_1", [(("item_key", None), "asc")]))
+    ordering_index = None
     for name, physical in candidates:
         if [(path, direction) for path, direction in physical if path not in equal] != [
             (path, direction) for path, direction in order if path not in equal
@@ -97,6 +98,8 @@ def _index_proof(query: ir.Query, plan: ProjectionPlan) -> tuple[str | None, boo
                 leaf.op not in {"eq", ir.FOLDED_EQ, "gt", "gte", "lt", "lte", "between"}  # nosemgrep: ep-word-membership -- The query IR fixes its comparison operators.
                 for leaf in leaves):
             return name, False
+        if ordering_index is None:
+            ordering_index = name
         by_path = {}
         for leaf in leaves:
             by_path.setdefault((leaf.field.path, fold_of(leaf)), []).append("eq" if leaf.op == ir.FOLDED_EQ else leaf.op)
@@ -104,11 +107,13 @@ def _index_proof(query: ir.Query, plan: ProjectionPlan) -> tuple[str | None, boo
         for path, _ in physical:
             operations = by_path.pop(path, [])
             if operations and interval_ended:
-                return name, False
+                break
             if operations != ["eq"]:
                 interval_ended = True
-        return name, not by_path
-    return None, False
+        else:
+            if not by_path:
+                return name, True
+    return ordering_index, False
 
 
 def compile_rows(query: ir.Query, projection: ProjectionPlan, *, as_of: str,

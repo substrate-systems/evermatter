@@ -40,5 +40,6 @@
 
 ## 5. Delivery
 
-- [ ] 5.1 Run the scoped suites while building and the full corpus before review. Deliver in one PR with an independent review.
+- [x] 5.1 Run the scoped suites while building and the full corpus before review. Deliver in one PR with an independent review.
+  - Evidence: PR #3072 merged as 12111f8c18 after an independent approval (comment 7089631379) and complete required CI (run 45096330032). Release v0.201.0 contains the merge.
 - [ ] 5.2 After release, run the acceptance check on the installed personal service from a fresh session.
