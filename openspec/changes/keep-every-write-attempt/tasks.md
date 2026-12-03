@@ -41,6 +41,8 @@
 - [x] 5.1 Move the body of `exact_commit_evidence` into one `LeaseManager` method, and call it from the invocation and from the sweep.
 - [ ] 5.2 Run the sweep at start and on a 30 s timer in the serving process, and once at start in a writer process when no serving process runs. Skip intake-namespace claims and claims that an open receipt or a `redeeming` row names. For each claim, write the row, apply `_abandon_if_dead`'s transition, then clear the claim's arguments and links.
 - [ ] 5.3 Implement the target check per effect kind, with the sweep window. An inferred `applied` keeps the arguments; only verified commit evidence clears them.
+  - Partly done. `update` and `append` are built: a Records or Planning row that holds every sent value is inferred `applied` with its arguments (`write_intake_target.check`; `tests/test_write_intake_sweep.py`), and only verified commit evidence writes `applied` with no arguments.
+  - The `create` case stays open. None of the seven create custodies (`remember`, `capture_source`, `preserve_evidence`, `preserve_artifacts`, `record_memory` and `plan_memory` `create`, `connect_memory` `create-entity`) declares a target reader (`profile` and `values`), so no read can prove that a create's target is missing. Until a create custody declares one, a create ends outcome unknown and the sweep window has no use. A missed `committed: false` costs the owner one settlement; a wrong one would invite a second write.
 - [ ] 5.4 Record the redeem phase on `redeeming` rows and resolve dead redeems by phase and claim.
 
 ## 6. Redeem, settlement and dismissal

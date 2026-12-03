@@ -27,6 +27,8 @@ from test_write_intake import (
     _status_call,
     _wait_for_state,
 )
+from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
+from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
 
 from exomem import write_intake, write_intake_kept, write_intake_sweep, writer_lease
 
