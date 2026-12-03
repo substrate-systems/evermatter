@@ -75,7 +75,7 @@ def validated_lineage(metadata, check: Callable[[], None] = lambda: None):
 
 
 def _validate(conn: sqlite3.Connection, raw_check: Callable[[], None], *,
-              version: int | None = None, read_only: bool = False) -> dict[str, str]:
+              version: int | None = None) -> dict[str, str]:
     """The copy's ``store_meta``, once its bytes, head and lineage check out at ``version``.
 
     ``version`` is the current schema unless ``migrate_copy`` checks an earlier copy first.
@@ -97,8 +97,7 @@ def _validate(conn: sqlite3.Connection, raw_check: Callable[[], None], *,
         check()
         # Standalone copies bind persisted index operands to their own metadata file.
         register_native_operands(conn, databases={FileRole.STORE: "main"})
-        journal_mode = "PRAGMA journal_mode" if read_only else "PRAGMA journal_mode=DELETE"
-        if conn.execute(journal_mode).fetchone() != ("delete",):
+        if conn.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):
             raise ValueError("standalone journaling unavailable")
         check()
         if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
@@ -477,6 +476,8 @@ def _staged_copy(
                         raise existing.error
                 owns_companions = route is None
                 check()
+                validated = None
+                validated_digest = None
                 with ExitStack() as sql:
                     if route is not None:
                         if os.name == "nt":
@@ -501,32 +502,30 @@ def _staged_copy(
                         check()
                         if route is not None:
                             require_stage()
-                            # The disposable stage needs no journal name while the replica is copied.
-                            if destination.execute("PRAGMA journal_mode=OFF").fetchone() != ("off",):
+                            # Rollback stays in memory so allocation introduces only one private name.
+                            if destination.execute("PRAGMA main.journal_mode=MEMORY").fetchone() != ("memory",):
                                 raise connection.CollectionStoreError(
                                     "COLLECTION_SNAPSHOT_INVALID", "replica staging requires a companion-free copy",
                                 )
                         fill(destination, check, paced_check)
                         check()
-                        if route is None:
-                            with connection.checked_sql(destination, paced_check):
-                                version = schema.schema_version(destination) if preserve_schema else None
-                                metadata = _validate(destination, check, version=version)
-                    validated = None
-                    if route is not None:
-                        require_stage()
-                        # The writer close can update timestamps. Validate the settled file without a writer.
-                        validated = owned_file.version()
-                        if validated.size == 0:
-                            raise held_fs.HeldFsError("IDENTITY_CHANGED", "replica stage is empty")
-                        with closing(sqlite3.connect(
-                            f"{path.as_uri()}?mode=ro&immutable=1", uri=True,
-                            isolation_level=None, timeout=_BUSY_TIMEOUT_MS / 1000,
-                        )) as reader, connection.checked_sql(reader, paced_check):
+                        if route is not None:
+                            # Restore the portable on-disk mode before sampling the bytes to validate.
+                            if destination.execute("PRAGMA main.journal_mode=DELETE").fetchone() != ("delete",):
+                                raise connection.CollectionStoreError(
+                                    "COLLECTION_SNAPSHOT_INVALID", "standalone journaling unavailable",
+                                )
+                            validated = owned_file.version()
+                            if validated.size == 0:
+                                raise held_fs.HeldFsError("IDENTITY_CHANGED", "replica stage is empty")
+                        with connection.checked_sql(destination, paced_check):
+                            version = schema.schema_version(destination) if preserve_schema else None
+                            metadata = _validate(destination, check, version=version)
+                        if validated is not None:
                             require_stage()
-                            metadata = _validate(reader, check, read_only=True)
-                        if owned_file.version() != validated:
-                            raise held_fs.HeldFsError("IDENTITY_CHANGED", "replica stage changed during validation")
+                            validated_digest = _file_sha256(owned_file.descriptor, paced_check)
+                            if owned_file.version() != validated:
+                                raise held_fs.HeldFsError("IDENTITY_CHANGED", "replica stage changed during validation")
                 check()
                 if route is not None:
                     require_stage()
@@ -540,17 +539,23 @@ def _staged_copy(
                         raise connection.CollectionStoreError(
                             "COLLECTION_SNAPSHOT_INVALID", "snapshot file identity changed"
                         )
-                    if validated is not None and file.version() != validated:
-                        raise held_fs.HeldFsError("IDENTITY_CHANGED", "validated replica stage changed")
                     descriptor = file.descriptor
-                    digest = _file_sha256(descriptor, paced_check)
+                    settled = file.version() if validated is not None else None
+                    if settled is None:
+                        digest = _file_sha256(descriptor, paced_check)
+                    else:
+                        assert validated_digest is not None
+                        digest = validated_digest
+                        # The SQLite writer can update timestamps when it closes on Windows.
+                        if settled != validated and _file_sha256(descriptor, paced_check) != digest:
+                            raise held_fs.HeldFsError("IDENTITY_CHANGED", "validated replica stage changed")
                     size = os.fstat(descriptor).st_size
                     check()
                     os.fsync(descriptor)
                 check()
                 if route is not None:
                     require_stage()
-                    if owned_file.version() != validated:
+                    if owned_file.version() != settled:
                         raise held_fs.HeldFsError("IDENTITY_CHANGED", "validated replica stage changed")
                 cleanup_digest = digest
                 yield SnapshotArtifact(

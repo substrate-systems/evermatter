@@ -1860,9 +1860,10 @@ still runs the existing replica verification and write fence. Verification
 does not start a new staged copy during that pause. The publisher builds one
 copy under the v2 intent after the pause. It checks the recorded workspace
 before allocating the file and advances the generation while registering its
-identity. SQLite fills the disposable file without creating journal names.
-After the writer closes, the publisher validates the settled file read-only.
-It checks the held file version through validation, hashing, and flush.
+identity. SQLite fills the disposable file under the existing exclusive custody
+contract. It keeps rollback in memory while filling and restores standalone
+journaling before it validates through the same connection. The publisher
+checks the held file version through validation, hashing, and flush.
 Existing readers can recover the v2 intent. Adopt-local cleanup keeps a
 workspace that differs from the recorded identity. The orderly drain retains
 its existing exclusion. An external sidecar keeps its domain lock and held
