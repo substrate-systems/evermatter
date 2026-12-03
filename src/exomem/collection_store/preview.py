@@ -732,17 +732,8 @@ def bind_row(
     store, a collection the store does not own, or one the binder cannot read by key. `stale_ok`
     binds an id whose version has moved on, for a reader that guards no write.
     """
-    binding = _BOUND.get()
-    if binding is None or binding[0] != Path(vault_root).resolve():
-        return None
-    writer = binding[1]
-    prove = _prover(vault_root, writer, binding)
-    if binding[2]:
-        # The route check of every row save on a production session (`_dispatch_arguments`).
-        from .capability import require_records_summary_route
-
-        require_records_summary_route(vault_root, writer, "query", {"collection": collection}, prove=prove)
-    if prove().marker is not None and selected_writer(vault_root, collection, prove=prove) is None:
+    writer = _row_reader(vault_root, collection)
+    if writer is None:
         return None
     from .. import collection_refs
     from .row_binding import readable_matches
@@ -754,6 +745,34 @@ def bind_row(
     if found is None:
         return None
     return collection_refs.bound_row(item_id, *found, profile=profile, stale_ok=stale_ok)
+
+
+def _row_reader(vault_root: Path, collection: str):
+    """The writer that may answer a point read of this collection."""
+    binding = _BOUND.get()
+    if binding is None or binding[0] != Path(vault_root).resolve():
+        return None
+    writer = binding[1]
+    prove = _prover(vault_root, writer, binding)
+    _dispatch_arguments(vault_root, binding, "query", {"collection": collection}, prove)
+    if prove().marker is not None and selected_writer(vault_root, collection, prove=prove) is None:
+        return None
+    return writer
+
+
+def read_keyed_row(vault_root: Path, collection: str, item_key: str, *, profile: str, columns: list[str] | None):
+    """Read an exact canonical key under its profile's release rules.
+
+    Whether the store answered, and its readable row if present. File or derived rows still use their query.
+    """
+    from . import ownership
+    from .row_binding import read_keyed_row as read
+
+    writer = _row_reader(vault_root, collection)
+    if writer is None:
+        return False, None
+    with ownership.read_scope(vault_root, finalize=True), writer.read_snapshot():
+        return read(writer, collection, item_key, profile=profile, columns=columns)
 
 
 def dispatch(

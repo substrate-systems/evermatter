@@ -1963,6 +1963,29 @@ def query_collection(
                                       late_link_projection=late_link_projection, **kwargs)[0]
 
 
+def project_keyed_row(writer, manifest, row, columns):
+    """Apply the ordinary link, child, and column projection to one admitted store row."""
+    from .collection_store.row_labels import RowLabels
+
+    operation = writer._operation
+    links = _LinkProjector.create(
+        writer.root, manifest, policy=operation.policy, cold_index="unless_corpus_coming",
+        authorize_path=operation.allows_file, authorize_paths=operation.allows_files,
+        row_label=RowLabels(writer),
+    )
+    links.prime((row,))
+    values = record_formats._safe_presentation_values(  # noqa: SLF001 - same child projection as the flat query
+        row, manifest, links.project_presentation_value,
+    )
+    result = query_data.evaluate_rows(
+        [values], path=manifest.storage.source, format=manifest.storage.strategy,
+        columns=columns, limit=1, project_values=links,
+    )
+    if not result.rows:
+        raise collections.CollectionError("RECORD_RESPONSE_TOO_LARGE", "first result row exceeds the response cap")
+    return result.rows[0]
+
+
 def query_collection_and_links(
     vault_root: Path,
     collection: str | Path | collections.CollectionManifest,

@@ -136,9 +136,15 @@ def find_row(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[
     if custody.profile is None:
         return None
     named = dict(zip((path[0] for path in custody.target), custody.target_values(leaf), strict=True))
-    collection, is_row = named.get("collection"), _row_matcher(named, custody.profile)
-    if not isinstance(collection, str) or is_row is None:
+    collection = named.get("collection")
+    kind, value = _named_row(named, custody.profile)
+    if not isinstance(collection, str) or kind is None:
         return None
+    answered, row = _store_row(vault_root, collection, kind, value, custody.profile, columns)
+    if answered:
+        return row
+    is_row = _row_matcher(named, custody.profile)
+    assert is_row is not None
     column = collection_profiles.profile_for(custody.profile).item_id_property
     query = _query(vault_root, custody.profile)
     projection = None if columns is None else list(dict.fromkeys((column, *columns)))
@@ -164,6 +170,43 @@ def find_row(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[
                 return found
             break
     raise OpError("ITEM_SCAN_INCOMPLETE", "Evermatter could not finish reading the target row.")
+
+
+def _store_row(vault_root, collection, kind, value, profile, columns):
+    """Use a store point read only when the served collection owns this target."""
+    from . import request_budget
+    from .collection_store import ownership, preview, runtime
+
+    if preview.bound_writer(vault_root) is None:
+        # A file collection does not need to borrow the writer or wait for it to open.
+        if collection_refs.names_a_manifest(collection.strip()):
+            if ownership.current(vault_root).selected(vault_root, collection) is None:
+                return False, None
+        elif not runtime.writer_admitted(vault_root):
+            return False, None
+
+    def read():
+        writer = preview.bound_writer(vault_root)
+        if writer is None:
+            return False, None
+        with writer.read_snapshot():
+            selector = collection_refs.resolve_collection(vault_root, collection, profile=profile)
+            key = value
+            if kind == "item_id":
+                try:
+                    bound = preview.bind_row(vault_root, selector, value, profile=profile, stale_ok=True)
+                except OpError as error:
+                    if error.code == collection_refs.ROW_NOT_FOUND:
+                        return True, None
+                    raise
+                if bound is None:
+                    return False, None
+                key = bound["item_key"]
+            return preview.read_keyed_row(vault_root, selector, key, profile=profile, columns=columns)
+
+    answer = runtime.read_served(vault_root, read)
+    request_budget.checkpoint()
+    return answer
 
 
 def _query(vault_root: Any, profile: str) -> Callable[..., Mapping[str, Any]]:

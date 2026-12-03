@@ -7,6 +7,9 @@ import sqlite3
 
 import pytest
 from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item, setup_ledger_collection
+from test_collection_store_writer import CID, KEY, OTHER, create, manifest_path
+from test_collection_store_writer import store as store  # noqa: F401 - the fixture, by name
+from test_governance_egress import _external
 from test_observe_memory import PAGE, _page_hash, _page_source, _write_page
 from test_records_bulk_upsert import EVIDENCE, _evidence, _hash
 from test_replace import _compact_content, _make_insight
@@ -15,13 +18,47 @@ from test_write_intake_redeem import _redeem
 from test_write_intake_supersede import _kept_rows
 from test_write_no_loss import _command, _mcp, _mcp_call
 
-from exomem import add, observe_memory, semantic_index, source_corrections, write_intake
+from exomem import (
+    add,
+    collection_refs,
+    commands,
+    observe_memory,
+    record_memory,
+    semantic_index,
+    source_corrections,
+    write_intake,
+    write_intake_guard,
+    write_intake_target,
+)
 from exomem.cli_ops import OpError
+from exomem.collection_store.preview import preview_store
+from exomem.governance.principal import local_owner_principal, request_scope
 
 
 def _retained(vault) -> tuple:
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         return conn.execute("SELECT state, attempt_count, resolved_guard FROM intake").fetchone()
+
+
+@pytest.mark.parametrize("reader", [local_owner_principal(surface="mcp"), _external()], ids=["owner", "external"])
+def test_a_kept_store_row_guard_binds_the_key_past_the_scan_limit(store, monkeypatch, reader):
+    create(store)
+    store.append_record(CID, item={"title": "First", "count": 2}, item_key=KEY, why="capture")
+    store.append_record(CID, item={"title": "Second", "count": 4}, item_key=OTHER, why="capture")
+    leaf = {"action": "update", "collection": manifest_path(), "item_key": KEY,
+            "changes": {"count": 5}, "why": "Correct the count"}
+    custody = commands.save_custody(_command("record_memory"), leaf)
+    with preview_store(store.root, store.handle), request_scope(reader):
+        [current] = record_memory.record_memory(store.root, "query", collection=manifest_path(), item_key=KEY)["rows"]
+        # A collection larger than the permitted scan would lose even a match on its first page.
+        monkeypatch.setattr(collection_refs, "_SCAN_LIMIT", 1)
+        monkeypatch.setattr(collection_refs, "_MAX_SCAN_PAGES", 1)
+        guard = write_intake_guard.recorded(store.root, custody, leaf)
+        found = write_intake_target.find_row(store.root, custody, leaf, ["count"])
+
+    assert guard == {"item_id": current["id"]}
+    assert collection_refs.row_id("records", found) == current["id"]
+    assert found["count"] == current["count"] == 2
 
 
 @pytest.mark.parametrize("changed_parent", [False, True])
