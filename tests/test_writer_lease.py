@@ -6058,8 +6058,9 @@ def test_startup_sweep_upgrades_a_released_store_once(tmp_path: Path) -> None:
     with sqlite3.connect(database) as conn:
         migrated = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'mutations'").fetchone()
         assert conn.execute(
-            "SELECT refusal_scope, refusal_receipt FROM mutations WHERE key = 'dead:legacy'"
-        ).fetchone() == (None, None)
+            "SELECT refusal_scope, refusal_receipt, arguments, receipt_root "
+            "FROM mutations WHERE key = 'dead:legacy'"
+        ).fetchone() == (None, None, None, None)
     assert _row_state(database, "dead:legacy")[0] == "completed"
 
     IdempotencyStore(database)

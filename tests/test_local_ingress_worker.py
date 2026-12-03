@@ -1298,7 +1298,14 @@ async def test_exact_receipt_traces_final_authority_with_request_workers_exhaust
     from _public_call import public_call
     from anyio import to_thread
 
-    from exomem import auth_sessions, call_ledger, metrics, write_intake, writer_lease
+    from exomem import (
+        auth_sessions,
+        call_ledger,
+        metrics,
+        write_intake,
+        write_intake_notice,
+        writer_lease,
+    )
     from exomem.governance.authorization_transport import submit_exact_observation
 
     identifier = "c" * 32
@@ -1326,6 +1333,7 @@ async def test_exact_receipt_traces_final_authority_with_request_workers_exhaust
         return login_state(who, require_owner=require_owner)
 
     def read_receipt(_command, vault, *, ref, **_kwargs):
+        assert write_intake.drainer_for(vault) is not None
         caller = principal_module.effective_principal()
         with write_intake._write(vault, create=True) as database:
             database.execute(
@@ -1350,6 +1358,7 @@ async def test_exact_receipt_traces_final_authority_with_request_workers_exhaust
     monkeypatch.setattr(write_intake, "authoritative_reference_request", occupy_workers_after_authentication)
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", issuer)
     monkeypatch.setattr(writer_lease, "invoke_command", read_receipt)
+    monkeypatch.setattr(write_intake_notice, "save_notice", lambda *_args: "One unresolved save")
     monkeypatch.setattr(call_ledger, "record_call", observe_ledger)
     monkeypatch.setattr(metrics, "inc_counter", observe_counter)
     name, arguments = public_call("review_memory", {"mode": "queued-write", "ref": ref})
@@ -1379,6 +1388,7 @@ async def test_exact_receipt_traces_final_authority_with_request_workers_exhaust
 
     assert response.status_code == 200, response.text
     result = response.json()["result"]["structuredContent"]
+    assert "save_notice" not in result
     if withhold:
         assert result["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
         assert ref not in response.text

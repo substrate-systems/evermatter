@@ -720,8 +720,12 @@ def _prover(vault_root: Path, writer, binding):
     return prove
 
 
-def bind_row(vault_root: Path, collection: str, item_id: str, *, stale_ok: bool = False) -> dict[str, str] | None:
-    """The `item_key` and guards a Records row id stands for, bound by one key-and-version read.
+def bind_row(
+    vault_root: Path, collection: str, item_id: str, *, stale_ok: bool = False,
+    profile: str = "records",
+) -> dict[str, str] | None:
+    """The `item_key` and guards a row id of `profile` stands for, bound by one key-and-version
+    read.
 
     It enters as a query of the collection would, so an absent or withheld collection or row
     refuses alike. None where the generic scan of the leaf's own query must answer: no served
@@ -734,6 +738,7 @@ def bind_row(vault_root: Path, collection: str, item_id: str, *, stale_ok: bool 
     writer = binding[1]
     prove = _prover(vault_root, writer, binding)
     if binding[2]:
+        # The route check of every row save on a production session (`_dispatch_arguments`).
         from .capability import require_records_summary_route
 
         require_records_summary_route(vault_root, writer, "query", {"collection": collection}, prove=prove)
@@ -743,10 +748,12 @@ def bind_row(vault_root: Path, collection: str, item_id: str, *, stale_ok: bool 
     from .row_binding import readable_matches
 
     writer._require_operation_context()
-    writer._facade_profile = "records"
-    with writer.read_collection(collection, facade_profile="records") as manifest:
+    writer._facade_profile = profile
+    with writer.read_collection(collection, facade_profile=profile) as manifest:
         found = readable_matches(writer, manifest, collection_refs.id_head(item_id))
-    return None if found is None else collection_refs.bound_row(item_id, *found, profile="records", stale_ok=stale_ok)
+    if found is None:
+        return None
+    return collection_refs.bound_row(item_id, *found, profile=profile, stale_ok=stale_ok)
 
 
 def dispatch(

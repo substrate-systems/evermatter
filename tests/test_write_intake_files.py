@@ -1,0 +1,313 @@
+"""A kept save keeps the files it staged, and a redeem in a later session saves them.
+
+OpenSpec keep-every-write-attempt, design decision 13 (task 7.2).
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import sqlite3
+import time
+import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+from test_write_intake import _Hold, _send
+from test_write_intake import (
+    _short_intake_wait as _short_intake_wait,  # noqa: F401 - the autouse fixture
+)
+from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
+from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
+from test_write_no_loss import _command
+
+from exomem import (
+    agent_refusal,
+    cli_ops,
+    evidence_reuse,
+    held_uploads,
+    local_ingress,
+    private_state,
+    upload_handoff,
+    write_intake,
+    write_intake_kept,
+    write_intake_pins,
+    write_intake_sweep,
+)
+from exomem.cli_ops import OpError
+from exomem.governance.principal import local_owner_principal
+
+#: A file's bytes; the store keeps any content type.
+_PHOTO = b"\x89PNG\r\n\x1a\n" + b"appointment card" * 64
+
+
+@contextmanager
+def _local_session(session_id: str) -> Iterator[None]:
+    """A verified local client session, as `LocalIngressMiddleware` binds one per request."""
+    bearer = f"exo_s1.synthetic-{session_id}"
+    grant = local_ingress.LocalGrant(
+        bearer=bearer,
+        access_token=local_ingress.LocalIngressAccessToken(
+            token=bearer, client_id="home", scopes=list(local_ingress.LOCAL_SCOPES),
+            expires_at=None,
+        ),
+        client_id="home",
+        session_id=session_id,
+    )
+    token = local_ingress._GRANT.set(grant)  # noqa: SLF001
+    try:
+        yield
+    finally:
+        local_ingress._GRANT.reset(token)  # noqa: SLF001
+
+
+def _held_photo(vault: Path, *, status: str | None = None) -> dict:
+    return held_uploads.hold(
+        vault, io.BytesIO(_PHOTO), lane="evidence", filename="card.png", content_type="image/png",
+        max_bytes=1024 * 1024, status=status,
+    )
+
+
+#: The owner as a client without a signed login: the holds bind to the local session alone.
+_OWNER = local_owner_principal(surface="mcp")
+
+
+def _evidence(vault: Path, handle: dict) -> dict:
+    sent = {"scope": "Clinic", "category": "Appointments", "files": [handle]}
+    return _send(_command("preserve_artifacts"), vault, sent, principal=_OWNER)
+
+
+def _kept_evidence_save(vault: Path, holder, monkeypatch, handle: dict) -> str:
+    """An Evidence save of `handle` that stages the file and then meets a busy boundary."""
+    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    with _Hold(holder, vault), pytest.raises(OpError) as busy:
+        _evidence(vault, handle)
+    assert busy.value.code == "MUTATION_BUSY"
+    return busy.value.kept["ref"]
+
+
+def _kept_row(vault: Path, ref: str) -> sqlite3.Row:
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.row_factory = sqlite3.Row
+        return conn.execute(
+            "SELECT state, arguments, pinned_bytes FROM intake WHERE id = ?",
+            (ref.removeprefix(write_intake.REF_PREFIX),),
+        ).fetchone()
+
+
+def _pinned_files(vault: Path) -> list[Path]:
+    return sorted(write_intake_pins._store(vault).glob("*.bin"))  # noqa: SLF001
+
+
+def test_a_failed_file_save_keeps_its_held_file_for_a_redeem_from_a_later_session(
+    vault: Path, managers, drainer, monkeypatch
+) -> None:
+    """Defect: a kept file save held only the upload's handle, which expires with its session's
+    hold; the save could never be sent again with its file."""
+    _writer, holder = managers
+    with _local_session("session-a"):
+        handle = _held_photo(vault)["file"]
+        ref = _kept_evidence_save(vault, holder, monkeypatch, handle)
+
+    row = _kept_row(vault, ref)
+    stored_file = json.loads(row["arguments"])["files"][0]
+    assert stored_file["download_url"].startswith(write_intake_pins.SCHEME)
+    assert row["pinned_bytes"] == len(_PHOTO)
+
+    # The session that held the file is gone, and so would be its hold.
+    later = time.time() + held_uploads.HOLD_TTL_SECONDS + 1
+    monkeypatch.setattr(held_uploads, "_now", lambda: later)
+    with _local_session("session-b"):
+        redeem = {"ref": ref, "action": "redeem-save"}
+        saved = _send(_command("triage_memory"), vault, redeem, principal=_OWNER)
+
+    assert saved["redeemed"] == {"ref": ref, "state": "applied"}
+    stored = saved["files"][0]
+    assert stored["state"] == "stored"
+    assert (vault / stored["stored_path"]).read_bytes() == _PHOTO
+    assert _pinned_files(vault) == []
+    assert _kept_row(vault, ref)["pinned_bytes"] == 0
+
+
+def test_dismissing_a_kept_file_save_releases_its_file(vault: Path, managers, monkeypatch) -> None:
+    """Defect: a dismissed save's pinned file would stay on disk, counted by no cap, for good."""
+    _writer, holder = managers
+    with _local_session("session-a"):
+        ref = _kept_evidence_save(vault, holder, monkeypatch, _held_photo(vault)["file"])
+    assert len(_pinned_files(vault)) == 1
+
+    write_intake.dismiss(vault, ref)
+
+    assert _pinned_files(vault) == []
+
+
+def test_a_kept_file_from_an_upload_ticket_says_so_on_its_status(
+    vault: Path, managers, monkeypatch
+) -> None:
+    """Defect: the upload's status showed a hold that would expire, though the file was kept."""
+    _writer, holder = managers
+    name = "upload-" + "a" * 16
+    store = private_state.store(vault, upload_handoff.STATUS_STORE_DIRNAME)
+    private_state.write_record(store, name, {
+        "state": "held", "binding": "mcp-local:session-a", "expires": time.time() + 3600,
+        "hold_expires": time.time() + held_uploads.HOLD_TTL_SECONDS,
+    }, temp_suffix=".part")
+    with _local_session("session-a"):
+        handle = _held_photo(vault, status=name)["file"]
+        ref = _kept_evidence_save(vault, holder, monkeypatch, handle)
+
+    record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
+    assert (record["state"], record["kept_as"]) == ("kept", ref)
+    assert "hold_expires" not in record
+
+
+def test_a_call_that_names_a_kept_file_cannot_use_it(vault: Path, managers, monkeypatch) -> None:
+    """Defect: a pinned handle would let any call read a kept save's file, past its row's scope."""
+    _writer, holder = managers
+    with _local_session("session-a"):
+        ref = _kept_evidence_save(vault, holder, monkeypatch, _held_photo(vault)["file"])
+    handle = json.loads(_kept_row(vault, ref)["arguments"])["files"][0]
+
+    with _local_session("session-a"):
+        answered = _evidence(vault, handle)
+
+    assert answered["files"][0]["code"] == "KEPT_FILE_UNAVAILABLE"
+    assert len(_pinned_files(vault)) == 1
+
+
+def test_a_plain_retry_of_a_refused_file_save_lands_and_closes_its_kept_row(
+    vault: Path, managers, monkeypatch
+) -> None:
+    """Defect: keeping the file spent the upload's hold, so the retry that the busy reply advises
+    failed, and a retry that landed left its kept row open, holding a second copy of the file."""
+    _writer, holder = managers
+    with _local_session("session-a"):
+        handle = _held_photo(vault)["file"]
+        ref = _kept_evidence_save(vault, holder, monkeypatch, handle)
+        saved = _evidence(vault, handle)
+
+    assert saved["files"][0]["state"] == "stored"
+    assert _kept_row(vault, ref)["state"] == "applied"
+    assert _pinned_files(vault) == []
+
+
+def test_a_kept_zip_sent_as_members_is_redeemed_as_members(
+    vault: Path, managers, monkeypatch
+) -> None:
+    """Defect: the redeem refused the kept zip: only a held upload may be kept as members."""
+    _writer, holder = managers
+    export = io.BytesIO()
+    with zipfile.ZipFile(export, "w") as archive:
+        archive.writestr("samples/one.json", '{"day": 1}')
+    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    with _local_session("session-a"):
+        handle = held_uploads.hold(
+            vault, io.BytesIO(export.getvalue()), lane="evidence", filename="export.zip",
+            content_type="application/zip", max_bytes=1024 * 1024,
+        )["file"]
+        sent = {
+            "scope": "Clinic", "category": "Appointments", "files": [handle], "archive": "members",
+        }
+        with _Hold(holder, vault), pytest.raises(OpError) as busy:
+            _send(_command("preserve_artifacts"), vault, sent, principal=_OWNER)
+
+    redeem = {"ref": busy.value.kept["ref"], "action": "redeem-save"}
+    saved = _send(_command("triage_memory"), vault, redeem, principal=_OWNER)
+
+    assert saved["files"][0]["state"] == "stored", saved
+    assert _pinned_files(vault) == []
+
+
+def test_a_capture_busy_after_some_files_keeps_the_rest_and_its_redeem_sends_only_them(
+    vault: Path, managers, monkeypatch
+) -> None:
+    """Defect: a busy capture that stored some files kept nothing, and a resend of their spent
+    handles failed; the reply also said nothing of the files that were saved."""
+    found = evidence_reuse.reuse
+    looked = []
+
+    def store_busy_at_the_third_file(*args, **kwargs):
+        looked.append(kwargs["sha256"])
+        if len(looked) == 3:
+            raise OpError("COLLECTION_STORE_BUSY", "collection store handoff is in progress",
+                          details={"status": "retryable", "committed": False})
+        return found(*args, **kwargs)
+
+    monkeypatch.setattr(evidence_reuse, "reuse", store_busy_at_the_third_file)
+    files = []
+    with _local_session("session-a"):
+        for number in range(3):
+            files.append(held_uploads.hold(
+                vault, io.BytesIO(_PHOTO + bytes([number])), lane="evidence",
+                filename=f"card-{number}.png", content_type="image/png", max_bytes=1024 * 1024,
+            )["file"])
+        sent = {"scope": "Clinic", "category": "Appointments", "files": files}
+        with pytest.raises(OpError) as busy:
+            _send(_command("preserve_artifacts"), vault, sent, principal=_OWNER)
+    ref = busy.value.kept["ref"]
+    reply = agent_refusal.reply(
+        cli_ops.public_refusal(busy.value), busy.value, command="preserve_artifacts", called=sent,
+        parameters=(), write=True, full=False, envelope={},
+    )["error"]
+    assert reply["message"].startswith("Partly saved: 2 of 3 files are saved.")
+    assert f"The other files are kept as {ref}." in reply["message"]
+
+    monkeypatch.setattr(evidence_reuse, "reuse", found)
+    redeem = {"ref": ref, "action": "redeem-save"}
+    saved = _send(_command("triage_memory"), vault, redeem, principal=_OWNER)
+
+    assert [file["state"] for file in saved["files"]] == ["stored"]
+    assert (vault / saved["files"][0]["stored_path"]).read_bytes() == _PHOTO + bytes([2])
+    assert [(vault / file["path"]).read_bytes() for file in saved["saved_before"]] == [
+        _PHOTO + bytes([0]), _PHOTO + bytes([1]),
+    ]
+
+
+def _after_the_grace(monkeypatch) -> None:
+    later = time.time() + write_intake_kept.GRACE_SECONDS + 1
+    monkeypatch.setattr(write_intake_kept, "_now", lambda: later)
+
+
+def test_a_kept_link_never_fetched_goes_at_the_grace_end_and_its_redeem_asks_for_the_file(
+    vault: Path, managers, monkeypatch
+) -> None:
+    """Defect: a kept row held a signed link for good, and its redeem fetched it long after the
+    link had expired."""
+    link = {"file_id": "att-1", "download_url": "https://files.invalid/card.png?signature=s1",
+            "file_name": "card.png"}
+    # Refused before anything is fetched: the archive form is not one the call takes.
+    sent = {"scope": "Clinic", "category": "Appointments", "files": [link], "archive": "tar"}
+    with pytest.raises(OpError) as refused:
+        _send(_command("preserve_artifacts"), vault, sent, principal=_OWNER)
+    ref = refused.value.kept["ref"]
+    write_intake_sweep.sweep(vault)
+    assert "files.invalid" in _kept_row(vault, ref)["arguments"]
+
+    _after_the_grace(monkeypatch)
+    write_intake_sweep.sweep(vault)
+    redeem = {"ref": ref, "action": "redeem-save", "overrides": {"archive": None}}
+    with pytest.raises(OpError) as asked:
+        _send(_command("triage_memory"), vault, redeem, principal=_OWNER)
+
+    assert "files.invalid" not in _kept_row(vault, ref)["arguments"]
+    assert asked.value.code == "KEPT_FILE_LINK_DROPPED"
+    assert "card.png" in asked.value.message
+    assert _kept_row(vault, ref)["state"] == "kept"
+
+
+def test_a_kept_file_that_was_staged_stays_pinned_past_the_grace_end(
+    vault: Path, managers, monkeypatch
+) -> None:
+    """Defect: the grace-end drop would take a staged file's handle with the links."""
+    _writer, holder = managers
+    with _local_session("session-a"):
+        ref = _kept_evidence_save(vault, holder, monkeypatch, _held_photo(vault)["file"])
+    before = _kept_row(vault, ref)["arguments"]
+
+    _after_the_grace(monkeypatch)
+    write_intake_sweep.sweep(vault)
+
+    assert _kept_row(vault, ref)["arguments"] == before
+    assert len(_pinned_files(vault)) == 1

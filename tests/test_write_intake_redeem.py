@@ -1,0 +1,489 @@
+"""A kept save is sent again once, with the agent's corrections, and its outcome ends its own row.
+
+Redeem is `manage_memory` operation `review.redeem_save` (OpenSpec keep-every-write-attempt,
+task 6.1).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from textwrap import dedent
+
+import pytest
+from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item, setup_ledger_collection
+from test_write_intake import _Hold, _remember_kwargs, _send
+from test_write_intake import (
+    _short_intake_wait as _short_intake_wait,  # noqa: F401 - the autouse fixture
+)
+from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
+from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
+from test_write_no_loss import _command, _mcp, _mcp_call
+
+from exomem import (
+    collection_refs,
+    write_intake,
+    write_intake_access,
+    write_intake_redeem,
+    write_intake_sweep,
+    write_intake_target,
+    writer_lease,
+)
+from exomem import write_intake_kept as kept
+from exomem.cli_ops import OpError
+from exomem.governance.principal import local_owner_principal
+
+
+def _rows(vault: Path) -> list[tuple]:
+    """Every intake row: its state, attempts and whether it still holds its arguments."""
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        return conn.execute(
+            "SELECT state, attempt_count, arguments IS NOT NULL FROM intake ORDER BY seq"
+        ).fetchall()
+
+
+def _ledger_entries(vault: Path) -> list[Path]:
+    return sorted((vault / LEDGER_COLLECTION_PATH).parent.glob("Entries/*.md"))
+
+
+def _kept_record(vault: Path, monkeypatch) -> tuple[object, str]:
+    """An `add_record` call refused for an unknown option, kept in the form its caller sent."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    sent = {
+        "collection": LEDGER_COLLECTION_PATH,
+        "item": ledger_item(),
+        "why": "record a published entry",
+        "options": {"colour": "green"},
+    }
+    return mcp, _mcp_call(mcp, "add_record", sent)["error"]["kept"]["ref"]
+
+
+def _redeem(ref: str, overrides: dict) -> dict:
+    return {"operation": "review.redeem_save", "arguments": {"ref": ref, "overrides": overrides}}
+
+
+def _add_ledger_row(mcp, *, slug="quarterly-note") -> dict:
+    return _mcp_call(mcp, "add_record", {
+        "collection": LEDGER_COLLECTION_PATH, "item": ledger_item(slug=slug), "why": "Log an entry",
+    })
+
+
+def _ledger_edit(record: str, count: int) -> dict:
+    return {
+        "collection": LEDGER_COLLECTION_PATH, "record": record,
+        "changes": {"word_count": count}, "why": "Correct the count",
+    }
+
+
+def _keep_ledger_edit(mcp, record: str) -> str:
+    reply = _mcp_call(mcp, "edit_record", {
+        **_ledger_edit(record, 60), "options": {"colour": "green"},
+    })
+    return reply["error"]["kept"]["ref"]
+
+
+def _ledger_rows(mcp) -> dict:
+    reply = _mcp_call(mcp, "query_records", {"collection": LEDGER_COLLECTION_PATH})
+    return {row["slug"]: row for row in reply["rows"]}
+
+
+@pytest.mark.parametrize("override_version", [False, True])
+def test_a_redeem_cannot_replace_the_newer_values_of_its_kept_record(
+    vault: Path, monkeypatch, override_version: bool,
+) -> None:
+    """The stale refusal must show current values, and an override cannot move its guard."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    added = _add_ledger_row(mcp)
+    ref = _keep_ledger_edit(mcp, added["id"])
+    newer = _mcp_call(mcp, "edit_record", _ledger_edit(added["id"], 50))
+    overrides = {"options": None, **({"record": newer["id"]} if override_version else {})}
+
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))["error"]
+
+    assert error["code"] == "KEPT_SAVE_TARGET_CHANGED"
+    assert error["kept"]["ref"] == ref
+    assert error["kept"]["current_values"] == {"word_count": 50}
+    assert "retry" not in error
+    assert _ledger_rows(mcp)["quarterly-note"]["id"] == newer["id"]
+    assert _rows(vault) == [("kept", 1, 1)]
+
+
+@pytest.mark.parametrize("spell_id_as_json", [False, True])
+def test_a_redeem_applies_an_edit_to_its_unchanged_record(
+    vault: Path, monkeypatch, spell_id_as_json: bool,
+) -> None:
+    """The JSON form of the same version must bind as that version, and either form can land."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    added = _add_ledger_row(mcp)
+    ref = _keep_ledger_edit(mcp, added["id"])
+    overrides = {"options": None}
+    if spell_id_as_json:
+        row = _ledger_rows(mcp)["quarterly-note"]
+        overrides["record"] = json.dumps({
+            "record_id": row["record_id"], collection_refs.ITEM_VERSION_COLUMN: row["item_version"],
+        })
+
+    saved = _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))
+
+    assert saved["redeemed"] == {"ref": ref, "state": "applied"}
+    assert _ledger_rows(mcp)["quarterly-note"]["word_count"] == 60
+    assert _rows(vault) == [("applied", 1, 0)]
+
+
+@pytest.mark.parametrize("read_failed", [False, True])
+def test_a_record_key_redeem_requires_the_version_seen_when_the_edit_was_kept(
+    vault: Path, monkeypatch, read_failed: bool,
+) -> None:
+    """A new id cannot authorize an edit kept without a version or kept on an older version."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    added = _add_ledger_row(mcp)
+    record_key = _ledger_rows(mcp)["quarterly-note"]["record_id"]
+
+    def unreadable(*_args, **_kwargs):
+        raise OSError("the keep-time read failed")
+
+    with monkeypatch.context() as patch:
+        if read_failed:
+            patch.setattr(write_intake_target, "find_row", unreadable)
+        ref = _keep_ledger_edit(mcp, record_key)
+    current = added if read_failed else _mcp_call(mcp, "edit_record", _ledger_edit(added["id"], 50))
+    count = 42 if read_failed else 50
+
+    overrides = {"record": current["id"], "options": None}
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))["error"]
+
+    assert error["code"] == "KEPT_SAVE_TARGET_CHANGED"
+    assert error["kept"]["current_values"] == {"word_count": count}
+    assert _ledger_rows(mcp)["quarterly-note"]["id"] == current["id"]
+    assert _rows(vault) == [("kept", 1, 1)]
+
+
+def test_a_record_key_redeem_only_applies_after_the_caller_supplies_the_recorded_id(
+    vault: Path, monkeypatch,
+) -> None:
+    """The redeem must not upgrade a key to a version on the caller's behalf."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    added = _add_ledger_row(mcp)
+    record_key = _ledger_rows(mcp)["quarterly-note"]["record_id"]
+    ref = _keep_ledger_edit(mcp, record_key)
+
+    refused = _mcp_call(mcp, "manage_memory", _redeem(ref, {"options": None}))
+    assert refused["error"]["kept"]["ref"] == ref
+    assert _ledger_rows(mcp)["quarterly-note"]["id"] == added["id"]
+
+    saved = _mcp_call(mcp, "manage_memory", _redeem(ref, {"record": added["id"], "options": None}))
+
+    assert saved["redeemed"] == {"ref": ref, "state": "applied"}
+    assert _ledger_rows(mcp)["quarterly-note"]["word_count"] == 60
+    assert _rows(vault) == [("applied", 2, 0)]
+
+
+def test_a_redeem_on_another_record_runs_a_new_edit_and_leaves_the_original_kept(
+    vault: Path, monkeypatch,
+) -> None:
+    """Editing a second row must not close the kept edit for the first row."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    first = _add_ledger_row(mcp)
+    second = _add_ledger_row(mcp, slug="another-note")
+    ref = _keep_ledger_edit(mcp, first["id"])
+
+    saved = _mcp_call(mcp, "manage_memory", _redeem(ref, {"record": second["id"], "options": None}))
+
+    assert saved["redeemed"] == {"ref": ref, "state": "kept"}
+    rows = _ledger_rows(mcp)
+    assert rows["quarterly-note"]["id"] == first["id"]
+    assert rows["another-note"]["word_count"] == 60
+    assert _rows(vault) == [("kept", 1, 1)]
+
+
+def test_a_redeem_cannot_choose_another_record_when_the_kept_target_was_unreadable(
+    vault: Path, monkeypatch,
+) -> None:
+    """An unknown old target must not authorize dispatch against an unverified new target."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    first = _add_ledger_row(mcp)
+    second = _add_ledger_row(mcp, slug="another-note")
+    with monkeypatch.context() as patch:
+        patch.setattr(write_intake_target, "key", lambda *_args, **_kwargs: None)
+        ref = _keep_ledger_edit(mcp, first["id"])
+
+    overrides = {"record": second["id"], "options": None}
+    refused = _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))
+
+    assert refused["error"]["kept"]["ref"] == ref
+    rows = _ledger_rows(mcp)
+    assert rows["quarterly-note"]["id"] == first["id"]
+    assert rows["another-note"]["id"] == second["id"]
+    assert _rows(vault) == [("kept", 1, 1)]
+
+
+def test_a_changed_record_redeem_omits_a_value_blocked_by_egress(vault: Path, monkeypatch) -> None:
+    """Current values in the kept attachment must go through the error egress filter."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    original = _add_ledger_row(mcp)
+    sent = _ledger_edit(original["id"], 60)
+    sent["changes"]["exact_text"] = "Corrected description"
+    refused = _mcp_call(mcp, "edit_record", {**sent, "options": {"colour": "green"}})
+    ref = refused["error"]["kept"]["ref"]
+    secret = "Authorization: Bearer " + "T3st" * 8
+    newer = _ledger_edit(original["id"], 50)
+    newer["changes"]["exact_text"] = secret
+    assert _mcp_call(mcp, "edit_record", newer)["outcome"] == "committed"
+
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, {"options": None}))["error"]
+
+    assert error["code"] == "KEPT_SAVE_TARGET_CHANGED"
+    assert error["kept"]["current_values"] == {"word_count": 50}
+    assert error["kept"]["withheld_fields"] == ["exact_text"]
+    assert secret not in json.dumps(error)
+
+
+def test_a_kept_record_redeemed_with_its_fix_is_saved_once_and_closes_its_entry(
+    vault: Path, monkeypatch
+) -> None:
+    """Defect: a kept save had no way back; the agent resent content it may no longer hold."""
+    mcp, ref = _kept_record(vault, monkeypatch)
+
+    first = _mcp_call(mcp, "manage_memory", _redeem(ref, {"options": None}))
+    again = _mcp_call(mcp, "manage_memory", _redeem(ref, {"options": None}))
+
+    assert first["redeemed"] == {"ref": ref, "state": "applied"}
+    assert again["redeemed"] == first["redeemed"]
+    assert len(_ledger_entries(vault)) == 1
+    assert _rows(vault) == [("applied", 1, 0)]
+
+
+def test_a_redeemed_save_gives_its_place_under_the_kept_row_cap_to_the_next_refusal(
+    vault: Path, monkeypatch
+) -> None:
+    """Defect: an applied row held its place in the row cap until it aged out, so once a login had
+    redeemed as many saves as the cap allows, no refused save of its was kept for a week."""
+    monkeypatch.setenv("EXOMEM_KEPT_WRITE_MAX_ROWS", "1")
+    mcp, ref = _kept_record(vault, monkeypatch)
+    assert _mcp_call(mcp, "manage_memory", _redeem(ref, {"options": None}))["redeemed"] == {
+        "ref": ref, "state": "applied"}
+
+    refused = _mcp_call(mcp, "add_record", {
+        "collection": LEDGER_COLLECTION_PATH, "item": ledger_item(), "why": "a second entry",
+        "options": {"colour": "blue"},
+    })["error"]
+
+    assert refused["kept"]["ref"] != ref
+    assert sorted(_rows(vault)) == [("applied", 1, 0), ("kept", 1, 1)]
+
+
+def test_a_redeem_refused_again_returns_the_same_entry_to_kept_with_the_new_refusal(
+    vault: Path,
+    monkeypatch,
+) -> None:
+    """Defect: a refused redeem could leave a second entry for one save, or lose the first."""
+    mcp, ref = _kept_record(vault, monkeypatch)
+
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, {"options": {"shade": "blue"}}))["error"]
+
+    assert "shade" in error["message"]
+    assert error["kept"]["ref"] == ref
+    assert _ledger_entries(vault) == []
+    assert _rows(vault) == [("kept", 2, 1)]
+
+
+def test_a_busy_redeem_is_refused_kept_and_never_queued_then_lands_once(
+    vault: Path, managers, drainer, monkeypatch
+) -> None:
+    """Defect: a busy redeem queued its merged call, a second copy that could write later."""
+    _writer, holder = managers
+    # The merged call never queues, so it waits as an unqueued save does: shorten that wait.
+    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    triage = _command("triage_memory")
+    with pytest.raises((OpError, ValueError)) as refused:
+        _send(
+            _command("remember"),
+            vault,
+            {**_remember_kwargs(vault, 61), "note_type": "no-such-type"},
+        )
+    ref = refused.value.kept["ref"]
+    redeem = {"ref": ref, "action": "redeem-save", "overrides": {"note_type": None}}
+
+    with _Hold(holder, vault), pytest.raises(OpError) as busy:
+        _send(triage, vault, redeem)
+    assert busy.value.code == "MUTATION_BUSY"
+    assert busy.value.kept["ref"] == ref
+    assert _rows(vault) == [("kept", 2, 1)]
+
+    saved = _send(triage, vault, redeem)
+    assert saved["redeemed"] == {"ref": ref, "state": "applied"}
+    assert _rows(vault) == [("applied", 2, 0)]
+
+
+def test_an_entry_whose_outcome_nobody_knows_is_not_sent_again(vault: Path) -> None:
+    """An append that may have landed would land twice; only the owner can settle it."""
+    principal = write_intake.principal_record(local_owner_principal(surface="mcp"))
+    unknown = kept.keep(
+        vault,
+        kept.Attempt(
+            command="remember",
+            arguments=_remember_kwargs(vault, 62),
+            form="leaf",
+            principal=principal,
+            surface=None,
+            scope=write_intake_access.recorded_scope(principal),
+            error_code=kept.OUTCOME_UNKNOWN,
+            error={"code": kept.OUTCOME_UNKNOWN, "message": "the save may have landed"},
+            state=write_intake.FAILED,
+            outcome={"outcome_unknown": True},
+            ending=True,
+        ),
+    )
+
+    with pytest.raises(OpError) as refused:
+        _send(
+            _command("triage_memory"),
+            vault,
+            {"ref": write_intake.ref_for(unknown.intake_id), "action": "redeem-save"},
+        )
+
+    assert refused.value.code == "KEPT_SAVE_NEEDS_OWNER"
+    assert _rows(vault) == [("failed", 1, 1)]
+
+
+_REDEEM_THEN_DIE = dedent(
+    """
+    import os
+    import sys
+    from pathlib import Path
+
+    from exomem import commands, graph_sync, write_intake_redeem, writer_lease
+    from exomem.governance.principal import local_owner_principal, request_scope
+
+    root, cut, ref = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+
+    def die(*_args, **_kwargs):
+        os._exit(70)
+
+    if cut == "before_claim":
+        write_intake_redeem._merged_call = die
+    elif cut == "commit_receipt_written":
+        write_receipt = graph_sync.write_graph_commit_receipt
+        def die_after_the_receipt(vault_root, receipt):
+            write_receipt(vault_root, receipt)
+            die()
+        graph_sync.write_graph_commit_receipt = die_after_the_receipt
+    else:
+        log_phase = writer_lease.log_active_mutation_phase
+        def die_at_the_phase(phase, **fields):
+            log_phase(phase, **fields)
+            if phase == cut:
+                die()
+        writer_lease.log_active_mutation_phase = die_at_the_phase
+    triage = next(command for command in commands.product_commands_for("mcp")
+                  if command.name == "triage_memory")
+    with request_scope(local_owner_principal(surface="mcp")):
+        writer_lease.invoke_command(triage, root, ref=ref, action="redeem-save",
+                                    overrides={"note_type": None})
+    """
+)
+
+
+def _kept_remember(vault: Path, number: int) -> str:
+    """A `remember` refused for an unknown note type, kept; the redeem that fixes it drops it."""
+    with pytest.raises((OpError, ValueError)) as refused:
+        _send(_command("remember"), vault,
+              {**_remember_kwargs(vault, number), "note_type": "no-such-type"})
+    return refused.value.kept["ref"]
+
+
+def _redeem_and_die(vault: Path, cut: str, ref: str) -> None:
+    """Redeem `ref` in its own process, which exits at `cut` without answering."""
+    stopped = subprocess.run(
+        [sys.executable, "-c", _REDEEM_THEN_DIE, str(vault), cut, ref],
+        capture_output=True, text=True, check=False, timeout=120,
+        env={**os.environ, "PYTHONPATH": str(Path.cwd() / "src")},
+    )
+    assert stopped.returncode == 70, stopped.stdout + stopped.stderr
+
+
+def _ending(vault: Path) -> tuple:
+    """The only row's state, outcome and whether it still holds its arguments."""
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        ((state, outcome, holds),) = conn.execute(
+            "SELECT state, outcome, arguments IS NOT NULL FROM intake").fetchall()
+    return state, json.loads(outcome) if outcome else None, bool(holds)
+
+
+@pytest.mark.parametrize(
+    ("cut", "ending"),
+    [
+        ("before_claim", ("kept", None, True)),
+        ("canonical_commit_started", ("failed", {"swept": True, "outcome_unknown": True}, True)),
+        ("commit_receipt_written", ("applied", {"swept": True, "committed": True}, False)),
+    ],
+)
+def test_a_redeem_whose_process_died_ends_by_its_phase_and_its_claim(
+    vault: Path, cut: str, ending: tuple
+) -> None:
+    """Defect: a redeem whose process died left its row `redeeming`, so every later redeem
+    answered busy and the save was never sent or settled."""
+    ref = _kept_remember(vault, 63)
+    _redeem_and_die(vault, cut, ref)
+
+    assert write_intake_sweep.sweep(vault) == 1
+
+    assert _ending(vault) == ending
+
+
+def test_a_claimed_redeem_whose_claim_expired_waits_for_the_owner(vault: Path) -> None:
+    """Defect: a redeem that ran and whose claim was pruned went back to `kept`, so a second
+    redeem could write the save twice."""
+    ref = _kept_remember(vault, 64)
+    _redeem_and_die(vault, "canonical_commit_started", ref)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        (claim,) = conn.execute("SELECT redeem_key FROM intake").fetchone()
+    with writer_lease.get_manager().idempotency._connect() as conn:  # noqa: SLF001
+        conn.execute("DELETE FROM mutations WHERE key = ?", (claim,))  # retention pruned it
+
+    assert write_intake_sweep.sweep(vault) == 1
+
+    assert _ending(vault) == ("failed", {"swept": True, "outcome_unknown": True}, True)
+    with pytest.raises(OpError) as refused:
+        _send(_command("triage_memory"), vault, {"ref": ref, "action": "redeem-save"})
+    assert refused.value.code == "KEPT_SAVE_NEEDS_OWNER"
+
+
+def test_a_redeem_that_still_runs_is_left_alone(vault: Path, monkeypatch) -> None:
+    """Defect: a sweep that took a live redeem with no claim yet for a dead one returned its row to
+    `kept`, so a second redeem could send the same save while the first still ran."""
+    ref = _kept_remember(vault, 65)
+    entered, release = threading.Event(), threading.Event()
+    merged_call = write_intake_redeem._merged_call  # noqa: SLF001
+
+    def hold_before_the_claim(*args, **kwargs):
+        entered.set()
+        assert release.wait(30)
+        return merged_call(*args, **kwargs)
+
+    monkeypatch.setattr(write_intake_redeem, "_merged_call", hold_before_the_claim)
+    redeem = {"ref": ref, "action": "redeem-save", "overrides": {"note_type": None}}
+    running = threading.Thread(target=_send, args=(_command("triage_memory"), vault, redeem),
+                               daemon=True)
+    running.start()
+    try:
+        assert entered.wait(30)
+        assert write_intake_sweep.sweep(vault) == 0
+        assert _ending(vault)[0] == kept.REDEEMING
+    finally:
+        release.set()
+        running.join(30)
+    assert _ending(vault)[0] == write_intake.APPLIED

@@ -173,6 +173,7 @@ class LocalRuntimeActivation:
         self.review_pass: threading.Thread | None = None
         self.vault_backup: threading.Thread | None = None
         self.upload_session_sweeper: threading.Thread | None = None
+        self.claim_sweeper: threading.Thread | None = None
         self.graph_cleanup_attempted = False
         # Set when this process builds an HTTP app, the only thing that serves
         # `/upload/sessions`; a stdio server never resumes their commits.
@@ -253,6 +254,7 @@ class LocalRuntimeActivation:
         # Before the waits below: HTTP serves saves before activation ends, and these waits can
         # last minutes after an upgrade. A busy save is queued only while the drainer runs.
         self._start_component("write intake", self._start_write_intake)
+        self._start_component("dead-claim sweep", self._start_claim_sweep)
         self._start_component("derived drain", self._start_derived_drain)
         if self._shutdown.is_set():
             self._stop_background_workers()
@@ -614,7 +616,7 @@ class LocalRuntimeActivation:
 
         for thread in (
             self.retrieval_warmup, self.recall_seed_follower, self.matrix_warmup, self.recall_reembed,
-            self.upload_session_sweeper,
+            self.upload_session_sweeper, self.claim_sweeper,
         ):
             if isinstance(thread, threading.Thread) and thread is not threading.current_thread():
                 thread.join()
@@ -686,6 +688,23 @@ class LocalRuntimeActivation:
         from . import write_intake
 
         self.write_intake = write_intake.start(vault_root)
+
+    def _start_claim_sweep(self, vault_root: Path) -> None:
+        """Keep the input of a keyed save whose process died mid-call.
+
+        The serving HTTP runtime sweeps at start and on its timer; a stdio writer sweeps once at
+        start. Two sweepers on one vault are safe: the row write finds the claim's row, and the
+        claim's transition re-reads the claim under the store's write lock.
+        """
+        from . import write_intake_sweep
+
+        if self.serves_upload_sessions:
+            target, args = write_intake_sweep.run, (vault_root, self._shutdown)
+        else:
+            target, args = write_intake_sweep.sweep, (vault_root,)
+        sweeper = threading.Thread(target=target, args=args, name="dead-claim-sweep", daemon=True)
+        sweeper.start()
+        self.claim_sweeper = sweeper
 
     def _start_import_filer(self, vault_root: Path) -> None:
         """Finish the import stages that the cell was asked to file, in the serving HTTP runtime only.

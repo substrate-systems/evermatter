@@ -80,6 +80,30 @@ def test_a_settled_valid_edit_is_one_view_edit_and_a_replay_commits_nothing(stor
     assert len(txns(store, "view_edit")) == 1 and holds(store) == [] and path.read_bytes() == rendered
 
 
+def test_a_view_edit_whose_basis_moved_is_retried_by_a_later_pass_instead_of_ending_the_sweep(store, monkeypatch):
+    """Defect: the retryable basis refusal is an OpError, so the sweep's store-refusal handler let it out and the pass died."""
+    from exomem.collection_store import connection
+    from exomem.collection_store.writer import CollectionWriter
+
+    receipt, path = appended(store, count=1)
+    path.write_bytes(path.read_bytes().replace(b"count: 1", b"count: 2"))
+    update = CollectionWriter.update_record
+    refused = []
+
+    def moved_once(writer, *args, **kwargs):
+        if not refused:
+            refused.append(True)
+            raise connection.basis_moved("another write moved the row")
+        return update(writer, *args, **kwargs)
+
+    monkeypatch.setattr(CollectionWriter, "update_record", moved_once)
+    passes(store, 0.0, SETTLED)
+    assert refused and txns(store, "view_edit") == []
+    passes(store, SETTLED + edit_back.FULL_PASS_SECONDS + 1, 2 * (SETTLED + edit_back.FULL_PASS_SECONDS + 1))
+    assert len(txns(store, "view_edit")) == 1
+    assert store.connection.execute("SELECT values_json FROM items").fetchone() == ('{"count":2,"title":"One"}',)
+
+
 def test_an_item_save_without_its_stamp_is_held_without_changing_the_record(store):
     """Removing generated metadata must not authorize an edit against an unknown base."""
     from exomem import vault

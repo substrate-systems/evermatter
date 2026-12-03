@@ -110,6 +110,9 @@ def busy(message: str, *, admission: str | None = None):
     return error
 
 
+BASIS_MOVED = "COLLECTION_STORE_BASIS_MOVED"
+
+
 def basis_moved(message: str):
     """Another write or a native edit moved what this call prepared: retryable, nothing committed.
 
@@ -117,7 +120,7 @@ def basis_moved(message: str):
     """
     from ..cli_ops import OpError
 
-    return OpError("COLLECTION_STORE_BASIS_MOVED", message, details={"status": "retryable", "committed": False})
+    return OpError(BASIS_MOVED, message, details={"status": "retryable", "committed": False})
 
 
 def refuse_locked_release(error: BaseException) -> None:
@@ -549,6 +552,10 @@ class SnapshotHandle:
         self.import_proofs = MappingProxyType(live.import_proofs)
         self.import_blocked = MappingProxyType(live.import_blocked)
         self.import_telemetry = MappingProxyType(live.import_telemetry)
+        # The writer's row-id head maps as this reader opens (``row_binding``). A map at this
+        # snapshot's generation is reused; one built here stays this reader's, so the store
+        # thread's own maps are never written off that thread.
+        self.row_heads = dict(live.row_heads)
         # Read before this reader's first store read, so a record either names a member the store
         # snapshot has not checkpointed past or is dropped (``derived_rows.member_progress``).
         # None, unread or unreadable, is a status's unknown, never an absent member.

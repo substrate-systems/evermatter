@@ -45,6 +45,8 @@ class PreparedRecord:
     link_notes: dict = field(default_factory=dict)
     related_notes: dict = field(default_factory=dict)
     timeline: timeline.Write | None = None
+    # Each exact type conversion that the write's own values took, for its reply.
+    coerced: list = field(default_factory=list)
 
 
 def when_given(**arguments):
@@ -222,6 +224,7 @@ def append(writer, row, manifest, declared, arguments):
         body = ""
     records._validate_body(body)
     records._refuse_excluded_authored_names(values)
+    values, coerced = records.coerce_supplied(manifest, values)
     if manifest.storage.strategy == "markdown-log" and body:
         raise collections.CollectionError("UNREPRESENTABLE_RECORD_BODY", "markdown-log storage cannot represent item bodies")
     if declared.kind == "intended":
@@ -233,6 +236,7 @@ def append(writer, row, manifest, declared, arguments):
         views.store_identity(writer.connection), writer._container(row), key, values, body,
         writer._item(manifest.collection_id, key), resumed, held_basis, {})
     candidate.timeline = timeline.Write(effective, stated, {})
+    candidate.coerced = coerced
     try:
         candidate.values = writer._validate(manifest, declared, key, values)
         _canonical_links(link_values.for_write(writer, manifest), candidate)
@@ -282,6 +286,7 @@ def update(writer, row, manifest, declared, arguments):
     if refresh and manifest.record_presentation is None and manifest.item_presentation is None:
         raise collections.CollectionError("INVALID_RECORD_PRESENTATION", "collection has no presentation recipe")
     records._refuse_excluded_authored_names(changes)
+    changes, coerced = records.coerce_supplied(manifest, changes)
     old_values = json.loads(before["values_json"])
     final = dict(old_values)
     if declared.kind == "intended":
@@ -311,6 +316,7 @@ def update(writer, row, manifest, declared, arguments):
         views.store_identity(writer.connection), writer._container(row), key, final, final_body, before,
         resumed, resumed, {}, changes=dict(changes), delete_fields=tuple(delete_fields), prior_values=old_values,
         supplied_body=body)
+    candidate.coerced = coerced
     try:
         candidate.values = writer._validate(manifest, declared, key, final, before=old_values, operation=operation,
                                             written=changes)

@@ -1,0 +1,133 @@
+"""Keep the input of a keyed covered save whose process died before it answered.
+
+A keyed covered save stores its input on its idempotency claim, and the claim's terminal update
+clears it (`writer_lease.IdempotencyStore`). A process that dies mid-save leaves the claim
+`executing` with that input. Once the claim's owner is provably gone, the sweep writes the intake
+row that says how the save ended, then applies the transition that a retry of the same key would
+apply, which clears the claim's input (OpenSpec keep-every-write-attempt, design decisions 8 and 9).
+The row names its claim, so a sweep cut short between the two steps resumes on its next pass with no
+second row.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import threading
+from dataclasses import replace
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+#: How often the serving process sweeps. The intake's idle drainer waits up to 300 s, too long for
+#: crash cover.
+SWEEP_INTERVAL_SECONDS = 30.0
+#: Claims read in one pass. Only a covered save in flight holds an input, so a pass sees every such
+#: claim.
+SWEEP_BATCH = 64
+
+
+def run(vault_root: Path, stop: threading.Event) -> None:
+    """Sweep at start and then on every interval until `stop`, in the serving process."""
+    from . import write_intake_kept
+
+    write_intake_kept.upgrade_at_start(Path(vault_root))
+    while True:
+        sweep(vault_root)
+        if stop.wait(SWEEP_INTERVAL_SECONDS):
+            return
+
+
+def sweep(vault_root: Any, manager: Any = None, *, limit: int = SWEEP_BATCH) -> int:
+    """One bounded pass over this vault's claims whose owner died; the number settled.
+
+    Never raises: a pass that fails leaves its claims for the next one.
+    """
+    try:
+        return _sweep(Path(vault_root), manager, limit)
+    except Exception:  # noqa: BLE001 - a pass that fails leaves its claims for the next one
+        log.warning("the dead-claim sweep could not finish", exc_info=True)
+        return 0
+
+
+def _sweep(vault_root: Path, manager: Any, limit: int) -> int:
+    from . import write_intake_kept, write_intake_redeem, writer_lease
+
+    manager = manager or writer_lease.get_manager()
+    # The claim stores the root as the invocation resolved it (`LeaseManager._receipt_vault_root`).
+    root = vault_root.resolve(strict=False)
+    # A redeem whose process died ends on its own row, by its phase and its claim.
+    claims = _sweep_claims(root, manager, limit)
+    ended = write_intake_redeem.sweep_dead(root, manager, limit)
+    # A kept row's link that was never staged goes at the grace end (design decision 13).
+    write_intake_kept.drop_links(root, limit=limit)
+    return claims + ended
+
+
+def _sweep_claims(root: Path, manager: Any, limit: int) -> int:
+    from . import write_intake_kept
+
+    claims = manager.idempotency.dead_claims_with_input(str(root), limit=limit)
+    if not claims:
+        return 0
+    owned = write_intake_kept.claims_named(root, [key for key, _, _ in claims])
+    settled = 0
+    for key, row, stored in claims:
+        if key in owned:
+            continue  # its open receipt or its redeem settles it
+        key_digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+        evidence = partial(manager.exact_commit_evidence, root, key_digest)
+        committed = manager.idempotency.claim_committed(row, evidence)
+        if not _keep_claim(root, key, stored, committed):
+            continue  # no row was written: the claim keeps its input for the next pass
+        manager.idempotency.settle_dead_claim(key, evidence)
+        settled += 1
+    return settled
+
+
+def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool) -> bool:
+    """Write the claim's row; whether the row exists now.
+
+    Commit evidence gives `applied` with no input. A target that holds what the save sent gives
+    `applied`, inferred, with its input. Anything else gives `failed` with its outcome unknown.
+    """
+    from . import cli_ops, write_intake, write_intake_kept, writer_lease
+
+    captured = write_intake_kept.Capture.decode(stored)
+    unknown = writer_lease._mutation_outcome_unknown_error()  # noqa: SLF001
+    ended = cli_ops.public_refusal(unknown) or {}
+    if committed:
+        attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.APPLIED,
+                                     outcome={"swept": True, "committed": True})
+        attempt = replace(attempt, keeps_input=False)
+    elif _target_holds(vault_root, captured):
+        attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.APPLIED,
+                                     outcome={"swept": True, "inferred": True})
+    else:
+        attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.FAILED,
+                                     outcome={"swept": True, "outcome_unknown": True})
+    # A crash row records how its save ended even past a cap, without its input (`Attempt.ending`).
+    return write_intake_kept.keep(vault_root, replace(attempt, ending=True)).intake_id is not None
+
+
+def _target_holds(vault_root: Path, captured: Any) -> bool:
+    """The target check of the save's effect kind, read as the save's own login reads it."""
+    from . import commands, write_intake, write_intake_target
+    from .command_surface import resolve_command
+    from .governance.principal import request_scope
+
+    try:
+        leaf = captured.leaf()
+        command = resolve_command(captured.command, commands.product_commands_for("mcp"))
+        if leaf is None or command is None:
+            return False
+        custody = commands.save_custody(command, leaf)
+        if custody is None:
+            return False
+        with request_scope(write_intake.restore_principal(captured.principal)):
+            return write_intake_target.check(vault_root, custody, leaf) == "match"
+    except Exception:  # noqa: BLE001 - an unreadable target leaves the outcome for the owner
+        log.debug("a swept claim's target could not be read", exc_info=True)
+        return False

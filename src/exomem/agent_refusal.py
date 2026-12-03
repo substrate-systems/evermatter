@@ -41,6 +41,10 @@ _UMBRELLA_CODE = "SEMANTIC_CONTRACT_BLOCKED"
 _BUSY_CODE = "MUTATION_BUSY"
 
 _NOTHING_SAVED = "Nothing was saved."
+#: The lead of a refused save's reply once the seam has kept its input or said why not.
+_NOT_SAVED_LEAD = "Not saved:"
+#: What a save the answer budget ended says it was: busy, so the same call can run again.
+_BUSY_ANSWER = "Evermatter is busy."
 _SAVED = "The change was saved."
 _SAVE_UNKNOWN = "Whether it was saved is not known."
 _NOTHING_READ = "Nothing was read or changed."
@@ -57,6 +61,7 @@ _COMPOSED_REFUSALS = {
     "MUTATION_BUSY": ("Memory is busy with another change right now.", 5),
     "MUTATION_WARMING": ("Memory is still starting up.", 10),
     _PENDING_CODE: ("The change was sent, but memory has not confirmed it yet.", None),
+    "MUTATION_OUTCOME_UNKNOWN": ("Evermatter cannot tell whether this change was saved.", None),
     "INVALID_RECORD_AUDIT": (
         "This collection's change history failed its integrity check, so it cannot be used until it is repaired.",
         None,
@@ -335,6 +340,7 @@ def reply(
     producer_message = None
     producer_remediation = None
     wait_seconds = None
+    cloud_unknown = False
     if code in _COMPOSED_REFUSALS:
         producer_message = message
         producer_remediation = fix or None
@@ -349,6 +355,15 @@ def reply(
             fate = _NOTHING_READ
         if default_after is not None:
             wait_seconds = _after_seconds(refusal) or default_after
+    if code == "MUTATION_OUTCOME_UNKNOWN":
+        from . import write_intake_kept
+
+        cloud_unknown = not write_intake_kept.person_parts_on()
+        if cloud_unknown:
+            producer_remediation = None
+            patch, call = None, None
+            if not refusal.get("fate"):
+                fix = write_intake_kept.cloud_unknown_help(listed=False)
     retry = (
         _retry_call(command, called, patch=patch, call=call)
         if patch is not None or call is not None
@@ -363,8 +378,8 @@ def reply(
             retry = {"tool": tool, "arguments": _without_nulls(spelled)}
         except ValueError:
             retry = None
-    after = _after_seconds(refusal) or wait_seconds
-    if retry is None and (
+    after = None if cloud_unknown else _after_seconds(refusal) or wait_seconds
+    if retry is None and not cloud_unknown and (
         refusal.get("status") == "retryable" or refusal.get("retryable") is True or after is not None
     ):
         # A refusal that advises a wait (`retry_after_ms`) is retryable by definition: warming
@@ -381,16 +396,32 @@ def reply(
         fix = ""
     if fate and fate.rstrip(".").casefold() in message.casefold():
         fate = None  # a message that already says what happened to the data is not said twice
+    kept = refusal.get("kept") if write else None
+    busy_answer = kept is not None and refusal.get("busy_answer") is True
+    if busy_answer:
+        # The answer budget ended this save (`save_answer.busy_answer`): one sentence says busy and what became of
+        # the input, then the retry hint. The producer's wording stays in the diagnostics.
+        lead = refusal.get("kept_lead") or _NOT_SAVED_LEAD
+        message, fate = f"{lead} {_BUSY_ANSWER} {refusal.get('fate')}", None
+    elif kept is not None:
+        # The write-intake seam kept this refused save, or said why it could not (`write_intake_kept.mark`).
+        message = f"{refusal.get('kept_lead') or _NOT_SAVED_LEAD} {message}"
     sentences = (message, _at_fault(message, refusal), fix, retry_hint, fate)
     body: dict[str, Any] = {"code": code, "message": " ".join(filter(None, sentences))}
+    diagnostics = {}
     if code in _COMPOSED_REFUSALS:
         diagnostics = _busy_diagnostics(refusal)
         if producer_message:
             diagnostics["producer_message"] = producer_message
         if producer_remediation:
             diagnostics["producer_remediation"] = producer_remediation
-        if diagnostics:
-            body["diagnostics"] = diagnostics
+    if kept is not None:
+        if isinstance(kept, Mapping) or kept == "unavailable":
+            # A busy answer's reply is the same envelope with no new field: what was kept rides in the diagnostics.
+            (diagnostics if busy_answer else body)["kept"] = kept
+        diagnostics.update(_mapping(refusal.get("kept_diagnostics")) or {})
+    if diagnostics:
+        body["diagnostics"] = diagnostics
     if retry is not None:
         body["retry"] = retry
     if candidates := _candidates(refusal):

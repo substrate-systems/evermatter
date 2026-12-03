@@ -5434,6 +5434,10 @@ def op_replace(
     }
     try:
         predecessor_hash = _replacement_predecessor_hash(vault_root, old_path)
+        if not validate_only:
+            from .write_intake_bound_target import remember_hash
+
+            remember_hash(vault_root, old_path, predecessor_hash)
         if validate_only:
             result = replace_module.replace(
                 vault_root,
@@ -12513,6 +12517,10 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
         raise ValueError(
             "INVALID_REVIEW_ACTION: item_id replaces ref, expected_fingerprint and source_path"
         )
+    from . import write_intake
+
+    if isinstance(item_id, str) and context_refs.parse_ref(item_id, write_intake.NAMESPACE):
+        return arguments  # a kept save is on no review queue; the leaf takes its decision itself
     if corpus_aware_module.is_write_advisory_ref(item_id):
         fingerprint = review_state_module.last_surfaced_fingerprint(
             vault_root, corpus_aware_module.parse_write_advisory_ref(item_id)
@@ -12551,13 +12559,17 @@ def op_triage_memory(
     source_path: _OptionalRelationText = None,
     decision: _VocabularyDecisionArgument = None,
     item_id: str | None = None,
+    overrides: dict[str, Any] | None = None,
+    outcome: Literal["landed", "not_landed"] | None = None,
 ) -> dict:
     """Save review decisions or attention settings; use returned refs and fingerprints.
 
     Args:
-        ref: `exomem://review/<id>` (also `adoption/`, `upkeep/`, `family/<family>`).
+        ref: `exomem://review/<id>` (also `adoption/`, `upkeep/`, `family/<family>`, a kept save).
         action: dismiss, snooze, reopen (item); quiet, off, normal (family);
-            decide-vocabulary. `off` also drops explicit review; audit is unaffected.
+            decide-vocabulary; redeem-save, settle, dismiss (kept save: settle and dismiss
+            prepare the person's confirmation). `off` also drops explicit review; audit is
+            unaffected.
         until: YYYY-MM-DD; required for snooze.
         why: Rationale led by a code (`intentional:`, `false_positive:`, `handled:`,
             `deferred:`, `too_frequent:`); required for quiet and off.
@@ -12566,7 +12578,31 @@ def op_triage_memory(
         decision: Payload for decide-vocabulary.
         item_id: The id a review reply gives one item, or a write advisory's review ref; replaces
             `ref`, `expected_fingerprint` and `source_path`. A stale id refuses with the current one.
+        overrides: For redeem-save: the fields to change in the kept save; null removes one.
+        outcome: For settle: whether the person found the save there (landed) or not.
     """
+    from . import write_intake, write_intake_redeem, write_intake_settle
+
+    if str(action or "").strip().lower() == write_intake_redeem.ACTION:
+        others = (until, why, expected_fingerprint, source_path, decision, item_id)
+        if any(value is not None for value in others):
+            raise ValueError("INVALID_REVIEW_ACTION: redeem-save accepts only ref and overrides")
+        return write_intake_redeem.redeem(vault_root, ref, overrides)
+    if overrides is not None:
+        raise ValueError("INVALID_REVIEW_ACTION: overrides is only supported by redeem-save")
+    named = item_id if item_id is not None else ref
+    if str(action or "").strip().lower() in get_args(write_intake_settle.Decision) and (
+        context_refs.parse_ref(named, write_intake.NAMESPACE) if isinstance(named, str) else None
+    ):
+        # A kept save's settlement or dismissal: prepared here, completed only by the person.
+        others = (until, expected_fingerprint, source_path, decision)
+        if (item_id is not None and ref is not None) or any(value is not None for value in others):
+            raise ValueError(
+                "INVALID_REVIEW_ACTION: a kept save's decision takes its ref, outcome and why")
+        chosen = str(action).strip().lower()
+        return write_intake_settle.prepare(vault_root, named, chosen, outcome, why)
+    if outcome is not None:
+        raise ValueError("INVALID_REVIEW_ACTION: outcome applies to settle on a kept save only")
     if item_id is not None:
         # Direct Python callers share the resolver; dispatched calls already carry bound arguments.
         bound = _bind_triage_arguments(
@@ -12825,16 +12861,23 @@ def _bind_connect_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any
         lambda **kw: op_review_memory(vault_root, **kw), item=item_id,
         modes=review_ids_module.RELATION_QUEUE_MODES,
     )
-    path = arguments.get("path") or bound.get("source_path")
+    source_path = bound.get("source_path")
+    path = arguments.get("path") or source_path
     path = page_names_module.resolve_page(vault_root, path, field="path") if path else path
+    if not source_path or path != source_path:
+        raise ValueError("REVIEW_ITEM_CHANGED: the review item no longer identifies that source page")
     try:
         page = get_page_module.get_page(vault_root, path=path)
     except get_page_module.GetError as error:
         raise ValueError(f"{error.code}: {error.reason}") from error
-    return {
+    binding = {
         **arguments, "item_id": None, "ref": bound["ref"], "path": path,
         "expected_fingerprint": bound["expected_fingerprint"], "expected_hash": page.content_hash,
     }
+    from . import write_intake_relation
+
+    write_intake_relation.remember(vault_root, item_id, arguments.get("path"), binding)
+    return binding
 
 
 def op_connect_memory(
@@ -16321,7 +16364,21 @@ def invocation_writes_outside_writer(command: Command, kwargs: dict[str, Any]) -
     if command.name == "adoption_studio" and kwargs.get("action") == "file" and kwargs.get("wait") is False:
         # Registers a stage in the cell's private filing record and files nothing, so it never waits for a filing call.
         return True
+    if invocation_dispatches_write(command, kwargs):
+        return True
     return command.name == "transfer_artifact" and kwargs.get("operation") == "cancel"
+
+
+def invocation_dispatches_write(command: Command, kwargs: dict[str, Any]) -> bool:
+    """Whether a write writes only through one call that it dispatches as its own keyed save.
+
+    A redeem sends a kept save again through `invoke_command`. The outer call holds no boundary
+    and no claim, so the dispatched call takes them as a direct call does and never waits on its
+    own caller. It still writes, so its tool is a write tool.
+    """
+    from . import write_intake_redeem
+
+    return command.name == "triage_memory" and kwargs.get("action") == write_intake_redeem.ACTION
 
 
 def invocation_is_read_only(command: Command, kwargs: dict[str, Any]) -> bool:
@@ -16665,6 +16722,21 @@ def busy_intake_applies(command: Command, arguments: Mapping[str, Any]) -> bool:
     return operations.queues_when_busy(action, arguments)
 
 
+def save_custody(command: Command, arguments: Mapping[str, Any]) -> operation_entries.Custody | None:
+    """The custody of the write these JSON `arguments` select, read from the operation entries.
+
+    A command without operation entries reads its custody rows (`SINGLETON_CUSTODY`). None keeps
+    today's refusal: the call is no covered save.
+    """
+    operations = operation_entries.register_operations(command.name)
+    if operations is None:
+        return operation_entries.singleton_custody(command.name, arguments)
+    action = None
+    if operations.selector is not None:
+        action = _resolved_invocation_selector(command, dict(arguments), operations.selector)
+    return operations.custody(action, arguments)
+
+
 def _observation_absolute_path_refusal(raw_path: str) -> ValueError | None:
     """The refusal for an `observe_memory` path that names a place outside the KB, from the spelling alone."""
     if (
@@ -16805,10 +16877,12 @@ def declared_refusal_before_queueing(
     is marked before the declaration is read, and only a refusal looks at it again from that mark, each at a
     cost that does not grow with the queue (`write_intake.declaration_mark`), so a queued save that commits
     between the two reads queues this one too. Every read shares one budget, and an answer after it queues the
-    save. A declaration change made outside the queue and not committed at this check, such as a direct revise
-    that holds the boundary or a saved Planning value, is not seen: the check refuses a value that the change
-    adds, and the refusal tells the caller to send it again once that change has committed. A Records update
-    also depends on its current row guards, so any open or newly accepted save leaves that check to replay.
+    save. A declaration change made outside the queue and not committed at this check, such as a
+    direct revise that holds the boundary or a saved Planning value, is not seen: the check refuses
+    a value that the change adds, and the refusal tells the caller to send it again once that change
+    has committed. A Records update, and any edit by `item_id`, also depends on its current row, so
+    any open or newly accepted save leaves that check to replay. A save in flight in this process
+    counts as open too (`_changed_in_flight`).
     """
     from . import request_budget, write_intake
 
@@ -16817,17 +16891,72 @@ def declared_refusal_before_queueing(
         return None
     budget = request_budget.RequestBudget(seconds=_DECLARED_REFUSAL_SECONDS)
     leaf_arguments, _ = mutation_terminal_module.split_response_detail(arguments)
-    guard_sensitive = command.name == operation_entries.RECORDS.command and arguments.get("action") == "update"
+    guard_sensitive = arguments.get("item_id") is not None or (
+        command.name == operation_entries.RECORDS.command and arguments.get("action") == "update")
     marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining(), guard_sensitive=guard_sensitive)
     if marker is None:
         return None
     refusal = value_refusal(vault_root, leaf_arguments, budget)
     if refusal is None or budget.remaining() <= 0:
         return None
+    if _changed_in_flight(command, leaf_arguments, refusal):
+        return None
     changed = write_intake.declaration_changed_since(
         vault_root, marker, seconds=budget.remaining(), guard_sensitive=guard_sensitive,
     )
     return refusal if changed is False else None
+
+
+def _changed_in_flight(
+    command: Command, arguments: Mapping[str, Any], refusal: Exception,
+) -> bool:
+    """Whether a save in flight in this process could change `refusal` before this save runs.
+
+    A row that the snapshot lacks, or holds at another version, changes only by a save that names
+    a row of the same head: one that adds it or edits it. An in-flight save whose target is unknown
+    names every row. Any other refusal reads the declaration, which an in-flight save that may
+    change one can change.
+    """
+    from . import collection_refs, save_answer
+
+    others = save_answer.others_in_flight()
+    if not others:
+        return False
+    row_refusals = (collection_refs.ROW_NOT_FOUND, collection_refs.ROW_STALE)
+    if getattr(refusal, "code", None) not in row_refusals:
+        return any(entry.declares for entry in others)
+    custody = save_custody(command, arguments)
+    target = custody.target_values(arguments) if custody is not None else ()
+    profile = "records" if command.name == operation_entries.RECORDS.command else "planning"
+    return any(_names_row(entry.row, target, profile) for entry in others)
+
+
+def _names_row(row: tuple[Any, ...], target: tuple[Any, ...], profile: str) -> bool:
+    """Whether an in-flight save's target `row` may name the row of `target`, each (collection, row
+    references). A row's head is the same in every spelling of its id; a reference whose head is
+    unknown names every row of its collection."""
+    from . import collection_refs
+    from .cli_ops import OpError
+
+    if not row or not target or row[0] != target[0]:
+        return not row or not target
+
+    def heads(values: tuple[Any, ...]) -> set[str] | None:
+        found = set()
+        for value in values[1:]:
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                return None
+            try:
+                named = collection_refs.row_reference(value, profile=profile)
+                found.add(collection_refs.id_head(named))
+            except OpError:
+                return None
+        return found
+
+    named, wanted = heads(row), heads(target)
+    return not named or not wanted or not named.isdisjoint(wanted)
 
 
 _MCRC = frozenset({"mcp", "rest", "cli"})
@@ -17556,11 +17685,17 @@ def validate_operation_entries(commands: Iterable[Command] | None = None) -> Non
                      governance_operations.OPERATION_SPECS if command.name == "govern_memory"
                      else operation_entries.OPERATIONS[command.name].actions()),
             modes=modes.get(command.name, {}),
-            is_read_only=lambda rendering, variant, command=command: invocation_is_read_only(
+            is_read_only=lambda rendering, variant, command=command: _reads_in_coverage(
                 command, {**{name: "coverage" for name in variant.required},
                           **rendering.arguments_for(variant)}
             ),
         )
+
+
+def _reads_in_coverage(command: Command, kwargs: dict[str, Any]) -> bool:
+    """The lease's own classification; a call that writes through its dispatch is a write."""
+    reads = invocation_is_read_only(command, kwargs)
+    return reads and not invocation_dispatches_write(command, kwargs)
 
 
 def _build_product_commands() -> tuple[Command, ...]:

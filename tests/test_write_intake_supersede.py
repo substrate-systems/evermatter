@@ -1,0 +1,128 @@
+"""A later save to the same target supersedes a kept row; it does not apply it.
+
+OpenSpec keep-every-write-attempt, decision 15 (task 7.1).
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from pathlib import Path
+
+import pytest
+from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item
+from test_collection_store_writer import create, manifest_path
+from test_collection_store_writer import store as store  # noqa: F401 - the fixture, by name
+from test_write_intake import _remember_kwargs, _send
+from test_write_intake import (
+    _short_intake_wait as _short_intake_wait,  # noqa: F401 - the autouse fixture
+)
+from test_write_intake_redeem import _kept_record
+from test_write_intake_settle import _unknown_remember
+from test_write_no_loss import _command, _mcp_call
+
+from exomem import commands, write_intake, write_intake_settle, writer_lease
+from exomem import structured_collections as collections
+from exomem import write_intake_kept as kept
+from exomem.cli_ops import OpError
+from exomem.collection_store.preview import preview_store
+from exomem.governance.principal import local_owner_principal, request_scope
+
+
+def _kept_rows(vault: Path) -> list[tuple]:
+    """Every kept row: its state, whether a later save superseded it, and whether it holds input."""
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        return conn.execute(
+            "SELECT state, superseded_at IS NOT NULL, arguments IS NOT NULL FROM intake "
+            "WHERE kept_custody = 1 ORDER BY seq"
+        ).fetchall()
+
+
+@pytest.mark.parametrize(("slug", "superseded"), [("quarterly-note", 1), ("another-note", 0)])
+def test_a_later_record_with_the_same_natural_key_supersedes_the_kept_one(
+    vault: Path, monkeypatch, slug: str, superseded: int
+) -> None:
+    """Defect: a kept add stayed open after a later save wrote the same row, so its redeem
+    could write that row twice; a save to another row must leave it open."""
+    mcp, _ref = _kept_record(vault, monkeypatch)
+
+    saved = _mcp_call(mcp, "add_record", {
+        "collection": LEDGER_COLLECTION_PATH, "why": "record the entry without the option",
+        "item": ledger_item(slug=slug, word_count=43),
+    })
+
+    assert saved["outcome"] == "committed"
+    assert _kept_rows(vault) == [("kept", superseded, 1)]
+
+
+def test_a_later_row_in_a_store_collection_supersedes_the_kept_one(store) -> None:
+    """Defect: a store collection's kept add stayed open after a later save wrote its row, when
+    the keep-time key and the committed key were read from different places."""
+    create(store)
+    command = next(each for each in commands.PRODUCT_COMMANDS if each.name == "record_memory")
+
+    def append(count: object, **extra: object) -> object:
+        return writer_lease.invoke_command(command, store.root, action="append",
+                                           collection=manifest_path(), why="observe",
+                                           item={"title": "Quarterly", "count": count}, **extra)
+
+    owner = local_owner_principal(surface="mcp")
+    with request_scope(owner), preview_store(store.root, store.handle):
+        # Not held: a held candidate is the store's own custody, and the intake keeps no row for it.
+        with pytest.raises((collections.CollectionError, OpError)) as refused:
+            append("many", hold=False)
+        saved = append(3)
+
+    assert refused.value.code == "SCHEMA_FIELD_TYPE"
+    assert saved["outcome"] == "committed"
+    assert _kept_rows(store.root) == [("kept", 1, 1)]
+
+
+def test_a_resend_that_lands_closes_a_not_landed_row_without_its_input(vault: Path) -> None:
+    """Defect: a row whose input was not kept asked for one resend, and the resend that landed
+    left it among the agent's failed saves for good."""
+    ref = _unknown_remember(vault, 82, target=None)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        # As a full cap writes it: the outcome is recorded, the input is not.
+        conn.execute("UPDATE intake SET arguments = NULL, argument_digest = NULL")
+    write_intake_settle.settle(vault, ref, "not_landed")
+
+    _send(_command("remember"), vault, _remember_kwargs(vault, 82))
+
+    with request_scope(local_owner_principal(surface="mcp")):
+        block = write_intake.with_unsettled_writes(vault, {"user_summary": "Recalled."})
+    assert "unsettled_writes" not in block
+    assert _kept_rows(vault) == [("kept", 1, 0)]
+    reviewed = write_intake.read(vault, ref)  # the owner's review, on the vault's host
+    assert reviewed["user_summary"] == ("Not saved: a later save wrote the same target. "
+                                        "This save's input was not kept.")
+    assert "redeem" not in reviewed["queued_write"]
+
+
+def _as_previous_release(vault: Path) -> None:
+    """Strip the kept schema, as a store that no save of this release has opened yet holds it."""
+    columns = [name for name, _declaration in kept._COLUMNS]  # noqa: SLF001
+    names = re.compile(r"\b(" + "|".join(columns) + r")\b")
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        for kind, name, sql in conn.execute(
+            "SELECT type, name, sql FROM sqlite_master "
+            "WHERE type IN ('index', 'trigger') AND sql IS NOT NULL"
+        ).fetchall():
+            if names.search(sql):
+                conn.execute(f"DROP {kind.upper()} {name}")
+        conn.execute("DROP TABLE intake_kept_totals")
+        for column in columns:
+            conn.execute(f"ALTER TABLE intake DROP COLUMN {column}")
+
+
+def test_a_store_from_the_previous_release_still_names_its_failed_saves(vault: Path) -> None:
+    """Defect: the unsettled block read the kept columns of every failed row, so a store that
+    no save of this release had opened yet gave no block at all."""
+    _unknown_remember(vault, 83)
+    _as_previous_release(vault)
+
+    with request_scope(local_owner_principal(surface="mcp")):
+        block = write_intake.with_unsettled_writes(vault, {"user_summary": "Recalled."})
+
+    (save,) = block["unsettled_writes"]["saves"]
+    assert save["state"] == "failed"

@@ -5,31 +5,37 @@ from __future__ import annotations
 import logging
 import secrets
 import time
+from pathlib import Path
 from typing import Any, ClassVar
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 from fastmcp.server.auth.auth import AccessToken
 from fastmcp.server.auth.oauth_proxy import OAuthProxy
+from fastmcp.server.auth.oauth_proxy.consent import _consent_state_base_name
 from fastmcp.server.auth.oauth_proxy.models import (
     DEFAULT_AUTH_CODE_EXPIRY_SECONDS,
     HTTP_TIMEOUT_SECONDS,
     ClientCode,
+    ConsentCSRFToken,
+    _hash_token,
 )
 from fastmcp.server.auth.oauth_proxy.ui import create_error_html
 from fastmcp.server.auth.redirect_validation import build_client_redirect
+from key_value.aio.adapters.pydantic import PydanticAdapter
 from mcp.server.auth.provider import AuthorizationCode, RefreshToken, TokenError
 from mcp.server.auth.routes import create_protected_resource_routes
 from mcp.server.auth.settings import RevocationOptions
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
-from pydantic import PrivateAttr
+from pydantic import BaseModel, PrivateAttr
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.routing import Route
 from typing_extensions import override
 
-from . import local_ingress
+from . import local_ingress, write_intake_confirmation, write_intake_settle
 from .auth_sessions import (
     ACCESS_TOKEN_TTL_SECONDS,
     InvalidRefreshToken,
@@ -38,12 +44,30 @@ from .auth_sessions import (
     SessionStoreUnavailable,
     defer_validation_cache,
 )
-from .governance.principal import OriginSessionBinding
+from .cli_ops import OpError
+from .governance.principal import (
+    OriginSessionBinding,
+    owner_principal,
+    remote_owner_binding,
+    request_scope,
+)
 
 logger = logging.getLogger(__name__)
 
 OAUTH_AUTHORIZATION_SCOPES = ("offline_access", "exomem:read", "exomem:write")
 OAUTH_RESOURCE_SCOPES = ("exomem:read", "exomem:write")
+# A colon is outside the connector transaction ID's URL-safe alphabet.
+_REVIEW_STATE_PREFIX = "kept-save:"
+
+
+class _ReviewTransaction(BaseModel):
+    """One browser login and its continuation for a specific prepared decision."""
+
+    link: str
+    consent_token: str
+    verifier: str
+    expires_at: float
+    owner_id: int | None = None
 
 
 class ExomemSessionAccessToken(AccessToken):
@@ -97,6 +121,7 @@ class ExomemSessionOAuthProxy(OAuthProxy):
         session_authority: SessionAuthority,
         github_cleanup_transport: httpx.AsyncBaseTransport | None = None,
         local_verifier: Any = None,
+        review_vault_root: Path | None = None,
         **kwargs: Any,
     ):
         if kwargs.get("upstream_revocation_endpoint") is not None:
@@ -109,6 +134,14 @@ class ExomemSessionOAuthProxy(OAuthProxy):
         self._github_cleanup_transport = github_cleanup_transport
         #: Set only on a supervisor-owned worker: arms the local-ingress gate.
         self._local_verifier = local_verifier
+        self._review_vault_root = review_vault_root
+        # Connector consent and code routes cannot read or rewrite a review transaction.
+        self._review_transactions = PydanticAdapter(
+            key_value=self._client_storage,
+            pydantic_model=_ReviewTransaction,
+            default_collection="exomem-kept-save-confirmations",
+            raise_on_validation_error=True,
+        )
         self.revocation_options = RevocationOptions(enabled=True)
 
     @override
@@ -302,6 +335,9 @@ class ExomemSessionOAuthProxy(OAuthProxy):
     def get_routes(self, mcp_path: str | None = None) -> list[Route]:
         """Keep protocol-only scopes out of protected-resource metadata."""
         routes = super().get_routes(mcp_path)
+        if self._review_vault_root is not None:
+            routes.append(Route(write_intake_settle.CONFIRM_PATH, self._review_route,
+                                methods=["GET", "POST"]))
         if self._resource_url is None or self.issuer_url is None:
             return routes
         resource_routes = create_protected_resource_routes(
@@ -402,6 +438,187 @@ class ExomemSessionOAuthProxy(OAuthProxy):
             status_code=status_code,
         )
 
+    def _review_owner_id(self) -> int | None:
+        binding = remote_owner_binding()
+        if binding is not None and binding.issuer == str(self.base_url).rstrip("/"):
+            return binding.user_id
+        return None
+
+    @staticmethod
+    def _review_denied() -> HTMLResponse:
+        return write_intake_confirmation.page(
+            "Owner sign-in required", "Open the confirmation link and sign in as the owner.",
+            status_code=403,
+        )
+
+    @staticmethod
+    def _review_stale(error: OpError) -> HTMLResponse:
+        return write_intake_confirmation.page(
+            "Confirmation link unavailable", f"{error.message} {error.remediation}",
+            status_code=410,
+        )
+
+    async def _bound_review(self, request: Request, txn_id: str,
+                            key: str) -> _ReviewTransaction | None:
+        transaction = await self._review_transactions.get(key=key)
+        if transaction is None or transaction.expires_at <= time.time():
+            return None
+        if not self._verify_consent_binding_cookie(request, txn_id, transaction.consent_token):
+            return None
+        return transaction
+
+    async def _review_route(self, request: Request) -> HTMLResponse | RedirectResponse:
+        vault_root = self._review_vault_root
+        owner_id = self._review_owner_id()
+        if vault_root is None or owner_id is None or "authorization" in request.headers:
+            return self._review_denied()
+        if request.method == "POST":
+            return await self._confirm_review(request, vault_root, owner_id)
+        if request.method != "GET":
+            return self._review_denied()
+        link = request.query_params.get("link", "")
+        try:
+            # Validate possession before allocating OAuth state. This reads no stored input.
+            await run_in_threadpool(write_intake_settle.preview, vault_root, link, details=False)
+        except OpError as error:
+            return self._review_stale(error)
+        txn_id = _REVIEW_STATE_PREFIX + secrets.token_urlsafe(32)
+        verifier, _ = self._generate_pkce_pair()
+        ttl = DEFAULT_AUTH_CODE_EXPIRY_SECONDS
+        transaction = _ReviewTransaction(
+            link=link, consent_token=secrets.token_urlsafe(32), verifier=verifier,
+            expires_at=time.time() + ttl,
+        )
+        await self._review_transactions.put(key=txn_id, value=transaction, ttl=ttl)
+        upstream = self._build_upstream_authorize_url(txn_id, {"proxy_code_verifier": verifier})
+        response = RedirectResponse(upstream, status_code=302,
+                                    headers=write_intake_confirmation.PRIVATE_HEADERS)
+        self._set_consent_binding_cookie(request, response, txn_id, transaction.consent_token)
+        return response
+
+    async def _review_callback(self, request: Request, txn_id: str,
+                               idp_code: str | None) -> HTMLResponse:
+        vault_root = self._review_vault_root
+        owner_id = self._review_owner_id()
+        if (vault_root is None or owner_id is None or not idp_code
+                or "authorization" in request.headers):
+            return self._review_denied()
+        transaction = await self._bound_review(request, txn_id, txn_id)
+        if transaction is None or not await self._review_transactions.delete(key=txn_id):
+            return self._review_denied()
+        proof = await self._exchange_identity(
+            idp_code, {"proxy_code_verifier": transaction.verifier},
+        )
+        if isinstance(proof, HTMLResponse):
+            proof.headers.update(write_intake_confirmation.PRIVATE_HEADERS)
+            return proof
+        proved_owner = proof["exomem_identity"]["github_user_id"]
+        if proved_owner != owner_id or self._review_owner_id() != owner_id:
+            return self._review_denied()
+        try:
+            with request_scope(owner_principal(surface="review-confirmation")):
+                review = await run_in_threadpool(
+                    write_intake_settle.preview, vault_root, transaction.link, details=True,
+                )
+        except OpError as error:
+            return self._review_stale(error)
+        now = time.time()
+        ttl = transaction.expires_at - now
+        if ttl <= 0:
+            return self._review_denied()
+        csrf = secrets.token_urlsafe(32)
+        await self._consent_csrf_store.put(
+            key=_hash_token(csrf), value=ConsentCSRFToken(txn_id=txn_id,
+                                                        expires_at=transaction.expires_at), ttl=ttl,
+        )
+        # A late OAuth callback cannot recreate a consumed form. It can only take the login key.
+        await self._review_transactions.put(
+            key=f"form:{txn_id}", value=transaction.model_copy(update={"owner_id": owner_id}),
+            ttl=ttl,
+        )
+        response = write_intake_confirmation.review_form(review, txn_id, csrf)
+        self._set_consent_state_cookie(response, csrf, txn_id, now)
+        return response
+
+    async def _confirm_review(
+        self, request: Request, vault_root: Path, owner_id: int,
+    ) -> HTMLResponse:
+        fields = await write_intake_confirmation.form_fields(request)
+        if fields is None:
+            return self._review_denied()
+        txn_id, csrf = fields
+        if not txn_id.startswith(_REVIEW_STATE_PREFIX):
+            return self._review_denied()
+        key = f"form:{txn_id}"
+        transaction = await self._bound_review(request, txn_id, key)
+        if transaction is None or transaction.owner_id != owner_id:
+            return self._review_denied()
+        csrf_key = _hash_token(csrf)
+        token = await self._consent_csrf_store.get(key=csrf_key)
+        cookie_name = self._cookie_name(_consent_state_base_name(csrf))
+        cookie = self._read_consent_state_cookies(request).get(cookie_name)
+        if (token is None or token.txn_id != txn_id or token.expires_at <= time.time()
+                or cookie is None or cookie[0] != txn_id):
+            return self._review_denied()
+        if not await self._review_transactions.delete(key=key):
+            return self._review_denied()
+        await self._consent_csrf_store.delete(key=csrf_key)
+        try:
+            result = await run_in_threadpool(
+                write_intake_settle.confirm, vault_root, transaction.link,
+            )
+            response = write_intake_confirmation.page(
+                "Decision complete", result["user_summary"], status_code=200,
+            )
+        except OpError as error:
+            response = self._review_stale(error)
+        self._clear_consent_state_for_transaction(request, response, txn_id, include_legacy=False)
+        self._clear_consent_binding_cookie(request, response, txn_id)
+        return response
+
+    async def _exchange_identity(self, idp_code: str,
+                                 transaction: dict[str, Any]) -> dict[str, Any] | HTMLResponse:
+        """Verify the upstream identity and dispose of the GitHub token before returning."""
+        idp_redirect_uri = f"{str(self.base_url).rstrip('/')}{self._redirect_path}"
+        token_params: dict[str, Any] = {
+            "url": self._upstream_token_endpoint,
+            "code": idp_code,
+            "redirect_uri": idp_redirect_uri,
+        }
+        proxy_code_verifier = transaction.get("proxy_code_verifier")
+        if proxy_code_verifier:
+            token_params["code_verifier"] = proxy_code_verifier
+        exchange_scopes = self._prepare_scopes_for_token_exchange(transaction.get("scopes") or [])
+        if exchange_scopes:
+            token_params["scope"] = " ".join(exchange_scopes)
+        token_params.update(self._extra_token_params)
+        try:
+            async with self._upstream_oauth_client() as oauth_client:
+                idp_tokens: dict[str, Any] = await oauth_client.fetch_token(**token_params)
+        except Exception as exchange_error:  # noqa: BLE001 - OAuth callback boundary
+            logger.error("IdP token exchange failed due to %s", type(exchange_error).__name__)
+            return self._error_response("Token exchange with identity provider failed.",
+                                        status_code=500)
+        raw_access_token = idp_tokens.get("access_token")
+        if not isinstance(raw_access_token, str) or not raw_access_token:
+            idp_tokens.clear()
+            return self._error_response("Identity provider returned no usable access token.",
+                                        status_code=403)
+        proof: dict[str, Any] | None = None
+        try:
+            verified = await self._token_validator.verify_token(raw_access_token)
+            proof = self._verified_identity_proof(verified)
+        except Exception as verification_error:  # noqa: BLE001 - reject verifier failures
+            logger.warning("GitHub identity verification failed due to %s",
+                           type(verification_error).__name__)
+        finally:
+            await self._cleanup_github_token(raw_access_token)
+            idp_tokens.clear()
+        if proof is None:
+            return self._error_response("The authorized GitHub identity is not permitted.",
+                                        status_code=403)
+        return proof
+
     @override
     async def _handle_idp_callback(
         self, request: Request
@@ -411,6 +628,9 @@ class ExomemSessionOAuthProxy(OAuthProxy):
             idp_code = request.query_params.get("code")
             txn_id = request.query_params.get("state")
             error = request.query_params.get("error")
+
+            if txn_id and txn_id.startswith(_REVIEW_STATE_PREFIX):
+                return await self._review_callback(request, txn_id, idp_code if not error else None)
 
             if not idp_code and not error:
                 return self._error_response(
@@ -476,63 +696,9 @@ class ExomemSessionOAuthProxy(OAuthProxy):
                     )
 
             transaction = transaction_model.model_dump()
-            idp_redirect_uri = f"{str(self.base_url).rstrip('/')}{self._redirect_path}"
-            token_params: dict[str, Any] = {
-                "url": self._upstream_token_endpoint,
-                "code": idp_code,
-                "redirect_uri": idp_redirect_uri,
-            }
-            proxy_code_verifier = transaction.get("proxy_code_verifier")
-            if proxy_code_verifier:
-                token_params["code_verifier"] = proxy_code_verifier
-            exchange_scopes = self._prepare_scopes_for_token_exchange(
-                transaction.get("scopes") or []
-            )
-            if exchange_scopes:
-                token_params["scope"] = " ".join(exchange_scopes)
-            token_params.update(self._extra_token_params)
-
-            try:
-                async with self._upstream_oauth_client() as oauth_client:
-                    idp_tokens: dict[str, Any] = await oauth_client.fetch_token(
-                        **token_params
-                    )
-            except Exception as exchange_error:  # noqa: BLE001 - OAuth callback boundary
-                logger.error(
-                    "IdP token exchange failed due to %s",
-                    type(exchange_error).__name__,
-                )
-                return self._error_response(
-                    "Token exchange with identity provider failed.",
-                    status_code=500,
-                )
-
-            raw_access_token = idp_tokens.get("access_token")
-            if not isinstance(raw_access_token, str) or not raw_access_token:
-                idp_tokens.clear()
-                return self._error_response(
-                    "Identity provider returned no usable access token.",
-                    status_code=403,
-                )
-
-            proof: dict[str, Any] | None = None
-            try:
-                verified = await self._token_validator.verify_token(raw_access_token)
-                proof = self._verified_identity_proof(verified)
-            except Exception as verification_error:  # noqa: BLE001 - reject verifier failures
-                logger.warning(
-                    "GitHub identity verification failed due to %s",
-                    type(verification_error).__name__,
-                )
-            finally:
-                await self._cleanup_github_token(raw_access_token)
-                idp_tokens.clear()
-
-            if proof is None:
-                return self._error_response(
-                    "The authorized GitHub identity is not permitted.",
-                    status_code=403,
-                )
+            proof = await self._exchange_identity(idp_code, transaction)
+            if isinstance(proof, HTMLResponse):
+                return proof
 
             client_code = secrets.token_urlsafe(32)
             code_expires_at = int(time.time() + DEFAULT_AUTH_CODE_EXPIRY_SECONDS)
