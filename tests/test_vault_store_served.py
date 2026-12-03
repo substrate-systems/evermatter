@@ -1191,7 +1191,7 @@ def test_a_read_already_waiting_for_rows_returns_when_the_cut_slice_yields(store
         try:
             derivation.owe(root)
             assert deriving.wait(5)
-            holder = workers.submit(server.call, occupy, wake_maintenance=False)
+            holder = workers.submit(server.call_store_unit, occupy, wake_maintenance=False)
             _until(server.has_queued_requests)
             reading = workers.submit(answer)
             assert waiting.wait(5)
