@@ -6717,7 +6717,7 @@ def holds_content_identities(
 
 def purge_exact_persisted_rows(
     vault_root: Path, values: list[str], *, connection_path: Path | None = None
-) -> int:
+) -> int | Literal[False]:
     """Purge untrusted stored identities without converting them to paths."""
     target = connection_path if connection_path is not None else lexical_path(vault_root)
     if not values or not target.exists():
@@ -10132,17 +10132,19 @@ class LexicalStore:
 
     def purge_exact_persisted_rows(
         self, values: list[str], *, connection_path: Path | None = None
-    ) -> int:
+    ) -> int | Literal[False]:
         """Delete exact sidecar values while keeping FTS companions coherent.
 
         Unlike :meth:`delete_rel_paths`, these values are quarantined persisted
         spellings.  They must never be joined to ``vault_root`` or used to build
-        a freshness witness.
+        a freshness witness. False reports a purge that did not complete.
         """
         raw_values = sorted({value for value in values if isinstance(value, str)})
         target = connection_path if connection_path is not None else self.path
-        if not raw_values or not target.exists() or self._failed:
+        if not raw_values or not target.exists():
             return 0
+        if self._failed:
+            return False
         from .vault import VaultLockError
 
         try:
@@ -10181,7 +10183,7 @@ class LexicalStore:
             log.info("lexical exact-row purge deferred (%s)", e)
             if not _file_repair_is_moot(self.vault_root):
                 _schedule_repair(self.vault_root)
-            return 0
+            return False
 
     def _delete_rel_paths_locked(self, rel_paths: list[str]) -> bool:
         """`delete_rel_paths` body with the publication barrier already held."""

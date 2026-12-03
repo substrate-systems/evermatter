@@ -136,7 +136,13 @@ def test_replaying_a_suppressed_record_keeps_the_file_catalogue_idle(stored, mon
     rel = raw.relative_to(stored).as_posix()
     suppressed = recall_policy.partition_markdown_paths(stored, [raw]).suppressed_paths
     assert [item.rel_path for item in suppressed] == [rel]
-    with closing(sqlite3.connect(lexstore.lexical_path(stored))) as old, old:
+    file_catalogue = lexstore.lexical_path(stored)
+    with closing(sqlite3.connect(file_catalogue)) as old, old:
+        old.execute(
+            "INSERT INTO pages(path, mtime_ns, updated, in_kb, in_vault, is_nav) "
+            "VALUES (?, 1, '2026-01-01', 1, 1, 0)",
+            (rel,),
+        )
         old.execute("DROP TABLE semantic_units")
     assert deferred_index.add_full(stored, [rel]) == 1
 
@@ -150,6 +156,12 @@ def test_replaying_a_suppressed_record_keeps_the_file_catalogue_idle(stored, mon
         assert readiness.is_ready("retrieval_catalog")
         assert lexstore.repair_progress(stored) is None
         assert not deferred_index.snapshot_full(stored, paths={rel})
+
+        # An explicit cleanup must report that the same file catalogue could not be purged.
+        assert not index_sync.purge_semantic_only(stored, [rel])
+        assert lexstore.repair_progress(stored) is None
+        with closing(sqlite3.connect(file_catalogue)) as old:
+            assert old.execute("SELECT 1 FROM pages WHERE path = ?", (rel,)).fetchone() == (1,)
     finally:
         lexstore.await_repairs_idle(stored, timeout=5)
         readiness.reset()
