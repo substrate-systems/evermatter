@@ -3545,6 +3545,11 @@ class IdempotencyStore:
                         conn.execute("ALTER TABLE mutations ADD COLUMN arguments TEXT")
                     if "receipt_root" not in columns:
                         conn.execute("ALTER TABLE mutations ADD COLUMN receipt_root TEXT")
+                    # The dead-claim sweep's read: only a covered save in flight holds an input.
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS mutations_open_input "
+                        "ON mutations(receipt_root, updated_at) WHERE arguments IS NOT NULL"
+                    )
                     # The terminal update clears the input, however it is written: an older release's update also
                     # leaves a completed claim holding no arguments.
                     conn.execute(
@@ -4318,6 +4323,73 @@ class IdempotencyStore:
         _log_mutation_event("executing", receipt=_receipt_tag(key))
         return "owner", None
 
+    def _owner_dead(self, row: tuple[Any, ...], now: float) -> bool:
+        """Whether the owner of an open claim `row` is provably gone.
+
+        Fail-closed: an inconclusive probe counts as alive.
+        """
+        owner = row[4]
+        if owner is None:
+            return (now - row[3]) >= _IDEMPOTENCY_LEGACY_OWNER_GRACE_SECONDS
+        if any(
+            active.attempt_id == owner and active.handle is not None
+            for active in self._attempts.values()
+        ):
+            return False
+        if owner == self.owner_id and row[5] is None:
+            # A row from the retired store-lifetime owner scheme cannot name
+            # an active execution in this process. Treat it as an unprovable
+            # legacy cut instead of letting this idle store object hold it
+            # forever merely because its compatibility lock remains open.
+            return True
+        return not _probe_owner_liveness(self.state_dir, owner)
+
+    def dead_claims_with_input(
+        self, receipt_root: str, *, limit: int,
+    ) -> list[tuple[str, tuple[Any, ...], str]]:
+        """The `executing` claims of `receipt_root` that keep an input and whose owner is gone.
+
+        Each is `(key, row, input)`, oldest first, from one bounded read of the claims that hold an
+        input: only a covered save in flight holds one, since the terminal update clears it.
+        """
+        now = self.clock()
+        with self._connect() as conn:
+            found = conn.execute(
+                "SELECT key, digest, state, result, updated_at, owner, attempt_id, commit_token, "
+                "commit_secret, arguments FROM mutations INDEXED BY mutations_open_input "
+                "WHERE receipt_root = ? AND arguments IS NOT NULL AND state = 'executing' "
+                "ORDER BY updated_at LIMIT ?",
+                (receipt_root, limit),
+            ).fetchall()
+        claims = [(item[0], tuple(item[1:9]), item[9]) for item in found]
+        return [claim for claim in claims if self._owner_dead(claim[1], now)]
+
+    def claim_committed(self, row: tuple[Any, ...], commit_evidence: Any) -> bool:
+        """Whether verified commit evidence proves that the attempt `row` names committed."""
+        attempt = _ExecutionAttempt(
+            attempt_id=row[5] if isinstance(row[5], str) else row[4] or "",
+            commit_token=row[6] if isinstance(row[6], str) else "",
+            commit_secret=row[7] if isinstance(row[7], bytes) else b"",
+            handle=None,
+        )
+        return self._exact_evidence(commit_evidence, row[0], attempt)
+
+    def settle_dead_claim(self, key: str, commit_evidence: Any) -> None:
+        """Apply the retry path's transition to a dead owner's `executing` claim.
+
+        Its terminal update clears the claim's input.
+        """
+        now = self.clock()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT digest, state, result, updated_at, owner, attempt_id, commit_token, "
+                "commit_secret FROM mutations WHERE key = ?",
+                (key,),
+            ).fetchone()
+            if row is not None and row[1] == "executing":
+                self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence)
+
     def _abandon_if_dead(
         self,
         conn: sqlite3.Connection,
@@ -4402,23 +4474,7 @@ class IdempotencyStore:
             return row
         if row[1] not in {"pending", "reserved", "executing"}:
             return row
-        owner = row[4]
-        if owner is None:
-            dead = (now - row[3]) >= _IDEMPOTENCY_LEGACY_OWNER_GRACE_SECONDS
-        elif any(
-            active.attempt_id == owner and active.handle is not None
-            for active in self._attempts.values()
-        ):
-            dead = False
-        elif owner == self.owner_id and row[5] is None:
-            # A row from the retired store-lifetime owner scheme cannot name
-            # an active execution in this process. Treat it as an unprovable
-            # legacy cut instead of letting this idle store object hold it
-            # forever merely because its compatibility lock remains open.
-            dead = True
-        else:
-            dead = not _probe_owner_liveness(self.state_dir, owner)
-        if not dead:
+        if not self._owner_dead(row, now):
             return row
         if row[1] == "reserved":
             # No leaf can have started before the executing transition. A
@@ -4430,7 +4486,7 @@ class IdempotencyStore:
             )
             return None if cursor.rowcount == 1 else row
         attempt = _ExecutionAttempt(
-            attempt_id=row[5] if isinstance(row[5], str) else owner or "",
+            attempt_id=row[5] if isinstance(row[5], str) else row[4] or "",
             commit_token=row[6] if isinstance(row[6], str) else "",
             commit_secret=row[7] if isinstance(row[7], bytes) else b"",
             handle=None,
@@ -7315,30 +7371,8 @@ class LeaseManager:
                 )
                 raise _PostCommitOutcomeUncertain() from error
 
-        def exact_commit_evidence(
-            expected_digest: str, attempt_id: str, claim_token: str, commit_secret: bytes
-        ) -> Any:
-            try:
-                from . import graph_sync
-
-                root = receipt_vault_root
-                if root is None or not _is_receipt_vault_root(root):
-                    return False
-                evidence = graph_sync.read_graph_commit_receipt(root, claim_token)
-                if not (
-                    evidence is not None
-                    and evidence.verify(
-                        commit_secret,
-                        idempotency_key_digest=receipt_key_digest or "0" * 64,
-                        command_digest=expected_digest,
-                        attempt_id=attempt_id,
-                        commit_token=claim_token,
-                    )
-                ):
-                    return None
-                return evidence
-            except Exception:  # noqa: BLE001 - absence is fail-closed
-                return None
+        exact_commit_evidence = partial(
+            self.exact_commit_evidence, receipt_vault_root, receipt_key_digest)
 
         def legacy_graph_pending_proof(candidate: Any) -> bool:
             """Authorize only the retired row's exact coherent graph epoch."""
@@ -8050,6 +8084,38 @@ class LeaseManager:
             )
         except Exception:  # noqa: BLE001 - the journal must never break a mutation
             pass
+
+    @staticmethod
+    def exact_commit_evidence(
+        root: Path | None, key_digest: str | None, expected_digest: str, attempt_id: str,
+        claim_token: str, commit_secret: bytes,
+    ) -> Any:
+        """The graph commit receipt that proves one attempt of one claim committed, else None.
+
+        The invocation binds the first two from its own call; the dead-claim sweep binds them from
+        the claim: the stored receipt vault root, and SHA-256 of the claim key. False where no
+        receipt root exists.
+        """
+        try:
+            from . import graph_sync
+
+            if root is None or not _is_receipt_vault_root(root):
+                return False
+            evidence = graph_sync.read_graph_commit_receipt(root, claim_token)
+            if not (
+                evidence is not None
+                and evidence.verify(
+                    commit_secret,
+                    idempotency_key_digest=key_digest or "0" * 64,
+                    command_digest=expected_digest,
+                    attempt_id=attempt_id,
+                    commit_token=claim_token,
+                )
+            ):
+                return None
+            return evidence
+        except Exception:  # noqa: BLE001 - absence is fail-closed
+            return None
 
     def _run_absorbing_capture_contention(
         self,

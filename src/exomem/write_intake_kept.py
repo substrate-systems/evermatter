@@ -20,7 +20,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -73,6 +73,9 @@ _COLUMNS = (
     # reply names it without reading the stored arguments.
     ("redeem_fill", "TEXT"),
 )
+#: The index of the claim an open receipt names, on the column that only such a receipt adds.
+REPLAY_KEY_INDEX = ("CREATE INDEX IF NOT EXISTS intake_replay_key ON intake(replay_key) "
+                    "WHERE replay_key IS NOT NULL")
 #: The columns whose change moves a row's kept charge; SQLite runs `AFTER UPDATE OF` only for these.
 CHARGE_COLUMNS = ("seq", "state", "scope", "arguments", "kept_custody", "superseded_at", "pinned_bytes")  # nosemgrep: ep-word-set -- intake column names, fixed by this schema.
 
@@ -218,6 +221,13 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_target "
                  "ON intake(target_collection, target_item, state, scope) WHERE target_collection IS NOT NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS intake_claim_key ON intake(claim_key) WHERE claim_key IS NOT NULL")
+    # The dead-claim sweep's skips (`claims_named`): a redeem's own claim, and an open receipt's
+    # claim where the store has receipts that name one (`write_intake._add_replay_key` indexes a
+    # column it adds later).
+    conn.execute("CREATE INDEX IF NOT EXISTS intake_redeem_key ON intake(redeem_key) "
+                 "WHERE redeem_key IS NOT NULL")
+    if "replay_key" in present:
+        conn.execute(REPLAY_KEY_INDEX)
     if not ready(conn):
         _install_triggers(conn)
         _recount(conn)
@@ -280,6 +290,9 @@ class Attempt:
     outcome: Mapping[str, Any] | None = None
     #: The override its redeem leaves to fill with the row's current id (`Capture.fill`).
     fill: str | None = None
+    #: False for a row that records how a save ended and keeps no input: commit evidence proved it
+    #: landed.
+    keeps_input: bool = True
 
 
 def keep(vault_root: Path, attempt: Attempt, *, bound: float = WRITE_BOUND_SECONDS,
@@ -290,8 +303,8 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float = WRITE_BOUND_SECON
     """
     from . import write_intake
 
-    encoded = write_intake._json(attempt.arguments)  # noqa: SLF001
-    size = len(encoded.encode("utf-8"))
+    encoded = write_intake._json(attempt.arguments) if attempt.keeps_input else None  # noqa: SLF001
+    size = len(encoded.encode("utf-8")) if encoded is not None else 0
     if size > write_intake.MAX_ARGUMENT_BYTES:
         _count_miss("too_large")
         return Keeping(None, not_kept="too_large")
@@ -349,16 +362,23 @@ def _transaction(vault_root: Path, deadline: float) -> Iterator[sqlite3.Connecti
         yield conn
 
 
-def _keep(vault_root: Path, attempt: Attempt, encoded: str, size: int, deadline: float,
+def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, deadline: float,
           limits: Limits) -> Keeping:
     from . import write_intake
 
     with _transaction(vault_root, deadline) as conn:
         now = time.time()
-        argument_digest = digest(attempt.arguments)
+        if attempt.claim_key is not None:
+            # A claim has one row: a sweep cut short after its write resumes here and writes no
+            # second one.
+            swept = conn.execute("SELECT id, attempt_count FROM intake INDEXED BY intake_claim_key "
+                                 "WHERE claim_key = ? LIMIT 1", (attempt.claim_key,)).fetchone()
+            if swept is not None:
+                return Keeping(swept["id"], attempts=swept["attempt_count"])
+        argument_digest = digest(attempt.arguments) if encoded is not None else None
         told_at = now if attempt.told else None
         error = write_intake._report_json(dict(attempt.error))  # noqa: SLF001
-        existing = conn.execute(
+        existing = None if argument_digest is None else conn.execute(
             "SELECT id, attempt_count, write_attempt FROM intake INDEXED BY intake_kept_attempt "
             "WHERE scope = ? AND command = ? AND argument_digest = ? AND state = ? AND superseded_at IS NULL "
             "AND kept_custody = 1 LIMIT 1",
@@ -565,6 +585,21 @@ class Capture:
             fill=data.get("fill"),
         )
 
+    def leaf(self) -> dict[str, Any] | None:
+        """The grouped command's fields of the stored call, to read its target.
+
+        None where the stored call's route is unclear.
+        """
+        if self.form == "leaf":
+            return dict(self.arguments)
+        from .public_tools import TOOLS
+
+        tool = TOOLS.get(self.tool or "")
+        route = None if tool is None else tool.selected_route(self.arguments)
+        if route is None or route.command != self.command:
+            return None
+        return tool.leaf_spelling(route, self.arguments)
+
     def attempted(self, refusal: Mapping[str, Any], *, told: bool = True, claim_key: str | None = None,
                   state: str = KEPT, outcome: Mapping[str, Any] | None = None) -> Attempt:
         return Attempt(
@@ -715,6 +750,39 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any]) -> N
         ).rowcount
         if settled:
             bump_sequence(conn)
+
+
+def claims_named(vault_root: Path, keys: Sequence[str]) -> set[str]:
+    """The claim keys among `keys` that a `redeeming` row or an open receipt names.
+
+    Those rows own their claims. One indexed read for each, whatever the number of keys. Raises
+    where the store cannot be read, so a sweep leaves every claim for its next pass.
+    """
+    from . import write_intake
+
+    if not keys:
+        return set()
+    marks = ",".join("?" * len(keys))
+    open_states = write_intake._OPEN_STATES  # noqa: SLF001
+    open_marks = ",".join("?" * len(open_states))
+    deadline = time.monotonic() + write_intake._STORE_TIMEOUT_SECONDS  # noqa: SLF001
+    try:
+        store = write_intake._store(vault_root, mode="read", deadline=deadline)  # noqa: SLF001
+        with store as conn:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
+            named: set[str] = set()
+            if "redeem_key" in columns:
+                named.update(row[0] for row in conn.execute(
+                    "SELECT redeem_key FROM intake WHERE redeem_key IS NOT NULL "
+                    f"AND redeem_key IN ({marks}) AND state = ?", (*keys, REDEEMING)))
+            if "replay_key" in columns:
+                named.update(row[0] for row in conn.execute(
+                    "SELECT replay_key FROM intake WHERE replay_key IS NOT NULL "
+                    f"AND replay_key IN ({marks}) AND state IN ({open_marks})",
+                    (*keys, *open_states)))
+    except FileNotFoundError:
+        return set()  # no store: no row names any claim
+    return named
 
 
 def keep_abandoned(vault_root: Any, captured: Capture, error: BaseException, *, claim_key: str | None = None) -> None:

@@ -414,6 +414,9 @@ def _add_replay_key(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE intake ADD COLUMN replay_key TEXT")
     if "replay_digest" not in columns:
         conn.execute("ALTER TABLE intake ADD COLUMN replay_digest TEXT")
+    from . import write_intake_kept
+
+    conn.execute(write_intake_kept.REPLAY_KEY_INDEX)
 
 
 #: A save's stored title is display text for the `unsettled_writes` block; it never needs more.
