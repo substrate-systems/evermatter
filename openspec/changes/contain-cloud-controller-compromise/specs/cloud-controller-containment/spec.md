@@ -174,7 +174,11 @@ Before a restore writes, the cell SHALL verify that the grant matches the mounte
 
 A cell SHALL encrypt an owner export, before upload, to the recipient that the signed export grant names. The tenant's client SHALL generate that recipient.
 
-The cell SHALL report the archive's SHA-256 on a gateway-authenticated route that the controller cannot reach. The tenant's client SHALL accept a download only when its digest matches, and SHALL refuse it when no digest is available. Substrate SHALL take the digest only from that route.
+After enrolment, the platform SHALL refuse new plaintext export captures and uploads for that cell, including attempts with legacy grants. Substrate SHALL withhold encrypted links from requests that omit support for the protected response format.
+
+The platform SHALL bind a verified export to its authenticated owner request, actual source volume, protected staging and exact stored ciphertext version. Substrate SHALL accept the digest and version only from the platform's independent verifier through the gateway. The verifier SHALL validate the canonical archive and match the stored ciphertext's full digest and length before publication. The tenant's client SHALL accept a download only when decryption completes and its ciphertext matches the verified digest.
+
+The provider SHALL enforce separate staging mutation scopes for imports and protected exports. The platform SHALL revoke the controller's overlapping mutation rights before enrolling a cell for protected exports.
 
 The CLI SHALL preserve verified ZIP download for exports it requested. The platform SHALL preserve verified export while a cell remains stopped, with digest evidence independent of the controller.
 
@@ -188,7 +192,17 @@ A cell SHALL decrypt an import only when the signed import grant names the cell'
 #### Scenario: The controller forges an export
 
 - **WHEN** the controller replaces a completed export with an archive that it encrypted to the tenant's recipient
-- **THEN** the tenant's client refuses the download, because its digest differs from the one that the cell reported through the gateway
+- **THEN** the tenant's client refuses the download, because its digest differs from the verified digest
+
+#### Scenario: An export from a stopped cell loses its storage binding
+
+- **WHEN** an export starts from a stopped cell and the source or staging volume is replaced before the platform verifies the capture
+- **THEN** the cell remains stopped and Substrate issues no download for that attempt
+
+#### Scenario: An earlier export completes after its replacement
+
+- **WHEN** the verifier returns evidence for an export that the owner has superseded
+- **THEN** Substrate leaves that export superseded and issues no new link for it
 
 #### Scenario: The controller substitutes an import recipient
 
@@ -197,7 +211,7 @@ A cell SHALL decrypt an import only when the signed import grant names the cell'
 
 ### Requirement: The owner can replace an export after key loss
 
-The authenticated owner SHALL be able to request a replacement export with a new recipient. Substrate SHALL apply the existing export limit, supersede the earlier request on acceptance and schedule the earlier archive for deletion. Home SHALL explain those effects and when the replacement captures the data. The platform SHALL hold no recovery key.
+The authenticated owner SHALL be able to replace a packing or ready export with a new recipient. Substrate SHALL apply the existing limit and atomically supersede the confirmed predecessor. Replacement SHALL wait for its workers and local staging to clear. Remote cleanup SHALL retry independently. Home SHALL explain replacement and capture time. The platform SHALL hold no recovery key.
 
 #### Scenario: The owner loses the export key
 
