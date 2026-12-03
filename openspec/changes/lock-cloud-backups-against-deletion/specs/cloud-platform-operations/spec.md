@@ -84,3 +84,8 @@ A procedure SHALL restore a cell's backup repository from its hidden versions. A
 
 - **WHEN** a complete listing finds completed versions above the ceiling under a cell's prefix, including versions hidden from current listings
 - **THEN** the report marks the cell above the ceiling and the operator receives one summary for the new crossing
+
+#### Scenario: An earlier prefix could not be measured
+
+- **WHEN** a later window finishes a pass that had an earlier incomplete listing
+- **THEN** the report keeps the pass incomplete and leaves the unchecked cell at its last known state

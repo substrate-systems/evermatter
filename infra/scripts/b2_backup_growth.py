@@ -206,10 +206,10 @@ def scan(
                     all_measured = False
                 elif total > ceiling or (was_active and discovery.complete):
                     observations.append({"cell_id": cell, "retained_bytes": str(total), "ceiling_bytes": str(ceiling)})
-    complete = discovery.complete and all_measured and not more
+    has_gaps = not discovery.complete or not all_measured or (more and last_cell is None)
     if more:
-        return observations, complete, last_cell
-    return observations, complete, None if discovery.complete else resume_after
+        return observations, has_gaps, last_cell
+    return observations, has_gaps, None if discovery.complete else resume_after
 
 
 def run(environ: Mapping[str, str], opener: Opener) -> int:
@@ -228,20 +228,25 @@ def run(environ: Mapping[str, str], opener: Opener) -> int:
     resume_after = opened.get("resume_after")
     if "resume_after" not in opened or (resume_after is not None and not _valid_cell(resume_after)):
         raise ApiError("the growth receiver returned an invalid resume prefix")
+    prior_gaps = opened.get("prior_gaps")
+    if type(prior_gaps) is not bool:
+        raise ApiError("the growth receiver returned invalid coverage")
     deadline = time.monotonic() + SCAN_SECONDS
 
     def listing_open() -> bool:
         return time.monotonic() < deadline
 
-    observations, complete, resume_after = scan(
+    observations, has_gaps, resume_after = scan(
         receiver, session, watch.backup_bucket_id, ceiling, resume_after, listing_open,
     )
+    has_gaps = has_gaps or prior_gaps
+    complete = resume_after is None and not has_gaps
     observed_through = datetime.now(UTC).isoformat()
     batch_count = 0
     for batch_count, batch in enumerate(batched(observations, BATCH_SIZE), start=1):
         receiver.send("batch", ordinal=batch_count, observations=batch)
-    result = receiver.send("accept", batch_count=batch_count, complete=complete, resume_after=resume_after,
-                           observed_through=observed_through)
+    result = receiver.send("accept", batch_count=batch_count, complete=complete, has_gaps=has_gaps,
+                           resume_after=resume_after, observed_through=observed_through)
     crossed = result.get("crossed_count")
     if type(crossed) is not int or not 0 <= crossed <= len(observations):
         raise ApiError("the growth receiver did not confirm the report")

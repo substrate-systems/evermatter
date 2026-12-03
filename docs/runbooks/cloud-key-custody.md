@@ -477,17 +477,22 @@ and write the set back. The receiver keeps the last state of each token until yo
 ## Watch retained backup growth
 
 The growth watch measures completed versions in the locked backup bucket, including hidden uploads.
-Its report gives the operator the byte count, ceiling and measurement window for each affected cell.
-The public job log gives the coverage result.
+The operator notification gives the run ID and the number of new crossings. The public job log gives the coverage result.
 
 1. After deploying the growth receiver and watcher, verify the disposable bucket workflow.
 2. In the private pinned set, add `deletions.backup_growth_ceiling_bytes` as a positive whole byte count.
 3. Validate the pinned set as in "Pin the deletion watch". Expect no output.
 4. With operator approval, update the pinned set. Expect the next scheduled growth job to report coverage.
 
-If a prefix is still above the ceiling, inspect its retained versions before changing the ceiling.
-An incomplete report leaves unchecked cells at their last known state.
-To stop reporting, remove the ceiling from the pinned set. Existing reports retain their original windows.
+Use an authorised read-only Substrate database connection to inspect active cells from the latest accepted run.
+Check the result's run ID against the notification.
+
+```sql
+SELECT last_run_id, cell_id, retained_bytes, ceiling_bytes, observed_from, observed_through FROM exomem_cloud_backup_growth_state WHERE active AND last_run_id = (SELECT accepted_run_id FROM exomem_cloud_backup_growth_window WHERE singleton) AND cell_id > '' ORDER BY cell_id LIMIT 1000;
+```
+
+For the next page, put the last cell ID from the previous page in the empty quotes. Each later measurement replaces that cell's record.
+An incomplete report leaves unchecked cells at their last known state. To stop reporting, remove the ceiling from the pinned set.
 
 ## Watch the age of the control-database backup
 

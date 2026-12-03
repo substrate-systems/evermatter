@@ -41,11 +41,11 @@ def _version(cell: str, action: str, size: int, timestamp: int) -> dict[str, Any
             "fileId": f"version-{timestamp}", "uploadTimestamp": timestamp}
 
 
-def _transport(list_versions, *, active: tuple[str, ...] = (), resume_after: str | None = None):
+def _transport(list_versions, *, active: tuple[str, ...] = (), resume_after: str | None = None, prior_gaps: bool = False):
     def receive(request):
         body = json.loads(request.data)
         if body["action"] == "open":
-            return {"success": True, "resume_after": resume_after}
+            return {"success": True, "resume_after": resume_after, "prior_gaps": prior_gaps}
         if body["action"] == "active":
             return {"success": True, "cells": list(active), "next_after": None}
         if body["action"] == "batch":
@@ -128,3 +128,26 @@ def test_a_bounded_window_resumes_from_its_last_processed_prefix(growth, monkeyp
     assert [row["cell_id"] for row in _reports(next_window, "batch")[0]["observations"]] == [THIRD]
     accepted = _reports(next_window, "accept")[0]
     assert (accepted["complete"], accepted["resume_after"]) == (True, None)
+
+
+def test_a_successful_suffix_keeps_an_earlier_failure_visible_at_the_wrap(growth, monkeypatch) -> None:
+    def provider(request):
+        body = json.loads(request.data)
+        if body["prefix"] == "cells/":
+            return _page(*(_folder(cell) for cell in (FIRST, SECOND, THIRD)))
+        cell = body["prefix"].split("/")[1]
+        if cell == FIRST:
+            return _page({**_version(cell, "upload", 120, 1), "contentLength": None})
+        return _page(_version(cell, "upload", 120, 1))
+
+    monkeypatch.setattr(growth, "BATCH_SIZE", 2)
+    monkeypatch.setattr(growth, "MAX_BATCHES", 1)
+    first = _transport(provider)
+    assert growth.run(_environment(), first) == 1
+    accepted = _reports(first, "accept")[0]
+    assert (accepted["has_gaps"], accepted["resume_after"]) == (True, SECOND)
+
+    next_window = _transport(provider, resume_after=accepted["resume_after"], prior_gaps=accepted["has_gaps"])
+    assert growth.run(_environment(), next_window) == 1
+    accepted = _reports(next_window, "accept")[0]
+    assert (accepted["complete"], accepted["has_gaps"], accepted["resume_after"]) == (False, True, None)
