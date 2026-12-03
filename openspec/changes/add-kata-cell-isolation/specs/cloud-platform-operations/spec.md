@@ -37,12 +37,17 @@ In operator-selected stopped recovery, admission SHALL permit only the operator-
 
 ### Requirement: The platform preserves the original volume across runtime transitions
 
-An operator-owned custody hold SHALL bind the original namespace, claim and physical volume from cohort entry through runtime transitions. Admission SHALL prevent the controller from deleting or replacing them, changing the binding or triggering reclamation. The operator SHALL verify that runtime rollback resumes on the held volume.
+An operator-owned custody hold SHALL bind the original namespace, claim and physical volume from cohort entry through runtime transitions. Admission SHALL prevent direct or indirect deletion or replacement, and changes to the binding or ownership metadata that would cause reclamation. The operator SHALL verify that runtime rollback resumes on the held volume.
 
 #### Scenario: The controller attempts namespace or storage removal during a hold
 
 - **WHEN** the controller requests deletion of the held namespace or claim, or a change that would cause its volume to be reclaimed
 - **THEN** admission refuses the request and preserves the held binding
+
+#### Scenario: The operator authorizes a replacement after node loss
+
+- **WHEN** the operator fences the lost source and authorizes node-loss recovery
+- **THEN** the platform retains the original volume and allows the recovery procedure to replace the claim. It keeps the namespace protected and serving stopped until the operator verifies and binds the replacement volume.
 
 ### Requirement: The operator qualifies Kata before serving tenant data
 

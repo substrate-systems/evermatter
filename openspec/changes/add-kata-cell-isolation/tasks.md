@@ -10,7 +10,7 @@
 - [ ] 2.1 After the closed Job policy lands, add operator-owned runtime selection and overhead. Prove VM-backed Pods and refusal of runtime overrides, unqualified placement and untrusted qualification labels.
 - [ ] 2.2 Verify that the selected cell's namespace quota and scheduler admit normal overlapping Jobs. Prove that losing the handler or capacity keeps the cell unavailable until the operator acts.
 - [ ] 2.3 Prove a fresh stopped-source backup before switching. Make the Kata handler unavailable after a write. Verify that stopped recovery admits only the operator backup, and same-volume rollback preserves the acknowledged write.
-- [ ] 2.4 Prove that the custody hold denies namespace teardown, claim removal and changes that would reclaim the original volume.
+- [ ] 2.4 Prove that the custody hold denies direct and indirect removal of the held namespace, claim and volume.
 
 ## 3. Decide whether to expand
 
