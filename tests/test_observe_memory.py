@@ -1585,19 +1585,18 @@ def test_naming_the_compact_kind_with_a_date_on_a_rich_unit_does_not_offer_to_co
     assert "convert this unit to compact form" not in message, message
 
 
-def test_a_revisit_date_add_whose_relations_need_a_rich_kind_gets_the_relations_refusal(
+def test_a_revisit_date_add_with_relations_is_offered_only_the_rich_kind(
     tmp_path: Path,
 ) -> None:
-    """The early compact refusal must not answer for relations that only the page can judge.
-
-    A relation that cannot move to a page field is refused before the revisit date is read, so the
-    reply names the relations; advice to drop the date would lead straight into that refusal.
+    """A compact unit's own revisit date condemns the save whatever its relations do, so it is refused first,
+    with the only exit that clears both: a rich kind. Advice to drop the date would lead straight into the
+    relations refusal for a relation that cannot move to a page field.
     """
     _write_source_page(tmp_path)
     page = _write_page(tmp_path)
     before = page.read_bytes()
 
-    with pytest.raises(ValueError, match="^COMPACT_RELATIONS_REQUIRE_RICH_KIND"):
+    with pytest.raises(ValueError, match="^COMPACT_METADATA_REQUIRES_RICH_KIND") as refused:
         commands.op_observe_memory(
             tmp_path,
             path=PAGE,
@@ -1608,6 +1607,8 @@ def test_a_revisit_date_add_whose_relations_need_a_rich_kind_gets_the_relations_
             check_by="2026-07-01",
         )
 
+    remediation = str(refused.value).partition("Remediation: ")[2]
+    assert "omit" not in remediation and "relations by passing a rich kind" in remediation
     assert page.read_bytes() == before
 
 
