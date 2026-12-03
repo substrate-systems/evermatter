@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import zipfile
@@ -12,7 +13,7 @@ import zipfile
 import httpx2
 import pytest
 
-from exomem import cloud_export_client
+from exomem import cloud_export_client, mutation_lock
 from exomem.cloud_export_client import CloudExportError
 from exomem.cloud_import_client import CloudImportClientConfig
 
@@ -86,7 +87,8 @@ def test_a_verified_export_lands_privately_and_storage_never_sees_the_bearer(tmp
 
     archive = tmp_path / "out" / f"exomem-export-{EXPORT_ID}.zip"
     assert result["path"] == str(archive) and archive.read_bytes() == ARCHIVE
-    assert archive.stat().st_mode & 0o777 == 0o600
+    if os.name == "posix":
+        assert archive.stat().st_mode & 0o777 == 0o600
     assert sorted(path.name for path in (tmp_path / "out").iterdir()) == [archive.name]
     # The link request retries a 202 until the controller issues the link.
     assert api_requests.count(("POST", f"/api/exomem/cloud/exports/{EXPORT_ID}/link")) == 2
@@ -117,7 +119,9 @@ def test_encrypted_download_uses_the_link_binding_and_commits_the_decrypted_arch
                                    identity_file=identity, display=_display(archive_bytes=1, archive_sha256=None))
 
     final = tmp_path / "out" / f"exomem-export-{EXPORT_ID}.zip"
-    assert final.read_bytes() == archive and final.stat().st_mode & 0o777 == 0o600
+    assert final.read_bytes() == archive
+    if os.name == "posix":
+        assert final.stat().st_mode & 0o777 == 0o600
     assert list(final.parent.iterdir()) == [final]
     assert result == {"export_id": EXPORT_ID, "path": str(final), "bytes": len(archive),
                       "ciphertext_sha256": binding["ciphertext_sha256"]}
@@ -174,7 +178,9 @@ def test_retry_of_an_encrypted_request_preserves_its_locally_generated_key(tmp_p
             payload = json.loads(request.content)
             requests.append(payload)
             (identity,) = state_dir.glob("**/*.age-key")
-            assert identity.stat().st_mode & 0o777 == 0o600 and list(out_dir.iterdir()) == []
+            if os.name == "posix":
+                assert identity.stat().st_mode & 0o777 == 0o600
+            assert list(out_dir.iterdir()) == []
             assert set(payload) == {"export_id", "format", "recipient"}
             assert payload["export_id"] == EXPORT_ID and payload["format"] == "age-v1"
             if len(requests) == 1:
@@ -204,6 +210,63 @@ def test_retry_of_an_encrypted_request_preserves_its_locally_generated_key(tmp_p
     assert len(requests) == 2 and requests[0] == requests[1]
     assert identity.read_bytes() == before
     assert (out_dir / f"exomem-export-{EXPORT_ID}.zip").read_bytes() == ARCHIVE
+
+
+def test_export_resolves_the_age_program_from_an_absolute_search_directory(tmp_path, monkeypatch):
+    untrusted = tmp_path / "working"
+    trusted = tmp_path / "installed"
+    untrusted.mkdir()
+    trusted.mkdir()
+    name = "age.exe" if os.name == "nt" else "age"
+    for folder in (untrusted, trusted):
+        candidate = folder / name
+        candidate.touch()
+        candidate.chmod(0o700)
+    monkeypatch.chdir(untrusted)
+    monkeypatch.setenv("PATH", os.pathsep.join((".", str(trusted))))
+
+    assert cloud_export_client._age_program("age") == str(trusted / name)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows validates directory ACLs instead of POSIX modes")
+def test_export_refuses_an_existing_shared_identity_directory_before_requesting(tmp_path, monkeypatch):
+    if not shutil.which("age-keygen"):
+        pytest.skip("the request requires age-keygen")
+    state_dir = tmp_path / "local-state"
+    shared = state_dir / "cloud-export-keys"
+    shared.mkdir(parents=True)
+    shared.chmod(0o755)
+    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state_dir))
+
+    def api(_request):
+        pytest.fail("the owner request used an unqualified key directory")
+
+    async def download():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(api)) as client:
+            await cloud_export_client.download_export(
+                CONFIG, tmp_path / "out", export_id=EXPORT_ID, request_new=True, api=client,
+            )
+
+    with pytest.raises(CloudExportError, match="^IDENTITY_UNAVAILABLE$"):
+        asyncio.run(download())
+    assert list(shared.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows inherits native ACLs when opening a pending file")
+def test_windows_download_restricts_the_pending_files_acl_before_receiving_data(tmp_path):
+    out = tmp_path / "out"
+
+    def storage(_request):
+        (pending,) = out.glob(".exomem-export-*/*.part")
+        mutation_lock._validate_windows_runtime_entry(
+            pending, directory=False, sid=mutation_lock._windows_current_user_sid(),
+        )
+        return _served(ARCHIVE)
+
+    result, _, requests = _download(tmp_path, storage=storage)
+
+    assert len(requests) == 1 and (out / f"exomem-export-{EXPORT_ID}.zip").read_bytes() == ARCHIVE
+    assert result["export_id"] == EXPORT_ID
 
 
 @pytest.mark.parametrize(

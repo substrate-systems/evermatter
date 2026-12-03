@@ -6,18 +6,19 @@ import asyncio
 import hashlib
 import json
 import os
+import stat
 import string
 import subprocess
 import tempfile
 import time
 import uuid
-from contextlib import aclosing
+from contextlib import ExitStack, aclosing, contextmanager
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 
-from . import state_paths
+from . import mutation_lock, state_paths
 from .cloud_import_client import (
     CloudImportClientConfig,
     add_endpoint_arguments,
@@ -106,22 +107,52 @@ def _identity_path(api_base: str, export_id: str) -> Path:
     return state_paths.state_store_root() / "cloud-export-keys" / f"{endpoint}-{export_id}.age-key"
 
 
+def _age_program(name: str) -> str:
+    # Windows searches the current directory for a bare executable name. Exclude relative PATH entries too.
+    executable = name + ".exe" if os.name == "nt" else name
+    for entry in os.get_exec_path():
+        candidate = Path(entry) / executable
+        if candidate.is_absolute() and candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    raise CloudExportError("AGE_UNAVAILABLE", "install age and age-keygen in an absolute directory on PATH")
+
+
+@contextmanager
+def _private_directory(path: Path, *, create: bool):
+    if os.name == "nt":
+        mutation_lock.prepare_windows_private_state_root(path)
+    with mutation_lock._open_secure_directory(path, create=create) as directory:
+        if os.name == "posix":
+            info = os.fstat(directory.fd)
+            if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
+                raise OSError("private export directory permits access by another user")
+        yield directory
+
+
+def _validate_identity(identity: Path) -> None:
+    info = identity.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError("export identity is not a regular file")
+    if os.name == "nt":
+        mutation_lock._validate_windows_runtime_entry(
+            identity, directory=False, sid=mutation_lock._windows_current_user_sid(),
+        )
+    elif info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
+        raise OSError("export identity permits access by another user")
+
+
 def _request_recipient(identity: Path) -> str:
     """Keep the same local key if the owner retries a request whose outcome is unknown."""
-    if identity.is_symlink():
-        raise CloudExportError("IDENTITY_UNAVAILABLE", "the local export identity must be a regular file")
+    keygen = _age_program("age-keygen")
     try:
-        if not identity.exists():
-            identity.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            subprocess.run(["age-keygen", "-o", str(identity)], check=True, capture_output=True,
-                           timeout=KEY_COMMAND_TIMEOUT_SECONDS)
-        if not identity.is_file():
-            raise CloudExportError("IDENTITY_UNAVAILABLE", "the local export identity must be a regular file")
-        result = subprocess.run(["age-keygen", "-y", str(identity)], check=True, capture_output=True,
-                                timeout=KEY_COMMAND_TIMEOUT_SECONDS, text=True)
-    except FileNotFoundError:
-        raise CloudExportError("AGE_UNAVAILABLE", "install age and age-keygen to request an encrypted export") from None
-    except (OSError, subprocess.SubprocessError):
+        with _private_directory(identity.parent, create=True):
+            if not identity.exists() and not identity.is_symlink():
+                subprocess.run([keygen, "-o", str(identity)], check=True, capture_output=True,
+                               timeout=KEY_COMMAND_TIMEOUT_SECONDS)
+            _validate_identity(identity)
+            result = subprocess.run([keygen, "-y", str(identity)], check=True, capture_output=True,
+                                    timeout=KEY_COMMAND_TIMEOUT_SECONDS, text=True)
+    except (OSError, subprocess.SubprocessError, mutation_lock.WindowsRuntimeDaclError):
         raise CloudExportError("IDENTITY_UNAVAILABLE", "the local export identity could not be prepared") from None
     recipient = result.stdout.strip()
     # A native X25519 recipient has the age HRP and exactly 32 encoded key bytes.
@@ -160,11 +191,22 @@ async def _verified_chunks(link: str, size: int | None, sha256: str, transport):
         raise CloudExportError("DIGEST_MISMATCH", "the download does not match the export's recorded digest")
 
 
-async def _decrypt_chunks(chunks, identity_file: Path, output) -> None:
+async def _decrypt_chunks(chunks, identity_file: Path, output, *, managed: bool) -> None:
     """Keep the identity local and stream decrypted bytes to the private pending file."""
+    with ExitStack() as held:
+        try:
+            if managed:
+                held.enter_context(_private_directory(identity_file.parent, create=False))
+            _validate_identity(identity_file)
+        except (OSError, mutation_lock.WindowsRuntimeDaclError):
+            raise CloudExportError("IDENTITY_UNAVAILABLE", "the export requires a private local identity file") from None
+        await _run_age(chunks, identity_file, output)
+
+
+async def _run_age(chunks, identity_file: Path, output) -> None:
     try:
         process = await asyncio.create_subprocess_exec(
-            "age", "--decrypt", "--identity", str(identity_file.absolute()), stdin=asyncio.subprocess.PIPE,
+            _age_program("age"), "--decrypt", "--identity", str(identity_file.absolute()), stdin=asyncio.subprocess.PIPE,
             stdout=output, stderr=asyncio.subprocess.DEVNULL,
         )
     except FileNotFoundError:
@@ -191,24 +233,35 @@ async def _decrypt_chunks(chunks, identity_file: Path, output) -> None:
 
 
 async def _download(link: str, out_dir: Path, final: Path, size: int | None, sha256: str, transport,
-                    identity_file: Path | None = None) -> None:
+                    identity_file: Path | None = None, *, managed_identity: bool = False) -> None:
     if identity_file is not None and identity_file.resolve() == final.resolve():
         raise CloudExportError("IDENTITY_OUTPUT_COLLISION", "choose an output folder that does not contain the identity file")
-    descriptor, pending_name = tempfile.mkstemp(prefix=".exomem-export-", suffix=".part", dir=out_dir)
-    pending = Path(pending_name)
+    # Create the private directory before writing plaintext, including on Windows with inherited destination ACLs.
+    scratch = out_dir.resolve() / f".exomem-export-{uuid.uuid4().hex}"
+    pending = None
     try:
-        with os.fdopen(descriptor, "wb") as output:
-            async with aclosing(_verified_chunks(link, size, sha256, transport)) as chunks:
-                if identity_file is not None:
-                    await _decrypt_chunks(chunks, identity_file, output)
-                else:
-                    async for chunk in chunks:
-                        output.write(chunk)
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(pending, final)
+        with _private_directory(scratch, create=True):
+            descriptor, pending_name = tempfile.mkstemp(suffix=".part", dir=scratch)
+            pending = Path(pending_name)
+            with os.fdopen(descriptor, "wb") as output:
+                async with aclosing(_verified_chunks(link, size, sha256, transport)) as chunks:
+                    if identity_file is not None:
+                        await _decrypt_chunks(chunks, identity_file, output, managed=managed_identity)
+                    else:
+                        async for chunk in chunks:
+                            output.write(chunk)
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(pending, final)
+    except mutation_lock.WindowsRuntimeDaclError:
+        raise CloudExportError("PRIVATE_OUTPUT_UNAVAILABLE", "choose a folder that supports private staging files") from None
     finally:
-        pending.unlink(missing_ok=True)
+        if pending is not None:
+            pending.unlink(missing_ok=True)
+        try:
+            scratch.rmdir()
+        except OSError:
+            pass
 
 
 async def download_export(config: CloudImportClientConfig, out_dir: Path, *, export_id: str | None = None,
@@ -223,6 +276,7 @@ async def download_export(config: CloudImportClientConfig, out_dir: Path, *, exp
         api = authorized_api_client(config)
     origin = config.api_base_url.rstrip("/")
     base = origin + "/api/exomem/cloud/exports"
+    managed_identity = request_new
     try:
         if request_new:
             export_id = str(uuid.UUID(export_id)) if export_id is not None else str(uuid.uuid4())
@@ -236,8 +290,9 @@ async def download_export(config: CloudImportClientConfig, out_dir: Path, *, exp
         ready_id = str(uuid.UUID(display["export_id"]))
         if identity_file is None:
             managed = _identity_path(origin, ready_id)
-            if managed.is_file() and not managed.is_symlink():
+            if managed.exists() or managed.is_symlink():
                 identity_file = managed
+                managed_identity = True
         if identity_file is not None:
             binding = await _issue_link(api, f"{base}/{ready_id}/link", poll_seconds, link_deadline, protected=True)
             link, size, sha256 = _protected_link(binding, ready_id)
@@ -252,7 +307,8 @@ async def download_export(config: CloudImportClientConfig, out_dir: Path, *, exp
                 raise CloudExportError("IDENTITY_REQUIRED", "provide the local identity for this encrypted export")
             link = binding["url"]
         final = out_dir / f"exomem-export-{ready_id}.zip"
-        await _download(link, out_dir, final, size, sha256, download_transport, identity_file)
+        await _download(link, out_dir, final, size, sha256, download_transport, identity_file,
+                        managed_identity=managed_identity)
     finally:
         if own_api:
             await api.aclose()
