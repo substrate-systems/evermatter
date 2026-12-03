@@ -484,14 +484,18 @@ The operator notification gives the run ID and the number of new crossings. The 
 3. Validate the pinned set as in "Pin the deletion watch". Expect no output.
 4. With operator approval, update the pinned set. Expect the next scheduled growth job to report coverage.
 
-Use an authorised read-only Substrate database connection to inspect active cells from the latest accepted run.
-Check the result's run ID against the notification.
+Use an authorised read-only Substrate database connection to inspect a notification.
+In `psql`, enter the ID from the notification at the prompt:
 
-```sql
-SELECT last_run_id, cell_id, retained_bytes, ceiling_bytes, observed_from, observed_through FROM exomem_cloud_backup_growth_state WHERE active AND last_run_id = (SELECT accepted_run_id FROM exomem_cloud_backup_growth_window WHERE singleton) AND cell_id > '' ORDER BY cell_id LIMIT 1000;
+```text
+\prompt 'Run ID from the notification ' growth_run_id
 ```
 
-For the next page, put the last cell ID from the previous page in the empty quotes. Each later measurement replaces that cell's record.
+```sql
+SELECT cell_id, retained_bytes, ceiling_bytes, observed_from, observed_through FROM exomem_cloud_backup_growth_crossings WHERE run_id = :'growth_run_id'::uuid AND cell_id > '' ORDER BY cell_id LIMIT 1000;
+```
+
+For the next page, put the last cell ID from the previous page in the empty quotes. Later measurements preserve this evidence.
 An incomplete report leaves unchecked cells at their last known state. To stop reporting, remove the ceiling from the pinned set.
 
 ## Watch the age of the control-database backup
