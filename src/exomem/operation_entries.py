@@ -93,6 +93,8 @@ class Custody:
     profile: str | None = None
     #: The argument that holds the field values the save sets, for the target check of a row.
     values: str | None = None
+    #: The guard's binder when its target is not a collection row.
+    binding: Literal["relation_review"] | None = None
 
     def __post_init__(self) -> None:
         if not self.target:
@@ -156,8 +158,8 @@ def custody_problems(label: str, custody: Custody | None) -> list[str]:
 
 
 def _custody(effect: EffectKind, *target: str, guard: tuple[GuardPath, ...] = (), profile: str | None = None,
-             values: str | None = None) -> Custody:
-    return Custody(effect, tuple(_path(field) for field in target), guard, profile, values)
+             values: str | None = None, binding: Literal["relation_review"] | None = None) -> Custody:
+    return Custody(effect, tuple(_path(field) for field in target), guard, profile, values, binding)
 
 
 def _guard(path: str, reading: GuardReading, *, replaces: tuple[str, ...] = (), required: bool = False,
@@ -937,7 +939,7 @@ _REMAINING = {
         _row("resolve-entity", "read_connections", ("name", "entity_type", "entity_family", "limit"), ("name",)),
         _row("resolve-relation", "read_connections", ("path", "target", "query", "requested_relation", "limit", "continuation")),
         _row("create-entity", "change_connections", ("entity_type", "entity_family", "registry_scope", "name", "slug", "summary", "why_in_kb", "tags", "connections", "affiliation", "relationship", "domain", "language", "repo", "license", "used_in", "decided", "project", "decision_status", "aliases", "identity_decision", "facets", "relations", "ref"), ("name",), verb="saved", custody=_custody("create", "entity_type", "name")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb and the `ref` field changed.
-        _row("accept-relation", "change_connections", ("path", "requested_relation", "ref", "expected_hash", "expected_fingerprint", "why", "vocabulary_ref", "vocabulary_fingerprint", "item_id"), ("why",), verb="updated", custody=_custody("update", "path", "item_id", "ref", guard=(
+        _row("accept-relation", "change_connections", ("path", "requested_relation", "ref", "expected_hash", "expected_fingerprint", "why", "vocabulary_ref", "vocabulary_fingerprint", "item_id"), ("why",), verb="updated", custody=_custody("update", "path", "ref", binding="relation_review", guard=(
             _guard("expected_hash", "content_hash", replaces=("item_id",)),
             _guard("expected_fingerprint", "as_sent", unsent="item_ref", replaces=("item_id",)),
         ))),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.

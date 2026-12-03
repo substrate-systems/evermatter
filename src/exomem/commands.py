@@ -12849,16 +12849,23 @@ def _bind_connect_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any
         lambda **kw: op_review_memory(vault_root, **kw), item=item_id,
         modes=review_ids_module.RELATION_QUEUE_MODES,
     )
-    path = arguments.get("path") or bound.get("source_path")
+    source_path = bound.get("source_path")
+    path = arguments.get("path") or source_path
     path = page_names_module.resolve_page(vault_root, path, field="path") if path else path
+    if not source_path or path != source_path:
+        raise ValueError("REVIEW_ITEM_CHANGED: the review item no longer identifies that source page")
     try:
         page = get_page_module.get_page(vault_root, path=path)
     except get_page_module.GetError as error:
         raise ValueError(f"{error.code}: {error.reason}") from error
-    return {
+    binding = {
         **arguments, "item_id": None, "ref": bound["ref"], "path": path,
         "expected_fingerprint": bound["expected_fingerprint"], "expected_hash": page.content_hash,
     }
+    from . import write_intake_relation
+
+    write_intake_relation.remember(vault_root, item_id, arguments.get("path"), binding)
+    return binding
 
 
 def op_connect_memory(

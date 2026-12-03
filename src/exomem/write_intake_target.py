@@ -47,6 +47,11 @@ def key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, 
 
 def _key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
          result: Mapping[str, Any]) -> Key | None:
+    if custody.binding == "relation_review":
+        # A committed acceptance names the canonical source and review ref. A kept
+        # acceptance passes the same fields from the explicit binding it saved.
+        path, ref = result.get("path"), result.get("ref")
+        return (path, ref) if isinstance(path, str) and isinstance(ref, str) else None
     values = custody.target_values(leaf)
     if custody.profile is None:
         if values[0] is None:

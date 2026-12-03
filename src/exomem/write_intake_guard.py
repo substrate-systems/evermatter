@@ -29,9 +29,11 @@ CHANGED_CODE = "KEPT_SAVE_TARGET_CHANGED"
 
 
 def supports(custody: operation_entries.Custody | None) -> bool:
-    """Whether the operation has the collection row binder that implements these guards."""
-    return custody is not None and custody.profile is not None and any(
-        guard.reading == "item_ref" for guard in custody.guard
+    """Whether this operation's collection or relation guard can be held through a redeem."""
+    return custody is not None and (
+        custody.binding == "relation_review" or custody.profile is not None and any(
+            guard.reading == "item_ref" for guard in custody.guard
+        )
     )
 
 
@@ -52,7 +54,7 @@ def recorded(vault_root: Any, custody: operation_entries.Custody,
     A call that named its row by a key alone stated no version, so the version one read of its row
     finds is recorded, only to check the redeem's overrides. Raises where that read fails.
     """
-    if not supports(custody):
+    if custody.profile is None or not supports(custody):
         return None
     values: dict[str, Any] = {}
     for guard in custody.guard:
@@ -118,7 +120,7 @@ class TargetChanged(OpError):
     """A redeem's row changed after it was kept: it shows the current values and writes nothing."""
 
 
-def changed(vault_root: Any, kept: Kept, current: Current | None) -> TargetChanged:
+def changed(vault_root: Any, kept: Kept, current: Current | None, *, unverified: bool = False) -> TargetChanged:
     """The redeem's reply when its row changed after it was kept.
 
     It replaces the leaf's own stale refusal, so it carries no retry with the current id: a redeem
@@ -130,10 +132,13 @@ def changed(vault_root: Any, kept: Kept, current: Current | None) -> TargetChang
     values = current.values if current is not None else {}
     withheld = current.withheld if current is not None else []
     availability = "Its current values are below." if current else "Current values are unavailable."
+    reason = (
+        "Evermatter could not verify the retained relation or the target of this redeem."
+        if unverified else f"{kept.title or 'The row'} changed after this save was kept. {availability}"
+    )
     error = TargetChanged(
-        CHANGED_CODE,
-        f"{kept.title or 'The row'} changed after this save was kept. {availability} "
-        "Send a new edit with the values you still want.",
+        "KEPT_SAVE_TARGET_UNVERIFIED" if unverified else CHANGED_CODE,
+        f"{reason} Send a new edit with the values you still want.",
         "Send a new edit with the values you still want.",
         details={"committed": False, "current_values": values},
     )
@@ -189,6 +194,8 @@ def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
     """
     from . import write_intake_target
 
+    if custody.binding == "relation_review":
+        return _hold_relation(vault_root, custody, leaf, kept)
     target = write_intake_target.key(vault_root, custody, leaf)
     if kept.target is None or None in kept.target or target is None or target[1] is None:
         raise changed(vault_root, kept, None)
@@ -208,6 +215,39 @@ def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
         # key refusal again. A row id that it states replaces the key beside it.
         return Held(_named_by_id(custody, leaf), True, holds)
     return Held(_written(custody, leaf, guards), True, holds)
+
+
+def _hold_relation(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any], kept: Kept) -> Held:
+    """Hold same-item acceptance to the review fingerprint and page bytes recorded with it."""
+    from . import cli_ops, write_intake_relation, write_intake_target
+
+    proof = write_intake_relation.binding(kept.guard or {})
+    if proof is None or write_intake_target.key(vault_root, custody, leaf, proof) != kept.target:
+        raise changed(vault_root, kept, None, unverified=True)
+    try:
+        target = write_intake_relation.resolve(vault_root, leaf, proof)
+    except (ValueError, OpError) as error:
+        code = cli_ops.leaf_contract_code(error)
+        if code in ("STALE_ITEM", "ITEM_NOT_FOUND", "REVIEW_REFRESH_REQUIRED"):
+            raise changed(vault_root, kept, None, unverified=True) from None
+        raise
+    if target is None:
+        raise changed(vault_root, kept, None, unverified=True)
+    if write_intake_target.key(vault_root, custody, leaf, target) == kept.target:
+        if not write_intake_relation.matches(leaf, target, proof):
+            raise changed(vault_root, kept, None)
+        explicit = {**leaf, "ref": proof["ref"], "path": proof["path"]}
+        return Held(_written(custody, explicit, proof), True, proof["expected_hash"])
+    # A different item uses the guard it supplied. Keep the original row open.
+    if leaf.get("item_id") is not None and any(
+        leaf.get(name) is not None for name in ("ref", "expected_hash", "expected_fingerprint")
+    ):
+        raise OpError("INVALID_MODE", "A review item ID replaces the explicit ref and version guards.")
+    bound = write_intake_relation.binding(target)
+    if bound is None:
+        raise changed(vault_root, kept, None, unverified=True)
+    explicit = {**leaf, "ref": bound["ref"], "path": bound["path"]}
+    return Held(_written(custody, explicit, bound), False)
 
 
 def _named_by_id(custody: operation_entries.Custody, leaf: Mapping[str, Any]) -> dict[str, Any]:
@@ -288,6 +328,12 @@ def _put(arguments: dict[str, Any], path: tuple[str, ...], value: Any) -> None:
 def has_changed(vault_root: Any, custody: operation_entries.Custody, held: Held, kept: Kept,
                 error: Exception) -> TargetChanged | None:
     """After a refused same-row redeem, the changed reply when its row has another version now."""
+    if custody.binding == "relation_review":
+        from .cli_ops import leaf_contract_code
+
+        if leaf_contract_code(error) in ("STALE_EDIT", "REVIEW_ITEM_CHANGED"):
+            return changed(vault_root, kept, None)
+        return None
     code = getattr(error, "code", None)
     # These are the row binder and record writer's stale codes. Busy and authority refusals stand.
     if held.holds is None or code not in (collection_refs.ROW_STALE, "STALE_RECORD"):

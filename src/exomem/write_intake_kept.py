@@ -848,7 +848,14 @@ def _written_key(vault_root: Path, attempt: Attempt,
     The reads stop at `deadline`, as a bounded store read stops (`request_budget.ReadCheckpoint`).
     A guard read can fail after the key is known. The redeem still has the key for its own read.
     """
-    from . import commands, request_budget, write_intake, write_intake_guard, write_intake_target
+    from . import (
+        commands,
+        request_budget,
+        write_intake,
+        write_intake_guard,
+        write_intake_relation,
+        write_intake_target,
+    )
     from .command_surface import resolve_command
     from .governance.principal import request_scope
 
@@ -864,6 +871,9 @@ def _written_key(vault_root: Path, attempt: Attempt,
             return None, None
         with request_scope(write_intake.restore_principal(attempt.principal)), \
                 request_budget.checking(check):
+            if custody.binding == "relation_review":
+                proof = write_intake_relation.recorded(vault_root, leaf, dead_claim=attempt.claim_key is not None)
+                return write_intake_target.key(vault_root, custody, leaf, proof), proof
             target = write_intake_target.key(vault_root, custody, leaf)
             return target, write_intake_guard.recorded(vault_root, custody, leaf)
     except request_budget.ReadBudgetExhausted:
