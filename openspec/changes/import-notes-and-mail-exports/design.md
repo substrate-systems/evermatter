@@ -63,21 +63,28 @@ The zip caps stop a small archive from decompressing a thousandfold. Expanding a
 
 The record is two files under `<state>/import-expansion/<import_id>/`.
 
-**`rows.jsonl`.** One item is one row, appended and fsynced. It holds:
+**`rows.jsonl`.** One item is one row. Each row holds:
 - every path the item derived (its transcript and its attachments), its item id, created time, Source kind and status (`derived`, `failed` or `skipped`, with a reason);
 - its export's resume position after this item: the next byte offset for an mbox, the next item index otherwise.
 
 **`state.json`.** It holds each export's state (`working`, `done` or `partial`), the counts by status and the derived bytes. It is rewritten after each slice and only ever caches what the rows say.
 
-**Write order for one item:**
-1. Write all of the item's files.
-2. Append and fsync its one row.
-3. After the slice, rewrite the state file.
+**Write order.** The reader groups completed rows to avoid a disk sync for each item.
+
+1. Write all of an item's files before adding its row to the group.
+2. Count the rows in memory for the byte and member limits.
+3. Append and sync the group at 32 rows, at a slice boundary or when the export ends.
+4. Save the state from the rows whose append succeeded.
+
+The reader checks the slice budget after each item. It also flushes the completed rows before marking the export partial, stopping at a limit or parking after a staged-file write runs out of space. The failed item stays at the reader's next position. The free-space reply names the volume that refused the write and reports the available space there when known.
+
+The free-space stop needs a writable state store. If the store also refuses the state or continuation write, the call fails through the existing write-error path. The resident filer retries from its saved call when it can write again.
 
 **Resume.**
-- Resume takes each export's position from its last complete row and discards a torn last line.
-- On read, rows are deduplicated by path, so a row repeated after a crash between steps 2 and 3 counts once.
-- An item whose files were written but whose row was lost is rewritten under the same name with the same bytes.
+- Resume replays complete rows after the saved position. A short append can keep a complete prefix and a torn final row. The next append trims the torn row.
+- A failed sync can leave complete rows readable, including the final group. Replay counts each retained position once. Before releasing an export with retained rows, the reader syncs the journal even if the resumed reader reaches the end without more items.
+- For an item without a retained row, recover the same paths from the bytes written before the crash. The stage still checks their hashes before consumption.
+- Pre-existing damage to journal contents follows the stage's existing damaged-row rules.
 
 **Reads.** Callers that need only counts or states (the filing reply, the stage total, the held exports) read `state.json`. The path map comes from `rows.jsonl` once per `file` call.
 

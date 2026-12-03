@@ -55,6 +55,8 @@ CODE_SPACE = "INSUFFICIENT_SPACE"
 RECORD_VERSION = 2
 #: Derived bytes may pass the export's own bytes by this much: a transcript's headings and a note's references are not in the export's text.
 _SLACK_BYTES = 64 * 1024 * 1024
+#: Sync completed rows together and bound the number of items a stopped append can leave to replay.
+_JOURNAL_BATCH = 32
 #: The state is rewritten at least this often while an export is read, so a status read replays few rows.
 _SAVE_EVERY = 500
 #: The names that one transcript tries: its stem, then its stem with its position, then that with a counter up to this many.
@@ -99,7 +101,7 @@ class _Record:
         self.sidecars = sidecars  # the sidecar pass's one state entry (`export_sidecars`); None before the pass found a JSON file
 
     def append(self, root: Path, rows: list[dict]) -> None:
-        """Append rows of the sidecar pass, durably, and count them; the pass's rows are repeatable, so a crash after them loses nothing."""
+        """Sync the journal with these additional rows, then count them."""
         self.rows_size = import_stage.append_expansion_rows(root, self.import_id, rows)
         for row in rows:
             self.apply(row)
@@ -354,37 +356,67 @@ def _slice(root: Path, record: _Record, export: str, state: dict, keep_going: Ca
     taken = {
         path for _after, row in import_stage.read_expansion_rows(root, import_id) if row.get("export") == export
         for path in import_stage.derived_of(row)}
+    # Check bounds against pending and committed rows. Only the committed record can become a checkpoint.
+    draft = state.copy()
+    working = _Record(import_id, {**record.exports, export: draft}, None, record.rows_size)
+    rows: list[dict] = []
     since_save = 0
+    synced = False
+
+    def flush(*, closing: bool = False) -> bool:
+        nonlocal synced
+        # A failed sync can leave complete rows readable. Sync them before releasing the export at EOF.
+        if not rows and not (closing and not synced and state["position"] > 0):
+            return True
+        try:
+            record.append(root, rows)
+        except OSError as error:
+            if error.errno in _FULL_DISK:
+                return _halt(root, record, export, CODE_SPACE, journal_space=True)
+            raise
+        rows.clear()
+        synced = True
+        return True
+
     try:
         if fmt is None:
             raise export_transcripts.ExportFault("the format is no longer in the registry")
         with source_formats.open_export(base / export) as stream:
             for found in export_parsers.read(fmt, stream, start=state["position"], workdir=workdir):
-                outcome = _take(root, record, export, state, found, taken, workdir)
-                if outcome is not None:
-                    return _halt(root, record, export, outcome)
+                outcome = _take(root, working, export, draft, found, taken)
+                if isinstance(outcome, str):
+                    return flush(closing=outcome != CODE_SPACE) and _halt(root, record, export, outcome)
+                row = {"export": export, **outcome}
+                rows.append(row)
+                working.apply(row)
                 since_save += 1
                 out_of_budget = not keep_going()
-                if since_save >= _SAVE_EVERY or out_of_budget:
+                checkpoint = since_save >= _SAVE_EVERY or out_of_budget
+                if (len(rows) >= _JOURNAL_BATCH or checkpoint) and not flush():
+                    return False
+                if checkpoint:
                     _save(root, record)
                     since_save = 0
                 if out_of_budget:
                     return False
     except (export_transcripts.ExportFault, FileNotFoundError, NotADirectoryError, IsADirectoryError):
         # The export ends early, is not what it declared, or has left the stage: the items before it stay, and the export is partial.
-        return _halt(root, record, export, CODE_PARTIAL)
+        return flush(closing=True) and _halt(root, record, export, CODE_PARTIAL)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
+    if not flush(closing=True):
+        return False
     state["state"] = DONE
     _save(root, record)
     return True
 
 
-def _halt(root: Path, record: _Record, export: str, code: str) -> bool:
+def _halt(root: Path, record: _Record, export: str, code: str, *, journal_space: bool = False) -> bool:
     """End the call's read of an export with `code`: a full volume waits for room, and any other code ends the export as partial."""
     state = record.exports[export]
     if code == CODE_SPACE:
-        record.stop = {"code": code, "export": export, "free_bytes": _free_bytes(root)}
+        volume = import_stage.expansion_dir(root, record.import_id) if journal_space else root
+        record.stop = {"code": code, "export": export, "free_bytes": _free_bytes(volume), "journal_space": journal_space}
         _save(root, record)
         return False
     state["state"], state["code"] = PARTIAL, code
@@ -393,19 +425,17 @@ def _halt(root: Path, record: _Record, export: str, code: str) -> bool:
 
 
 def _take(
-    root: Path, record: _Record, export: str, state: dict, found: export_transcripts.ReadItem, taken: set[str], workdir: Path,
-) -> str | None:
-    """Record one item that was read, as files in the stage, a failure or a skip; None when it did, else the code that ends the read.
+    root: Path, record: _Record, export: str, state: dict, found: export_transcripts.ReadItem, taken: set[str],
+) -> dict | str:
+    """Write an item's files and return its row or the code that stopped the write.
 
-    The item's files are written first and its one row is appended after, so a crash between the two leaves files
-    that the same item writes again with the same bytes. A cap or a full volume leaves the item unwritten, so that a
-    later call reads it again.
+    A crash before the row is recorded leaves files that the same item writes again with the same bytes.
     """
     after, item = found
     if isinstance(item, Unreadable):
-        return _append(root, record, export, {"item": item.item_id, "status": "failed", "code": CODE_ITEM_UNREADABLE, "reason": item.reason, "next": after})
+        return {"item": item.item_id, "status": "failed", "code": CODE_ITEM_UNREADABLE, "reason": item.reason, "next": after}
     if isinstance(item, Skipped):
-        return _append(root, record, export, {"item": item.item_id, "status": "skipped", "code": export_transcripts.SKIPPED_LABEL_ITEM, "reason": item.reason, "next": after})
+        return {"item": item.item_id, "status": "skipped", "code": export_transcripts.SKIPPED_LABEL_ITEM, "reason": item.reason, "next": after}
     # A lone surrogate that a reader hands back cannot be encoded; it is written as a replacement character.
     data = item.text.encode("utf-8", errors="replace")
     if state["bytes"] + len(data) + sum(part.size for part in item.parts) > state["size"] + _SLACK_BYTES or (
@@ -417,8 +447,7 @@ def _take(
     stem = _free_stem(base, export, item, after, data, taken)
     if stem is None:
         _discard(item)
-        return _append(root, record, export, {
-            "item": item.item_id, "status": "failed", "code": CODE_NAME_TAKEN, "reason": "no file name is free for it in the stage", "next": after})
+        return {"item": item.item_id, "status": "failed", "code": CODE_NAME_TAKEN, "reason": "no file name is free for it in the stage", "next": after}
     try:
         files = _write(base, export, stem, item, data)
     except OSError as error:
@@ -427,21 +456,7 @@ def _take(
             return CODE_SPACE
         raise
     taken.update(file["path"] for file in files)
-    return _append(root, record, export, {
-        "item": item.item_id, "status": "derived", "created": item.created, "next": after, "files": files})
-
-
-def _append(root: Path, record: _Record, export: str, row: dict) -> str | None:
-    """Append one item's row, durably, and count it; the code that ends the read when the volume has no room for it."""
-    row = {"export": export, **row}
-    try:
-        record.rows_size = import_stage.append_expansion_rows(root, record.import_id, [row])
-    except OSError as error:
-        if error.errno in _FULL_DISK:
-            return CODE_SPACE
-        raise
-    record.apply(row)
-    return None
+    return {"item": item.item_id, "status": "derived", "created": item.created, "next": after, "files": files}
 
 
 def _free_stem(base: Path, export: str, item: Transcript, after: int, data: bytes, taken: set[str]) -> str | None:
