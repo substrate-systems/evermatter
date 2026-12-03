@@ -4255,8 +4255,12 @@ def _check_unattended_upgrade() -> DoctorCheck:
             "If it was killed, check whether the service is running, "
             "then run `bash scripts/upgrade.sh --unattended` again."
         )
-        if report.get("unit_state") == "stopped" and isinstance(recorded_step := report.get("next_step"), str):
-            next_step = f"If the run ended and the unit is still stopped, {recorded_step}."
+        recorded_step = report.get("next_step")
+        if isinstance(recorded_step, str) and recorded_step:
+            if report.get("unit_state") == "stopped":
+                next_step = f"If the run ended and the unit is still stopped, {recorded_step}."
+            else:
+                next_step = f"If the run ended, {recorded_step}."
         try:
             intent = managed_stop.read_intent(runtime)
         except (OSError, ValueError) as exc:

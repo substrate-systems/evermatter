@@ -195,6 +195,12 @@ if [[ "$SEAMLESS" == 1 ]]; then
 fi
 
 SERVICE_DEFINITION="${PLIST_DEST:-${UNIT_DEST:-}}"
+if [[ "$OS" == Linux ]]; then
+    mkdir -p -- "${UNIT_DEST%/*}"
+    # Distinct service roots still share this unit and its configuration.
+    exomem_lock_file "$UNIT_DEST.install.lock" UNIT_INSTALL_FD \
+        || die "another installer holds $UNIT_DEST"
+fi
 EXISTING_SERVICE=0
 [[ -f "$SERVICE_DEFINITION" ]] && EXISTING_SERVICE=1
 if [[ "$EXISTING_SERVICE" == 1 ]]; then
@@ -444,7 +450,7 @@ if private_record("transition.json") is not None:
 active = private_record("active.json")
 if active is not None:
     target = json.loads(active.read_text(encoding="utf-8"))
-    if not isinstance(target, dict) or set(target) != {"python", "version"}:
+    if not isinstance(target, dict) or set(target) - {"stop_reservation_protocol"} != {"python", "version"}:
         raise SystemExit("managed active release record has an invalid shape")
     version = target["version"]
     if target["python"] != launcher or not isinstance(version, str) or not re.fullmatch(r"[0-9][A-Za-z0-9.!+_-]{0,79}", version):
@@ -920,7 +926,7 @@ case "$OS" in
             fi
             TRANSITION_BEGAN=1
         fi
-        render_systemd_unit
+        render_systemd_unit || die "could not publish the unit at $UNIT_DEST"
         SERVICE_DEFINITION="$UNIT_DEST"
         RENDERED_SERVICE_ID="$(exomem_service_id "$SERVICE_DEFINITION")" \
             || die "could not resolve identity from rendered service $SERVICE_DEFINITION"

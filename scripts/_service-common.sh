@@ -18,11 +18,15 @@ EXOMEM_TRANSITION_RECEIPT_TOOL="$EXOMEM_SERVICE_COMMON_DIR/service-transition-re
 EXOMEM_MANAGED_STOP_TOOL="$EXOMEM_SERVICE_COMMON_DIR/../src/exomem/managed_stop.py"
 
 exomem_lock_managed_operator() {
-    local directory="$1" old_mask
+    exomem_lock_file "$1/operator.lock" "$2"
+}
+
+exomem_lock_file() {
+    local path="$1" old_mask
     local -n lock_descriptor="$2"
     old_mask="$(umask)"
     umask 077
-    if [[ -L "$directory/operator.lock" ]] || ! exec {lock_descriptor}<>"$directory/operator.lock"; then
+    if [[ -L "$path" ]] || ! exec {lock_descriptor}<>"$path"; then
         umask "$old_mask"
         return 1
     fi
@@ -113,6 +117,7 @@ exomem_transition_receipt_path() {
 exomem_create_transition_receipt() {
     local python="$1" receipt="$2" service_id="$3" binding="$4" state_root="$5"
     local vault="$6" port="$7" target_port="$8" worker_pid="$9" listener_pids="${10:-}" stop_attempt="${11:-}"
+    local captured_boot="${12:-}"
     local args=(
         create --path "$receipt" --service-id "$service_id"
         --binding-path "$binding" --state-root "$state_root" --vault "$vault"
@@ -122,6 +127,7 @@ exomem_create_transition_receipt() {
         [[ "$pid" =~ ^[1-9][0-9]*$ ]] && args+=(--listener-pid "$pid")
     done <<< "$listener_pids"
     [[ -z "$stop_attempt" ]] || args+=(--stop-attempt "$stop_attempt")
+    [[ -z "$captured_boot" ]] || args+=(--captured-boot "$captured_boot")
     "$python" "$EXOMEM_TRANSITION_RECEIPT_TOOL" "${args[@]}"
 }
 
@@ -485,6 +491,7 @@ exomem_assert_stopped_resume_authority() {
     phase="$(exomem_transition_receipt_field \
         "$python" "$receipt" "$service_id" "$binding" "$state_root" "$vault" "$target_port" phase)" \
         || return 1
+    [[ "$phase" != superseded ]] || return 1
     if [[ "$phase" == "starting" || "$phase" == "started" ]]; then
         echo "transition receipt records an incomplete start with no complete process proof; recovery refused." >&2
         return 1

@@ -842,6 +842,29 @@ class Supervisor:
             return False
         return True
 
+    def _recover_serving_prepared_stop(self, pending: dict[str, Any]) -> bool:
+        """Withdraw a pre-dispatch transition while its exact worker still serves."""
+        directory = self.records.directory
+        intent = managed_stop.read_intent(directory)
+        if (
+            self.phase != "ready" or intent is None or intent.unit is not None
+            or intent.phase is not managed_stop.StopPhase.PREPARED
+            or intent.attempt != pending.get("stop_attempt")
+            or pending.get("phase") not in {"drained", "stopping"}
+            or intent.boot != managed_stop.boot_identity()
+            or intent.worker != managed_stop.serving_worker(directory, self.runtime.pid)
+        ):
+            return False
+        reservation = managed_stop.resume_stop(directory, intent)
+        if reservation is None:
+            raise BlockingIOError("the serving worker has background work in progress")
+        try:
+            if not self._withdraw_prepared_stop(reservation):
+                raise OSError("the unstarted stop could not be withdrawn")
+        finally:
+            reservation.close()
+        return True
+
     async def upgrade(
         self, target: dict[str, Any] | None, *, resume: bool = False,
         lifecycle_state_compatibility: Any = None,
@@ -864,6 +887,16 @@ class Supervisor:
             if getattr(self.runtime, "collections_migration", None) is not None:
                 self.runtime.collections_migration = None
             pending = self.records.pending()
+            if pending is not None and pending.get("stop_attempt") is not None:
+                try:
+                    withdrawn = self._recover_serving_prepared_stop(pending)
+                except (OSError, ValueError):
+                    return {"ok": False, "error": "could not withdraw the unstarted stop; retry with the serving worker idle"}
+                if withdrawn:
+                    if resume:
+                        target = pending["target"]
+                    resume = False
+                    pending = None
             if bool(pending) != resume:
                 return {
                     "ok": False,

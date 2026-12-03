@@ -1285,6 +1285,44 @@ def test_fresh_upgrade_can_withdraw_its_orphaned_prepared_intent(tmp_path, monke
     asyncio.run(scenario())
 
 
+def test_resume_retries_an_interrupted_pre_dispatch_withdrawal(tmp_path, monkeypatch):
+    stop = _manager().managed_stop
+
+    async def scenario():
+        manager, ingress, runtime, target = _supervisor(tmp_path)
+        directory = manager.records.directory
+        worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME)
+        runtime.pid = worker.pid
+        target["stop_reservation_protocol"] = stop.PROTOCOL
+        manager.records.accept(target)
+        begin = manager.records.begin
+
+        def uncertain_begin(*args, **kwargs):
+            begin(*args, **kwargs)
+            raise OSError("the transition directory did not sync")
+
+        def refuse_unlink():
+            raise OSError("the transition could not be removed")
+
+        with monkeypatch.context() as interrupted:
+            interrupted.setattr(manager.records, "begin", uncertain_begin)
+            interrupted.setattr(manager.records, "clear_pending", refuse_unlink)
+            refused = await manager.upgrade(target)
+
+        assert not refused["ok"] and "stop" not in runtime.events
+        intent = stop.read_intent(directory)
+        assert intent.phase is stop.StopPhase.PREPARED
+        assert manager.records.pending()["stop_attempt"] == intent.attempt
+        assert ingress.events[-1] == ("resume", None)
+
+        resumed = await manager.upgrade(None, resume=True)
+
+        assert resumed["ok"] and runtime.events.count("stop") == 1
+        assert stop.read_intent(directory) is None and manager.records.pending() is None
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("uses_store", [False, True])
 def test_legacy_target_can_only_leave_the_file_catalogue_retired(tmp_path, uses_store):
     stop = _manager().managed_stop

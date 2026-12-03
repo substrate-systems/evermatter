@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import sys
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ _PHASES = {
     "started",
     "accepted",
     "failed",
+    "superseded",
 }
 
 
@@ -220,10 +222,14 @@ def _read(expected: dict[str, Any]) -> dict[str, Any]:
         "captured_pids",
         "observed_pids",
     }
-    if set(payload) - {"stop_attempt"} != required or payload.get("schema_version") != _SCHEMA_VERSION:
+    if set(payload) - {"stop_attempt", "captured_boot"} != required or payload.get("schema_version") != _SCHEMA_VERSION:
         raise ReceiptError("transition receipt schema is invalid")
     if "stop_attempt" in payload:
         _stop_attempt(payload["stop_attempt"])
+    if "captured_boot" in payload:
+        if "stop_attempt" not in payload:
+            raise ReceiptError("transition receipt boot requires a protected stop")
+        _boot_id(payload["captured_boot"])
     for field in ("service_id", "binding_path", "state_root", "vault_root", "target_port"):
         if payload.get(field) != expected[field]:
             raise ReceiptError(f"transition receipt {field} does not match this transition")
@@ -255,9 +261,16 @@ def _read(expected: dict[str, Any]) -> dict[str, Any]:
         vault_resolved, Path(payload["state_root"])
     ):
         raise ReceiptError("transition receipt placement is not outside the vault")
-    payload["proof_pids"] = sorted(
-        {*payload["captured_pids"], *payload["observed_pids"]}
-    )
+    captured_pids = payload["captured_pids"]
+    if payload.get("captured_boot") and payload["phase"] != "captured":
+        try:
+            current_boot = _boot_id(Path("/proc/sys/kernel/random/boot_id").read_text().strip())
+        except (OSError, ReceiptError):
+            pass
+        else:
+            if current_boot != payload["captured_boot"]:
+                captured_pids = []
+    payload["proof_pids"] = sorted({*captured_pids, *payload["observed_pids"]})
     return payload
 
 
@@ -266,6 +279,15 @@ def _stop_attempt(value: Any) -> str:
     if not isinstance(value, str) or len(value) != 32 or any(char not in "0123456789abcdef" for char in value):
         raise ReceiptError("transition receipt stop attempt is invalid")
     return value
+
+
+def _boot_id(value: Any) -> str:
+    try:
+        if isinstance(value, str) and str(uuid.UUID(value)) == value:
+            return value
+    except ValueError:
+        pass
+    raise ReceiptError("transition receipt boot identity is invalid")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -284,6 +306,7 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("--worker-pid", type=int, required=True)
             command.add_argument("--listener-pid", type=int, action="append", default=[])
             command.add_argument("--stop-attempt")
+            command.add_argument("--captured-boot")
         elif action == "verify":
             command.add_argument("--json", action="store_true")
             command.add_argument(
@@ -296,6 +319,7 @@ def _parser() -> argparse.ArgumentParser:
                     "proof_pids",
                     "state_root",
                     "stop_attempt",
+                    "captured_boot",
                 ),
             )
         elif action == "phase":
@@ -330,6 +354,10 @@ def _run(args: argparse.Namespace) -> None:
             raise ReceiptError("original port is invalid")
         if args.stop_attempt is not None:
             payload["stop_attempt"] = _stop_attempt(args.stop_attempt)
+        if args.captured_boot is not None:
+            if args.stop_attempt is None:
+                raise ReceiptError("transition receipt boot requires a protected stop")
+            payload["captured_boot"] = _boot_id(args.captured_boot)
         _create(path, payload)
         return
 

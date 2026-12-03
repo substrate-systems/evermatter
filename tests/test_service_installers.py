@@ -1310,6 +1310,24 @@ def test_fresh_seamless_install_can_retry_after_stop_helper_failure(tmp_path: Pa
     assert "systemctl --user start exomem" in trace.read_text(encoding="utf-8").splitlines()
 
 
+def test_installers_with_different_service_roots_share_the_unit_lock(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    import fcntl
+
+    env, service_root, env_file = _fixture(tmp_path)
+    unit_dir = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user"
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    lock = unit_dir / "exomem.service.install.lock"
+
+    with lock.open("w") as first_installer:
+        fcntl.flock(first_installer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        refused = _invoke(env, service_root.with_name("another-root"), env_file, "--seamless", "--profile", "lean")
+
+    assert refused.returncode != 0 and "another installer holds" in refused.stderr
+    assert not (unit_dir / "exomem.service").exists()
+    assert not Path(env["TRACE_FILE"]).read_text(encoding="utf-8")
+
+
 def test_failed_seamless_bootstrap_resumes_only_with_stopped_receipt(tmp_path: Path) -> None:
     require_posix_executable_scripts()
     env, service_root, env_file = _fixture(tmp_path)

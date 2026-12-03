@@ -615,10 +615,13 @@ def _helper_arguments(directory: Path, unit: str, python: Path) -> list[str]:
     return [str(python), "-I", str(directory / "stop-reservation-helper.py"), "grace", str(directory), unit]
 
 
-def verify_unit_stop(directory: Path, unit: str, unit_file: Path, python: Path) -> None:
+def verify_unit_stop(
+    directory: Path, unit: str, unit_file: Path, python: Path, *,
+    prior_boot: bool = False, replacement_worker: int | None = None,
+) -> None:
     """Recheck the recorded launcher's loaded binding before sending or resuming a stop."""
     intent = read_intent(directory)
-    if intent is None or intent.unit != unit or intent.boot != boot_identity():
+    if intent is None or intent.unit != unit or (intent.boot != boot_identity()) != prior_boot:
         raise ValueError("the recorded stop belongs to a different unit or boot")
     verify_unit_runtime(directory, unit, unit_file, python)
     unit_path = _systemd_unit(_unit_name(unit))
@@ -626,10 +629,19 @@ def verify_unit_stop(directory: Path, unit: str, unit_file: Path, python: Path) 
     if len(helper) != 1 or helper[0][:2] != [str(python), _helper_arguments(directory, unit, python)]:
         raise ValueError("the loaded unit no longer uses the managed stop helper")
     group = _unit_property(unit_path, "Service", "ControlGroup")
-    if group == intent.control_group:
+    if replacement_worker is None and group == intent.control_group and not prior_boot:
         return
     queued, stopped = _unit_stop_state(unit_path)
-    if group or queued or not stopped or _unit_property(unit_path, "Service", "MainPID") != 0:
+    main_pid = _unit_property(unit_path, "Service", "MainPID")
+    if replacement_worker is not None:
+        if (
+            not prior_boot or queued or stopped or main_pid <= 0 or group != intent.control_group
+            or replacement_worker <= 0 or serving_worker(directory, replacement_worker) is None
+            or control_group(replacement_worker) != group
+        ):
+            raise ValueError("the loaded unit does not have the recorded replacement worker")
+        return
+    if group not in ("", intent.control_group) or queued or not stopped or main_pid != 0:
         raise ValueError("the recorded stop belongs to a different unit control group")
 
 
@@ -753,19 +765,22 @@ def main(argv: list[str]) -> int:
         bridge.add_argument("unit")
         bridge.add_argument("unit_file", type=Path)
         bridge.add_argument("python", type=Path)
+        if name == "verify-unit-stop":
+            bridge.add_argument("--prior-boot", action="store_true")
+            bridge.add_argument("--replacement-worker", type=int)
     for name in ("status", "prepare-unit", "arm-unit", "dispatch-unit", "clear-unit", "grace"):
         command = commands.add_parser(name)
         command.add_argument("directory", type=Path)
         if name != "status":
             command.add_argument("unit")
-        if name in ("prepare-unit", "arm-unit", "dispatch-unit", "clear-unit"):
+        if name in ("prepare-unit", "arm-unit", "dispatch-unit", "clear-unit"):  # nosemgrep: ep-word-membership -- closed CLI commands that verify the held unit lock
             command.add_argument("binding")
             command.add_argument("descriptor", type=int)
         if name == "prepare-unit":
             command.add_argument("worker_pid", type=int)
             command.add_argument("control_group")
             command.add_argument("grace", type=int)
-        if name in ("arm-unit", "dispatch-unit", "clear-unit"):
+        if name in ("arm-unit", "dispatch-unit", "clear-unit"):  # nosemgrep: ep-word-membership -- closed CLI commands that use an existing stop attempt
             command.add_argument("attempt")
         if name == "dispatch-unit":
             command.add_argument("--resume", action="store_true")
@@ -805,7 +820,10 @@ def main(argv: list[str]) -> int:
             verify_unit_runtime(args.directory, args.unit, args.unit_file, args.python)
             return 0
         if args.command == "verify-unit-stop":
-            verify_unit_stop(args.directory, args.unit, args.unit_file, args.python)
+            verify_unit_stop(
+                args.directory, args.unit, args.unit_file, args.python,
+                prior_boot=args.prior_boot, replacement_worker=args.replacement_worker,
+            )
             return 0
         if args.command == "install-helper":
             install_grace_helper(args.directory, args.unit, args.unit_file, args.python)

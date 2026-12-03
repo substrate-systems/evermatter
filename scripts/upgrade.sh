@@ -327,6 +327,7 @@ if exomem_service_is_managed "$UNIT_FILE"; then
         [[ "$RESUME_STOPPED_TRANSITION" == 1 ]] || unattended_refuse_after_stop
         [[ "${EXOMEM_UNATTENDED_RUN:-}" == "$SERVICE_ID" ]] || unattended_in_transient_unit "${ORIGINAL_ARGS[@]}"
         unattended_run
+        [[ "$UNATT_STOP_SUPERSEDED" == 0 ]] || exit 0
         # `--refresh-launcher` alone refreshes and stages nothing: after a worker rollback, a handoff here would
         # install the rolled-back release again. `--unattended`, or a release the caller names, goes on.
         if [[ "$UNATTENDED" == 0 && -z "$PACKAGE_VERSION" ]]; then
