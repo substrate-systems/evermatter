@@ -729,6 +729,10 @@ def query_snapshot(
         gate_until = deadline.wall_until()
     slot = held or reader_gate.gate_for(target).take_reserve(leave_free=leave_free, until=gate_until)
     if slot is None:
+        if gate_until is not None and time.monotonic() >= gate_until:
+            # A reader whose own bound has passed gets no slot: its refusal names that bound.
+            raise (deadline.expired() if deadline is not None else None) or QueryError(
+                "QUERY_TIMEOUT", "the read passed its wall-clock bound before a reader slot")
         raise QueryError("QUERY_BUSY", "the store's query readers are in use; retry shortly")
     with _ANALYTICS_GUARD:
         if analytics and _ANALYTICS.get(target, 0) >= MAX_ANALYTICS_SESSIONS:
