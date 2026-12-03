@@ -4628,7 +4628,7 @@ def test_catalogue_build_admission_denies_placement_and_volume_forgery(k3s: K3sC
 
 def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sCluster) -> None:
     """The native policy must admit each operation while refusing a changed pod shape."""
-    from cellctl.capacity import GIB
+    from cellctl.export_layout import ARCHIVE_BOUND, MAX_PARTS
     from cellctl.exports import ExportRow, export_size
     from cellctl.imports import ImportRow
     from cellctl.manifests import (
@@ -4712,8 +4712,10 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
                                            endpoint="https://older-backup.example", **verification)]
     operations.extend(render_import_job(spec, import_item, phase, deadline_seconds=60,
                                         url="https://backup.example/import") for phase in PHASES)
-    operations.extend(render_export_job(spec, export_item, phase, deadline_seconds=60, size=export_size(GIB),
-                                        part_urls=["https://backup.example/export"])
+    # A full multipart manifest exercises the native admission cost bound for the variable argument tail.
+    urls = [f"https://backup.example/export?partNumber={part}" for part in range(1, MAX_PARTS + 1)]
+    operations.extend(render_export_job(spec, export_item, phase, deadline_seconds=60, size=export_size(ARCHIVE_BOUND),
+                                        part_urls=urls)
                       for phase in (PAUSE, PACK, UPLOAD, VERIFY))
 
     def policy_settled():
