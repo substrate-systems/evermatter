@@ -1062,7 +1062,8 @@ spec:
           !(name in ['EXOMEM_DISABLE_CLIP', 'EVERMATTER_DISABLE_CLIP', 'KB_MCP_DISABLE_CLIP']))
     - name: servingEnvironment
       expression: >-
-        ['EXOMEM_CLOUD_CELL', 'EXOMEM_CLOUD_CELL_ID', 'EXOMEM_CLOUD_HEALTH_PORT', 'EXOMEM_CLOUD_READ_ONLY',
+        ['EXOMEM_CLOUD_CELL', 'EXOMEM_CLOUD_CELL_ID', 'EXOMEM_CLOUD_SERVING_POD_UID',
+         'EXOMEM_CLOUD_HEALTH_PORT', 'EXOMEM_CLOUD_READ_ONLY',
          'EXOMEM_CLOUD_ARTIFACT_BROKER_URL', 'EXOMEM_CLOUD_MEDIA_SLOT_URL', 'EXOMEM_MEDIA_STORE_CONFIG',
          'EXOMEM_MEDIA_EDGE_URL', 'EXOMEM_MEDIA_EDGE_CREDENTIAL_FILE', 'EXOMEM_MEDIA_ENGINES',
          'EXOMEM_VAULT_PATH', 'TMPDIR', 'EXOMEM_LOG_DIR', 'EXOMEM_PASSAGE_MATRIX_BYTES',
@@ -1314,12 +1315,16 @@ spec:
     - expression: >-
         !variables.checksPodTemplate || !variables.transferJob || variables.servingContainer.name != 'import' ||
         (variables.jobCommand.size() >= 9 && variables.transferPhase in ['prepare', 'import', 'cleanup', 'discard'] &&
-          ((variables.transferPhase == 'import' && variables.transferArgumentCount == 13 &&
+          ((variables.transferPhase == 'import' &&
+            (variables.transferArgumentCount == 13 ||
+              (variables.transferArgumentCount == 14 && variables.transferHasGrant &&
+               variables.jobCommand[13] == '--require-recipient-grant')) &&
             variables.jobCommand[10].startsWith('{') && variables.jobCommand[12].startsWith('https://') &&
             variables.jobCommand == {{ concat $cellScratchCommand (list "exomem" "cell-import" "import" "--import-id") | toJson }} +
               [variables.transferOperationId, '--request', string(variables.jobCommand[10]), '--url',
                 string(variables.jobCommand[12])] +
-              (variables.transferHasGrant ? [string(variables.jobCommand[13])] : [])) ||
+              (variables.transferArgumentCount == 14 ? ['--require-recipient-grant'] : []) +
+              (variables.transferHasGrant ? [string(variables.jobCommand[variables.transferArgumentCount])] : [])) ||
            (variables.transferPhase != 'import' &&
             variables.jobCommand == {{ concat $cellScratchCommand (list "exomem" "cell-import") | toJson }} +
               [variables.transferPhase == 'cleanup' ? 'discard' : variables.transferPhase, '--import-id', variables.transferOperationId] +
@@ -1412,7 +1417,11 @@ spec:
           (has(variables.podSpec.initContainers) ? variables.podSpec.initContainers : [])).all(c,
           c.?env.orValue([]).all(e,
             (!has(e.valueFrom) && !(e.name in variables.cellBearerFields || e.name in variables.custodiedObjectFields ||
-              e.name in ['EXOMEM_CLOUD_CELL_BACKED_UP', 'RESTIC_PASSWORD', 'EXOMEM_EXPORT_VERIFY_URL'])) ||
+              e.name in ['EXOMEM_CLOUD_CELL_BACKED_UP', 'EXOMEM_CLOUD_SERVING_POD_UID',
+                         'RESTIC_PASSWORD', 'EXOMEM_EXPORT_VERIFY_URL'])) ||
+            (e.name == 'EXOMEM_CLOUD_SERVING_POD_UID' && request.resource.resource == 'statefulsets' &&
+              c.name == 'exomem' && e.?valueFrom.?fieldRef.?apiVersion.orValue('') == 'v1' &&
+              e.?valueFrom.?fieldRef.?fieldPath.orValue('') == 'metadata.uid') ||
             (has(e.valueFrom) && has(e.valueFrom.secretKeyRef) &&
             ((e.valueFrom.secretKeyRef.name == 'cell-credentials' &&
               ((request.resource.resource == 'statefulsets' && c.name == 'exomem' &&
@@ -1439,28 +1448,29 @@ spec:
         variables.servingContainer.env.all(e, e.name != 'EXOMEM_CLOUD_HEALTH_PORT' ||
           (!has(e.valueFrom) && e.value == '{{ $cellHealthPort }}'))
       message: A cell StatefulSet must keep Cloud mode, its bound cell identity and the fixed health port.
+    # The API omits EnvVar.value when the literal is empty.
     - expression: >-
         !variables.checksPodTemplate || request.resource.resource != 'statefulsets' ||
         (variables.servingContainer.env.all(e,
           e.name in variables.servingEnvironment || e.name in variables.cellBearerFields ||
           e.name in variables.modelEnvironmentNames || e.name in variables.facesEnvironment) &&
         variables.modelEnvironmentNames.all(name, variables.servingContainer.env.exists(e,
-          e.name == name && !has(e.valueFrom) && e.value == variables.modelEnvironment[name])) &&
+          e.name == name && !has(e.valueFrom) && e.?value.orValue('') == variables.modelEnvironment[name])) &&
         variables.servingContainer.env.all(e, !(e.name in variables.modelEnvironmentNames) ||
-          (!has(e.valueFrom) && e.value == variables.modelEnvironment[e.name])) &&
+          (!has(e.valueFrom) && e.?value.orValue('') == variables.modelEnvironment[e.name])) &&
         variables.facesEnvironment.all(name, variables.servingContainer.env.exists(e,
-          e.name == name && !has(e.valueFrom) && e.value == variables.facesEnvironment[name])) &&
+          e.name == name && !has(e.valueFrom) && e.?value.orValue('') == variables.facesEnvironment[name])) &&
         variables.servingContainer.env.all(e, !(e.name in variables.facesEnvironment) ||
-          (!has(e.valueFrom) && e.value == variables.facesEnvironment[e.name])) &&
+          (!has(e.valueFrom) && e.?value.orValue('') == variables.facesEnvironment[e.name])) &&
         variables.servingContainer.env.all(e,
-          (e.name in variables.servingPaths ? !has(e.valueFrom) && e.value == variables.servingPaths[e.name] :
+          (e.name in variables.servingPaths ? !has(e.valueFrom) && e.?value.orValue('') == variables.servingPaths[e.name] :
            !(e.name in variables.servingEndpoints) || (!has(e.valueFrom) &&
-             variables.servingEndpoints[e.name] != '' && e.value == variables.servingEndpoints[e.name]))) &&
+             variables.servingEndpoints[e.name] != '' && e.?value.orValue('') == variables.servingEndpoints[e.name]))) &&
         variables.servingContainer.env.exists(e, e.name == 'EXOMEM_MEDIA_EDGE_URL') ==
           ('media-edge-credential' in variables.workloadMediaFiles) &&
         variables.podSpec.initContainers[0].env.all(e,
           e.name in ['EXOMEM_CLOUD_CELL', 'EXOMEM_CLOUD_CELL_ID', 'TMPDIR', 'EXOMEM_CLOUD_CELL_BACKED_UP'] &&
-          (e.name != 'TMPDIR' || e.value == variables.servingPaths['TMPDIR'])))
+          (e.name != 'TMPDIR' || e.?value.orValue('') == variables.servingPaths['TMPDIR'])))
       message: A cell StatefulSet may use only the serving and init environment and the model settings supplied by the platform.
     - expression: >-
         !variables.checksPodTemplate || request.resource.resource != 'jobs' ||

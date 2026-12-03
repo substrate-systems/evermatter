@@ -4691,7 +4691,10 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
                                                   profile["requests"]["memory"], profile["limits"]["memory"]),
     )
     ordinary_spec = replace(spec, cell_id=ordinary_cell_id, faces_hosted=False)
-    _apply_server_side(k3s.name, [render_namespace(spec), render_namespace(ordinary_spec), *render_network_policies(spec)])
+    _apply_server_side(k3s.name, [
+        render_namespace(spec), render_namespace(ordinary_spec),
+        *render_network_policies(spec), *render_network_policies(ordinary_spec),
+    ])
     controller = "--as=system:serviceaccount:exomem-cloud:cellctl"
 
     def dry_run(document):
@@ -4731,12 +4734,41 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         if status.get("observedGeneration") != policy["metadata"]["generation"] or "typeChecking" not in status:
             return False
         assert not status.get("typeChecking", {}).get("expressionWarnings"), status
-        return dry_run(backup).returncode == 0
+        return dry_run(backup).returncode == 0 and dry_run(operations[1]).returncode == 0
 
     _wait_for(policy_settled, timeout=60, description="admission to accept the current closed backup template")
     for operation in operations:
         result = dry_run(operation)
         assert result.returncode == 0, (operation["metadata"]["name"], result.stderr)
+
+    protected = render_import_job(
+        spec, replace(import_item, operation_grant="fixture-grant"), "import",
+        deadline_seconds=60, url="https://backup.example/import",
+    )
+    command = protected["spec"]["template"]["spec"]["containers"][0]["command"]
+    command.insert(-1, "--require-recipient-grant")
+    result = dry_run(protected)
+    assert result.returncode == 0, result.stderr
+    command.pop()
+    result = dry_run(protected)
+    assert result.returncode != 0 and "fixed command for its named phase" in result.stderr, result.stderr
+
+    statefulset = render_statefulset(spec)
+    environment = statefulset["spec"]["template"]["spec"]["containers"][0]["env"]
+    uid = {
+        "name": "EXOMEM_CLOUD_SERVING_POD_UID",
+        "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.uid"}},
+    }
+    environment.append(uid)
+    result = dry_run(statefulset)
+    assert result.returncode == 0, result.stderr
+    uid["valueFrom"]["fieldRef"]["fieldPath"] = "metadata.name"
+    result = dry_run(statefulset)
+    assert result.returncode != 0 and "named Secret fields" in result.stderr, result.stderr
+    uid.pop("valueFrom")
+    uid["value"] = str(uuid.uuid4())
+    result = dry_run(statefulset)
+    assert result.returncode != 0 and "named Secret fields" in result.stderr, result.stderr
 
     statefulset = render_statefulset(spec)
     environment = statefulset["spec"]["template"]["spec"]["containers"][0]["env"]
