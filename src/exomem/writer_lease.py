@@ -253,6 +253,23 @@ _ACTIVE_DIRECT_MUTATION_GUARDS: ContextVar[tuple[tuple[str, Path], ...]] = Conte
 _PROGRESS_CHECK: ContextVar[bool] = ContextVar("exomem_progress_check", default=False)
 # True only while `invoke_command` runs a command its declared access classifies as a read.
 _INVOCATION_READS: ContextVar[bool] = ContextVar("exomem_invocation_reads", default=False)
+# True only while `invoke_command` runs a call that it classifies as a read by its arguments.
+_INVOCATION_ANSWERS: ContextVar[bool] = ContextVar("exomem_invocation_answers", default=False)
+# How `validate_fencing_token` takes the manager lock, set only around one snapshot read's check.
+_LEASE_LOCK_HOLDING: ContextVar[Callable[[Any], Any] | None] = ContextVar(
+    "exomem_lease_lock_holding", default=None)
+
+
+@contextmanager
+def lease_lock_waits(holding: Callable[[Any], Any]) -> Iterator[None]:
+    """Take the manager lock in ``validate_fencing_token`` with ``holding``, a snapshot read's
+    bounded wait. Set it only around a check on the read's own thread: queued work copies the
+    context to the store thread."""
+    reset = _LEASE_LOCK_HOLDING.set(holding)
+    try:
+        yield
+    finally:
+        _LEASE_LOCK_HOLDING.reset(reset)
 
 
 @contextmanager
@@ -3120,7 +3137,7 @@ class LeaseCoordinatorClient:
         # deadline, and the in-flight GET keeps the sole slot until it finishes or notices it.
         return request_budget.bounded_blocking_call(
             read, remaining=lambda: deadline - time.monotonic(),
-            slots=_PASSIVE_COORDINATOR_READ, wait_for_slot=check.wait_for_store_read_slot,
+            slots=_PASSIVE_COORDINATOR_READ, wait_for_slot=check.wait_for_coordinator_slot,
         )
 
     def _request_json(
@@ -5861,6 +5878,10 @@ class LeaseManager:
         self._store_borrowers: dict[int, int] = {}
         self._store_release_pins = 0
         self._store_handoff = False
+        # Set only while the writer lease itself leaves this process (an idle release or a shutdown), after the
+        # borrowers, mutations, authority guards and release pins that it waits for have drained. An export
+        # flush or a publication step sets `_store_handoff` and keeps the lease, so it never sets this.
+        self._store_lease_moving = False
         # A coalesced replica publication holds the handoff; arrivals wait for it instead.
         self._store_publishing = False
         self._store_closed = False
@@ -6056,6 +6077,25 @@ class LeaseManager:
             while (self._store_handoff and not self._store_closed
                    and (remaining := deadline - time.monotonic()) > 0):
                 self._store_condition.wait(min(0.05, remaining))
+
+    def admit_snapshot_read(self, deadline: float) -> int | None:
+        """Admit a read that takes no checkout, and return the lease token it reads under.
+
+        Only a move of the lease holds it: a handoff that keeps the lease (an export flush, a publication step)
+        neither waits for the read nor holds it. The wait holds nothing and ends at ``deadline``, where a move
+        still running answers COLLECTION_STORE_BUSY naming it. A stopped or closed service answers the same.
+        """
+        from .collection_store import connection as store_connection
+
+        with request_budget.store_read_lock(self._lock):
+            while self._store_lease_moving and not (self._store_closed or self._stop.is_set()):
+                if (remaining := deadline - time.monotonic()) <= 0:
+                    break
+                self._store_condition.wait(min(0.05, remaining))
+            if self._store_closed or self._stop.is_set() or self._store_lease_moving:
+                raise store_connection.busy(
+                    "the store's writer lease is moving to another process; send the same read again shortly")
+            return self._fencing_token
 
     def _require_store_admitted(self) -> None:
         """With the lock held: raise COLLECTION_STORE_BUSY while a closure or handoff excludes this thread."""
@@ -8519,7 +8559,8 @@ class LeaseManager:
 
         def call_server(server, *, extension=None):
             call = (server.call_record_request if needs_acquisition_request(command.name, kwargs)
-                    else partial(server.call, read_only=False))
+                    else partial(server.call, read_only=False, client_write=True,
+                                 collection=kwargs.get("collection")))
             return call(
                 run,
                 wake_maintenance=True,
@@ -8579,15 +8620,17 @@ class LeaseManager:
 
         A progress check (``progress_check``) trusts a fresh local grant: an effect that follows
         it validates again here outside one, and a fence change revokes the token at the coordinator.
+        Inside ``lease_lock_waits`` the lock is taken as that block says.
         """
-        with request_budget.store_read_lock(self._lock):
+        holding = _LEASE_LOCK_HOLDING.get() or request_budget.store_read_lock
+        with holding(self._lock):
             if self._fencing_token != fencing_token:
                 self._raise_fenced(fencing_token)
             if _PROGRESS_CHECK.get() and self._grant_fresh():
                 return
         assert self.client is not None
         record = self.client.status()
-        with request_budget.store_read_lock(self._lock):
+        with holding(self._lock):
             still_current = self._fencing_token == fencing_token
             coordinator_current = (
                 record.holder == self.config.replica_id and record.fencing_token == fencing_token
@@ -8866,8 +8909,12 @@ class LeaseManager:
                 if (time.monotonic() >= deadline or (cancelled is not None and cancelled())):
                     return False
                 with self._store_condition:
-                    if (not self._store_borrowers and not self._store_release_pins and not self._active_mutations
-                            and not self._active_authority_guards):
+                    # A step that keeps the lease does not wait for the release pins of snapshot reads.
+                    if (not self._store_borrowers and not (release and self._store_release_pins)
+                            and not self._active_mutations and not self._active_authority_guards):
+                        # The same critical section as the pin count, so a read pins before the move or
+                        # finds it set. A held store thread keeps the flag clear: its borrow is waited on above.
+                        self._store_lease_moving = release
                         break
                     self._store_condition.wait(min(0.05, max(0, deadline - time.monotonic())))
                 self._renew_collection_store(token, due_only=True)
@@ -8896,7 +8943,7 @@ class LeaseManager:
                     return False
                 if self.config.enabled:
                     self.validate_fencing_token(token)
-                head = runtime.flush(token, deadline=deadline, cancelled=cancelled,
+                head = runtime.flush(token, deadline=deadline, cancelled=cancelled, keep_lease=not release,
                                      **({} if drain_views else {"drain_views": False}))
                 if not release:
                     return head
@@ -8926,6 +8973,7 @@ class LeaseManager:
         finally:
             with self._store_condition:
                 self._store_handoff = False
+                self._store_lease_moving = False
                 self._store_condition.notify_all()
 
     def _publish_collection_store(self, token, *, deadline):
@@ -9425,6 +9473,17 @@ def invocation_reads() -> bool:
     return _INVOCATION_READS.get()
 
 
+def invocation_answers() -> bool:
+    """Whether the call now running only reads, as the dispatcher classifies it by its arguments
+    (`invocation_is_read_only`, which also routes it): a read action of a command that can write
+    counts, and a write outside the writer does not.
+
+    False inside a write and outside a dispatched command, so a message keeps its write wording
+    wherever the access is not known.
+    """
+    return _INVOCATION_ANSWERS.get()
+
+
 def active_mutation_request_id() -> str | None:
     """Return the current content-free request identity for commit attribution."""
     trace = _ACTIVE_MUTATION_TRACE.get()
@@ -9840,10 +9899,12 @@ def _collection_store_thread(func):
                         # This refusal leaves before `invoke` runs, so a refused write records itself here.
                         _record_store_queue_refusal(command, kwargs, Path(injected[0]).resolve(), error,
                                                     time.monotonic() - entry)
+                    from .collection_refs import TitleAmbiguity
                     from .governance.egress import postfilter_error
 
                     # It also leaves before `invoke_command`'s terminal filter, which every raised payload passes.
-                    postfilter_error(command.name, error, injected[0], request_kwargs=kwargs)
+                    if not (isinstance(error, TitleAmbiguity) and error.released):
+                        postfilter_error(command.name, error, injected[0], request_kwargs=kwargs)
                     raise
                 write = not (read_only or import_status)
                 routing = None
@@ -9872,35 +9933,42 @@ def _collection_store_thread(func):
                         command.name, injected[0], kwargs, write=write
                     )
                 server = routing.server
-                # Row lists carry a bounded proof of their contributors. Named bodies,
-                # aggregates, timelines and audit history use the ordinary store route.
-                records_query = (command.name == "record_memory" and kwargs.get("action") == "query"
-                                 and all(kwargs.get(key) is None
-                                         for key in ("view", "query", "item_key", "aggregate", "timeline"))
-                                 and not kwargs.get("include_agent_history"))
-                records_query = records_query and server is not None and server.has_competing_work()
-                if records_query:
-                    from .governance.authorization_request import (
-                        current_records_release,
-                        records_snapshot_principal,
-                    )
-                    from .governance.principal import effective_principal
+                # Every read that the store serves runs on one snapshot of its last commit, whether or not the
+                # store thread has work. A row list answers under the Records deadline, and under its release proof
+                # where it has one. An argument whose shape has no such proof yet keeps the list on the queue, and
+                # the exit records why. Import status keeps its generic read, which borrows the checkout.
+                row_list = records_query = False
+                queued_because = None
+                if server is not None and read_only and not import_status:
+                    from .commands import row_list_route
 
-                    wire = current_records_release()
-                    records_query = records_snapshot_principal(effective_principal()) and (wire is None or wire.before[1])
-                if server is not None and read_only and (import_status or records_query):
+                    row_list, records_query, held_by = row_list_route(command, kwargs)
+                    if held_by is not None:
+                        queued_because = "unserved_shape"
+                    elif records_query:
+                        from .governance.authorization_request import current_records_release
+
+                        wire = current_records_release()
+                        if wire is not None and not wire.before[1]:
+                            queued_because = "restricted_caller"
+                if server is not None and read_only and queued_because is None:
                     from .governance.egress import disclosure_retry_scope
 
-                    # These reads can answer from the last commit while a batch occupies the store thread.
+                    # The snapshot route of D2, but for import status: its short generic read borrows the checkout.
                     with disclosure_retry_scope(Path(injected[0])) if records_query else nullcontext():
                         return server.read_beside(lambda: func(command, *injected, **kwargs), initial=routing.proof,
-                                                  collection=kwargs.get("collection"), records_query=records_query)
+                                                  collection=kwargs.get("collection"), records_query=records_query,
+                                                  row_list=row_list, borrow=import_status)
                 if server is not None:
                     if needs_acquisition_request(command.name, kwargs):
                         return server.call_record_request(
                             lambda: func(command, *injected, **kwargs),
                             on_refusal=partial(_record_store_queue_refusal, command, kwargs, server.root),
                         )
+                    if read_only:
+                        from .collection_store import connection as store_connection
+
+                        store_connection.note_read_exit(queued_because)
                     return server.call(
                         lambda: func(command, *injected, **kwargs),
                         # A read hands the proof that routed it to the store thread, which skips its own.
@@ -9909,6 +9977,8 @@ def _collection_store_thread(func):
                         # every tick after it kept the store thread busy beside the next request.
                         wake_maintenance=not (read_only or import_status),
                         read_only=read_only,
+                        client_write=not (read_only or import_status),
+                        collection=kwargs.get("collection"),
                         # The queue refuses before `invoke` runs, so a refused write records itself here.
                         on_refusal=None if read_only else partial(
                             _record_store_queue_refusal, command, kwargs, server.root
@@ -10085,6 +10155,7 @@ def invoke_command(
     from .commands import (
         invocation_is_audit,
         invocation_is_read_only,
+        invocation_writes_outside_writer,
         validate_process_media_operation,
         writes_through_superseded_maintenance_leaf,
     )
@@ -10230,6 +10301,9 @@ def invoke_command(
         # keeps its target literal in every mode, so a preview (validate_only, dry_run) names the
         # page its commit acts on, and a write outside the writer stays a write.
         reads = _INVOCATION_READS.set(command.read_only)
+        answers = _INVOCATION_ANSWERS.set(
+            read_only and not invocation_writes_outside_writer(command, kwargs)
+        )
         try:
             if worker_route is not None:
                 from . import foreground_priority
@@ -10248,6 +10322,7 @@ def invoke_command(
                 )
             return _invoke_leaf()
         finally:
+            _INVOCATION_ANSWERS.reset(answers)
             _INVOCATION_READS.reset(reads)
 
     def _invoke_leaf() -> Any:
@@ -10339,6 +10414,7 @@ def invoke_command(
     from .governance.authorization_request import (
         current_records_release,
         records_snapshot_principal,
+        require_current_wire_origin,
     )
     from .governance.principal import effective_principal
     from .vault_store import mode as vault_store_mode
@@ -10359,7 +10435,7 @@ def invoke_command(
             disclosure_boundary(injected[0], command.name) as collector, \
             published_admission.deciding(), companions.request_byte_proofs():
         from .cli_ops import _AuditBudgetExhausted
-        from .query_engine.runtime import current_queued_checkpoint
+        from .query_engine.runtime import current_deadline, current_queued_checkpoint
 
         preview_checkpoint = None
         if command.name == "manage_memory_file":
@@ -10386,10 +10462,17 @@ def invoke_command(
         # The dispatcher's own checks before the body, which the leaf span alone does not separate.
         call_spans.record_span_since("command.leaf_pre", "command.leaf_start")
         detached = ownership_scope.records_snapshot
+        snapshot_release = ownership_scope.snapshot_release
+        snapshot_check = None
+        if snapshot_release is not None:
+            row_deadline = current_deadline()
+            snapshot_check = (row_deadline.release_checkpoint() if row_deadline is not None
+                              else request_budget.current_checkpoint())
         body_returned = False
         record_release_check = None
         records_proof = None
         records_ready = False
+        snapshot_ready = False
         transport_release = current_records_release()
         queued_access = None
 
@@ -10407,7 +10490,7 @@ def invoke_command(
                     access_stamp = store_governance.recheck_records_query_release(root, detached, records_proof)
                 wire_revision = transport_release.require_boundary() if transport_release is not None else None
                 if transport_release is not None:
-                    transport_release.require_origin()
+                    require_current_wire_origin()
                 if detached is not None:
                     detached.admit_release()
                 # Confirm local authority across the origin lookup without moving the source cutoff.
@@ -10417,10 +10500,16 @@ def invoke_command(
                             or not lifecycle.receipt_markers_absent(root, request_budget.checkpoint)):
                         request_budget.checkpoint()
                         # A retry starts after this source cutoff and takes the route the new authority allows.
-                        raise store_connection.busy("Records authority changed before the query could be released")
+                        raise release_authority_changed()
                     if transport_release is not None:
                         transport_release.require_boundary(same_as=wire_revision)
                 yield
+
+        def release_authority_changed():
+            """The first change withholds the page for one fresh snapshot; a second, or a queued read, ends it."""
+            if detached is not None and not detached.refreshing:
+                store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
+            return store_connection.release_changed("Records authority changed before the query could be released")
 
         def disclosure_committed() -> None:
             if queued_checkpoint is not None:
@@ -10445,7 +10534,7 @@ def invoke_command(
                                 root, request_budget.checkpoint,
                             ))):
                         # Authority changed after routing; a retry takes the route the new authority allows.
-                        raise store_connection.busy("Records authority changed before the query could be released")
+                        raise release_authority_changed()
                     snapshot_scope.enter_context(access.bind_bounded_policy(root, state))
                     queued_access = state[0]
                 if detached:
@@ -10453,11 +10542,12 @@ def invoke_command(
                         Path(injected[0]), request_budget.checkpoint,
                     ))
                     if not empty:
-                        raise store_connection.RecordsSnapshotIneligible
+                        raise store_connection.RecordsSnapshotIneligible("lifecycle_markers")
                 if vault_store_mode.store_mode_for_reads(injected[0]):
                     if detached:
-                        snapshot_scope.enter_context(vault_store_read.records_page_snapshot(injected[0],
-                                                                                           detached.query_snapshot))
+                        snapshot_scope.enter_context(vault_store_read.page_snapshot_at_pin(
+                            injected[0], detached.path, detached.connection,
+                        ))
                     else:
                         snapshot_scope.enter_context(vault_store_read.request_snapshot(
                             injected[0], catch_up=True, holder=command.name))
@@ -10468,7 +10558,7 @@ def invoke_command(
                 if detached:
                     records_proof = store_governance.records_query_release_proof(result)
                     if records_proof is None:
-                        raise store_connection.RecordsSnapshotIneligible
+                        raise store_connection.RecordsSnapshotIneligible("page_proof_missing")
                     record_release_check = detached.release_checkpoint()
                     snapshot_scope.close()
                     if not lifecycle.receipt_markers_absent(Path(injected[0]), record_release_check):
@@ -10492,7 +10582,7 @@ def invoke_command(
                 ):
                     try:
                         result = postfilter(command.name, result, injected[0], request_kwargs=kwargs,
-                                            checkpoint=record_release_check or checkpoint,
+                                            checkpoint=record_release_check or snapshot_check or checkpoint,
                                             reprove_aggregate=audit_checkpoint is not None)
                     except sqlite3.OperationalError as error:
                         if detached is not None:
@@ -10503,11 +10593,20 @@ def invoke_command(
                     result = store_preview.note_withheld_pages(command.name, result, injected[0])
                     if retained_report is not None:
                         retained_report.require_complete_projection(result)
-                finish_ownership(checkpoint)
+                if snapshot_release is None:
+                    finish_ownership(checkpoint)
+                else:
+                    if title_check is not None and result.get("diagnostics", {}).get("code") == "QUERY_RELEASE_CHANGED":
+                        raise store_governance._StaleQueryHistoryProjection("COLLECTION_NOT_FOUND", "collection was not found")
+                    snapshot_ready = True
                 records_ready = detached is not None or queued_checkpoint is not None
                 if command.name == "activate_context":
                     result = finish_profile_activation(injected[0], result, request_kwargs=kwargs)
             except BaseException as error:
+                if snapshot_release is not None:
+                    collector.discard_release_outcomes()
+                    if isinstance(error, (store_connection.CommitMoved, store_governance._StaleQueryHistoryProjection)):
+                        raise
                 if detached is not None:
                     collector.discard_release_outcomes()
                     if isinstance(error, store_connection.RecordsSnapshotIneligible):
@@ -10527,7 +10626,8 @@ def invoke_command(
                     if isinstance(error, request_budget.ReadBudgetExhausted):
                         raise
                     # Fatal signals keep their existing filtering and ownership finalization.
-                    error_checkpoint = (record_release_check or checkpoint) if isinstance(error, Exception) else None
+                    error_checkpoint = (record_release_check or checkpoint or snapshot_check
+                                        if isinstance(error, Exception) else None)
                     with request_budget.checking(error_checkpoint):
                         try:
                             if error_checkpoint is not None:
@@ -10539,10 +10639,13 @@ def invoke_command(
                         except request_budget.ReadBudgetExhausted:
                             raise
                         except BaseException as filtering_error:
-                            if type(filtering_error) is not _AuditBudgetExhausted:
+                            if snapshot_release is None and type(filtering_error) is not _AuditBudgetExhausted:
                                 finish_ownership(error_checkpoint if isinstance(filtering_error, Exception) else None)
                             raise
-                        finish_ownership(error_checkpoint)
+                        if snapshot_release is None:
+                            finish_ownership(error_checkpoint)
+                        else:
+                            snapshot_ready = True
                 except request_budget.ReadBudgetExhausted:
                     if detached is not None:
                         raise records_release_timeout() from None
@@ -10557,10 +10660,10 @@ def invoke_command(
         finally:
             if detached is not None:
                 detached.release_query_reader()
+            release_check = record_release_check or queued_checkpoint or (snapshot_check if snapshot_ready else None)
             try:
                 with (
-                    request_budget.checking(record_release_check or queued_checkpoint)
-                    if record_release_check is not None or queued_checkpoint is not None else nullcontext(),
+                    request_budget.checking(release_check) if release_check is not None else nullcontext(),
                     call_spans.span("command.disclosure_receipt"),
                 ):
                     if record_release_check is not None:
@@ -10569,6 +10672,13 @@ def invoke_command(
                         appended = emit_boundary_receipt(collector, admit=admit_disclosure,
                                                          on_disclosure_commit=disclosure_committed,
                                                          bounded_evidence=detached is not None)
+                    elif snapshot_ready:
+                        def admit_snapshot():
+                            return snapshot_release(ownership_scope)
+
+                        if not emit_boundary_receipt(collector, admit=admit_snapshot, bounded_evidence=True):
+                            with admit_snapshot():
+                                request_budget.checkpoint()
                     else:
                         appended = emit_boundary_receipt(collector)
                     if records_ready and not appended:
