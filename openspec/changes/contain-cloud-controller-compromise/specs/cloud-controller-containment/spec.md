@@ -134,6 +134,16 @@ Before a restore writes, the cell SHALL verify that the grant matches the mounte
 - **WHEN** the selected restic snapshot or clone source differs from the source bound to the signed grant
 - **THEN** the cell refuses the restore before changing its volume
 
+#### Scenario: An admitted worker mounts a different device
+
+- **WHEN** the Pod and claim records match the attempt and the actual mount differs from the expected physical storage
+- **THEN** the executor withholds write permission and preserves the fence
+
+#### Scenario: An admitted worker restarts after permission was issued
+
+- **WHEN** a replacement process presents the previous process's permission
+- **THEN** the worker refuses to write until the platform verifies and authorises its own execution
+
 #### Scenario: The cell has already resumed
 
 - **WHEN** a restore Job presents the previous attempt's grant after the destination cell has resumed
