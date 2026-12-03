@@ -157,6 +157,10 @@ def lsof(_args):
     return 0 if pids else 1
 
 
+def worker_generation(state):
+    return state.get("probe_replacement", [CONFIG["status"]["worker_pid"], 10])
+
+
 def curl(args):
     state = load()
     trace("curl " + " ".join(args))
@@ -164,6 +168,9 @@ def curl(args):
     if not serving(state):
         return 7
     if url.endswith("/mcp"):
+        if CONFIG.get("replace_worker_during_probe") and "probe_replacement" not in state:
+            state["probe_replacement"] = CONFIG["replace_worker_during_probe"]
+            save(state)
         sys.stdout.write(str(CONFIG.get("mcp_code", "401")))
         return 0
     if url.endswith("/health"):
@@ -286,13 +293,26 @@ def launcher_or_active(which, args):
             changed = CONFIG.get("loaded_environment_changed") or (
                 state["starts"] and CONFIG.get("replacement_environment_changed")
             )
-            return 2 if changed else 0
+            if changed:
+                return 2
+            if "--worker-generation" in values:
+                pid, started = worker_generation(state)
+                if int(values[values.index("--worker-pid") + 1]) != pid:
+                    return 2
+                print(pid, started)
+            return 0
         if action == "prepare-unit":
             _, unit, binding, fd, worker_pid, group, _, *flags = values
             os.fstat(int(fd))
-            exact = "--exact-worker" in flags
-            if exact and CONFIG.get("cleanup_preparation_fails"):
-                return 2
+            exact = "--exact-worker-start" in flags
+            if exact:
+                trace("protected cleanup prepare")
+                if CONFIG.get("cleanup_preparation_fails"):
+                    return 2
+                pid, started = worker_generation(state)
+                expected_start = int(flags[flags.index("--exact-worker-start") + 1])
+                if (int(worker_pid), expected_start) != (pid, started):
+                    return 2
             attempt = ("b" if exact else "a") * 32
             record.write_text(json.dumps({
                 "unit": unit, "binding": binding, "attempt": attempt, "phase": "prepared",
@@ -309,7 +329,12 @@ def launcher_or_active(which, args):
             record.write_text(json.dumps({**intent, "phase": "dispatch-possible"}))
         elif action == "dispatch-unit":
             if "--observe-only" in flags:
-                if serving(state) and intent["exact_worker"] and CONFIG.get("cleanup_worker_exited"):
+                if CONFIG.get("pending_bound_stop"):
+                    trace("protected stop observed")
+                    state["service"].update(state="inactive", alive=False, restart_at=None, exit_at=None)
+                    save(state)
+                    return 0
+                if serving(state) and CONFIG.get("stop_worker_exited"):
                     return 4
                 return 3 if serving(state) else 0
             trace("protected stop dispatch")
@@ -344,6 +369,8 @@ def launcher_or_active(which, args):
             if state.get("stage_failed") and CONFIG.get("status_unreadable_after_failed_stage"):
                 print("the control socket did not answer", file=sys.stderr)
                 return 1
+            if "probe_replacement" in state:
+                status["worker_pid"], _ = worker_generation(state)
             warming = time.time() < state.get("started_at", 0) + CONFIG.get("ready_delay", 0)
             if state["starts"] and (CONFIG.get("never_ready") or warming):
                 status["phase"] = "starting"
@@ -1180,22 +1207,19 @@ def test_an_offline_rollback_that_fails_leaves_the_unit_stopped(tmp_path: Path) 
     assert "docs/managed-service-upgrades.md" in report["next_step"]
 
 
-def test_a_start_that_never_becomes_ready_leaves_the_unit_stopped_and_resumes_only_on_request(tmp_path: Path) -> None:
-    """Never start an older worker and never resume on its own: a refreshed launcher that does not become ready
-    is left stopped, and the operator's explicit resume finishes the run. Fails when the unit keeps running, the
-    run retries by itself, or the resume cannot continue from the recorded stop."""
+def test_a_start_that_never_becomes_ready_preserves_the_unattributed_unit(tmp_path: Path) -> None:
     require_posix_executable_scripts()
     world = _world(tmp_path)
     world.set(never_ready=True, protected_stop=True)
     failed = world.run("--unattended")
 
     assert failed.returncode != 0
-    assert world.stopped() and world.state()["starts"] == 1
+    assert not world.stopped() and world.state()["starts"] == 1
     assert world.lines("managed operator") == []
     report = world.report()
-    assert report["step"] == "verify" and report["unit_state"] == "stopped"
-    assert RESUME_COMMAND in report["next_step"] and "do not start it by hand" in report["next_step"]
-    assert world.receipt()["phase"] == "failed"
+    assert report["step"] == "verify" and report["unit_state"] == "unknown"
+    assert RESUME_COMMAND in report["next_step"] and world.receipt()["phase"] == "starting"
+    assert world.lines("protected cleanup prepare") == []
     assert world.state()["transient"] == "failed"
     install_calls = world.lines("uv pip install")
 
@@ -1204,7 +1228,7 @@ def test_a_start_that_never_becomes_ready_leaves_the_unit_stopped_and_resumes_on
     resumed = world.run("--refresh-launcher", "--resume-stopped-transition")
 
     assert resumed.returncode == 0, resumed.stderr + resumed.stdout
-    assert world.state()["starts"] == 2 and world.state()["service"]["state"] == "active"
+    assert world.state()["starts"] == 1 and world.state()["service"]["state"] == "active"
     assert world.report()["outcome"] == "completed"
     assert world.report().get("rollback_version") == LAUNCHER_VERSION, "the resume reads the release it would roll back to"
     assert world.receipt() is None
@@ -1222,8 +1246,45 @@ def test_failed_authentication_proof_drains_the_exact_replacement(tmp_path: Path
     assert refused.returncode != 0 and "unauthenticated /mcp" in refused.stderr
     assert world.stopped() and world.receipt()["phase"] == "failed"
     assert world.report()["unit_state"] == "stopped" and RESUME_COMMAND in world.report()["next_step"]
+    assert len(world.lines("protected cleanup prepare")) == 1
     assert len(world.lines("protected stop dispatch")) == 2
     assert world.lines("systemctl --user stop") == [] and world.lines("systemctl --user kill") == []
+
+
+@pytest.mark.parametrize("mcp_code", [200, 401], ids=["failed-probe", "successful-probe"])
+def test_start_verification_does_not_transfer_to_a_new_worker(tmp_path: Path, mcp_code: int) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    replacement = [world.config["status"]["worker_pid"] + 1, 11]
+    world.set(protected_stop=True, mcp_code=mcp_code, replace_worker_during_probe=replacement)
+
+    refused = world.run("--refresh-launcher", "--package-version", "0.219.0")
+
+    assert refused.returncode != 0 and not world.stopped()
+    assert world.state()["probe_replacement"] == replacement
+    assert world.report()["unit_state"] == "serving" and RESUME_COMMAND in world.report()["next_step"]
+    assert world.receipt()["phase"] == "starting" and not (world.runtime / "stop-intent.json").exists()
+    assert world.lines("protected cleanup prepare") == [] and len(world.lines("protected stop dispatch")) == 1
+    assert world.lines("managed operator") == []
+    if mcp_code == 401:
+        assert "worker changed during startup verification" in refused.stderr
+
+
+def test_live_resume_rechecks_worker_generation_after_verification(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(protected_stop=True, kill_before_receipt_phase="accepted")
+    assert world.run("--refresh-launcher").returncode != 0
+    receipt = world.receipt()
+    # Reuse the same PID with different start ticks while resume verifies its endpoints.
+    world.set(kill_before_receipt_phase=None, replace_worker_during_probe=[world.config["status"]["worker_pid"], 11])
+
+    refused = world.run("--refresh-launcher", "--resume-stopped-transition", "--package-version", "0.219.0")
+
+    assert refused.returncode != 0 and "replacement worker could not be verified" in refused.stderr
+    assert world.receipt() == receipt and not world.stopped()
+    assert world.lines("protected cleanup prepare") == [] and len(world.lines("protected stop dispatch")) == 1
+    assert world.lines("managed operator") == []
 
 
 @pytest.mark.parametrize(
@@ -1290,7 +1351,7 @@ def test_cleanup_retires_only_after_a_different_same_boot_worker_is_verified(tmp
     # A different status PID alone does not establish exit of the recorded generation.
     assert world.run(*resume).returncode != 0
     assert intent_path.read_bytes() == intent and world.receipt() == receipt
-    world.set(cleanup_worker_exited=True)
+    world.set(stop_worker_exited=True)
     assert world.run(*resume).returncode != 0  # The replacement still fails the authentication check.
     assert intent_path.read_bytes() == intent and world.receipt() == receipt
 
@@ -1313,7 +1374,7 @@ def test_resume_releases_obsolete_cleanup_with_no_admitted_worker(tmp_path: Path
     intent_path = world.runtime / "stop-intent.json"
     assert intent_path.exists()
     supervisor = world.state()["service"]["pid"]
-    world.set(cleanup_worker_exited=True, cleanup_held=True, mcp_code=401, replacement_environment_changed=True)
+    world.set(stop_worker_exited=True, cleanup_held=True, mcp_code=401, replacement_environment_changed=True)
     resume = ("--refresh-launcher", "--resume-stopped-transition", "--package-version", "0.219.0")
 
     assert world.run(*resume).returncode != 0
@@ -1370,7 +1431,7 @@ def test_a_second_unattended_run_after_a_stop_refuses_and_keeps_the_stopped_repo
     that cannot work."""
     require_posix_executable_scripts()
     world = _world(tmp_path)
-    world.set(never_ready=True, protected_stop=True)
+    world.set(start_fails=True, protected_stop=True)
     assert world.run("--unattended").returncode != 0
     stopped_report = world.report()
     assert stopped_report["unit_state"] == "stopped" and RESUME_COMMAND in stopped_report["next_step"]
@@ -1382,7 +1443,7 @@ def test_a_second_unattended_run_after_a_stop_refuses_and_keeps_the_stopped_repo
     assert RESUME_COMMAND in again.stderr and "left exomem stopped" in again.stderr
     assert world.report() == stopped_report, "the refusal must not replace the report of the run that stopped the unit"
     assert len(world.lines("systemd-run")) == runs_before, "the refusal comes before the transient unit"
-    assert world.state()["transient"] == "failed" and world.state()["starts"] == 1 and world.stopped()
+    assert world.state()["transient"] == "failed" and world.state()["starts"] == 0 and world.stopped()
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     check = doctor_module._check_unattended_upgrade()
     assert check.status == "fail" and "left the service stopped" in check.message
@@ -1400,9 +1461,12 @@ def test_a_lost_systemd_reply_keeps_the_protected_stop_for_explicit_resume(tmp_p
     assert world.state()["service"]["state"] == "active"
     assert world.report()["unit_state"] == "unknown"
     assert len(world.lines("protected stop dispatch")) == 1
-    intent = json.loads((world.runtime / "stop-intent.json").read_text())
+    intent_path = world.runtime / "stop-intent.json"
+    intent_bytes = intent_path.read_bytes()
+    intent = json.loads(intent_bytes)
+    receipt = world.receipt()
     assert intent["phase"] == "dispatch-possible"
-    assert world.receipt()["stop_attempt"] == intent["attempt"]
+    assert receipt["stop_attempt"] == intent["attempt"]
 
     restart = subprocess.run(
         ["bash", str(ROOT / "scripts" / "restart.sh")],
@@ -1412,21 +1476,59 @@ def test_a_lost_systemd_reply_keeps_the_protected_stop_for_explicit_resume(tmp_p
     assert "needs recovery" in restart.stderr
     assert world.lines("systemctl --user restart") == []
 
-    world.set(stop_job_reply_lost=False, loaded_stop_binding_changed=True)
+    world.set(stop_job_reply_lost=False)
     refused = world.run("--refresh-launcher", "--resume-stopped-transition")
-    assert refused.returncode != 0
+    assert refused.returncode != 0 and "no queued stop job" in refused.stderr
     assert world.state()["service"]["state"] == "active"
     assert len(world.lines("protected stop dispatch")) == 1
-    assert world.receipt()["stop_attempt"] == intent["attempt"]
+    assert world.receipt() == receipt and intent_path.read_bytes() == intent_bytes
+    report = world.report()
+    assert report["unit_state"] == "unknown"
+    assert "Leave the unit and receipt as they are" in report["next_step"]
+    assert "observe a queued systemd stop job" in report["next_step"]
+    assert "the recorded worker generation exits" in report["next_step"]
+    assert "the next planned reboot finishes" in report["next_step"]
+    assert RESUME_COMMAND in report["next_step"]
 
-    world.set(loaded_stop_binding_changed=False)
+    world.set(pending_bound_stop=True)
     resumed = world.run("--refresh-launcher", "--resume-stopped-transition")
 
     assert resumed.returncode == 0, resumed.stderr + resumed.stdout
     assert world.report()["outcome"] == "completed"
-    assert len(world.lines("protected stop dispatch")) == 2
+    assert len(world.lines("protected stop dispatch")) == 1
+    assert len(world.lines("protected stop observed")) == 1
     assert not world.lines("systemctl --user kill")
     assert not (world.runtime / "stop-intent.json").exists()
+
+
+def test_same_boot_resume_retires_the_ordinary_stop_only_for_a_verified_replacement(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(protected_stop=True, stop_job_reply_lost=True)
+    assert world.run("--refresh-launcher").returncode != 0
+    receipt = world.receipt()
+    intent_path = world.runtime / "stop-intent.json"
+    intent = intent_path.read_bytes()
+    supervisor = world.state()["service"]["pid"]
+    world.set(stop_job_reply_lost=False, status={**world.config["status"], "worker_pid": 502})
+    resume = ("--refresh-launcher", "--resume-stopped-transition", "--package-version", "0.219.0")
+
+    assert world.run(*resume).returncode != 0
+    assert intent_path.read_bytes() == intent and world.receipt() == receipt
+
+    world.set(stop_worker_exited=True, mcp_code=200)
+    assert world.run(*resume).returncode != 0
+    assert intent_path.read_bytes() == intent and world.receipt() == receipt
+
+    world.set(mcp_code=401)
+    resumed = world.run(*resume)
+
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert not intent_path.exists() and world.receipt() is None
+    assert world.report()["step"] == "maintenance:stop_superseded"
+    assert world.state()["service"]["pid"] == supervisor and world.state()["starts"] == 0
+    assert len(world.lines("protected stop dispatch")) == 1 and world.lines("systemctl --user stop") == []
+    assert world.lines("managed operator") == [] and _launcher_installs(world) == []
 
 
 def test_a_launcher_killed_after_clearing_its_stop_intent_still_reports_resume(tmp_path, monkeypatch):

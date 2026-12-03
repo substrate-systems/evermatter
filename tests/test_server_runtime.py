@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import subprocess
@@ -42,6 +43,33 @@ def test_managed_start_keeps_launch_placement_and_reads_other_dotenv_settings(tm
     monkeypatch.setattr(managed_stop, "configure_worker", register)
     with pytest.raises(Registered):
         server_runtime.initialize_runtime(load_dotenv_func=env_compat.load_dotenv, managed_socket=tmp_path / "worker.sock")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="managed launcher recovery is a systemd operation")
+@pytest.mark.parametrize("drifts", ["vault", "state"])
+def test_launcher_recovery_refuses_drift_before_the_worker_opens_state(tmp_path, monkeypatch, drifts):
+    from exomem import env_compat, managed_runtime, managed_stop
+
+    intended_vault = tmp_path / "vault"
+    intended_state = tmp_path / "state"
+    receipt = tmp_path / managed_runtime.LAUNCHER_REFRESH_RECEIPT
+    receipt.write_text(json.dumps({
+        "schema_version": 1,
+        "vault_root": str(intended_vault),
+        "state_root": str(intended_state),
+    }), encoding="utf-8")
+    receipt.chmod(0o600)
+    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path / "replacement" if drifts == "vault" else intended_vault))
+    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "replacement" if drifts == "state" else intended_state))
+    monkeypatch.setattr(server_runtime, "resolve_vault", lambda: Path(os.environ["EXOMEM_VAULT_PATH"]))
+
+    def started(*args, **kwargs):
+        pytest.fail("the worker registered before checking the captured placement")
+
+    monkeypatch.setattr(managed_stop, "configure_worker", started)
+    with pytest.raises(ValueError, match="launcher recovery uses a different vault or state directory"):
+        server_runtime.initialize_runtime(load_dotenv_func=env_compat.load_dotenv, managed_socket=tmp_path / "worker.sock")
+    assert not (tmp_path / "replacement").exists()
 
 
 @pytest.mark.parametrize("cancel_shutdown", [False, True], ids=["normal", "cancel_shutdown"])

@@ -145,6 +145,7 @@ The managed operator SHALL verify support before a protected stop. A handoff or 
 
 - **WHEN** an explicit resume finds a verified forward-install receipt
 - **THEN** the launcher resumes after proving a safe start or verifies its already-serving replacement
+- **AND** before opening state, the worker verifies its effective placement against the launcher receipt
 - **AND** it proceeds through warm-up without repeating the verified install
 
 #### Scenario: The target cannot recover deferred search repair
@@ -197,7 +198,7 @@ A launcher refresh SHALL keep its transition receipt in the installed unit's run
 
 ### Requirement: Exact cleanup keeps its worker binding
 
-When a same-boot exact cleanup can still dispatch, the supervisor SHALL hold worker admission. Explicit resume SHALL prove that the recorded worker generation has exited, the loaded binding still matches, and no stop job remains before retiring an obsolete exact cleanup. The forward-install receipt SHALL survive retirement. A held supervisor SHALL resume worker startup when the intent clears. If a replacement already serves, resume SHALL verify it before retiring the cleanup.
+Failure cleanup SHALL target the worker generation the launcher verified. The supervisor SHALL hold worker admission while exact cleanup can dispatch. Before retiring a same-boot cleanup, resume SHALL verify the unit binding, original worker exit and absence of a stop job. It SHALL retain the forward receipt. A held supervisor SHALL resume worker startup after retirement. Resume SHALL verify an already-serving replacement before retirement.
 
 #### Scenario: An exact cleanup loses its reply and its worker exits
 

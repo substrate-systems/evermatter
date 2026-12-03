@@ -234,6 +234,7 @@ def test_resume_cannot_send_a_new_stop_if_the_installed_helper_disappears(tmp_pa
     intent = managed_stop.StopIntent(
         "attempt", managed_stop.StopPhase.DISPATCH_POSSIBLE, managed_stop.boot_identity(),
         managed_stop.control_group(worker.pid), worker, "example", "binding", 0,
+        exact_worker=True,
     )
     calls = []
     monkeypatch.setattr(managed_stop, "_systemd_unit", lambda *_args: "loaded")
@@ -281,8 +282,37 @@ def test_cleanup_resume_cannot_dispatch_against_a_replacement_generation(tmp_pat
         unreadable.setattr(managed_stop, "process_start", deny_proc_read)
         assert managed_stop.main(observe) == 2
     assert calls == []
-    assert not managed_stop.dispatch_unit_stop(tmp_path, replace(intent, exact_worker=False), resume=True)
-    assert calls == ["example.service"]
+
+
+def test_an_ordinary_resume_observes_queued_work_without_resending(tmp_path, monkeypatch):
+    worker = managed_stop.register_worker(tmp_path / managed_stop.WORKER_SOCKET_NAME)
+    intent = managed_stop.StopIntent(
+        "attempt", managed_stop.StopPhase.DISPATCH_POSSIBLE, managed_stop.boot_identity(),
+        managed_stop.control_group(worker.pid), worker, "example", "binding", 0,
+    )
+    monkeypatch.setattr(managed_stop, "_systemd_unit", lambda *_args: "loaded")
+    monkeypatch.setattr(managed_stop, "_unit_property", lambda *_args: 30_000_000)
+    monkeypatch.setattr(managed_stop, "_request_unit_stop", lambda *_args: pytest.fail("ordinary resume sent a stop"))
+
+    monkeypatch.setattr(managed_stop, "_unit_stop_state", lambda *_args: (False, False))
+    assert not managed_stop.dispatch_unit_stop(tmp_path, intent, resume=True)
+
+    states = iter([(True, False), (False, True)])
+    monkeypatch.setattr(managed_stop, "_unit_stop_state", lambda *_args: next(states))
+    assert managed_stop.dispatch_unit_stop(tmp_path, intent, resume=True)
+
+
+def test_exact_cleanup_prepare_rejects_reuse_of_the_verified_pid(tmp_path, capsys):
+    replacement = managed_stop.register_worker(tmp_path / managed_stop.WORKER_SOCKET_NAME)
+    group = managed_stop.control_group(replacement.pid)
+    prepared = managed_stop.main([
+        "prepare-unit", str(tmp_path), "example", "binding", "3", str(replacement.pid), group, "30",
+        "--exact-worker-start", str(replacement.started + 1),
+    ])
+
+    assert prepared == 2
+    assert "worker generation changed after launcher verification" in capsys.readouterr().err
+    assert managed_stop.read_intent(tmp_path) is None
 
 
 @pytest.mark.parametrize(
@@ -385,6 +415,52 @@ def test_refresh_binding_refuses_an_optional_environment_file_pattern(tmp_path, 
     files.append([str(tmp_path / "extra-*.env"), True])
     with pytest.raises(ValueError, match="replace EnvironmentFile= patterns with explicit absolute paths"):
         managed_stop.verify_unit_binding(*args)
+
+
+@pytest.mark.parametrize(("kind", "refusal"), [
+    ("pipe", "the managed EnvironmentFile must be a regular file"),
+    ("oversize", "the managed EnvironmentFile is too large"),
+    ("symlink", None),
+])
+def test_refresh_binding_reads_required_environment_files_safely(tmp_path, kind, refusal):
+    binding, extra = tmp_path / "worker.env", tmp_path / "site.env"
+    binding.write_text(f"EXOMEM_VAULT_PATH={tmp_path / 'vault'}\n", encoding="utf-8")
+    if kind == "pipe":
+        os.mkfifo(extra)
+    elif kind == "oversize":
+        with extra.open("wb") as handle:
+            handle.truncate(managed_stop._ENVIRONMENT_FILE_LIMIT + 1)
+    else:
+        target = tmp_path / "site-target.env"
+        target.write_text(f"EXOMEM_STATE_ROOT={tmp_path / 'state'}\n", encoding="utf-8")
+        extra.symlink_to(target)
+
+    # Run out of process so a regression cannot leave pytest hanging on a pipe with no writer.
+    script = """
+import sys
+from pathlib import Path
+from exomem import managed_stop
+root = Path(sys.argv[1])
+binding = root / 'worker.env'
+values = {'EnvironmentFiles': [[str(binding), False], [str(root / 'site.env'), False]],
+          'Environment': [], 'UnsetEnvironment': [], 'MainPID': 0,
+          'Job': [0, '/'], 'ActiveState': 'inactive'}
+managed_stop.verify_unit_runtime = lambda *args, **kwargs: 'loaded'
+managed_stop._unit_property = lambda _unit, _interface, prop: values[prop]
+managed_stop._busctl = lambda *args: []
+try:
+    managed_stop.verify_unit_binding(root, 'service', root / 'service.unit', Path(sys.executable),
+                                     binding, root / 'vault', root / 'state')
+except OSError as error:
+    sys.exit(str(error))
+"""
+    environment = dict(os.environ, PYTHONPATH=str(Path(managed_stop.__file__).resolve().parents[1]))
+    result = subprocess.run([sys.executable, "-c", script, str(tmp_path)], env=environment,
+                            capture_output=True, text=True, timeout=15, check=False)
+    if refusal is None:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode == 1 and result.stderr.strip() == refusal
 
 
 @pytest.mark.parametrize("worker_overlay", [False, True], ids=["manager-setting", "worker-file"])

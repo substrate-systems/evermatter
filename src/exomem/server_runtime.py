@@ -82,7 +82,7 @@ def initialize_runtime(
     A placement setting that the process environment or the file sets under two
     names refuses the start.
     """
-    from . import cloud_cell, managed_stop
+    from . import cloud_cell, managed_runtime, managed_stop
 
     env_compat.refuse_process_conflicts()
     cloud_cell.resource_policy()
@@ -91,6 +91,9 @@ def initialize_runtime(
         if managed_stop.exact_cleanup_armed(managed_stop.read_intent(managed_socket.parent)):
             raise RuntimeError("an exact cleanup is armed for the managed unit")
         launch_placement = resolve_managed_placement()
+        refresh_placement = managed_runtime.launcher_expected_placement(managed_socket.parent)
+        if refresh_placement is not None and launch_placement != refresh_placement:
+            raise ValueError("managed launcher recovery uses a different vault or state directory")
         placement = managed_stop.worker_placement(*launch_placement)
         expected = os.environ.pop(managed_stop.EXPECTED_PLACEMENT_ENV, None)
         if expected is not None and placement != expected:

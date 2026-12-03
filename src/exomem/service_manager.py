@@ -19,18 +19,28 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable, Iterator
-from contextlib import ExitStack, closing, contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import ExitStack, asynccontextmanager, closing, contextmanager
 from pathlib import Path
 from typing import Any
 
 from . import managed_runtime, managed_stop
 
 log = logging.getLogger(__name__)
+_LEGACY_WORKER_BOOTSTRAP = Path(__file__).with_name("_legacy_worker_bootstrap.py")
 
 
 class StopRepairTargetError(ValueError):
-    """The target could leave a reserved file-catalogue repair without an owner."""
+    """The target cannot safely take over the serving worker's placement or repair."""
+
+
+def _recorded_worker_placement(record: dict[str, Any]) -> str | None:
+    if "worker_placement" not in record:
+        return None
+    placement = record["worker_placement"]
+    if not managed_stop._sha256_field(placement):
+        raise StopRepairTargetError("could not verify the recorded worker placement")
+    return placement
 
 
 def private_directory(path: Path) -> Path:
@@ -87,9 +97,12 @@ class ReleaseRecords:
             raise RuntimeError("no transition to update")
         self._write("transition.json", {**pending, **fields, "phase": phase})
 
-    def accept(self, target: dict[str, Any]) -> None:
+    def accept(self, target: dict[str, Any], *, worker_placement: str | None = None) -> None:
         # Active is published first. A crash before receipt removal requires
         # explicit roll-forward; it never silently selects the prior release.
+        if worker_placement is not None and target.get("stop_reservation_protocol") is None:
+            target = {**target, "worker_placement": worker_placement}
+            _recorded_worker_placement(target)
         self._write("active.json", target)
         self.clear_pending()
 
@@ -461,6 +474,26 @@ class Supervisor:
         self.phase = "cleanup-held"
         self.ingress.unavailable()
 
+    @asynccontextmanager
+    async def _serving_target(self, *, verify_release: bool) -> AsyncIterator[tuple[dict[str, Any], str | None]]:
+        """Keep a guarded legacy rollback bound through restart and state checks."""
+        active = self.records.active()
+        expected = _recorded_worker_placement(active) if active is not None else None
+        target = active if active is not None else self.initial_target
+        with ExitStack() as proof:
+            if expected is not None:
+                if target.get("stop_reservation_protocol") is not None:
+                    raise StopRepairTargetError("marked legacy worker has a different stop protocol")
+                target = {name: value for name, value in target.items() if name != "worker_placement"}
+                environment = await self.runtime.prove_transition_environment(target, expected)
+                proof.enter_context(self.runtime.pin_transition_environment(environment))
+            if verify_release or expected is not None:
+                target = await self.runtime.inspect(target)
+                if expected is not None and target.get("stop_reservation_protocol") is not None:
+                    raise StopRepairTargetError("the recorded legacy worker changed its stop protocol")
+                self._migration_declared(target)
+            yield target, expected
+
     async def _start_serving_worker(self, target: dict[str, Any]):
         """Hold or retire a provisional replacement when an exact cleanup is armed."""
         if self._exact_cleanup_armed():
@@ -537,19 +570,17 @@ class Supervisor:
         self.phase = "starting"
         self.ingress.unavailable()
         try:
-            target = self.records.active() or self.initial_target
-            target = await self.runtime.inspect(target)
-            self._migration_declared(target)
-            # A window shorter than the cold worker's warm stops it mid-warm, and
-            # the unit restarts into the same cold catalog.
-            client = await self._start_serving_worker(target)
+            async with self._serving_target(verify_release=True) as (target, placement):
+                # A window shorter than the cold worker's warm stops it mid-warm, and
+                # the unit restarts into the same cold catalog.
+                client = await self._start_serving_worker(target)
         except BaseException:
             # A refused or failed first start is not still starting.
             self.phase = "unavailable"
             raise
         if client is None:
             return
-        self.records.accept(target)
+        self.records.accept(target, worker_placement=placement)
         self.ingress.resume(client)
         self.phase = "ready"
 
@@ -622,7 +653,6 @@ class Supervisor:
                 len(restarts),
                 self.restart_limit,
             )
-            target = self.records.active() or self.initial_target
             try:
                 # The same proof a handoff runs before its replacement starts:
                 # every descendant of the old worker has exited.
@@ -631,7 +661,11 @@ class Supervisor:
                 self.phase = "unavailable"
                 return "the exited worker's descendants were not proven stopped"
             try:
-                client = await self._start_serving_worker(target)
+                async with self._serving_target(verify_release=False) as (target, _):
+                    client = await self._start_serving_worker(target)
+            except StopRepairTargetError as error:
+                self.phase = "unavailable"
+                return str(error)
             except Exception:  # noqa: BLE001 - one attempt; a full unit restart is the next
                 self.phase = "unavailable"
                 return "the restarted worker did not report ready"
@@ -819,42 +853,42 @@ class Supervisor:
             return True, "target declaration unavailable"
         return declared(target)
 
-    def _require_stop_repair_target(self, target: dict[str, Any]) -> None:
+    def _require_stop_repair_target(self, target: dict[str, Any], expected: str | None) -> None:
         active = self.records.active() or {}
+        protocol = target.get("stop_reservation_protocol")
         if (
-            active.get("stop_reservation_protocol") != managed_stop.PROTOCOL
-            or target.get("stop_reservation_protocol") == managed_stop.PROTOCOL
+            (active.get("stop_reservation_protocol") != managed_stop.PROTOCOL and expected is None)
+            or protocol == managed_stop.PROTOCOL
         ):
             return
         if not self.runtime.uses_store_catalogue():
             raise StopRepairTargetError("this file-mode vault needs a target that can recover deferred search repair")
-        pid = self.runtime.pid
-        worker = managed_stop.serving_worker(self.records.directory, pid) if pid else None
-        if worker is not None and worker.placement is not None:
+        if protocol is not None:
             raise StopRepairTargetError(
-                "the target cannot report its vault and state directory. "
-                "Stage a release that reports placement or use the offline upgrade procedure. "
-                "The current worker is still serving."
+                "the target uses an unsupported managed stop protocol; use a compatible launcher"
             )
 
     def _expected_worker_placement(self, pending: dict[str, Any] | None) -> str | None:
         directory = self.records.directory
         if pending is not None:
-            placement = pending.get("worker_placement")
+            placement = _recorded_worker_placement(pending)
             if placement is not None:
-                if not managed_stop._sha256_field(placement):
-                    raise ValueError("could not verify the recorded worker placement")
                 return placement
             intent = managed_stop.read_intent(directory)
             if intent is not None and intent.attempt == pending.get("stop_attempt"):
                 return intent.worker.placement
             return None
-        if (self.records.active() or {}).get("stop_reservation_protocol") == managed_stop.PROTOCOL:
+        active = self.records.active() or {}
+        if active.get("stop_reservation_protocol") == managed_stop.PROTOCOL:
             worker = managed_stop.serving_worker(directory, self.runtime.pid)
             return None if worker is None else worker.placement
-        return None
+        return _recorded_worker_placement(active)
 
-    def _require_standby_placement(self, expected: str) -> None:
+    def _require_standby_placement(self, target: dict[str, Any], expected: str) -> None:
+        if target.get("stop_reservation_protocol") is None:
+            if not self.runtime.legacy_standby_matches(target, expected):
+                raise StopRepairTargetError("legacy standby did not prove its vault and state directory")
+            return
         standby_pid = self.runtime.standby_pid
         candidate = managed_stop.serving_worker(self.records.directory, standby_pid) if standby_pid else None
         if candidate is None or candidate.placement is None:
@@ -866,7 +900,7 @@ class Supervisor:
             raise StopRepairTargetError("standby uses a different vault or state directory")
 
     def _reserve_serving_stop(
-        self, *, standby: bool, expected: str | None,
+        self, target: dict[str, Any], *, standby: bool, expected: str | None,
     ) -> managed_stop.StopReservation | None:
         directory = self.records.directory
         intent = managed_stop.read_intent(directory)
@@ -874,6 +908,8 @@ class Supervisor:
         if protocol is None:
             if intent is not None:
                 raise ValueError("a managed stop reservation already needs recovery")
+            if standby and expected is not None:
+                self._require_standby_placement(target, expected)
             return None
         if protocol != managed_stop.PROTOCOL:
             raise ValueError("the launcher does not support the serving worker's stop reservation")
@@ -883,7 +919,7 @@ class Supervisor:
         if worker.placement != expected:
             raise ValueError("the serving worker's placement changed before stop reservation")
         if standby and worker.placement is not None:
-            self._require_standby_placement(worker.placement)
+            self._require_standby_placement(target, worker.placement)
         if intent is not None:
             if (
                 intent.phase is not managed_stop.StopPhase.PREPARED or intent.unit is not None
@@ -1029,7 +1065,7 @@ class Supervisor:
                 return {"ok": False, "error": "use a compatible managed upgrade operator for the active artifact formats"}
             try:
                 target = await self.runtime.inspect(target)
-                self._require_stop_repair_target(target)
+                self._require_stop_repair_target(target, expected_placement)
                 environment = None if expected_placement is None else await self.runtime.prove_transition_environment(
                     target, expected_placement,
                 )
@@ -1065,7 +1101,10 @@ class Supervisor:
                 if resume and not await self._discard_standby("retained"):
                     handoff = {"standby": "discard_failed", "reason": "retained standby not needed"}
             else:
-                handoff, standby = await self._warm_standby(target, resume=resume)
+                with ExitStack() as standby_environment:
+                    if environment is not None and target.get("stop_reservation_protocol") is None:
+                        standby_environment.enter_context(self.runtime.pin_transition_environment(environment))
+                    handoff, standby = await self._warm_standby(target, resume=resume)
             reused = handoff.get("standby") == "retained"
             if resume and handoff.get("standby") == "discard_failed":
                 # Nothing serves on a resume, and a cold start beside a standby
@@ -1093,7 +1132,7 @@ class Supervisor:
                 # Nothing serves on a resume, so there is nothing to drain.
                 try:
                     if standby is not None and expected_placement is not None:
-                        self._require_standby_placement(expected_placement)
+                        self._require_standby_placement(target, expected_placement)
                     reservation = self._resume_reserved_stop(pending, expected=expected_placement)
                 except (OSError, ValueError) as error:
                     await self._discard_standby(standby)
@@ -1119,9 +1158,9 @@ class Supervisor:
                 # nobody is served between it and the resume below.
                 deadline, paused_at = drained
                 try:
-                    self._require_stop_repair_target(target)
+                    self._require_stop_repair_target(target, expected_placement)
                     reservation = self._reserve_serving_stop(
-                        standby=standby is not None, expected=expected_placement,
+                        target, standby=standby is not None, expected=expected_placement,
                     )
                 except (OSError, ValueError) as error:
                     self.ingress.resume()
@@ -1284,7 +1323,7 @@ class Supervisor:
                     client = await self.runtime.start(target, timeout=replacement_budget)
                 handoff["ready_after_ms"] = round((time.monotonic() - stopped_at) * 1000.0, 1)
                 self.records.phase("ready", worker_pid=self.runtime.pid)
-                self.records.accept(target)
+                self.records.accept(target, worker_placement=expected_placement)
                 self.ingress.resume(client)
                 self.phase = "ready"
                 handoff["unavailable_ms"] = round(
@@ -1833,6 +1872,7 @@ class WorkerRuntime:
         self.environment_files = tuple(Path(entry) for entry in declared)
         self.environment_warnings: list[str] = []
         self._transition_environment: dict[str, str] | None = None
+        self._legacy_standby_placement: tuple[asyncio.subprocess.Process, str, str, str] | None = None
 
     @property
     def pid(self) -> int:
@@ -1887,7 +1927,7 @@ class WorkerRuntime:
         sources: list[dict[str, str]] = [env_compat.inherited_environment()]
         for path in self.environment_files:
             try:
-                text = path.read_text(encoding="utf-8")
+                text = managed_stop.read_environment_file(path)
             except (OSError, UnicodeDecodeError):
                 # An operator has to see this: the child silently inheriting a
                 # stale environment is what this read exists to prevent.
@@ -2007,6 +2047,16 @@ class WorkerRuntime:
     def _vault_setting(self) -> str:
         return (self._transition_environment or os.environ).get("EXOMEM_VAULT_PATH", "")
 
+    def _legacy_placement(self, target: dict[str, Any]) -> str | None:
+        if target.get("stop_reservation_protocol") is None and self._transition_environment is not None:
+            return self._transition_environment.get(managed_stop.EXPECTED_PLACEMENT_ENV)
+        return None
+
+    def _child_entrypoint(self, target: dict[str, Any], module: str) -> list[str]:
+        if self._legacy_placement(target) is not None:
+            return [target["python"], "-I", str(_LEGACY_WORKER_BOOTSTRAP)]
+        return [target["python"], "-I", "-m", module]
+
     async def prove_transition_environment(self, target: dict[str, Any], expected: str) -> dict[str, str]:
         """Resolve the replacement's effective launch placement in its own interpreter."""
         from . import env_compat
@@ -2018,7 +2068,12 @@ class WorkerRuntime:
             "print(json.dumps([str(path) for path in resolve_managed_placement()]))"
         )
         try:
-            output = await self._interpreter_probe(target["python"], code, env=environment)
+            interpreter = target.get("python")
+            if not isinstance(interpreter, str) or not Path(interpreter).is_absolute():
+                raise ValueError("invalid placement probe interpreter")
+            if target.get("stop_reservation_protocol") is None:
+                code = _LEGACY_WORKER_BOOTSTRAP.read_text(encoding="utf-8")
+            output = await self._interpreter_probe(interpreter, code, env=environment)
             if output is None or len(output) > 65536:
                 raise ValueError("unavailable placement proof")
             paths = json.loads(output)
@@ -2027,6 +2082,11 @@ class WorkerRuntime:
             ):
                 raise ValueError("invalid placement proof")
         except (OSError, ValueError, TimeoutError) as error:
+            if target.get("stop_reservation_protocol") is None:
+                raise StopRepairTargetError(
+                    "could not prove the legacy replacement's vault and state directory; "
+                    "check placement in service.env and the working directory's .env"
+                ) from error
             raise StopRepairTargetError("could not prove the replacement's vault and state directory") from error
         if managed_stop.worker_placement(*map(Path, paths)) != expected:
             raise StopRepairTargetError("the replacement uses a different vault or state directory")
@@ -2315,10 +2375,7 @@ class WorkerRuntime:
             raise ValueError("managed service requires its installed absolute vault binding")
         deadline = Deadline(timeout)
         command = [
-            target["python"],
-            "-I",
-            "-m",
-            "exomem",
+            *self._child_entrypoint(target, "exomem"),
             "maintain",
             "--vault",
             vault,
@@ -2474,6 +2531,9 @@ class WorkerRuntime:
                     and ready.status_code == 200
                     and ready.json().get("status") == "ready"
                 ):
+                    if self._legacy_placement(target) is not None:
+                        async with asyncio.timeout(deadline.remaining(2)):
+                            await self._require_owned_socket(self.socket_path, self.child)
                     self.replacement_waiting = None
                     return self.client
                 self._note_replacement_waiting(ready)
@@ -2484,10 +2544,7 @@ class WorkerRuntime:
 
     def _worker_command(self, target: dict[str, Any], socket_path: Path, *, standby: bool):
         command = [
-            target["python"],
-            "-I",
-            "-m",
-            "exomem.service_manager",
+            *self._child_entrypoint(target, "exomem.service_manager"),
             "worker",
             "--socket",
             str(socket_path),
@@ -2502,6 +2559,22 @@ class WorkerRuntime:
         for format_id in sorted(set(lifecycle_state_compatibility_ids()) & accepted):
             command.extend(["--lifecycle-state-compatibility", format_id])
         return command
+
+    @staticmethod
+    async def _require_owned_socket(path: Path, process: asyncio.subprocess.Process) -> None:
+        """The guarded legacy process must own the socket where it reported readiness."""
+        import socket
+        import struct
+
+        _, writer = await asyncio.open_unix_connection(path)
+        try:
+            peer = writer.get_extra_info("socket")
+            pid, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            if pid != process.pid or uid != os.getuid() or process.returncode is not None:
+                raise RuntimeError("legacy worker readiness came from a different process")
+        finally:
+            writer.close()
+            await writer.wait_closed()
 
     async def _probe(self, client: Any, target: dict[str, Any]) -> dict[str, Any]:
         """Read one worker's liveness and readiness pair."""
@@ -2665,6 +2738,8 @@ class WorkerRuntime:
         # The record always names something: a candidate that never answered its
         # readiness probe is a fact an operator needs, not an absent field.
         self.standby_waiting = "unreachable"
+        self._legacy_standby_placement = None
+        placement = self._legacy_placement(target)
         remove_stale_socket(self.standby_socket)
         await self._spawn(
             self._worker_command(target, self.standby_socket, standby=True),
@@ -2690,6 +2765,12 @@ class WorkerRuntime:
                 if waiting:
                     self.standby_waiting = waiting[0]
                 if cutover.get("cutover_ready") is True:
+                    if placement is not None:
+                        async with asyncio.timeout(deadline.remaining(2)):
+                            await self._require_owned_socket(self.standby_socket, self.standby)
+                        self._legacy_standby_placement = (
+                            self.standby, target["python"], target["version"], placement,
+                        )
                     self.standby_waiting = None
                     return self.standby_client
             except (httpx.HTTPError, TimeoutError, ValueError):
@@ -2704,6 +2785,13 @@ class WorkerRuntime:
     def standby_alive(self) -> bool:
         """Whether a standby process is still running; it owns no state before promotion."""
         return bool(self.standby_pid)
+
+    def legacy_standby_matches(self, target: dict[str, Any], expected: str) -> bool:
+        proof = self._legacy_standby_placement
+        return (
+            self.standby_alive and proof is not None and proof[0] is self.standby
+            and proof[1:] == (target["python"], target["version"], expected)
+        )
 
     async def retained_standby(
         self, target: dict[str, Any], timeout: float = 5.0
@@ -2724,13 +2812,21 @@ class WorkerRuntime:
         try:
             async with asyncio.timeout(timeout):
                 payload = await self._probe(self.standby_client, target)
+                if (payload.get("cutover") or {}).get("cutover_ready") is not True:
+                    return None, "not cutover-ready"
+                placement = self._legacy_placement(target)
+                if placement is not None:
+                    if not self.legacy_standby_matches(target, placement):
+                        return None, "placement unproven"
+                    try:
+                        await self._require_owned_socket(self.standby_socket, self.standby)
+                    except (OSError, RuntimeError):
+                        return None, "socket owner unproven"
         except (httpx.HTTPError, TimeoutError, ValueError):
             return None, "unreachable"
         except RuntimeError:
             # `_probe` raises this only for a standby serving another release.
             return None, "different release"
-        if (payload.get("cutover") or {}).get("cutover_ready") is not True:
-            return None, "not cutover-ready"
         return self.standby_client, None
 
     async def discard_standby(self, timeout: float = 10) -> None:
@@ -2746,6 +2842,7 @@ class WorkerRuntime:
         if self.standby_client is not None:
             await self.standby_client.aclose()
             self.standby_client = None
+        self._legacy_standby_placement = None
         remove_stale_socket(self.standby_socket)
 
     def _adopt_replacement(self) -> None:
@@ -2754,6 +2851,7 @@ class WorkerRuntime:
             return
         self.child, self.standby = self.standby, None
         self.client, self.standby_client = self.standby_client, None
+        self._legacy_standby_placement = None
         self.socket_path, self.standby_socket = self.standby_socket, self.socket_path
         self.standby_waiting = None
 

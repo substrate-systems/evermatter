@@ -209,9 +209,9 @@ plain `scripts/upgrade.sh` does, and stops nothing.
 
 `--refresh-launcher` skips the trigger check and always refreshes. It refreshes the launcher
 only and stages no release. Add `--package-version VERSION` to stage and hand off that
-release after the refresh. After a worker rollback, a plain `--refresh-launcher` therefore
-moves the launcher to the release that serves and does not hand off the release that you
-rolled back.
+release after the refresh. A plain `--refresh-launcher` uses the serving release when that
+worker proves its placement. Keep the current launcher when it guards a predecessor
+that predates placement proof.
 
 A file-mode worker with stop reservation needs a rollback target that can recover deferred
 search repair. If the upgrade reports that the target lacks this support, the current worker
@@ -310,8 +310,10 @@ exit proof and shows `serving` or `unknown` when the run cannot prove a safe sto
 The receipt stays in the installed unit's runtime directory while recovery is pending.
 The report's `next_step` gives the explicit resume command and the failed run's options.
 After correcting the cause, run `bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`.
-When a stop reply was lost, resume checks the binding and settles the recorded systemd
-job before it continues. A new unattended run reports the same recovery command.
+When a stop reply was lost, resume checks the binding and observes any recorded systemd
+job. If no job appears and the original worker remains, leave the receipt in place.
+Resume after systemd shows a stop job, after the recorded worker exits, or after the next
+planned reboot. The report's `next_step` gives this condition with the recovery command.
 
 A target handoff can also fail after the refresh. When the old worker still serves, the
 report says so: run the install again. When the status cannot be read, the report says

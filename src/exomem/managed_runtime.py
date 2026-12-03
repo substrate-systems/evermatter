@@ -10,6 +10,7 @@ import json
 import os
 import shlex
 import stat
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,35 @@ def launcher_recovery_required(runtime: Path) -> bool:
     except FileNotFoundError:
         return False
     return True
+
+
+def launcher_expected_placement(runtime: Path) -> tuple[Path, Path] | None:
+    """The vault and state directory captured before a launcher refresh stopped the unit."""
+    if sys.platform != "linux":
+        return None  # The launcher receipt belongs to the systemd user unit.
+    path = runtime / LAUNCHER_REFRESH_RECEIPT
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(descriptor, "rb") as receipt:
+        info = os.fstat(receipt.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("launcher recovery placement is not in an owner-only regular file")
+        raw = receipt.read(_MAX_REPORT_BYTES + 1)
+    if len(raw) > _MAX_REPORT_BYTES:
+        raise ValueError("launcher recovery placement exceeds the receipt limit")
+    try:
+        record = json.loads(raw)
+        if not isinstance(record, dict) or type(record.get("schema_version")) is not int or record["schema_version"] != 1:
+            raise ValueError("unrecognized receipt version")
+        placement = tuple(record[field] for field in ("vault_root", "state_root"))
+        if any(not isinstance(value, str) or "\0" in value or not Path(value).is_absolute() for value in placement):
+            raise ValueError("invalid placement paths")
+    except (ValueError, KeyError) as error:
+        raise ValueError("launcher recovery placement could not be verified") from error
+    # Keep the canonical names the launcher recorded. Resolving them again could accept a new symlink.
+    return Path(placement[0]), Path(placement[1])
 
 
 def runtime_dir(unit: Path | None = None) -> Path | None:

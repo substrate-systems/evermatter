@@ -26,6 +26,7 @@ STANDBY_SOCKET_NAME = "worker-standby.sock"
 EXPECTED_PLACEMENT_ENV = "EXOMEM_MANAGED_EXPECTED_PLACEMENT"
 PROTOCOL = 1
 _RECORD_LIMIT = 16384
+_ENVIRONMENT_FILE_LIMIT = 1024 * 1024
 _BUSCTL_TIMEOUT_SECONDS = 5
 # The stop helper looks up the unit, PID and control group. Reserve one more second for local setup.
 _STOP_HELPER_SETUP_SECONDS = 3 * _BUSCTL_TIMEOUT_SECONDS + 1
@@ -703,6 +704,31 @@ def unit_environment_files(unit_path: str) -> list[tuple[Path, bool]]:
     return files
 
 
+def read_environment_file(path: Path) -> str:
+    """Read a bounded UTF-8 environment file from one checked regular descriptor."""
+    # Unit paths can name symlinks. Nonblocking open and fstat check the target actually opened.
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except FileNotFoundError:
+        raise FileNotFoundError("the managed EnvironmentFile is missing") from None
+    except OSError:
+        raise OSError("the managed EnvironmentFile could not be opened") from None
+    with os.fdopen(descriptor, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("the managed EnvironmentFile must be a regular file")
+        if info.st_size > _ENVIRONMENT_FILE_LIMIT:
+            raise OSError("the managed EnvironmentFile is too large")
+        raw = handle.read(_ENVIRONMENT_FILE_LIMIT + 1)
+    if len(raw) > _ENVIRONMENT_FILE_LIMIT:
+        raise OSError("the managed EnvironmentFile is too large")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise OSError("the managed EnvironmentFile must be UTF-8") from None
+
+
 def _unit_name(unit: str) -> str:
     return unit if unit.endswith(".service") else f"{unit}.service"
 
@@ -770,7 +796,8 @@ def dispatch_unit_stop(directory: Path, intent: StopIntent, *, resume: bool, obs
         if stopped and not queued:
             return True
     if not queued:
-        if observe_only:
+        # A lost ordinary unit stop can be observed. Only an armed exact cleanup fences admission for redispatch.
+        if observe_only or (resume and not intent.exact_worker):
             return False
         if intent.exact_worker and not _still_serving(intent):
             raise ValueError("the replacement worker changed before cleanup stop dispatch")
@@ -891,7 +918,7 @@ def _matches_placement(actual: dict[str, str], expected: dict[str, Path]) -> boo
 def verify_unit_binding(
     directory: Path, unit: str, unit_file: Path, python: Path, binding: Path, vault: Path, state_root: Path,
     *, main_pid: int = 0, worker_pid: int = 0, port: int | None = None, held_cleanup: str | None = None,
-) -> None:
+) -> WorkerIdentity | None:
     """Prove that the backup, loaded unit and any current workers use the same vault."""
     from exomem.env_compat import canonical_settings, refuse_placement_conflicts_across
     from exomem.service_manager import WorkerRuntime
@@ -917,7 +944,7 @@ def verify_unit_binding(
     # systemd applies its environment file after inline settings and removes unsets last.
     for path, optional in files:
         if not optional or path.is_file():
-            text = path.read_bytes().decode("utf-8").replace("\r\n", "\n")
+            text = read_environment_file(path).replace("\r\n", "\n")
             effective.update(_file_placement(text, aliases))
             parsed = WorkerRuntime._parse_environment(text)
             child_files.append({name: value for name, value in parsed.items() if name in aliases})
@@ -969,12 +996,12 @@ def verify_unit_binding(
             or main_pid != _unit_property(unit_path, "Service", "MainPID")
         ):
             raise ValueError("could not verify the supervisor waiting for cleanup recovery")
-        return
+        return None
     if not main_pid:
         queued, stopped = _unit_stop_state(unit_path)
         if worker_pid or queued or not stopped:
             raise ValueError("the unit is still starting or running")
-        return
+        return None
     if not worker_pid or worker_pid == main_pid:
         raise ValueError("the loaded supervisor did not identify its running worker")
     group = _unit_property(unit_path, "Service", "ControlGroup")
@@ -990,6 +1017,7 @@ def verify_unit_binding(
         raise ValueError("the running worker uses a different vault or state root")
     if main_pid != _unit_property(unit_path, "Service", "MainPID"):
         raise ValueError("the supervisor changed during the worker binding check")
+    return worker
 
 
 def _helper_arguments(directory: Path, unit: str, python: Path) -> list[str]:
@@ -1195,6 +1223,7 @@ def main(argv: list[str]) -> int:
             bridge.add_argument("--worker-pid", type=int, default=0)
             bridge.add_argument("--port", type=int, required=True)
             bridge.add_argument("--held-cleanup")
+            bridge.add_argument("--worker-generation", action="store_true")
     for name in ("status", "prepare-unit", "arm-unit", "dispatch-unit", "clear-unit", "grace"):
         command = commands.add_parser(name)
         command.add_argument("directory", type=Path)
@@ -1207,7 +1236,7 @@ def main(argv: list[str]) -> int:
             command.add_argument("worker_pid", type=int)
             command.add_argument("control_group")
             command.add_argument("grace", type=int)
-            command.add_argument("--exact-worker", action="store_true")
+            command.add_argument("--exact-worker-start", type=int)
         if name in ("arm-unit", "dispatch-unit", "clear-unit"):  # nosemgrep: ep-word-membership -- closed CLI commands that use an existing stop attempt
             command.add_argument("attempt")
         if name == "dispatch-unit":
@@ -1254,10 +1283,14 @@ def main(argv: list[str]) -> int:
             verify_unit_replacement(args.directory, args.unit, args.unit_file, args.python, args.worker_pid)
             return 0
         if args.command == "verify-unit-binding":
-            verify_unit_binding(
+            worker = verify_unit_binding(
                 args.directory, args.unit, args.unit_file, args.python, args.binding, args.vault, args.state_root,
                 main_pid=args.main_pid, worker_pid=args.worker_pid, port=args.port, held_cleanup=args.held_cleanup,
             )
+            if args.worker_generation:
+                if worker is None:
+                    raise ValueError("no serving worker generation was verified")
+                print(worker.pid, worker.started)
             return 0
         if args.command == "install-helper":
             install_grace_helper(args.directory, args.unit, args.unit_file, args.python, grace=args.grace)
@@ -1269,12 +1302,15 @@ def main(argv: list[str]) -> int:
             worker = serving_worker(args.directory, args.worker_pid)
             if worker is None or args.grace < 0 or control_group(worker.pid) != args.control_group:
                 raise ValueError("could not verify stop reservation for the serving unit")
+            exact = args.exact_worker_start is not None
+            if exact and worker.started != args.exact_worker_start:
+                raise ValueError("the worker generation changed after launcher verification")
             _verify_unit_lock(args.directory, args.descriptor, worker)
             unit_path = _systemd_unit(_unit_name(args.unit))
             _verify_unit_stop_timeout(_unit_property(unit_path, "Service", "TimeoutStopUSec"), args.grace)
             intent = _prepare_stop(
                 args.directory, worker, unit=args.unit, binding=args.binding, grace=args.grace,
-                exact_worker=args.exact_worker,
+                exact_worker=exact,
             )
             print(intent.attempt)
             return 0
@@ -1286,8 +1322,8 @@ def main(argv: list[str]) -> int:
         elif args.command == "dispatch-unit":
             if dispatch_unit_stop(args.directory, intent, resume=args.resume, observe_only=args.observe_only):
                 return 0
-            if args.observe_only and intent.exact_worker and _worker_generation_exited(intent.worker):
-                # There is no queued stop and the exact cleanup target no longer exists.
+            if args.observe_only and _worker_generation_exited(intent.worker):
+                # There is no queued stop and the recorded worker generation no longer exists.
                 return 4
             if not args.resume and not args.observe_only:
                 # The manager confirmed that this first dispatch queued nothing.
