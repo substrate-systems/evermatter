@@ -15,6 +15,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sqlite3
+from contextlib import closing, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -3986,6 +3988,479 @@ def test_inbound_links_withheld_matches_the_no_links_shape(vault: Path) -> None:
     assert withheld["inbound"] == never_existed["inbound"] == []
     # The whole payload, not two fields of it: the echoed `target` told them apart.
     assert withheld == never_existed
+
+
+@pytest.mark.parametrize("withhold_entity", [False, True])
+def test_inbound_name_mention_requires_both_pages(vault: Path, withhold_entity: bool) -> None:
+    from exomem import epistemic_graph
+
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    (vault / entity).parent.mkdir(parents=True, exist_ok=True)
+    (vault / entity).write_text(
+        "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n",
+        encoding="utf-8",
+    )
+    source = "Knowledge Base/Notes/Patterns/registry-use.md"
+    (vault / source).write_text("---\ntype: pattern\n---\n\nFlint Registry recorded this.\n", encoding="utf-8")
+    write_scope(vault, paths="Entities/**" if withhold_entity else PATTERNS_GLOB)
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    _reset_caches()
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+
+    owner = _inbound(vault, entity, owner_principal())
+    assert [row["path"] for row in owner["derived_mentions"]["mentions"]] == [source]
+    restricted = _inbound(vault, entity, _external())
+    if withhold_entity:
+        assert restricted == _inbound(vault, "Knowledge Base/Entities/Libraries/Absent.md", _external())
+    else:
+        assert restricted["derived_mentions"] == {"status": "partial", "mentions": []}
+
+
+def test_a_withheld_entitys_name_walk_tells_a_restricted_reader_nothing(vault: Path) -> None:
+    """The owner hears that the visible Entity's mention list is still being built while a
+    withheld Entity's new alias walks the same name; a reader who cannot see that Entity does not."""
+    from exomem import epistemic_graph
+    from exomem.vault_store import name_mention_pass
+
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    withheld = "Knowledge Base/Entities/Organizations/Quarry Office.md"
+    pages = {
+        entity: "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n",
+        withheld: (
+            "---\ntitle: Quarry Office\ntype: entity\nentity_type: organization\nstatus: active\n"
+            "aliases: [Flint Registry]\n---\n"
+        ),
+    }
+    for path, text in pages.items():
+        (vault / path).parent.mkdir(parents=True, exist_ok=True)
+        (vault / path).write_text(text, encoding="utf-8")
+    write_scope(vault, paths="Entities/Organizations/**")
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    _reset_caches()
+    index = epistemic_graph.EpistemicGraphIndex(vault)
+    index.rebuild_all()
+    # The alias walk has not finished: its row still waits in the graph's walk table.
+    with closing(sqlite3.connect(index.path)) as conn, conn:
+        name_mention_pass.store(conn, [name_mention_pass.Walk("flint registry", frozenset({withheld}))], ())
+
+    owner = _inbound(vault, entity, owner_principal())["derived_mentions"]
+    assert owner["status"] == "pending"
+    restricted = _inbound(vault, entity, _external())["derived_mentions"]
+    assert restricted == {"status": "partial", "mentions": []}
+
+
+@pytest.mark.parametrize("attempts, status", [(0, "pending"), (1, "incomplete")])
+def test_a_withheld_entity_that_restarts_a_visible_entitys_walk_tells_a_restricted_reader_nothing(
+    vault: Path, attempts: int, status: str,
+) -> None:
+    """A withheld Entity that takes the key of a visible Entity's walk restarts that walk.
+    The restart handed the walk to the withheld Entity alone, so the reader's status changed, and it
+    cleared a failed walk's attempts, so a reader told `incomplete` was then told `pending`."""
+    from exomem import epistemic_graph
+    from exomem.vault_store import name_mention_pass
+
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    withheld = "Knowledge Base/Entities/Organizations/Quarry Office.md"
+    for path, text in {
+        entity: "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n",
+        withheld: "---\ntitle: Quarry Office\ntype: entity\nentity_type: organization\nstatus: active\n---\n",
+    }.items():
+        (vault / path).parent.mkdir(parents=True, exist_ok=True)
+        (vault / path).write_text(text, encoding="utf-8")
+    write_scope(vault, paths="Entities/Organizations/**")
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    _reset_caches()
+    index = epistemic_graph.EpistemicGraphIndex(vault)
+    index.rebuild_all()
+    with closing(sqlite3.connect(index.path)) as conn, conn:
+        name_mention_pass.store(
+            conn, [name_mention_pass.Walk("flint registry", frozenset({entity}), attempts=attempts)], (),
+        )
+    before = _inbound(vault, entity, _external())["derived_mentions"]
+
+    # The withheld Entity takes the name as an alias; its refresh restarts the key's walk.
+    with closing(sqlite3.connect(index.path)) as conn, conn:
+        name_mention_pass.restart(conn, {withheld: {"flint registry": {"Flint Registry"}}})
+
+    assert before["status"] == status
+    assert _inbound(vault, entity, _external())["derived_mentions"] == before
+
+
+def test_restricted_neighbours_keep_a_name_mention_beside_withheld_homonyms(vault: Path) -> None:
+    from exomem import epistemic_graph
+
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    chart = "Knowledge Base/Notes/Insights/Tide Chart.md"
+    note = "Knowledge Base/Notes/Insights/registry-use.md"
+    pages = {
+        entity: "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n",
+        chart: "---\ntype: insight\n---\n\nA chart.\n",
+        note: "---\ntype: insight\n---\n\nFlint Registry recorded this. See [[Tide Chart]].\n",
+    }
+    for rel, text in pages.items():
+        (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+        (vault / rel).write_text(text, encoding="utf-8")
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    index = epistemic_graph.EpistemicGraphIndex(vault)
+
+    def neighbours() -> list[tuple[str, str | None, str]]:
+        _reset_caches()
+        index.rebuild_all()
+        with request_scope(_external()):
+            visible = egress.visible_page_filter(vault)
+            return [
+                (n.other_rel, n.relation_type, n.direction)
+                for n in index.neighbors_for([note], keep=visible, derived_per_seed=4)
+            ]
+
+    alone = neighbours()
+    assert (entity, "mentions", "outbound") in alone
+    # A withheld page that shares the Entity's name, then one that shares the linked page's name.
+    for homonym in ("Flint Registry", "Tide Chart"):
+        (vault / f"Knowledge Base/Notes/Patterns/{homonym}.md").write_text(
+            "---\ntype: pattern\n---\n\nA withheld pattern.\n", encoding="utf-8",
+        )
+        assert neighbours() == alone
+
+
+def test_withheld_mentioning_pages_leave_a_restricted_reader_the_mentions_it_may_see(vault: Path) -> None:
+    """The bound on an Entity's derived edges was taken before the reader's admission. Withheld
+    pages that sort first used it up, and the reader got none of the visible mentions."""
+    from exomem import epistemic_graph
+
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    visible_notes = [f"Knowledge Base/Notes/Insights/z-{n}.md" for n in range(2)]
+    mention = "---\ntype: insight\n---\n\nFlint Registry recorded this.\n"
+    for rel, text in {
+        entity: "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n",
+        **dict.fromkeys(visible_notes, mention),
+    }.items():
+        (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+        (vault / rel).write_text(text, encoding="utf-8")
+    write_scope(vault, paths="Notes/Decisions/**")
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    index = epistemic_graph.EpistemicGraphIndex(vault)
+
+    def neighbours() -> tuple[list[tuple[str, str | None]], set[str]]:
+        _reset_caches()
+        index.rebuild_all()
+        truncated: set[str] = set()
+        with request_scope(_external()):
+            visible = egress.visible_page_filter(vault)
+            served = sorted(
+                (n.other_rel, n.origin)
+                for n in index.neighbors_for([entity], keep=visible, derived_per_seed=2, truncated=truncated)
+            )
+        return served, truncated
+
+    alone = neighbours()
+    assert alone == ([(note, "name_mention") for note in visible_notes], set())
+    decisions = vault / "Knowledge Base/Notes/Decisions"
+    decisions.mkdir(parents=True, exist_ok=True)
+    for n in range(3):
+        (decisions / f"a-{n}.md").write_text(mention, encoding="utf-8")
+    assert neighbours() == alone
+
+
+@pytest.mark.parametrize("direction", ["outbound", "inbound"])
+def test_withheld_pages_leave_a_restricted_readers_connections_unchanged(vault: Path, direction: str) -> None:
+    """Five withheld pages read before a visible one took the whole bounded read of a seed's
+    derived edges. The graph lane then served the reader no connection, or a floor, where it served
+    the visible one without them."""
+    from test_context_catalogue import _built
+
+    from exomem import context_views, working_set
+
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    note = "Knowledge Base/Notes/Insights/registry-use.md"
+    withheld_names = ["Alder Agency", "Birch Agency", "Cedar Agency", "Delta Agency", "Ember Agency"]
+    pages = {entity: "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n"}
+    if direction == "outbound":
+        # The note names five Entities in a withheld folder before the visible one.
+        seed, expected = note, entity
+        pages[note] = f"---\ntype: insight\n---\n\n{', '.join(withheld_names)} and Flint Registry met.\n"
+        write_scope(vault, paths="Entities/Organizations/**")
+        withheld = {
+            f"Knowledge Base/Entities/Organizations/{name}.md":
+            f"---\ntitle: {name}\ntype: entity\nentity_type: organization\nstatus: active\n---\n"
+            for name in withheld_names
+        }
+    else:
+        # Five withheld notes name the Entity, in a folder that sorts before the visible note's.
+        seed, expected = entity, note
+        pages[note] = "---\ntype: insight\n---\n\nFlint Registry recorded this.\n"
+        write_scope(vault, paths="Notes/Decisions/**")
+        withheld = dict.fromkeys(
+            (f"Knowledge Base/Notes/Decisions/d-{n}.md" for n in range(5)),
+            "---\ntype: decision\n---\n\nFlint Registry decided this.\n",
+        )
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+
+    def connections() -> tuple[list[tuple[str, str]], int, set[str]]:
+        for rel, text in pages.items():
+            (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+            (vault / rel).write_text(text, encoding="utf-8")
+        _reset_caches()
+        catalogue = _built(vault)
+        truncated: set[str] = set()
+        try:
+            with request_scope(_external()):
+                visible = egress.visible_page_filter(vault)
+                # The catalogue view the activation graph lane builds for this caller.
+                by_path = {
+                    entry.path: entry for entry in catalogue.task_entries()
+                    if entry.path and context_views._admits(entry, visible)
+                }
+                served = working_set.read_connections(
+                    vault, [seed], by_path=by_path, visible=visible, per_seed=1, truncated=truncated,
+                )
+        finally:
+            catalogue.close()
+        listed, omitted = served.get(seed, ([], 0))
+        return [(c.target_path, c.origin) for c in listed], omitted, truncated
+
+    alone = connections()
+    assert alone == ([(expected, "name_mention")], 0, set())
+    pages.update(withheld)
+    assert connections() == alone
+
+
+@pytest.mark.timeout(240)
+def test_thousands_of_withheld_mentions_cost_a_restricted_reader_a_few_statements(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The seek past withheld mentions read a few rows per statement, so a restricted reader's
+    connections read grew with the hub's withheld fan-in. The owner's read must not change."""
+    from test_context_catalogue import _graph
+
+    from exomem import epistemic_graph, working_set
+
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    visible_note = "Knowledge Base/Notes/Insights/registry-use.md"
+    first_withheld = "Knowledge Base/Notes/Decisions/d-0000.md"
+    pages = {
+        entity: "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n",
+        visible_note: "---\ntype: insight\n---\n\nFlint Registry recorded this.\n",
+    }
+    # 4,000 withheld notes name the Entity, in a folder that sorts before the visible note's.
+    withheld = dict.fromkeys(
+        (f"Knowledge Base/Notes/Decisions/d-{n:04d}.md" for n in range(4000)),
+        "---\ntype: decision\n---\n\nFlint Registry decided this.\n",
+    )
+    write_scope(vault, paths="Notes/Decisions/**")
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    statements: list[str] = []
+    real_connect = epistemic_graph._sqlite_connect_owned
+
+    def traced(*args, **kwargs) -> sqlite3.Connection:
+        connection = real_connect(*args, **kwargs)
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    monkeypatch.setattr(epistemic_graph, "_sqlite_connect_owned", traced)
+
+    def connections(principal: RequestPrincipal | None) -> tuple[list[tuple[str, str]], int, set[str], int]:
+        """What the graph lane serves the reader, and how many statements read the edge table for it."""
+        _reset_caches()
+        truncated: set[str] = set()
+        with request_scope(principal) if principal is not None else nullcontext():
+            visible = egress.visible_page_filter(vault) if principal is not None else None
+            readable = [visible_note, entity] if principal is not None else [*pages]
+            # The catalogue view the activation graph lane builds for this caller.
+            by_path = {path: SimpleNamespace(status="active", ref=path, title=path) for path in readable}
+            statements.clear()
+            served = working_set.read_connections(
+                vault, [entity], by_path=by_path, visible=visible, per_seed=1, truncated=truncated,
+            )
+        read = sum("graph_edges" in statement for statement in statements)
+        listed, omitted = served.get(entity, ([], 0))
+        return [(c.target_path, c.origin) for c in listed], omitted, truncated, read
+
+    def built() -> None:
+        for rel, text in pages.items():
+            (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+            (vault / rel).write_text(text, encoding="utf-8")
+        _graph(vault)
+
+    built()
+    *alone, alone_reads = connections(_external())
+    assert alone == [[(visible_note, "name_mention")], 0, set()]
+    pages.update(withheld)
+    built()
+
+    *owner, _ = connections(None)
+    assert owner == [[(first_withheld, "name_mention")], 3, {entity}]
+    *crowded, crowded_reads = connections(_external())
+    # The seek reads past every withheld mention to the visible one.
+    assert crowded == alone
+    # A seek page holds hundreds of rows; a statement per few rows read was the defect.
+    assert crowded_reads - alone_reads < 50
+
+
+def test_written_edge_reads_get_no_name_mention_for_a_restricted_reader_beside_a_withheld_homonym(
+    vault: Path,
+) -> None:
+    """A withheld page named like a visible link target makes the reader's view re-derive the note.
+    That view must not carry the note's derived name mentions into the reads of written edges that
+    find ranking and referent corroboration make."""
+    from exomem import epistemic_graph
+    from exomem import find as find_module
+    from exomem import vault as vault_module
+
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    note = "Knowledge Base/Notes/Insights/registry-use.md"
+    kestrel = "Knowledge Base/Notes/Insights/kestrel.md"
+    for rel, text in {
+        entity: "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n",
+        note: "---\ntype: insight\n---\n\nFlint Registry recorded this. See [[kestrel]].\n",
+        kestrel: "---\ntype: insight\n---\n\nA falcon.\n",
+    }.items():
+        (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+        (vault / rel).write_text(text, encoding="utf-8")
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    index = epistemic_graph.EpistemicGraphIndex(vault)
+
+    def reads() -> tuple[list[tuple[str, str | None, str | None]], list[tuple[str, str | None, str | None]], tuple]:
+        _reset_caches()
+        index.rebuild_all()
+        with request_scope(_external()):
+            visible = egress.visible_page_filter(vault)
+            written = [(n.other_rel, n.relation_type, n.origin) for n in index.neighbors_for([note], keep=visible)]
+            # The call find's graph lane makes, with the recall resolver it passes.
+            found = [
+                (n.other_rel, n.relation_type, n.origin)
+                for n in index.neighbors_for([note], keep=visible, resolver=find_module.recall_resolver_snapshot(vault))
+            ]
+            facts = referent_runtime._edge_facts(
+                vault, anchors=[note], entity_paths=frozenset({entity}), graph=True, anchor_cap=10,
+                keep=visible, resolver=vault_module.WikilinkResolver(vault),
+            )
+        return written, found, facts
+
+    alone = reads()
+    assert alone == ([(kestrel, "links_to", "wikilink")], [(kestrel, "links_to", "wikilink")], ())
+    (vault / "Knowledge Base/Notes/Patterns/kestrel.md").write_text(
+        "---\ntype: pattern\n---\n\nA withheld pattern.\n", encoding="utf-8",
+    )
+    assert reads() == alone
+
+
+@pytest.mark.parametrize("link", [
+    "---\ntype: insight\n---\n\nFlint Registry recorded this. See [[Flint Registry]].\n",
+    "---\ntype: insight\nrelated: ['[[Flint Registry]]']\n---\n\nFlint Registry recorded this.\n",
+])
+def test_a_link_to_an_entity_keeps_its_name_unmentioned_beside_a_withheld_homonym(vault: Path, link: str) -> None:
+    """A withheld page with the Entity's file name made the owner's link ambiguous, so the owner
+    stored a mention that the restricted reader saw beside the link it resolves to the Entity."""
+    from exomem import epistemic_graph
+
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    note = "Knowledge Base/Notes/Insights/registry-use.md"
+    for rel, text in {
+        entity: "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n",
+        note: link,
+    }.items():
+        (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+        (vault / rel).write_text(text, encoding="utf-8")
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    index = epistemic_graph.EpistemicGraphIndex(vault)
+
+    def reads() -> tuple[list[tuple[str, str | None, str]], dict]:
+        _reset_caches()
+        index.rebuild_all()
+        with request_scope(_external()):
+            visible = egress.visible_page_filter(vault)
+            neighbours = sorted(
+                (n.other_rel, n.relation_type, n.direction)
+                for n in index.neighbors_for([note], keep=visible, derived_per_seed=4)
+            )
+        return neighbours, _inbound(vault, entity, _external())
+
+    alone = reads()
+    assert "mentions" not in {relation for _other, relation, _direction in alone[0]}
+    (vault / "Knowledge Base/Notes/Patterns/Flint Registry.md").write_text(
+        "---\ntype: pattern\n---\n\nA withheld pattern.\n", encoding="utf-8",
+    )
+    assert reads() == alone
+
+
+def test_inbound_mentions_keep_an_unreleased_entity_indistinguishable_from_absence(vault: Path) -> None:
+    from exomem import epistemic_graph
+
+    folder = vault / "Knowledge Base/Entities/Libraries"
+    folder.mkdir(parents=True, exist_ok=True)
+    entity = folder / "__exomem_raw_v1__hidden.md"
+    entity.write_text(
+        "---\ntitle: Sable Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n",
+        encoding="utf-8",
+    )
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    principal = RequestPrincipal("principal:" + "ab" * 32, surface="mcp", issuer_family="mcp-oauth:synthetic")
+    held, absent = (path.relative_to(vault).as_posix() for path in (
+        entity, folder / "__exomem_raw_v1__absent.md",
+    ))
+    with request_scope(principal):
+        visible = egress.visible_page_filter(vault)
+        assert visible is not None and not visible(held)
+        assert commands.op_list_inbound_links(vault, held) == commands.op_list_inbound_links(vault, absent)
+
+
+def test_restricted_inbound_mentions_seek_past_withheld_paths(vault: Path) -> None:
+    from exomem import epistemic_graph
+
+    entity = vault / "Knowledge Base/Entities/Libraries/Sable Registry.md"
+    entity.parent.mkdir(parents=True, exist_ok=True)
+    entity.write_text("---\ntitle: Sable Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n")
+    notes = vault / "Knowledge Base/Notes"
+    first = notes / "A-first.md"
+    last = notes / "z-last.md"
+    for source in (first, last):
+        source.write_text("---\ntype: insight\n---\n\nSable Registry received the message.\n")
+    index = epistemic_graph.EpistemicGraphIndex(vault)
+    index.rebuild_all()
+    who = RequestPrincipal("principal:" + "ab" * 32, surface="mcp", issuer_family="mcp-oauth:synthetic")
+    with request_scope(who):
+        original = commands.op_list_inbound_links(vault, "Sable Registry", limit=1)
+
+    hidden = notes / "__exomem_raw_v1__example"
+    hidden.mkdir()
+    (hidden / entity.name).write_text("---\ntype: insight\n---\n\nAn unrelated note.\n")
+    index.rebuild_all()
+    with request_scope(who):
+        assert commands.op_list_inbound_links(vault, "Sable Registry", limit=1) == original
+
+    for n in range(12):
+        (notes / f"middle-{n:02d}.md").write_text("---\ntype: insight\n---\n\nSable Registry received the message.\n")
+    index.rebuild_all()
+    target, first_path, last_path = (path.relative_to(vault).as_posix() for path in (entity, first, last))
+    admitted = {target, first_path, last_path}.__contains__
+    page = index.inbound_name_mentions(target, after="", limit=1, reader=admitted)
+    assert page["continuation"] == first_path
+    rest = index.inbound_name_mentions(target, after=page["continuation"], limit=1, reader=admitted)
+    assert [mention["path"] for mention in rest["mentions"]] == [last_path]
+    assert "continuation" not in rest
+
+    # The read budget runs out inside the withheld run: the page resumes after
+    # the admitted row it holds, and no withheld path becomes the cursor.
+    from exomem import request_budget
+
+    calls = []
+
+    def exhaust_on_the_second_batch() -> None:
+        calls.append(None)
+        if len(calls) >= 3:  # the snapshot open, the first batch, then the second batch
+            raise request_budget.ReadBudgetExhausted
+
+    with request_budget.checking(exhaust_on_the_second_batch):
+        cut = index.inbound_name_mentions(target, after="", limit=1, reader=admitted)
+    assert cut == {
+        "status": "partial",
+        "mentions": [{"path": first_path, "body_line": cut["mentions"][0]["body_line"], "origin": "name_mention"}],
+        "continuation": first_path,
+    }
 
 
 def test_inbound_links_never_echo_the_target_to_a_restricted_caller(vault: Path) -> None:

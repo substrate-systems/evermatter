@@ -19,7 +19,7 @@ import sys
 import urllib.error
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1253,8 +1253,8 @@ def test_a_deletion_watch_that_cannot_compute_its_window_fails_loudly(mutate: An
 
 LOCK_NOW = datetime(2026, 11, 20, 3, 0, tzinfo=UTC)
 # The pinned bucket default retention is 30 days, so a lock is long when it ends more than 31 days ahead.
-LOCK_TOKENS = {"BACKUP_LOCK_SHORT", "BACKUP_LOCK_LONG", "BACKUP_LOCK_UNKNOWN"}
-LOCK_CLEAR = {"BACKUP_LOCK_SHORT": False, "BACKUP_LOCK_LONG": False, "BACKUP_LOCK_UNKNOWN": False}
+LOCK_TOKENS = {"BACKUP_LOCK_MISSING", "BACKUP_LOCK_SHORT", "BACKUP_LOCK_LONG", "BACKUP_LOCK_UNKNOWN"}
+LOCK_CLEAR = dict.fromkeys(LOCK_TOKENS, False)
 
 
 def backup_version(name: str, action: str, uploaded: datetime, *, retain_until: datetime | None = None,
@@ -1296,13 +1296,9 @@ def lock_alerts(fake: FakeTransport) -> dict[str, bool | None]:
 
 @pytest.mark.parametrize("short", [
     locked_until(22.9),
-    backup_version("data/unlocked", "upload", LOCK_NOW - timedelta(days=7)),
-    backup_version("data/governance", "upload", LOCK_NOW - timedelta(days=7),
-                   retain_until=LOCK_NOW + timedelta(days=29), mode="governance"),
     {**locked_until(5), "fileName": "outside-the-cell-prefixes"},
-], ids=["a lock that ends inside the margin", "a version with no lock", "a governance lock, which a bypass key can lift",
-        "a short lock outside every cell prefix"])
-def test_a_current_version_that_is_not_locked_for_the_margin_alerts_short(short: dict[str, Any]) -> None:
+], ids=["a lock that ends inside the margin", "a short lock outside every cell prefix"])
+def test_a_compliance_lock_that_ends_inside_the_margin_alerts_short(short: dict[str, Any]) -> None:
     """Defect: the lock extender skipped a version, or a run failed, and nobody learns that a mass
     deletion would now leave less than the margin to recover."""
     platform = lock_platform(locked_until(29), short)
@@ -1316,6 +1312,49 @@ def test_a_current_version_that_is_not_locked_for_the_margin_alerts_short(short:
     assert [text for text in ("current", DELETED, "fixture-file-", "data/", "outside-") if text in out] == []
 
 
+@pytest.mark.parametrize("missing", [
+    backup_version("data/unlocked", "upload", LOCK_NOW - timedelta(days=7)),
+    backup_version("data/governance", "upload", LOCK_NOW - timedelta(days=7),
+                   retain_until=LOCK_NOW + timedelta(days=29), mode="governance"),
+    backup_version("data/governance-long", "upload", LOCK_NOW - timedelta(days=7),
+                   retain_until=LOCK_NOW + timedelta(days=40), mode="governance"),
+], ids=["a version with no lock", "a governance lock, which a bypass key can lift",
+        "a governance lock beyond the retention period, which is no irreversible runaway"])
+def test_a_current_version_with_no_lock_or_a_governance_lock_alerts_missing_and_not_short_or_long(
+    missing: dict[str, Any],
+) -> None:
+    """Defect: an upload without the bucket's default lock, or one the extender never converted, stays
+    deletable, and nobody learns that a mass deletion would leave nothing to recover."""
+    platform = lock_platform(locked_until(29), missing)
+
+    fake, code, out = platform.run(LOCK_NOW)
+
+    assert lock_alerts(fake) == {**LOCK_CLEAR, "BACKUP_LOCK_MISSING": True}
+    assert code == 1
+    assert "backup lock: BACKUP_LOCK_MISSING\n" in out
+
+
+def test_a_missing_lock_and_a_short_lock_in_one_run_raise_both_alerts() -> None:
+    """Defect: one short alert covers both states, so a missing lock that stays active hides the short locks
+    of a later refused run, which the receiver would not email again."""
+    unlocked = backup_version("data/unlocked", "upload", LOCK_NOW - timedelta(days=7))
+    platform = lock_platform(unlocked, locked_until(5))
+
+    fake, _, out = platform.run(LOCK_NOW)
+
+    assert lock_alerts(fake) == {**LOCK_CLEAR, "BACKUP_LOCK_MISSING": True, "BACKUP_LOCK_SHORT": True}
+    assert "backup lock: BACKUP_LOCK_MISSING, BACKUP_LOCK_SHORT\n" in out
+
+
+def test_an_explicit_unlocked_mode_without_a_deadline_alerts_missing() -> None:
+    unlocked = backup_version("data/unlocked", "upload", LOCK_NOW - timedelta(days=7))
+    del unlocked["fileRetention"]["value"]["retainUntilTimestamp"]
+
+    fake, _, _ = lock_platform(unlocked).run(LOCK_NOW)
+
+    assert lock_alerts(fake) == {**LOCK_CLEAR, "BACKUP_LOCK_MISSING": True}
+
+
 def test_a_current_version_locked_beyond_the_retention_period_alerts_long() -> None:
     """Defect: a runaway extension that cannot be undone goes unseen until the storage bill shows it."""
     platform = lock_platform(locked_until(30), locked_until(32))
@@ -1325,18 +1364,6 @@ def test_a_current_version_locked_beyond_the_retention_period_alerts_long() -> N
     assert lock_alerts(fake) == {**LOCK_CLEAR, "BACKUP_LOCK_LONG": True}
     assert code == 1
     assert "backup lock: BACKUP_LOCK_LONG\n" in out
-
-
-def test_a_governance_lock_beyond_the_retention_period_alerts_short_and_not_long() -> None:
-    """Defect: a lock that a bypass key can lift pages the operator as the irreversible runaway."""
-    governance = backup_version("data/governance", "upload", LOCK_NOW - timedelta(days=7),
-                                retain_until=LOCK_NOW + timedelta(days=40), mode="governance")
-    platform = lock_platform(governance)
-
-    fake, _, out = platform.run(LOCK_NOW)
-
-    assert lock_alerts(fake) == {**LOCK_CLEAR, "BACKUP_LOCK_SHORT": True}
-    assert "backup lock: BACKUP_LOCK_SHORT\n" in out
 
 
 def test_locks_from_the_margin_to_the_retention_period_plus_a_day_raise_no_lock_alert() -> None:
@@ -1379,9 +1406,122 @@ def test_a_lock_listing_of_several_pages_is_read_in_full() -> None:
                                                 ["bucketId", "maxFileCount", "startFileName"]]
 
 
-def _retention_unreadable(platform: Platform) -> None:
-    platform.files[BACKUP_BUCKET_ID].append(
-        backup_version("data/unreadable", "upload", LOCK_NOW - timedelta(days=7), readable=False))
+@pytest.mark.parametrize("bad_leaf", [False, True])
+def test_parallel_lock_watch_preserves_observed_problems_and_needs_complete_coverage_to_clear(
+    monkeypatch, bad_leaf: bool,
+) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "infra/key-custodian/src"))
+    platform = lock_platform()
+    platform.pinned["deletions"]["backup_lock"]["parallel_listing"] = True
+
+    def list_names(request):
+        body = json.loads(request.data)
+        prefix, delimiter = body.get("prefix", ""), body.get("delimiter")
+        if (prefix, delimiter) == ("", "/"):
+            entries = [{"fileName": "cells/", "action": "folder"},
+                       {**locked_until(5), "fileName": "outside-cells"}]
+        elif (prefix, delimiter) == ("cells/", "/"):
+            entries = [{"fileName": CELL_PREFIX, "action": "folder"}]
+        else:
+            assert (prefix, delimiter) == (CELL_PREFIX, None)
+            if bad_leaf:
+                return {"files": [{**locked_until(29), "fileName": "outside-prefix"}], "nextFileName": None}
+            entries = [{**locked_until(29), "fileName": f"{CELL_PREFIX}pack"}]
+        return {"files": entries, "nextFileName": None}
+
+    monkeypatch.setattr(platform, "_list_names", list_names)
+    fake, _, _ = platform.run(LOCK_NOW)
+
+    assert lock_alerts(fake) == {
+        "BACKUP_LOCK_UNKNOWN": bad_leaf, "BACKUP_LOCK_SHORT": True,
+        "BACKUP_LOCK_MISSING": None if bad_leaf else False,
+        "BACKUP_LOCK_LONG": None if bad_leaf else False,
+    }
+
+
+@pytest.mark.parametrize("malformed_root", [False, True])
+def test_parallel_lock_watch_reports_a_lock_before_a_malformed_entry_on_the_same_page(
+    monkeypatch, malformed_root: bool,
+) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "infra/key-custodian/src"))
+    platform = lock_platform()
+    platform.pinned["deletions"]["backup_lock"]["parallel_listing"] = True
+
+    def list_names(request):
+        prefix = json.loads(request.data).get("prefix", "")
+        if prefix == "" and not malformed_root:
+            entries = [{"fileName": "cells/", "action": "folder"}]
+        elif prefix == "cells/":
+            entries = [{"fileName": CELL_PREFIX, "action": "folder"}]
+        else:
+            entries = [{**locked_until(5), "fileName": f"{prefix}pack"},
+                       {"fileName": "unexpected", "action": "folder"}]
+        return {"files": entries, "nextFileName": None}
+
+    monkeypatch.setattr(platform, "_list_names", list_names)
+    fake, _, _ = platform.run(LOCK_NOW)
+
+    assert lock_alerts(fake) == {"BACKUP_LOCK_UNKNOWN": True, "BACKUP_LOCK_SHORT": True,
+                                 "BACKUP_LOCK_MISSING": None, "BACKUP_LOCK_LONG": None}
+
+
+def test_parallel_lock_watch_reads_a_leaf_beyond_the_flat_page_limit(monkeypatch) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "infra/key-custodian/src"))
+    platform = lock_platform()
+    platform.pinned["deletions"]["backup_lock"]["parallel_listing"] = True
+
+    def list_names(request):
+        body = json.loads(request.data)
+        prefix = body.get("prefix", "")
+        if prefix == "":
+            return {"files": [{"fileName": "cells/", "action": "folder"}], "nextFileName": None}
+        if prefix == "cells/":
+            return {"files": [{"fileName": CELL_PREFIX, "action": "folder"}], "nextFileName": None}
+        assert prefix == CELL_PREFIX
+        name = body.get("startFileName", f"{CELL_PREFIX}000")
+        page = int(name.removeprefix(CELL_PREFIX))
+        lock = locked_until(5 if page == 250 else 29)
+        return {"files": [{**lock, "fileName": name}],
+                "nextFileName": f"{CELL_PREFIX}{page + 1:03d}" if page < 250 else None}
+
+    monkeypatch.setattr(platform, "_list_names", list_names)
+    fake, _, _ = platform.run(LOCK_NOW)
+
+    assert lock_alerts(fake) == {**LOCK_CLEAR, "BACKUP_LOCK_SHORT": True}
+
+
+@pytest.mark.parametrize("final_status", [200, 503], ids=["late-final-page", "retry-after-deadline"])
+def test_parallel_lock_watch_withholds_clears_after_the_listing_deadline(monkeypatch, final_status: int) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "infra/key-custodian/src"))
+    platform = lock_platform()
+    platform.pinned["deletions"]["backup_lock"]["parallel_listing"] = True
+    clock = 0.0
+    timeouts: list[float] = []
+    original_open = FakeTransport.open
+
+    def open_request(self, request, *, timeout):
+        if request.full_url.endswith("/b2_list_file_names"):
+            timeouts.append(timeout)
+        return original_open(self, request, timeout=watcher.TIMEOUT_SECONDS)
+
+    def list_names(request):
+        nonlocal clock
+        if "startFileName" not in json.loads(request.data):
+            clock = watcher.LOCK_LISTING_SECONDS - 1
+            return {"files": [{**locked_until(5), "fileName": "first"}], "nextFileName": "second"}
+        clock = watcher.LOCK_LISTING_SECONDS + 1
+        if len(timeouts) == 2 and final_status == 503:
+            return 503
+        return {"files": [], "nextFileName": None}
+
+    monkeypatch.setattr(watcher, "time", SimpleNamespace(monotonic=lambda: clock))
+    monkeypatch.setattr(FakeTransport, "open", open_request)
+    monkeypatch.setattr(platform, "_list_names", list_names)
+    fake, _, _ = platform.run(LOCK_NOW)
+
+    assert lock_alerts(fake) == {"BACKUP_LOCK_UNKNOWN": True, "BACKUP_LOCK_SHORT": True,
+                                 "BACKUP_LOCK_MISSING": None, "BACKUP_LOCK_LONG": None}
+    assert timeouts == [watcher.TIMEOUT_SECONDS, 1]
 
 
 def _lock_listing_fails(platform: Platform) -> None:
@@ -1392,21 +1532,38 @@ def _lock_listing_reaches_the_page_cap(platform: Platform) -> None:
     platform.name_listing[BACKUP_BUCKET_ID] = {"files": [], "nextFileName": "cells/x"}
 
 
-@pytest.mark.parametrize("fail", [_retention_unreadable, _lock_listing_fails, _lock_listing_reaches_the_page_cap,
-                                  _backup_list_key_refused],
-                         ids=["a retention the key cannot read", "the listing fails", "the listing reaches the page cap",
-                              "the backup list key is refused"])
-def test_a_lock_watch_that_could_not_read_everything_alerts_unknown_and_reports_nothing_else(fail: Any) -> None:
-    """Defect: a blind watch reads as a clear one, or reports the versions it did see as the whole, so the
-    operator trusts a lock that nobody checked."""
+@pytest.mark.parametrize("fail", [_lock_listing_fails, _lock_listing_reaches_the_page_cap, _backup_list_key_refused],
+                         ids=["the listing fails", "the listing reaches the page cap", "the backup list key is refused"])
+def test_a_lock_watch_that_found_no_readable_versions_reports_only_unknown(fail: Any) -> None:
+    """A blind watch must not send a clear state for any lock alert."""
     platform = lock_platform(locked_until(5), locked_until(32))
     fail(platform)
 
     fake, code, out = platform.run(LOCK_NOW)
 
-    assert lock_alerts(fake) == {"BACKUP_LOCK_SHORT": None, "BACKUP_LOCK_LONG": None, "BACKUP_LOCK_UNKNOWN": True}
+    assert lock_alerts(fake) == {"BACKUP_LOCK_MISSING": None, "BACKUP_LOCK_SHORT": None, "BACKUP_LOCK_LONG": None,
+                                 "BACKUP_LOCK_UNKNOWN": True}
     assert code == 1
     assert "backup lock: BACKUP_LOCK_UNKNOWN\n" in out
+
+
+@pytest.mark.parametrize("failure", ["unreadable retention", "missing cursor"])
+def test_a_partial_watch_keeps_observed_failures_and_sends_no_clear_states(failure: str) -> None:
+    missing = backup_version("data/unlocked", "upload", LOCK_NOW - timedelta(days=7))
+    short = locked_until(5)
+    platform = lock_platform(missing, short)
+    if failure == "unreadable retention":
+        unreadable = backup_version("data/0", "upload", LOCK_NOW - timedelta(days=7), readable=False)
+        platform.files[BACKUP_BUCKET_ID].append(unreadable)
+    else:
+        platform.name_listing[BACKUP_BUCKET_ID] = {"files": [missing, short]}
+
+    fake, code, _ = platform.run(LOCK_NOW)
+
+    assert lock_alerts(fake) == {
+        "BACKUP_LOCK_UNKNOWN": True, "BACKUP_LOCK_MISSING": True, "BACKUP_LOCK_SHORT": True, "BACKUP_LOCK_LONG": None,
+    }
+    assert code == 1
 
 
 def test_a_pinned_set_without_a_backup_lock_lists_no_locks_and_sends_no_lock_token() -> None:

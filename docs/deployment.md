@@ -1524,10 +1524,13 @@ The `task_context` block supplies bounded leads from admitted catalogue carriers
 including notes, episodes, collections and governed methods outside anchor
 neighborhoods. These leads require source reads before the client uses them as
 facts or ongoing intentions. A lead for an unrestricted caller also lists up to
-five outbound links (relation, target ref and title), typed relations first, with
-`links_omitted` counting the rest; the client chooses which to read. The retrieve
-hook renders each lead's links on one line under the lead, with titles quoted, and
-drops those lines before any lead or method line when its cap is tight. An incomplete
+five outbound links (relation, the edge's origin, target ref and title), typed
+relations first, with `links_omitted` counting the rest; the client chooses which
+to read. `links_truncated: true` says the lead has more connections derived from
+Entity names than the graph read, so `links_omitted` is a floor. The origin `name_mention` marks a connection derived from an Entity's
+name, not one that a page wrote. The retrieve hook renders each lead's links on
+one line under the lead, with titles quoted, and drops those lines before any lead
+or method line when its cap is tight. An incomplete
 discovery returns `partial` or `unavailable`; it does not establish that the
 knowledge is absent.
 
@@ -1726,15 +1729,8 @@ cuDNN PATH-prepend otherwise shadows torch's cuDNN and breaks CLIP's Conv2d). Th
 clash is CUDA-only, so on Apple Silicon CLIP keeps the **MPS** GPU even with ASR
 running. Override with `EVERMATTER_CLIP_DEVICE=cuda`/`mps`/`cpu` if needed.
 
-Zero-shot **image tags** (`EVERMATTER_IMAGE_TAGS`, default off) reuse that same loaded
-CLIP model — no extra dependency. When set, each extracted image is cosine-scored
-against a fixed generic tag vocabulary and the top matches are appended to its
-indexed text as a `Tags: invoice, table, screenshot` line, so a photo is findable
-by what it depicts (not just its OCR text). It is a frozen cosine measurement (no
-LLM), inherits the CLIP device logic above, and soft-fails to no tags when CLIP is
-absent. Tune with `EVERMATTER_IMAGE_TAGS_TOPK` (default 5) and
-`EVERMATTER_IMAGE_TAGS_THRESHOLD` (raw cosine, default 0.22); only newly-extracted
-images are tagged.
+New image extractions use OCR. Text from earlier captions and tags stays searchable.
+You can remove the retired caption and image tag settings from your deployment.
 
 **Video scene frames** (`EVERMATTER_VIDEO_SCENE_FRAMES`, default off) upgrade video
 indexing from uniform-interval keyframes to visual-change scene detection, and
@@ -1985,7 +1981,7 @@ Source page. It does not accept `archive=members`. Evidence also accepts
 after its last part.
 
 For a large original on the personal HTTP listener, call `upload_files` with
-`lane="source"`, the file's `expected_sha256` and its exact `size_bytes`.
+`lane="source"`, the file's `expected_sha256`, its exact `size_bytes` and its `filename`.
 Above the one-shot limit, the reply describes a resumable Source upload.
 Save that reply privately as a handoff file and run `evermatter attach --handoff-file handoff.json original.bin`.
 The same command resumes from the server's offset after a dropped request.

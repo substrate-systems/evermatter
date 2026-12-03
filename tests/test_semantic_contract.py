@@ -2167,6 +2167,8 @@ def test_grandfathering_is_key_subset_not_error_count_and_posthoc_never_blocks(
 def test_evaluate_is_pure_over_supplied_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from exomem import page_fields
+
     page = _state(
         tmp_path,
         "Knowledge Base/Notes/Insights/page.md",
@@ -2179,6 +2181,7 @@ def test_evaluate_is_pure_over_supplied_state(
 
     monkeypatch.setattr(Path, "read_text", forbidden)
     monkeypatch.setattr(Path, "read_bytes", forbidden)
+    monkeypatch.setattr(page_fields, "identity_fields", forbidden)
     monkeypatch.setattr(semantic_contract.semantic_units, "parse_semantic_units", forbidden)
     monkeypatch.setattr(semantic_contract.relation_registry, "load_registry", forbidden)
 

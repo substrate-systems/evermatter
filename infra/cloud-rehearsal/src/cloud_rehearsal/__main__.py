@@ -117,6 +117,8 @@ def _parser() -> argparse.ArgumentParser:
         "leftovers and counts against the fixture's manifest; runs after provisioning, in place of the other steps "
         "(partial proof; never gates a node)",
     )
+    run_parser.add_argument("--home-import-mailbox", action="store_true",
+                            help="with --home-import: measure a synthetic mailbox on a dedicated cell volume")
     run_parser.add_argument(
         "--original-fixity", action="store_true",
         help="seed stored originals, time the fixity table rebuild and passes in the cell, then restore one "
@@ -178,6 +180,8 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.command == "run" and args.home_import_mailbox and not args.home_import:
+        parser.error("--home-import-mailbox requires --home-import")
     if args.command == "run" and args.large_import:
         others = [flag for flag, chosen in (
             ("--cloud-import", args.cloud_import), ("--owner-export", args.owner_export),
@@ -266,6 +270,7 @@ async def _run(args: argparse.Namespace) -> int:
         "large_import": args.large_import,
         "raw_import": args.raw_import,
         "home_import": args.home_import,
+        "home_import_mailbox": args.home_import_mailbox,
         "original_fixity": args.original_fixity,
         "release_rollout": args.release,
         "catalogue_prewarm": args.catalogue_prewarm,
@@ -299,8 +304,9 @@ async def _run(args: argparse.Namespace) -> int:
             else f"only steps {sorted(only)} were selected")
     # The CLI journey needs the disposable CA in the images and versioned object storage.
     native_cli = args.cloud_import or args.large_import or args.raw_import or args.home_import
-    # Both modes run their cells on the local storage domain (TopoLVM on a loop-device disk).
-    local_domain = args.large_import or args.release
+    # These modes need a dedicated filesystem, not the runner's shared filesystem under a hostPath.
+    mailbox_gib = large_import_fixture.MIN_VOLUME_GIB if args.home_import_mailbox else None
+    local_domain = args.large_import or args.release or mailbox_gib is not None
     node_storage: infra.NodeStorage | None = None
     node: drill_cluster.Agent | None = None
     plan: large_import.LargeImportPlan | None = None
@@ -314,8 +320,10 @@ async def _run(args: argparse.Namespace) -> int:
     try:
         if local_domain:
             with stage(report, "node_storage"):
-                node_storage, node = drill_cluster.prepare_node_storage(
-                    run_id, workdir, large_import.MAX_POOL_GIB if args.large_import else release_rollout.POOL_GIB)
+                pool_gib = large_import.MAX_POOL_GIB if args.large_import else release_rollout.POOL_GIB
+                if mailbox_gib is not None:
+                    pool_gib = drill_cluster.pool_gib_for(mailbox_gib)
+                node_storage, node = drill_cluster.prepare_node_storage(run_id, workdir, pool_gib)
         with stage(report, "substrate_source"):
             source = substrate.fetch_source(args.cache, args.substrate_commit)
             substrate.build_source(source)
@@ -395,7 +403,11 @@ async def _run(args: argparse.Namespace) -> int:
         if args.raw_import:
             raw_plan = raw_import.RawImportPlan(run_id=run_id, workdir=workdir, cli_image=v1, python=args.raw_import_python)
         if args.home_import:
-            home_plan = home_import.HomeImportPlan(run_id=run_id, workdir=workdir, cli_image=v1)
+            if mailbox_gib is not None:
+                with stage(report, "home_import_storage"):
+                    report.stages["home_import_storage"]["volume_group"] = drill_cluster.create_volume_group(node, pool_gib)
+            home_plan = home_import.HomeImportPlan(run_id=run_id, workdir=workdir, cli_image=v1,
+                                                  mailbox_volume_gib=mailbox_gib)
         with stage(report, "control_database"):
             report.stages["control_database"]["migrate_tail"] = (await substrate.control_database(stack, source))[-800:]
         with stage(report, "substrate"):
@@ -418,7 +430,7 @@ async def _run(args: argparse.Namespace) -> int:
                     public_base_url=substrate.PUBLIC_BASE_URL, mcp_path=substrate.MCP_PATH,
                     trusted_ingress_source_value=control.secrets.ingress_source_value,
                     local_storage_coexistence=args.local_storage_coexistence,
-                    local_storage_cell_gib=plan.volume_gib if plan else release_rollout.CELL_GIB if args.release else None,
+                    local_storage_cell_gib=plan.volume_gib if plan else release_rollout.CELL_GIB if args.release else mailbox_gib,
                     operator_restore_abort=args.operator_restore_abort,
                     upgrade_idle_minutes=release_rollout.IDLE_MINUTES if args.release else None,
                     upgrade_force_minutes=release_rollout.FORCE_MINUTES if args.release else None,

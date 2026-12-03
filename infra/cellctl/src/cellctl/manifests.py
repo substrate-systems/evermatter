@@ -16,7 +16,7 @@ import logging
 import re
 import shlex
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Literal, Protocol
 from urllib.parse import urlsplit
 
 from cryptography.hazmat.primitives import serialization
@@ -40,6 +40,7 @@ from .backup_source import (
     media_manifest_command,
     media_storage_command,
 )
+from .backup_source import SNAPSHOT_ID_RE as SNAPSHOT_ID_RE
 from .cell_readiness import CELL_HEALTH_PORT, CELL_HEALTH_PORT_ENV, CELL_READINESS_PATH
 from .export_layout import (
     ARCHIVE_BOUND,
@@ -841,6 +842,7 @@ MEDIA_ENGINES_ENV = "EXOMEM_MEDIA_ENGINES"
 SOURCE_ERASURE_POLICY_ENV = "EXOMEM_SOURCE_ERASURE_POLICY"
 # The per-cell face search switch, the variable the runtime's face_store module reads.
 FACES_HOSTED_ENV = "EXOMEM_FACES_HOSTED"
+DISABLE_CLIP_ENV = "EVERMATTER_DISABLE_CLIP"
 # The resident passage matrix ceiling, the variable the runtime's passage_matrix module
 # reads. The platform chart sets it for every cell in cellctl.cellResources.passageMatrixBudget,
 # next to the cell memory limit. The runtime still admits it against the pod's memory headroom
@@ -969,9 +971,16 @@ def _grant_args(grant: str | None, *, kind: str, operation_id: str) -> list[str]
     return [f"--grant={grant}"]
 
 
-def _cell_command(command: list[str], *, scratch: bool = True) -> list[str]:
+def _cell_command(
+    command: list[str], *, scratch: bool = True, fallback: str | None = None,
+) -> list[str]:
     """Disable core files before any cell process; content scratch stays outside backup roots."""
     setup = "ulimit -c 0 && "
+    if fallback is not None:
+        # Task 4.2 removes this probe once admission excludes images that lack the subcommands.
+        probe = ("from importlib.util import find_spec; "
+                 "raise SystemExit(find_spec('exomem') is None or find_spec('exomem.cell_backup') is None)")
+        setup += f"{{ python3 -c {shlex.quote(probe)} || {{ {fallback}; exit $?; }}; }} && "
     if scratch:
         setup += "mkdir -p /data/scratch/tmp /data/scratch/cache /data/scratch/export && "
     return ["sh", "-c", setup + 'exec "$@"', "cell-process", *command]
@@ -1035,13 +1044,19 @@ def _runtime_env(spec: CellManifestSpec) -> list[dict]:
         budget_mib = _memory_mib(spec.resources.passage_matrix_budget)
         env.append({"name": PASSAGE_MATRIX_BYTES_ENV, "value": str(budget_mib * 1024 * 1024)})
     for key, value in sorted(spec.model_env.items()):
+        if spec.faces_hosted and canonical_name(key) == canonical_name(DISABLE_CLIP_ENV):
+            continue
         env.append({"name": key, "value": value})
     if spec.media_engines:
         env.append({"name": MEDIA_ENGINES_ENV, "value": spec.media_engines})
     if spec.source_erasure_policy:
         env.append({"name": SOURCE_ERASURE_POLICY_ENV, "value": spec.source_erasure_policy})
     if spec.faces_hosted:
-        env.append({"name": FACES_HOSTED_ENV, "value": "1"})
+        env.extend([
+            {"name": FACES_HOSTED_ENV, "value": "1"},
+            # The face step runs alongside CLIP. An empty value overrides the image default.
+            {"name": DISABLE_CLIP_ENV, "value": ""},
+        ])
     return env
 
 
@@ -1317,7 +1332,9 @@ RESTIC_VERIFICATION_GRACE_SECONDS = 30
 # D3: an hourly hold's VolumeSnapshot and the read-only clone claim made from it.
 SNAPSHOT_NAME = "cell-snapshot"
 CLONE_CLAIM_NAME = "cell-clone"
+# Task 4.2 removes these copies once the old-image fallback and the restore tools no longer read them.
 RETENTION_ARGS = ["--keep-daily", "7", "--keep-weekly", "4"]
+BackupRetention = Literal["daily", "hourly", "none"]
 # D3: cells backed up hourly also keep the last day's hourly snapshots.
 HOURLY_RETENTION_ARGS = ["--keep-hourly", "24", *RETENTION_ARGS]
 # D8: what a backup covers and a restore rewrites. The volume root, including
@@ -1347,7 +1364,6 @@ FILESYSTEM_USE_COMMAND = (
     "python3 -c 'import os; s = os.statvfs(\"/data\"); "
     "print(\" %d %d\" % ((s.f_blocks - s.f_bfree) * s.f_frsize, s.f_blocks * s.f_frsize), end=\"\")'"
 )
-SNAPSHOT_ID_RE = re.compile(r"[0-9a-f]{64}")  # always fullmatch: `$` accepts a trailing newline
 
 
 def hold_job_name(base: str, hold_started_at: str) -> str:
@@ -1563,7 +1579,7 @@ CORDON_TOLERATION = {"key": "node.kubernetes.io/unschedulable", "operator": "Exi
 def _job_pod_spec(
     spec: CellManifestSpec, *, job_kind: str, command: list[str], data_read_only: bool, repo: str,
     claim_name: str | None = None, tolerate_cordon: bool = False,
-    snapshot_claim: str | None = None, scratch_dirs: bool = True,
+    snapshot_claim: str | None = None,
 ) -> dict:
     placement = _dedicated_placement(spec)
     if tolerate_cordon and not placement:
@@ -1586,10 +1602,7 @@ def _job_pod_spec(
                 "name": job_kind,
                 "image": spec.image,
                 "imagePullPolicy": "IfNotPresent",
-                "command": ["sh", "-c", "ulimit -c 0 && " +
-                            ("mkdir -p /data/scratch/tmp /data/scratch/cache && "
-                             if not data_read_only and scratch_dirs else "") +
-                            " && ".join(command)],
+                "command": command,
                 "env": [({"name": entry["name"], "value": "/tmp"} if data_read_only and entry["name"] == "TMPDIR"
                          else {"name": entry["name"], "value": "/data/scratch/cache"}
                          if not data_read_only and entry["name"] == "RESTIC_CACHE_DIR" else entry)
@@ -1678,23 +1691,61 @@ def render_catalogue_build_job(spec: CellManifestSpec, *, deadline_seconds: int,
                      "template": {"metadata": {"labels": labels}, "spec": pod}}}
 
 
+def _render_backup_restore_job(
+    spec: CellManifestSpec, *, kind: str, arguments: list[str], legacy_commands: list[str], repo: str,
+    backup_endpoint: str, backup_bucket: str, claim_name: str | None = None, snapshot_claim: str | None = None,
+) -> dict:
+    backup = kind == JOB_KIND_BACKUP
+    base = BACKUP_JOB_NAME if backup else RESTORE_JOB_NAME
+    pod = _job_pod_spec(
+        spec, job_kind=kind, data_read_only=backup, repo=repo, claim_name=claim_name,
+        tolerate_cordon=backup and spec.local_volume, snapshot_claim=snapshot_claim,
+        command=_cell_command(["exomem", base, *arguments], scratch=not backup and snapshot_claim is None,
+                              fallback=" && ".join(legacy_commands)),
+    )
+    env = pod["containers"][0]["env"]
+    env.append({"name": "EXOMEM_CLOUD_CELL_ID", "value": spec.cell_id})
+    if backup_endpoint:
+        env.append({"name": "EXOMEM_CLOUD_BACKUP_ENDPOINT", "value": backup_endpoint})
+    if backup_bucket:
+        env.append({"name": "EXOMEM_CLOUD_BACKUP_BUCKET", "value": backup_bucket})
+    if backup and spec.media_collector_url:
+        _with_media_collector(pod, spec)
+    return {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+            "name": _job_name_for_hold(spec, base),
+            "namespace": spec.namespace,
+            "labels": {**_labels(spec), JOB_KIND_LABEL: kind},
+        },
+        "spec": {
+            "backoffLimit": 0,
+            "activeDeadlineSeconds": 900,  # D6/D8's 15-minute deadline
+            "ttlSecondsAfterFinished": 300,
+            "template": {"metadata": {"labels": {**_selector_labels(spec), JOB_KIND_LABEL: kind}}, "spec": pod},
+        },
+    }
+
+
 def render_backup_job(
     spec: CellManifestSpec,
     *,
     bucket_name: str,
     endpoint: str,
     claim_name: str | None = None,
-    retention: list[str] | None = RETENTION_ARGS,
+    retention: BackupRetention = "daily",
+    backup_endpoint: str = "",
+    backup_bucket: str = "",
 ) -> dict:
     """`claim_name` is the hourly hold's clone; by default the Job reads the
-    stopped cell's own claim. `retention` None skips `forget --prune`, the
+    stopped cell's own claim. Retention `none` skips `forget --prune`, the
     expensive call that needs restic's exclusive lock (D3).
 
     A collecting cell's backup also stores the media manifest of its source in
     the snapshot, and its pruning backup then collects (collect-released-media D5)."""
 
-    job_name = _job_name_for_hold(spec, BACKUP_JOB_NAME)
-    repo = _restic_repo(spec.cell_id, bucket_name, endpoint)
+    legacy_retention = {"daily": RETENTION_ARGS, "hourly": HOURLY_RETENTION_ARGS, "none": None}[retention]
     # D8 amendment: the Job has no ServiceAccount token and cannot call back
     # to the API to report the snapshot id it produced, so it writes the id
     # restic's own `--json` summary line reports to its termination message
@@ -1736,7 +1787,7 @@ def render_backup_job(
         # snapshots. restic's default grouping (host, paths) put each earlier
         # snapshot, taken under a random pod hostname, in a group of its own,
         # and the policy then never forgot any of them.
-        *([f"restic forget --group-by '' {' '.join(retention)} --prune"] if retention is not None else []),
+        *([f"restic forget --group-by '' {' '.join(legacy_retention)} --prune"] if legacy_retention is not None else []),
         "printf '%s' \"$SNAPSHOT_ID\" > /dev/termination-log",
         # D10: "<id> <used bytes> <total bytes>". A failed measurement leaves
         # the id alone and the Job successful: the backup itself succeeded.
@@ -1749,30 +1800,13 @@ def render_backup_job(
         media_storage_command(spec.hold_started_at),
         # collect-released-media D5: only after the prune succeeded, and last, once the termination message is whole. Its
         # result is the fourth line (k8s_client._media_collection).
-        *([media_collect_command()] if collects and retention is not None else []),
+        *([media_collect_command()] if collects and legacy_retention is not None else []),
     ]
-    pod_spec = _job_pod_spec(
-        spec, job_kind=JOB_KIND_BACKUP, command=commands, data_read_only=True, repo=repo,
-        claim_name=claim_name, tolerate_cordon=spec.local_volume,
+    return _render_backup_restore_job(
+        spec, kind=JOB_KIND_BACKUP, arguments=["--retention", retention, "--captured-at", spec.hold_started_at],
+        legacy_commands=commands, repo=_restic_repo(spec.cell_id, bucket_name, endpoint), claim_name=claim_name,
+        backup_endpoint=backup_endpoint, backup_bucket=backup_bucket,
     )
-    return {
-        "apiVersion": "batch/v1",
-        "kind": "Job",
-        "metadata": {
-            "name": job_name,
-            "namespace": spec.namespace,
-            "labels": {**_labels(spec), JOB_KIND_LABEL: JOB_KIND_BACKUP},
-        },
-        "spec": {
-            "backoffLimit": 0,
-            "activeDeadlineSeconds": 900,  # D6/D8's 15-minute backup deadline
-            "ttlSecondsAfterFinished": 300,
-            "template": {
-                "metadata": {"labels": {**_selector_labels(spec), JOB_KIND_LABEL: JOB_KIND_BACKUP}},
-                "spec": _with_media_collector(pod_spec, spec) if collects else pod_spec,
-            },
-        },
-    }
 
 
 def render_restic_verify_job(
@@ -1837,12 +1871,20 @@ def backup_store(stores: BackupStores, *, stored_key: bool) -> dict[str, str]:
     return {"bucket_name": stores.cell_data_backup_bucket, "endpoint": stores.cell_data_endpoint}
 
 
+def backup_job_store(stores: BackupStores, *, stored_key: bool) -> dict[str, str]:
+    """The Job's repository location and the independent report-mode anchors."""
+    return {**backup_store(stores, stored_key=stored_key),
+            "backup_endpoint": stores.cell_data_endpoint, "backup_bucket": stores.cell_data_backup_bucket}
+
+
 def render_restore_job(
     spec: CellManifestSpec,
     *,
     bucket_name: str,
     endpoint: str,
     snapshot_id: str,
+    backup_endpoint: str = "",
+    backup_bucket: str = "",
 ) -> dict:
     if not SNAPSHOT_ID_RE.fullmatch(snapshot_id):
         # SR-L12: validated before it ever reaches the shell string below,
@@ -1850,8 +1892,6 @@ def render_restore_job(
         # never forge this, since it never becomes the snapshot id, but a
         # caller bug must not get the chance to build an injectable command.
         raise ValueError(f"not a restic snapshot id: {snapshot_id!r}")
-    job_name = _job_name_for_hold(spec, RESTORE_JOB_NAME)
-    repo = _restic_repo(spec.cell_id, bucket_name, endpoint)
     # restic (0.17+) rejects `--delete` without a scoping filter -- "must be
     # combined with an include or exclude filter" -- since without one it
     # would consider deleting anything under the target root. The filter is
@@ -1859,30 +1899,17 @@ def render_restore_job(
     # `--delete` reach the root-owned lost+found, which restic running as
     # UID 10001 cannot remove (exit 1, measured with restic 0.19.1).
     includes = " ".join(f"--include {path}" for path in BACKUP_PATHS)
-    commands = [f"restic restore {snapshot_id} --target / --delete {includes}"]
-    return {
-        "apiVersion": "batch/v1",
-        "kind": "Job",
-        "metadata": {
-            "name": job_name,
-            "namespace": spec.namespace,
-            "labels": {**_labels(spec), JOB_KIND_LABEL: JOB_KIND_RESTORE},
-        },
-        "spec": {
-            "backoffLimit": 0,
-            "activeDeadlineSeconds": 900,
-            "ttlSecondsAfterFinished": 300,
-            "template": {
-                "metadata": {"labels": {**_selector_labels(spec), JOB_KIND_LABEL: JOB_KIND_RESTORE}},
-                "spec": _job_pod_spec(
-                    spec, job_kind=JOB_KIND_RESTORE, command=commands, data_read_only=False, repo=repo
-                ),
-            },
-        },
-    }
+    return _render_backup_restore_job(
+        spec, kind=JOB_KIND_RESTORE, arguments=["--snapshot", snapshot_id],
+        legacy_commands=["mkdir -p /data/scratch/tmp /data/scratch/cache",
+                         f"restic restore {snapshot_id} --target / --delete {includes}"],
+        repo=_restic_repo(spec.cell_id, bucket_name, endpoint), backup_endpoint=backup_endpoint, backup_bucket=backup_bucket,
+    )
 
 
-def render_clone_restore_job(spec: CellManifestSpec, *, snapshot_claim: str) -> dict:
+def render_clone_restore_job(
+    spec: CellManifestSpec, *, snapshot_claim: str, backup_endpoint: str = "", backup_bucket: str = "",
+) -> dict:
     """automate-cloud-releases D6: restore from the attempt's own clone instead
     of restic. The Job mounts the clone read-only at /snapshot beside the
     cell's read-write volume at /data, then replaces the two backup paths
@@ -1902,27 +1929,10 @@ def render_clone_restore_job(spec: CellManifestSpec, *, snapshot_claim: str) -> 
         *[f"find {path} -mindepth 1 -delete" for path in BACKUP_PATHS],
         *[f"cp -a /snapshot/{path.rsplit('/', 1)[-1]}/. {path}/" for path in BACKUP_PATHS],
     ]
-    return {
-        "apiVersion": "batch/v1",
-        "kind": "Job",
-        "metadata": {
-            "name": _job_name_for_hold(spec, RESTORE_JOB_NAME),
-            "namespace": spec.namespace,
-            "labels": {**_labels(spec), JOB_KIND_LABEL: JOB_KIND_RESTORE},
-        },
-        "spec": {
-            "backoffLimit": 0,
-            "activeDeadlineSeconds": 900,
-            "ttlSecondsAfterFinished": 300,
-            "template": {
-                "metadata": {"labels": {**_selector_labels(spec), JOB_KIND_LABEL: JOB_KIND_RESTORE}},
-                "spec": _job_pod_spec(
-                    spec, job_kind=JOB_KIND_RESTORE, command=commands, data_read_only=False, repo="",
-                    snapshot_claim=snapshot_claim, scratch_dirs=False
-                ),
-            },
-        },
-    }
+    return _render_backup_restore_job(
+        spec, kind=JOB_KIND_RESTORE, arguments=["--from-clone"], legacy_commands=commands, repo="",
+        snapshot_claim=snapshot_claim, backup_endpoint=backup_endpoint, backup_bucket=backup_bucket,
+    )
 
 
 def render_prepare_job(spec: CellManifestSpec, *, node: str, image: str) -> dict:

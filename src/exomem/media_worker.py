@@ -1735,7 +1735,7 @@ class MediaWorker:
                     ocr, low_confidence_text=preserve._cap_low_confidence_text(ocr.low_confidence_text)
                 ).as_payload()
             if capture is not None:
-                payload["capture"] = capture.as_payload()
+                payload.update(media_jobs.extraction_capture_fields(capture))
             if replaces is not None:
                 payload["replaces"] = replaces
             return self._store.record_result(
@@ -3236,7 +3236,6 @@ class MediaWorker:
             if result.kind == "extraction":
                 asr = result.payload.get("asr")
                 ocr = result.payload.get("ocr")
-                capture = result.payload.get("capture")
                 writes, surplus = self._extraction_writes(
                     job,
                     before,
@@ -3247,7 +3246,7 @@ class MediaWorker:
                     speaker_verification=str(result.payload.get("speaker_verification", "unavailable")),
                     asr=AsrFacts.from_payload(asr) if asr is not None else None,
                     ocr=OcrFacts.from_payload(ocr) if ocr is not None else None,
-                    capture=CaptureFacts.from_payload(capture) if capture is not None else None,
+                    capture=media_jobs.extraction_capture(result.payload),
                     reprocessing=replaces is not None,
                 )
                 target = writes[0].content

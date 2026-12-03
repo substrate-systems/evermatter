@@ -807,6 +807,11 @@ class Supervisor:
                     "ok": False,
                     "error": "target interpreter verification failed; current admission unchanged",
                 }
+            if resume:
+                try:
+                    self.records.phase(pending["phase"], owned_exit_proven=False)
+                except OSError:
+                    return {"ok": False, "error": "could not record the resume; no worker was started"}
             # A standby warm is minutes long and runs while the old worker is
             # still serving. The transition is in progress from here, which is
             # what a polling operator has to be able to see.
@@ -995,7 +1000,7 @@ class Supervisor:
             # case -- it cancels the transition task, makes ingress
             # unavailable, discards the standby and stops the worker -- and
             # writing a `failed` record here would misreport a shutdown as one.
-            except Exception:  # noqa: BLE001 - every post-stop failure must retain recovery state
+            except Exception as error:  # noqa: BLE001 - every post-stop failure must retain recovery state
                 if compatibility_refused or (not resume and not cutover_started):
                     # Before detachment starts, failure leaves the serving worker untouched.
                     # Leave the cutover timeout before cleanup; a slow discard
@@ -1024,6 +1029,8 @@ class Supervisor:
                 failed_step = "collections-rerun" if rerunning else pending.get("phase")
                 if failed_step == "failed":
                     failed_step = pending.get("failed_step")
+                error_kind = _recognized_reason(type(error).__name__)
+                handoff.update(failed_step=failed_step, error_kind=error_kind)
                 if (
                     standby is not None
                     and not promoting
@@ -1058,10 +1065,10 @@ class Supervisor:
                 waiting = getattr(self.runtime, "replacement_waiting", None)
                 if waiting:
                     handoff["replacement_waiting"] = waiting
-                # Error text from subprocesses can contain configuration or
-                # vault content. Retain phase and identity, not arbitrary text.
+                # Error text from subprocesses can contain configuration or vault content.
                 self.records.phase(
-                    "failed", worker_pid=self.runtime.pid, failed_step=failed_step
+                    "failed", worker_pid=self.runtime.pid, failed_step=failed_step,
+                    error_kind=error_kind, owned_exit_proven=False,
                 )
                 try:
                     await self.runtime.stop(timeout=5)
@@ -1071,7 +1078,7 @@ class Supervisor:
                         "error": "upgrade failed; owned process exit is unproven; resume required",
                         "handoff": handoff,
                     }
-                self.records.phase("failed", worker_pid=0)
+                self.records.phase("failed", worker_pid=0, owned_exit_proven=True)
                 return {
                     "ok": False,
                     "error": "upgrade failed after shutdown; worker is stopped; resume required",

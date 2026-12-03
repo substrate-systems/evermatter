@@ -217,9 +217,12 @@ def test_a_tag_scope_leaves_the_owner_their_file_mode_collection(tmp_path: Path)
     assert result.rows
 
 
+@pytest.mark.skipif(
+    not vault.STAT_GENERATION_TRUSTED, reason="the item cache keeps nothing where the file change time is untrusted"
+)
 def test_a_file_mode_query_reads_each_settled_item_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Defect: placing an item by its bytes read the whole file and hashed it, and the item reader then read
-    it again, so every query paid two reads per item (and read an oversized item whole) before the cap."""
+    it again, so every query paid two reads per item."""
     from exomem import record_item_cache
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
@@ -247,43 +250,40 @@ def test_a_folder_whose_registry_binding_is_unavailable_is_withheld_not_raised(
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
     _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
+    bound_scopes = instances.bound_scopes
 
-    def unavailable(*_args: object, **_kwargs: object) -> None:
-        raise ValueError("the registry binding cannot be read")
+    def unavailable_for_source(root, path, compiled):
+        if path == manifest.storage.source:
+            raise ValueError("the registry binding cannot be read")
+        return bound_scopes(root, path, compiled)
 
-    monkeypatch.setattr(instances, "bound_scopes", unavailable)
+    monkeypatch.setattr(instances, "bound_scopes", unavailable_for_source)
 
-    with request_scope(owner_principal()):
-        released = record_governance._authorize(
-            tmp_path, manifest.storage.source, items_under=manifest.storage.source
-        )
+    with request_scope(owner_principal()), pytest.raises(collections.CollectionError) as raised:
+        record_governance.query_collection(tmp_path, manifest)
 
-    assert released is False
-
-
-def test_a_log_source_its_reader_refuses_stays_withheld_from_the_owners_item_authorizer(tmp_path: Path) -> None:
-    """Defect: a markdown-log collection's source is its log file, so it counted as an item folder of itself
-    and the owner kept the log whose frontmatter the item parse refuses; only item collections have items."""
-    fixture = copy_x3_fixture(tmp_path)
-    manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
-    _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
-    (fixture / "Training Log.md").write_text("---\ntitle: [unclosed\n---\n\nA log.\n", encoding="utf-8")
-
-    with request_scope(owner_principal()):
-        released = record_governance._authorize(
-            tmp_path, manifest.storage.source, items_under=record_governance._items_under(manifest)
-        )
-
-    assert released is False
+    assert raised.value.code == "COLLECTION_NOT_FOUND"
 
 
-def test_a_path_that_steps_out_of_the_item_folder_is_not_inside_it() -> None:
-    """Defect: the folder check compared paths as text, so a path that climbs out through `..` counted as one
-    of the collection's items and got the owner's keep for an item its reader refuses."""
+def test_a_path_that_leaves_the_item_folder_gets_the_plain_verdict(tmp_path: Path) -> None:
+    """Defect: the folder check compared paths as text, so a path that climbs out through `..`, or through a
+    link, counted as one of the collection's items and got the owner's keep for an item its reader refuses."""
     items = "Knowledge Base/Records/Items"
+    hidden = "Knowledge Base/Notes/Hidden Plan.md"
+    inside = f"{items}/2026-06-01-oil.md"
+    (tmp_path / hidden).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / hidden).write_text("---\ntitle: [Hidden Plan\ntags: [secret]\n---\n\nA plan.\n", encoding="utf-8")
+    (tmp_path / inside).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / inside).write_text("---\ntitle: [unclosed\n---\n\nAn item.\n", encoding="utf-8")
+    linked = f"{items}/Linked/Hidden Plan.md"  # a folder inside the items folder that is a link to the notes
+    (tmp_path / items / "Linked").symlink_to(tmp_path / hidden.rsplit("/", 1)[0], target_is_directory=True)
+    _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
 
-    assert record_governance._within(f"{items}/2026-06-01-oil.md", items) is True
-    assert record_governance._within(f"{items}/../../Notes/Hidden Plan.md", items) is False
+    with request_scope(owner_principal()):
+        released = record_governance.full_release_filter(tmp_path, items_under=items)
+        verdicts = {path: released(path) for path in (inside, f"{items}/../../Notes/Hidden Plan.md", linked)}
+
+    assert verdicts == {inside: True, f"{items}/../../Notes/Hidden Plan.md": False, linked: False}
 
 
 def test_an_undecodable_item_still_reaches_its_owner_as_an_error(tmp_path: Path) -> None:
@@ -4277,3 +4277,33 @@ def test_the_withheld_query_reply_is_identical_for_any_collection_name(tmp_path:
     )
 
     assert existing == absent
+
+
+def test_an_item_over_the_byte_cap_stays_with_its_owner_when_it_cannot_be_placed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: the owner's keep for an item its reader refuses cleared an item over the reader's byte cap by
+    reading it whole, so an item that could not be placed was withheld silently, not reported as the
+    reader's error."""
+    from exomem.vocabulary import instances
+
+    fixture = copy_vehicle_maintenance_fixture(tmp_path)
+    manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
+    _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
+    item = sorted(path for path in fixture.rglob("*.md") if path.name != "_collection.md")[0]
+    with item.open("ab") as stream:
+        stream.write(b"\n" + b"x" * (record_formats._MAX_ITEM_BYTES + 1) + b"\n")
+    relative = item.relative_to(tmp_path).as_posix()
+    bound_scopes = instances.bound_scopes
+
+    def unavailable_for_item(root, path, compiled):
+        if path == relative:
+            raise ValueError("the registry binding cannot be read")
+        return bound_scopes(root, path, compiled)
+
+    monkeypatch.setattr(instances, "bound_scopes", unavailable_for_item)
+
+    with request_scope(owner_principal()), pytest.raises(collections.CollectionError) as raised:
+        record_governance.query_collection(tmp_path, manifest)
+
+    assert raised.value.code == "SOURCE_NOT_FOUND"

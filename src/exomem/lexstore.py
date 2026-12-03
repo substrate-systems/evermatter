@@ -103,6 +103,7 @@ from .published_admission import Admission, admission_of, deciding
 if TYPE_CHECKING:
     from . import note_types
     from . import unit_rows as unit_rows_module
+    from .name_mentions import ProseRegions
     from .semantic_index import SemanticParentIndexState
 
 log = logging.getLogger(__name__)
@@ -282,6 +283,13 @@ def store_rows_serve(vault_root: Path) -> bool:
     from . import find_corpus
 
     return backend() != "python" and find_corpus.store_serves(vault_root)
+
+
+def file_rows_serve(vault_root: Path) -> bool:
+    """Whether the file catalogue serves recall. The Python backend uses neither catalogue."""
+    from . import find_corpus
+
+    return _catalog_usable() and not find_corpus.store_serves(vault_root)
 
 
 def bind_admitted_catalog(vault_root: Path, checkpoints: Mapping[str, object]) -> None:
@@ -1414,7 +1422,10 @@ def _selected_axis_labels(vault_root: Path, conn: sqlite3.Connection) -> Selecte
 #: 20: `unit_row_keys` projects authored governed key presence; `title_fts` indexes title contact without BM25 statistics.
 #: 21: a picture's stemmed text also holds its metadata terms (`ParsedPage.metadata_terms`). A v20 catalogue
 #: is rebuilt from canonical pages, which also derives the terms of every picture that exists.
-SCHEMA_VERSION = 21
+#: 22: `name_mention_fts` indexes the name-mention terms of each page's prose. A v21 catalogue is rebuilt from
+#: canonical pages, which also derives the terms of every page that exists.
+#: 23: the capture day and source can come from the original's saved day. Rebuild those projections on either version change.
+SCHEMA_VERSION = 23
 
 #: FTS5 tokenizer for every pre-stemmed full-text column. Tokens arrive
 #: already NFKC-casefolded and stemmed; unicode61 must store each one verbatim:
@@ -6215,7 +6226,8 @@ def upsert_after_write(vault_root: Path, written_paths: list[Path]) -> bool:
     the lexical lanes run on lean installs. Best-effort: a lexical miss must
     never fail a write; sync-on-first-use heals whatever a miss leaves behind.
     No-ops (beyond its own gates) when the sidecar doesn't exist yet — the
-    first search builds it whole.
+    first search builds it whole. The database owns the lexical rows in store
+    mode, even when startup replays a receipt created in file mode.
     """
     if not _catalog_usable():
         return True
@@ -6223,6 +6235,8 @@ def upsert_after_write(vault_root: Path, written_paths: list[Path]) -> bool:
     if not md or not lexical_path(vault_root).exists():
         return True
     try:
+        if store_rows_serve(vault_root):
+            return True
         get_store(vault_root).upsert_paths(md)
     except Exception as e:  # noqa: BLE001
         log.warning("lexical sidecar upsert skipped (%s)", e)
@@ -6242,6 +6256,8 @@ def apply_watcher_batch(
     if not (md or removed_rel_paths) or not lexical_path(vault_root).exists():
         return True
     try:
+        if store_rows_serve(vault_root):
+            return True
         return get_store(vault_root).apply_watcher_batch(md, removed_rel_paths)
     except Exception as e:  # noqa: BLE001
         log.warning("lexical watcher batch skipped (%s)", e)
@@ -6255,6 +6271,8 @@ def delete_after_remove(vault_root: Path, removed_rel_paths: list[str]) -> bool:
     if not removed_rel_paths or not lexical_path(vault_root).exists():
         return True
     try:
+        if store_rows_serve(vault_root):
+            return True
         # A deferred delete schedules its repair but leaves the rows in place until then.
         return get_store(vault_root).delete_rel_paths(removed_rel_paths) is not False
     except Exception as e:  # noqa: BLE001
@@ -6549,7 +6567,8 @@ def _custody_apply(
     that, because a degraded component is precisely the case where a stale row
     would otherwise survive under a receipt that says it did not.
     """
-    if not _custody_catalogue_live(vault_root):
+    # The store owns both its current rows and any pending derivation.
+    if not _custody_catalogue_live(vault_root) or store_rows_serve(vault_root):
         return
     # One query for the whole batch, then one decision per path: a receipt
     # naming a hundred paths must not cost a hundred connections to the store
@@ -6617,7 +6636,7 @@ def _corpus_custody_verify(
     `holds_content_identities` is the exact probe: it compares every value the
     catalogue derives from a page's bytes and then serves.
     """
-    if not _custody_catalogue_live(vault_root):
+    if not _custody_catalogue_live(vault_root) or store_rows_serve(vault_root):
         return ()
     expected: dict[str, str | None] = {}
     for rel in rel_paths:
@@ -6644,8 +6663,11 @@ def _catalogue_custody_verify(
     So the comparison is against `_eligibility_columns` over the page's current
     frontmatter — the same derivation `_insert_page` writes, so it inherits
     `canonicalize_axis_value` and the members/scalar split exactly.
+
+    Store-mode custody belongs to the store's writer and its derivation queue.
+    An inherited file receipt cannot prove a pending store row stale.
     """
-    if not _custody_catalogue_live(vault_root):
+    if not _custody_catalogue_live(vault_root) or store_rows_serve(vault_root):
         return ()
     held = page_eligibility_rows(vault_root, list(rel_paths))
     type_basis = catalogue_type_basis(vault_root)
@@ -6703,7 +6725,7 @@ def holds_content_identities(
 
 def purge_exact_persisted_rows(
     vault_root: Path, values: list[str], *, connection_path: Path | None = None
-) -> int:
+) -> int | Literal[False]:
     """Purge untrusted stored identities without converting them to paths."""
     target = connection_path if connection_path is not None else lexical_path(vault_root)
     if not values or not target.exists():
@@ -6752,7 +6774,9 @@ class _CatchUpPlan:
 #: Each full-text table holds one row per row of its parent table, under the parent's rowid. The catalogue DDL
 #: fixes these tables, so a comparison that cannot join on rowid across databases reads them from here.
 # nosemgrep: ep-word-set -- Table names that the catalogue DDL fixes.
-FULLTEXT_PARENT_TABLES = {"fts": "pages", "tri": "pages", "title_fts": "pages", "unit_fts": "semantic_units"}
+NAME_MENTION_FTS = "name_mention_fts"
+FULLTEXT_PARENT_TABLES = {"fts": "pages", "tri": "pages", "title_fts": "pages",
+                          NAME_MENTION_FTS: "pages", "unit_fts": "semantic_units"}
 
 #: The catalogue's change journal. Each row names a page path that one write to its page row, its full-text row
 #: or its unit revision touched. Triggers write it in the writer's transaction, so a snapshot holds exactly the
@@ -6847,6 +6871,40 @@ def stamp_catalogue_schema(conn: sqlite3.Connection) -> None:
     )
 
 
+def clear_incompatible_catalogue_stamp(conn: sqlite3.Connection) -> None:
+    """In the row writer's transaction, clear a stamp that a rollback could mistake for current."""
+    conn.execute(
+        "DELETE FROM meta WHERE key = 'schema_version' AND value <> ?", (str(SCHEMA_VERSION),),
+    )
+
+
+def name_mention_candidates(
+    conn: sqlite3.Connection, identity: str, *, after: int, limit: int, indexed: bool,
+) -> list[tuple[int, str]]:
+    """Seek candidate pages from a current catalogue or a bounded normal-table scan."""
+    if not indexed:
+        return conn.execute(
+            # The catalogue's (in_kb, mtime_ns) index would sort the whole range.
+            "SELECT rowid, path FROM pages NOT INDEXED WHERE rowid > ? AND in_kb = 1 ORDER BY rowid LIMIT ?",
+            (after, limit),
+        ).fetchall()
+    from .name_mentions import candidate_query
+
+    return conn.execute(
+        f"SELECT names.rowid, pages.path FROM {NAME_MENTION_FTS} AS names "
+        "CROSS JOIN pages ON pages.rowid = names.rowid "
+        f"WHERE {NAME_MENTION_FTS} MATCH ? AND names.rowid > ? AND pages.in_kb = 1 "
+        "ORDER BY names.rowid LIMIT ?",
+        (candidate_query(identity), after, limit),
+    ).fetchall()
+
+
+def name_mention_index_ready(conn: sqlite3.Connection) -> bool:
+    return catalogue_schema_current(conn) and conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name = ?", (NAME_MENTION_FTS,),
+    ).fetchone() is not None
+
+
 @dataclass(frozen=True, slots=True)
 class SemanticUnitRow:
     """One `semantic_units` row keyed by column, and the text `unit_fts` indexes for it."""
@@ -6874,6 +6932,8 @@ class PageRows:
     units: tuple[SemanticUnitRow, ...]
     #: The unit rows that `units` project from. The graph's candidate nodes project from them too.
     unit_rows: tuple[unit_rows_module.UnitRow, ...] = ()
+    mention_terms: str = ""
+    mention_regions: ProseRegions | None = None
 
 
 def page_rows(
@@ -6900,7 +6960,7 @@ def page_rows(
     (`catalogue_type_basis`).
     """
     from . import bm25 as bm25_module
-    from . import recall_policy
+    from . import markdown_regions, name_mentions, recall_policy
     from . import unit_rows as unit_rows_module
     from .semantic_index import structural_metadata
 
@@ -6965,8 +7025,20 @@ def page_rows(
             )
             for row in built
         ]
+    regions = None
+    terms = ""
+    if state is not None:
+        try:
+            regions = name_mentions.page_prose_regions(
+                state.body, state.prose_carriers,
+                frontmatter=page.frontmatter if page is not None else {},
+            )
+        except markdown_regions.MarkdownPositionError:
+            pass
+        if regions is not None:
+            terms = name_mentions.candidate_terms(state.body, regions=regions)
     return PageRows(columns, stemmed, " ".join(bm25_module.tokenize(title or "")),
-                    title_lower, body_lower, structure_json, tuple(units), built)
+                    title_lower, body_lower, structure_json, tuple(units), built, terms, regions)
 
 
 def _membership_of_parts(rel_parts: tuple[str, ...]) -> tuple[bool, bool]:
@@ -7064,6 +7136,9 @@ def write_page_rows(conn: sqlite3.Connection, rows: PageRows, *, projections: fr
                      (rows.columns["path"], *wikilink_keys(rows.columns["path"], rows.columns["title"])))
     if fts5_available():
         conn.execute("INSERT INTO fts(rowid, stemmed) VALUES(?, ?)", (rowid, rows.stemmed))
+        if projections is None or NAME_MENTION_FTS in projections:
+            conn.execute(f"INSERT INTO {NAME_MENTION_FTS}(rowid, terms) VALUES (?, ?)",
+                         (rowid, rows.mention_terms))
         if projections is None or "title_fts" in projections:
             conn.execute("INSERT INTO title_fts(rowid, stemmed) VALUES(?, ?)", (rowid, rows.title_stemmed))
         conn.execute(
@@ -7120,6 +7195,8 @@ def _delete_page_rowid(conn: sqlite3.Connection, rowid: int, *, projections: fro
             conn.execute("DELETE FROM wikilink_keys WHERE path = ?", (row[0],))
     if fts5_available():
         conn.execute("DELETE FROM fts WHERE rowid = ?", (rowid,))
+        if projections is None or NAME_MENTION_FTS in projections:
+            conn.execute(f"DELETE FROM {NAME_MENTION_FTS} WHERE rowid = ?", (rowid,))
         if projections is None or "title_fts" in projections:
             conn.execute("DELETE FROM title_fts WHERE rowid = ?", (rowid,))
         conn.execute("DELETE FROM tri WHERE rowid = ?", (rowid,))
@@ -8652,7 +8729,8 @@ class LexicalStore:
         """Drop the disposable normal + FTS tables (never `meta`), so a legacy
         shape can be replaced by the current one without a new-column index or
         INSERT ever running against the old table."""
-        for table in ("wikilink_keys", "unit_row_keys", "semantic_units", "pages", "unit_revisions", "fts", "tri", "title_fts", "unit_fts"):
+        for table in ("wikilink_keys", "unit_row_keys", "semantic_units", "pages", "unit_revisions",
+                      "fts", "tri", "title_fts", NAME_MENTION_FTS, "unit_fts"):
             conn.execute(f"DROP TABLE IF EXISTS {table}")
 
     def _ensure_schema(self, conn: sqlite3.Connection) -> bool:
@@ -8689,6 +8767,10 @@ class LexicalStore:
         try:
             conn.execute(
                 f"CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(stemmed, {_FTS_TOKENIZE})"
+            )
+            conn.execute(
+                f"CREATE VIRTUAL TABLE IF NOT EXISTS {NAME_MENTION_FTS} "
+                "USING fts5(terms, tokenize='ascii', detail=none)"
             )
             LexicalStore._create_frequency_revision_triggers(conn, "fts_content")
             # A page counts in the BM25 corpus only with its full-text row, so that row's writes are journaled too.
@@ -8775,7 +8857,8 @@ class LexicalStore:
         schema, parser or identity bump, so `_seed_from_live` reuses rows only
         from a catalogue that the running release built.
         """
-        stamps = (("schema_version", str(SCHEMA_VERSION)), ("catalog_release", __version__))
+        stamps = (("schema_version", str(SCHEMA_VERSION)), ("catalog_release", __version__),
+                  ("rowid_generation", uuid.uuid4().hex))
         for key, value in stamps:
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES(?, ?) "
@@ -9200,6 +9283,7 @@ class LexicalStore:
             if fts5_available():
                 self._replace_stale_fts_tables(conn)
                 conn.execute("DELETE FROM fts")
+                conn.execute(f"DELETE FROM {NAME_MENTION_FTS}")
                 conn.execute("DELETE FROM title_fts")
                 conn.execute("DELETE FROM tri")
                 conn.execute("DELETE FROM unit_fts")
@@ -9391,6 +9475,7 @@ class LexicalStore:
                 "DELETE FROM unit_fts WHERE rowid NOT IN (SELECT rowid FROM semantic_units)"
             )
             conn.execute("DELETE FROM fts WHERE rowid NOT IN (SELECT rowid FROM pages)")
+            conn.execute(f"DELETE FROM {NAME_MENTION_FTS} WHERE rowid NOT IN (SELECT rowid FROM pages)")
             conn.execute("DELETE FROM title_fts WHERE rowid NOT IN (SELECT rowid FROM pages)")
             conn.execute("DELETE FROM tri WHERE rowid NOT IN (SELECT rowid FROM pages)")
 
@@ -10062,17 +10147,19 @@ class LexicalStore:
 
     def purge_exact_persisted_rows(
         self, values: list[str], *, connection_path: Path | None = None
-    ) -> int:
+    ) -> int | Literal[False]:
         """Delete exact sidecar values while keeping FTS companions coherent.
 
         Unlike :meth:`delete_rel_paths`, these values are quarantined persisted
         spellings.  They must never be joined to ``vault_root`` or used to build
-        a freshness witness.
+        a freshness witness. False reports a purge that did not complete.
         """
         raw_values = sorted({value for value in values if isinstance(value, str)})
         target = connection_path if connection_path is not None else self.path
-        if not raw_values or not target.exists() or self._failed:
+        if not raw_values or not target.exists():
             return 0
+        if self._failed:
+            return False
         from .vault import VaultLockError
 
         try:
@@ -10109,8 +10196,9 @@ class LexicalStore:
                     conn.close()
         except (VaultLockError, sqlite3.Error) as e:
             log.info("lexical exact-row purge deferred (%s)", e)
-            _schedule_repair(self.vault_root)
-            return 0
+            if _catalog_usable() and not _file_repair_is_moot(self.vault_root):
+                _schedule_repair(self.vault_root)
+            return False
 
     def _delete_rel_paths_locked(self, rel_paths: list[str]) -> bool:
         """`delete_rel_paths` body with the publication barrier already held."""
@@ -15761,6 +15849,38 @@ class LexicalStore:
             lambda conn: self._substring_query(conn, tokens, scope, k, allowed_paths),
             "lexical sidecar substring query failed (%s)",
         )
+
+    def file_name_mention_candidates(
+        self, identity: str, *, after: str, limit: int,
+    ) -> list[tuple[str, str]] | None:
+        """Return a bounded seek from the current file catalogue, or defer to graph membership."""
+        from . import freshness
+
+        checkpoint = freshness.cached_live_recall_checkpoint(self.vault_root, "kb")
+        if checkpoint is None:
+            return None
+
+        def candidate_page(conn: sqlite3.Connection) -> list[tuple[str, str]] | None:
+            if not name_mention_index_ready(conn):
+                return None
+            row = conn.execute("SELECT value FROM meta WHERE key = 'rowid_generation'").fetchone()
+            if row is None:
+                return None
+            generation = row[0]
+            seek = f"index:{generation}:"
+            # Unchanged pages keep their rowids during a delta. A whole build can
+            # renumber them, so its new generation starts the seek from zero. Padded,
+            # so that positions order as their rowids do.
+            position = int(after.removeprefix(seek)) if after.startswith(seek) else 0
+            return [(path, f"{seek}{rowid:020d}") for rowid, path in name_mention_candidates(
+                conn, identity, after=position, limit=limit, indexed=True,
+            )]
+
+        result = self._serve_from_ready_catalog_result(
+            "kb", None, candidate_page, "name mention candidates unavailable (%s)",
+            recall_checkpoint=checkpoint, allow_delta=False,
+        )
+        return result.value if result.readiness.complete else None
 
     def search_substrings_result(
         self, tokens: Mapping[str, list[str]], scope: str

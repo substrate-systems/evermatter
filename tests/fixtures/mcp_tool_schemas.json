@@ -1783,7 +1783,7 @@
     }
   },
   "upload_files": {
-    "description": "Keep attached files, or get a way to send a file too large to attach. With `files`, evidence with scope and category is saved as save_evidence saves it; other files go to save_source or save_evidence. Without `files`, follow the reply's next step.",
+    "description": "For a Source or Evidence file on disk, give `expected_sha256`, `size_bytes`, and `filename`. Follow the reply to send it. Attached evidence with scope and category saves on arrival. Use save_source or save_evidence for other attachments.",
     "inputSchema": {
       "properties": {
         "lane": {
@@ -1802,7 +1802,11 @@
         "size_bytes": {
           "minimum": 0,
           "type": "integer",
-          "description": "Source size in bytes."
+          "description": "File size in bytes."
+        },
+        "filename": {
+          "type": "string",
+          "description": "File name. Give it with size_bytes."
         },
         "import_identity": {
           "type": "string",

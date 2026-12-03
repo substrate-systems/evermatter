@@ -111,7 +111,7 @@ def _is_cli_only_invocation(raw: list[str]) -> bool:
 # runtime: each bounds itself in seconds on one CPU.
 # nosemgrep: ep-word-set -- This CLI's own parser registers these subcommand names.
 _LEAN_COMMANDS: frozenset[str] = frozenset(
-    {"cell-media-census", "cell-media-storage", "cell-media-manifest", "cell-media-collect"}
+    {"cell-backup", "cell-restore", "cell-media-census", "cell-media-storage", "cell-media-manifest", "cell-media-collect"}
 )
 
 
@@ -905,7 +905,11 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt) -> int:
         root = root.absolute()
         source = source if source.is_absolute() else root / source
         relative = source.relative_to(root)
-        name = args.filename or relative.name
+        declared = descriptor.get("filename")
+        if declared is not None and (not isinstance(declared, str) or not declared):
+            raise ValueError("invalid upload handoff descriptor")
+        # A ticket that declared its file's name accepts only that name.
+        name = declared or args.filename or relative.name
         with held_fs.acquire(root).require() as filesystem:
             with filesystem.parent(relative.parent.as_posix()).require() as parent:
                 with filesystem.file(parent, relative.name).require() as handle:
@@ -950,7 +954,8 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt) -> int:
             response = client.post(
                 endpoint, headers={"Authorization": f"Bearer {token}"},
                 files={"file": (name, data, mimetypes.guess_type(name)[0] or "application/octet-stream")},
-                data={"hold": "1", "lane": descriptor["lane"]},
+                data={"hold": "1", "lane": descriptor["lane"],
+                      **({"filename": name} if "filename" in descriptor else {})},
             )
     except httpx.HTTPError:
         print("attach: upload acknowledgement unavailable; prepare a new handoff before retrying", file=sys.stderr)
@@ -2983,7 +2988,7 @@ def _intake_main(argv: list[str]) -> int:
             "dismissal of a failed one. The service applies queued saves by itself."
         ),
     )
-    parser.add_argument("--vault", help="vault root; defaults to the configured vault")
+    parser.add_argument("--vault", help="vault root (default: $EXOMEM_VAULT_PATH)")
     subcommands = parser.add_subparsers(dest="command", required=True)
     list_parser = subcommands.add_parser("list", help="list queued, applying and failed saves")
     list_parser.add_argument("--limit", type=int, default=50, help="most saves to list, at most 50")
@@ -3002,7 +3007,11 @@ def _intake_main(argv: list[str]) -> int:
     from .cli_ops import OpError
     from .vault import resolve_vault
 
-    root = Path(args.vault).expanduser().resolve() if args.vault else resolve_vault()
+    try:
+        root = Path(args.vault).expanduser().resolve() if args.vault else resolve_vault()
+    except RuntimeError as e:
+        print(f"evermatter intake: {e}", file=sys.stderr)
+        return 1
     try:
         if args.command == "list":
             result = write_intake.read(root, limit=args.limit, continuation=args.continuation)
@@ -5734,6 +5743,18 @@ def _media_replicas_main(argv: list[str]) -> int:
     return 0
 
 
+def _cell_backup_main(argv: list[str]) -> int:
+    from .cell_backup import backup_main
+
+    return backup_main(argv)
+
+
+def _cell_restore_main(argv: list[str]) -> int:
+    from .cell_backup import restore_main
+
+    return restore_main(argv)
+
+
 def _cell_media_census_main(argv: list[str]) -> int:
     # It reads one file, so it loads no CLI, server framework or native runtime.
     from .cell_media_census import main as census_main
@@ -5804,6 +5825,8 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "cell-import": _cell_import_main,
     "cell-export": _cell_export_main,
     "cell-init": _cell_init_main,
+    "cell-backup": _cell_backup_main,
+    "cell-restore": _cell_restore_main,
     "media-replicas": _media_replicas_main,
     "cell-media-census": _cell_media_census_main,
     "cell-media-storage": _cell_media_storage_main,
@@ -5824,6 +5847,8 @@ _WITHOUT_CLI_LOG: frozenset[str] = frozenset(
         "cell-import",
         "cell-export",
         "cell-init",
+        "cell-backup",
+        "cell-restore",
         "cell-media-census",
         "cell-media-storage",
         "cell-media-manifest",

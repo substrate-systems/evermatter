@@ -68,7 +68,7 @@ These tasks stay open until their named live evidence exists.
   - on the K3s Live job, an opening's credential execs in its cell, and is denied in another cell, on pod creation and on RBAC; a shell that it opened ends when the reaper restarts the pod, within the hour of the namespace's last opening; changing or deleting the binding by hand is refused, deleting its scratch namespace during a live opening completes, shortening its TTL ends it on the reaper's next pass, a reaper stopped between its two calls still restarts the pods on its next pass, the reaper's credential can neither change a binding nor read a Secret, and with the reaper scaled to zero the overdue-binding check alerts; an export opening that names only a scratch namespace leaves the live cell running;
   - a credential from an earlier opening is denied during a later one;
   - a certificate request for a year yields a certificate of at most one hour;
-  - the restore rehearsal, a `workflow_dispatch` mode, passes on the narrowed role;
+  - the `operator-restore-abort` rehearsal passed on disposable K3s with the narrowed role;
   - a live rehearsal opening on a scratch namespace, with the operator present, ends within the hour.
 
 ## 5. Tenant lock

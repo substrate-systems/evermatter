@@ -616,8 +616,10 @@ class FreshnessSnapshot:
         | None = None,
         stale_recall_scopes: frozenset[str] = frozenset(),
         pending: Any | None = None,
+        bound_wait: bool = False,
     ) -> None:
         self._root = vault_root
+        self._bound_wait = bound_wait
         self._require_live_recall = require_live_recall
         self._timings = timings
         # Exact pending custody this request may serve from. It is part of the
@@ -670,7 +672,8 @@ class FreshnessSnapshot:
 
             return read.scope_triple(self._root, scope)
         live = (
-            None if find_corpus.store_serves(self._root) else freshness.triple(self._root, scope)
+            None if find_corpus.store_serves(self._root)
+            else freshness.triple(self._root, scope, bound_wait=self._bound_wait)
         )
         return live if live is not None else _walk_freshness_key(_corpus_walk(self._root, scope))
 
@@ -2761,11 +2764,14 @@ def find(
         complete = False
         if plan.unit_count >= limit:
             try:
-                metadata = _managed_page_metadata(
-                    vault_root, represented, scope="vault",
-                    freshness_key=snapshot.for_scope("vault"), pending=pending,
-                    include_structure=True, type_basis=type_basis,
-                )
+                # An optional read: a deadline here withdraws the proof, not the search. The stage carries
+                # the name of the `semantic_units_candidate_window` degradation that the cut causes.
+                with _optional_lane("semantic_units_candidate_window"):
+                    metadata = _managed_page_metadata(
+                        vault_root, represented, scope="vault",
+                        freshness_key=snapshot.for_scope("vault"), pending=pending,
+                        include_structure=True, type_basis=type_basis,
+                    )
                 # Complete structural units bound matches before prose, query
                 # filtering and deduplication, including page-only parents.
                 complete = all(
@@ -4176,9 +4182,7 @@ def _search_semantic_units_ending_at_deadline(vault_root: Path, query: str, **kw
     try:
         return lexstore.search_semantic_units(vault_root, query, **kwargs)
     except lexstore.CatalogUnavailable as unavailable:
-        if lexstore.stopped_in_search(unavailable.readiness):
-            request_budget.note_truncated("semantic_units")
-        _raise_catalog_outcome(unavailable.readiness)
+        _raise_catalog_outcome(unavailable.readiness, "semantic_units")
 
 
 def _find_semantic_units(
@@ -5343,14 +5347,19 @@ def reading_within_budget() -> Iterator[None]:
         yield
 
 
-def _raise_catalog_outcome(readiness: object) -> NoReturn:
+def _raise_catalog_outcome(readiness: object, stage: str = "search") -> NoReturn:
+    """End the call on a catalogue read that gave no complete answer.
+
+    A deadline stop ends it with the retry refusal, and the budget names `stage`, the needed read that
+    stopped. Any other incomplete status is the warming outcome.
+    """
     outcome = str(getattr(readiness, "status", "stale"))
     from . import lexstore
 
     # Only a search's own scope ends in the deadline refusal; another caller that stops at the budget
     # keeps the status it had.
     if lexstore.stopped_in_search(readiness):
-        raise _deadline_refusal("catalog_outcome", "search")
+        raise _deadline_refusal("catalog_outcome", stage)
     # Closed `CatalogReadiness` statuses that index warm-up does not resolve.
     public_status = (
         "temporarily_unavailable"
@@ -7700,7 +7709,8 @@ def _find_semantic(
             shadow=(pending.shadow if pending is not None and not pending.empty else None),
         )
     except lexstore.CatalogUnavailable as error:
-        _raise_catalog_outcome(error.readiness)
+        # `collect_candidates` lets only its ranking query's refusal out, so a deadline stop names that lane.
+        _raise_catalog_outcome(error.readiness, "bm25")
 
     if not bundle.had_rankings:
         # Both rankers failed or produced nothing. Degrade to keyword.
@@ -8579,10 +8589,12 @@ def _find_outside_kb(
                 admitted_paths=admitted_paths,
             )
             if not catalog_result.readiness.complete:
-                if managed:
-                    if lexstore.stopped_in_search(catalog_result.readiness):
-                        # The widening is optional: the search answers without it and its budget says so.
-                        request_budget.note_truncated(_OUTSIDE_KB_STAGE)
+                stopped = lexstore.stopped_in_search(catalog_result.readiness)
+                if stopped:
+                    # The widening is optional for every reader: the search answers without it and its
+                    # budget says so.
+                    request_budget.note_truncated(_OUTSIDE_KB_STAGE)
+                if managed or stopped:
                     _mark_source(timings, stage_name, find_types.SOURCE_DECLINED)
                     return []
                 _raise_catalog_outcome(catalog_result.readiness)
@@ -9020,11 +9032,9 @@ def _keyword_match_paths(
             k=persistent_k,
             allowed_paths=allowed_paths,
         )
-        if lexstore.stopped_in_search(catalog_result.readiness):
-            # The search ends with a retry (`_raise_catalog_outcome`), and its budget names the lane.
-            request_budget.note_truncated("keyword")
         if not catalog_result.readiness.complete:
-            _raise_catalog_outcome(catalog_result.readiness)
+            # A deadline stop ends the search with a retry, and its budget names this lane.
+            _raise_catalog_outcome(catalog_result.readiness, "keyword")
         return _merged(list(catalog_result.value or []))
     try:
         indexed = lexstore.search_substring(
@@ -9040,8 +9050,7 @@ def _keyword_match_paths(
         # The older path's query stopped at the deadline: the same retry and stage as the maintained branch.
         if not lexstore.stopped_in_search(unavailable.readiness):
             raise
-        request_budget.note_truncated("keyword")
-        _raise_catalog_outcome(unavailable.readiness)
+        _raise_catalog_outcome(unavailable.readiness, "keyword")
     if indexed is not None:
         return _merged(indexed)
     if lexstore.backend() != "python":
@@ -9232,6 +9241,7 @@ _INBOUND_INDEX_REBUILDS: set[Path] = set()
 _TOMBSTONE_PROOF_REBUILDS: set[Path] = set()
 #: Vaults with a background corpus warm running for a Records query's link index; same lock as above.
 _LINK_INDEX_WARMS: set[Path] = set()
+_STORE_CORPUS_WARMS: set[Path] = set()
 
 
 def _follower_wait_seconds(*, allow_fallback: bool) -> float:
@@ -9360,6 +9370,22 @@ def schedule_link_index_warm(vault_root: Path) -> bool:
     )
 
 
+def schedule_store_corpus_warm(vault_root: Path, *, stop: threading.Event) -> bool:
+    """Coalesce a store's startup and cold-save requests on one background builder."""
+    from . import semantic_contract
+
+    if stop.is_set() or not semantic_contract.corpus_context_cache_enabled():
+        return False
+    return _schedule_resolver_warm(
+        vault_root,
+        _STORE_CORPUS_WARMS,
+        semantic_contract.publish_store_corpus,
+        "exomem-store-corpus-warm",
+        stop=stop,
+        optional=False,
+    )
+
+
 def _schedule_resolver_warm(
     root: Path,
     inflight: set[Path],
@@ -9367,12 +9393,13 @@ def _schedule_resolver_warm(
     thread_name: str,
     *,
     stop: threading.Event | None = None,
+    optional: bool = True,
 ) -> bool:
     """Run `build(root)` once on a daemon thread, unless one already runs in `inflight`.
 
     Returns whether a build now runs for `root`.
     """
-    if os.environ.get("EXOMEM_DISABLE_RESOLVER_WARM"):
+    if optional and os.environ.get("EXOMEM_DISABLE_RESOLVER_WARM"):
         return False
     key = Path(root)
     with _RECALL_REBUILD_LOCK:
@@ -9424,6 +9451,7 @@ def await_recall_resolver_warm(timeout: float = 30.0) -> bool:
                 or _QUERY_RESOLVER_REBUILDS
                 or _INBOUND_INDEX_REBUILDS
                 or _LINK_INDEX_WARMS
+                or _STORE_CORPUS_WARMS
             ):
                 return True
         if time.monotonic() >= deadline:
@@ -9437,7 +9465,7 @@ def _evict_resolver(root: Path) -> None:
 
 
 def _get_query_resolver(
-    vault_root: Path, freshness: tuple | None = None, *, require_checkpoint: bool = False,
+    vault_root: Path, freshness: tuple | None = None, *, require_checkpoint: bool = False, bound_wait: bool = False,
 ):
     """Per-process WikilinkResolver cache, invalidated when the vault changes.
 
@@ -9464,14 +9492,15 @@ def _get_query_resolver(
     # keyed at R1 that listed the pages of R1+1 would show a reader still pinned at R1 a page it cannot see.
     with store_read.request_snapshot(root):
         if freshness is None:
-            freshness = FreshnessSnapshot(root).vault()
-        checkpoint = freshness_module.consumer_checkpoint(root, "vault")
+            snapshot = FreshnessSnapshot(root, bound_wait=True) if bound_wait else FreshnessSnapshot(root)
+            freshness = snapshot.vault()
+        checkpoint = freshness_module.consumer_checkpoint(root, "vault", bound_wait=bound_wait)
         if checkpoint.triple != freshness:
             checkpoint = None
         cached = _RESOLVER_CACHE.get(root)
         if not require_checkpoint and cached and cached[0] == freshness:
             return cached[1]
-        with _RESOLVER_LOCK:
+        with request_budget.locked(_RESOLVER_LOCK) if bound_wait else _RESOLVER_LOCK:
             cached = _RESOLVER_CACHE.get(root)
             if require_checkpoint and checkpoint is None:
                 return None
@@ -9558,7 +9587,7 @@ def borrow_preview_resolver(vault_root: Path):
     return None
 
 
-def shared_resolver(vault_root: Path):
+def shared_resolver(vault_root: Path, *, bound_wait: bool = False):
     """The process-shared, freshness-checked WikilinkResolver — for WRITERS.
 
     The same instance the graph lane uses (`_get_query_resolver`), exposed
@@ -9575,8 +9604,10 @@ def shared_resolver(vault_root: Path):
     - A FAILED write must purge its pending registration via
       `on_resolver_files_changed(vault_root, [rel + ".md"], [])` — the file
       never landed, so the disk re-read drops the phantom entry.
+
+    A request that only resolves a title can opt into bounded waits.
     """
-    return _get_query_resolver(vault_root)
+    return _get_query_resolver(vault_root, bound_wait=bound_wait)
 
 
 @call_spans.timed("resolver.acquire")
@@ -10258,8 +10289,10 @@ def on_store_commit(
     commit names. A store reader builds the resolver from the store's page rows that the live access
     policy indexes, so a resident resolver at ``before`` with this policy, patched by the indexed
     part of the delta, holds the maps of a build at ``after``. The corpus context moves the same way,
-    by the pages that the commit names (``semantic_contract.advance_corpus_for_store_commit``). Any
-    other resident state stays as it is, and its next reader rebuilds or reconciles it.
+    by the pages that the commit names (``semantic_contract.advance_corpus_for_store_commit``), or
+    on the S1 arm by the pages that the store's audit log names since the context's point
+    (``semantic_contract.advance_corpus_to_audit_point``). Any other resident state stays as it is,
+    and its next reader rebuilds or reconciles it.
     """
     root = Path(vault_root)
     try:
@@ -10268,8 +10301,14 @@ def on_store_commit(
         log.debug("recall resolver left behind by a store commit", exc_info=True)
     try:
         from . import semantic_contract
+        from .collection_store import runtime
 
-        semantic_contract.advance_corpus_for_store_commit(root, before[1], after[1], list(paths))
+        if not runtime.worker_writes_enabled():
+            semantic_contract.advance_corpus_for_store_commit(
+                root, before[1], after[1], list(paths)
+            )
+        elif not semantic_contract.advance_corpus_to_audit_point(root):
+            runtime.request_corpus_warm(root)
     except Exception:  # noqa: BLE001 - the commit has landed; a context left behind is reconciled by its next reader.
         log.debug("corpus context left behind by a store commit", exc_info=True)
 

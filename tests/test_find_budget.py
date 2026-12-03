@@ -302,6 +302,41 @@ def test_a_mixed_search_whose_widening_ranking_read_is_cut_names_the_widening(
     assert budget.truncated == [find_module._OUTSIDE_KB_STAGE]
 
 
+@library_scope()
+def test_a_mixed_search_whose_unit_window_proof_is_cut_names_that_proof(
+    vault: Path, warm_managed_cell, bind_budget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mixed search proves its unit candidate window with one structure read of the pages it kept. The
+    deadline there only withdraws the proof: the search answers and says the window is unproven. Its budget
+    named `search`, as if a needed read had ended the call, though the call did not end."""
+    notes = vault / "Knowledge Base" / "Notes"
+    notes.mkdir(parents=True, exist_ok=True)
+    for name, units in (("dominant", 170), ("trailing", 1)):
+        body = "\n".join(f"- [config] windowproofmarker reading {index} ^reading-{index}" for index in range(units))
+        (notes / f"{name}.md").write_text(
+            f"---\ntype: insight\nupdated: 2026-07-16\n---\n\n# {name}\n\n{body}\n", encoding="utf-8"
+        )
+    warm_managed_cell(vault)
+    search = {
+        "query": "windowproofmarker", "mode": "keyword", "scope": "kb-only", "graph": False,
+        "result_level": "mixed", "limit": 4,
+    }
+    budget = bind_budget(3600.0)
+    read = lexstore.eligibility_metadata_result
+
+    def at_the_deadline(vault_root, paths, *, scope, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        if kwargs.get("include_structure"):  # the window proof's read
+            budget.deadline = time.monotonic()
+        return read(vault_root, paths, scope=scope, **kwargs)
+
+    monkeypatch.setattr(lexstore, "eligibility_metadata_result", at_the_deadline)
+    cut = commands.op_find(vault, **search)
+
+    assert cut["hits"]
+    assert "semantic_units_candidate_window" in cut.get("degraded", [])
+    assert budget.truncated == ["semantic_units_candidate_window"]
+
+
 def test_a_warm_reranker_runs_inside_the_same_budget(
     vault: Path, bind_budget, reversing_reranker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -404,6 +439,80 @@ def test_the_deep_pack_truncates_at_the_deadline(
     assert result["budget"]["truncated"] == ["pack"]
 
 
+def test_a_deep_pack_that_expires_on_its_last_parent_keeps_the_parent(
+    vault: Path, bind_budget, budget_free, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    full = _pack(commands.op_find(vault, query=QUERY, pack=True, limit=1))
+    assert len(full["packed_paths"]) == 1
+    budget = bind_budget(3600.0)
+    clock = [budget.deadline - 90.0]
+    original = context_pack_module._load_parent_snapshot
+
+    def load_then_expire(*args, **kwargs):
+        snapshot = original(*args, **kwargs)
+        clock[0] = budget.deadline
+        return snapshot
+
+    monkeypatch.setattr(context_pack_module, "_load_parent_snapshot", load_then_expire)
+    monkeypatch.setattr(context_pack_module, "_monotonic", lambda: clock[0])
+
+    result = commands.op_find(vault, query=QUERY, pack=True, limit=1)
+
+    assert result["pack"]["packed_paths"] == full["packed_paths"]
+    assert result["budget"]["truncated"] == ["pack"]
+    assert result["pack"]["truncation"].count(context_pack_module.DEADLINE_TRUNCATION) == 1
+    assert result["pack"]["claims"] == {}
+    assert result["pack"]["neighborhood"] == []
+
+
+def test_a_deep_pack_keeps_only_the_claim_completed_at_the_deadline(
+    vault: Path, bind_budget, budget_free, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    full = _pack(commands.op_find(vault, query=QUERY, pack=True, limit=5))
+    assert len(full["claims"]) >= 2
+    budget = bind_budget(3600.0)
+    clock = [budget.deadline - 90.0]
+    extract = context_pack_module._extract_claims
+
+    def extract_then_expire(page, **kwargs):
+        assert clock[0] < budget.deadline, "a new claim started after the deadline"
+        claims = extract(page, **kwargs)
+        clock[0] = budget.deadline
+        return claims
+
+    monkeypatch.setattr(context_pack_module, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(context_pack_module, "_extract_claims", extract_then_expire)
+
+    result = commands.op_find(vault, query=QUERY, pack=True, limit=5)
+
+    assert result["pack"]["packed_paths"] == full["packed_paths"]
+    assert list(result["pack"]["claims"].items()) == list(full["claims"].items())[:1]
+    assert result["budget"]["truncated"] == ["pack"]
+
+
+def test_a_deep_pack_that_expires_at_tension_keeps_earlier_claims(
+    vault: Path, bind_budget, budget_free, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    full = _pack(commands.op_find(vault, query=QUERY, pack=True, limit=5))
+    budget = bind_budget(3600.0)
+    clock = [budget.deadline - 90.0]
+
+    def finish_without_pairs(*args, **kwargs):
+        clock[0] = budget.deadline
+        return {}, set()
+
+    monkeypatch.setattr(context_pack_module, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        context_pack_module.corpus_aware, "pairwise_best_cosine_from_sidecar", finish_without_pairs,
+    )
+
+    result = commands.op_find(vault, query=QUERY, pack=True, limit=5)
+
+    assert clock[0] == budget.deadline
+    assert result["pack"]["claims"] == full["claims"]
+    assert result["budget"]["truncated"] == ["pack"]
+
+
 def test_a_call_that_fits_the_budget_is_unchanged(
     vault: Path, bind_budget, budget_free, reversing_reranker
 ) -> None:
@@ -423,6 +532,7 @@ def test_a_call_that_fits_the_budget_is_unchanged(
     assert set(budgeted) == set(unbudgeted)
     assert "budget" not in budgeted
     assert _paths(budgeted) == _paths(unbudgeted)
+    assert _pack(budgeted) == _pack(unbudgeted)
 
 
 def test_a_tight_budget_with_nothing_to_skip_carries_no_budget_key(

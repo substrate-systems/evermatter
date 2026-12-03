@@ -2660,8 +2660,12 @@ def _map_request_max_chars(overhead: int) -> int:
 def _map_item_parts(item: dict) -> tuple[str, str]:
     """The prose and the ref of one map or turn slice item."""
     text = str(item.get("title") or "")
+    if item.get("collection_profile") == "planning":
+        text = f"Planning collection: {text}"
     if item.get("description"):
         text += f" — {item['description']}"
+    if item.get("collection_read_tool"):
+        text += f"; read current items with {item['collection_read_tool']} when relevant"
     state = item.get("state")
     if isinstance(state, dict) and state.get("statement"):
         text += f"; state: {state['statement']}"
@@ -2857,8 +2861,12 @@ def _task_link_line(item: dict, carried_ref: str) -> str:
         + (f": {link['why']}" if link.get("why") else "")
         for link in links
     )
-    omitted = item.get("links_omitted")
-    more = f" (+{omitted} more)" if type(omitted) is int and omitted > 0 else ""
+    omitted = item.get("links_omitted") if type(item.get("links_omitted")) is int else 0
+    # A truncated lead has more connections than the graph read, so its count is a floor.
+    if item.get("links_truncated") is True:
+        more = f" (+{omitted} or more)" if omitted > 0 else " (more not read)"
+    else:
+        more = f" (+{omitted} more)" if omitted > 0 else ""
     origin = f" from [{carried_ref}]" if carried_ref else ""
     # Collapsed like `_packet_line`: no field can end this line early and start another.
     return "  " + " ".join(f"links{origin}: {listed}{more}".split())
