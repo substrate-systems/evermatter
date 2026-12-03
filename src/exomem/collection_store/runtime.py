@@ -2014,9 +2014,12 @@ class StoreServer:
                             raise connection.release_changed(kept_changing) from None
                         raise
                     except OpError as error:
-                        # The lifetime ends such a try as `QUERY_TIMEOUT` (the query's own bound) or as `QUERY_BUSY`
-                        # (no slot for the next try) at the same instant: the collection kept changing under it.
-                        if moved and error.code in ("QUERY_TIMEOUT", "QUERY_BUSY") and time.monotonic() >= until:
+                        # The lifetime ends such a try as `QUERY_TIMEOUT` (the query's own
+                        # bound), `QUERY_BUSY` (no slot for the next try) or
+                        # `COLLECTION_STORE_BUSY` (no lease lock for it) at the same instant:
+                        # the collection kept changing under it.
+                        ended = ("QUERY_TIMEOUT", "QUERY_BUSY", "COLLECTION_STORE_BUSY")
+                        if moved and error.code in ended and time.monotonic() >= until:
                             raise connection.release_changed(kept_changing) from None
                         raise
                 fields["served"] = int(not exits)
