@@ -49,6 +49,7 @@ from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import CID, manifest_path, manifest_text
 from test_media_store import selected_store as selected_store
 from test_typed_history_generations import previous_release
+from test_write_intake import _queue_listing
 
 from exomem import __main__ as cli
 from exomem import (
@@ -4204,7 +4205,7 @@ def test_an_undeclared_value_for_a_store_collection_named_by_title_is_refused_wh
             assert refused.value.code == "SCHEMA_ENUM"
             assert refused.value.message.endswith('allowed: "open", "closed"')
             assert refused.value.details["field"] == "status"
-            assert write_intake.read(service.root)["items"] == []
+            assert _queue_listing(service.root) == []
     finally:
         write_intake.stop(service.root)
     assert titles(service.root, CID) == ["Canonical"]
@@ -4283,8 +4284,7 @@ def test_busy_public_adds_refuse_undeclared_values_without_queueing(service, mon
                     "item": {"title": "A new release", "kind": "outcome", "status": "resolved",
                              "commitment": "committed", "horizon": "week"},
                 }, raise_on_error=False)
-                queue = write_intake.read(service.root)["items"]
-                assert queue == []
+                assert _queue_listing(service.root) == []
                 for reply, code in ((record, "SCHEMA_ENUM"), (plan, "INVALID_PLAN")):
                     error = reply.structured_content["error"]
                     assert error["code"] == code
@@ -4294,7 +4294,7 @@ def test_busy_public_adds_refuse_undeclared_values_without_queueing(service, mon
                     "collection": INCIDENT_LOG, "why": "record an incident",
                     "item": {"title": "An open incident", "status": "open"},
                 }, raise_on_error=False)
-                (queued,) = write_intake.read(service.root)["items"]
+                (queued,) = _queue_listing(service.root)
                 assert queued["ref"] == control.structured_content["queued_write"]["ref"]
 
     try:
@@ -4359,7 +4359,7 @@ def test_a_planning_status_for_a_store_collection_is_refused_while_the_store_is_
                 message = refusal.value.message
                 status_refused = message.startswith("status must be one of: candidate, planned")
                 assert status_refused == (refused == "INVALID_PLAN")
-                assert write_intake.read(root)["items"] == []
+                assert _queue_listing(root) == []
             else:
                 assert save()["state"] == "queued"
     finally:
@@ -4389,7 +4389,7 @@ def test_an_area_update_that_deletes_a_field_it_lacks_is_refused_for_its_value_w
                     expected_item_version=row["item_version"], changes={"parent": None, "effort": "medium"},
                     why="size the platform")
             assert refused.value.code == "SCHEMA_ENUM"
-            assert write_intake.read(root)["items"] == []
+            assert _queue_listing(root) == []
     finally:
         write_intake.stop(root)
 
@@ -4492,7 +4492,7 @@ def test_a_busy_planning_save_gets_the_refusal_that_the_same_save_gets_directly(
                     command, root, implicit_idempotency_scope="principal:session-b", **save)
             except OpError as refused:
                 busy = (refused.code, refused.message)
-                assert write_intake.read(root)["items"] == []
+                assert _queue_listing(root) == []
             else:
                 busy = None
         assert (busy is not None) == at_once
@@ -4529,7 +4529,7 @@ def test_a_busy_plan_add_does_not_disclose_values_on_a_disabled_summary_route(se
                 receipt = writer_lease.invoke_command(command, root, implicit_idempotency_scope="principal:session-b", **save)
             except OpError as refused:
                 assert (refused.code, refused.message) == (direct.value.code, direct.value.message)
-                assert write_intake.read(root)["items"] == []
+                assert _queue_listing(root) == []
             else:
                 assert receipt["state"] == "queued"
                 queued_ref = receipt["queued_write"]["ref"]

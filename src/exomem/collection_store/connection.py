@@ -546,6 +546,10 @@ class SnapshotHandle:
         self.import_proofs = MappingProxyType(live.import_proofs)
         self.import_blocked = MappingProxyType(live.import_blocked)
         self.import_telemetry = MappingProxyType(live.import_telemetry)
+        # The writer's row-id head maps as this reader opens (``row_binding``). A map at this
+        # snapshot's generation is reused; one built here stays this reader's, so the store
+        # thread's own maps are never written off that thread.
+        self.row_heads = dict(live.row_heads)
         # Read before this reader's first store read, so a record either names a member the store
         # snapshot has not checkpointed past or is dropped (``derived_rows.member_progress``).
         # None, unread or unreadable, is a status's unknown, never an absent member.
