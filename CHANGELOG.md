@@ -5,6 +5,53 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.223.0](https://github.com/substrate-systems/evermatter/compare/v0.222.0...v0.223.0) (2026-12-03)
+
+
+### What's new
+
+- **Links between notes now say how they relate**
+
+  Your assistant now names how two notes or people relate instead of saving a bare link\, keeps a loose link in the text\, and records relations you mention in passing\, like who is married to whom\.
+
+- **More photos have searchable dates**
+
+  Date search can use more photo timestamps and shows when an undated picture matches by the day it was saved\.
+
+- **Use your backup settings for updates**
+
+  Unattended updates can use the backup settings you provide when you start them\.
+
+- **Limited connectors save again**
+
+  A connector that you limited to part of your memory now saves new notes again\, even when your memory holds a summary that the connector may not see\.
+
+- **Observations keep working on a page**
+
+  Adding an observation to a page that your assistant has already tidied no longer gets refused\, and a save that was refused now reports the real reason instead of an unknown outcome\.
+
+
+### Features
+
+* **cloud:** let selected cells run face search ([#3649](https://github.com/substrate-systems/evermatter/issues/3649)) ([1df0638](https://github.com/substrate-systems/evermatter/commit/1df06388c8fcf807da94c3c9bc3ed96156e43804))
+* **media:** search more photos by capture or saved day ([#3648](https://github.com/substrate-systems/evermatter/issues/3648)) ([96a5204](https://github.com/substrate-systems/evermatter/commit/96a520482b785fb3454f6e49ec399d4cbc63f8bf))
+* **relations:** name every authored relation; weak relations take a reviewed preview ([#3507](https://github.com/substrate-systems/evermatter/issues/3507)) ([6161007](https://github.com/substrate-systems/evermatter/commit/6161007265038857d40e228521fd36cb9200b8bb))
+
+
+### Bug Fixes
+
+* **governance:** restricted saves no longer fail on a hidden summary ([#3638](https://github.com/substrate-systems/evermatter/issues/3638)) ([3ea68d4](https://github.com/substrate-systems/evermatter/commit/3ea68d42c1b47524d5033b637c08e77d905b2933))
+* keep observations working after anchoring and report a refusal that follows a slow attempt ([#3596](https://github.com/substrate-systems/evermatter/issues/3596)) ([216a16e](https://github.com/substrate-systems/evermatter/commit/216a16ecd6ff3b6f432ab664b2d149e2a82d5d49))
+* skip identity lookup on pages without an owner mark ([#3652](https://github.com/substrate-systems/evermatter/issues/3652)) ([ee6f502](https://github.com/substrate-systems/evermatter/commit/ee6f502100a2d27725d2e716b324d33ba8756f85))
+* **upgrade:** accept backup settings from the invoking shell ([#3633](https://github.com/substrate-systems/evermatter/issues/3633)) ([f988a39](https://github.com/substrate-systems/evermatter/commit/f988a39c8df83a926effb5185b70f5a869bc279a))
+
+
+### Performance
+
+* list backup locks by prefix in parallel ([#3645](https://github.com/substrate-systems/evermatter/issues/3645)) ([802ee5b](https://github.com/substrate-systems/evermatter/commit/802ee5b73d4c84b78389475fc4790f8bb3466786))
+* **store:** move save filtering and corpus rebuilds off the store thread ([#3636](https://github.com/substrate-systems/evermatter/issues/3636)) ([26dc48c](https://github.com/substrate-systems/evermatter/commit/26dc48c7c02d4e51c97a9751bd4be688c7ff5862))
+
+
 ## [0.222.0](https://github.com/substrate-systems/evermatter/compare/v0.221.1...v0.222.0) (2026-12-03)
 
 
