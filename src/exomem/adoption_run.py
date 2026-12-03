@@ -1219,7 +1219,7 @@ def _resolve_classification(
             "to leave the files unclassified. Registering a new kind in _Schema/source-taxonomy.yaml changes the "
             "person's vocabulary: do it only after they confirm",
         )
-    if kind.key in source_taxonomy.UNCHOSEN_KINDS or kind.key == source_taxonomy.EPISODE_KIND:
+    if kind.key in source_taxonomy.UNCHOSEN_KINDS or kind.reserved_path:
         raise AdoptionRunError(
             "SOURCE_KIND_NOT_ALLOWED",
             f"source_kind {kind.key!r} records no choice or is reserved; name what the files are",

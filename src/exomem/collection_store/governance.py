@@ -66,9 +66,12 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
-def manifest_metadata(text: str, *, vault_root: Path | None = None) -> str:
+def manifest_metadata(
+    text: str, *, vault_root: Path | None = None, carried: Iterable[object] = ()
+) -> str:
     """The manifest's governance metadata. A `vault_root` also checks the declared `sensitivity` floor against
-    the registry; stored manifests are read without it, because the registry may have retired a class since."""
+    the registry; stored manifests are read without it, because the registry may have retired a class since.
+    `carried` is the floor of the version a revision replaces: it keeps a retired class of it and adds none."""
     data, _, _ = vault.parse_frontmatter(text, strict=True)
     if not isinstance(data, dict):
         raise ValueError("canonical manifest metadata is invalid")
@@ -83,7 +86,7 @@ def manifest_metadata(text: str, *, vault_root: Path | None = None) -> str:
     }
     if vault_root is not None and data.get(SENSITIVITY):
         try:
-            sensitivity_classes.validated(vault_root, data[SENSITIVITY])
+            sensitivity_classes.validated(vault_root, data[SENSITIVITY], carried)
         except sensitivity_classes.SensitivityError as error:
             raise collections.CollectionError(error.code, error.reason) from error
     return _json(_with_sensitivity(metadata, data.get(SENSITIVITY) or []))
@@ -105,12 +108,17 @@ def row_metadata(schema: collections.ItemSchema, values: Mapping[str, Any], meta
                                     "classes": sorted({str(value).lower() for value in classes})}, sensitivity))
 
 
-def require_registered(vault_root: Path, schema: collections.ItemSchema, values: Mapping[str, Any]) -> None:
+def require_registered(
+    vault_root: Path, schema: collections.ItemSchema, values: Mapping[str, Any],
+    before: Mapping[str, Any] | None = None,
+) -> None:
     """Refuse a row that names a `sensitivity` class the registry does not hold. A revision does not call this:
-    a stored row keeps a class that the registry has since retired."""
+    a stored row keeps a class that the registry has since retired. An update passes the stored row as `before`,
+    so it keeps a deprecated class the row already carries and cannot add one."""
     if own := _own_classes(schema, values):
         try:
-            sensitivity_classes.validated(vault_root, own)
+            sensitivity_classes.validated(
+                vault_root, own, _own_classes(schema, before) if before is not None else ())
         except sensitivity_classes.SensitivityError as error:
             raise collections.CollectionError(error.code, error.reason) from error
 
