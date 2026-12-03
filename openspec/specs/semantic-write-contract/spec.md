@@ -393,12 +393,14 @@ outbound connectivity signal, an explicit reviewed-none decision bound to the pa
 empty governed corpus.
 
 A relation qualifies as a **typed edge** only when it is authored or explicitly
-reviewer-accepted, its target resolves unambiguously to an eligible governed page at
-evaluation time, its canonical registry entry is active and scope-valid, is not marked `generic: true`, its registry
-family is not `link`, `citation`, `derivation`, `evidence`, `mention`, `observation`, or
-`provenance`, and either (a) its origin is `markdown_relation`, `semantic_relation`, or
-`semantic_block`, or (b) its origin is `frontmatter` and its registered family is exactly
-`supersession`. The sole inactive-target exception is a canonical supersession edge to the
+reviewer-accepted and its target resolves unambiguously at evaluation time. The target SHALL
+be an eligible governed page or a collection manifest that qualifies under
+"A collection's manifest page is a target only for a relation that names collections" below.
+The canonical registry entry SHALL be active and scope-valid, SHALL NOT be marked
+`generic: true`, and its family SHALL NOT be `link`, `citation`, `derivation`, `evidence`, `mention`, `observation`, or
+`provenance`. Its origin SHALL be `markdown_relation`, `semantic_relation`, or `semantic_block`.
+An origin of `frontmatter` SHALL also qualify when its registered family is exactly `supersession`.
+The sole inactive-target exception is a canonical supersession edge to the
 exact governed predecessor now marked `superseded` whose `superseded_by` resolves back to
 the active successor.
 
@@ -1303,3 +1305,29 @@ keep its checks.
 - **WHEN** a write to an active compiled page that needs a review carries `reviewed_none` with a
   hash that does not match the validated transition
 - **THEN** it refuses with `LIFECYCLE_TRANSITION_REVIEW_MISMATCH`
+
+### Requirement: A collection's manifest page is a target only for a relation that names collections
+
+A typed relation edge to a live collection manifest page SHALL qualify when the relation's effective object endpoints, its own or inherited, name `role:collection`, and SHALL stay `ineligible_target` for any other relation.
+The check SHALL read the relation's declared endpoints and the target's note-type role, and SHALL NOT compare a relation key.
+
+#### Scenario: recorded_in to a manifest qualifies
+- **WHEN** a note adds `- recorded_in [[Records/Car Service/_collection]]` in a file-mode vault and that path is a live manifest
+- **THEN** the graph holds the qualified edge, with no `ineligible_target` reason
+
+#### Scenario: Another relation to a manifest stays ineligible
+- **WHEN** a note adds `- supports [[Records/Car Service/_collection]]`
+- **THEN** the edge is marked `ineligible_target`, as before the change
+
+### Requirement: A manifest page stays outside authoring, and only a typed edge to it connects a page
+
+A manifest page SHALL never be a governed authoring page. A prose link to it SHALL NOT count for the rule that a new page connects to the vault; a qualified `recorded_in` edge to it SHALL count, like any typed relation.
+A manifest the writer cannot see SHALL resolve like an absent page.
+
+#### Scenario: A prose link to a collection does not connect a page
+- **WHEN** a new compiled page's only link is a prose link to a collection's manifest
+- **THEN** the page does not satisfy the connectivity rule, as before the change
+
+#### Scenario: A withheld manifest reads as an absent page
+- **WHEN** a restricted writer adds an edge to a manifest it cannot see
+- **THEN** the write, the menu and the resolver result equal those for a page that does not exist

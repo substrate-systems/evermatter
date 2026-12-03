@@ -74,7 +74,7 @@
         },
         "review": {
           "type": "string",
-          "description": "Writing a profile page needs a preview first: pass its review value."
+          "description": "A profile page or a weak relation needs a preview first: pass its review value."
         },
         "preview": {
           "type": "boolean"
@@ -312,7 +312,7 @@
         },
         "review": {
           "type": "string",
-          "description": "Writing a profile page needs a preview first: pass its review value."
+          "description": "A profile page or a weak relation needs a preview first: pass its review value."
         },
         "preview": {
           "type": "boolean"
@@ -580,7 +580,7 @@
         },
         "review": {
           "type": "string",
-          "description": "Writing a profile page needs a preview first: pass its review value."
+          "description": "A profile page or a weak relation needs a preview first: pass its review value."
         },
         "preview": {
           "type": "boolean"

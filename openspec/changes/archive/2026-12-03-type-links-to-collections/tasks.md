@@ -17,5 +17,5 @@
 ## 4. Proof and delivery
 
 - [x] 4.1 After task 3.1, prove on a real model that an agent that links a page to the collection holding its entries writes `recorded_in` with the manifest path, and that an agent given the refusal menu for a generic edge to a collection retries with `recorded_in`.
-- [ ] 4.2 Say in the release note that the relation census counts edges to collections as note-to-note from this release.
-- [ ] 4.3 Run the strict OpenSpec gate before and after the work, review, merge, release, and archive this change.
+- [x] 4.2 Say in the release note that the relation census counts edges to collections as note-to-note from this release.
+- [x] 4.3 Run the strict OpenSpec gate before and after the work, review, merge, release, and archive this change.

@@ -22,7 +22,6 @@ from exomem import (
     epistemic_graph,
     freshness,
     relation_queue,
-    relation_registry,
 )
 
 LATER = time.time() + 3 * 3600
@@ -97,10 +96,11 @@ def test_shared_source_pair_becomes_a_relation_ref_with_source_path(tmp_path: Pa
     assert route["args"]["ref"] == forward["ref"]
     assert route["args"]["path"] == fx.CAVITATION
     assert route["args"]["expected_fingerprint"] == forward["fingerprint"]
-    # The pair names no relation, so the call needs the agent's choice from the ranked menu or the plain link.
+    # The pair names no relation, so the call needs the agent's choice from the ranked menu, or a dismissal.
     assert "requested_relation" in route["args"]
     assert route["choose"]["options"]
-    assert route["choose"]["plain_link"] == relation_registry.link_relation_key()
+    assert "plain_link" not in route["choose"]
+    assert "dismiss" in route["choose"]["when_none_is_stated"]
     evidence = {item["path"]: item for item in forward["evidence"]}
     assert set(evidence) == {fx.CAVITATION, fx.INLET, fx.SOURCE_ONE}
     assert all(item["sig"] for item in evidence.values())
@@ -397,8 +397,8 @@ def test_a_pair_a_specific_relation_fits_is_offered_with_that_relation_in_its_ch
 def test_a_pair_of_people_is_offered_person_relations_with_no_plain_link_and_a_dismiss_route(
     tmp_path: Path,
 ) -> None:
-    """Two people who share a source take no plain link, and a shared source alone does not
-    state how they relate, so the route says to dismiss when the evidence states none."""
+    """A shared source alone does not state how two people relate, so the route says to dismiss
+    when the evidence states none."""
     vault = fx.build(tmp_path)
     ada = f"{fx.KB}/Notes/Entities/ada-marsh.md"
     bram = f"{fx.KB}/Notes/Entities/bram-wick.md"
@@ -410,7 +410,7 @@ def test_a_pair_of_people_is_offered_person_relations_with_no_plain_link_and_a_d
     pair = _pair(_rows(vault), ada, bram) or _pair(_rows(vault), bram, ada)
     assert pair is not None
     choose = pair["route"]["choose"]
-    assert choose["plain_link"] is None
+    assert "plain_link" not in choose
     assert "friend_of" in [option["key"] for option in choose["options"]]
     assert "dismiss" in choose["when_none_is_stated"]
     assert pair["route"]["args"]["requested_relation"] == "<a key from `choose.options`>"

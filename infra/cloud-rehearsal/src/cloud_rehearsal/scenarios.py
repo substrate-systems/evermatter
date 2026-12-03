@@ -340,12 +340,17 @@ class Context:
     def kubectl(self, *args: str, check: bool = True, input_text: str | None = None):
         plan = self.large_import
         what = f"kubectl {args[0]}"
-        # The large-import stage ends each call at its own limit; every other call keeps the usual one.
-        limit = plan.call_limit(what) if plan is not None else None
+        # Bound mailbox reads, including the volume sampler's last read during teardown.
+        if plan is not None:
+            limit = plan.call_limit(what)
+        elif self.home_import is not None and self.home_import.mailbox_volume_gib is not None and args[0] in ("get", "exec"):
+            limit = 30
+        else:
+            limit = None
         try:
             return self.stack.k3s.kubectl(*args, check=check, input_text=input_text, timeout=limit)
         except subprocess.TimeoutExpired:
-            if limit is None:
+            if plan is None or limit is None:
                 raise
             raise plan.call_timed_out(what, limit) from None
 
