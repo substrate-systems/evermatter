@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import closing
 from dataclasses import dataclass, replace
 from functools import partial
-from itertools import chain, islice
+from itertools import chain, islice, zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -198,6 +198,9 @@ def _pass_release_limit(error: collections.CollectionError) -> None:
 
 
 def _metadata(raw: str) -> dict[str, list[str]]:
+    if not isinstance(raw, str):
+        # A row stored without metadata, such as a held row written outside the store's own path.
+        raise ValueError("canonical subject metadata is missing or invalid")
     data = json.loads(raw)
     if not isinstance(data, dict) or set(data) - {SENSITIVITY} != {"projects", "tags", "classes"}:
         raise ValueError("canonical subject metadata is missing or invalid")
@@ -649,6 +652,14 @@ def subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, ident
 #: The ``items`` columns that a row's subject is built from (`_row_subject`), in its order.
 _ROW_COLUMNS = "row_id,item_key,row_version,payload_hash,view_path,governance_json"
 
+#: The held subject includes the quarantine of corrections to a summary view.
+_HELD_SUBJECT_COLUMNS = (
+    "held_id,view_path,governance_json,governance_hash,quarantined OR "
+    "(kind='view-correction' AND EXISTS (SELECT 1 FROM projection_state p "
+    "WHERE p.collection_id=h.collection_id AND p.kind='summary' AND p.path="
+    "json_extract(CASE WHEN json_valid(h.diagnostics_json) THEN h.diagnostics_json END,'$[0].path')))"
+)
+
 
 def _row_subject(cid: str, contract, row) -> CanonicalSubject:
     """The subject of one row, from its collection's `subject_factory` ``contract`` and its `_ROW_COLUMNS`."""
@@ -837,11 +848,7 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
         return
     # Legacy summary corrections have no persisted floor; canonical source ownership supplies the same held basis.
     with closing(conn.execute(
-        "SELECT held_id,view_path,governance_json,governance_hash,quarantined OR "
-        "(kind='view-correction' AND EXISTS (SELECT 1 FROM projection_state p "
-        "WHERE p.collection_id=h.collection_id AND p.kind='summary' AND p.path="
-        "json_extract(CASE WHEN json_valid(h.diagnostics_json) THEN h.diagnostics_json END,'$[0].path'))) "
-        "FROM held_candidates h "
+        f"SELECT {_HELD_SUBJECT_COLUMNS} FROM held_candidates h "
         "WHERE collection_id=?" + held_filter + " ORDER BY held_id",
         (cid, *held_args),
     )) as cursor:
@@ -851,18 +858,45 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
                            "held-record", raw_metadata, 1, payload, "held", quarantined)
 
 
+def held_release_current(original, fresh, collection_ids, held_ids) -> bool:
+    """Compare held decisions and inspection metadata through the collection and held-id indexes."""
+    from .. import request_budget
+    from ..query_engine.runtime import PROFILES
+
+    remaining = PROFILES["records"]["max_row_visits"]
+    for column, ids in (("collection_id", sorted(collection_ids)), ("held_id", sorted(held_ids))):
+        if not ids:
+            continue
+        # candidate_json decides which retained rows bound the hold, even when its governance hash is unchanged.
+        statement = (  # noqa: S608 - fixed columns and bound keys
+            f"SELECT {_HELD_SUBJECT_COLUMNS},collection_id,candidate_json,diagnostics_json,kind,code,updated_at,"
+            "dependency_json FROM held_candidates h "
+            f"WHERE {column} IN (SELECT value FROM json_each(?)) ORDER BY {column},held_id LIMIT ?"
+        )
+        args = (_json(ids), remaining + 1)
+        request_budget.checkpoint()
+        with closing(original.execute(statement, args)) as before, closing(fresh.execute(statement, args)) as after:
+            for index, (old, new) in enumerate(zip_longest(before, after)):
+                if index % 128 == 0:
+                    request_budget.checkpoint()
+                if old != new or remaining == 0:
+                    return False
+                remaining -= 1
+    return True
+
+
 def _queued_held_subjects(conn, cid, logical_vault_id, record_visits):
     from .. import request_budget
 
     deadline, limit = record_visits
-    # The collection filter has no leading index, so bound the census before filtering.
-    candidates = conn.execute(
-        "SELECT collection_id,held_id FROM held_candidates LIMIT ?",
-        (deadline.remaining_record_visits(limit) + 1,),
-    ).fetchall()
-    deadline.charge_record_visits(len(candidates), limit)
-    ids = sorted(held_id for collection, held_id in candidates if collection == cid)
-    deadline.charge_record_visits(len(ids), limit)
+    # `held_candidates_by_collection` leads with the collection: the census reads only this collection's held rows,
+    # one more than the allowance leaves so that an overrun is charged and refused.
+    ids = [held_id for (held_id,) in conn.execute(
+        "SELECT held_id FROM held_candidates WHERE collection_id=? ORDER BY held_id LIMIT ?",
+        (cid, deadline.remaining_record_visits(limit) + 1),
+    )]
+    deadline.charge_record_visits(len(ids), limit)  # the census rows
+    deadline.charge_record_visits(len(ids), limit)  # and the subjects read from them
     for offset in range(0, len(ids), 128):
         request_budget.checkpoint()
         yield from iter_subjects(conn, cid, logical_vault_id, held_ids=ids[offset:offset + 128])
@@ -871,7 +905,7 @@ def _queued_held_subjects(conn, cid, logical_vault_id, record_visits):
 def _queued_record_visits():
     from ..query_engine import runtime
 
-    if runtime.current_queued_checkpoint() is not None and (deadline := runtime.current_deadline()) is not None:
+    if (deadline := runtime.records_deadline()) is not None:
         return deadline, runtime.PROFILES["records"]["max_row_visits"]
     return None
 
@@ -1429,6 +1463,7 @@ class OperationAuthorization:
         return resolve(self, manifest)
 
     def field_manifest(self, cid):
+        connection.track_release_collection(self.conn, cid)
         row = self.conn.execute(
             "SELECT c.manifest_path,m.manifest_text,m.manifest_hash FROM collections c "
             "JOIN collection_manifests m ON c.collection_id=m.collection_id "
@@ -1565,6 +1600,8 @@ class OperationAuthorization:
         return self._finish_held_decision(decision, targets, session=session, mutation=mutation)
 
     def _base_decision(self, subject, *, session=True, mutation=None):
+        if subject.basis.domain == "held" and isinstance(subject.row_id, str):
+            connection.track_release_held(self.conn, subject.collection_id, subject.row_id)
         if subject.basis.quarantined and not (raw_protection.is_owner(self.who)
                                                and raw_protection.has_unrestricted_access(self.root, self.who)):
             return Decision(0)
@@ -1737,11 +1774,15 @@ class OperationAuthorization:
 
     def uniform_summary_snapshot(self, cid: str) -> str | None:
         """Return the complete summary's snapshot if its release needs no row census."""
+        selection = self._uniform_summary_release(cid)
+        return selection.container if selection is not None else None
+
+    def _uniform_summary_release(self, cid: str) -> _SummaryPolicyRelease | None:
         head = self.summary_manifest(cid)
         if head is not None:
             selection = self._summary_policy_release(cid, head)
             if selection.uniform_rows_complete and all(decision.level >= 6 for _s, decision in selection.held):
-                return selection.container
+                return selection
         return None
 
     def _summary_held_subjects(self, cid, record_visits):
@@ -1815,13 +1856,21 @@ class OperationAuthorization:
         ).fetchone()
         item_type = types.parse_declaration(json.loads(declaration), builtin=bool(builtin)).item_type
         record_visits = _queued_record_visits()
-        held_subjects = self._summary_held_subjects(cid, record_visits)
-        if record_visits is None:
-            held = tuple((subject, self.decision(subject)) for subject in held_subjects)
-        else:
-            held_subjects = tuple(held_subjects)
-            decisions = self._queued_held_decisions(cid, held_subjects, record_visits=record_visits)
-            held = tuple((subject, decisions[subject.basis.identity][0]) for subject in held_subjects)
+        try:
+            held_subjects = self._summary_held_subjects(cid, record_visits)
+            if record_visits is None:
+                held = tuple((subject, self.decision(subject)) for subject in held_subjects)
+            else:
+                held_subjects = tuple(held_subjects)
+                decisions = self._queued_held_decisions(
+                    cid, held_subjects, record_visits=record_visits)
+                held = tuple((subject, decisions[subject.basis.identity][0])
+                             for subject in held_subjects)
+        except collections.CollectionError:
+            raise  # a refusal or a stale release, which is a ValueError too
+        except ValueError:
+            # A held row whose stored metadata cannot be read is refused, as `catalog` refuses one.
+            self.refuse()
         container = tokens.container_hash(cid, generation, audit_head)
         prefix = f"{context_refs.SCHEME}://{item_type}/{cid}/"
         varying, named = self._summary_row_variation(cid, prefix)
@@ -1853,13 +1902,15 @@ class OperationAuthorization:
                 uniform_rows_complete = self.decision(sample).level >= 6
         elif not named and self._released_in_any_scopes(cid, prefix, varying):
             uniform_rows_complete = True
+        connection.track_release_held(self.conn, cid)
         return _SummaryPolicyRelease(manifest, decision, prefix, held, container,
                                      uniform_rows_complete, derived_rows)
 
     def _materialize_summary_release(self, cid, selection, memo):
         from ..query_engine import runtime
 
-        query = runtime.current_deadline() if runtime.current_queued_checkpoint() is not None else None
+        # A summary counts every row it visits, including on the ordinary snapshot route.
+        query = runtime.records_deadline()
         if selection.derived_rows is not None:
             rows = selection.derived_rows
         elif query is None:
@@ -2093,6 +2144,7 @@ class OperationAuthorization:
         A read operation is one SQLite snapshot, so the subject cannot change under it. A mutation
         can edit the manifest, so it reads the subject each time.
         """
+        connection.track_release_collection(self.conn, cid)
         # A non-mutation operation can still run on a connection that writes; its writes move the key.
         memo = (cid, self.conn.total_changes)
         if memo in self.manifest_subjects:
@@ -2199,6 +2251,7 @@ class OperationAuthorization:
                 denied.discard(identity)
             if proved:  # Else it stays dirty, so the next selection decides it again.
                 del dirty[identity]
+        connection.track_release_held(self.conn, cid)
         return state, denied, self.cache.overlay(cid), manifest, manifest_decision
 
     def _subject(self, cid, state, overlay, identity):
@@ -2443,7 +2496,7 @@ class OperationAuthorization:
         summary_release_basis = None
         if detached:
             if self.uniform_summary_snapshot(manifest.collection_id) is None:
-                raise connection.RecordsSnapshotIneligible
+                raise connection.RecordsSnapshotIneligible("uniform_release_unproved", beside=True)
             # Preserve the release conditions of the pinned page. A concurrent append can leave them intact.
             summary_release_basis = self._release_dependency()
         current_manifest, current = self._query_source_metadata(manifest, owners, owner_only=detached)
@@ -2620,7 +2673,9 @@ class OperationAuthorization:
                 or evidence.principal != self.who or evidence.purpose != self.purpose
                 or evidence.store_identity != tuple(sorted(views.store_identity(self.conn).items()))):
             self.refuse()
-        if evidence.handle is not handle._inspection_identity:
+        # Coverage evidence names the writer, so a pass on the store thread accepts what a snapshot beside it sealed.
+        identity = handle.writer_identity if type(evidence) is _CanonicalCoverageEvidence else handle._inspection_identity
+        if evidence.handle is not identity:
             # Only authentic query evidence may retry across a retired handle.
             error = (_StaleQueryHistoryProjection
                      if type(evidence) is _CanonicalInspectionEvidence and evidence.query_sources is not None
@@ -2636,7 +2691,8 @@ class OperationAuthorization:
         if len(references) != len(contributors):
             self.refuse()
         return _CanonicalCoverageEvidence(
-            self.root.resolve(), handle._inspection_identity, tuple(sorted(views.store_identity(self.conn).items())),
+            self.root.resolve(), handle.writer_identity,
+            tuple(sorted(views.store_identity(self.conn).items())),
             self.who, self.purpose, contributors, references, "", _METADATA_SEAL,
         )
 
@@ -2697,7 +2753,7 @@ class OperationAuthorization:
             self.root, conn=self.conn, private=not production_bound(self.root)
         )
 
-    def projection_subjects(self, path: str) -> tuple[CanonicalSubject, ...] | None:
+    def projection_subjects(self, path: str, *, name_only=False) -> tuple[CanonicalSubject, ...] | None:
         """None is an ordinary file; an empty tuple is an unbound owned path."""
         proof = self.projection_ownership()
         entry = proof.owner(self.root, path)
@@ -2725,6 +2781,13 @@ class OperationAuthorization:
         if projection is not None and projection[2] == "history":
             return (self.manifest_subject(cid),)
         if projection is not None and projection[2] == "summary":
+            if name_only:
+                from ..query_engine import runtime as query_runtime
+
+                # Resolving a link's candidate needs the owner subject, not the summary's row count.
+                if (query_runtime.records_deadline() is not None and self.permits_records_snapshot()
+                        and (summary := self._uniform_summary_release(cid)) is not None):
+                    return (summary.manifest,)
             release = self.summary_release(cid)
             return (release.manifest,) if release is not None else ()
         if path == manifest_path:
@@ -2821,7 +2884,7 @@ class OperationAuthorization:
 
     def _projection_decision(self, path, content, digest, manifest_for):
         """`(decision, keepable)`: keepable when the decision read only the store and its key's inputs."""
-        targets = self.projection_subjects(path)
+        targets = self.projection_subjects(path, name_only=content is None)
         if targets is None:
             return None, True
         if not targets:
@@ -3226,7 +3289,7 @@ class OperationAuthorization:
         if release is not None:
             return self._summary_rows(cid, release)
         record_visits = None
-        if runtime.current_queued_checkpoint() is not None and (deadline := runtime.current_deadline()) is not None:
+        if (deadline := runtime.records_deadline()) is not None:
             record_visits = deadline, runtime.PROFILES["records"]["max_row_visits"]
         allowed = self.released_subjects(cid, record_visits=record_visits)
         rows = []
