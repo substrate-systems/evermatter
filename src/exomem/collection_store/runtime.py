@@ -2445,6 +2445,18 @@ class StoreServer:
             with request_budget.checking(query_runtime.current_deadline().queued_checkpoint()):
                 return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
 
+        def read_inside(scope, reason):
+            # The owner's query needs the ordinary release path, which reads the same commit on
+            # this thread as it would on the store thread. The read keeps one Records deadline,
+            # row visits included (design D11): what the first attempt visited stays charged to
+            # the rerun.
+            connection.note_read_inside(reason)
+            scope.close()
+            return self._read_beside(
+                work, initial=initial, collection=collection, progress=progress, queue=queue,
+                records_query=False, exits=exits, borrow=False, refreshing=refreshing,
+                refreshed=refreshed, accept_until=accept_until, lock_waits=lock_waits)
+
         # The snapshot route takes no checkout and no reader of the writer handle (design D2).
         borrow = borrow and not records_query
         owner_snapshot = not borrow and not records_query and title_preflight is None
@@ -2579,8 +2591,11 @@ class StoreServer:
                     refusal = query_runtime.records_refusal(error, deadline)
                     raise OpError(refusal.code, refusal.reason, details=refusal.details) from None
                 if not qualified:
-                    return ordinary(scope, connection.records_snapshot_exit(reader, entry["collection_id"])
-                                    or "collection_not_served", bounded_records=True)
+                    exit = (connection.records_snapshot_exit(reader, entry["collection_id"])
+                            or connection.RecordsSnapshotIneligible("collection_not_served"))
+                    if exit.beside:
+                        return read_inside(scope, exit.reason)
+                    return ordinary(scope, exit.reason, bounded_records=True)
             else:
                 reader = scope.enter_context(connection.store_reader(runtime.path, handle.readers if borrow else None))
             # Read before the snapshot begins; a selection this proof cannot name reads the derived file.
@@ -2714,15 +2729,7 @@ class StoreServer:
                     return work()
                 except connection.RecordsSnapshotIneligible as exit:
                     if exit.beside:
-                        # The owner's query needs the ordinary release path, which reads the same commit on this thread
-                        # as it would on the store thread. The read keeps one Records deadline, row visits included
-                        # (design D11): what the first attempt visited stays charged to the rerun.
-                        connection.note_read_inside(exit.reason)
-                        scope.close()
-                        return self._read_beside(work, initial=initial, collection=collection, progress=progress,
-                                                 queue=queue, records_query=False, exits=exits, borrow=False,
-                                                 refreshing=refreshing, refreshed=refreshed,
-                                                 accept_until=accept_until, lock_waits=lock_waits)
+                        return read_inside(scope, exit.reason)
                     if snapshot.query_deadline is not None and snapshot.query_deadline.records_visits:
                         raise connection.readers_busy("Records needs another reader to finish this query") from None
                     return ordinary(scope, exit.reason, bounded_records=True)

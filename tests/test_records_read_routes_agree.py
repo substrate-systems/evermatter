@@ -6,10 +6,11 @@ which route a case takes today and the exit that keeps it off the snapshot route
 a shape flips its row, and a stage that forgets one fails here. Invented names only.
 
 The curation preview, the curation status and the episode coverage run on a migrated vault, where a curation run
-holds a Records step. A work item names no run, so no store serves it. Three exits inside a query have no case:
-`uniform_release_unproved` needs a release policy that differs by row, and a non-empty policy leaves the snapshot
-route first (`release_policy`). `whole_collection_read` and `link_index_borrow` need a collection that is not a
-summary, and the route leaves first for it (`collection_not_served`). Task 2.4 of the change says so.
+holds a Records step. A work item names no run, so no store serves it. The queries of collections
+migrated from Markdown items and from a log run there too: the store holds such a collection
+whole, not as a summary. `uniform_release_unproved` has no case: for the owner it needs a grant,
+a tombstone or a scope rule, and each leaves the snapshot route first (`release_policy`,
+`lifecycle_markers`) until S2.
 """
 
 from __future__ import annotations
@@ -28,8 +29,8 @@ from test_collection_store_file_writers import (
     prepare_and_route,
     record_an_episode,
 )
+from test_collection_store_migration import WORK, X3_ID, legacy_vault
 from test_collection_store_migration import env as env  # noqa: F401  (the pytest fixture)
-from test_collection_store_migration import legacy_vault
 from test_collection_store_service import CID, call, runtime
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
 from test_collection_store_summary import sqlite_text
@@ -88,7 +89,13 @@ def a_collection_with_a_link(root, *, reference=None):
         "title": "Lead", "related": [reference]})
 
 
+def a_collection_linked_to_a_page(root):
+    a_collection_with_a_link(root, reference=context_refs.vault_ref(manifest_path()))
+
+
 QUERY = dict(action="query", collection=CID, columns=["title"], limit=10)
+LINK_FILTER = {"action": "query", "collection": LINKED, "columns": ["title"],
+               "filters": [{"column": "related", "op": "exists"}]}
 SHAPES = [
     Shape("filtered page", "record_memory",
           {**QUERY, "filters": [{"column": "title", "op": "eq", "value": "Canonical"}]}, exit=None),
@@ -100,6 +107,9 @@ SHAPES = [
           exit=None, setup=a_collection_with_a_link, inside="projected_links"),
     Shape("every column of a linked row", "record_memory", {"action": "query", "collection": LINKED}, exit=None,
           setup=a_collection_with_a_link, inside="projected_links"),
+    # A filter on a link field asks whether the link index can be had: a borrow of the index.
+    Shape("a filter on a link field", "record_memory", LINK_FILTER, exit=None,
+          setup=a_collection_linked_to_a_page, inside="link_index_borrow"),
     Shape("inventory", "record_memory", {"action": "inspect"}, exit=None),
     Shape("describe", "record_memory", {"action": "describe"}, exit=None),
     Shape("inspect", "record_memory", {"action": "inspect", "collection": CID}, exit=None),
@@ -294,6 +304,38 @@ def test_a_curation_preview_status_and_episode_coverage_answer_the_same_on_both_
             assert beside_route == "snapshot" and exits == [] and inside == [], f"{name} left the snapshot route: {exits}"
             assert normalised(beside) == normalised(queued), name
             assert snapshot_disclosures == queue_disclosures, name
+    finally:
+        service.stop()
+
+
+@pytest.mark.parametrize("collection", [
+    pytest.param(WORK, id="Markdown items"), pytest.param(X3_ID, id="a log")])
+def test_a_query_of_a_collection_migrated_from_files_answers_the_same_on_both_routes(
+        env, capsys, monkeypatch, collection):  # noqa: F811
+    """Defect: a collection that the store holds whole, not as a summary, left the snapshot route
+    for the store thread, so a held store thread refused the owner's query of it as
+    `COLLECTION_STORE_BUSY`. Such a query reads by the ordinary release path on the read's own
+    snapshot (design D5)."""
+    root = legacy_vault(env)
+    service = migrated(root, capsys)
+    try:
+        server = runtime._server(root)
+
+        def read():
+            return call(root, "record_memory", action="query", collection=collection, limit=10)
+
+        start, _ = disclosure_outcomes(root, 0)
+        queued, queue_route, _, _ = read_on(server, monkeypatch, "queue", read)
+        after_queue, queue_disclosures = disclosure_outcomes(root, start)
+        with monkeypatch.context() as short:
+            short.setattr(service.manager, "_mutation_timeout_seconds", 0.25)
+            with store_thread_held(server):
+                beside, beside_route, exits, inside = read_on(server, monkeypatch, "snapshot", read)
+        _, snapshot_disclosures = disclosure_outcomes(root, after_queue)
+        assert queue_route == "queue"
+        assert (beside_route, exits, inside) == ("snapshot", [], ["whole_collection_read"])
+        assert queued["rows"] and normalised(beside) == normalised(queued)
+        assert snapshot_disclosures == queue_disclosures
     finally:
         service.stop()
 
