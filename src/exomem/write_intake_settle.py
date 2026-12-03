@@ -17,6 +17,7 @@ import json
 import os
 import secrets
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal, get_args
 from urllib.parse import quote, urlsplit
@@ -119,22 +120,10 @@ def confirm(vault_root: Path, link: str) -> dict[str, Any]:
     """
     from . import write_intake
 
-    intake_id, _, secret = str(link).partition(".")
     kept_inputs, pins = False, ()
     try:
         with write_intake._write(Path(vault_root)) as conn:  # noqa: SLF001
-            row = _row(conn, intake_id) if intake_id and secret else None
-            prepared = (
-                json.loads(row["prepared_decision"]) if row and row["prepared_decision"] else None
-            )
-            if prepared is None or not hmac.compare_digest(
-                str(prepared.get("digest")), _digest(secret)
-            ):
-                raise _stale("this link was used, replaced or never issued")
-            if float(prepared["expires_at"]) <= time.time():
-                raise _stale("this link expired")
-            if prepared["version"] != _version(row):
-                raise _stale("the save changed after this link was made")
+            intake_id, row, prepared = _prepared_row(conn, link)
             reply, kept_inputs, pins = _apply(
                 conn, intake_id, row, prepared["decision"], prepared.get("outcome")
             )
@@ -144,6 +133,72 @@ def confirm(vault_root: Path, link: str) -> dict[str, Any]:
         write_intake.release_inputs(Path(vault_root))
     write_intake_pins.release(Path(vault_root), pins)
     return reply
+
+
+def preview(vault_root: Path, link: str, *, details: bool) -> dict[str, Any]:
+    """Check a link without changing the row. Only the authenticated page reads its details."""
+    from . import write_intake, write_intake_kept
+
+    try:
+        with write_intake._store(Path(vault_root), mode="read") as conn:  # noqa: SLF001
+            if not write_intake_kept.ready(conn):
+                raise _stale("this link was used, replaced or never issued")
+            _, row, prepared = _prepared_row(conn, link, preview=details)
+    except FileNotFoundError:
+        raise _stale("this link was used, replaced or never issued") from None
+    if not details:
+        return {}
+    return {
+        "title": row["title"], "command": row["command"], "arguments": row["arguments"],
+        "why": prepared["why"], "decision": prepared["decision"], "outcome": prepared["outcome"],
+        "target": _preview_target(vault_root, row),
+    }
+
+
+def _preview_target(vault_root: Path, row: Any) -> dict[str, Any] | None:
+    """Read the fields a kept edit sets, using the target's own bounded read."""
+    from . import commands, request_budget, write_intake_kept, write_intake_target
+    from .command_surface import resolve_command
+
+    if row["arguments"] is None:
+        return None
+    tool = (json.loads(row["surface"]) if row["surface"] else {}).get("tool")
+    leaf = write_intake_kept._leaf_of(  # noqa: SLF001 - same call representation as redeem
+        row["command"], json.loads(row["arguments"]), row["argument_form"] or "leaf", tool,
+    )
+    command = resolve_command(row["command"], commands.product_commands_for("mcp"))
+    if command is None or leaf is None:
+        return None
+    custody = commands.save_custody(command, leaf)
+    if custody is None or custody.values is None:
+        return None
+    values = leaf.get(custody.values)
+    if not isinstance(values, Mapping) or not values:
+        return None
+    budget = request_budget.RequestBudget(seconds=write_intake_kept.WRITE_BOUND_SECONDS)
+    checkpoint = request_budget.ReadCheckpoint(budget, bound_store_reads=True)
+    try:
+        with request_budget.checking(checkpoint):
+            target = write_intake_target.find_row(vault_root, custody, leaf, list(values))
+    except Exception:  # noqa: BLE001 - a target that cannot be read is shown as unknown
+        return None
+    if target is None:
+        return None
+    current = {field: target[field] for field in values if field in target}
+    return {"values": current, "partial": len(current) < len(values)} if current else None
+
+
+def _prepared_row(conn: Any, link: str, *, preview: bool = False) -> tuple[str, Any, dict]:
+    intake_id, _, secret = str(link).partition(".")
+    row = _row(conn, intake_id, preview=preview) if intake_id and secret else None
+    prepared = json.loads(row["prepared_decision"]) if row and row["prepared_decision"] else None
+    if prepared is None or not hmac.compare_digest(str(prepared.get("digest")), _digest(secret)):
+        raise _stale("this link was used, replaced or never issued")
+    if float(prepared["expires_at"]) <= time.time():
+        raise _stale("this link expired")
+    if prepared["version"] != _version(row):
+        raise _stale("the save changed after this link was made")
+    return intake_id, row, prepared
 
 
 def settle(vault_root: Path, ref: Any, outcome: Any) -> dict[str, Any]:
@@ -176,7 +231,7 @@ def settle(vault_root: Path, ref: Any, outcome: Any) -> dict[str, Any]:
 # --------------------------------------------------------------------------- the row
 
 
-def _row(conn: Any, intake_id: str) -> Any:
+def _row(conn: Any, intake_id: str, *, preview: bool = False) -> Any:
     from . import write_intake, write_intake_access
 
     titled = write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
@@ -185,10 +240,12 @@ def _row(conn: Any, intake_id: str) -> Any:
         if titled
         else "NULL"
     )
+    preview_columns = "command, arguments, argument_form, surface, " if preview else ""
     return conn.execute(
         f"SELECT kept_custody, prepared_decision, arguments IS NOT NULL AS holds, "
         f"target_item IS NOT NULL AS targeted, {title} AS title, "
-        f"{write_intake_access.unresolved_effect_sql()} AS unresolved, {_VERSION_COLUMNS} "
+        f"{preview_columns}{write_intake_access.unresolved_effect_sql()} AS unresolved, "
+        f"{_VERSION_COLUMNS} "
         "FROM intake WHERE id = ? AND kept_custody = 1",
         (intake_id,),
     ).fetchone()

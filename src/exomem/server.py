@@ -1203,6 +1203,7 @@ def build_server(
             base_url=runtime.base_url,
             # Only a supervisor-owned worker can receive the local stamp.
             local_ingress=worker_socket is not None,
+            review_vault_root=runtime.vault_root,
         )
     lifespan = runtime_resources.lifespan(runtime_activation.lifespan())
     traffic = None

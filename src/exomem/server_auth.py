@@ -357,7 +357,8 @@ def _build_oauth_client_storage(*, signing_root: str) -> Any | None:
 
 
 def build_oauth(
-    *, require_auth: bool, base_url: str, local_ingress: bool = False
+    *, require_auth: bool, base_url: str, local_ingress: bool = False,
+    review_vault_root: Path | None = None,
 ) -> OAuthProxy | None:
     """Return the durable GitHub-bootstrap OAuth proxy, or None for stdio.
 
@@ -436,4 +437,5 @@ def build_oauth(
         client_storage=client_storage,
         valid_scopes=list(OAUTH_AUTHORIZATION_SCOPES),
         local_verifier=local_verifier,
+        review_vault_root=review_vault_root,
     )
