@@ -456,6 +456,7 @@ A batch scope and a Source capture keep their advice in the leaf, because their 
 **Tests** (`tests/test_vault_store_served.py`):
 
 - `test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives`, for the owner and a restricted caller;
+- `test_a_worker_evidence_save_routes_after_the_commit_in_the_writers_snapshot`, for the routing of an Evidence save;
 - `test_a_worker_save_whose_advice_cannot_run_says_so_and_keeps_its_review_state`;
 - `test_a_worker_save_reserves_its_carrier_notice_while_the_store_thread_is_busy`;
 - `test_a_worker_edit_warms_the_resolver_off_the_store_thread`;
