@@ -548,20 +548,20 @@ class Filer:
             # after one turn for it, and pay the fixed cost of a call again. Not a stall, and no write: the stage
             # stays `working`, and the view reads the window from memory (`read_view`).
             return aside
-        principal = write_intake.restore_principal(record["principal"])
-        login = write_intake.login_state(principal)
-        if login is auth_sessions.OriginLogin.UNREADABLE:
-            return FIRST_BACKOFF_SECONDS
-        if login is auth_sessions.OriginLogin.NOT_VALID:
-            self._park(
-                import_id, STOP_LOGIN_ENDED, "the login that registered this import has ended", person=[],
-                needs=[{"need": NEED_LOGIN}])
-            return None
-        call = self._begin_call(import_id)
-        try:
-            reply = self._invoke(record, call, principal)
-        except Exception as error:  # noqa: BLE001 - every outcome of a call ends in a recorded state
-            return self._after_error(import_id, error, call)
+        with write_intake.replay_scope(record["principal"]) as principal:
+            login = write_intake.login_state(principal)
+            if login is auth_sessions.OriginLogin.UNREADABLE:
+                return FIRST_BACKOFF_SECONDS
+            if login is auth_sessions.OriginLogin.NOT_VALID:
+                self._park(
+                    import_id, STOP_LOGIN_ENDED, "the login that registered this import has ended",
+                    person=[], needs=[{"need": NEED_LOGIN}])
+                return None
+            call = self._begin_call(import_id)
+            try:
+                reply = self._invoke(record, call, principal)
+            except Exception as error:  # noqa: BLE001 - each outcome of a call is recorded
+                return self._after_error(import_id, error, call)
         return self._after_reply(import_id, reply, call)
 
     def _begin_call(self, import_id: str) -> dict:

@@ -1660,13 +1660,14 @@ def _request_connection():
     write intake replays keeps its request's. Remote MCP is stateless, so no door names a chat:
     every chat on one login shares its connection.
     """
-    from .. import auth_sessions
+    from .. import auth_sessions, write_intake
     from ..governance.principal import effective_principal
 
     who = effective_principal()
     # An OAuth refresh starts a new origin session in one family, so the family is the connection.
-    # A replayed save has no verifier, so it carries the family that its request recorded.
-    return who.stored_login or auth_sessions.current_receipt_family(who) or who.origin_session
+    # A replayed save has no verifier, so its replay binds the family that its request recorded.
+    return (write_intake.replayed_login() or auth_sessions.current_receipt_family(who)
+            or who.origin_session)
 
 
 def _same_writer(request, via, client):

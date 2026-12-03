@@ -481,13 +481,18 @@ def test_a_read_waits_for_a_save_of_its_login_that_the_write_intake_replays(
     command = next(command for command in commands.product_commands_for("mcp")
                    if command.name == "record_memory")
     root, server = service.root, runtime._server(service.root)
+
+    def replay():
+        # As the intake's drainer and the import filer replay a stored save.
+        with write_intake.replay_scope(stored) as principal:
+            return write_intake.invoke_in_background(
+                principal, None, command, root, action="append", collection=CID,
+                item={"title": "Replayed"}, why="a save that the intake replays")
+
     with ThreadPoolExecutor(max_workers=1) as pool:
         with store_thread_held(server):
             # The replay's thread holds no credential, as the intake's drainer holds none.
-            saving = pool.submit(
-                write_intake.invoke_in_background, write_intake.restore_principal(stored), None,
-                command, root, action="append", collection=CID, item={"title": "Replayed"},
-                why="a save that the intake replays")
+            saving = pool.submit(replay)
             _until(lambda: len(server._requests) == 1)
             token = request_budget.set_current(request_budget.RequestBudget(
                 seconds=request_budget.DELIVERY_RESERVE_SECONDS + 1.0))

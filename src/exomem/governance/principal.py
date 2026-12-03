@@ -36,7 +36,7 @@ import re
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -154,10 +154,6 @@ class RequestPrincipal:
     client_binding: ClientBinding | None = None
     origin_session: OriginSessionBinding | None = None
     administrative_ingress: bool = False
-    # Only a stored save's principal carries it: the login family that the save's request proved
-    # (`write_intake.principal_record`), so its replay keeps that login's connection
-    # (`collection_store.runtime._request_connection`). A label: it decides no access or receipt.
-    stored_login: str | None = field(default=None, compare=False)
 
     @property
     def principal_kind(self) -> str:
