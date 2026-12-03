@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item
+from test_collection_store_writer import create, manifest_path
+from test_collection_store_writer import store as store  # noqa: F401 - the fixture, by name
 from test_write_intake import _remember_kwargs, _send
 from test_write_intake import (
     _short_intake_wait as _short_intake_wait,  # noqa: F401 - the autouse fixture
@@ -19,8 +21,11 @@ from test_write_intake_redeem import _kept_record
 from test_write_intake_settle import _unknown_remember
 from test_write_no_loss import _command, _mcp_call
 
-from exomem import write_intake, write_intake_settle
+from exomem import commands, write_intake, write_intake_settle, writer_lease
+from exomem import structured_collections as collections
 from exomem import write_intake_kept as kept
+from exomem.cli_ops import OpError
+from exomem.collection_store.preview import preview_store
 from exomem.governance.principal import local_owner_principal, request_scope
 
 
@@ -48,6 +53,29 @@ def test_a_later_record_with_the_same_natural_key_supersedes_the_kept_one(
 
     assert saved["outcome"] == "committed"
     assert _kept_rows(vault) == [("kept", superseded, 1)]
+
+
+def test_a_later_row_in_a_store_collection_supersedes_the_kept_one(store) -> None:
+    """Defect: a store collection's kept add stayed open after a later save wrote its row, when
+    the keep-time key and the committed key were read from different places."""
+    create(store)
+    command = next(each for each in commands.PRODUCT_COMMANDS if each.name == "record_memory")
+
+    def append(count: object, **extra: object) -> object:
+        return writer_lease.invoke_command(command, store.root, action="append",
+                                           collection=manifest_path(), why="observe",
+                                           item={"title": "Quarterly", "count": count}, **extra)
+
+    owner = local_owner_principal(surface="mcp")
+    with request_scope(owner), preview_store(store.root, store.handle):
+        # Not held: a held candidate is the store's own custody, and the intake keeps no row for it.
+        with pytest.raises((collections.CollectionError, OpError)) as refused:
+            append("many", hold=False)
+        saved = append(3)
+
+    assert refused.value.code == "SCHEMA_FIELD_TYPE"
+    assert saved["outcome"] == "committed"
+    assert _kept_rows(store.root) == [("kept", 1, 1)]
 
 
 def test_a_resend_that_lands_closes_a_not_landed_row_without_its_input(vault: Path) -> None:

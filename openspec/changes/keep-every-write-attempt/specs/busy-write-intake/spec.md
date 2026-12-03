@@ -1079,23 +1079,17 @@ Every reply from the serving process to an owner caller, reads included, SHALL c
 
 ### Requirement: Notice counts stay current without slowing a reply
 
-The serving process SHALL keep the notice counts in memory and apply its own intake transitions to them directly, so its next reply is exact. A change by another process, found through the intake store's `data_version` and change sequence, SHALL start one recount off the reply path, single-flight, on a connection of its own. Replies SHALL never wait for a recount. A failed recount SHALL be retried; the counts SHALL turn unknown only when no recount succeeds within 60 s.
+The intake store SHALL keep the notice counts in count rows that its own triggers update in the same transaction as each change. The serving process SHALL cache each caller's counts and read them again only after `PRAGMA data_version` shows a commit. A read SHALL take point reads and one read of the kept rows still in their grace, which the kept caps bound, under a 50 ms bound; it SHALL never count rows. A reply SHALL wait at most 10 ms for another reply's read.
 
 #### Scenario: A failure in the serving process is on the next reply
 
 - **WHEN** the serving process's drainer settles an open receipt as failed after its call answered "Not confirmed yet"
 - **THEN** the sending login's next reply carries the notice for it
-- **AND** no recount ran for that change
-
-#### Scenario: A change of the serving process starts no recount
-
-- **WHEN** only the serving process changed the intake since the last change check
-- **THEN** no recount runs, and the counts already hold the change
 
 #### Scenario: A dismissal from the CLI clears the notice
 
 - **WHEN** a scope's only failed row is dismissed with `evermatter intake dismiss <ref>` while the service runs
-- **THEN** once the recount that the change starts has finished, the service's owner replies carry no notice
+- **THEN** the service's next owner reply carries no notice
 
 #### Scenario: A kept row enters the notice when its grace ends
 
@@ -1103,31 +1097,20 @@ The serving process SHALL keep the notice counts in memory and apply its own int
 - **AND** its 600 s grace passes with no other intake change
 - **THEN** the next owner reply carries "1 save failed; see review."
 
-#### Scenario: A slow recount does not make the counts unknown
+#### Scenario: A failed read is retried
 
-- **WHEN** a recount is still running as replies arrive
-- **THEN** each of those replies carries the notice from the current counts
-- **AND** none says that Evermatter could not check for failed saves
-
-#### Scenario: Concurrent changes start one recount at a time
-
-- **WHEN** another process commits many intake writes while a recount runs
-- **THEN** at most one further recount follows the running one
-
-#### Scenario: A failed recount is retried
-
-- **WHEN** a recount fails
+- **WHEN** a count read fails
 - **THEN** the counter retries it after 1 s, then at doubling intervals of at most 30 s
-- **AND** replies keep the last known counts until 60 s pass with no successful recount
+- **AND** replies keep the last known counts until 60 s pass with no successful read
 
-#### Scenario: A count that could not load is visible
+#### Scenario: A count that could not be read is visible
 
-- **WHEN** the load at start failed, or no recount succeeded within 60 s of the first failure
+- **WHEN** the first count read failed, or no read succeeded within 60 s of the first failure
 - **THEN** the notice says that Evermatter could not check for failed saves
 
 #### Scenario: The notice adds no query when nothing changed
 
-- **WHEN** no intake row changed since the counts loaded
+- **WHEN** no intake row changed since the counts were read
 - **THEN** a read that carries the notice runs no intake query beyond the change check
 
 ### Requirement: A Cloud cell keeps inputs while the person's parts wait for the gateway

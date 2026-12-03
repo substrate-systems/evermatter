@@ -266,6 +266,51 @@ class RenderedRefusalMiddleware(Middleware):
         )
 
 
+class SaveNoticeMiddleware(Middleware):
+    """Add the caller's count-only `save_notice` to each owner reply of the serving process.
+
+    It runs inside authorization, so the caller is the bound principal, and outside every tool, so
+    reads and refusals carry the notice too. A reply whose published output schema allows no
+    further key goes without it.
+    """
+
+    def __init__(self, vault_root: Path) -> None:
+        self.vault_root = vault_root
+
+    async def on_call_tool(self, context, call_next):
+        from . import write_intake, write_intake_notice
+        from .governance.authorization_transport import _rewrite_payload
+        from .governance.principal import effective_principal
+
+        result = await call_next(context)
+        if write_intake.drainer_for(self.vault_root) is None:
+            return result
+        notice = await to_thread.run_sync(
+            write_intake_notice.save_notice, self.vault_root, effective_principal(),
+        )
+        if notice is None:
+            return result
+        tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
+        if not _takes_another_key(tool.output_schema):
+            return result
+        return _rewrite_payload(
+            result, lambda payload: write_intake_notice.with_save_notice(payload, notice),
+        )
+
+
+def _takes_another_key(schema: Any) -> bool:
+    """Does a reply under this output schema accept one more top-level key?"""
+    if not isinstance(schema, dict):
+        return True
+    definitions = schema.get("$defs", {})
+    if schema.get("x-fastmcp-wrap-result"):
+        schema = schema.get("properties", {}).get("result", {})
+    reference = schema.get("$ref") if isinstance(schema, dict) else None
+    if isinstance(reference, str) and reference.startswith("#/$defs/"):
+        schema = definitions.get(reference.removeprefix("#/$defs/"), {})
+    return not isinstance(schema, dict) or schema.get("additionalProperties", True) is not False
+
+
 class ExomemFastMCP(FastMCP):
     """FastMCP with stateless POST plus authenticated GET/SSE compatibility.
 
@@ -1331,6 +1376,7 @@ def build_server(
     mcp.add_middleware(CallTraceMiddleware(
         hosted=cloud, vault_root=runtime.vault_root, surface_descriptor=surface_descriptor,
     ))
+    mcp.add_middleware(SaveNoticeMiddleware(runtime.vault_root))
     mcp.add_middleware(RenderedRefusalMiddleware(runtime.vault_root))
     available = {command.name for command in product_commands}
     discovery = PreferredToolDiscovery(frozenset(

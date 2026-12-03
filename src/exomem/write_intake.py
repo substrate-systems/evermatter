@@ -253,6 +253,20 @@ def _store(
     ``time.monotonic()`` value) bounds the waits for the identity coordination and for SQLite's
     locks: a wait that would pass it raises instead.
     """
+    conn = connect(vault_root, mode=mode, deadline=deadline)
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def connect(
+    vault_root: Path, *, mode: StoreMode, deadline: float | None = None
+) -> sqlite3.Connection:
+    """A connection to the intake store, opened under the private-state ceremony.
+
+    The caller closes it.
+    """
     root = Path(vault_root).resolve()
     path = store_path(root)
     create = mode == "create"
@@ -263,11 +277,7 @@ def _store(
             with reserved_paths._sqlite_owner_target_scope(  # noqa: SLF001
                 root, path, STORE_ID, create=create
             ) as retained:
-                conn = _open(root, path, retained, mode, deadline=deadline)
-    try:
-        yield conn
-    finally:
-        conn.close()
+                return _open(root, path, retained, mode, deadline=deadline)
 
 
 def _limit_sqlite_work(conn: sqlite3.Connection, deadline: float | None) -> None:

@@ -31,6 +31,9 @@ SWEEP_BATCH = 64
 
 def run(vault_root: Path, stop: threading.Event) -> None:
     """Sweep at start and then on every interval until `stop`, in the serving process."""
+    from . import write_intake_kept
+
+    write_intake_kept.upgrade_at_start(Path(vault_root))
     while True:
         sweep(vault_root)
         if stop.wait(SWEEP_INTERVAL_SECONDS):

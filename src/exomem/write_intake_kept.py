@@ -42,7 +42,7 @@ WRITE_BOUND_SECONDS = 0.2
 #: read leaves the row without its key and never delays the busy answer.
 _KEY_SHARE = 0.5
 #: The charge formula of the kept totals. A store whose totals carry another version is recounted.
-FORMULA_VERSION = 2
+FORMULA_VERSION = 3
 #: The cell totals' key in the kept totals table. No recorded scope takes it: a scope is a JSON array, the legacy
 #: scope "" or the invalid marker (`write_intake_access.recorded_scope`).
 _CELL = "*"
@@ -159,6 +159,18 @@ def _kept_bytes(row: str) -> str:
             f"+ COALESCE({row}.pinned_bytes, 0) ELSE 0 END)")
 
 
+def _open_kept(row: str) -> str:
+    # The save notice counts an open kept row once its grace ends; a redeem in progress is not open.
+    return f"(CASE WHEN {row}.state = '{KEPT}' AND {row}.superseded_at IS NULL THEN 1 ELSE 0 END)"
+
+
+def _unknown(row: str | None = None) -> str:
+    from .write_intake import FAILED
+
+    column = f"{row}." if row else ""
+    return f"({column}state = '{FAILED}' AND {column}error_code IS '{OUTCOME_UNKNOWN}')"
+
+
 def _charge(row: str, sign: str) -> list[str]:
     # One statement per totals row: the row's scope and the cell. A row without the mark charges zero.
     statements = []
@@ -166,7 +178,8 @@ def _charge(row: str, sign: str) -> list[str]:
         statements.append(f"INSERT OR IGNORE INTO intake_kept_totals (scope, kept_rows, kept_bytes, version) "
                           f"SELECT {key}, 0, 0, {FORMULA_VERSION} WHERE {row}.kept_custody = 1")
         statements.append(f"UPDATE intake_kept_totals SET kept_rows = kept_rows {sign} {_kept_rows(row)}, "
-                          f"kept_bytes = kept_bytes {sign} {_kept_bytes(row)} "
+                          f"kept_bytes = kept_bytes {sign} {_kept_bytes(row)}, "
+                          f"open_kept = open_kept {sign} {_open_kept(row)} "
                           f"WHERE {row}.kept_custody = 1 AND scope = {key}")
     return statements
 
@@ -181,20 +194,57 @@ def _install_triggers(conn: sqlite3.Connection) -> None:
                  + "; ".join(_charge("OLD", "-") + _charge("NEW", "+")) + "; END")
     conn.execute("CREATE TRIGGER intake_kept_delete AFTER DELETE ON intake BEGIN "
                  + "; ".join(_charge("OLD", "-")) + "; END")
+    _install_unknown_counts(conn)
+
+
+def _install_unknown_counts(conn: sqlite3.Connection) -> None:
+    """Count each receipt scope's outcome-unknown rows, kept or not, for the save notice.
+
+    The receipt counts give a scope's failed rows; these rows are failed rows whose outcome nobody
+    can tell, which the notice counts apart. The triggers fire only for such rows.
+    """
+    from .write_intake_access import receipt_scope_sql
+
+    for name in ("intake_unknown_insert", "intake_unknown_update", "intake_unknown_delete"):
+        conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+    conn.execute("CREATE TABLE IF NOT EXISTS intake_unknown_counts "
+                 "(scope TEXT PRIMARY KEY, n INTEGER NOT NULL)")
+    add = ("INSERT INTO intake_unknown_counts (scope, n) SELECT {scope}, 1 WHERE {member} "
+           "ON CONFLICT(scope) DO UPDATE SET n = n + 1")
+    remove = "UPDATE intake_unknown_counts SET n = n - 1 WHERE {member} AND scope = {scope}"
+    old = {"scope": receipt_scope_sql("OLD"), "member": _unknown("OLD")}
+    new = {"scope": receipt_scope_sql("NEW"), "member": _unknown("NEW")}
+    conn.execute(f"CREATE TRIGGER intake_unknown_insert AFTER INSERT ON intake "
+                 f"WHEN {new['member']} BEGIN {add.format(**new)}; END")
+    conn.execute(f"CREATE TRIGGER intake_unknown_update "
+                 f"AFTER UPDATE OF state, error_code, principal ON intake "
+                 f"WHEN {old['member']} OR {new['member']} "
+                 f"BEGIN {remove.format(**old)}; {add.format(**new)}; END")
+    conn.execute(f"CREATE TRIGGER intake_unknown_delete AFTER DELETE ON intake "
+                 f"WHEN {old['member']} BEGIN {remove.format(**old)}; END")
+    conn.execute(f"CREATE INDEX IF NOT EXISTS intake_outcome_unknown ON intake(seq) "
+                 f"WHERE {_unknown()}")
+    conn.execute("DELETE FROM intake_unknown_counts")
+    conn.execute(f"INSERT INTO intake_unknown_counts (scope, n) "
+                 f"SELECT {receipt_scope_sql('intake')}, COUNT(*) "
+                 f"FROM intake INDEXED BY intake_outcome_unknown WHERE {_unknown()} GROUP BY 1")
 
 
 def _recount(conn: sqlite3.Connection) -> None:
     """Rewrite the kept totals from one aggregate over the marked rows; the kept caps bound it."""
     conn.execute("DELETE FROM intake_kept_totals")
     conn.execute(
-        "INSERT INTO intake_kept_totals (scope, kept_rows, kept_bytes, version) "
-        f"SELECT COALESCE(scope, ''), SUM({_kept_rows('intake')}), SUM({_kept_bytes('intake')}), ? "
+        "INSERT INTO intake_kept_totals (scope, kept_rows, kept_bytes, open_kept, version) "
+        f"SELECT COALESCE(scope, ''), SUM({_kept_rows('intake')}), SUM({_kept_bytes('intake')}), "
+        f"SUM({_open_kept('intake')}), ? "
         "FROM intake INDEXED BY intake_kept_mark WHERE kept_custody = 1 GROUP BY COALESCE(scope, '')",
         (FORMULA_VERSION,),
     )
     conn.execute(
-        "INSERT INTO intake_kept_totals (scope, kept_rows, kept_bytes, version) "
-        "SELECT ?, COALESCE(SUM(kept_rows), 0), COALESCE(SUM(kept_bytes), 0), ? FROM intake_kept_totals",
+        "INSERT INTO intake_kept_totals (scope, kept_rows, kept_bytes, open_kept, version) "
+        "SELECT ?, COALESCE(SUM(kept_rows), 0), COALESCE(SUM(kept_bytes), 0), "
+        "COALESCE(SUM(open_kept), 0), ? "
+        "FROM intake_kept_totals",
         (_CELL, FORMULA_VERSION),
     )
 
@@ -228,6 +278,13 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute("INSERT OR IGNORE INTO intake_change_sequence (id, value) VALUES (1, 0)")
     conn.execute("CREATE TABLE IF NOT EXISTS intake_kept_totals (scope TEXT PRIMARY KEY, "
                  "kept_rows INTEGER NOT NULL, kept_bytes INTEGER NOT NULL, version INTEGER NOT NULL)")
+    # The save notice's counts (`write_intake_notice`), kept with the totals by the same triggers.
+    totals = {row[1] for row in conn.execute("PRAGMA table_info(intake_kept_totals)")}
+    if "open_kept" not in totals:
+        conn.execute("ALTER TABLE intake_kept_totals "
+                     "ADD COLUMN open_kept INTEGER NOT NULL DEFAULT 0")
+    conn.execute(f"CREATE INDEX IF NOT EXISTS intake_kept_grace ON intake(scope, told_at) "
+                 f"WHERE state = '{KEPT}' AND superseded_at IS NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_mark ON intake(scope) WHERE kept_custody = 1")
     conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_attempt ON intake(scope, command, argument_digest) "
                  "WHERE argument_digest IS NOT NULL")
@@ -411,6 +468,26 @@ def _prepare(vault_root: Path) -> None:
         # position at once. A kept row in a store with no index would send that save to the budgeted backfill.
         if conn.execute("SELECT 1 FROM intake LIMIT 1").fetchone() is None and not write_intake_access.indexed(conn):
             write_intake_access.ensure_index(conn)
+
+
+def upgrade_at_start(vault_root: Path) -> None:
+    """Bring an existing store to the kept schema when the serving process starts, off any reply.
+
+    Otherwise the first kept write after an upgrade adds the schema, and its busy reply runs past
+    the answer budget. A vault with no store keeps none: creating one changes the vault's private
+    identities, which only a save may do. Never raises: a failure leaves the work to that write.
+    """
+    from . import cloud_cell, write_intake
+
+    if cloud_cell.cloud_read_only_enabled() or not write_intake.store_path(vault_root).exists():
+        return
+    try:
+        deadline = time.monotonic() + write_intake._STORE_TIMEOUT_SECONDS  # noqa: SLF001
+        store = write_intake._write  # noqa: SLF001
+        with store(vault_root, deadline=deadline, work_deadline=deadline) as conn:
+            ensure_schema(conn)
+    except Exception:  # noqa: BLE001 - the first kept write adds the schema instead
+        log.warning("the intake store could not take the kept schema at start", exc_info=True)
 
 
 @contextmanager
