@@ -232,7 +232,8 @@ def _origin(claims: Mapping[str, Any]) -> Origin:
 
 
 def verify_request(
-    headers: Mapping[str, str], *, ticket: str | None = None, download_path: str | None = None
+    headers: Mapping[str, str], *, ticket: str | None = None, download_path: str | None = None,
+    import_recipient_id: str | None = None,
 ) -> RequestOrigin | None:
     """Verify the gateway's proof for this request, or None.
 
@@ -241,19 +242,24 @@ def verify_request(
     capsule that is present must verify and match, or the whole origin is
     refused. An upload needs a proof that names the exact ticket it carries. A
     download needs a proof that names the exact path it requests; there is no
-    ticket, so each GET carries its own proof.
+    ticket, so each GET carries its own proof. An import recipient proof names
+    the exact import ID and has its own purpose.
     """
-    extra = {"ticket_sha256"} if ticket is not None else {"target_sha256"} if download_path is not None else set()
+    if import_recipient_id is not None and (ticket is not None or download_path is not None):
+        return None
+    target = import_recipient_id if import_recipient_id is not None else download_path
+    extra = {"ticket_sha256"} if ticket is not None else {"target_sha256"} if target is not None else set()
     proof = _claims(headers.get(ORIGIN_HEADER), audience=_ORIGIN_AUDIENCE,
                     fields=_PROOF_FIELDS | extra, lifetime=_PROOF_LIFETIME)
     if proof is None:
         return None
-    if download_path is not None:
+    if target is not None:
         try:
-            digest = hashlib.sha256(download_path.encode("utf-8")).hexdigest()
+            digest = hashlib.sha256(target.encode("utf-8")).hexdigest()
         except UnicodeError:
             return None
-        if proof["purpose"] != "download" or proof["target_sha256"] != digest:
+        purpose = "import-recipient" if import_recipient_id is not None else "download"
+        if proof["purpose"] != purpose or proof["target_sha256"] != digest:
             return None
         return RequestOrigin(_origin(proof), None)
     if ticket is not None:

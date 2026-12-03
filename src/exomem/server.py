@@ -63,6 +63,7 @@ from .server_rest import register_rest_facade
 from .server_runtime import LocalRuntimeActivation, initialize_runtime
 from .server_transfer import (
     register_cloud_download_route,
+    register_cloud_import_recipient_route,
     register_cloud_upload_route,
     register_transfer_routes,
 )
@@ -1214,7 +1215,8 @@ def build_server(
         # OAuth metadata routes are never registered on a cloud cell. A cell
         # configured for gateway upload handoffs adds only the private ticket
         # receiver (bridge-cloud-agent-uploads) and the gateway-proved
-        # `/download` for exact originals.
+        # `/download` for exact originals. A configured gateway proof key also
+        # enables the proof-bound import recipient lookup.
         readiness = register_health_routes(mcp, on_liveness=runtime_activation.start, cell_traffic=traffic)
         mcp._exomem_cell_traffic = traffic
         if health_listener is not None:
@@ -1223,6 +1225,8 @@ def build_server(
         if upload_bridge:
             register_cloud_upload_route(mcp, vault_root=runtime.vault_root)
             register_cloud_download_route(mcp, vault_root=runtime.vault_root)
+        if cloud_origin.verification_enabled():
+            register_cloud_import_recipient_route(mcp, vault_root=runtime.vault_root)
     else:
         register_asset_routes(
             mcp,

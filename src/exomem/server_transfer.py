@@ -1361,6 +1361,26 @@ def register_cloud_download_route(mcp_app: FastMCP, *, vault_root: Path) -> None
         return _CloudOriginalDownloadResponse(vault_root, paths[0], request_origin)
 
 
+def register_cloud_import_recipient_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
+    """Return one prepared public key to the gateway for its proved import ID."""
+    from . import cloud_import_job, cloud_origin
+    from .vault import is_import_id
+
+    @mcp_app.custom_route("/import-recipient", methods=["GET"])
+    async def _cloud_import_recipient(request: Request) -> JSONResponse:
+        ids = request.query_params.getlist("import_id")
+        if (len(ids) != 1 or not is_import_id(ids[0])
+                or cloud_origin.verify_request(request.headers, import_recipient_id=ids[0]) is None):
+            return JSONResponse({"code": "IMPORT_RECIPIENT_PROOF_REQUIRED"}, status_code=401, headers=_RECOVERY_HEADERS)
+        try:
+            recipient = await run_in_threadpool(cloud_import_job.read_import_recipient, vault_root.parent, ids[0])
+        except FileNotFoundError:
+            return JSONResponse({"code": "IMPORT_KEY_NOT_READY"}, status_code=404, headers=_RECOVERY_HEADERS)
+        except (OSError, ValueError):
+            return JSONResponse({"code": "IMPORT_KEY_UNAVAILABLE"}, status_code=503, headers=_RECOVERY_HEADERS)
+        return JSONResponse({"import_id": ids[0], "recipient": recipient}, headers=_RECOVERY_HEADERS)
+
+
 def register_transfer_routes(
     mcp_app: FastMCP,
     *,
