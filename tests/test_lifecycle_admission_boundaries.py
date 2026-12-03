@@ -1,14 +1,13 @@
 """Admission controls observations and publication of exact lifecycle state."""
 
-import faulthandler
 import hashlib
 import os
-import sys
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from _public_call import public_call
+from _test_diagnostics import cancel_cpython311_timed_dump
 from test_connector_boundary import SCOPE
 from test_connector_boundary import configured_boundary as configured_boundary
 from test_connector_boundary import public_matter_writer as public_matter_writer
@@ -51,10 +50,7 @@ def test_full_restricted_mcp_edit_ignores_denied_lifecycle_overflow(
     configured_boundary, vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Denied lifecycle state must not stop a supported compiled-page edit."""
-    # CPython 3.11 can crash while the delayed dump walks live frames (cpython#140815).
-    # Cancel pytest's diagnostic timer for this case. The pytest-timeout limit still applies.
-    if sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 11):
-        faulthandler.cancel_dump_traceback_later()
+    cancel_cpython311_timed_dump()
 
     import asyncio
     import datetime as dt
