@@ -1645,6 +1645,7 @@ def verify_export_stream(
     *,
     expected_cell_id: str | None = None,
     expected_vault_id: str | None = None,
+    expected_operation_id: str | None = None,
     limits: PortabilityLimits | None = None,
 ) -> VerifiedArchive:
     """Verify archive structure, manifest policy, and every payload byte."""
@@ -1682,6 +1683,8 @@ def verify_export_stream(
                 _fail("CELL_BINDING_MISMATCH", "archive does not belong to the expected cell")
             if expected_vault_id is not None and manifest["vault_id"] != expected_vault_id:
                 _fail("VAULT_BINDING_MISMATCH", "archive does not belong to the expected vault")
+            if expected_operation_id is not None and manifest["operation_id"] != expected_operation_id:
+                _fail("OPERATION_BINDING_MISMATCH", "archive does not belong to the expected operation")
             # Header order makes the entry reads one forward pass that the archive digest shares.
             for record in sorted(records, key=lambda record: entries[record["path"]].header_offset):
                 actual_size, actual_digest = _digest_zip_entry(archive, entries[record["path"]])
