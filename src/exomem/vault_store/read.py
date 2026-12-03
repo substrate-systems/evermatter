@@ -328,11 +328,14 @@ class StoreSnapshot:
             )
             with closing(cursor):
                 for count, (path,) in enumerate(cursor, 1):
+                    if path < lower:
+                        # The next key is still in the child folder. Seek past it.
+                        break
                     name, slash, _ = path[len(prefix):].partition("/")
                     yield Child(name, is_dir=bool(slash))
                     # "0" is the code point after "/", so every path below "name/" sorts before it.
                     lower = prefix + name + ("0" if slash else "\x00")
-                    if slash or count == KEYS_PER_QUERY:
+                    if count == KEYS_PER_QUERY:
                         break
                 else:
                     return

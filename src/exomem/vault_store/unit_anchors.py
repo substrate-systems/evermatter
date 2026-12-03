@@ -11,7 +11,7 @@ from collections import deque
 from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import closing
 from dataclasses import dataclass, replace
-from enum import Enum, auto
+from enum import Enum
 from itertools import islice
 from pathlib import Path
 from sqlite3 import Connection, OperationalError
@@ -252,10 +252,10 @@ class PendingAnchor:
 
 
 class Outcome(Enum):
-    ENDED = auto()
-    EXPIRED = auto()
-    INVALID_ENCODING = auto()
-    RETRY = auto()
+    ENDED = "ended"
+    EXPIRED = "expired"
+    INVALID_ENCODING = "invalid_encoding"
+    RETRY = "retry"
 
 
 def pending(tx: Connection, now: float) -> tuple[PendingAnchor, ...]:
@@ -379,7 +379,7 @@ def run(writer: CollectionWriter, request: PendingAnchor, prepared: PreparedAnch
                 tx.execute("""
                     INSERT INTO store_meta (key, value) VALUES (?, '1')
                     ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1
-                """, (_TERMINAL_COUNTER_PREFIX + outcome.name.lower(),))
+                """, (_TERMINAL_COUNTER_PREFIX + outcome.value,))
     return None
 
 
@@ -793,10 +793,11 @@ def figures(root: Path, tx: Connection) -> dict:
     if oldest is not None:
         elapsed = time.time() - oldest
         age = round(elapsed, 3) if elapsed >= 0 else "unknown"
-    terminal_keys = ("ended", "expired", "invalid_encoding")
+    terminal_keys = tuple(outcome.value for outcome in Outcome if outcome is not Outcome.RETRY)
     terminal = dict(tx.execute(
-        "SELECT key, CAST(value AS INTEGER) FROM store_meta WHERE key IN (?, ?, ?)",
-        tuple(_TERMINAL_COUNTER_PREFIX + name for name in terminal_keys),
+        "SELECT key, CAST(value AS INTEGER) FROM store_meta "
+        "WHERE key IN (SELECT value FROM json_each(?))",
+        (json.dumps([_TERMINAL_COUNTER_PREFIX + name for name in terminal_keys]),),
     ))
     report = {
         "pending": count, "oldest_age_seconds": age,

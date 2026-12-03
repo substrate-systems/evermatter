@@ -1,4 +1,4 @@
 ---
 title: Later saves keep moving
 ---
-If Evermatter cannot check an earlier save, it reports the failure and continues with the saves behind it.
+When repeated errors prevent Evermatter from checking an earlier save, it reports the failure and continues with the next save.
