@@ -111,7 +111,8 @@ def membership(
     every_kind: set[str] = set()
     members: dict[str, dict[str, tuple[str, ...]]] = {}
     display: dict[str, tuple[str, ...]] = {}
-    for key, dimension in language.label_definitions(semantic_labels.DIMENSIONS).items():
+    definitions = language.label_definitions(semantic_labels.DIMENSIONS, include_deprecated=only is not None)
+    for key, dimension in definitions.items():
         if only is not None and key not in only:
             continue
         members[key] = dict(dimension.members)

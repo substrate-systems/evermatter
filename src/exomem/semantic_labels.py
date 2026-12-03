@@ -41,10 +41,8 @@ class LabelRegistry:
     @property
     def entry_fields(self) -> frozenset[str]:
         """The fields one entry of this registry takes."""
-        fields = ENTRY_FIELDS | MEMBER_FIELDS if self.has_members else ENTRY_FIELDS
-        # A page stores the keys of an `on_pages` registry, so only its entry can be deprecated
-        # and stay readable; an entry of any other registry is removed instead.
-        return fields | STATUS_FIELD if self.on_pages else fields
+        fields = ENTRY_FIELDS | STATUS_FIELD
+        return fields | MEMBER_FIELDS if self.has_members else fields
 
     @property
     def pack_file(self) -> str:
@@ -75,7 +73,7 @@ REGISTRIES = (VERDICTS, BELIEF_LEVELS, MODALITIES, INFERENCE_MODES, DIMENSIONS)
 ENTRY_FIELDS = frozenset({"labels", "description"})
 # nosemgrep: ep-word-set -- an entry's own status field name, fixed by the registry schema
 STATUS_FIELD = frozenset({"status"})
-# The two states of a vault entry in an `on_pages` registry; a deprecated one still reads.
+# The two states of a vault label entry; a deprecated one still reads.
 # nosemgrep: ep-word-set -- the closed status set this schema declares and the readers implement
 ENTRY_STATUSES = frozenset({"active", "deprecated"})
 # nosemgrep: ep-word-set -- the extra field names of a dimension entry, fixed by the registry schema

@@ -388,18 +388,20 @@ class SemanticLanguageRegistry:
                 added[key] = added.get(key, frozenset()) | definition.traits
         return added
 
-    def label_definitions(self, registry: LabelRegistry) -> dict[str, LabelDefinition]:
+    def label_definitions(
+        self, registry: LabelRegistry, *, include_deprecated: bool = False,
+    ) -> dict[str, LabelDefinition]:
         """The entries of `registry` a list may offer, by key: the shipped ones, then the vault's.
 
         A vault entry for a shipped key carries only labels; each replaces the shipped label in
         its language. The vault's own entries are unavailable while the registry has an error
         finding, as its kinds are; the shipped entries always resolve. A deprecated entry is not
-        offered, though `resolve_label` still reads it.
+        offered. An explicit reference may request it.
         """
         return {
             key: definition
             for key, definition in self._labels(registry)[0].items()
-            if definition.status == "active"
+            if include_deprecated or definition.status == "active"
         }
 
     def label_keys(self, registry: LabelRegistry) -> tuple[str, ...]:

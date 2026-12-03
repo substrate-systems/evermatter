@@ -4277,7 +4277,10 @@ class IdempotencyStore:
 
         now = self.clock()
         if expires_after is not None:
-            self._prune_refusals(key, now - expires_after)
+            try:
+                self._prune_refusals(key, now - expires_after)
+            except (OSError, sqlite3.Error):
+                logger.warning("could not prune expired write refusals", exc_info=True)
         retry_refused = False
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
