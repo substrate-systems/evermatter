@@ -500,6 +500,15 @@ class ReadScope:
                     if check is not None:
                         check()
                     return
+                if not unchanged and self.verify is not None:
+                    from .governance import _StaleQueryHistoryProjection
+
+                    # A snapshot read whose binding moved, a new collection included, reads once
+                    # more from a fresh pin under a fresh routing proof (`fresh_proof`), as for any
+                    # changed release source. The old payload is withheld either way.
+                    refusal = _StaleQueryHistoryProjection(
+                        "COLLECTION_NOT_FOUND", "collection was not found",
+                    )
         except request_budget.ReadBudgetExhausted:
             if check is None:
                 raise
@@ -545,6 +554,12 @@ def read_scope(root, *, finalize=False, initial=None, check=None, verify=None, r
                 scope.finish()
         finally:
             _READ.reset(token)
+
+
+def fresh_proof(root):
+    """Prove the binding again outside any read scope and resolution memo, to route a fresh try."""
+    with state_paths.outside_resolution_scope(), state_paths.resolution_scope():
+        return ReadScope(root).proof()
 
 
 def current(root, *, conn=None, private=False):

@@ -1983,6 +1983,12 @@ class StoreServer:
                         attempt += 1
                         connection.note_read_again("commit_moved")
                     try:
+                        if initial is not None and isinstance(answer, _StaleSnapshot):
+                            from . import ownership
+
+                            # The routing proof is a source of the release: a fresh try routes by
+                            # a fresh one, so a moved binding never fails it twice.
+                            initial = ownership.fresh_proof(self.root)
                         if reopen:
                             acceptance = min(acceptance, until)
                             if answer.open_writer:

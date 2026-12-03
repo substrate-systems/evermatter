@@ -1407,6 +1407,30 @@ def test_an_inspection_withholds_the_result_if_its_lease_is_revoked_at_release(s
     assert receipts.event_records(root) == before
 
 
+def test_a_collection_created_during_an_inspection_of_another_reads_it_again(service, monkeypatch):
+    """Defect: the release compared the whole ownership namespace with the routing proof, so a
+    collection created during the read refused the inspection of an untouched one as unavailable;
+    and a fresh try that kept the old routing proof failed again."""
+    from exomem.governance import egress
+
+    root = service.root
+    emit = egress.emit_boundary_receipt
+    created = []
+
+    def create_before_release(collector, **kwargs):
+        if not created:
+            created.append(1)
+            with ThreadPoolExecutor(max_workers=1) as writer:
+                writer.submit(a_collection_with_title_lookup, root).result(timeout=20)
+        return emit(collector, **kwargs)
+
+    monkeypatch.setattr(egress, "emit_boundary_receipt", create_before_release)
+    reply = call(root, "record_memory", action="inspect", collection=CID)
+
+    assert created
+    assert reply["coverage"]["committed"] == 1
+
+
 @pytest.fixture
 def stale_release_for(service, monkeypatch):
     """Make the release step of the next reads refuse as stale (the first ``failures`` times); the tries are counted.
