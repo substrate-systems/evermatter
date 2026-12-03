@@ -7644,7 +7644,7 @@ def _disposition_finding(
             ("Add a qualifying typed relation. " + relation_review_stable_id_remediation())
             if existing and page.identity_kind == "path"
             else (
-                f"Link a related page (even with {relation_registry.link_relation_key()}), or "
+                "Link a related page with a typed relation or a prose link in the body, or "
                 "re-issue the same "
                 f"{'edit' if existing else 'creation'} with "
                 f"{decision_arguments}."
@@ -7671,7 +7671,7 @@ _RELATION_QUALITY_ADVISORIES = MappingProxyType({
         "no qualifying specific relation names the relationship",
         "Optional. Review the source and registered vocabulary with "
         "`{inspect}`. Author a specific relation "
-        "only when supported; a plain link or no edge remains valid. "
+        "only when supported; a prose link or no edge remains valid. "
         "Never author an edge merely to clear this warning.",
     ),
     "RELATION_AUTHORED_ALL_GENERIC": (
@@ -7679,8 +7679,8 @@ _RELATION_QUALITY_ADVISORIES = MappingProxyType({
         "generic associations; incoming specific relations may still qualify",
         "Optional. Review the source and registered vocabulary with "
         "`{inspect}`. Use governed authorship "
-        "for a supported specific relation; where none fits, propose a relation, write a "
-        "plain link or leave no edge, because a write cannot add a generic relation. "
+        "for a supported specific relation; where none fits, propose a relation, keep the "
+        "link in prose or leave no edge, because a write cannot add a generic relation. "
         "Never author an edge merely to clear this warning.",
     ),
 })
