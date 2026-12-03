@@ -638,16 +638,18 @@ def test_a_read_beside_a_long_save_that_took_back_the_released_lease_answers(ser
         manager._fencing_token, deadline=time.monotonic() + 10, release=True)
     assert released
     assert manager._fencing_token is None, "the fixture must start from a released lease"
-    acquiring, unit_queued = threading.Event(), threading.Event()
-    ensure_writer = manager.ensure_writer
+    admitting, unit_queued = threading.Event(), threading.Event()
+    admit, held = server.runtime._admit, []
 
-    def acquire_once_the_read_has_queued(**kwargs):
-        # The save's checkout takes the lease back only once the read found none and queued.
-        acquiring.set()
-        assert unit_queued.wait(10)
-        return ensure_writer(**kwargs)
+    def admit_once_the_read_has_queued(token, **kwargs):
+        # The store thread admits the writer again only once the read found none and queued.
+        if threading.current_thread() is server.thread and not held:
+            held.append(True)
+            admitting.set()
+            assert unit_queued.wait(10)
+        return admit(token, **kwargs)
 
-    monkeypatch.setattr(manager, "ensure_writer", acquire_once_the_read_has_queued)
+    monkeypatch.setattr(server.runtime, "_admit", admit_once_the_read_has_queued)
     saving, save_done = threading.Event(), threading.Event()
 
     def long_save():
@@ -657,7 +659,7 @@ def test_a_read_beside_a_long_save_that_took_back_the_released_lease_answers(ser
     with ThreadPoolExecutor(max_workers=2) as workers:
         save = workers.submit(server.call, long_save, wake_maintenance=False)
         try:
-            assert acquiring.wait(5)
+            assert admitting.wait(5)
             read = workers.submit(call, root, "record_memory", **QUERY)
             _until(lambda: any(request.execution == "admit_read"
                                for request in list(server._requests)))
@@ -671,6 +673,45 @@ def test_a_read_beside_a_long_save_that_took_back_the_released_lease_answers(ser
         save.result(timeout=15)
 
     assert [row["title"] for row in reply["rows"]] == ["Canonical"]
+
+
+def test_a_store_read_inside_a_command_leaves_the_commands_ownership_recheck(service, monkeypatch):
+    """Defect: the attention review's store read reused and finished the command's ownership
+    scope, so a later ownership read in the command failed and the command's release did not
+    recheck the binding it read under."""
+    import dataclasses
+
+    from exomem.collection_store import edit_back, ownership
+
+    root = service.root
+    findings, resolve = edit_back.attention_findings, ownership.resolve
+    later, moved = [], []
+
+    def findings_then_the_binding_moves(vault_root):
+        found = findings(vault_root)
+        try:
+            later.append(ownership.current(vault_root).marker is not None)
+        except OpError as error:
+            later.append(error.code)
+        moved.append(True)
+        return found
+
+    def resolve_after_the_read(*args, **kwargs):
+        # A binding that changed once the store read was released: only the command's own
+        # recheck sees it.
+        proof = resolve(*args, **kwargs)
+        return dataclasses.replace(proof, binding=(*proof.binding, "moved")) if moved else proof
+
+    monkeypatch.setattr(edit_back, "attention_findings", findings_then_the_binding_moves)
+    monkeypatch.setattr(ownership, "resolve", resolve_after_the_read)
+    try:
+        outcome = call(root, "review_memory", mode="attention",
+                       categories=["collection_view_corrections"])
+    except OpError as error:
+        outcome = error.code
+
+    assert later == [True], "an ownership read after the store read must still answer"
+    assert outcome == "COLLECTION_STORE_UNAVAILABLE", "the command's release must recheck"
 
 
 def test_a_reader_waits_for_derivation_only_while_the_store_thread_is_between_turns(service):
