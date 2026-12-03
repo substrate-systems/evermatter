@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from exomem import embeddings, lexstore, reserved_paths, writer_lease
+from exomem import embeddings, foreground_priority, lexstore, reserved_paths, writer_lease
 from exomem.cli_ops import OpError
 from exomem.writer_lease import LeaseConfig, LeaseManager
 
@@ -143,8 +143,16 @@ def test_catalogue_samples_wait_for_an_owner_that_advanced_in_another_process(
     private = vault / "Knowledge Base" / "_Governance" / "policy.md"
     private.parent.mkdir(parents=True)
     entered = tmp_path / "owner-entered"
-    manager = _manager(tmp_path)
+    manager = _manager(tmp_path, timeout=0.1)
     monkeypatch.setattr(writer_lease, "active_manager", lambda: manager)
+    retrying = threading.Event()
+    retry = foreground_priority.wait_for_retry
+
+    def note_retry(seconds):
+        retrying.set()
+        retry(seconds)
+
+    monkeypatch.setattr(foreground_priority, "wait_for_retry", note_retry)
     hold_and_publish = """
 import sys
 from pathlib import Path
@@ -169,6 +177,10 @@ with manager.reserved_identity_guard(vault, domains={'governance-tree'}, exclusi
             with pytest.raises(OpError, match="MUTATION_BUSY"):
                 with reserved_paths._identity_coordination_scope(vault, deadline=time.monotonic() + 0.1):
                     pytest.fail("the owner has advanced but has not finished its publication")
+            reserved_paths.schedule_identity_catalogue_warm(vault, defer_projections=True)
+            assert retrying.wait(TIMEOUT_SECONDS)
+            assert reserved_paths.identity_projection_wait(vault) > 0
+            assert not reserved_paths.identity_catalogue_ready(vault)
         finally:
             owner.stdin.close()
             try:
@@ -177,6 +189,8 @@ with manager.reserved_identity_guard(vault, domains={'governance-tree'}, exclusi
                 owner.kill()
     assert owner.returncode == 0
 
+    assert reserved_paths.await_identity_catalogue_warm(vault, TIMEOUT_SECONDS)
+    assert reserved_paths.identity_projection_wait(vault) == 0
     inventory = reserved_paths._baseline_identity_catalogue(vault)
     assert any(("governance-tree", "Knowledge Base/_Governance/policy.md") in names
                for names in inventory.published_paths.values())

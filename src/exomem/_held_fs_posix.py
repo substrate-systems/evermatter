@@ -622,18 +622,12 @@ class PosixHeldFilesystem(HeldFilesystem):
         *,
         replace: bool = False,
         retiring: RetiringFile | None = None,
-        destination_filesystem: HeldFilesystem | None = None,
     ) -> HeldResult[NameRetirementReceipt | None]:
         if not replace and not self.capabilities.no_replace_rename:
             return HeldResult(error=_no_replace_refusal())
-        target = self if destination_filesystem is None else destination_filesystem
-        if not isinstance(target, PosixHeldFilesystem) or (
-            destination_filesystem is not None and (replace or retiring is not None)
-        ):
-            return HeldResult(error=_invalid())
         try:
             checked = self._check_file(source)
-            destination = target._destination(
+            destination = self._destination(
                 checked,
                 destination_parent,
                 destination_leaf,

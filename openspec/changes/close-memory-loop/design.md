@@ -1838,12 +1838,15 @@ before publishing it. The offline fallback keeps its existing coordination.
 
 After the outgoing worker exits and promotion rejects its carried inventory,
 pause the new worker's Markdown projection, collection views, and replica
-publication for the inventory flight. End the pause when the flight settles or
-after one minute. Keep SQLite saves and reads available and retain their
-projection work in the existing queues. The view scheduler retains watcher
-hints and checks the pause again on its ordinary idle cadence. The serving
-worker does not wait for the pause at activation. Shutdown and handoff keep
-their projection drains.
+publication before the coalesced publishers start. End the pause when the
+worker installs a verified inventory whose initial sample followed the pause.
+A standby build from before promotion, a timed-out attempt, or a failed attempt
+leaves the pause in place. Synchronous admission, recovery, and orderly
+release keep their existing coordinated publication. Their identity changes
+invalidate any overlapping inventory sample. After admission, SQLite saves
+and reads remain available. Existing queues retain the projection work. The
+view scheduler keeps watcher hints and checks the pause again on its ordinary
+idle cadence.
 Retry a busy sample as background work.
 
 Include every producer that changes private names in the generation proof. The
@@ -1851,31 +1854,21 @@ relationship projector publishes and removes reserved files. A governance
 receipt advances the proof when it creates a directory or part under the KB.
 Register those identities before releasing their domain, even if a later flush
 fails. Withdraw the warm inventory if creation or validation can leave an
-unregistered name. Concurrent replica staging checks the recorded workspace
-before its first write. It records the external build's allocated identity
-before SQLite opens it under the validated external state root. Keep the
-publication intent readable by existing workers. Bind local file identities
-to the exact intent in a separate row in the same transaction. The replica
-does not carry that row to another host.
-
-Keep the build's descriptor through validation and publication. On the same
-volume, move the validated file to the stage without replacing an existing
-name. Across volumes, record the newly allocated stage identity before
-streaming from the validated descriptor. Register the unpublished stage
-under its own domain. Concurrent copying, validation, and hashing run outside
-identity coordination. Before marking the stage ready, retire the external
-build by its recorded identity. The new reader preserves files that lack
-a matching recorded identity for this format. If the allocator dies before
-recording the cross-volume stage, recovery leaves that workspace and uses
-a new one. Only a recorded allocation can receive database bytes. An earlier reader recovers
-the recorded workspace using its existing stage-name checks and may leave
-an external build behind.
-The orderly drain retains its existing exclusion. Publication and retirement
-keep their existing held identity checks. An external sidecar keeps its domain
-lock and held placement checks. It leaves the
-KB generation untouched. An identity-changing scope requires an advancing
-guard. An existing all-domain exclusive owner can advance the generation in
-place. A domain-only reader cannot.
+unregistered name. The coalesced replica publisher retains dirty work while
+the initial inventory builds. A watch event that suggests a foreign replica
+still runs the existing replica verification and write fence. Verification
+does not start a new staged copy during that pause. The publisher builds one
+copy under the v2 intent after the pause. It checks the recorded workspace
+before allocating the file and advances the generation while registering its
+identity. SQLite fills the disposable file without creating journal names.
+After the writer closes, the publisher validates the settled file read-only.
+It checks the held file version through validation, hashing, and flush.
+Existing readers can recover the v2 intent. Adopt-local cleanup keeps a
+workspace that differs from the recorded identity. The orderly drain retains
+its existing exclusion. An external sidecar keeps its domain lock and held
+placement checks. It leaves the KB generation untouched. An identity-changing
+scope requires an advancing guard. An existing all-domain exclusive owner can
+advance the generation in place. A domain-only reader cannot.
 
 A managed request checks for a cold catalogue before taking identity or
 mutation coordination. An alias-dependent request can wait within its budget

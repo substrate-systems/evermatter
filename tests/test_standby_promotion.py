@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from dataclasses import replace as dataclass_replace
 from pathlib import Path
 from typing import Any
@@ -1248,18 +1249,37 @@ def test_promotion_rebuilds_an_equal_generation_without_producer_proof(
     receipt.parent.mkdir(parents=True)
     receipt.write_text("{}\n", encoding="utf-8")  # The legacy producer did not bump its token.
     assert reserved_paths.identity_catalogue_refusal(vault_root) is None
-    scheduled: list[tuple[Path, bool]] = []
-    monkeypatch.setattr(
-        reserved_paths, "schedule_identity_catalogue_warm",
-        lambda root, *, defer_projections: scheduled.append((root, defer_projections)),
-    )
+    finish_walk = threading.Event()
+    scan = reserved_paths.IdentityCatalogue.from_vault.__func__
+    store_started = False
 
-    record = service_standby.promote(vault_root, migrated=False)
+    def blocked_scan(cls, root, **options):
+        assert finish_walk.wait(20)
+        return scan(cls, root, **options)
 
+    def start_store():
+        nonlocal store_started
+        assert reserved_paths.identity_projection_wait(vault_root) > 0
+        assert not reserved_paths.identity_catalogue_ready(vault_root)
+        store_started = True
+
+    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(blocked_scan))
+    monkeypatch.setattr(service_standby, "_acquire_ownership", lambda: start_store)
+    try:
+        record = service_standby.promote(vault_root, migrated=False)
+        assert store_started
+    finally:
+        finish_walk.set()
+
+    assert reserved_paths.await_identity_catalogue_warm(vault_root, 20)
     assert record["identity_catalogue"] == "rebuild-after-promotion"
     assert record["identity_catalogue_cause"] == "producer-coverage-unverified"
-    assert not reserved_paths.identity_catalogue_ready(vault_root)
-    assert scheduled == [(vault_root, True)]
+    assert reserved_paths.identity_projection_wait(vault_root) == 0
+    inventory = reserved_paths._baseline_identity_catalogue(vault_root)
+    assert any(
+        ("governance-tree", "Knowledge Base/_Governance/events/receipt.jsonl") in names
+        for names in inventory.published_paths.values()
+    )
 
 
 def test_promotion_drops_a_carried_inventory_whose_generation_moved(

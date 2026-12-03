@@ -8921,7 +8921,7 @@ class LeaseManager:
                 self._store_handoff = False
                 self._store_condition.notify_all()
 
-    def _publish_collection_store(self, token, *, deadline):
+    def _publish_collection_store(self, token, *, deadline, stage_new=True):
         """A9 coalesced replica publication outside the write path, keeping the lease.
 
         The snapshot copy runs outside the vault-wide boundary while writers proceed;
@@ -8934,7 +8934,7 @@ class LeaseManager:
             if (self._fencing_token != token or self._store_handoff or self._store_closed
                     or self._store_borrowers or self._active_mutations):
                 return None
-        return self._collection_store.publish(token, deadline=deadline)
+        return self._collection_store.publish(token, deadline=deadline, stage_new=stage_new)
 
     @contextmanager
     def _store_publication_window(self, token, *, patience, cancelled=None):

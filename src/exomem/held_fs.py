@@ -379,9 +379,7 @@ class HeldFilesystem:
         *,
         replace: bool = False,
         retiring: RetiringFile | None = None,
-        destination_filesystem: HeldFilesystem | None = None,
     ) -> HeldResult[NameRetirementReceipt | None]:
-        """Rename a held file. An explicit second anchor permits no-replace moves only."""
         raise NotImplementedError
 
     def rename_directory(

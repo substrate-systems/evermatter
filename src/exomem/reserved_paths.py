@@ -3866,11 +3866,12 @@ class _PublicationIndex:
 
 _PUBLISHED_OWNER_IDENTITIES: dict[str, _PublicationIndex] = {}
 _BASELINE_IDENTITY_CATALOGUES: dict[str, IdentityCatalogue] = {}
-_SCHEDULED_IDENTITY_WARMS: dict[str, float | None] = {}
+_SCHEDULED_IDENTITY_WARMS: set[str] = set()
+_PROMOTION_IDENTITY_PROOFS: dict[str, object] = {}
 
 
 class _IdentityBuildDeferred(foreground_priority.BulkCancelled):
-    """The background scan lost its generation while yielding the identity locks."""
+    """The scan lost its generation or started before the promotion it must prove."""
 
 
 @dataclass(slots=True)
@@ -3988,6 +3989,8 @@ def identity_catalogue_warm_state(vault_root: Path) -> dict[str, object]:
 
 #: How often a reader looks for the background build before that build has registered its flight.
 _WARM_FLIGHT_POLL_SECONDS = 0.05
+_WARM_FAILURE_RETRY_SECONDS = 1.0
+_WARM_FAILURE_MAX_RETRY_SECONDS = 30.0
 
 
 @call_spans.timed("reserved.identity.warm_wait")
@@ -4137,69 +4140,77 @@ def warm_identity_catalogue_before_boundary(vault_root: Path) -> None:
         )
 
 
-# The old worker has stopped when promotion requests this pause. Bound how long committed
-# Markdown and collection views may remain queued if the new worker cannot finish its walk.
-_PROMOTION_PROJECTION_PAUSE_SECONDS = 60.0
-
-
 def identity_projection_wait(vault_root: Path) -> float:
-    """Time left in the post-promotion pause for physical publication, if one is active."""
-    if not _SCHEDULED_IDENTITY_WARMS:
+    """Return an open-ended wait until the promoted process publishes a proved inventory."""
+    if not _PROMOTION_IDENTITY_PROOFS:
         return 0.0
     vault_key = _vault_identity_key(vault_root)
     with _PUBLISHED_IDENTITY_LOCK:
-        deadline = _SCHEDULED_IDENTITY_WARMS.get(vault_key)
-    return 0.0 if deadline is None else max(0.0, deadline - time.monotonic())
+        return float("inf") if vault_key in _PROMOTION_IDENTITY_PROOFS else 0.0
 
 
 def schedule_identity_catalogue_warm(vault_root: Path, *, defer_projections: bool = False) -> None:
     """Single-flight a cold inventory build away from the request thread.
 
-    Promotion usually refuses the carried inventory, because a busy vault bumps
-    the shared token on every owner publish.  Without this the first interactive
-    caller after promotion pays the whole-vault walk, which is the stall this
-    lane exists to remove.  Starts nothing when an inventory is already warm or
-    a build is already running, and a caller that loses the race to either one
-    still cannot start a second walk: the flight registry, not this check, is
-    what makes construction single-flighted.
+    Promotion arms the pause and drops the carried inventory under the same lock.
+    When a build is in flight, the scheduled warm follows it before taking a fresh sample.
+    The flight registry allows only one walk at a time.
     """
 
     vault_key = _vault_identity_key(vault_root)
     with _PUBLISHED_IDENTITY_LOCK:
+        if defer_projections:
+            _PROMOTION_IDENTITY_PROOFS[vault_key] = object()
+            _BASELINE_IDENTITY_CATALOGUES.pop(vault_key, None)
         if vault_key in _BASELINE_IDENTITY_CATALOGUES:
             return
-        projection_deadline = time.monotonic() + _PROMOTION_PROJECTION_PAUSE_SECONDS if defer_projections else None
         if vault_key in _SCHEDULED_IDENTITY_WARMS:
-            if _SCHEDULED_IDENTITY_WARMS[vault_key] is None:
-                _SCHEDULED_IDENTITY_WARMS[vault_key] = projection_deadline
             return
-        if vault_key in _BASELINE_IDENTITY_FLIGHTS:
+        if vault_key in _BASELINE_IDENTITY_FLIGHTS and vault_key not in _PROMOTION_IDENTITY_PROOFS:
             return
-        _SCHEDULED_IDENTITY_WARMS[vault_key] = projection_deadline
+        _SCHEDULED_IDENTITY_WARMS.add(vault_key)
 
     def _warm() -> None:
+        released = False
+        last_failure = None
+        retry = _WARM_FAILURE_RETRY_SECONDS
         try:
             with foreground_priority.bulk():
                 while True:
+                    failure = None
                     try:
                         _baseline_identity_catalogue(vault_root, background=True)
-                        return
                     except _IdentityBuildDeferred:
                         foreground_priority.wait_for_retry(_WARM_FLIGHT_POLL_SECONDS)
+                        continue
                     except OpError as error:
                         if error.code != "MUTATION_BUSY":
                             raise
                         foreground_priority.wait_for_retry(_WARM_FLIGHT_POLL_SECONDS)
+                        continue
+                    except (OSError, RuntimeError) as error:
+                        # The held filesystem and generation reads can recover on another attempt.
+                        failure = type(error).__name__
+                    with _PUBLISHED_IDENTITY_LOCK:
+                        # Promotion can arm after a standby flight publishes and before it returns.
+                        released = vault_key not in _PROMOTION_IDENTITY_PROOFS
+                        if released:
+                            _SCHEDULED_IDENTITY_WARMS.discard(vault_key)
+                    if failure is not None and failure != last_failure:
+                        # The error message can name a private reserved path.
+                        log.warning("identity catalogue background warm failed: %s", failure)
+                    if released:
+                        return
+                    if failure is not None:
+                        foreground_priority.wait_for_retry(retry)
+                        retry = min(retry * 2, _WARM_FAILURE_MAX_RETRY_SECONDS)
+                    last_failure = failure
         except BaseException as error:  # noqa: BLE001 - a background warm never raises
-            # Class only: a failure message can name a private reserved path,
-            # and this log is not inside the leaf boundary that hides them.
-            log.warning(
-                "identity catalogue background warm failed: %s",
-                type(error).__name__,
-            )
+            log.warning("identity catalogue background warm stopped: %s", type(error).__name__)
         finally:
-            with _PUBLISHED_IDENTITY_LOCK:
-                _SCHEDULED_IDENTITY_WARMS.pop(vault_key, None)
+            if not released:
+                with _PUBLISHED_IDENTITY_LOCK:
+                    _SCHEDULED_IDENTITY_WARMS.discard(vault_key)
 
     try:
         threading.Thread(
@@ -4209,13 +4220,15 @@ def schedule_identity_catalogue_warm(vault_root: Path, *, defer_projections: boo
         ).start()
     except Exception:  # noqa: BLE001 - a thread-start failure cannot fail a caller
         with _PUBLISHED_IDENTITY_LOCK:
-            _SCHEDULED_IDENTITY_WARMS.pop(vault_key, None)
+            _SCHEDULED_IDENTITY_WARMS.discard(vault_key)
         log.warning("identity catalogue background warm could not start")
 
 
 def _install_baseline_identity_catalogue(
     vault_key: str,
     candidate: IdentityCatalogue,
+    *,
+    promotion: object | None,
 ) -> IdentityCatalogue:
     """Publish one built inventory, keeping whatever a racing build installed."""
 
@@ -4223,7 +4236,12 @@ def _install_baseline_identity_catalogue(
         existing = _BASELINE_IDENTITY_CATALOGUES.get(vault_key)
         if existing is not None:
             return existing
+        required = _PROMOTION_IDENTITY_PROOFS.get(vault_key)
+        if required is not None and (promotion is not required or candidate.generation is None):
+            raise _IdentityBuildDeferred()
         _BASELINE_IDENTITY_CATALOGUES[vault_key] = candidate
+        if required is not None:
+            del _PROMOTION_IDENTITY_PROOFS[vault_key]
         return candidate
 
 
@@ -4254,13 +4272,16 @@ def _baseline_identity_catalogue(vault_root: Path, *, background: bool = False) 
     starting a scan of their own.
     """
 
-    cached = _warm_baseline_identity_catalogue(vault_root)
+    vault_key = _vault_identity_key(vault_root)
+    with _PUBLISHED_IDENTITY_LOCK:
+        cached = _BASELINE_IDENTITY_CATALOGUES.get(vault_key)
+        promotion_pending = vault_key in _PROMOTION_IDENTITY_PROOFS
     if cached is not None:
         return cached
 
     from . import readiness
 
-    if readiness.runtime_managed() and not background:
+    if not background and (promotion_pending or readiness.runtime_managed()):
         schedule_identity_catalogue_warm(vault_root)
         # A caller holding either boundary would delay the background build by waiting.
         if not foreground_priority._holds_a_boundary() and request_budget.current() is not None:
@@ -4270,19 +4291,20 @@ def _baseline_identity_catalogue(vault_root: Path, *, background: bool = False) 
             raise ReservedPathLeafError("CAPABILITY_UNAVAILABLE")
         return cached
 
-    vault_key = _vault_identity_key(vault_root)
     if _identity_coordination_active(vault_root):
         # This task already holds identity coordination, so it cannot wait on
         # another task's build: the leader needs the same boundary to prove its
         # snapshot.  Build inline under the boundary already held instead.
         try:
             built = _build_baseline_identity_catalogue(vault_root)
+        except _IdentityBuildDeferred as error:
+            raise ReservedPathLeafError("CAPABILITY_UNAVAILABLE") from error
         except BaseException as error:
             if not isinstance(error, foreground_priority.BulkCancelled):
                 _IDENTITY_BUILDS.failed(vault_key, error)
             raise
         _IDENTITY_BUILDS.succeeded(vault_key)
-        return _install_baseline_identity_catalogue(vault_key, built)
+        return built
 
     # A follower's budget is one deadline across its waits, set when it first follows. When the leader's
     # own stop ended the build, a follower with no request budget (a background caller) claims the
@@ -4333,6 +4355,8 @@ def _baseline_identity_catalogue(vault_root: Path, *, background: bool = False) 
                 else:
                     flight.error = error
                     _IDENTITY_BUILDS.failed(vault_key, error)
+            if not background and isinstance(error, _IdentityBuildDeferred):
+                raise ReservedPathLeafError("CAPABILITY_UNAVAILABLE") from error
             raise
         finally:
             if leading:
@@ -4360,6 +4384,9 @@ def _build_baseline_identity_catalogue(vault_root: Path, *, background: bool = F
 
 def _walk_baseline_identity_catalogue(vault_root: Path, *, background: bool = False) -> IdentityCatalogue:
     vault_key = _vault_identity_key(vault_root)
+    with _PUBLISHED_IDENTITY_LOCK:
+        # A flight can satisfy only a promotion that armed before its first sample.
+        promotion = _PROMOTION_IDENTITY_PROOFS.get(vault_key) if background else None
 
     # Walking the whole KB can take tens of seconds on a mature vault. Take two
     # short all-domain snapshots around the unlocked walk instead of holding
@@ -4389,10 +4416,12 @@ def _walk_baseline_identity_catalogue(vault_root: Path, *, background: bool = Fa
             if cached is not None:
                 return cached
             if before == after:
-                return _install_baseline_identity_catalogue(vault_key, _stamp_identity_generation(candidate, after))
+                return _install_baseline_identity_catalogue(
+                    vault_key, _stamp_identity_generation(candidate, after), promotion=promotion,
+                )
 
     if background:
-        return _walk_resumable_identity_fallback(vault_root, vault_key)
+        return _walk_resumable_identity_fallback(vault_root, vault_key, promotion=promotion)
 
     with _identity_coordination_scope(vault_root) as generation:
         with _PUBLISHED_IDENTITY_LOCK:
@@ -4400,14 +4429,18 @@ def _walk_baseline_identity_catalogue(vault_root: Path, *, background: bool = Fa
         if cached is not None:
             return cached
         candidate = IdentityCatalogue.from_vault(vault_root)
-        return _install_baseline_identity_catalogue(vault_key, _stamp_identity_generation(candidate, generation))
+        return _install_baseline_identity_catalogue(
+            vault_key, _stamp_identity_generation(candidate, generation), promotion=None,
+        )
 
 
 # Only a short slice of the serving read budget is available to each locked scan batch.
 _IDENTITY_FALLBACK_HOLD_SECONDS = 0.05
 
 
-def _walk_resumable_identity_fallback(vault_root: Path, vault_key: str) -> IdentityCatalogue:
+def _walk_resumable_identity_fallback(
+    vault_root: Path, vault_key: str, *, promotion: object | None = None,
+) -> IdentityCatalogue:
     """Release all domains between scan slices and keep only generation-proved progress."""
     with ExitStack() as proof:
         generation = proof.enter_context(_identity_coordination_scope(vault_root))
@@ -4429,7 +4462,9 @@ def _walk_resumable_identity_fallback(vault_root: Path, vault_key: str) -> Ident
         proof.close()  # The no-KB case returns without running the walk.
         if proof.enter_context(_identity_coordination_scope(vault_root)) != generation:
             raise _IdentityBuildDeferred()
-        return _install_baseline_identity_catalogue(vault_key, _stamp_identity_generation(candidate, generation))
+        return _install_baseline_identity_catalogue(
+            vault_key, _stamp_identity_generation(candidate, generation), promotion=promotion,
+        )
 
 
 def _validate_owner_publication(descriptor_id: str, logical_name: str, identity: held_fs.StableIdentity) -> None:

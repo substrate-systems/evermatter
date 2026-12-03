@@ -138,13 +138,14 @@ class _Publisher:
             return
         from .. import metrics, reserved_paths
 
-        if wait := reserved_paths.identity_projection_wait(runtime.root):
+        wait = reserved_paths.identity_projection_wait(runtime.root)
+        if wait and not foreign:
             with self.condition:
                 self.retry = now + min(wait, WATCH_SECONDS)
             return
 
         try:
-            head = manager._publish_collection_store(token, deadline=now + 30)
+            head = manager._publish_collection_store(token, deadline=now + 30, stage_new=not wait)
         except connection.CollectionStoreError:
             metrics.inc_counter("exomem_store_publication_refused_total")
             raise
@@ -153,6 +154,10 @@ class _Publisher:
         with self.condition:
             if head is None:
                 self.retry = time.monotonic() + _BUSY_RETRY_SECONDS
+                return
+            if wait:
+                # The watch was rechecked without staging the pending local commits.
+                self.foreign, self.retry = False, None
                 return
             self.published, self.foreign, self.retry = now, False, None
             self.dirty = None if self.dirty == dirty else (now, self.dirty[1])
@@ -167,6 +172,7 @@ class _Publisher:
         if not self.runtime.replica_matches():
             with self.condition:
                 self.foreign = True
+                self.retry = None
 
 
 def reader_pool(root, path):
@@ -775,13 +781,13 @@ class CollectionStoreRuntime:
                                     schema_guard=lambda version: self._record_schema(token, version, progress=True)) as writer:
             yield writer
 
-    def publish(self, token, *, deadline):
+    def publish(self, token, *, deadline, stage_new=True):
         """Coalesced publication (A9): verify outside exclusion and revalidate before effects.
 
         Each boundary step is brief and taken at an idle instant. Each resumed step first
         renews the lease with the coordinator, so a host that lost it while copying
-        abandons the swap. Returns the published head (possibly older than the live
-        one), or None when the store was busy before anything was recorded.
+        abandons the swap. Returns the published head (possibly older than the live one),
+        or None when the store is busy or a verification-only attempt needs a retry.
         """
         from ..cli_ops import OpError
         from ..writer_lease import CollectionStoreHead
@@ -805,11 +811,14 @@ class CollectionStoreRuntime:
             result = replica.publish_replica_concurrently(
                 self.root, step=step, deadline=deadline, patience=manager._mutation_timeout_seconds,
                 cancelled=lambda: manager._fencing_token != token or manager._store_closed,
+                stage_new=stage_new,
             )
         except connection.CollectionStoreError as error:
             if error.code == "COLLECTION_STORE_BUSY":
                 return None
             raise
+        if not stage_new and result.status == "retry_pending":
+            return None
         if result.status != "published":
             raise connection.CollectionStoreError(
                 "COLLECTION_STORE_FLUSH_PENDING", result.reason or result.status
