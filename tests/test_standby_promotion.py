@@ -1244,9 +1244,10 @@ def test_promotion_keeps_a_carried_inventory_whose_generation_still_matches(
 
     vault_root = _promotion_vault(tmp_path, monkeypatch)
     warmed = reserved_paths._baseline_identity_catalogue(vault_root)
-    scheduled: list[Path] = []
+    scheduled: list[tuple[Path, bool]] = []
     monkeypatch.setattr(
-        reserved_paths, "schedule_identity_catalogue_warm", scheduled.append
+        reserved_paths, "schedule_identity_catalogue_warm",
+        lambda root, *, defer_projections: scheduled.append((root, defer_projections)),
     )
 
     record = service_standby.promote(vault_root, migrated=False)
@@ -1271,9 +1272,10 @@ def test_promotion_drops_a_carried_inventory_whose_generation_moved(
             vault_root, descriptor_ids=("embeddings-store",)
         ):
             pass
-    scheduled: list[Path] = []
+    scheduled: list[tuple[Path, bool]] = []
     monkeypatch.setattr(
-        reserved_paths, "schedule_identity_catalogue_warm", scheduled.append
+        reserved_paths, "schedule_identity_catalogue_warm",
+        lambda root, *, defer_projections: scheduled.append((root, defer_projections)),
     )
 
     record = service_standby.promote(vault_root, migrated=False)
@@ -1281,7 +1283,7 @@ def test_promotion_drops_a_carried_inventory_whose_generation_moved(
     assert record["identity_catalogue"] == "rebuild-after-promotion"
     assert record["identity_catalogue_cause"] == "generation-moved"
     assert reserved_paths.identity_catalogue_ready(vault_root) is False
-    assert scheduled == [vault_root]
+    assert scheduled == [(vault_root, True)]
 
 
 def test_promotion_drops_a_carried_inventory_that_was_never_proved(
@@ -1297,9 +1299,10 @@ def test_promotion_drops_a_carried_inventory_that_was_never_proved(
         reserved_paths._BASELINE_IDENTITY_CATALOGUES[vault_key] = dataclass_replace(
             built, generation=None
         )
-    scheduled: list[Path] = []
+    scheduled: list[tuple[Path, bool]] = []
     monkeypatch.setattr(
-        reserved_paths, "schedule_identity_catalogue_warm", scheduled.append
+        reserved_paths, "schedule_identity_catalogue_warm",
+        lambda root, *, defer_projections: scheduled.append((root, defer_projections)),
     )
 
     record = service_standby.promote(vault_root, migrated=False)
@@ -1307,7 +1310,7 @@ def test_promotion_drops_a_carried_inventory_that_was_never_proved(
     assert record["identity_catalogue"] == "rebuild-after-promotion"
     assert record["identity_catalogue_cause"] == "unproved"
     assert reserved_paths.identity_catalogue_ready(vault_root) is False
-    assert scheduled == [vault_root]
+    assert scheduled == [(vault_root, True)]
 
 
 def test_promotion_completes_when_the_identity_gate_refuses_revalidation(
@@ -1319,9 +1322,10 @@ def test_promotion_completes_when_the_identity_gate_refuses_revalidation(
 
     vault_root = _promotion_vault(tmp_path, monkeypatch)
     reserved_paths._baseline_identity_catalogue(vault_root)
-    scheduled: list[Path] = []
+    scheduled: list[tuple[Path, bool]] = []
     monkeypatch.setattr(
-        reserved_paths, "schedule_identity_catalogue_warm", scheduled.append
+        reserved_paths, "schedule_identity_catalogue_warm",
+        lambda root, *, defer_projections: scheduled.append((root, defer_projections)),
     )
 
     def refused_scope(*_args: object, **_kwargs: object):
@@ -1341,7 +1345,7 @@ def test_promotion_completes_when_the_identity_gate_refuses_revalidation(
     assert record["identity_catalogue_cause"] == "gate-busy"
     assert service_standby.promoted() is True
     assert reserved_paths.identity_catalogue_ready(vault_root) is False
-    assert scheduled == [vault_root]
+    assert scheduled == [(vault_root, True)]
 
 
 def test_promotion_names_an_unreadable_token_as_the_cause(
@@ -1357,9 +1361,10 @@ def test_promotion_names_an_unreadable_token_as_the_cause(
     )
     token.parent.mkdir(parents=True, exist_ok=True)
     token.write_text("not-a-generation", encoding="ascii")
-    scheduled: list[Path] = []
+    scheduled: list[tuple[Path, bool]] = []
     monkeypatch.setattr(
-        reserved_paths, "schedule_identity_catalogue_warm", scheduled.append
+        reserved_paths, "schedule_identity_catalogue_warm",
+        lambda root, *, defer_projections: scheduled.append((root, defer_projections)),
     )
 
     record = service_standby.promote(vault_root, migrated=False)
@@ -1367,7 +1372,7 @@ def test_promotion_names_an_unreadable_token_as_the_cause(
     assert record["identity_catalogue"] == "rebuild-after-promotion"
     assert record["identity_catalogue_cause"] == "token-unreadable"
     assert reserved_paths.identity_catalogue_ready(vault_root) is False
-    assert scheduled == [vault_root]
+    assert scheduled == [(vault_root, True)]
 
 
 def test_the_promote_endpoint_hands_the_supervisors_request_budget_to_the_standby(

@@ -135,7 +135,12 @@ class _Publisher:
                 if self.dirty == dirty:
                     self.dirty = None
             return
-        from .. import metrics
+        from .. import metrics, reserved_paths
+
+        if wait := reserved_paths.identity_projection_wait(runtime.root):
+            with self.condition:
+                self.retry = now + min(wait, WATCH_SECONDS)
+            return
 
         try:
             head = manager._publish_collection_store(token, deadline=now + 30)
@@ -3104,10 +3109,13 @@ class StoreServer:
         tick (``_starved``) runs a single bounded window and publishes a single path, even beside
         a waiting request, so each pass still moves under continuous demand.
         """
+        from .. import reserved_paths
         from ..governance import policy
 
         try:
             with state_paths.resolution_scope(), policy.request_policy_snapshot():
+                if wait := reserved_paths.identity_projection_wait(self.root):
+                    return min(wait, IMPORT_IDLE_SECONDS)
                 return self._views_work()
         except mutation_lock.WaitEnded:
             self._views_owed = True  # the pass that stopped for a request stays views work (`_maintaining`)

@@ -249,10 +249,9 @@ def _store(
 ) -> Iterator[sqlite3.Connection]:
     """Open the intake store under the private-state ceremony.
 
-    ``create`` makes the store and may change the vault's private identities, so it advances
-    the identity generation; only the first acceptance on a vault needs it. ``write`` opens
-    the existing store read-write and ``read`` opens it read-only; neither changes an identity,
-    and both raise ``FileNotFoundError`` when no store exists yet. A ``deadline`` (a
+    ``create`` can make the external store. ``write`` opens the existing store read-write
+    and ``read`` opens it read-only. Both raise ``FileNotFoundError`` when no store exists.
+    All modes keep custody in the external state directory. A ``deadline`` (a
     ``time.monotonic()`` value) bounds the waits for the identity coordination and for SQLite's
     locks: a wait that would pass it raises instead.
     """
@@ -261,7 +260,7 @@ def _store(
     create = mode == "create"
     with reserved_paths._subsystem_authority_scope(OWNER):  # noqa: SLF001
         with reserved_paths._identity_coordination_scope(  # noqa: SLF001
-            root, descriptor_ids=(STORE_ID,), identity_may_change=create, deadline=deadline
+            root, descriptor_ids=(STORE_ID,), identity_may_change=False, deadline=deadline,
         ):
             with reserved_paths._sqlite_owner_target_scope(  # noqa: SLF001
                 root, path, STORE_ID, create=create

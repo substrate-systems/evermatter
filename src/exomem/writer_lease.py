@@ -6334,16 +6334,7 @@ class LeaseManager:
                 )
             )
 
-        if exclusive:
-            with ExitStack() as gate_stack:
-                enter(gate_stack, gate, "gate")
-                with ExitStack() as domains_stack:
-                    for domain, mutation in domain_locks:
-                        enter(domains_stack, mutation, domain)
-                    yield _read_reserved_identity_generation(self.config.state_dir, vault_root)
-            return
-
-        if not advance_generation:
+        if not exclusive and not advance_generation:
             # No gate: this owner changes no identity, so no scanner needs ordering against it,
             # and it holds only its own domains. It never asks for the gate while it holds them
             # (reserved_paths forbids widening), so no domain-then-gate wait exists to invert the
@@ -6356,8 +6347,8 @@ class LeaseManager:
                 yield None
             return
 
-        # Admission order matches the exclusive scanner: gate first, then domains. Only a wait for
-        # one lock is ever blocking, and it starts with nothing held; every other lock is tried.
+        # Try the gate and then the owner domains. A wait for a busy lock starts with nothing
+        # held. Both the scanner and the publishers give other owners room while they wait.
         # A try never waits, so holding one lock while trying the next adds no wait-for edge. The
         # lock won by waiting is kept, so a stream of short owners cannot take it back at release.
         admission = [("gate", gate), *domain_locks]
@@ -6393,6 +6384,9 @@ class LeaseManager:
                         break
                     else:
                         break
+                if exclusive:
+                    yield _read_reserved_identity_generation(self.config.state_dir, vault_root)
+                    return
                 generation = _bump_reserved_identity_generation(self.config.state_dir, vault_root)
                 gate_stack.close()
             yield generation

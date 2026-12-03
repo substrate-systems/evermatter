@@ -1821,6 +1821,58 @@ gate are all a mismatch: the inventory is dropped, a background rebuild is
 scheduled, promotion completes and the record names the cause. The standby's own
 warm-time reads before promotion remain a known residual, unchanged from before.
 
+After promotion, the serving worker gives one background task ownership of the
+rebuild and its retries. Both optimistic samples take the gate and every owner
+domain. The final sample also bounds publication. The task walks outside those
+locks and retains its progress when it yields to foreground work. A changed
+generation invalidates the walk. An enumeration failure at an unchanged
+generation remains a failure. At each sample the task releases all locks before
+waiting for a busy domain. The fallback streams directory names and acquires
+identities in bounded batches. At a foreground checkpoint it releases every
+identity lock. It resumes the candidate only when a new all-domain sample
+matches its recorded generation. It discards the candidate when that generation
+moved. Freeze the candidate outside coordination and take the final sample
+before publishing it. The offline fallback keeps its existing coordination.
+
+After the outgoing worker exits and promotion rejects its carried inventory,
+pause the new worker's Markdown projection, collection views, and replica
+publication for the inventory flight. End the pause when the flight settles or
+after one minute. Keep SQLite saves and reads available and retain their
+projection work in the existing queues. The serving worker does not wait for
+the pause at activation. Shutdown and handoff keep their projection drains.
+Retry a busy sample as background work.
+
+Include every producer that changes private names in the generation proof. The
+relationship projector publishes and removes reserved files. A governance
+receipt advances the proof when it creates a directory or part under the KB.
+Register those identities before releasing their domain, even if a later flush
+fails. If registration fails after creation, withdraw the warm inventory before
+releasing the domain. Replica staging holds its own identity domain while SQLite can create or
+remove a companion. Release it before reacquiring the canonical writer. An
+external sidecar keeps its domain lock and held placement checks. It leaves the
+KB generation untouched. An identity-changing scope requires an advancing
+guard, including when a surrounding read already holds its domain.
+
+A managed request checks for a cold catalogue before taking identity or
+mutation coordination. An alias-dependent request can wait within its budget
+when it holds neither boundary. A request holding either boundary gets a
+transient outcome and leaves the build to the background owner. Keep the
+separate Windows short-name verification. A managed store write enters the
+existing admission and acknowledgement path without an unconditional
+whole-catalogue wait. Keep each alias and release check on its own path.
+
+Use the store-mode drill's published load and latency targets in
+[Observability](../../../docs/observability.md). Store-backed calls that need no
+alias proof keep serving while the inventory runs. A recall that needs the
+inventory keeps its existing first-turn wait and returns warming if it runs out.
+The copied promotion keeps the release held if a recall probe returns warming
+in its observation window. Require useful recall and confirmed saves during the
+same traffic, including after an interrupted inventory attempt. Pause a second
+process between its generation bump and its publication to test both samples.
+Force two generation changes, then exercise foreground interruption while
+acquiring entries in a large directory. Check that external first creation
+keeps its placement and leaves the KB generation unchanged.
+
 Activation reports warming while that inventory is cold, and schedules the
 background build itself, so activation traffic alone converges that gate. For
 recall it reports warming only while the file watcher has announced a seed in

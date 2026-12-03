@@ -145,7 +145,8 @@ def open_connection(
         with (
             reserved_paths._subsystem_authority_scope("governance.store"),
             reserved_paths._identity_coordination_scope(
-                vault_root, descriptor_ids=("governance-store",), deadline=deadline,
+                # The held route below checks this external sidecar's placement.
+                vault_root, descriptor_ids=("governance-store",), identity_may_change=False, deadline=deadline,
             ),
         ):
             path = sidecar_path(vault_root)
@@ -181,6 +182,7 @@ def open_authorization_session_connection(
         with reserved_paths._identity_coordination_scope(
             vault_root,
             descriptor_ids=("governance-store",),
+            identity_may_change=False,
         ):
             path = sidecar_path(vault_root)
             with reserved_paths._sqlite_owner_target_scope(

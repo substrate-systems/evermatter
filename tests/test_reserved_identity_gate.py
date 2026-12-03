@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import contextlib
 import json
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -17,7 +19,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from exomem import embeddings, lexstore, writer_lease
+from exomem import embeddings, lexstore, reserved_paths, writer_lease
 from exomem.cli_ops import OpError
 from exomem.writer_lease import LeaseConfig, LeaseManager
 
@@ -112,7 +114,7 @@ def test_a_writer_of_a_free_domain_does_not_queue_behind_an_owner_waiting_on_a_b
 def test_the_exclusive_scanner_waits_for_a_domain_holder_and_then_runs(
     tmp_path: Path, vault: Path
 ) -> None:
-    """The scanner still takes gate then every domain: it cannot run beside an open owner."""
+    """The scanner drains open owners, and a separate owner can publish while it waits."""
     manager = _manager(tmp_path)
     scanned: list[str] = []
     with _owner_thread(manager, vault, "claims-store", advance=False) as (inside, release):
@@ -128,10 +130,57 @@ def test_the_exclusive_scanner_waits_for_a_domain_holder_and_then_runs(
         scanner.start()
         time.sleep(0.3)
         assert scanned == []  # the open reader holds a domain the scanner needs
+        assert _seconds_to_enter(manager, vault, "graph-store", advance=True) < PROMPT_SECONDS
         release.set()
         scanner.join(PROMPT_SECONDS * 2)
 
     assert len(scanned) == 1
+
+
+def test_catalogue_samples_wait_for_an_owner_that_advanced_in_another_process(
+    tmp_path: Path, vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    private = vault / "Knowledge Base" / "_Governance" / "policy.md"
+    private.parent.mkdir(parents=True)
+    entered = tmp_path / "owner-entered"
+    manager = _manager(tmp_path)
+    monkeypatch.setattr(writer_lease, "active_manager", lambda: manager)
+    hold_and_publish = """
+import sys
+from pathlib import Path
+from exomem.writer_lease import LeaseConfig, LeaseManager
+
+state, vault, private, entered = map(Path, sys.argv[1:])
+manager = LeaseManager(LeaseConfig(state_dir=state))
+with manager.reserved_identity_guard(vault, domains={'governance-tree'}, exclusive=False):
+    entered.touch()
+    sys.stdin.read()
+    private.write_bytes(b'policy')
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", hold_and_publish, str(manager.config.state_dir), str(vault), str(private), str(entered)],
+        stdin=subprocess.PIPE,
+    ) as owner:
+        try:
+            deadline = time.monotonic() + 10
+            while not entered.exists() and owner.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert entered.exists() and not private.exists()
+            with pytest.raises(OpError, match="MUTATION_BUSY"):
+                with reserved_paths._identity_coordination_scope(vault, deadline=time.monotonic() + 0.1):
+                    pytest.fail("the owner has advanced but has not finished its publication")
+        finally:
+            owner.stdin.close()
+            try:
+                owner.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                owner.kill()
+    assert owner.returncode == 0
+
+    inventory = reserved_paths._baseline_identity_catalogue(vault)
+    assert any(("governance-tree", "Knowledge Base/_Governance/policy.md") in names
+               for names in inventory.published_paths.values())
+    assert reserved_paths.identity_catalogue_refusal(vault) is None
 
 
 def test_an_identity_changing_owner_is_admitted_while_readers_keep_taking_its_domain(

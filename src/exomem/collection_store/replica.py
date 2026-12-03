@@ -1127,7 +1127,7 @@ def publish_replica_concurrently(vault_root, *, step, deadline, cancelled=None, 
     boundary step: at an idle instant it holds the boundary, rechecks lease and
     custody, and yields this vault's writer with its authority check, which must
     validate the fencing token with the lease coordinator (A3). Copying,
-    byte verification and file fsync run outside canonical and identity exclusion.
+    byte verification and file fsync hold only the replica identity domain.
     Each resumed step compares metadata, name topology and exact held versions
     before effects. A changed observation leaves the v2 intent for recovery.
 
@@ -1159,14 +1159,17 @@ def publish_replica_concurrently(vault_root, *, step, deadline, cancelled=None, 
                 if isinstance(pending, PublicationResult):
                     return pending
             with ExitStack() as staging:
-                artifact = staging.enter_context(snapshot.staged_collection_snapshot(
-                    root,
-                    directory=replica_path(root).parent / pending["workspace_leaf"],
-                    deadline=deadline,
-                    cancelled=stop,
-                    scratch_token=pending["token"],
-                    cleanup=False,
-                ))
+                # The staging connection may create and retire SQLite companions. Release the
+                # identity domain before taking the canonical boundary for the swap.
+                with reserved_paths._identity_coordination_scope(root, descriptor_ids=(_DESCRIPTOR,)):
+                    artifact = staging.enter_context(snapshot.staged_collection_snapshot(
+                        root,
+                        directory=replica_path(root).parent / pending["workspace_leaf"],
+                        deadline=deadline,
+                        cancelled=stop,
+                        scratch_token=pending["token"],
+                        cleanup=False,
+                    ))
                 with ExitStack() as steps:
                     publisher.steps = steps
                     publisher.enter_step()

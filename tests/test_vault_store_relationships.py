@@ -815,6 +815,10 @@ def test_moving_a_target_refreshes_other_pages_relations_files(served, writer): 
     alpha = served / relationship_files.path_for(ALPHA)
     beta = served / relationship_files.path_for(BETA)
     assert beta.exists()
+    old_identity = reserved_paths._lstat_identity(beta)
+    assert reserved_paths._published_identity_catalogue(served).descriptor_for(old_identity) == (
+        reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID
+    )
     with alpha.open("rb") as encoded:
         assert relationship_files.parse(encoded).target_units[0].parent_path == BETA
 
@@ -836,7 +840,13 @@ def test_moving_a_target_refreshes_other_pages_relations_files(served, writer): 
         relations = relationship_files.parse(encoded)
     assert relations.target_units[0].parent_path == moved
     assert relations.target_units[0].id == "lamp-id" and relations.relationships[0].id == "link-id"
-    assert not beta.exists() and (served / relationship_files.path_for(moved)).exists()
+    moved_artifact = served / relationship_files.path_for(moved)
+    assert not beta.exists() and moved_artifact.exists()
+    catalogue = reserved_paths._published_identity_catalogue(served)
+    assert catalogue.descriptor_for(old_identity) is None
+    assert catalogue.descriptor_for(reserved_paths._lstat_identity(moved_artifact)) == (
+        reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID
+    )
     assert rows(served, "SELECT dst_page_key FROM graph_edges WHERE edge_key='stored:page-target'") == [
         (f"file:{moved}",),
     ]

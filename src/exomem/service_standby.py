@@ -1299,7 +1299,7 @@ def _promote_owned(
         # the difference survives.
         record["identity_catalogue"] = "rebuild-after-promotion"
         record["identity_catalogue_cause"] = identity_cause
-        reserved_paths.schedule_identity_catalogue_warm(Path(vault_root))
+        reserved_paths.schedule_identity_catalogue_warm(Path(vault_root), defer_projections=True)
     # Only now, after the graph seal: the store's takeover holds the boundary
     # and its view passes advance the commit generation, both of which the
     # sample and the seal compare. Nothing above this point uses the store.

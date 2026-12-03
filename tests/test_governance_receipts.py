@@ -314,10 +314,14 @@ def test_receipt_append_bounds_parts_and_retries_an_empty_new_part(vault: Path, 
         )
 
     append(0)
+    with reserved_paths._identity_coordination_scope(vault) as before:
+        pass
     month = next(receipts._events_root(vault).glob("*/2000-01.jsonl"))
     original = month.read_bytes()
     monkeypatch.setattr(receipts, "_RECEIPT_PART_BYTES", len(original) + 1, raising=False)
     assert append(1)["seq"] == 2
+    with reserved_paths._identity_coordination_scope(vault) as after:
+        assert after != before
     part = month.with_name("2000-01.0000000000000000002.jsonl")
     assert len(part.read_bytes()) <= len(original) + 1
     assert month.read_bytes() == original
@@ -325,8 +329,32 @@ def test_receipt_append_bounds_parts_and_retries_an_empty_new_part(vault: Path, 
     interrupted = month.with_name("2000-01.0000000000000000003.jsonl")
     interrupted.touch()
     assert append(2)["seq"] == 3
+    with reserved_paths._identity_coordination_scope(vault) as recovered:
+        assert recovered == after
     assert interrupted.stat().st_size > 0
     assert receipts.verify_chain(vault)["valid"] is True
+
+
+def test_an_unregistered_new_receipt_part_invalidates_the_warm_catalogue(vault, monkeypatch):
+    reserved_paths._baseline_identity_catalogue(vault)
+    publish = reserved_paths._publish_owner_identity_delta
+
+    def fail_part(root, owner, *, put, remove):
+        if any(name.endswith(".jsonl") for name in put):
+            raise OSError("could not register the new part")
+        return publish(root, owner, put=put, remove=remove)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(reserved_paths, "_publish_owner_identity_delta", fail_part)
+        with pytest.raises(receipts.ReceiptError, match="identity could not be recorded"):
+            receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
+
+    (part,) = receipts._events_root(vault).glob("*/*.jsonl")
+    assert part.stat().st_size == 0
+    assert not reserved_paths.identity_catalogue_ready(vault)
+    assert receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})["seq"] == 1
+    inventory = reserved_paths._baseline_identity_catalogue(vault)
+    assert inventory.descriptor_for(reserved_paths._lstat_identity(part)) == "governance-tree"
 
 
 def test_a_consistent_copy_without_a_local_anchor_reads_as_unanchored_but_valid(

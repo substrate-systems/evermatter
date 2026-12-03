@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -16,7 +17,10 @@ import anyio
 
 from . import auth_sessions, cloud_cell, request_budget
 from .governance.principal import LOCAL_INGRESS_ISSUER_FAMILY, OWNER_AUDIENCE, RequestPrincipal
+from .log_events import log_event
 from .mutation_terminal import COMMITTED_FAILURE_CODE
+
+_log = logging.getLogger(__name__)
 
 # These paths belong to the intake's stored principal record, not user vocabulary.
 _BINDING_FIELDS = (
@@ -215,14 +219,30 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool =
     seconds = wait + _ISSUER_RELEASE_SECONDS
     if (budget := request_budget.current()) is not None:
         seconds = min(seconds, budget.remaining())
-    deadline = time.monotonic() + seconds
+    started = time.monotonic()
+    deadline = started + seconds
+    unavailable_at = "issuer"
     try:
-        return request_budget.bounded_blocking_call(
+        state = request_budget.bounded_blocking_call(
             lambda: auth_sessions.origin_login_state_sync(principal, require_owner=True),
             remaining=lambda: deadline - time.monotonic(), slots=slot, wait_for_slot=wait > 0, slot_seconds=wait,
         )
+    except request_budget.BlockingCallTimeout as error:
+        state = auth_sessions.OriginLogin.UNREADABLE
+        unavailable_at = error.phase
     except TimeoutError:
-        return auth_sessions.OriginLogin.UNREADABLE
+        state = auth_sessions.OriginLogin.UNREADABLE
+    if state is auth_sessions.OriginLogin.UNREADABLE:
+        from .command_surface import canonical_request_id, peek_request_id
+
+        log_event(_log, logging.INFO, "receipt_issuer_unavailable", fields={
+            "request_id": canonical_request_id(peek_request_id()),
+            "admission": admission,
+            "exact": exact or reservation is not None,
+            "phase": unavailable_at,
+            "elapsed_ms": round((time.monotonic() - started) * 1000, 2),
+        })
+    return state
 
 
 def reserve_receipt_reader(principal: RequestPrincipal) -> _ReferenceIssuerReservation | None:

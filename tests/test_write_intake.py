@@ -4785,7 +4785,9 @@ def test_stalled_exact_issuer_checks_do_not_take_other_logins_or_clients_receipt
         assert all(event.wait(2) for event in exited.values())
 
 
-def test_a_stalled_retry_cannot_take_its_logins_exact_receipt_slot(monkeypatch):
+def test_a_stalled_retry_cannot_take_its_logins_exact_receipt_slot(monkeypatch, caplog):
+    from exomem.command_surface import mcp_request_correlation
+
     first = replace(local_owner_principal(surface="mcp"),
                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
@@ -4809,11 +4811,17 @@ def test_a_stalled_retry_cannot_take_its_logins_exact_receipt_slot(monkeypatch):
         held = workers.submit(write_intake_access.can_release, first)
         try:
             assert entered.wait(2)
-            assert not write_intake_access.can_release(second)
+            with mcp_request_correlation() as request_id, caplog.at_level("INFO", logger=write_intake_access.__name__):
+                assert not write_intake_access.can_release(second)
             assert write_intake_access.can_release(first, exact=True)
         finally:
             finish.set()
         held.result(timeout=2)
+
+    failures = [record.fields for record in caplog.records if record.msg == "receipt_issuer_unavailable"]
+    assert len(failures) == 1
+    assert failures[0]["request_id"] == request_id
+    assert failures[0]["phase"] == "slot"
 
 
 @pytest.mark.anyio
