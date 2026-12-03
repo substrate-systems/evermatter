@@ -37,6 +37,7 @@ from . import (
     memory_schema,
     metrics,
     note_types,
+    page_fields,
     relation_endpoints,
     relation_registry,
     request_budget,
@@ -7310,7 +7311,8 @@ def _self_mark_findings(
     refuses only the write that sets the mark: a mark that two pages already carry is reported by the
     `owner_page` state, and it blocks no unrelated edit of either page.
     """
-    from . import page_fields
+    if page_fields.SHIPPED_IDENTITY_FIELDS.isdisjoint(page.frontmatter):
+        return []
 
     findings: list[ContractFinding] = []
     for name in sorted(page_fields.identity_fields(corpus.vault_root)):
