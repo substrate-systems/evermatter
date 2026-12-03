@@ -23,16 +23,18 @@ import os
 import re
 import stat
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import access, reserved_paths
+from . import access, published_admission, reserved_paths
 from .collection_store.ownership import reader
 from .governance.policy import GOVERNANCE_DIRNAME, is_governance_path
 from .kbdir import managed_root_rel
 from .vault_store import directory as store_directory
 from .vault_store import mode as store_mode
+from .vault_store import ownership as store_ownership
 from .vault_store import read as store_read
 
 DEFAULT_MAX_DEPTH = 3
@@ -216,6 +218,38 @@ def _skips_directory(name: str, include_hidden: bool) -> bool:
     )
 
 
+def _directory_kept(root: Path, rel: str, include_hidden: bool, disk: Path | None) -> bool:
+    """Whether the walk enters the folder at `rel`; `disk` names a folder that the store does not hold."""
+    name = rel.rpartition("/")[2]
+    if name == GOVERNANCE_DIRNAME or _skips_directory(name, include_hidden):
+        # The governance folder is pruned SILENTLY — not even a `skipped.dirs` entry. Naming it
+        # there just relocates the oracle: "this vault is governed" is exactly the fact the entry
+        # would carry, and it is the first thing a restricted audience wants to know.
+        return False
+    # Excluded subtrees are pruned silently — no skipped-dir entry, no "hidden N" marker (either
+    # would itself leak the subtree's existence/size). They simply never entered the walk.
+    if reserved_paths.classify_logical(rel).blocked:
+        return False
+    if disk is not None:
+        try:
+            info = disk.lstat()
+        except OSError:
+            return False
+        if stat.S_ISLNK(info.st_mode) or bool(getattr(os.path, "isjunction", lambda _path: False)(disk)):
+            return False
+    return access.access_tier(root, rel) != access.TIER_EXCLUDED
+
+
+def _file_kept_by_rules(root: Path, rel: str, include_hidden: bool) -> bool:
+    """The walk's file rules before release admission."""
+    if not include_hidden and rel.rpartition("/")[2].startswith("."):
+        return False
+    if reserved_paths.classify_logical(rel).blocked:
+        return False
+    # Excluded-tier files never enter the walk (access.py contract) …
+    return access.access_tier(root, rel) != access.TIER_EXCLUDED
+
+
 def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs):
     """Prune one directory at a time using the same rules for counts and root presence."""
     for dirpath, dirnames, filenames, stored_entries, source in _walk(root, scan):
@@ -231,48 +265,21 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs):
 
         kept: list[str] = []
         for d in dirnames:
-            if d == GOVERNANCE_DIRNAME:
-                # Pruned SILENTLY — not even a `skipped.dirs` entry. Naming it
-                # there just relocates the oracle: "this vault is governed" is
-                # exactly the fact the entry would carry, and it is the first
-                # thing a restricted audience wants to know.
-                continue
-            if _skips_directory(d, include_hidden):
+            if _skips_directory(d, include_hidden) and d != GOVERNANCE_DIRNAME:
                 # The contents of a skipped folder do not establish that the caller may see it.
                 if skipped_dirs is not None:
                     skipped_dirs.add(d)
                 continue
-            # Excluded subtrees are pruned silently — no skipped-dir entry, no
-            # "hidden N" marker (either would itself leak the subtree's
-            # existence/size). They simply never entered the walk.
             child_rel = f"{root_rp}/{d}" if root_rp else d
-            if reserved_paths.classify_logical(child_rel).blocked:
-                continue
-            child_path = Path(dirpath) / d
-            if d not in stored_entries:
-                try:
-                    child_info = child_path.lstat()
-                except OSError:
-                    continue
-                if stat.S_ISLNK(child_info.st_mode) or bool(
-                    getattr(os.path, "isjunction", lambda _path: False)(child_path)
-                ):
-                    continue
-            if access.access_tier(root, child_rel) == access.TIER_EXCLUDED:
-                continue
-            kept.append(d)
+            if _directory_kept(root, child_rel, include_hidden, None if d in stored_entries else Path(dirpath) / d):
+                kept.append(d)
         dirnames[:] = kept
 
         kept_files = []
         pruned = 0
         for fn in filenames:
-            if not include_hidden and fn.startswith("."):
-                continue
             child_rel = f"{root_rp}/{fn}" if root_rp else fn
-            if reserved_paths.classify_logical(child_rel).blocked:
-                continue
-            # Excluded-tier files never enter the walk (access.py contract) …
-            if access.access_tier(root, child_rel) == access.TIER_EXCLUDED:
+            if not _file_kept_by_rules(root, child_rel, include_hidden):
                 continue
             # … and neither do withheld pages, so they cannot reach a count, a
             # sample, a size ranking or a junk list. Pruned silently: a
@@ -300,15 +307,66 @@ def _file_measurement(path: Path, entry: store_directory.Entry | None) -> tuple[
 
 
 def _managed_has_file(root: Path, kb_path: str, include_hidden: bool, release_keep) -> bool:
+    """Whether the overview walk of the managed root would count a file, without walking its folders in the store.
+
+    Stored pages come from one indexed read of the root's path range and are admitted in batches; loose files
+    come from one disk walk, which the store answers no query for. Both apply the walk's folder and file rules.
+    """
     if (_skips_directory(kb_path, include_hidden) or reserved_paths.classify_logical(kb_path).blocked
             or access.refuse_if_excluded(root, kb_path) or not store_directory.is_dir(root, kb_path)):
         return False
-    for dirpath, _, _, _, _, files, entries, _, _ in _overview_walk(
-        root, root / kb_path, kb_path, include_hidden, release_keep, None,
-    ):
-        if any(_file_measurement(Path(dirpath) / name, entries.get(name)) is not None for name in files):
+    folders: dict[str, bool] = {kb_path: True}
+
+    def inside_kept_folders(rel: str) -> bool:
+        parent = rel.rpartition("/")[0]
+        if parent not in folders:
+            folders[parent] = inside_kept_folders(parent) and _directory_kept(root, parent, include_hidden, None)
+        return folders[parent]
+
+    def any_admitted(paths: list[str]) -> bool:
+        if not paths:
+            return False
+        if release_keep is None:
             return True
-    return False
+        admission = published_admission.admission_of(release_keep)
+        if admission is None:
+            return any(release_keep(path) for path in paths)
+        return any(allowed for allowed, _ in admission.decide_many(paths).values())
+
+    batch: list[str] = []
+    with store_read.snapshot(root) as view:
+        for meta in view.pages(f"{kb_path}/"):
+            if inside_kept_folders(meta.path) and _file_kept_by_rules(root, meta.path, include_hidden):
+                batch.append(meta.path)
+            if len(batch) >= store_read.KEYS_PER_QUERY:
+                if any_admitted(batch):
+                    return True
+                batch.clear()
+    if any_admitted(batch):
+        return True
+    return any_admitted(list(_loose_managed_files(root, kb_path, include_hidden)))
+
+
+def _loose_managed_files(root: Path, kb_path: str, include_hidden: bool) -> Iterator[str]:
+    """The files under the managed root that the store does not own, with the walk's rules applied."""
+    top = root / kb_path
+    try:
+        # A symlinked projection of a virtual folder holds no file the walk would count.
+        if top.resolve(strict=True) != root.resolve() / kb_path:
+            return
+    except OSError:
+        return
+    for directory, dirnames, filenames in os.walk(top):
+        rel = Path(directory).relative_to(root).as_posix()
+        dirnames[:] = [
+            name for name in dirnames if _directory_kept(root, f"{rel}/{name}", include_hidden, Path(directory) / name)
+        ]
+        for name in filenames:
+            child = f"{rel}/{name}"
+            if (store_ownership.classify(child) is not store_ownership.Ownership.PAGE
+                    and _file_kept_by_rules(root, child, include_hidden)
+                    and _file_measurement(Path(directory) / name, None) is not None):
+                yield child
 
 
 @reader

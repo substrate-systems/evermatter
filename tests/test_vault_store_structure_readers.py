@@ -183,6 +183,33 @@ def test_restricted_overview_reports_managed_root_from_admitted_pages(stored, wr
         assert invoke_command(command, stored, path="Loose")["kb"] == {"present": True, "path": "Knowledge Base"}
 
 
+def test_scoped_overview_marker_reads_a_withheld_managed_tree_without_a_query_per_folder(stored, writer):  # noqa: F811
+    """A small scoped overview must not pay one store read for each folder of a withheld managed tree."""
+    folders = [f"Knowledge Base/Withheld/Folder {index}" for index in range(12)]
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=tuple(write.PagePut(f"{folder}/Page.md", b"# Withheld\n") for folder in folders),
+    ))
+    restrict_external(stored, 'paths: ["Knowledge Base/**"]')
+    settle(stored, writer)
+    loose = stored / "Loose"
+    loose.mkdir()
+    (loose / "Visible.txt").write_text("A visible file", encoding="utf-8")
+
+    statements = []
+    with request_scope(EXTERNAL), read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        snapshot.connection.set_trace_callback(statements.append)
+        try:
+            report = overview.overview(stored, path="Loose")
+        finally:
+            snapshot.connection.set_trace_callback(None)
+
+    assert report["totals"]["files"] == 1
+    assert report["kb"] == {"present": False}
+    folder_reads = [sql for sql in statements if "WITH RECURSIVE children" in sql and "Knowledge Base/" in sql]
+    assert folder_reads == []
+
+
 def test_restricted_overview_respects_a_skipped_managed_root(stored, writer, monkeypatch):  # noqa: F811
     monkeypatch.setenv("EXOMEM_KB_DIRNAME", "_attachments")
     write.commit(writer, put("_attachments/Notes/Visible.md", b"# Visible\n"))
