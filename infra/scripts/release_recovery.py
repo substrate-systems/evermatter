@@ -777,9 +777,9 @@ def build_cache_run(
 ) -> str | None:
     """The newest release run whose artifact `name` may seed this release's build cache.
 
-    A release image is built from that cache and then attested, so only a run of the
-    release workflow, dispatched on a release tag in this repository at that tag's own
-    commit, may supply it. A branch or another tag can carry a release tag's name, and
+    A release image is built from that cache and then attested, so only a successful
+    run of the release workflow, dispatched on a release tag at its commit in this
+    repository, may supply it. A branch or another tag can carry a release tag's name, and
     a fork's run can carry the workflow's path, but neither can carry a release tag's
     commit without running the reviewed code there. A candidate that fails a check is
     skipped, so a planted artifact costs a cache miss and never supplies the cache.
@@ -793,6 +793,8 @@ def build_cache_run(
             continue
         try:
             producer = api(f"repos/{repository}/actions/runs/{run_id}")
+            if producer.get("conclusion") != "success":
+                continue
             tag = producer.get("head_branch") or ""
             if not RELEASE_TAG.fullmatch(tag):
                 continue
