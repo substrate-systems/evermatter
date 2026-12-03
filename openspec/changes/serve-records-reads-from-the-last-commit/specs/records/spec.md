@@ -1,12 +1,13 @@
 ## ADDED Requirements
 
-### Requirement: A Store Read Never Waits For The Store Thread
+### Requirement: A Store Read Answers Beside The Store Thread
 
-A read-only invocation that the service routes to a vault's collection store, such as a Records, Planning or curation read, SHALL run on the request's own thread over one snapshot of the store's last commit. It MUST NOT queue behind store-thread work nor wait for page derivation; after an idle release it waits only for a writer to be admitted again. Routing SHALL use the read classification alone, never a list of command names, actions or arguments.
+A read-only invocation that the service routes to a vault's collection store, such as a Records, Planning or curation read, SHALL run on the request's own thread over one snapshot of the store's last commit, unless an exit the snapshot cannot release yet queues it. It MUST NOT queue behind other store-thread work nor wait for derivation; it MAY wait, within its deadline, for a writer after an idle release or its caller's own save. Routing SHALL use only the read classification.
 
 #### Scenario: A maintenance job holds the store thread
 
 - **WHEN** a maintenance job holds the store thread
+- **AND** the owner has no save that runs on the store thread or waits for it
 - **AND** the owner queries a collection that has a held candidate
 - **THEN** the query returns the rows of the last commit
 - **AND** it is not refused `COLLECTION_STORE_BUSY`
@@ -14,8 +15,16 @@ A read-only invocation that the service routes to a vault's collection store, su
 #### Scenario: One long save holds the store thread
 
 - **WHEN** one save runs on the store thread for longer than the mutation timeout
-- **AND** a caller describes a collection, queries Planning items and previews a curation
+- **AND** a caller in another session describes a collection, queries Planning items and previews a curation
 - **THEN** each read answers from the last commit before the save ends
+
+#### Scenario: The caller's own save is still running
+
+- **WHEN** the owner's save runs on the store thread or waits for it
+- **AND** the owner queries the collection that the save writes
+- **THEN** the query waits for the save, within the query's deadline, and returns rows that hold it
+- **WHEN** the save outlasts the query's deadline
+- **THEN** the query answers `QUERY_BUSY`, never `COLLECTION_STORE_BUSY`, and says that the owner's save is still running
 
 #### Scenario: Derivation lags
 
@@ -97,7 +106,7 @@ A store read SHALL read one commit through each reader that its body opens besid
 
 ### Requirement: A Store Read Refuses With Its Own Codes
 
-A store read SHALL answer `COLLECTION_STORE_BUSY` only when it cannot confirm the lease by its deadline (a lease move, a writer acquisition's lease lock, an admission unit not run), never for a step that keeps the lease. A release changed twice, or rules or a collection changed at a rerun or until the deadline, SHALL answer `QUERY_RELEASE_CHANGED`; no free reader or a locked release read `QUERY_BUSY`; a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each SHALL name the next step.
+A snapshot read SHALL answer `COLLECTION_STORE_BUSY` only when it cannot confirm the lease in time (a lease move, a held lease lock, an unrun admission unit); one that an unprovable policy, Access or title check queues answers as the queue does. A release, rules or collection that kept changing answer `QUERY_RELEASE_CHANGED`; no free reader, a locked release read or an own save past the deadline `QUERY_BUSY`; a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each names the next step.
 
 #### Scenario: A fresh snapshot cannot be served
 
