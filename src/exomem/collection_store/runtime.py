@@ -1748,7 +1748,7 @@ class StoreServer:
         except OpError as error:
             if allowance.opened or error.code != "COLLECTION_STORE_BUSY":
                 raise
-            fallback_reason = error.details.get("store_admission", "snapshot_busy")
+            fallback_reason = getattr(error, "store_admission", None) or "snapshot_busy"
             if self._closed or self._stopping() or fallback_reason == "store_closed":
                 raise TerminalReadUnavailable("store_closed") from None
         except connection.CollectionStoreError as error:
@@ -2007,12 +2007,10 @@ class StoreServer:
             if refreshing:
                 raise connection.busy("the collection changed before a fresh snapshot could be admitted")
             if not queue:
-                refusal = connection.busy(
-                    "the store has no open writer to read beside, and this read never queues"
+                raise connection.busy(
+                    "the store has no open writer to read beside, and this read never queues",
+                    admission=admission,
                 )
-                if admission is not None:
-                    refusal.details["store_admission"] = admission
-                raise refusal
             if not records_query:
                 return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
             if not bounded_records:

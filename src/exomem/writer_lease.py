@@ -8739,15 +8739,17 @@ class LeaseManager:
             if self._stop.is_set() or self._store_refused(wait_for_publication=wait_for_publication):
                 from .collection_store import connection as store_connection
 
-                error = store_connection.busy("collection store handoff is in progress")
                 # The release worker measures the cause at admission, while the decision still
                 # holds the lock.
                 if self._stop.is_set() or self._store_closed:
-                    error.details["store_admission"] = "store_closed"
+                    admission = "store_closed"
                 elif self._store_publishing:
-                    error.details["store_admission"] = "store_publication"
+                    admission = "store_publication"
                 else:
-                    error.details["store_admission"] = "store_handoff"
+                    admission = "store_handoff"
+                error = store_connection.busy(
+                    "collection store handoff is in progress", admission=admission
+                )
                 attempt = _ACTIVE_STORE_ATTEMPT.get()
                 if attempt is not None and not (self._stop.is_set() or self._store_closed):
                     # A handoff refuses only a thread that is not already a store borrower, and the
