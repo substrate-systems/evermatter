@@ -474,6 +474,31 @@ and write the set back. The receiver keeps the last state of each token until yo
 | `BACKUP_LOCK_LONG` | At least one current version has a compliance lock that ends more than the retention period plus one day ahead | Stop the lock extender and read its log. A lock cannot be shortened. |
 | `BACKUP_LOCK_UNKNOWN` | The watcher could not read every current version's lock. It reports any missing, short or long lock it saw. Only a complete scan can clear those alerts. | Act on any lock alerts that accompany this one. Check the listing, the backup-list credential and its `readFileRetentions` capability. |
 
+## Watch retained backup growth
+
+The growth watch measures completed versions in the locked backup bucket, including hidden uploads.
+The operator notification gives the run ID and the number of new crossings. The public job log gives the coverage result.
+The "B2 backup growth" workflow has its own schedule. The key watcher keeps checking locks if the growth ceiling is invalid.
+
+1. After deploying the growth receiver and watcher, verify the disposable bucket workflow.
+2. In the private pinned set, add `deletions.backup_growth_ceiling_bytes` as a positive whole byte count.
+3. Validate the pinned set as in "Pin the deletion watch". Expect no output.
+4. With operator approval, update the pinned set. Expect the next scheduled growth job to report coverage.
+
+Use an authorised read-only Substrate database connection to inspect a notification.
+In `psql`, enter the ID from the notification at the prompt:
+
+```text
+\prompt 'Run ID from the notification ' growth_run_id
+```
+
+```sql
+SELECT cell_id, retained_bytes, ceiling_bytes, observed_from, observed_through FROM exomem_cloud_backup_growth_crossings WHERE run_id = :'growth_run_id'::uuid AND cell_id > '' ORDER BY cell_id LIMIT 1000;
+```
+
+For the next page, put the last cell ID from the previous page in the empty quotes. Later measurements preserve this evidence.
+An incomplete report leaves unchecked cells at their last known state. To stop reporting, remove the ceiling from the pinned set.
+
 ## Watch the age of the control-database backup
 
 The control-database backup bucket hides backup sets and WAL files after the age that its rules pin, and
