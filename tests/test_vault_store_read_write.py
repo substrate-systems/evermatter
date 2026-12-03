@@ -81,7 +81,7 @@ def stored_body(root, rel):
 
 @pytest.mark.parametrize("store_rows", ["old_schema", "pending_derivation"])
 def test_replaying_a_full_index_receipt_keeps_store_recall_admitted(stored, writer, monkeypatch, store_rows):
-    from exomem import deferred_index, index_sync, lexstore, readiness
+    from exomem import deferred_index, freshness, index_sync, lexstore, readiness
     from exomem.vault_store import derivation
 
     if store_rows == "old_schema":
@@ -109,6 +109,7 @@ def test_replaying_a_full_index_receipt_keeps_store_recall_admitted(stored, writ
     assert deferred_index.add_full(stored, [ALPHA]) == 1
 
     monkeypatch.setenv("EXOMEM_VAULT_PATH", str(stored))
+    freshness.reset_custody_telemetry()
     readiness.reset()
     try:
         readiness.mark_ready("retrieval_catalog")
@@ -119,7 +120,39 @@ def test_replaying_a_full_index_receipt_keeps_store_recall_admitted(stored, writ
 
     assert lexstore.repair_progress(stored) is None
     assert deferred_index.snapshot_full(stored, paths={ALPHA}) == []
+    assert not any(report.mismatches for report in freshness.custody_reports_for(ALPHA))
     assert lexstore.search_bm25(stored, "lighthouse", 3, scope="kb")
+
+
+def test_replaying_a_suppressed_record_keeps_the_file_catalogue_idle(stored, monkeypatch):
+    from test_records_recall_index_sync import _records_manifest
+
+    from exomem import deferred_index, index_sync, lexstore, readiness, recall_policy, warmup
+
+    raw = stored / "Knowledge Base" / "Records" / "Example" / "items" / "entry.md"
+    raw.parent.mkdir(parents=True)
+    (raw.parent.parent / "_collection.md").write_text(_records_manifest(), encoding="utf-8")
+    raw.write_text("Structured input\n", encoding="utf-8")
+    rel = raw.relative_to(stored).as_posix()
+    suppressed = recall_policy.partition_markdown_paths(stored, [raw]).suppressed_paths
+    assert [item.rel_path for item in suppressed] == [rel]
+    with closing(sqlite3.connect(lexstore.lexical_path(stored))) as old, old:
+        old.execute("DROP TABLE semantic_units")
+    assert deferred_index.add_full(stored, [rel]) == 1
+
+    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(stored))
+    readiness.reset()
+    try:
+        readiness.manage_runtime()
+        readiness.begin_warm()
+        assert warmup.warm_retrieval_catalog(stored)
+        index_sync.drain_deferred_work(stored)
+        assert readiness.is_ready("retrieval_catalog")
+        assert lexstore.repair_progress(stored) is None
+        assert not deferred_index.snapshot_full(stored, paths={rel})
+    finally:
+        lexstore.await_repairs_idle(stored, timeout=5)
+        readiness.reset()
 
 
 def test_lexical_write_reports_incomplete_when_it_cannot_read_the_store_mode(

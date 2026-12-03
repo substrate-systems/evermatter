@@ -1,4 +1,4 @@
 ---
 title: Less work after an update
 ---
-After an update, Evermatter avoids rebuilding a second copy of search data it already maintains.
+After an update, Evermatter skips rebuilding an unused search index when it resumes indexing work from the previous version.

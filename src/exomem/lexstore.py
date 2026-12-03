@@ -6655,8 +6655,11 @@ def _catalogue_custody_verify(
     So the comparison is against `_eligibility_columns` over the page's current
     frontmatter — the same derivation `_insert_page` writes, so it inherits
     `canonicalize_axis_value` and the members/scalar split exactly.
+
+    Store-mode custody belongs to the store's writer and its derivation queue.
+    An inherited file receipt cannot prove a pending store row stale.
     """
-    if not _custody_catalogue_live(vault_root):
+    if not _custody_catalogue_live(vault_root) or store_rows_serve(vault_root):
         return ()
     held = page_eligibility_rows(vault_root, list(rel_paths))
     type_basis = catalogue_type_basis(vault_root)
@@ -10176,7 +10179,8 @@ class LexicalStore:
                     conn.close()
         except (VaultLockError, sqlite3.Error) as e:
             log.info("lexical exact-row purge deferred (%s)", e)
-            _schedule_repair(self.vault_root)
+            if not _file_repair_is_moot(self.vault_root):
+                _schedule_repair(self.vault_root)
             return 0
 
     def _delete_rel_paths_locked(self, rel_paths: list[str]) -> bool:
