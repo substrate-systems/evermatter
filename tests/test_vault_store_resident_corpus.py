@@ -25,11 +25,20 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401  (the fixture that `stored` builds on)
 from test_vault_store_write_cost import create, edit, grow
 
-from exomem import commands, find, freshness, page_citations, semantic_contract
+from exomem import (
+    commands,
+    find,
+    foreground_priority,
+    freshness,
+    page_citations,
+    relation_registry,
+    semantic_contract,
+    semantic_language_registry,
+)
 from exomem import vault as vault_module
 from exomem.collection_store import connection
 from exomem.governance.principal import owner_principal, request_scope
-from exomem.vault_store import mode, projector, read, resident_catalogue, write
+from exomem.vault_store import commit_paths, mode, projector, read, resident_catalogue, write
 
 stored, writer, served = read_write.stored, read_write.writer, write_path.served
 
@@ -70,6 +79,91 @@ def maps(resolver):
         frozenset(resolver.full_paths), frozenset(resolver.kb_stripped), dict(resolver.stems),
         dict(resolver.titles), dict(resolver.candidates_by_key),
     )
+
+
+def test_detached_corpus_replays_both_sides_of_moves_across_its_cursor(stored, writer, monkeypatch):
+    """A rename between snapshots can make the scan miss a destination or see two owners."""
+    note = f"{KB}/Notes/First note.md"
+    source = f"{KB}/Sources/First source.md"
+    trash = f"{KB}/trash/First deleted note.md"
+    moved_note = f"{KB}/Notes/Moved note.md"
+    moved_source = f"{KB}/Sources/Moved source.md"
+    moved_trash = f"{KB}/trash/Moved deleted note.md"
+    note_id = "172e8736-8ece-4290-8cca-67af8c7d7800"
+    source_id = "b9e35df0-9076-4442-9e83-a85ff572de30"
+    trash_id = "aa972a3c-e33a-48b3-aa71-03f1afaa2802"
+    keep_file(stored, "Reference/Manual.md")
+    (stored / "Reference" / "Latin.md").write_bytes(b"# Caf\xe9\n")
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "seed the corpus scan",
+        puts=(
+            write.PagePut(note, f"---\nexomem_id: {note_id}\n---\n# First note\n".encode()),
+            write.PagePut(source, (
+                f"---\nexomem_id: {source_id}\ntype: source\n"
+                "source_identity: {system: sample, record_id: specimen, revision: first}\n"
+                f"capture_input_digest: {'a' * 64}\n---\n# First source\n"
+            ).encode()),
+            write.PagePut(trash, f"---\nexomem_id: {trash_id}\n---\n# First deleted note\n".encode()),
+        ),
+    ))
+    window = read.StoreSnapshot.pages_after
+    ready = []
+    moved = []
+
+    def observe_window(view, *, after, limit):
+        rows = window(view, after=after, limit=limit)
+        if rows and rows[-1].path == trash:
+            ready.append(view)
+        return rows
+
+    def move_after_window():
+        if ready:
+            view = ready.pop()
+            assert not read.snapshot_active(view)
+            moved.append(write.commit(writer, write.StoreChange(
+                write.Origin.GOVERNED, "rename across the scan cursor",
+                moves=(
+                    write.PageMove(note, moved_note),
+                    write.PageMove(source, moved_source),
+                    write.PageMove(trash, moved_trash),
+                ),
+            )))
+        return 0.0
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(semantic_contract, "_CORPUS_BUILD_BATCH_SIZE", 1)
+        scoped.setattr(read.StoreSnapshot, "pages_after", observe_window)
+        scoped.setattr(foreground_priority, "yield_to_foreground", move_after_window)
+        build = semantic_contract.collect_store_corpus(stored)
+    assert len(moved) == 1
+    assert build is not None
+    context = build.context
+    with read.request_snapshot(stored):
+        with read.snapshot(stored) as view:
+            assert semantic_contract._store_census_point(build.census) == commit_paths.point(view.connection)
+            assert context.capture_inventory.store_identity[2] == view.revision
+        cold = semantic_contract._build_corpus_context_uncached(
+            stored,
+            candidate=None,
+            relation_definitions=relation_registry.core_registry(),
+            language=semantic_language_registry.core_registry(),
+        )
+        assert build.census == semantic_contract._corpus_census(stored)
+        assert maps(vault_module.WikilinkResolver.from_entries(
+            stored, (*context.resolver_entries, *context.unparsed_titles.items()),
+        )) == maps(vault_module.WikilinkResolver(stored))
+    assert context.as_dict() == cold.as_dict()
+    assert context.identity_census == cold.identity_census
+    assert context.unparsed_titles == cold.unparsed_titles
+    assert context.capture_inventory == cold.capture_inventory
+    assert context.identity_census.paths_by_identity[note_id] == (moved_note,)
+    assert semantic_contract.StableIdentityEntry(moved_trash, trash_id) in context.identity_census.reference_only_entries
+    assert moved_source in context.capture_inventory.entries
+    for old in (note, source, trash):
+        assert old not in context.pages
+        assert old not in context.unparsed_titles
+        assert old not in context.capture_inventory.inputs
+        assert all(entry[0] != old for entry in build.census)
 
 
 def drained_disk_resolver(root, writer):

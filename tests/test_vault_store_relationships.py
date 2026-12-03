@@ -12,6 +12,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA, vault  # noqa: F401
 from test_vault_store_read_write import rows, stored, stored_body, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
+from test_vault_store_write_path import canonical_delta, canonical_point
 from test_vault_store_write_path import served  # noqa: F401
 
 from exomem import (
@@ -59,6 +60,7 @@ def test_relationship_only_commit_queues_both_pages_without_changing_their_bytes
     ))
     projector.Projector(served, run=lambda work: work(writer)).run_pass()
     assert rows(served, "SELECT path FROM store_projection_queue") == []
+    point = canonical_point(served)
 
     vault_module.batch_atomic_write(
         (), vault_root=served,
@@ -73,6 +75,7 @@ def test_relationship_only_commit_queues_both_pages_without_changing_their_bytes
 
     assert stored_body(served, ALPHA) == first
     assert stored_body(served, BETA) == second
+    assert canonical_delta(served, point) == (point + 1, {ALPHA, BETA})
     [(source, target, revision)] = rows(
         served, "SELECT source_unit_id, target_unit_id, created_revision FROM store_relationships",
     )

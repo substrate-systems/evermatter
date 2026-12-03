@@ -2280,6 +2280,13 @@ def as_replay(stored: Any) -> Any:
     return source_result_attribution.carry(stored, {**stored, "replayed": True})
 
 
+def with_unavailable_worker_advice(terminal: Mapping[str, Any], reason: str) -> Mapping[str, Any]:
+    """Keep the content-free advice state with the canonical terminal until it is projected."""
+    if not is_canonical_terminal(terminal):
+        return terminal
+    return source_result_attribution.carry(terminal, {**terminal, "_worker_advice_unavailable": reason})
+
+
 def replayed_terminal(
     leaf_result: Any,
     *,
@@ -2664,18 +2671,18 @@ def _stated_outcome(leaf: Any) -> str | None:
     return sentence if isinstance(sentence, str) and sentence else None
 
 
+def is_canonical_terminal(result: Any) -> bool:
+    return (isinstance(result, Mapping) and result.get("_terminal") == _TERMINAL_MARKER
+            and result.get("version") == _TERMINAL_VERSION and "leaf_result" in result)
+
+
 def project_terminal(
     result: Any, detail: ResponseDetail = "compact", *, outcome_verb: OutcomeVerb | None = None
 ) -> Any:
     """Project a canonical terminal, preserving unversioned legacy results."""
     if not isinstance(detail, str) or detail not in _RESPONSE_DETAILS:
         raise ValueError("response_detail must be one of: compact, full, legacy")
-    if (
-        not isinstance(result, Mapping)
-        or result.get("_terminal") != _TERMINAL_MARKER
-        or result.get("version") != _TERMINAL_VERSION
-        or "leaf_result" not in result
-    ):
+    if not is_canonical_terminal(result):
         return result
     raw_leaf = result["leaf_result"]
     capture_sweep = _capture_sweep_projection(raw_leaf)
@@ -2693,9 +2700,15 @@ def project_terminal(
             "undeclared_referents",
         )
     )
+    advice_reason = result.get("_worker_advice_unavailable")
+    advice_sync = {"state": "unavailable", "reason": advice_reason} if isinstance(advice_reason, str) else None
     if detail == "legacy":
+        if advice_sync is not None and isinstance(leaf, Mapping):
+            return source_result_attribution.carry(leaf, {**leaf, "sync": advice_sync})
         return leaf
     compact: dict[str, Any] = {}
+    if advice_sync is not None:
+        compact["sync"] = advice_sync
     # Leaf result fields that share a name with an operational key: the leaf's value is its own
     # data (an episode pass reports its `status`), so the agent keeps it and the terminal's own
     # value goes to `diagnostics.operational`.

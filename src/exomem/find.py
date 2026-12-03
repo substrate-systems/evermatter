@@ -9238,6 +9238,7 @@ _INBOUND_INDEX_REBUILDS: set[Path] = set()
 _TOMBSTONE_PROOF_REBUILDS: set[Path] = set()
 #: Vaults with a background corpus warm running for a Records query's link index; same lock as above.
 _LINK_INDEX_WARMS: set[Path] = set()
+_STORE_CORPUS_WARMS: set[Path] = set()
 
 
 def _follower_wait_seconds(*, allow_fallback: bool) -> float:
@@ -9366,6 +9367,18 @@ def schedule_link_index_warm(vault_root: Path) -> bool:
     )
 
 
+def schedule_store_corpus_warm(vault_root: Path, *, stop: threading.Event) -> bool:
+    """Coalesce a store's startup and cold-save requests on one background builder."""
+    from . import semantic_contract
+
+    if stop.is_set() or not semantic_contract.corpus_context_cache_enabled():
+        return False
+    return _schedule_resolver_warm(
+        vault_root, _STORE_CORPUS_WARMS, semantic_contract.publish_store_corpus, "exomem-store-corpus-warm",
+        stop=stop, optional=False,
+    )
+
+
 def _schedule_resolver_warm(
     root: Path,
     inflight: set[Path],
@@ -9373,12 +9386,13 @@ def _schedule_resolver_warm(
     thread_name: str,
     *,
     stop: threading.Event | None = None,
+    optional: bool = True,
 ) -> bool:
     """Run `build(root)` once on a daemon thread, unless one already runs in `inflight`.
 
     Returns whether a build now runs for `root`.
     """
-    if os.environ.get("EXOMEM_DISABLE_RESOLVER_WARM"):
+    if optional and os.environ.get("EXOMEM_DISABLE_RESOLVER_WARM"):
         return False
     key = Path(root)
     with _RECALL_REBUILD_LOCK:
@@ -9430,6 +9444,7 @@ def await_recall_resolver_warm(timeout: float = 30.0) -> bool:
                 or _QUERY_RESOLVER_REBUILDS
                 or _INBOUND_INDEX_REBUILDS
                 or _LINK_INDEX_WARMS
+                or _STORE_CORPUS_WARMS
             ):
                 return True
         if time.monotonic() >= deadline:
@@ -10254,17 +10269,16 @@ def on_store_commit(
     after: tuple[int, int, str],
     entries: Iterable[tuple[str, str | None]],
     deleted: Iterable[str],
-    paths: Iterable[str] = (),
 ) -> None:
     """Advance the resident recall resolver and corpus context across one store commit, else leave
     each for its next reader.
 
-    ``before`` and ``after`` are the store's vault triples around the commit, ``entries`` and
-    ``deleted`` the resolver delta that its derivation applied, and ``paths`` every path that the
-    commit names. A store reader builds the resolver from the store's page rows that the live access
+    ``before`` and ``after`` are the store's vault triples around the commit. The resolver delta
+    carries the entries and deletions its derivation applied. A store reader builds the resolver
+    from the store's page rows that the live access
     policy indexes, so a resident resolver at ``before`` with this policy, patched by the indexed
     part of the delta, holds the maps of a build at ``after``. The corpus context moves the same way,
-    by the pages that the commit names (``semantic_contract.advance_corpus_for_store_commit``). Any
+    by the paths its canonical commit record names. Any
     other resident state stays as it is, and its next reader rebuilds or reconciles it.
     """
     root = Path(vault_root)
@@ -10274,8 +10288,11 @@ def on_store_commit(
         log.debug("recall resolver left behind by a store commit", exc_info=True)
     try:
         from . import semantic_contract
+        from .collection_store import runtime
 
-        semantic_contract.advance_corpus_for_store_commit(root, before[1], after[1], list(paths))
+        advanced = semantic_contract.advance_corpus_for_store_commit(root)
+        if not advanced and runtime.worker_writes_enabled():
+            runtime.request_corpus_warm(root)
     except Exception:  # noqa: BLE001 - the commit has landed; a context left behind is reconciled by its next reader.
         log.debug("corpus context left behind by a store commit", exc_info=True)
 

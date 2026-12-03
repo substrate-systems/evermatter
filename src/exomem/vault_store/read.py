@@ -219,6 +219,14 @@ class StoreSnapshot:
         for row in rows:
             yield PageMeta(*row)
 
+    def pages_after(self, *, after: str, limit: int) -> tuple[PageMeta, ...]:
+        """One indexed window of page metadata in ascending path order."""
+        rows = self.connection.execute(
+            f"SELECT {_META_COLUMNS} FROM {_META_FROM} WHERE path > ? ORDER BY path LIMIT ?",
+            (after, limit),
+        )
+        return tuple(PageMeta(*row) for row in rows)
+
     def page_bodies_before(
         self, prefix: str, *, before: str | None, limit: int,
     ) -> Iterator[tuple[str, bytes]]:

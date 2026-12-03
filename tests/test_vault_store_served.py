@@ -467,6 +467,486 @@ QUOKKA = {
 }
 
 
+def test_a_cold_keyed_and_unkeyed_save_leave_the_corpus_build_to_startup(stored, monkeypatch):
+    from test_collection_store_s1_gate import _until
+
+    from exomem import semantic_contract
+
+    monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    semantic_contract.evict_corpus_context(stored)
+    build = semantic_contract.collect_store_corpus
+    entered, finish = threading.Event(), threading.Event()
+    writer_threads = []
+
+    def held(root):
+        writer_threads.append(runtime.on_store_thread(root))
+        entered.set()
+        assert finish.wait(30)
+        return build(root)
+
+    monkeypatch.setattr(semantic_contract, "collect_store_corpus", held)
+    with store_thread(stored):
+        try:
+            assert entered.wait(10)
+            for arguments in (QUOKKA, {**QUOKKA, "idempotency_key": "quokka-corpus-cold"}):
+                with pytest.raises(OpError) as refused:
+                    call(stored, "remember", **arguments)
+                assert refused.value.code == "MUTATION_WARMING"
+                assert refused.value.details["committed"] is False
+            assert semantic_contract.cached_corpus_census(stored) is None
+        finally:
+            finish.set()
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        saved = call(stored, "remember", **QUOKKA, idempotency_key="quokka-corpus-cold")
+        assert saved["path"]
+        assert writer_threads == [False]
+
+
+@pytest.mark.parametrize(("release_route", "detail"), [
+    ("snapshot", "compact"), ("open_timeout", "compact"),
+    ("started_filter_busy", "compact"), ("started_filter_busy", "legacy"),
+])
+def test_a_served_save_filters_only_once_after_the_store_leaf(stored, monkeypatch, release_route, detail):
+    from test_collection_store_s1_gate import _until
+
+    from exomem import request_budget, semantic_contract
+    from exomem.collection_store.preview import bound_writer
+    from exomem.governance import egress
+
+    monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    real_invoke = writer_lease.LeaseManager.invoke
+    postfilter = egress.postfilter
+    invocations = []
+    filters = []
+    filter_busy = release_route == "started_filter_busy"
+    replay_cut = filter_busy and detail == "compact"
+
+    def invoke(manager, command, injected, *args, **kwargs):
+        if command.name == "remember":
+            invocations.append(runtime.on_store_thread(stored))
+        return real_invoke(manager, command, injected, *args, **kwargs)
+
+    def filter_reply(name, result, root, **kwargs):
+        if name == "remember":
+            writer = bound_writer(root)
+            assert writer is not None
+            assert request_budget.current_checkpoint() is None
+            assert read.page_exists(root, result["path"])
+            filters.append(runtime.on_store_thread(root))
+            if release_route == "snapshot":
+                time.sleep(0.12)
+                # The connection's progress handler still has a reference to the open checkpoint.
+                assert writer.connection.execute(
+                    "WITH RECURSIVE ticks(step) AS (VALUES(0) UNION ALL "
+                    "SELECT step + 1 FROM ticks WHERE step < 1000) SELECT max(step) FROM ticks"
+                ).fetchone() == (1000,)
+            if filter_busy:
+                raise connection.busy(f"private contents of {result['path']}")
+        return postfilter(name, result, root, **kwargs)
+
+    monkeypatch.setattr(writer_lease.LeaseManager, "invoke", invoke)
+    monkeypatch.setattr(egress, "postfilter", filter_reply)
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        if release_route == "open_timeout":
+            server = runtime._SERVERS[stored.resolve()]
+
+            def refuse_snapshot(*_args, **_kwargs):
+                assert request_budget.store_read_checkpoint() is not None
+                raise request_budget.ReadBudgetExhausted()
+
+            monkeypatch.setattr(server, "read_beside", refuse_snapshot)
+        key = {"idempotency_key": "quokka-cut-replay"} if replay_cut else {}
+        reply = call(stored, "remember", **QUOKKA, **key, response_detail=detail)
+        if release_route == "started_filter_busy":
+            with get_manager().idempotency._connect(read_only=True) as db:
+                assert db.execute("SELECT reason FROM terminal_withheld WHERE request_id = ?",
+                                  (reply["request_id"],)).fetchone() == ("terminal_filter_failed",)
+        if replay_cut:
+            filter_busy = False
+            replay = call(stored, "remember", **QUOKKA, **key, response_detail=detail)
+            assert replay["replayed"] is True and read.page_exists(stored, replay["path"])
+            assert "withheld" not in replay
+            assert replay["sync"] == {"state": "unavailable", "reason": "terminal_filter_failed"}
+
+    assert invocations == ([True, True] if replay_cut else [True])
+    assert filters == ([False, False] if replay_cut else [release_route == "open_timeout"])
+    if release_route == "started_filter_busy":
+        assert reply["committed"] is True
+        assert reply["request_id"]
+        assert reply["withheld"] == {"state": "unavailable", "reason": "terminal_filter_failed"}
+        assert "path" not in reply
+    else:
+        assert "withheld" not in reply
+        assert reply["path"]
+
+
+def test_a_restricted_keyed_save_replays_through_the_worker_filter(stored, tmp_path, monkeypatch):
+    from granted_writer import grant_writer
+
+    from exomem.collection_store.preview import bound_writer
+    from exomem.governance import egress
+    from exomem.governance.principal import effective_principal
+
+    monkeypatch.delenv("EXOMEM_STORE_WRITE_WORKER", raising=False)
+    govern(stored, ALPHA)
+    writer = grant_writer(
+        stored, tmp_path, monkeypatch, protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+        writable_paths=["Notes/**"], capture_paths=["Knowledge Base/Notes"], config_dir=tmp_path.parent,
+    )("external")
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "remember")
+    arguments = {**QUOKKA, "content": QUOKKA["content"].replace("[[Alpha]]", "[[Beta]]")}
+    arguments.update(idempotency_key="quokka-restricted-replay", idempotency_principal_scope="external")
+    filters = []
+    postfilter = egress.postfilter
+
+    def filter_reply(name, result, root, **kwargs):
+        if name == "remember" and result.get("replayed") is True:
+            assert bound_writer(root) is not None
+            assert effective_principal() == writer
+            keep = egress.restricted_release_filter(root)
+            assert not keep(ALPHA)
+            assert keep(result["path"])
+            filters.append(runtime.on_store_thread(root))
+        return postfilter(name, result, root, **kwargs)
+
+    monkeypatch.setattr(egress, "postfilter", filter_reply)
+    with store_thread(stored), request_scope(writer):
+        saved = writer_lease.invoke_command(command, stored, **arguments)
+        former_replay = writer_lease.invoke_command(command, stored, **arguments)
+        monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+        worker_replay = writer_lease.invoke_command(command, stored, **arguments)
+
+    assert filters == [True, False]
+    assert former_replay["replayed"] is True
+    assert former_replay["path"] == saved["path"]
+    assert worker_replay == former_replay
+
+
+@pytest.mark.parametrize("taken", [False, True])
+def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(stored, monkeypatch, taken):
+    from test_collection_store_s1_gate import _until
+
+    from exomem import semantic_contract
+    from exomem.governance import egress
+
+    monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EXOMEM_FAST_DURABLE_ACK", raising=False)
+    hold_entered, release_hold = threading.Event(), threading.Event()
+    filter_entered, release_filter = threading.Event(), threading.Event()
+    postfilter = egress.postfilter
+    slug = "queue-cut-proof"
+    arguments = {**QUOKKA, "slug": slug, "idempotency_key": "queue-cut-proof"}
+
+    def hold_store():
+        hold_entered.set()
+        assert release_hold.wait(10)
+
+    def filter_reply(name, result, root, **kwargs):
+        if name == "remember" and not result.get("replayed"):
+            filter_entered.set()
+            assert release_filter.wait(10)
+        return postfilter(name, result, root, **kwargs)
+
+    def open_refused(*_args, **_kwargs):
+        raise connection.busy("snapshot admission is temporarily unavailable")
+
+    monkeypatch.setattr(egress, "postfilter", filter_reply)
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        server = runtime._SERVERS[stored.resolve()]
+        terminal = server.read_write_terminal
+
+        def after_leaf(work):
+            blocker = None
+            try:
+                if not taken:
+                    blocker = threading.Thread(
+                        target=lambda: server.call(hold_store, read_only=True, wake_maintenance=False),
+                    )
+                    blocker.start()
+                    assert hold_entered.wait(5)
+                with monkeypatch.context() as queue:
+                    queue.setattr(server, "read_beside", open_refused)
+                    queue.setattr(server, "_deadlines", lambda entry, *_a, **_k: (False, entry + 0.5, entry + 0.5))
+                    return terminal(work)
+            finally:
+                release_hold.set()
+                release_filter.set()
+                if blocker is not None:
+                    blocker.join(5)
+
+        with monkeypatch.context() as queued_terminal:
+            queued_terminal.setattr(server, "read_write_terminal", after_leaf)
+            cut = call(stored, "remember", **arguments)
+        assert filter_entered.is_set() is taken
+        reason = "terminal_read_not_finished" if taken else "terminal_read_not_taken"
+        assert cut == {"committed": True, "request_id": cut["request_id"],
+                       "withheld": {"state": "unavailable", "reason": reason}}
+        with server.manager.idempotency._connect(read_only=True) as db:
+            assert db.execute("SELECT request_id, reason FROM terminal_withheld").fetchall() == [
+                (cut["request_id"], reason),
+            ]
+        replay = call(stored, "remember", **arguments)
+
+    assert replay["replayed"] is True
+    assert replay["sync"] == {"state": "unavailable", "reason": reason}
+    assert store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md") == [(replay["path"],)]
+
+
+@pytest.mark.parametrize("cause", ["store_handoff", "store_publication", "store_bootstrap", "store_idle_release"])
+def test_a_served_save_queues_its_filter_when_the_writer_cannot_lend_a_snapshot(stored, monkeypatch, cause):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from test_collection_store_s1_gate import _until
+    from test_collection_store_service import held_handoff
+
+    from exomem import call_spans, semantic_contract
+    from exomem.collection_store.preview import bound_writer
+    from exomem.governance import egress
+
+    monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    if cause in {"store_bootstrap", "store_idle_release"}:
+        # A preferred replica can reclaim the grant in its renewal thread as soon as it releases it.
+        monkeypatch.setenv("EXOMEM_WRITER_LEASE_PREFERRED", "0")
+    postfilter = egress.postfilter
+    calls = []
+    spans = []
+    worker = threading.current_thread()
+
+    def filter_reply(name, result, root, **kwargs):
+        if name == "remember":
+            assert bound_writer(root) is not None
+            assert read.page_exists(root, result["path"])
+            calls.append(threading.current_thread())
+        return postfilter(name, result, root, **kwargs)
+
+    monkeypatch.setattr(egress, "postfilter", filter_reply)
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        server = runtime._SERVERS[stored.resolve()]
+        manager = server.manager
+        release_reply, open_snapshot = server.read_write_terminal, server.read_beside
+
+        def after_leaf(work):
+            assert threading.current_thread() is worker
+            with ExitStack() as held, ExitStack() as lease, monkeypatch.context() as observed:
+                resume = None
+                if cause == "store_handoff":
+                    resume = held.enter_context(held_handoff(SimpleNamespace(manager=manager)))
+                elif cause == "store_publication":
+                    publishing, resume = threading.Event(), threading.Event()
+
+                    def publish():
+                        with manager._store_publication_window(manager._fencing_token, patience=5):
+                            publishing.set()
+                            assert resume.wait(10)
+
+                    publisher = held.enter_context(ThreadPoolExecutor(max_workers=1))
+                    pending = publisher.submit(publish)
+                    held.callback(pending.result, 10)
+                    held.callback(resume.set)
+                    assert publishing.wait(10)
+                else:
+                    old_token = manager._fencing_token
+                    assert manager._release_collection_store(old_token, deadline=time.monotonic() + 15,
+                                                             drain_views=False)
+                    assert server._idle_released()
+                    if cause == "store_bootstrap":
+                        # The coordinator has granted the new token and takeover has yet to admit it.
+                        lease.enter_context(manager._store_condition)
+                        token = manager.ensure_writer(cause="startup").fencing_token
+                        assert token != old_token and not server.runtime.reporting_ready(token)
+
+                def release_after_open(*args, **kwargs):
+                    if threading.current_thread() is not worker:
+                        return open_snapshot(*args, **kwargs)
+                    try:
+                        return open_snapshot(*args, **kwargs)
+                    finally:
+                        if resume is not None:
+                            resume.set()
+                        lease.close()
+
+                observed.setattr(server, "read_beside", release_after_open)
+                trace = call_spans.MCP_CALL_TOKEN.set(cause)
+                try:
+                    return release_reply(work)
+                finally:
+                    spans.extend(call_spans.pop_call_spans(cause))
+                    call_spans.MCP_CALL_TOKEN.reset(trace)
+
+        monkeypatch.setattr(server, "read_write_terminal", after_leaf)
+        reply = call(stored, "remember", **QUOKKA)
+
+    assert reply["path"] and "withheld" not in reply
+    assert calls == [server.thread]
+    fallbacks = [span for span in spans if span["name"] == "store.terminal_fallback"]
+    assert len(fallbacks) == 1 and fallbacks[0]["count"] == 1
+    assert fallbacks[0]["fields"][cause] == 1
+
+
+@pytest.mark.parametrize("cause", ["store_closed", "store_disabled"])
+def test_a_committed_save_keeps_a_content_free_outcome_when_its_store_stops_serving(stored, monkeypatch, cause):
+    from test_collection_store_s1_gate import _until
+
+    from exomem import semantic_contract
+    from exomem.collection_store import capability
+    from exomem.governance import egress
+
+    monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EXOMEM_FAST_DURABLE_ACK", raising=False)
+    filters = []
+    postfilter = egress.postfilter
+    slug = "terminal-cut-proof"
+
+    def filter_reply(name, result, root, **kwargs):
+        if name == "remember":
+            filters.append(result)
+        return postfilter(name, result, root, **kwargs)
+
+    monkeypatch.setattr(egress, "postfilter", filter_reply)
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        server = runtime._SERVERS[stored.resolve()]
+        terminal = server.read_write_terminal
+
+        def after_leaf(work):
+            if cause == "store_closed":
+                server.manager.close(drain_views=False)
+                server.thread.join(10)
+                assert not server.thread.is_alive()
+                return terminal(work)
+            # Keep the service open to test the rollback marker independently of shutdown.
+            with closing(sqlite3.connect(connection.store_path(stored))) as db:
+                with db:
+                    db.execute("INSERT INTO store_meta(key, value) VALUES(?, '1')", (capability.DISABLED_KEY,))
+                try:
+                    assert capability.records_summary_disabled(stored)
+                    return terminal(work)
+                finally:
+                    # Let the fixture close and publish normally after this read.
+                    with db:
+                        db.execute("DELETE FROM store_meta WHERE key = ?", (capability.DISABLED_KEY,))
+
+        monkeypatch.setattr(server, "read_write_terminal", after_leaf)
+        reply = call(stored, "remember", **QUOKKA, slug=slug)
+
+    assert reply == {
+        "committed": True,
+        "request_id": reply["request_id"],
+        "withheld": {"state": "unavailable", "reason": cause},
+    }
+    assert reply["request_id"] and filters == []
+    ((path,),) = store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md")
+    assert path not in json.dumps(reply)
+    with server.manager.idempotency._connect(read_only=True) as db:
+        rows = db.execute("SELECT request_id, reason FROM terminal_withheld").fetchall()
+    assert rows == [(reply["request_id"], cause)]
+
+
+def test_a_keyed_store_records_replay_keeps_the_row_label_through_the_worker_filter(stored, monkeypatch):
+    from test_collection_store_s1_gate import LATER
+    from test_collection_store_writer import CID
+
+    from exomem import capabilities
+    from exomem.collection_store.preview import bound_writer
+    from exomem.governance import egress
+
+    monkeypatch.delenv("EXOMEM_STORE_WRITE_WORKER", raising=False)
+    descriptor = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="test", tier2_enabled=True, product_commands=("record_memory",),
+    )
+    label = "Panel shipment"
+    arguments = dict(action="append", collection=CID, item={"title": label}, item_key=LATER,
+                     why="track dispatch", idempotency_key="panel-shipment", response_detail="full")
+    filters = []
+    postfilter = egress.postfilter
+
+    def filter_reply(name, result, root, **kwargs):
+        if name == "record_memory":
+            assert bound_writer(root) is not None
+            filters.append(runtime.on_store_thread(root))
+        return postfilter(name, result, root, **kwargs)
+
+    monkeypatch.setattr(egress, "postfilter", filter_reply)
+    with store_thread(stored), capabilities.active_surface(descriptor):
+        saved = call(stored, "record_memory", **arguments)
+        store_replay = call(stored, "record_memory", **arguments)
+        monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+        worker_replay = call(stored, "record_memory", **arguments)
+
+    assert saved["outcome"] == "committed" and saved["item_key"] == LATER
+    assert store_replay["user_summary"].startswith(f"Saved {label} in Work (")
+    replay_receipt = store_replay["diagnostics"]["operational"]
+    assert replay_receipt["request_id"] == saved["diagnostics"]["operational"]["request_id"]
+    assert worker_replay == store_replay
+    assert filters == [True, True, False]
+    assert store_rows(stored, "SELECT item_key FROM items WHERE collection_id = ? AND item_key = ?", CID, LATER) == [
+        (LATER,),
+    ]
+
+
+def test_a_restricted_store_records_replay_withholds_the_same_row_through_both_filters(stored, tmp_path, monkeypatch):
+    from granted_writer import grant_writer
+    from test_collection_store_s1_gate import LATER
+    from test_collection_store_writer import CID
+    from test_governance_egress import SCOPE_ID, write_rule, write_scope
+
+    from exomem import capabilities
+    from exomem.collection_store.preview import bound_writer
+    from exomem.governance import egress
+    from exomem.governance.principal import effective_principal
+
+    monkeypatch.delenv("EXOMEM_STORE_WRITE_WORKER", raising=False)
+    write_scope(stored, paths=f"Records/Work/Items/{LATER}.md", name="Dispatch")
+    write_rule(stored, ceiling=egress.LEVEL_FULL)
+    writer = grant_writer(
+        stored, tmp_path, monkeypatch, writable_paths=["Records/**"], writable_scopes=[SCOPE_ID],
+        capture_paths=["Knowledge Base/Records"], config_dir=tmp_path.parent,
+    )("external")
+    descriptor = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="test", tier2_enabled=True, product_commands=("record_memory",),
+    )
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "record_memory")
+    label = "Panel dispatch"
+    arguments = dict(action="append", collection=CID, item={"title": label}, item_key=LATER,
+                     why="track dispatch", idempotency_key="restricted-dispatch", idempotency_principal_scope="external")
+    filters = []
+    postfilter = egress.postfilter
+
+    def filter_reply(name, result, root, **kwargs):
+        if name == "record_memory" and kwargs["request_kwargs"]["action"] == "append":
+            assert bound_writer(root) is not None
+            assert effective_principal() == writer
+            filters.append(runtime.on_store_thread(root))
+        return postfilter(name, result, root, **kwargs)
+
+    monkeypatch.setattr(egress, "postfilter", filter_reply)
+    with store_thread(stored), capabilities.active_surface(descriptor), request_scope(writer):
+        saved = writer_lease.invoke_command(command, stored, **arguments)
+        assert saved["outcome"] == "committed"
+        assert saved["user_summary"].startswith(f"Saved {label} in Work (")
+        write_rule(stored, ceiling=egress.LEVEL_NONE)
+        store_replay = writer_lease.invoke_command(command, stored, **arguments)
+        monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+        worker_replay = writer_lease.invoke_command(command, stored, **arguments)
+        visible = writer_lease.invoke_command(command, stored, action="query", collection=CID)
+
+    assert worker_replay == store_replay
+    assert label not in json.dumps(worker_replay)
+    assert label not in [row.get("title") for row in visible["rows"]]
+    assert filters == [True, True, False]
+    assert store_rows(stored, "SELECT item_key FROM items WHERE collection_id = ? AND item_key = ?", CID, LATER) == [
+        (LATER,),
+    ]
+
+
 def test_a_search_right_after_a_save_finds_the_page_and_the_graph_its_link(
     stored, service, monkeypatch
 ):

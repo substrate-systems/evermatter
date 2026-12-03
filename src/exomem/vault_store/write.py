@@ -27,6 +27,7 @@ from .. import epistemic_graph, lexstore, vault
 from ..cli_ops import OpError
 from ..collection_store import connection
 from . import (
+    commit_paths,
     derivation,
     derive,
     mode,
@@ -1105,10 +1106,16 @@ def commit(
             _drop_held(tx, held)
         for seen in change.files_seen:
             _record_seen(tx, seen, revision)
+        changed_paths = (*change.paths, *change.refresh, *relationship_paths)
+        commit_paths.record(tx, (
+            *changed_paths, *change.vacated_folders,
+            *(held.rel for held in change.resolves_held),
+            *(seen.rel for seen in change.files_seen),
+        ))
         tx.execute("UPDATE store_mode SET revision = ? WHERE id = 1", (revision,))
         after = read.vault_triple(tx, revision)
     # A refreshed file is a page of the corpus too (the importer's non-owned Markdown).
-    derivation.committed(writer, before, after, (*change.paths, *change.refresh, *relationship_paths))
+    derivation.committed(writer, before, after)
     return CommitResult(revision, tuple(audit.written), tuple(audit.deleted))
 
 
