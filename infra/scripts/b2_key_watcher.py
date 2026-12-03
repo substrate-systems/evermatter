@@ -301,7 +301,7 @@ def _parse_bucket_settings(value: Any, path: str) -> dict[str, Any]:
     return settings
 
 
-def parse_pinned_set(raw: str) -> PinnedSet:
+def parse_pinned_set(raw: str, *, validate_growth: bool = True) -> PinnedSet:
     if not raw.strip():
         raise ConfigError("the pinned set is empty")
     try:
@@ -369,7 +369,8 @@ def parse_pinned_set(raw: str) -> PinnedSet:
                 media=media,
             )
         )
-    deletions = _parse_deletions(document["deletions"], accounts) if "deletions" in document else None
+    deletions = (_parse_deletions(document["deletions"], accounts, validate_growth=validate_growth)
+                 if "deletions" in document else None)
     control_backup = _parse_control_backup(document["control_backup"]) if "control_backup" in document else None
     return PinnedSet(accounts, deletions, control_backup)
 
@@ -425,7 +426,7 @@ def _hide_grace_days(rules: list[Any], path: str) -> int:
     return days
 
 
-def _parse_deletions(value: Any, accounts: list[Account]) -> DeletionWatch:
+def _parse_deletions(value: Any, accounts: list[Account], *, validate_growth: bool) -> DeletionWatch:
     path = "deletions"
     fields = {"account", "media_account", "backup_key_id_env", "backup_key_env", "purge_capabilities",
               "skew_margin_minutes"}
@@ -447,9 +448,11 @@ def _parse_deletions(value: Any, accounts: list[Account]) -> DeletionWatch:
     skew = item["skew_margin_minutes"]
     if type(skew) is not int or skew < 0:
         raise ConfigError(f"{path}.skew_margin_minutes: expected a whole number, zero or more")
-    ceiling = item.get("backup_growth_ceiling_bytes")
-    if "backup_growth_ceiling_bytes" in item and (type(ceiling) is not int or not 1 <= ceiling <= MAX_RETAINED_BYTES):
-        raise ConfigError(f"{path}.backup_growth_ceiling_bytes: expected positive whole bytes within the report range")
+    ceiling = None
+    if validate_growth and "backup_growth_ceiling_bytes" in item:
+        ceiling = item["backup_growth_ceiling_bytes"]
+        if type(ceiling) is not int or not 1 <= ceiling <= MAX_RETAINED_BYTES:
+            raise ConfigError(f"{path}.backup_growth_ceiling_bytes: expected positive whole bytes within the report range")
     retention = _retention_days(account.buckets[account.per_cell.bucket_id]["defaultRetention"], f"{path}.account")
     grace = None
     if item["media_account"] is not None:
@@ -1192,7 +1195,8 @@ def run(
     err: TextIO,
 ) -> int:
     try:
-        pinned = parse_pinned_set(environ.get("KEY_WATCHER_PINNED_SET", ""))
+        # A bad ceiling belongs to the growth job. The lock check still owes its heartbeat.
+        pinned = parse_pinned_set(environ.get("KEY_WATCHER_PINNED_SET", ""), validate_growth=False)
         url = parse_alert_url(environ.get("KEY_WATCHER_ALERT_URL", ""))
     except ConfigError as exc:
         print(f"configuration invalid: {exc}", file=err)

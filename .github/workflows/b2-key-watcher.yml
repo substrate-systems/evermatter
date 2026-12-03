@@ -62,26 +62,3 @@ jobs:
           B2_WATCHER_CONTROL_DB_KEY_ID: ${{ secrets.B2_WATCHER_CONTROL_DB_KEY_ID }}
           B2_WATCHER_CONTROL_DB_KEY: ${{ secrets.B2_WATCHER_CONTROL_DB_KEY }}
         run: python3 infra/scripts/b2_key_watcher.py
-
-  backup-growth:
-    if: github.repository == 'substrate-systems/evermatter'
-    runs-on: ubuntu-24.04
-    # Growth can take longer than the current-version watch. Keep its failure out of that watch's heartbeat.
-    timeout-minutes: 15
-    environment: key-watcher
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-      - name: Measure retained backup bytes
-        env:
-          KEY_WATCHER_PINNED_SET: ${{ secrets.KEY_WATCHER_PINNED_SET }}
-          KEY_WATCHER_ALERT_URL: ${{ secrets.KEY_WATCHER_ALERT_URL }}
-          B2_WATCHER_BACKUP_LIST_KEY_ID: ${{ secrets.B2_WATCHER_BACKUP_LIST_KEY_ID }}
-          B2_WATCHER_BACKUP_LIST_KEY: ${{ secrets.B2_WATCHER_BACKUP_LIST_KEY }}
-        run: python3 infra/scripts/b2_backup_growth.py

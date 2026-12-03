@@ -1,0 +1,36 @@
+name: B2 backup growth
+
+on:
+  schedule:
+    - cron: "49 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+# Keep growth scans out of the lock watch's queue, which carries the heartbeat.
+concurrency:
+  group: b2-backup-growth
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    if: github.repository == 'substrate-systems/evermatter'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: key-watcher
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.13.5"
+      - name: Measure retained backup bytes
+        env:
+          KEY_WATCHER_PINNED_SET: ${{ secrets.KEY_WATCHER_PINNED_SET }}
+          KEY_WATCHER_ALERT_URL: ${{ secrets.KEY_WATCHER_ALERT_URL }}
+          B2_WATCHER_BACKUP_LIST_KEY_ID: ${{ secrets.B2_WATCHER_BACKUP_LIST_KEY_ID }}
+          B2_WATCHER_BACKUP_LIST_KEY: ${{ secrets.B2_WATCHER_BACKUP_LIST_KEY }}
+        run: python3 infra/scripts/b2_backup_growth.py

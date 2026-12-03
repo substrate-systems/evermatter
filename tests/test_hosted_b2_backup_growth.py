@@ -9,7 +9,15 @@ from threading import Event
 from typing import Any
 
 import pytest
-from test_hosted_b2_key_watcher import FakeTransport, Platform, authorized
+import yaml
+from test_hosted_b2_key_watcher import (
+    LOCK_NOW,
+    FakeTransport,
+    Platform,
+    authorized,
+    lock_platform,
+    locked_until,
+)
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "infra/scripts"
 FIRST = "a" * 16
@@ -69,6 +77,37 @@ def test_an_unconfigured_growth_watch_does_not_contact_storage_or_the_receiver(g
     fake = FakeTransport({})
     assert growth.run({**platform.env, "KEY_WATCHER_PINNED_SET": json.dumps(platform.pinned)}, fake) == 0
     assert fake.sent == []
+
+
+def test_growth_and_lock_watches_do_not_share_a_schedule_queue() -> None:
+    workflows = SCRIPTS.parents[1] / ".github/workflows"
+    lock_watch = yaml.load((workflows / "b2-key-watcher.yml").read_text(), Loader=yaml.BaseLoader)
+    growth_watch = yaml.load((workflows / "b2-backup-growth.yml").read_text(), Loader=yaml.BaseLoader)
+    for workflow, script, other in (
+        (lock_watch, "b2_key_watcher.py", "b2_backup_growth.py"),
+        (growth_watch, "b2_backup_growth.py", "b2_key_watcher.py"),
+    ):
+        scripts = [step["run"] for job in workflow["jobs"].values() for step in job["steps"] if "run" in step]
+        assert any(script in command for command in scripts)
+        assert all(other not in command for command in scripts)
+        assert workflow["on"]["schedule"]
+    assert lock_watch["concurrency"]["group"] != growth_watch["concurrency"]["group"]
+
+
+def test_a_malformed_growth_ceiling_refuses_growth_and_preserves_the_lock_heartbeat(growth) -> None:
+    platform = lock_platform(locked_until(5))
+    platform.pinned["deletions"]["backup_growth_ceiling_bytes"] = "100"
+    environment = {**platform.env, "KEY_WATCHER_PINNED_SET": json.dumps(platform.pinned)}
+    growth_transport = FakeTransport({})
+
+    with pytest.raises(growth.ConfigError, match="expected positive whole bytes"):
+        growth.run(environment, growth_transport)
+    assert growth_transport.sent == []
+
+    lock_transport, code, _ = platform.run(LOCK_NOW)
+    assert code == 1
+    assert lock_transport.alerts()["BACKUP_LOCK_SHORT"] is True
+    assert lock_transport.alerts()["KEY_WATCHER_RUN"] is False
 
 
 def test_hidden_versions_cross_the_ceiling_and_an_explicit_empty_prefix_clears(growth, capsys) -> None:

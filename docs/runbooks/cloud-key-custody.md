@@ -478,6 +478,7 @@ and write the set back. The receiver keeps the last state of each token until yo
 
 The growth watch measures completed versions in the locked backup bucket, including hidden uploads.
 The operator notification gives the run ID and the number of new crossings. The public job log gives the coverage result.
+The "B2 backup growth" workflow has its own schedule. The key watcher keeps checking locks if the growth ceiling is invalid.
 
 1. After deploying the growth receiver and watcher, verify the disposable bucket workflow.
 2. In the private pinned set, add `deletions.backup_growth_ceiling_bytes` as a positive whole byte count.
