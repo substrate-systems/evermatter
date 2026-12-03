@@ -7,7 +7,20 @@ Record when and where a photo or video was captured, make capture date and place
 
 ### Requirement: Extraction records capture metadata as the file states it
 
-Image and video extraction SHALL record the original's capture facts with its extracted text. These include the date and time in their stated clock basis, position, camera make and model, and pixel dimensions. When the original states no date, a registered capture name can supply its date and time. The sidecar SHALL preserve stated precision and keep each missing value absent.
+Image and video extraction SHALL record each of these values in the sidecar frontmatter when the original states it:
+
+- capture time (`capture_time`) in its stated clock basis, with the original's UTC offset when it records one;
+- capture date (`capture_date`), the complete ISO calendar day in the original's stated clock basis;
+- GPS latitude and longitude (`capture_lat`, `capture_lon`);
+- camera make and model (`camera_make`, `camera_model`);
+- pixel dimensions (`pixel_width`, `pixel_height`);
+- the date source (`capture_date_source`) as defined by the date source requirement below.
+
+The same write SHALL record these fields and the extracted text. The sidecar SHALL preserve stated precision and keep each missing value absent. It SHALL encode all metadata as valid YAML and write coordinates as plain decimals. It SHALL decode UTF-8 camera labels, remove control characters and bound their length. Position SHALL be absent for a void GPS fix or missing or invalid position references.
+
+For an image, extraction SHALL use the supported original fields in the order below. It SHALL use the RAW reader's timestamp for RAW files, including its generic date-time fallback. Extraction SHALL NOT take a capture date from a modification time, a digitisation time or an image's generic EXIF date-time outside that RAW fallback. For a video, extraction SHALL prefer the QuickTime original creation date and preserve its precision and local offset. If that field is absent, it SHALL use the container's UTC creation time, with `capture_date_basis` set to `utc`.
+
+Extraction SHALL record `camera-exif` when the original's metadata supplies the date. When the metadata states no capture day, extraction SHALL use the day and any time stated in the registered `capture-date-name-formats` vocabulary under `file-name`. A name with no matching format, an impossible date, or a year outside 1990 through next year SHALL supply no capture date.
 
 #### Scenario: A phone photo with an offset
 
@@ -109,7 +122,7 @@ The release check SHALL be evaluated per original, from the original that the pa
 
 ### Requirement: An owner operation adds capture metadata to existing sidecars without changing their text
 
-The owner SHALL be able to run capture metadata recovery through `maintain_memory`. Its preview SHALL give a `plan_id`; the write SHALL require that plan and a reason. The write SHALL change only the capture block. With no file, name or match facts it SHALL leave the page alone. A weaker source SHALL never replace a stronger date.
+The operation SHALL run only when the owner starts it through `maintain_memory`, on the maintenance job ledger. Its preview SHALL give a `plan_id`. The write SHALL require that plan and a reason and SHALL change only the capture block. It SHALL preserve extracted text, owner notes and prior-extraction pages byte for byte and write pages held in the page store through that store. It SHALL count and skip a sidecar the boundary guard cannot classify or an original whose bytes are off the volume. It SHALL leave a page unchanged when no file, name or match supplies capture facts. A weaker source SHALL never replace a stronger date.
 
 #### Scenario: A sidecar with owner notes
 
@@ -129,7 +142,7 @@ The owner SHALL be able to run capture metadata recovery through `maintain_memor
 
 ### Requirement: A capture date records its source
 
-A sidecar SHALL record the evidence key in `capture_date_source`. The registry classes are `evidence` and `fallback`. The evidence order is `camera-exif`, `matched-original` and `file-name`. The saved-day fallback uses its own stored field. The vault-entry fallback SHALL be derived, and file modification time SHALL supply no date.
+A sidecar with an evidence date SHALL record its `capture-date-sources` registry key in `capture_date_source`. The registry SHALL declare each key's class, `evidence` or `fallback`. The evidence order is `camera-exif`, `matched-original` and `file-name`. The saved-day fallback uses its own stored field. The vault-entry fallback SHALL be derived, and file modification time SHALL supply no date.
 
 #### Scenario: A camera date outranks a matched date
 
@@ -152,7 +165,7 @@ A `matched-original` date SHALL record `capture_date_matched_from`, a page id or
 
 ### Requirement: Recovery accepts only a unique match
 
-The owner operation SHALL accept `recover`. An image with no original date can take the timestamp and clock basis from a camera-timed original. The nearest original must be within the match distance, agree in aspect ratio and agree at a finer scale. Every original with a different capture time must be at least the margin farther. The preview SHALL count a refusal under its reason.
+The owner operation SHALL accept `recover` for an image with no original date. A match SHALL use the nearest original within the distance limit and require aspect ratio agreement and a finer-scale check. Every original with a different time SHALL be at least the match margin farther. A match copies the camera timestamp and clock basis. A refusal SHALL supply no matched date. Independent file or name facts SHALL still apply.
 
 #### Scenario: A re-encoded copy without EXIF
 
@@ -196,7 +209,7 @@ The operation SHALL accept `originals_root`, an absolute folder outside the vaul
 
 ### Requirement: The recovery preview reports what it will date
 
-The preview SHALL report planned `dated_by_source` and `undated` counts for classified pages, with skips separate. It SHALL show each `unmatched` reason and count, plus bounded `unmatched_listed` and `matched_listed` rows. Each planned receipt row SHALL show its source, day or time, any match origin and any saved day. The `plan_id` SHALL bind `recover` and `originals_root` to one recovery.
+The preview SHALL report `dated_by_source` and `undated` counts for classified pages after the plan applies, with skips separate. It SHALL show each `unmatched` reason and count, plus bounded `unmatched_listed` and `matched_listed` rows. Each planned receipt row SHALL show its source, day or time, any match origin and any saved day. The `plan_id` SHALL bind `recover` and `originals_root` to one recovery.
 
 #### Scenario: A preview before the write
 
@@ -229,11 +242,11 @@ The upload receipt of a JPEG or HEIC photo that carries no camera metadata and w
 
 ### Requirement: A photo or video with no evidence date answers a date search under a fallback day
 
-When a media sidecar has no evidence date, a search SHALL use its stored `capture_saved_date` under `saved-date`. If neither field is present, search SHALL derive the day from `captured` under `source-date`. The selected day and source SHALL answer the existing indexed filters. Scene frames and part pages get neither fallback. Search hits SHALL expose `capture_date_source`.
+When an image or video sidecar has no evidence date, search SHALL use its stored `capture_saved_date` under `saved-date`. If neither field is present, search SHALL derive the day from `captured` under `source-date` without storing it. The selected day and source SHALL answer the indexed filters `page.capture_date` and `page.capture_date_source`. Scene frames and part pages get neither fallback. Search hits SHALL expose `capture_date_source`.
 
 #### Scenario: A filed scan in a date window
 
-- **WHEN** a search filters the capture date to a window that holds the day a scan was filed, and the scan states no date
+- **WHEN** a search filters for the day a scan was filed and the scan has neither an evidence day nor a registered saved day
 - **THEN** the scan is a result and its source reads `source-date`
 
 #### Scenario: Evidence only
