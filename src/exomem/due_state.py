@@ -3461,7 +3461,7 @@ def _settle_observations_for_record(
     today: dt.date,
     affected_paths: set[str] | None = None,
     *,
-    at_destination: bool = False,
+    stable_links_only: bool = False,
 ) -> None:
     """Refresh one record's reflection support without rescanning Records."""
     from . import audit as audit_module
@@ -3495,10 +3495,10 @@ def _settle_observations_for_record(
             support = audit_module._record_observation_support(
                 manifest,
                 values,
-                page_path=page_path if at_destination else str(component.get("page_path") or ""),
+                page_path="" if stable_links_only else str(component.get("page_path") or ""),
                 observation_ref=str(component.get("observation_ref") or ""),
                 matched_terms=component.get("matched_terms") or (),
-                observation_aliases=() if at_destination else component.get("observation_aliases") or (),
+                observation_aliases=() if stable_links_only else component.get("observation_aliases") or (),
                 authored_terms=component.get("terms") if neutral else None,
             )
             if support is not None:
@@ -4035,10 +4035,10 @@ def apply_record_write_delta(
                     )
                     categories[family] = observation_pages
             if pending_moves := current.get(_OBSERVATION_MOVES):
-                # The current destination and stable ref are known. The moved page's other aliases are not yet proved.
+                # Another move can overtake this audit window. Only the stable ref still proves a link.
                 observation_moves = dict(pending_moves)
                 _settle_observations_for_record(observation_moves, manifest, path, key, values, today,
-                                                at_destination=True)
+                                                stable_links_only=True)
             _settle_pending_observations(Path(vault_root), manifest, path, key, values, today)
         recurrence = None
         if _recurrence_at_write_time():
