@@ -3012,8 +3012,12 @@ def reply_reference_index(vault_root: Path, *, purpose: str | None = None) -> me
                 if not reserved_paths.classify_logical(path).blocked
                 and not lifecycle.is_tombstoned_in(basis.tombstones, path)
             ]
-            # A large grant catalog uses the original exact decisions. A partial index cannot establish uniqueness.
-            ordinary = [path for path in wanted if path not in grant_index.by_path] if grant_index is not None else []
+            # Past the catalog bound, one path-restricted read decides this batch; it is complete for these paths.
+            batch_index = grant_index if grant_index is not None else _session_grant_index(
+                vault_root, basis, paths=wanted,
+            )
+            assert batch_index is not None
+            ordinary = [path for path in wanted if path not in batch_index.by_path]
             scopes = page_admission.scopes_many(vault_root, ordinary, basis.policy)
             visible = []
             exceptional = []
@@ -3034,7 +3038,7 @@ def reply_reference_index(vault_root: Path, *, purpose: str | None = None) -> me
                             exceptional, max_bytes=runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES,
                         ))
                     visible.extend(_visible_candidates(
-                        vault_root, exceptional, principal=basis.who, purpose=basis.purpose, grant_index=grant_index,
+                        vault_root, exceptional, principal=basis.who, purpose=basis.purpose, grant_index=batch_index,
                     ))
             return visible
 
@@ -9405,15 +9409,16 @@ _UNREADABLE_SESSION_GRANTS = (
 
 
 def _session_grant_index(
-    vault_root: Path, basis: ReleaseBasis,
+    vault_root: Path, basis: ReleaseBasis, *, paths: Iterable[str] | None = None,
 ) -> authorization_session_authority.SessionGrantIndex | None:
+    """Index the caller's grants; None only when an unrestricted index passes the catalog bound."""
     try:
         with _read_session_grants(vault_root, basis) as authority:
             if authority is not None:
                 connection, context, now = authority
                 return authorization_session_authority.read_session_grant_index(
                     connection, context=context, audience=basis.who.audience_id, purpose=basis.purpose,
-                    policy_fingerprint=basis.policy.fingerprint, now=now,
+                    policy_fingerprint=basis.policy.fingerprint, now=now, paths=paths,
                 )
     except _UNREADABLE_SESSION_GRANTS:
         pass

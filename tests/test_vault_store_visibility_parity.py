@@ -221,6 +221,34 @@ def test_a_withheld_derived_duplicate_does_not_change_visible_refs(vault, monkey
     assert 1 < len(exceptional_body_reads) < len(twins), exceptional_body_reads
     assert all(sum(size for path, size in sizes.items() if path in sql) <= byte_limit for sql in exceptional_body_reads)
 
+    # A session whose grant memberships pass the catalog bound must still decide the owner
+    # batch with one grant read, not one full grant read per owner.
+    clear_reader_caches(vault)
+    grant_reads.clear()
+
+    def overflowing(_connection, *, context, audience, purpose, policy_fingerprint, paths=None, **_kwargs):
+        if paths is None:
+            grant_reads.append(None)
+            return None
+        grant_reads.append(frozenset(paths))
+        return authorization_session_authority.SessionGrantIndex(
+            {}, (context, audience, purpose, policy_fingerprint),
+        )
+
+    with (
+        monkeypatch.context() as patch,
+        request_scope(session), read.request_snapshot(vault),
+    ):
+        patch.setattr(egress.store, "open_authorization_session_read_connection",
+                      lambda _root: SimpleNamespace(close=lambda: None))
+        patch.setattr(authorization_session_authority, "active_session_grants", active_grants)
+        patch.setattr(authorization_session_authority, "read_session_grant_index", overflowing)
+        page = answer(command, vault, {**arguments, "links": False}, source_schema, store=True)
+    assert page.get("ref") == memory_refs.memory_ref(identity)
+    restricted = [paths for paths in grant_reads if isinstance(paths, frozenset)]
+    assert grant_reads.count(None) == 1 and not (set(grant_reads) & twins), grant_reads
+    assert 1 <= len(restricted) < len(twins) and twins <= frozenset().union(*restricted), grant_reads
+
     def point_and_hit_refs():
         page = external_answer(command, vault, arguments, source_schema)
         assert page["path"] == CLAIM

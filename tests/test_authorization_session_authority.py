@@ -538,6 +538,11 @@ def test_session_grant_index_matches_only_reviewed_live_membership(monkeypatch) 
     assert not index.exact(path, fingerprint, scopes, **{**binding, "now": grant.expires_at + 1})[0]
     monkeypatch.setattr(authority, "_MAX_PROJECTION_CATALOG_ITEMS", 0)
     assert authority.read_session_grant_index(connection, **binding) is None
+    # Past the bound, a path-restricted index stays complete for its paths and holds nothing else.
+    restricted = authority.read_session_grant_index(connection, paths=[path, "Notes/other.md"], **binding)
+    assert restricted.exact(path, fingerprint, scopes, **binding) == expected
+    assert set(restricted.by_path) == {path}
+    assert authority.read_session_grant_index(connection, paths=["Notes/other.md"], **binding).by_path == {}
     assert authority.active_session_grants(
         connection, path=path, fingerprint=fingerprint, scope_ids=scopes, **binding,
     ) == expected

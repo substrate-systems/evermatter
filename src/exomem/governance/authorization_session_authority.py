@@ -12,7 +12,7 @@ import hmac
 import json
 import secrets
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import closing
 from dataclasses import dataclass
 from typing import Final
@@ -858,17 +858,30 @@ def read_session_grant_index(
     purpose: str | None,
     policy_fingerprint: str,
     now: int,
+    paths: Collection[str] | None = None,
 ) -> SessionGrantIndex | None:
-    """Hold only a bounded grant index. Oversized authority stays on the exact scalar path."""
+    """Index one caller's live grant memberships from a single streamed read.
+
+    Without `paths` the index covers every path and returns None past the catalog bound.
+    With `paths` it keeps only memberships for those paths and is complete for them, so a
+    caller decides a bounded candidate batch with one read instead of one per candidate.
+    """
+    wanted = None if paths is None else frozenset(paths)
     memberships = _session_grant_memberships(
         connection, context=context, audience=audience, purpose=purpose,
         policy_fingerprint=policy_fingerprint, now=now,
     )
     by_path: dict[str, list[tuple[SessionMembership, SessionGrant]]] = {}
+    count = 0
     with closing(memberships):
-        for count, (item, grant) in enumerate(memberships, start=1):
-            # The authority protocol's catalog bound also caps this request-local fast path.
-            if count > _MAX_PROJECTION_CATALOG_ITEMS:
+        for item, grant in memberships:
+            if wanted is not None and item.path not in wanted:
+                continue
+            count += 1
+            # The authority protocol's catalog bound caps the unrestricted request-local index.
+            # A path-restricted index holds only the candidates' own grants, which the exact
+            # scalar read would also load for each candidate.
+            if wanted is None and count > _MAX_PROJECTION_CATALOG_ITEMS:
                 return None
             by_path.setdefault(item.path, []).append((item, grant))
     return SessionGrantIndex(by_path, (context, audience, purpose, policy_fingerprint))
