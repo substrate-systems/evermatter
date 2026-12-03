@@ -8,6 +8,8 @@ After the extender's first complete pass, the platform SHALL keep every current 
 
 A lifecycle rule SHALL remove only hidden versions whose lock has expired, and never a current version.
 
+The deletion record SHALL state the forecast end of the cell's backup window separately from the end of the platform key windows and the observed absence of backup versions. The backup forecast SHALL stay unknown without a matching, fresh retention source and its recorded start.
+
 The extender SHALL stay disabled until live admission enforces `contain-cloud-controller-compromise` D3 for every workload allowed to hold a writer key for the locked backup bucket. Older Jobs and Pods that held those keys outside D3 SHALL drain before activation. Each writer key for this bucket reachable outside D3 SHALL be retired, and write authorizations that it issued SHALL be invalid or expired.
 
 No in-cluster component other than the key custodian SHALL hold a key that can create keys or change the locked bucket's settings. A key watcher outside the cluster SHALL raise an alert when the bucket's Object Lock, default retention, lifecycle rules or bucket type differ from their pinned values.
@@ -70,3 +72,8 @@ A procedure SHALL restore a cell's backup repository from its hidden versions. A
 
 - **WHEN** a tenant deletes a completed export
 - **THEN** its object is removed without waiting for a backup retention period
+
+#### Scenario: The deleted cell's backup files are hidden
+
+- **WHEN** the deletion listing records the hide and the retained source states how long the backup window lasts
+- **THEN** the deletion record gives the backup expiry forecast while hidden versions can still exist
