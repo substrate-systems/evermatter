@@ -314,6 +314,13 @@ async def _verify_then_publish(link: str, filename: str, size: int | None, sha25
     )
     with os.fdopen(descriptor, "wb") as output:
         try:
+            if os.name == "nt":
+                import msvcrt
+
+                mutation_lock._validate_windows_runtime_entry(
+                    stage.path / pending, directory=False, sid=mutation_lock._windows_current_user_sid(),
+                    handle=msvcrt.get_osfhandle(descriptor),
+                )
             async with aclosing(_verified_chunks(link, size, sha256, transport)) as chunks:
                 if identity_file is not None:
                     await _decrypt_chunks(chunks, identity_file, output, managed=managed_identity)

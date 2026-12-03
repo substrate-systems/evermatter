@@ -313,6 +313,21 @@ def test_windows_download_restricts_the_pending_files_acl_before_receiving_data(
     assert result["export_id"] == EXPORT_ID
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows enforces sharing permissions on native directory handles")
+def test_windows_keeps_empty_private_staging_in_place_until_released(tmp_path):
+    with mutation_lock._open_secure_directory(tmp_path.resolve(), create=False) as parent:
+        stage = mutation_lock.create_retained_child_directory(parent, "pending-export", private=True)
+        try:
+            with pytest.raises(OSError) as rejected:
+                stage.path.rename(parent.path / "move-pending-export")
+            assert rejected.value.winerror in {5, 32}
+            assert stage.path.is_dir()
+            cloud_export_client._remove_export_stage(parent, stage, "pending-export")
+        finally:
+            stage.close()
+    assert list(tmp_path.iterdir()) == []
+
+
 @pytest.mark.parametrize(
     ("served", "code"),
     [

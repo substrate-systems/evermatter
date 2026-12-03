@@ -1748,9 +1748,9 @@ def _windows_create_child_directory_handle(
         wintypes.ULONG, wintypes.ULONG, wintypes.LPVOID, wintypes.ULONG,
     ]
     create.restype = ctypes.c_long
-    # Private staging stays fixed until its data files close. Other callers
-    # keep DELETE access for journalled relocation and native cleanup.
-    access = 0x00120080 if sddl is not None else 0x00130080
+    # FILE_LIST_DIRECTORY makes the private handle participate in delete-share
+    # checks. Other callers keep DELETE access for journalled relocation.
+    access = 0x00120081 if sddl is not None else 0x00130080
     share = 0x3 if sddl is not None else 0x7
     with (_windows_security_descriptor(sddl) if sddl is not None else contextlib.nullcontext()) as descriptor:
         attributes.security = descriptor
