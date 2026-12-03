@@ -334,13 +334,19 @@ def backlog(root: Path) -> dict:
     server = store_runtime._SERVERS.get(root.resolve())
     anchors = store.get("unit_anchors")
     drain = deferred["semantic_execution"]
+    store_thread_busy = store_mode.UNKNOWN
+    if server is not None:
+        with server._condition:
+            store_thread_busy = (
+                server._running is not None or server._maintenance_running or server._deriving or bool(server._requests)
+            )
     return {
         "registry": store.get("registry", store_mode.UNKNOWN),
         "derived_pending": store.get("derived_pending", store_mode.UNKNOWN),
         "derived_failed": store.get("derived_failed", store_mode.UNKNOWN),
         "queued_projections": store.get("queued_projections", store_mode.UNKNOWN),
         "anchor_requests": anchors.get("pending", store_mode.UNKNOWN) if isinstance(anchors, dict) else store_mode.UNKNOWN,
-        "store_thread_busy": server.has_competing_work() if server is not None else store_mode.UNKNOWN,
+        "store_thread_busy": store_thread_busy,
         "semantic_upserts": deferred["semantic_upserts"].get("count"),
         "full_upserts": deferred["full_upserts"].get("count"),
         "semantic_drain_busy": bool(drain.get("bulk_active") or drain.get("small_active")),
