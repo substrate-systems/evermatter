@@ -1155,6 +1155,8 @@ def test_a_source_whose_class_the_vault_declares_later_is_accepted_and_applied(
     """Defect: acceptance refused a Source whose sensitivity class an earlier queued save was about to declare."""
     from exomem.governance.principal import library_scope
 
+    # This proves declaration ordering. The interrupted-receipt case checks the deadline separately.
+    monkeypatch.setattr(write_intake, "_ATTACHMENT_RECEIPT_SQL_SECONDS", 1.0)
     caller, retry = _remote_owner(tmp_path, monkeypatch)
     fetched = _fetch_figures(monkeypatch, tmp_path)
     allow_apply = threading.Event()
@@ -1176,6 +1178,29 @@ def test_a_source_whose_class_the_vault_declares_later_is_accepted_and_applied(
     _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
     assert [path.read_bytes() for path in vault.rglob("*.bin")] == [b"quarterly figures"]
     assert len([page for page in vault.rglob("*.md") if "contract-terms" in page.read_text(encoding="utf-8")]) == 1
+
+
+def test_an_interrupted_source_receipt_write_can_retry_the_same_save(vault, tmp_path, drainer, monkeypatch):
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    _fetch_figures(monkeypatch, tmp_path)
+    capture = _command("capture_source")
+    schema = schema_module.load_source_schema(vault)
+    insert = write_intake.Admission._insert_row
+
+    def interrupt_insert(self, conn, *args, **kwargs):
+        conn.set_progress_handler(lambda: 1, 1)
+        return insert(self, conn, *args, **kwargs)
+
+    with write_intake.receipt_delivery(managed_receipts=True, source_mode="accept"):
+        with monkeypatch.context() as fault:
+            fault.setattr(write_intake.Admission, "_insert_row", interrupt_insert)
+            with pytest.raises(OpError) as refused:
+                _send(capture, vault, _FIGURES_CAPTURE, principal=caller, scope=retry, injected=(schema,))
+        assert refused.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+        assert refused.value.details == {"status": "retryable", "committed": None}
+        receipt = _send(capture, vault, _FIGURES_CAPTURE, principal=caller, scope=retry, injected=(schema,))
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+    assert [path.read_bytes() for path in vault.rglob("*.bin")] == [b"quarterly figures"]
 
 
 @pytest.mark.parametrize("signed", [False, True], ids=["local-command", "owner-login"])
@@ -2606,8 +2631,12 @@ def test_a_busy_save_reads_no_more_of_the_queue_behind_a_longer_backlog(
 
     def queue_reads_of_a_valid_append(slug: str) -> int:
         steps[0] = 0
-        receipt = _send(record, vault, _status_call(collection, "append", "draft", slug=slug), scope="principal:session-b")
+        # The measured save must count as old in both replies, regardless of runner timing.
+        with monkeypatch.context() as measured:
+            measured.setenv("EXOMEM_BUSY_INTAKE_AFTER_SECONDS", "0")
+            receipt = _send(record, vault, _status_call(collection, "append", "draft", slug=slug), scope="principal:session-b")
         assert receipt["state"] == "queued"
+        assert len(_unsettled_refs(receipt)) == limit
         return steps[0]
 
     def queue_reads_of_a_refused_append() -> int:

@@ -278,24 +278,9 @@ def _limit_sqlite_work(conn: sqlite3.Connection, deadline: float | None) -> None
 
 
 @contextmanager
-def _bounded_receipt_snapshot(
-    vault_root: Path, *, seconds: float | None = None,
-) -> Iterator[sqlite3.Connection]:
-    """Keep the retained claim and caller-scope reads within one snapshot and allowance."""
-    deadline = time.monotonic() + (_RECEIPT_SNAPSHOT_SECONDS if seconds is None else seconds)
-    if time.monotonic() >= deadline:
-        raise _scoped_retry_unavailable()
+def _receipt_store_contention() -> Iterator[None]:
     try:
-        with _store(vault_root, mode="read", deadline=deadline) as conn:
-            remaining_ms = math.floor((deadline - time.monotonic()) * 1000)
-            if remaining_ms <= 0:
-                raise _scoped_retry_unavailable()
-            conn.execute(f"PRAGMA busy_timeout={remaining_ms}")
-            _limit_sqlite_work(conn, deadline)
-            conn.execute("BEGIN")
-            yield conn
-            if time.monotonic() >= deadline:
-                raise _scoped_retry_unavailable()
+        yield
     except TimeoutError:
         raise _scoped_retry_unavailable() from None
     except OpError as error:
@@ -307,6 +292,31 @@ def _bounded_receipt_snapshot(
         if primary not in (sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             raise
         raise _scoped_retry_unavailable() from None
+
+
+@contextmanager
+def _bounded_receipt_snapshot(
+    vault_root: Path, *, seconds: float | None = None,
+) -> Iterator[sqlite3.Connection]:
+    """Keep the retained claim and caller-scope reads within one snapshot and allowance."""
+    deadline = time.monotonic() + (_RECEIPT_SNAPSHOT_SECONDS if seconds is None else seconds)
+    with _receipt_store_contention(), _store(vault_root, mode="read", deadline=deadline) as conn:
+        remaining_ms = math.floor((deadline - time.monotonic()) * 1000)
+        if remaining_ms <= 0:
+            raise _scoped_retry_unavailable()
+        conn.execute(f"PRAGMA busy_timeout={remaining_ms}")
+        _limit_sqlite_work(conn, deadline)
+        conn.execute("BEGIN")
+        yield conn
+        if time.monotonic() >= deadline:
+            raise _scoped_retry_unavailable()
+
+
+@contextmanager
+def _bounded_attachment_receipt_write(vault_root: Path) -> Iterator[sqlite3.Connection]:
+    deadline = time.monotonic() + _ATTACHMENT_RECEIPT_SQL_SECONDS
+    with _receipt_store_contention(), _write(vault_root, deadline=deadline, work_deadline=deadline) as conn:
+        yield conn
 
 
 @contextmanager
@@ -2714,8 +2724,7 @@ class Admission:
     def _link_source_alias(self, content: str) -> str | None:
         from . import write_intake_inputs as inputs
 
-        deadline = time.monotonic() + _ATTACHMENT_RECEIPT_SQL_SECONDS
-        with _write(self.drainer.vault_root, deadline=deadline, work_deadline=deadline) as conn:
+        with _bounded_attachment_receipt_write(self.drainer.vault_root) as conn:
             winner = inputs.bind_source_receipt(conn, self.origin, content, None)
             if winner is not None:
                 self._require_source_binding(conn, winner)
@@ -2756,10 +2765,9 @@ class Admission:
         _check_admission_authority(effective_principal(), accepted=False)
         intake_id = uuid.uuid4().hex
         now, inserted = time.time(), False
-        deadline = time.monotonic() + _ATTACHMENT_RECEIPT_SQL_SECONDS
         self.drainer.begin_insert()
         try:
-            with _write(self.drainer.vault_root, deadline=deadline, work_deadline=deadline) as conn:
+            with _bounded_attachment_receipt_write(self.drainer.vault_root) as conn:
                 winner = inputs.bind_source_receipt(conn, self.origin, content, intake_id)
                 if winner != intake_id:
                     # Do not create an alias to another login's receipt.

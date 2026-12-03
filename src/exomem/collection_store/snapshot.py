@@ -342,6 +342,7 @@ def staged_collection_snapshot(
     scratch_token: str | None = None,
     cleanup: bool = True,
     workspace_identity: held_fs.StableIdentity | None = None,
+    record_allocation: Callable[[held_fs.StableIdentity], None] | None = None,
 ) -> Iterator[SnapshotArtifact]:
     """Stage the live vault store as the collection replica: its collection data without store mode's tables.
 
@@ -352,7 +353,7 @@ def staged_collection_snapshot(
     with _staged_copy(
         _collection_fill(connection.store_path(vault_root)), directory=directory, deadline=deadline,
         cancelled=cancelled, scratch_token=scratch_token, cleanup=cleanup, attaches_source=True,
-        vault_root=vault_root, workspace_identity=workspace_identity,
+        vault_root=vault_root, workspace_identity=workspace_identity, record_allocation=record_allocation,
     ) as artifact:
         yield artifact
 
@@ -370,6 +371,7 @@ def _staged_copy(
     attaches_source: bool = False,
     vault_root: Path | None = None,
     workspace_identity: held_fs.StableIdentity | None = None,
+    record_allocation: Callable[[held_fs.StableIdentity], None] | None = None,
 ) -> Iterator[SnapshotArtifact]:
     """Yield a closed, fsynced copy in the caller's existing private directory.
 
@@ -386,6 +388,7 @@ def _staged_copy(
     ``attaches_source`` opens the scratch database as a URI, so that the fill can attach the source read-only.
     Publication supplies the identity of its exclusive workspace and passes ``cleanup=False``;
     context exit then closes handles and leaves retirement to witnessed recovery.
+    ``record_allocation`` persists custody before SQLite can write the allocated file.
     """
     checked_at = 0.0
 
@@ -465,6 +468,9 @@ def _staged_copy(
                         if route is not None:
                             reserved_paths.invalidate_identity_catalogue(root)
                         raise
+                if record_allocation is not None:
+                    # Writer steps acquire the canonical boundary before the identity domain.
+                    record_allocation(identity)
                 for suffix in _COMPANIONS:
                     existing = filesystem.file(parent, path.name + suffix)
                     if existing.ok:

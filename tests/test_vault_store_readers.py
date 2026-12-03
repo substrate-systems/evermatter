@@ -725,6 +725,37 @@ def task_leads(root):
     return {lead["source_ref"] for lead in packet["task_context"]["candidates"]}
 
 
+def test_managed_recall_serves_stored_evidence_while_promotion_checks_file_identities(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    from exomem import readiness
+
+    path, body = generated_page(0)
+    write.commit(writer, put(path, body))
+    project(writer, stored)
+    assert path in task_leads(stored)
+
+    started = threading.Event()
+    release = threading.Event()
+    real_build = reserved_paths._build_baseline_identity_catalogue
+
+    def held_build(root, **kwargs):
+        started.set()
+        assert release.wait(30)
+        return real_build(root, **kwargs)
+
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    monkeypatch.setattr(reserved_paths, "_build_baseline_identity_catalogue", held_build)
+    reserved_paths.schedule_identity_catalogue_warm(stored, defer_projections=True)
+    assert started.wait(10)
+    try:
+        assert path in task_leads(stored)
+        assert not reserved_paths.identity_catalogue_ready(stored)
+    finally:
+        release.set()
+        reserved_paths.await_identity_catalogue_warm(stored, 10)
+
+
 def note_pages(root):
     """The pages that a find with a type filter and no query serves: it ranks the recall rows that
     the catalogue proves, without a per-page access check."""

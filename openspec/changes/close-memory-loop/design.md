@@ -1834,7 +1834,12 @@ identities in bounded batches. At a foreground checkpoint it releases every
 identity lock. It resumes the candidate only when a new all-domain sample
 matches its recorded generation. It discards the candidate when that generation
 moved. Freeze the candidate outside coordination and take the final sample
-before publishing it. The offline fallback keeps its existing coordination.
+before publishing it. If the sliced scan loses its generation, drain the
+owners and fence new private name changes until one scan finishes. Release
+the individual domains after the drain so readers and owners of unchanged
+names keep using their domains. A replica step that already holds the writer
+boundary tries the name-change gate without waiting. The offline fallback keeps
+its coordination.
 
 After the outgoing worker exits and promotion rejects its carried inventory,
 pause the new worker's Markdown projection, bulk publication of collection views,
@@ -1845,10 +1850,12 @@ leaves the pause in place. Existing queues retain the deferred projection work.
 
 Collection edit-back processes watcher hints and runs the census during the
 pause. It holds a foreign view and fences collection writes through the existing
-reconciliation path. Synchronous admission, recovery, and orderly release keep
-their coordinated publication. Identity changes from those paths and edit-back
-invalidate any overlapping inventory sample. After admission, SQLite saves and
-reads remain available.
+reconciliation path. It commits the held bytes and fence in SQLite. Its queued
+file effects wait for the pause to end. The census still checks known views
+while it defers detached-file adoption. Synchronous admission, recovery, and
+orderly release keep their coordinated publication. Identity changes invalidate
+an overlapping inventory sample. After admission, SQLite saves and reads remain
+available.
 Retry a busy sample as background work.
 
 Include every producer that changes private names in the generation proof. The
@@ -1857,17 +1864,25 @@ receipt advances the proof when it creates a directory or part under the KB.
 Register those identities before releasing their domain, even if a later flush
 fails. Withdraw the warm inventory if creation or validation can leave an
 unregistered name. The coalesced replica publisher retains dirty work while
-the initial inventory builds. A watch event that suggests a foreign replica
-still runs the existing replica verification and write fence. Verification
+the initial inventory builds. The replica watch detects a changed leaf kind or
+link count before comparing content. A foreign or ambiguous replica triggers
+the existing verification and write fence. For an unsafe leaf, the verifier
+can record divergence without changing a vault name while the scan holds the
+gate. Safe-topology verification retries if it cannot take the gate. Verification
 does not start a new staged copy during that pause. The publisher builds one
 copy under the v2 intent after the pause. It checks the recorded workspace
 before allocating the file and advances the generation while registering its
 identity. SQLite fills the disposable file under the existing exclusive custody
 contract. It keeps rollback in memory while filling and restores standalone
 journaling before it validates through the same connection. The publisher
-checks the held file version through validation, hashing, and flush.
-Existing readers can recover the v2 intent. Adopt-local cleanup keeps a
-workspace that differs from the recorded identity. The orderly drain retains
+checks the held file version through validation, hashing, and flush. Recovery
+of an interrupted stage checks the separately recorded allocation identity
+before it removes the file. A confirmed substitution fences publication.
+If the stage has no proof and the workspace has no other entries, retain it
+and retire the pre-publication intent. Verify the predecessor before publishing
+again. Unknown companions retain the workspace and the intent. Existing readers
+can recover ordinary v2 intents. Adopt-local cleanup applies the same custody
+checks. The orderly drain retains
 its existing exclusion. An external sidecar keeps its domain lock and held
 placement checks. It leaves the KB generation untouched. An identity-changing
 scope requires an advancing guard. An existing all-domain exclusive owner can
@@ -1893,8 +1908,13 @@ Force two generation changes, then exercise foreground interruption while
 acquiring entries in a large directory. Check that external first creation
 keeps its placement and leaves the KB generation unchanged.
 
-Activation reports warming while that inventory is cold, and schedules the
-background build itself, so activation traffic alone converges that gate. For
+Activation schedules the inventory build. During promotion, a recall request
+that already holds a store snapshot can read the working-set index without
+waiting for file identities. Each file read still checks private identities.
+If the disclosure guard cannot verify a file candidate without waiting for
+the inventory, it withholds that candidate and continues checking the stored
+evidence. The request keeps the refusal out of reusable admission decisions.
+Freshness and the final disclosure guard still govern the packet. For
 recall it reports warming only while the file watcher has announced a seed in
 progress. The first version waited for recall to be live, which only the watcher
 makes true, and the watcher is optional: the hosted runtime disables it when

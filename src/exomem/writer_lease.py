@@ -6323,6 +6323,7 @@ class LeaseManager:
         domains: Iterable[str],
         exclusive: bool,
         advance_generation: bool = True,
+        allow_domain_reads: bool = False,
         request_id: str | None = None,
         operation: str | None = None,
         holder_kind: str = "reserved-state",
@@ -6331,6 +6332,7 @@ class LeaseManager:
         """Coordinate one owner's identities without serializing other owners.
 
         Yields the identity generation token under the gate, or None on the domain-only path.
+        An exclusive inventory scan can release the domains after it drains earlier name changes.
         """
 
         ordered_domains = tuple(sorted(set(domains)))
@@ -6339,6 +6341,8 @@ class LeaseManager:
             for domain in ordered_domains
         ):
             raise ValueError("reserved identity domains must be registered labels")
+        if allow_domain_reads and not exclusive:
+            raise ValueError("only an exclusive inventory scan can release read domains")
         vault_identity = canonical_mutation_identity(vault_root)
         manager_deadline = time.monotonic() + self._mutation_timeout_seconds
         deadline = manager_deadline if deadline is None else min(deadline, manager_deadline)
@@ -6425,7 +6429,12 @@ class LeaseManager:
                     else:
                         break
                 if exclusive:
-                    yield _read_reserved_identity_generation(self.config.state_dir, vault_root)
+                    generation = _read_reserved_identity_generation(self.config.state_dir, vault_root)
+                    if allow_domain_reads:
+                        # Every name changer enters through the gate and keeps its domain
+                        # until publication. Domain-only readers can proceed after the drain.
+                        domains_stack.close()
+                    yield generation
                     return
                 generation = _bump_reserved_identity_generation(self.config.state_dir, vault_root)
                 gate_stack.close()

@@ -5,6 +5,7 @@ import shutil
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
 
 import pytest
@@ -13,7 +14,7 @@ from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifes
 from exomem import held_fs, reserved_paths, state_paths
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
-from exomem.collection_store import capability, connection, replica, schema, views
+from exomem.collection_store import capability, connection, replica, schema, takeover, views
 from exomem.collection_store import runtime as store_runtime
 from exomem.collection_store.preview import preview_store
 from exomem.collection_store.runtime import CollectionStoreRuntime
@@ -133,6 +134,86 @@ def test_foreign_replica_fences_writes_during_catalogue_warm(runtime, monkeypatc
             writer.append_record(CID, item={"title": "Refused"}, item_key=KEY, why="capture")
     assert [file.read_bytes() for file in path.parent.glob(".foreign-*")] == [foreign]
     assert failed is (metadata_fault is not None)
+
+
+@pytest.mark.parametrize("topology", ["hard-link", "symlink"])
+def test_replica_link_fences_writes_during_catalogue_warm_without_staging(runtime, monkeypatch, topology):
+    _create(runtime)
+    manager = runtime.manager
+    token = manager._fencing_token
+    assert manager._publish_collection_store(token, deadline=time.monotonic() + 10) is not None
+    path = replica.replica_path(runtime.root)
+    original = path.read_bytes()
+    before = takeover.replica_signature(runtime.root)
+    monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: float("inf"))
+    monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
+    monkeypatch.setattr("exomem.writer_lease.active_manager", lambda: manager)
+    monkeypatch.setattr(manager, "_mutation_timeout_seconds", 20.0)
+    runtime.record_admission(token)
+    runtime._publisher.tick()
+
+    alias = path.with_name("replica-alias")
+    if topology == "hard-link":
+        os.link(path, alias)
+    else:
+        path.rename(alias)
+        try:
+            path.symlink_to(alias.name)
+        except OSError as error:
+            alias.rename(path)
+            pytest.skip(f"symbolic links are unavailable: {error}")
+    assert takeover.replica_signature(runtime.root) == before
+
+    def stage_unexpectedly(*_args, **_kwargs):
+        pytest.fail("topology verification tried to stage a snapshot")
+
+    monkeypatch.setattr(replica.snapshot, "staged_collection_snapshot", stage_unexpectedly)
+    with ThreadPoolExecutor(max_workers=1) as publisher:
+        with manager.reserved_identity_guard(
+            runtime.root, domains={replica._DESCRIPTOR}, exclusive=True, allow_domain_reads=True,
+        ):
+            with pytest.raises(connection.CollectionStoreError, match="replica file has ambiguous identity"):
+                publisher.submit(runtime._publisher.tick).result(timeout=5)
+    with preview_store(runtime.root, runtime) as writer:
+        with pytest.raises(connection.CollectionStoreError, match="COLLECTION_STORE_DIVERGED"):
+            writer.append_record(CID, item={"title": "Refused"}, item_key=KEY, why="capture")
+    assert path.read_bytes() == alias.read_bytes() == original
+    assert os.path.samefile(path, alias)
+    assert path.is_symlink() is (topology == "symlink")
+
+
+def test_replica_verification_retries_after_the_inventory_gate_without_holding_writes(runtime, monkeypatch):
+    _create(runtime)
+    manager = runtime.manager
+    token = manager._fencing_token
+    assert manager._publish_collection_store(token, deadline=time.monotonic() + 10) is not None
+    path = replica.replica_path(runtime.root)
+    original = path.read_bytes()
+    monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: float("inf"))
+    monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
+    monkeypatch.setattr(store_runtime, "_BUSY_RETRY_SECONDS", 0)
+    monkeypatch.setattr("exomem.writer_lease.active_manager", lambda: manager)
+    monkeypatch.setattr(manager, "_mutation_timeout_seconds", 20.0)
+    runtime.record_admission(token)
+    runtime._publisher.tick()
+    foreign = original + b"\0"
+    path.write_bytes(foreign)
+    handle = runtime._handle
+
+    with ThreadPoolExecutor(max_workers=1) as publisher:
+        with manager.reserved_identity_guard(
+            runtime.root, domains={replica._DESCRIPTOR}, exclusive=True, allow_domain_reads=True,
+        ):
+            publisher.submit(runtime._publisher.tick).result(timeout=5)
+            assert path.read_bytes() == foreign
+            assert runtime._handle is handle
+            with preview_store(runtime.root, runtime) as writer:
+                saved = writer.append_record(CID, item={"title": "During scan"}, item_key=KEY, why="capture")
+            assert saved["outcome"] == "committed"
+
+        with pytest.raises(connection.CollectionStoreError, match="unexpected replica target"):
+            publisher.submit(runtime._publisher.tick).result(timeout=5)
+    assert [file.read_bytes() for file in path.parent.glob(".foreign-*")] == [foreign]
 
 
 def test_a_cached_handle_cannot_bypass_an_older_reader_ceiling_or_leak_a_borrower(runtime, monkeypatch):

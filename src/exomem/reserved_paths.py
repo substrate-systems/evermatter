@@ -3868,6 +3868,17 @@ _PUBLISHED_OWNER_IDENTITIES: dict[str, _PublicationIndex] = {}
 _BASELINE_IDENTITY_CATALOGUES: dict[str, IdentityCatalogue] = {}
 _SCHEDULED_IDENTITY_WARMS: set[str] = set()
 _PROMOTION_IDENTITY_PROOFS: dict[str, object] = {}
+_SKIP_IDENTITY_CATALOGUE_WAIT: ContextVar[bool] = ContextVar("skip_identity_catalogue_wait", default=False)
+
+
+@contextmanager
+def without_identity_catalogue_wait() -> Iterator[None]:
+    """Keep the typed warming outcome when a read can serve other evidence."""
+    token = _SKIP_IDENTITY_CATALOGUE_WAIT.set(True)
+    try:
+        yield
+    finally:
+        _SKIP_IDENTITY_CATALOGUE_WAIT.reset(token)
 
 
 class _IdentityBuildDeferred(foreground_priority.BulkCancelled):
@@ -4286,7 +4297,8 @@ def _baseline_identity_catalogue(vault_root: Path, *, background: bool = False) 
     if not background and (promotion_pending or readiness.runtime_managed()):
         schedule_identity_catalogue_warm(vault_root)
         # A caller holding either boundary would delay the background build by waiting.
-        if (not foreground_priority._holds_a_boundary() and not _identity_coordination_active(vault_root)
+        if (not _SKIP_IDENTITY_CATALOGUE_WAIT.get() and not foreground_priority._holds_a_boundary()
+                and not _identity_coordination_active(vault_root)
                 and request_budget.current() is not None):
             if await_identity_catalogue_warm(vault_root, _flight_wait_seconds()):
                 cached = _warm_baseline_identity_catalogue(vault_root)
@@ -4400,8 +4412,7 @@ def _walk_baseline_identity_catalogue(vault_root: Path, *, background: bool = Fa
     # every owner stopped for that duration. Exact owners advance the shared
     # token before their domain is released from the gate, so equal snapshots
     # prove that no cooperative private identity publication crossed the walk.
-    # A busy startup gets two optimistic attempts, then the old locked scan as a
-    # bounded fail-safe: safety and eventual progress both survive contention.
+    # A busy startup gets two optimistic attempts before a coordinated scan.
     for _attempt in range(2):
         with _identity_coordination_scope(vault_root) as before:
             pass
@@ -4428,7 +4439,10 @@ def _walk_baseline_identity_catalogue(vault_root: Path, *, background: bool = Fa
                 )
 
     if background:
-        return _walk_resumable_identity_fallback(vault_root, vault_key, promotion=promotion)
+        try:
+            return _walk_resumable_identity_fallback(vault_root, vault_key, promotion=promotion)
+        except _IdentityBuildDeferred:
+            return _walk_identity_fallback_with_readers(vault_root, vault_key, promotion=promotion)
 
     with _identity_coordination_scope(vault_root) as generation:
         with _PUBLISHED_IDENTITY_LOCK:
@@ -4468,6 +4482,22 @@ def _walk_resumable_identity_fallback(
         proof.close()  # The no-KB case returns without running the walk.
         if proof.enter_context(_identity_coordination_scope(vault_root)) != generation:
             raise _IdentityBuildDeferred()
+        return _install_baseline_identity_catalogue(
+            vault_key, _stamp_identity_generation(candidate, generation), promotion=promotion,
+        )
+
+
+def _walk_identity_fallback_with_readers(
+    vault_root: Path, vault_key: str, *, promotion: object | None,
+) -> IdentityCatalogue:
+    """Finish under a name-change fence after a sliced scan loses its generation."""
+    from .writer_lease import active_manager
+
+    with active_manager().reserved_identity_guard(
+        vault_root, domains=_DESCRIPTOR_BY_ID, exclusive=True, advance_generation=False,
+        allow_domain_reads=True, operation="reserved_identity_fallback",
+    ) as generation:
+        candidate = IdentityCatalogue.from_vault(vault_root, checkpoint=foreground_priority.check_cancelled)
         return _install_baseline_identity_catalogue(
             vault_key, _stamp_identity_generation(candidate, generation), promotion=promotion,
         )
@@ -5445,6 +5475,7 @@ def _move_owner_file(
     with _identity_coordination_scope(
         root,
         descriptor_ids=(source_descriptor_id, destination_descriptor_id),
+        identity_may_change=not source_route.external,
     ):
         acquired = held_fs.acquire(source_route.trust_root)
         if not acquired.ok:
@@ -5592,7 +5623,9 @@ def _remove_owner_file(
             else:
                 _replace_published_owner_path(root, descriptor_id, route.logical_relative, None)
 
-    with _identity_coordination_scope(root, descriptor_ids=(descriptor_id,)):
+    with _identity_coordination_scope(
+        root, descriptor_ids=(descriptor_id,), identity_may_change=not route.external,
+    ):
         acquired = held_fs.acquire(route.trust_root)
         if not acquired.ok:
             if expected is not None:

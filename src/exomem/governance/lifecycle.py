@@ -17,7 +17,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
 from functools import cache, lru_cache, partial
@@ -566,6 +566,38 @@ def _lifecycle_marker_route(vault_root: Path, path: Path, *, create: bool) -> re
         )
 
 
+def _unlink_lifecycle_name(
+    vault_root: Path,
+    filesystem: held_fs.HeldFilesystem,
+    route: reserved_paths._OwnerRoute,
+    parent: held_fs.HeldDirectory,
+    name: str,
+    *,
+    staged: tuple[held_fs.HeldFile, held_fs.FileVersion] | None = None,
+) -> None:
+    marker = filesystem.file(parent, name, access="mutate")
+    if not marker.ok and marker.error.code == "MISSING":
+        return
+    with ExitStack() as removal:
+        held = removal.enter_context(marker.require())
+        version = held.version() if staged is None else staged[1]
+        with _lifecycle_name_change(vault_root):
+            reserved_paths._require_owner_parent(filesystem, route, parent)
+            with filesystem.file(parent, name, access="identity").require() as named:
+                if named.version() != version or held.version() != version:
+                    raise LifecycleError("LIFECYCLE_PATH_UNSAFE", "lifecycle marker changed before removal")
+            filesystem.unlink(held).require()
+            if staged is not None:
+                staged[0].close()
+            removal.close()
+            reserved_paths._require_owner_parent(filesystem, route, parent)
+            reserved_paths._publish_owner_identity_delta(
+                vault_root, _GOVERNANCE_TREE, put={},
+                remove={route.logical_relative.with_name(name).as_posix(): version.identity},
+            )
+        filesystem.flush_directory(parent).require()
+
+
 def _write_durable_json(vault_root: Path, path: Path, payload: Mapping[str, Any]) -> None:
     encoded = _canonical(dict(payload)) + b"\n"
     try:
@@ -595,25 +627,31 @@ def _write_durable_json(vault_root: Path, path: Path, payload: Mapping[str, Any]
                     )
                 filesystem.write(writable, encoded).require()
                 version = writable.version()
-                with _lifecycle_name_change(vault_root):
-                    if destination is None:
-                        # The vault can support no-replace rename without supporting hard links.
-                        with filesystem.file(parent, temporary, access="mutate").require() as staged:
-                            if staged.version() != version:
-                                raise LifecycleError("LIFECYCLE_PATH_UNSAFE", "lifecycle marker changed before installation")
-                            require_parent()
-                            filesystem.rename(staged, parent, name).require()
-                            installed = staged.identity
-                    else:
-                        installed = held_fs.install_temporary(
-                            filesystem, parent, temporary, name, expected_identity=version.identity,
-                            expected_version=version, expected_destination=destination, before_install=require_parent,
-                        ).require()
-                    require_parent()
-                    reserved_paths._publish_owner_identity_delta(
-                        vault_root, _GOVERNANCE_TREE, put={route.logical_relative.as_posix(): installed},
-                        remove={temporary_name: version.identity},
-                    )
+                try:
+                    with _lifecycle_name_change(vault_root):
+                        if destination is None:
+                            # The vault can support no-replace rename without supporting hard links.
+                            with filesystem.file(parent, temporary, access="mutate").require() as staged:
+                                if staged.version() != version:
+                                    raise LifecycleError("LIFECYCLE_PATH_UNSAFE", "lifecycle marker changed before installation")
+                                require_parent()
+                                filesystem.rename(staged, parent, name).require()
+                                installed = staged.identity
+                        else:
+                            installed = held_fs.install_temporary(
+                                filesystem, parent, temporary, name, expected_identity=version.identity,
+                                expected_version=version, expected_destination=destination, before_install=require_parent,
+                            ).require()
+                        require_parent()
+                        reserved_paths._publish_owner_identity_delta(
+                            vault_root, _GOVERNANCE_TREE, put={route.logical_relative.as_posix(): installed},
+                            remove={temporary_name: version.identity},
+                        )
+                except (OSError, held_fs.HeldFsError, LifecycleError):
+                    # Preserve the installation refusal if the completed temporary can no longer be proved ours.
+                    with suppress(OSError, held_fs.HeldFsError, LifecycleError, OpError, RuntimeError):
+                        _unlink_lifecycle_name(vault_root, filesystem, route, parent, temporary, staged=(writable, version))
+                    raise
             if not filesystem.name_changes_flush_parents:
                 filesystem.flush_directory(parent).require()
     except (OSError, held_fs.HeldFsError, RuntimeError) as exc:
@@ -627,22 +665,8 @@ def _unlink_durable(vault_root: Path, path: Path) -> None:
             directory = filesystem.parent(route.held_relative.parent.as_posix(), access="flush")
             if not directory.ok and directory.error.code == "MISSING":
                 return
-            with directory.require() as parent, ExitStack() as removal:
-                marker = filesystem.file(parent, route.held_relative.name, access="mutate")
-                if not marker.ok and marker.error.code == "MISSING":
-                    return
-                held = removal.enter_context(marker.require())
-                with _lifecycle_name_change(vault_root):
-                    reserved_paths._require_owner_parent(filesystem, route, parent)
-                    identity = held.identity
-                    filesystem.unlink(held).require()
-                    removal.close()
-                    reserved_paths._require_owner_parent(filesystem, route, parent)
-                    reserved_paths._publish_owner_identity_delta(
-                        vault_root, _GOVERNANCE_TREE, put={},
-                        remove={route.logical_relative.as_posix(): identity},
-                    )
-                filesystem.flush_directory(parent).require()
+            with directory.require() as parent:
+                _unlink_lifecycle_name(vault_root, filesystem, route, parent, route.held_relative.name)
     except (OSError, held_fs.HeldFsError, RuntimeError) as exc:
         raise LifecycleError("LIFECYCLE_PATH_UNSAFE", "lifecycle marker could not be removed safely") from exc
 

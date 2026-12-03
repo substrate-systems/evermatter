@@ -167,12 +167,12 @@ class _Publisher:
             self.dirty = None if self.dirty == dirty else (now, self.dirty[1])
 
     def watch(self):
-        from .takeover import replica_signature
+        from .takeover import replica_watch_signature
 
-        signature = replica_signature(self.runtime.root)
+        signature = replica_watch_signature(self.runtime.root)
         if signature == self.signature:
             return
-        matches = self.runtime.replica_matches()
+        matches = self.runtime.replica_matches(signature)
         self.signature = signature
         if not matches:
             with self.condition:
@@ -461,20 +461,29 @@ class CollectionStoreRuntime:
             json.loads(published)["commit_seq"], json.loads(published)["head_hash"]
         ) == (head.commit_seq, head.head_hash)
 
-    def replica_matches(self):
-        """Whether the vault replica holds exactly the bytes this instance last published.
+    def replica_matches(self, signature):
+        """Whether the observed replica is safe and holds this instance's published bytes.
 
-        An unresolved publication intent owns its target, so it never reads as foreign.
+        An unresolved publication intent owns the bytes at a safe target.
         """
+        from ..vault_portability import PortabilityError, _open_regular_source_native
+
+        if signature is not None:
+            _, regular, links = signature
+            if not regular or links != 1:
+                return False
         digest, pending = self._meta(schema.META_LAST_PUBLISHED_REPLICA_SHA256,
                                      schema.META_PENDING_REPLICA_PUBLICATION)
         if pending is not None:
             return True
         try:
-            with open(replica.replica_path(self.root), "rb") as file:
+            descriptor, _ = _open_regular_source_native(replica.replica_path(self.root))
+            with os.fdopen(descriptor, "rb") as file:
                 return hashlib.file_digest(file, "sha256").hexdigest() == digest
         except FileNotFoundError:
             return digest is None
+        except PortabilityError:
+            return False
 
     def releases_without_head(self, token):
         """Whether an unadmitted producer token can hand the lease back without a head.
@@ -3306,6 +3315,7 @@ class StoreServer:
         if views and wait <= 0:
             try:
                 with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
+                    defer_physical = bool(reserved_paths.identity_projection_wait(self.root))
                     owned = self._edit_back.notify(writer, paths)
                     self._edit_back.hints(writer, [change for change in changes
                                                   if change[0] not in owned or change[1] is not None or change[2]], dirty)
@@ -3319,7 +3329,8 @@ class StoreServer:
                         return result
 
                     started = time.monotonic()
-                    wait = self._edit_back.run(writer, now=started, mutate=mutate, limit=VIEW_BATCH_PATHS)
+                    wait = self._edit_back.run(writer, now=started, mutate=mutate, limit=VIEW_BATCH_PATHS,
+                                               defer_physical=defer_physical)
                     self._edit_handle = self.runtime._handle
                     self._sweep_seen.update(self._sweep_pending)  # a leased pass has now run on what woke it
                     self._sweep_pending = {}
@@ -3334,7 +3345,7 @@ class StoreServer:
                     while (wait <= 0 and not starved and not self._aside() and not self._stopping()
                            and time.monotonic() - started < VIEW_SLICE_SECONDS):
                         wait = self._edit_back.run(writer, now=time.monotonic(), mutate=mutate,
-                                                   limit=VIEW_BATCH_PATHS)
+                                                   limit=VIEW_BATCH_PATHS, defer_physical=defer_physical)
             # An edit that cannot be classified now is read again later. A wait that ended for a
             # request (`_maintaining`) is no failure: the hints go back with no retry delay.
             except (Exception, mutation_lock.WaitEnded) as error:  # noqa: BLE001

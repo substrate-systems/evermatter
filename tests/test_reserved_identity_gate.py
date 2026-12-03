@@ -137,6 +137,47 @@ def test_the_exclusive_scanner_waits_for_a_domain_holder_and_then_runs(
     assert len(scanned) == 1
 
 
+def test_a_catalogue_with_repeated_generation_changes_finishes_without_locking_out_readers(
+    tmp_path: Path, vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = _manager(tmp_path)
+    contender = _manager(tmp_path, timeout=0.1)
+    monkeypatch.setattr(writer_lease, "active_manager", lambda: manager)
+    scanning, release = threading.Event(), threading.Event()
+    real_walk = reserved_paths.IdentityCatalogue.from_vault
+    walks = 0
+
+    def churn_then_hold(cls, root, **kwargs):
+        nonlocal walks
+        walks += 1
+        if walks <= 2:
+            with manager.reserved_identity_guard(
+                root, domains={"governance-tree"}, exclusive=False,
+            ):
+                pass  # An owner crosses each optimistic sample.
+        else:
+            scanning.set()
+            assert release.wait(TIMEOUT_SECONDS)
+        return real_walk(root, **kwargs)
+
+    def sliced_read_lost_its_generation(*args, **kwargs):
+        raise reserved_paths._IdentityBuildDeferred()
+
+    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(churn_then_hold))
+    monkeypatch.setattr(reserved_paths, "_walk_resumable_identity_fallback", sliced_read_lost_its_generation)
+    reserved_paths.schedule_identity_catalogue_warm(vault, defer_projections=True)
+    try:
+        assert scanning.wait(TIMEOUT_SECONDS)
+        assert _seconds_to_enter(contender, vault, "governance-tree", advance=False) < PROMPT_SECONDS
+        with pytest.raises(OpError) as refused:
+            _seconds_to_enter(contender, vault, "governance-tree", advance=True)
+        assert refused.value.details["coordinator"] == "identity_gate"
+    finally:
+        release.set()
+    assert reserved_paths.await_identity_catalogue_warm(vault, TIMEOUT_SECONDS)
+    assert reserved_paths.identity_projection_wait(vault) == 0
+
+
 def test_catalogue_samples_wait_for_an_owner_that_advanced_in_another_process(
     tmp_path: Path, vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -2176,27 +2176,68 @@ def test_delete_and_recovery_keep_the_warm_private_identity_inventory_current(va
     assert (vault / rel).exists()
 
 
-def test_lifecycle_replacement_preserves_a_marker_changed_during_staging(vault, monkeypatch):
+@pytest.mark.parametrize("changed", ["destination", "temporary"])
+def test_lifecycle_replacement_preserves_the_file_changed_during_staging(vault, monkeypatch, changed):
+    from exomem.governance import lifecycle
+
+    root = lifecycle._tombstone_root(vault)
+    root.mkdir(parents=True)
+    marker = root / "marker.json"
+    original = b'{"state":"pending"}\n'
+    marker.write_bytes(original)
+    newer = b'{"state":"resolved by another writer"}\n'
+    name_change = lifecycle._lifecycle_name_change
+    edited = None
+
+    @contextmanager
+    def edit_after_staging(vault_root):
+        nonlocal edited
+        with name_change(vault_root):
+            temporary = next((path for path in root.iterdir() if path != marker), None)
+            if edited is None and temporary is not None:
+                edited = marker if changed == "destination" else temporary
+                edited.write_bytes(newer)
+            yield
+
+    monkeypatch.setattr(lifecycle, "_lifecycle_name_change", edit_after_staging)
+    with pytest.raises(lifecycle.LifecycleError, match="LIFECYCLE_PATH_UNSAFE"):
+        lifecycle._write_durable_json(vault, marker, {"state": "committed"})
+    assert edited is not None
+    assert edited.read_bytes() == newer
+    if changed == "destination":
+        assert list(root.iterdir()) == [marker]
+    else:
+        assert marker.read_bytes() == original
+
+
+def test_lifecycle_removal_preserves_an_in_place_marker_update(vault, monkeypatch):
+    from exomem import held_fs
     from exomem.governance import lifecycle
 
     root = lifecycle._tombstone_root(vault)
     root.mkdir(parents=True)
     marker = root / "marker.json"
     marker.write_bytes(b'{"state":"pending"}\n')
-    newer = b'{"state":"resolved by another writer"}\n'
+    identity = reserved_paths._lstat_identity(marker)
+    newer = b'{"state":"updated during the removal wait"}\n'
     name_change = lifecycle._lifecycle_name_change
 
     @contextmanager
-    def edit_after_staging(vault_root):
+    def update_before_admission(vault_root):
+        with (
+            held_fs.acquire(vault).require() as filesystem,
+            filesystem.parent(root.relative_to(vault).as_posix()).require() as parent,
+            filesystem.file(parent, marker.name, access="write").require() as current,
+        ):
+            filesystem.write(current, newer).require()
         with name_change(vault_root):
-            if any(path != marker for path in root.iterdir()):
-                marker.write_bytes(newer)
             yield
 
-    monkeypatch.setattr(lifecycle, "_lifecycle_name_change", edit_after_staging)
+    monkeypatch.setattr(lifecycle, "_lifecycle_name_change", update_before_admission)
     with pytest.raises(lifecycle.LifecycleError, match="LIFECYCLE_PATH_UNSAFE"):
-        lifecycle._write_durable_json(vault, marker, {"state": "committed"})
+        lifecycle._unlink_durable(vault, marker)
     assert marker.read_bytes() == newer
+    assert reserved_paths._lstat_identity(marker) == identity
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX ancestor rename while a descendant handle is open")

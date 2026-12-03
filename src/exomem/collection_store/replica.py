@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import secrets
 import sqlite3
@@ -13,6 +14,7 @@ import weakref
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 
 from .. import held_fs, reserved_paths, state_paths
@@ -20,14 +22,18 @@ from ..cli_ops import OpError
 from ..kbdir import managed_root, managed_root_rel
 from . import authority, connection, legacy_originals, schema, snapshot, tokens
 
+logger = logging.getLogger(__name__)
+
 _OWNER = "collection_store.replica"
 _DESCRIPTOR = reserved_paths.REPLICA_DESCRIPTOR_ID
 _TOKEN = snapshot._TOKEN
 _PENDING = schema.META_PENDING_REPLICA_PUBLICATION
+_STAGE_CUSTODY = "replica_stage_custody"
 _DIGEST = schema.META_LAST_PUBLISHED_REPLICA_SHA256
 _PUBLISHED = schema.META_PUBLISHED_REPLICA_HEAD
 _EPOCH = schema.META_PUBLISHED_REPLICA_EPOCH
 _INTENT = schema.META_PUBLISHED_INTENT_SHA256
+_AMBIGUOUS_REPLICA = "replica file has ambiguous identity"
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,9 +264,22 @@ class _Publisher:
             self.step(self.patience, self.cancelled)
         )
         self.writer = writer
-        self.steps.enter_context(reserved_paths._identity_coordination_scope(
-            self.root, descriptor_ids=(_DESCRIPTOR,)
-        ))
+        self.enter_identity_step()
+
+    def enter_identity_step(self):
+        # An advancing name operation can try the gate while holding write
+        # admission. A scan holding it must never make that window wait.
+        try:
+            self.steps.enter_context(reserved_paths._identity_coordination_scope(
+                self.root, descriptor_ids=(_DESCRIPTOR,), deadline=time.monotonic()
+            ))
+        except OpError as error:
+            if error.code != "MUTATION_BUSY":
+                raise
+            # Return the idle borrowed writer normally so the next request can reuse it.
+            self.steps.close()
+            self.writer = self.authority_check = None
+            raise _Retry(str(error)) from error
         # Placement is resolved once per step, after the boundary is held, as a request does.
         self.steps.enter_context(state_paths.resolution_scope())
 
@@ -281,7 +300,7 @@ class _Publisher:
         metadata = _metadata(self.writer)
         # Business commits and pending creates may advance while the copy is verified.
         fixed = {key: metadata.get(key) for key in (
-            _PENDING, _DIGEST, _PUBLISHED, _EPOCH, _INTENT, schema.META_REPLICA_DIVERGENCE,
+            _PENDING, _STAGE_CUSTODY, _DIGEST, _PUBLISHED, _EPOCH, _INTENT, schema.META_REPLICA_DIVERGENCE,
             schema.META_ADOPTED_FOREIGN_REPLICA,
         )}
         topology = [(parent, set(self.filesystem.iter_names(parent)))
@@ -495,14 +514,18 @@ class _Publisher:
 
     def file(self, leaf, *, required=False, parent=None, access="mutate"):
         result = self.filesystem.file(parent or self.parent, leaf, access=access)
-        if result.error is not None and result.error.code == "MISSING":
-            if required:
-                raise _Retry("publication file disappeared before verification")
-            return None
+        if result.error is not None:
+            if result.error.code == "MISSING":
+                if required:
+                    raise _Retry("publication file disappeared before verification")
+                return None
+            if (result.error.code == "UNSAFE_PATH" and leaf == connection.STORE_FILENAME
+                    and (parent is None or parent is self.parent)):
+                self.diverge(_AMBIGUOUS_REPLICA)
         file = result.require()
         if file.identity.link_count != 1:
             file.close()
-            self.diverge("replica file has ambiguous identity")
+            self.diverge(_AMBIGUOUS_REPLICA)
         self.locations[id(file)] = (parent or self.parent, leaf)
         return file
 
@@ -634,22 +657,68 @@ class _Publisher:
             self.bookkeeping({_PENDING: _json(pending)})
         self.record(pending["workspace_leaf"], identity)
 
-    def clean_workspace(self, pending, *, staging=False):
+    def record_stage_allocation(self, pending, identity):
+        # Keep the allocation proof beside the intent so the v2 record keeps its wire format.
+        if self.pending_raw != _json(pending):
+            raise _Retry("publication intent changed before recording the stage")
+        self.bookkeeping({_STAGE_CUSTODY: _json({"token": pending["token"], "identity": asdict(identity)})})
+
+    def stage_identity(self, pending):
+        raw = _metadata(self.writer).get(_STAGE_CUSTODY)
+        try:
+            custody = json.loads(raw) if raw is not None else None
+            if not isinstance(custody, dict) or custody.get("token") != pending["token"]:
+                return None
+            identity = held_fs.StableIdentity(**custody["identity"])
+        except (ValueError, KeyError, TypeError):
+            return None
+        if identity.kind == "file" and type(identity.link_count) is int and identity.link_count == 1 and all(
+            type(value) is int and value >= 0 for value in (identity.device, identity.inode)
+        ):
+            return identity
+        return None
+
+    def unlink_workspace_file(self, leaf, file, version):
+        self.check()
+        with self.filesystem.file(self.workspace, leaf, access="identity").require() as named:
+            if named.version() != version or file.version() != version:
+                raise _Retry("publication file changed before cleanup")
+        self.filesystem.unlink(file).require()
+        self.forget(leaf, self.workspace)
+
+    def resolve_staging(self, pending):
+        if self.workspace is not None:
+            leaf = pending["stage_leaf"]
+            # Replica copies use memory journaling. Custody of the primary proves no companion.
+            with closing(self.filesystem.iter_names(self.workspace)) as names:
+                first = next(names, None)
+                if first is not None and (first != leaf or next(names, None) is not None):
+                    raise _Retry("publication workspace contains unknown entries")
+            if first is not None:
+                identity = self.stage_identity(pending)
+                if identity is None:
+                    # Retire only the intent. Cleanup is bound to intents, so this workspace stays private.
+                    self.bookkeeping({_PENDING: None, _STAGE_CUSTODY: None})
+                    self.workspace.close()
+                    self.workspace = None
+                    logger.warning("Retained a replica staging workspace because file custody could not be proved")
+                    return
+                with self.file(leaf, required=True, parent=self.workspace) as file:
+                    version = file.version()
+                    if version.identity != identity:
+                        self.diverge("publication stage custody changed")
+                    self.unlink_workspace_file(leaf, file, version)
+                self.record(leaf, None, parent=self.workspace)
+        self.clean_workspace(pending)
+        self.bookkeeping({_PENDING: None, _STAGE_CUSTODY: None})
+
+    def clean_workspace(self, pending):
         if self.workspace is None:
             self.flush()
             return
-        names = set(self.filesystem.iter_names(self.workspace))
-        if staging:
-            allowed = {pending["stage_leaf"] + suffix for suffix in ("", *snapshot._COMPANIONS)}
-            if names - allowed:
-                raise _Retry("publication workspace contains unknown entries")
-            for leaf in names:
-                self.check()
-                with self.file(leaf, required=True, parent=self.workspace) as file:
-                    self.filesystem.unlink(file).require()
-                self.record(leaf, None, parent=self.workspace)
-        elif names:
-            raise _Retry("publication workspace cleanup is incomplete")
+        with closing(self.filesystem.iter_names(self.workspace)) as names:
+            if next(names, None) is not None:
+                raise _Retry("publication workspace cleanup is incomplete")
         self.flush()
         self.check()
         self.filesystem.unlink_directory(self.workspace).require()
@@ -688,8 +757,7 @@ class _Publisher:
         if self.workspace is None:
             self.open_workspace(pending)
         if pending["phase"] == "staging":
-            self.clean_workspace(pending, staging=True)
-            self.bookkeeping({_PENDING: None})
+            self.resolve_staging(pending)
             return None
         predecessor, _ = self.published()
         aside_leaf = f".exomem-collection-replica-aside-{pending['token']}"
@@ -862,21 +930,29 @@ class _Publisher:
             return "the abandoned workspace has a different identity; it was kept"
         aside = f".exomem-collection-replica-aside-{intent['token']}"
         names = set(self.filesystem.iter_names(self.workspace))
-        stage = {f"{snapshot._PREFIX}{intent['token']}.sqlite" + suffix for suffix in ("", *snapshot._COMPANIONS)}
-        if names - stage - {aside}:
+        stage = f"{snapshot._PREFIX}{intent['token']}.sqlite"
+        if names - {stage, aside}:
             return "the abandoned workspace holds unknown entries; it was kept"
-        if aside in names:
-            with self.file(aside, required=True, parent=self.workspace) as file:
-                if predecessor is None or self.digest(file) != predecessor:
-                    return "the abandoned workspace holds a replica this store never published; it was kept"
-        for leaf in sorted(names):
-            self.check()
-            try:
-                with self.file(leaf, required=True, parent=self.workspace) as file:
-                    self.filesystem.unlink(file).require()
-            finally:
-                self.forget(leaf, self.workspace)
-            self.record(leaf, None, parent=self.workspace)
+        with ExitStack() as owners:
+            verified = {}
+            for leaf in sorted(names):
+                file = owners.enter_context(self.file(leaf, required=True, parent=self.workspace))
+                version = file.version()
+                if leaf == stage and intent.get("phase") == "staging":
+                    identity = self.stage_identity(intent)
+                    if identity is None:
+                        return "the abandoned stage custody is unproven; it was kept"
+                    if version.identity != identity:
+                        return "the abandoned stage has a different identity; it was kept"
+                else:
+                    expected = predecessor if leaf == aside else intent.get("sha256")
+                    if expected is None or self.digest(file) != expected:
+                        return "the abandoned workspace holds unverified replica bytes; it was kept"
+                verified[leaf] = (file, version)
+            for leaf, (file, version) in verified.items():
+                self.unlink_workspace_file(leaf, file, version)
+                file.close()
+                self.record(leaf, None, parent=self.workspace)
         self.flush()
         self.check()
         self.filesystem.unlink_directory(self.workspace).require()
@@ -934,6 +1010,7 @@ class _Publisher:
                         scratch_token=pending["token"],
                         cleanup=False,
                         workspace_identity=held_fs.StableIdentity(**pending["workspace_identity"]),
+                        record_allocation=partial(self.record_stage_allocation, pending),
                     ))
                     head = self.install(pending, artifact, staging.close)
                     force = head is None
@@ -945,12 +1022,36 @@ class _Publisher:
         Returns the recorded intent, or the outcome when nothing needs copying.
         """
         self.check()
+        if not stage_new:
+            self.fence_unsafe_installed()
+        self.enter_identity_step()
         requested = _head(_metadata(self.writer))
         with self.bound():
             digest, head = self.settle()
             if not stage_new or (head == requested and self.carries_metadata()):
                 return self.current(digest, head)
             return self.begin()
+
+    def fence_unsafe_installed(self):
+        """Record unsafe topology while leaving every vault name in place."""
+        with held_fs.acquire(self.root).require() as filesystem:
+            directory = filesystem.parent(self.relative.as_posix())
+            if directory.error is not None and directory.error.code == "MISSING":
+                return
+            with directory.require() as parent:
+                self.filesystem, self.parent = filesystem, parent
+                try:
+                    installed = filesystem.file(parent, connection.STORE_FILENAME, access="identity")
+                    if installed.error is not None:
+                        if installed.error.code == "MISSING":
+                            return
+                        if installed.error.code == "UNSAFE_PATH":
+                            self.diverge(_AMBIGUOUS_REPLICA)
+                    with installed.require() as file:
+                        if file.identity.link_count != 1:
+                            self.diverge(_AMBIGUOUS_REPLICA)
+                finally:
+                    self.filesystem = self.parent = None
 
     def swap(self, pending, artifact, finish_staging):
         """Concurrent publication, second boundary step: verify the copy and swap it in.
@@ -1022,7 +1123,7 @@ class _Publisher:
             "instance_id": self.identity["instance_id"],
             "lease_epoch": self.epoch,
         }
-        self.bookkeeping({_PENDING: _json(pending)})
+        self.bookkeeping({_PENDING: _json(pending), _STAGE_CUSTODY: None})
         self.open_workspace(pending, create=True)
         return pending
 
@@ -1046,7 +1147,7 @@ class _Publisher:
             self.record(artifact.path.name, staged.identity, parent=self.workspace)
         self.flush()
         pending.update(phase="ready", sha256=artifact.file_sha256, **copied)
-        self.bookkeeping({_PENDING: _json(pending)})
+        self.bookkeeping({_PENDING: _json(pending), _STAGE_CUSTODY: None})
         return self.resolve(pending, finish_staging=finish_staging, artifact=artifact)
 
     def _staging_cancelled(self):
@@ -1162,15 +1263,21 @@ def publish_replica_concurrently(
                 publisher = _publisher(root, writer, authority_check, deadline, stop)
                 del writer, authority_check
                 publisher.steps, publisher.step, publisher.patience = steps, step, patience
-                steps.enter_context(reserved_paths._identity_coordination_scope(
-                    root, descriptor_ids=(_DESCRIPTOR,)
-                ))
-                steps.enter_context(state_paths.resolution_scope())
                 pending = _outcome(None, lambda: publisher.prepare(stage_new=stage_new),
                                    metadata=lambda: publisher.metadata)
                 publisher.writer = publisher.authority_check = None
                 if isinstance(pending, PublicationResult):
                     return pending
+
+            def record_allocation(identity):
+                try:
+                    with ExitStack() as steps:
+                        publisher.steps = steps
+                        publisher.enter_step()
+                        publisher.record_stage_allocation(pending, identity)
+                finally:
+                    publisher.writer = publisher.authority_check = None
+
             with ExitStack() as staging:
                 artifact = staging.enter_context(snapshot.staged_collection_snapshot(
                     root,
@@ -1180,6 +1287,7 @@ def publish_replica_concurrently(
                     scratch_token=pending["token"],
                     cleanup=False,
                     workspace_identity=held_fs.StableIdentity(**pending["workspace_identity"]),
+                    record_allocation=record_allocation,
                 ))
                 with ExitStack() as steps:
                     publisher.steps = steps
