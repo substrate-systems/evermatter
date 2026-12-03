@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.223.0](https://github.com/substrate-systems/evermatter/compare/v0.222.0...v0.223.0) (2026-12-03)
+
+
+### Features
+
+* **cloud:** let selected cells run face search ([#3649](https://github.com/substrate-systems/evermatter/issues/3649)) ([1df0638](https://github.com/substrate-systems/evermatter/commit/1df06388c8fcf807da94c3c9bc3ed96156e43804))
+* **media:** search more photos by capture or saved day ([#3648](https://github.com/substrate-systems/evermatter/issues/3648)) ([96a5204](https://github.com/substrate-systems/evermatter/commit/96a520482b785fb3454f6e49ec399d4cbc63f8bf))
+
+
+### Bug Fixes
+
+* **governance:** restricted saves no longer fail on a hidden summary ([#3638](https://github.com/substrate-systems/evermatter/issues/3638)) ([3ea68d4](https://github.com/substrate-systems/evermatter/commit/3ea68d42c1b47524d5033b637c08e77d905b2933))
+* keep observations working after anchoring and report a refusal that follows a slow attempt ([#3596](https://github.com/substrate-systems/evermatter/issues/3596)) ([216a16e](https://github.com/substrate-systems/evermatter/commit/216a16ecd6ff3b6f432ab664b2d149e2a82d5d49))
+* **upgrade:** accept backup settings from the invoking shell ([#3633](https://github.com/substrate-systems/evermatter/issues/3633)) ([f988a39](https://github.com/substrate-systems/evermatter/commit/f988a39c8df83a926effb5185b70f5a869bc279a))
+
+
+### Performance
+
+* list backup locks by prefix in parallel ([#3645](https://github.com/substrate-systems/evermatter/issues/3645)) ([802ee5b](https://github.com/substrate-systems/evermatter/commit/802ee5b73d4c84b78389475fc4790f8bb3466786))
+* **store:** move save filtering and corpus rebuilds off the store thread ([#3636](https://github.com/substrate-systems/evermatter/issues/3636)) ([26dc48c](https://github.com/substrate-systems/evermatter/commit/26dc48c7c02d4e51c97a9751bd4be688c7ff5862))
+
 ## [0.222.0](https://github.com/substrate-systems/evermatter/compare/v0.221.1...v0.222.0) (2026-12-03)
 
 
