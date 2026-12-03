@@ -8,6 +8,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
@@ -520,6 +521,88 @@ def _unit_property(unit_path: str, interface: str, property_name: str) -> Any:
     return _busctl("get-property", _SYSTEMD, unit_path, f"{_SYSTEMD}.{interface}", property_name)
 
 
+def _unit_name(unit: str) -> str:
+    return unit if unit.endswith(".service") else f"{unit}.service"
+
+
+def _request_unit_stop(unit: str) -> bool:
+    """Return False only when systemd explicitly rejected the transaction."""
+    bus = os.environ.get("DBUS_SESSION_BUS_ADDRESS")
+    if not bus:
+        runtime = os.environ.get("XDG_RUNTIME_DIR")
+        if not runtime:
+            raise ValueError("the user bus address is unavailable")
+        bus = f"unix:path={runtime}/bus"
+    result = subprocess.run(
+        [
+            "dbus-send", f"--bus={bus}", "--print-reply=literal", "--reply-timeout=5000",
+            f"--dest={_SYSTEMD}", "/org/freedesktop/systemd1", f"{_SYSTEMD}.Manager.StopUnit",
+            f"string:{_unit_name(unit)}", "string:fail",
+        ],
+        capture_output=True, text=True, timeout=6,
+    )
+    if result.returncode:
+        # This named systemd error is emitted before the transaction queues any job.
+        error_name = result.stderr.partition(":")[0]
+        if error_name == f"Error {_SYSTEMD}.TransactionIsDestructive":
+            return False
+    if result.returncode or not result.stdout.strip().startswith("/org/freedesktop/systemd1/job/"):
+        raise ValueError("systemd did not confirm the protected stop job")
+    return True
+
+
+def _unit_stop_state(unit_path: str) -> tuple[bool, bool]:
+    job, _ = _unit_property(unit_path, "Unit", "Job")
+    state = _unit_property(unit_path, "Unit", "ActiveState")
+    return bool(job), state in {"inactive", "failed"}
+
+
+def dispatch_unit_stop(intent: StopIntent, *, resume: bool) -> bool:
+    """Submit one protected stop and wait for systemd to settle it."""
+    if intent.unit is None or intent.phase != StopPhase.DISPATCH_POSSIBLE or intent.boot != boot_identity():
+        raise ValueError("the stop is not armed for this boot and unit")
+    unit = _unit_name(intent.unit)
+    unit_path = _systemd_unit(unit)
+    stop_timeout = _unit_property(unit_path, "Service", "TimeoutStopUSec")
+    grace = intent.grace or 0
+    # The manager applies TimeoutStopSec to the ExecStop helper and process exit separately.
+    deadline = time.monotonic() + min(2 * stop_timeout / 1_000_000 + grace + 10, 300 + grace)
+    queued = False
+    if resume:
+        queued, stopped = _unit_stop_state(unit_path)
+        if stopped and not queued:
+            return True
+    if not queued and not _request_unit_stop(unit):
+        return False
+    while time.monotonic() < deadline:
+        queued, stopped = _unit_stop_state(_systemd_unit(unit))
+        if not queued:
+            if stopped:
+                return True
+            raise ValueError("systemd settled the protected stop without stopping the unit")
+        time.sleep(0.25)
+    raise ValueError("systemd has not settled the protected stop within the wait budget")
+
+
+def verify_unit_runtime(directory: Path, unit: str, unit_file: Path, python: Path) -> None:
+    unit_path = _systemd_unit(_unit_name(unit))
+    fragment = _unit_property(unit_path, "Unit", "FragmentPath")
+    commands = _unit_property(unit_path, "Service", "ExecStart")
+    if Path(fragment).resolve() != unit_file.resolve() or len(commands) != 1:
+        raise ValueError("the loaded unit does not match the managed definition")
+    executable, arguments = commands[0][:2]
+    if executable != str(python) or arguments[1:4] != ["-m", "exomem.service_manager", "serve"]:
+        raise ValueError("the loaded unit does not use the installed launcher")
+    if arguments.count("--runtime-dir") != 1:
+        raise ValueError("the loaded unit has no unique managed runtime")
+    index = arguments.index("--runtime-dir") + 1
+    if index == len(arguments):
+        raise ValueError("the loaded unit has an empty managed runtime")
+    runtime = Path(arguments[index])
+    if not runtime.is_absolute() or runtime.resolve() != directory.resolve():
+        raise ValueError("the loaded unit uses a different managed runtime")
+
+
 def _systemd_literal(argument: str) -> str:
     # The Exec prefix disables environment substitution. Percent specifiers still expand after unquoting.
     rendered = argument.replace("%", "%%").replace("\\", "\\\\").replace('"', '\\"')
@@ -533,13 +616,14 @@ def install_grace_helper(directory: Path, unit: str, unit_file: Path, python: Pa
     helper = directory / "stop-reservation-helper.py"
     dropin = unit_file.with_name(f"{unit_file.name}.d") / "40-evermatter-stop-reservation.conf"
     arguments = [str(python), "-I", str(helper), "grace", str(directory), unit]
-    if any(not path.is_absolute() for path in (directory, unit_file, python)) or unit_file.name != unit:
+    unit_name = _unit_name(unit)
+    if any(not path.is_absolute() for path in (directory, unit_file, python)) or unit_file.name != unit_name:
         raise ValueError("the selected unit does not match the managed definition")
     open_fd, _ = _pidfd_functions()
     pidfd = open_fd(os.getpid())
     os.close(pidfd)
 
-    unit_path = _systemd_unit(unit)
+    unit_path = _systemd_unit(unit_name)
     fragment = _unit_property(unit_path, "Unit", "FragmentPath")
     if Path(fragment).resolve() != unit_file.resolve():
         raise ValueError("the loaded unit does not match the managed definition")
@@ -603,25 +687,28 @@ def main(argv: list[str]) -> int:
     binding_digest.add_argument("state_root", type=Path)
     binding_digest.add_argument("vault", type=Path)
     binding_digest.add_argument("port", type=int)
-    bridge = commands.add_parser("install-helper")
-    bridge.add_argument("directory", type=Path)
-    bridge.add_argument("unit")
-    bridge.add_argument("unit_file", type=Path)
-    bridge.add_argument("python", type=Path)
-    for name in ("status", "prepare-unit", "arm-unit", "clear-unit", "grace"):
+    for name in ("install-helper", "verify-unit-runtime"):
+        bridge = commands.add_parser(name)
+        bridge.add_argument("directory", type=Path)
+        bridge.add_argument("unit")
+        bridge.add_argument("unit_file", type=Path)
+        bridge.add_argument("python", type=Path)
+    for name in ("status", "prepare-unit", "arm-unit", "dispatch-unit", "clear-unit", "grace"):
         command = commands.add_parser(name)
         command.add_argument("directory", type=Path)
         if name != "status":
             command.add_argument("unit")
-        if name in ("prepare-unit", "arm-unit", "clear-unit"):
+        if name in ("prepare-unit", "arm-unit", "dispatch-unit", "clear-unit"):
             command.add_argument("binding")
             command.add_argument("descriptor", type=int)
         if name == "prepare-unit":
             command.add_argument("worker_pid", type=int)
             command.add_argument("control_group")
             command.add_argument("grace", type=int)
-        if name in ("arm-unit", "clear-unit"):
+        if name in ("arm-unit", "dispatch-unit", "clear-unit"):
             command.add_argument("attempt")
+        if name == "dispatch-unit":
+            command.add_argument("--resume", action="store_true")
         if name == "grace":
             command.add_argument("main_pid", type=int, nargs="?")
     args = parser.parse_args(argv)
@@ -642,6 +729,9 @@ def main(argv: list[str]) -> int:
         if args.command == "binding-digest":
             binding = [str(path.resolve()) for path in (args.path, args.state_root, args.vault)]
             print(hashlib.sha256(json.dumps([*binding, args.port]).encode()).hexdigest())
+            return 0
+        if args.command == "verify-unit-runtime":
+            verify_unit_runtime(args.directory, args.unit, args.unit_file, args.python)
             return 0
         if args.command == "install-helper":
             install_grace_helper(args.directory, args.unit, args.unit_file, args.python)
@@ -668,6 +758,13 @@ def main(argv: list[str]) -> int:
             next_intent = replace(intent, phase=StopPhase.DISPATCH_POSSIBLE)
             if next_intent != intent:
                 write_intent(args.directory, next_intent)
+        elif args.command == "dispatch-unit":
+            if dispatch_unit_stop(intent, resume=args.resume):
+                return 0
+            if not args.resume:
+                # The manager confirmed that this first dispatch queued nothing.
+                write_intent(args.directory, replace(intent, phase=StopPhase.PREPARED))
+            return 3
         elif args.command == "clear-unit":
             clear_intent(args.directory, intent.attempt)
     except (OSError, ValueError, ImportError, subprocess.SubprocessError) as error:

@@ -243,18 +243,33 @@ if [[ "$MODE" == "release" ]]; then
     VENV_PYTHON="$VENV_DIR/bin/python"
     LOG_DIR="$SERVICE_ROOT/logs"
     WORKING_DIRECTORY="$SERVICE_ROOT"
-    if [[ "$MANAGED_BOOTSTRAP_RESUME" == 1 && ! -x "$VENV_PYTHON" ]]; then
-        die "failed-bootstrap resume requires the existing launcher interpreter; refusing venv recreation"
+    if [[ "$MANAGED_BOOTSTRAP_RESUME" == 1 ]]; then
+        [[ -x "$VENV_PYTHON" && "$(exomem_service_python "$SERVICE_DEFINITION")" == "$VENV_PYTHON" ]] \
+            || die "failed-bootstrap resume requires the installed launcher interpreter"
+    fi
+    if [[ "$SEAMLESS" == 1 ]]; then
+        MANAGED_INSTALL_RUNTIME="$(realpath -m "$SERVICE_ROOT/managed")"
+        if [[ "$MANAGED_BOOTSTRAP_RESUME" == 1 ]]; then
+            INSTALLED_RUNTIME="$(exomem_managed_runtime_dir "$SERVICE_DEFINITION" "$VENV_PYTHON")" \
+                || die "could not read the installed managed runtime"
+            [[ "$INSTALLED_RUNTIME" == /* && "$(realpath -m "$INSTALLED_RUNTIME")" == "$MANAGED_INSTALL_RUNTIME" ]] \
+                || die "failed-bootstrap resume requires the installed managed runtime"
+        fi
+        (umask 077; mkdir -p "$MANAGED_INSTALL_RUNTIME")
+        exomem_lock_managed_operator "$MANAGED_INSTALL_RUNTIME" MANAGED_INSTALL_LOCK \
+            || die "another managed operator holds the unit binding"
+        if [[ "$MANAGED_BOOTSTRAP_RESUME" == 1 ]]; then
+            [[ "$(exomem_service_python "$SERVICE_DEFINITION")" == "$VENV_PYTHON" &&
+               "$(exomem_managed_runtime_dir "$SERVICE_DEFINITION" "$VENV_PYTHON")" == "$INSTALLED_RUNTIME" ]] &&
+                "$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" verify-unit-runtime \
+                    "$MANAGED_INSTALL_RUNTIME" "$SERVICE_ID" "$SERVICE_DEFINITION" "$VENV_PYTHON" \
+                || die "could not confirm the loaded bootstrap unit and runtime"
+        fi
+        [[ ! -e "$MANAGED_INSTALL_RUNTIME/stop-intent.json" ]] \
+            || die "finish the recorded managed stop before changing the unit"
     fi
     # Keep new runtime ancestors private, independent of the caller's umask.
     (umask 077; mkdir -p "$SERVICE_ROOT" "$LOG_DIR" "$CONFIG_ROOT")
-    if [[ "$SEAMLESS" == 1 ]]; then
-        (umask 077; mkdir -p "$SERVICE_ROOT/managed")
-        exomem_lock_managed_operator "$SERVICE_ROOT/managed" MANAGED_INSTALL_LOCK \
-            || die "another managed operator holds the unit binding"
-        [[ ! -e "$SERVICE_ROOT/managed/stop-intent.json" ]] \
-            || die "finish the recorded managed stop before changing the unit"
-    fi
 
     if [[ ! -x "$VENV_PYTHON" ]]; then
         echo "Creating release service venv at $VENV_DIR..."

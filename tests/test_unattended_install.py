@@ -126,8 +126,6 @@ def systemctl(args):
         save(state)
         return 0
     if verb == "stop":
-        if "--job-mode=fail" in args and CONFIG.get("stop_job_reply_lost"):
-            return 1
         service.update(state="inactive", alive=False, restart_at=None, exit_at=None)
         save(state)
         return 0
@@ -267,12 +265,22 @@ def launcher_or_active(which, args):
             }))
             print(attempt)
             return 0
-        _, unit, binding, fd, attempt = values
+        _, unit, binding, fd, attempt, *flags = values
         os.fstat(int(fd))
         intent = json.loads(record.read_text())
         assert (unit, binding, attempt) == (intent["unit"], intent["binding"], intent["attempt"])
         if action == "arm-unit":
             record.write_text(json.dumps({**intent, "phase": "dispatch-possible"}))
+        elif action == "dispatch-unit":
+            trace("protected stop dispatch")
+            if CONFIG.get("stop_job_reply_lost"):
+                return 2
+            if CONFIG.get("stop_job_conflict"):
+                if not flags:
+                    record.write_text(json.dumps({**intent, "phase": "prepared"}))
+                return 3
+            state["service"].update(state="inactive", alive=False, restart_at=None, exit_at=None)
+            save(state)
         elif action == "clear-unit":
             record.unlink()
         return 0
@@ -1187,7 +1195,7 @@ def test_a_lost_systemd_reply_keeps_the_protected_stop_for_explicit_resume(tmp_p
     assert result.returncode != 0
     assert world.state()["service"]["state"] == "active"
     assert world.report()["unit_state"] == "unknown"
-    assert len(world.lines("systemctl --user stop")) == 1
+    assert len(world.lines("protected stop dispatch")) == 1
     intent = json.loads((world.runtime / "stop-intent.json").read_text())
     assert intent["phase"] == "dispatch-possible"
     assert world.receipt()["stop_attempt"] == intent["attempt"]
@@ -1197,9 +1205,26 @@ def test_a_lost_systemd_reply_keeps_the_protected_stop_for_explicit_resume(tmp_p
 
     assert resumed.returncode == 0, resumed.stderr + resumed.stdout
     assert world.report()["outcome"] == "completed"
-    assert len(world.lines("systemctl --user stop")) == 2
+    assert len(world.lines("protected stop dispatch")) == 2
     assert not world.lines("systemctl --user kill")
     assert not (world.runtime / "stop-intent.json").exists()
+
+
+def test_a_rejected_systemd_transaction_withdraws_its_protected_stop(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(protected_stop=True, stop_job_conflict=True)
+
+    result = world.run("--refresh-launcher")
+
+    assert result.returncode != 0
+    assert world.state()["service"]["state"] == "active"
+    assert world.report()["unit_state"] == "unchanged"
+    assert "conflicting systemd job" in world.report()["next_step"]
+    assert len(world.lines("protected stop dispatch")) == 1
+    assert not world.lines("systemctl --user kill")
+    assert not (world.runtime / "stop-intent.json").exists()
+    assert world.receipt() is None
 
 
 def test_a_resume_with_no_recorded_stop_is_refused(tmp_path: Path) -> None:

@@ -102,8 +102,10 @@ def test_an_abandoned_prepared_intent_cannot_stop_work(tmp_path: Path) -> None:
     os.environ.get("EXOMEM_RUN_MANAGED_SYSTEMD_TESTS") != "1",
     reason="Explicit isolated systemd user-unit integration run",
 )
-def test_systemd_keeps_the_supervisors_grace_after_the_stop_holder_exits(tmp_path: Path, capsys) -> None:
+@pytest.mark.parametrize("wait_for_stop", [False, True], ids=["holder-exits", "dispatch-waits"])
+def test_systemd_keeps_the_supervisors_grace(tmp_path: Path, capsys, wait_for_stop: bool) -> None:
     unit = f"exomem-stop-proof-{uuid.uuid4().hex[:12]}.service"
+    service_id = unit.removesuffix(".service")
     unit_home = Path(os.environ["XDG_RUNTIME_DIR"]) / "systemd" / "user"
     unit_home.mkdir(parents=True, exist_ok=True)
     unit_file = unit_home / unit
@@ -158,7 +160,7 @@ def test_systemd_keeps_the_supervisors_grace_after_the_stop_holder_exits(tmp_pat
         systemctl("start", unit)
         wait_for((tmp_path / "worker-pid").is_file)
         before = systemctl("show", "--property=MainPID", "--value", unit)
-        managed_stop.install_grace_helper(managed, unit, unit_file, Path(sys.executable))
+        managed_stop.install_grace_helper(managed, service_id, unit_file, Path(sys.executable))
         assert systemctl("show", "--property=MainPID", "--value", unit) == before
         pid = int((tmp_path / "worker-pid").read_text())
         identity = managed_stop.serving_worker(managed, pid)
@@ -171,11 +173,16 @@ def test_systemd_keeps_the_supervisors_grace_after_the_stop_holder_exits(tmp_pat
         assert stop is not None
         try:
             assert managed_stop.main([
-                "prepare-unit", str(managed), unit, "generated-binding", str(stop), str(pid), group, "10",
+                "prepare-unit", str(managed), service_id, "generated-binding", str(stop), str(pid), group, "10",
             ]) == 0
             attempt = capsys.readouterr().out.strip()
-            assert managed_stop.main(["arm-unit", str(managed), unit, "generated-binding", str(stop), attempt]) == 0
-            systemctl("stop", "--no-block", "--job-mode=fail", unit)
+            assert managed_stop.main(["arm-unit", str(managed), service_id, "generated-binding", str(stop), attempt]) == 0
+            if wait_for_stop:
+                assert managed_stop.main([
+                    "dispatch-unit", str(managed), service_id, "generated-binding", str(stop), attempt,
+                ]) == 0
+            else:
+                assert managed_stop._request_unit_stop(unit)
         finally:
             os.close(stop)
 
@@ -192,4 +199,34 @@ def test_systemd_keeps_the_supervisors_grace_after_the_stop_holder_exits(tmp_pat
         if dropin.exists():
             (dropin / "40-evermatter-stop-reservation.conf").unlink(missing_ok=True)
             dropin.rmdir()
+        systemctl("daemon-reload")
+
+
+@pytest.mark.skipif(
+    os.environ.get("EXOMEM_RUN_MANAGED_SYSTEMD_TESTS") != "1",
+    reason="Explicit isolated systemd user-unit integration run",
+)
+def test_systemd_rejects_a_protected_stop_that_conflicts_with_a_pending_start() -> None:
+    unit = f"exomem-stop-proof-{uuid.uuid4().hex[:12]}.service"
+    unit_home = Path(os.environ["XDG_RUNTIME_DIR"]) / "systemd" / "user"
+    unit_home.mkdir(parents=True, exist_ok=True)
+    unit_file = unit_home / unit
+    with unit_file.open("x", encoding="utf-8") as descriptor:
+        descriptor.write("[Service]\nType=notify\nTimeoutStartSec=20\nExecStart=/bin/sleep infinity\n")
+
+    def systemctl(*arguments, check=True):
+        return subprocess.run(
+            ["systemctl", "--user", *arguments], check=check, timeout=10, text=True, capture_output=True,
+        ).stdout.strip()
+
+    try:
+        systemctl("daemon-reload")
+        systemctl("start", "--no-block", unit)
+        path = managed_stop._systemd_unit(unit)
+        job = managed_stop._unit_property(path, "Unit", "Job")
+        assert job[0] and not managed_stop._request_unit_stop(unit)
+        assert managed_stop._unit_property(path, "Unit", "Job") == job
+    finally:
+        systemctl("stop", unit, check=False)
+        unit_file.unlink(missing_ok=True)
         systemctl("daemon-reload")

@@ -68,7 +68,10 @@ def test_catalogue_reproves_a_targeted_repair_deferred_by_a_managed_stop(
     try:
         lexstore.request_repair(tmp_path, deferred_paths=[changed])
         key = tmp_path.resolve()
-        assert lexstore._managed_repair_record(key).is_file()
+        record = lexstore._managed_repair_record(key)
+        assert not record.exists()
+        assert lexstore.retry_pending_repair(key)
+        assert record.is_file()
         with lexstore._REPAIRS_LOCK:
             assert key not in lexstore._REPAIRS_IN_FLIGHT
             lexstore._DEFERRED_UPSERTS.pop(key)
@@ -76,6 +79,7 @@ def test_catalogue_reproves_a_targeted_repair_deferred_by_a_managed_stop(
         os.close(stop)
 
     lexstore.restore_managed_stop_repair(key)
+    assert lexstore.retry_pending_repair(key)
     assert _wait_for_flight_end(tmp_path)
     assert lexstore.search_bm25(tmp_path, "aftermanagedstop", k=3, scope="kb")
     assert not rebuilds

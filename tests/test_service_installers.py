@@ -49,10 +49,21 @@ def _fake_python(path: Path) -> None:
             with trace.open("a", encoding="utf-8") as handle:
                 handle.write(message + "\n")
 
+        if len(sys.argv) == 8 and sys.argv[1] == "-I" and sys.argv[3] == "verify-unit-runtime":
+            assert Path(sys.argv[2]).name == "managed_stop.py"
+            log("verify loaded runtime")
+            raise SystemExit(0)
+
         if len(sys.argv) > 1 and Path(sys.argv[1]).name == "service-transition-receipt.py":
             script = sys.argv[1]
             sys.argv = sys.argv[1:]
             runpy.run_path(script, run_name="__main__")
+
+        if len(sys.argv) == 3 and sys.argv[1] == "-" and Path(sys.argv[2]).suffix == ".service":
+            program = sys.stdin.read()
+            sys.argv = sys.argv[1:]
+            exec(compile(program, "<managed_runtime>", "exec"), {"__name__": "__main__"})
+            raise SystemExit(0)
 
         if len(sys.argv) == 4 and sys.argv[1] == "-":
             program = sys.stdin.read()
@@ -1275,7 +1286,7 @@ def test_failed_seamless_bootstrap_resumes_only_with_stopped_receipt(tmp_path: P
     assert Path(env["FAKE_SERVICE_STATE_FILE"]).read_text(encoding="ascii").strip() == "inactive"
     assert service_env.read_bytes() == original
     runtime = service_root / "managed"
-    runtime.mkdir(mode=0o700)
+    runtime.mkdir(mode=0o700, exist_ok=True)
     active = runtime / "active.json"
     active.write_text(
         json.dumps({"python": str(service_root / ".venv" / "bin" / "python"), "version": "9.9.9"}),
@@ -1443,6 +1454,10 @@ def test_managed_upgrade_routes_without_stopping_or_mutating_launcher(tmp_path: 
             printf '%s\\n' '{{"ok":true,"phase":"ready","active":{{"python":"/candidate/bin/python","version":"0.80.0"}}}}'
             exit 0
         fi
+        if [ "$1" = -I ] && [ "${{3:-}}" = capability ]; then
+            echo supported
+            exit 0
+        fi
         exec "{sys.executable}" "$@"
         ''',
     )
@@ -1483,6 +1498,7 @@ def _managed_install(tmp_path: Path, operator: str) -> tuple[dict[str, str], Pat
         '    echo "managed operator $*" >> "$TRACE_FILE"\n'
         + textwrap.indent(textwrap.dedent(operator).strip(), "    ")
         + "\nfi\n"
+        + 'if [ "$1" = -I ] && [ "${3:-}" = capability ]; then echo supported; exit 0; fi\n'
         + f'exec "{sys.executable}" "$@"\n',
     )
     unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "exomem.service"

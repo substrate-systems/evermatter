@@ -3153,7 +3153,9 @@ def _managed_repair_record(vault_key: Path) -> Path | None:
     return directory / f"lexical-stop-repair-{key}.json"
 
 
-def _record_managed_repair(vault_key: Path, *, lag_only: bool) -> None:
+def _record_managed_repair(
+    vault_key: Path, *, lag_only: bool, owner: str | None = None,
+) -> None:
     from . import managed_stop
 
     record = _managed_repair_record(vault_key)
@@ -3162,9 +3164,16 @@ def _record_managed_repair(vault_key: Path, *, lag_only: bool) -> None:
     try:
         with _STOP_REPAIR_RECORD_LOCK:
             previous = managed_stop.read_record(record)
-            if previous is None or previous.get("lag_only") is True and not lag_only:
-                # Reuse the catalogue's bounded proof before rebuilding for a lost targeted pass.
-                managed_stop.write_record(record, {"lag_only": lag_only})
+            if owner is None and previous is not None:
+                if not previous.get("lag_only") or lag_only:
+                    return
+                owner = previous.get("owner")
+            if previous is not None and not previous.get("lag_only"):
+                lag_only = False
+            current = {"lag_only": lag_only, "owner": owner}
+            if current != previous:
+                # A bounded proof can recover a lost targeted pass from its sources.
+                managed_stop.write_record(record, current)
     except (OSError, ValueError):
         log.warning("could not preserve the managed lexical repair", exc_info=True)
 
@@ -3180,31 +3189,34 @@ def restore_managed_stop_repair(vault_key: Path) -> None:
         _schedule_repair(vault_key, lag_only=saved.get("lag_only") is True)
 
 
-def _preserve_managed_repair_after_flight(vault_key: Path) -> None:
+def _preserve_managed_repair_after_flight(vault_key: Path, owner: str) -> None:
     from . import managed_stop
 
+    record = _managed_repair_record(vault_key)
+    if record is None:
+        return
     with _REPAIRS_LOCK:
-        remaining = bool(_DEFERRED_UPSERTS.get(vault_key))
-        full = vault_key in _FULL_REBUILD_REQUESTED or vault_key in _FULL_REBUILDS_IN_FLIGHT
+        if vault_key in _REPAIRS_IN_FLIGHT:
+            return  # The incoming flight owns persistence.
+        full = vault_key in _FULL_REBUILD_REQUESTED
         lag = vault_key in _LAG_ONLY_REBUILDS
+        remaining = bool(_DEFERRED_UPSERTS.get(vault_key))
     if full or remaining:
         _record_managed_repair(vault_key, lag_only=not full or lag)
         return
-    record = _managed_repair_record(vault_key)
-    if record is not None:
-        with _STOP_REPAIR_RECORD_LOCK:
-            saved = managed_stop.read_record(record)
-        if saved is not None and _admit_if_current(vault_key):
-            with _STOP_REPAIR_RECORD_LOCK:
-                with _REPAIRS_LOCK:
-                    pending = (
-                        bool(_DEFERRED_UPSERTS.get(vault_key))
-                        or vault_key in _FULL_REBUILD_REQUESTED
-                        or vault_key in _FULL_REBUILDS_IN_FLIGHT
-                    )
-                if not pending and managed_stop.read_record(record) == saved:
-                    record.unlink()
-                    managed_stop.sync_directory(record.parent)
+    if not _admit_if_current(vault_key):
+        return
+    with _STOP_REPAIR_RECORD_LOCK:
+        saved = managed_stop.read_record(record)
+        with _REPAIRS_LOCK:
+            pending = (
+                vault_key in _REPAIRS_IN_FLIGHT
+                or vault_key in _FULL_REBUILD_REQUESTED
+                or bool(_DEFERRED_UPSERTS.get(vault_key))
+            )
+        if not pending and saved is not None and saved.get("owner") == owner:
+            record.unlink()
+            managed_stop.sync_directory(record.parent)
 
 
 def repair_progress(vault_root: Path) -> dict[str, object] | None:
@@ -3533,6 +3545,7 @@ def _schedule_repair(
     # inspect only process-local claims, without even resolving a path again.
     key = vault_root if pending_only else vault_root.resolve()
     observation: object = _UNKNOWN_REPAIR_GENERATION
+    managed = managed_stop.worker_directory() is not None
     if not pending_only and not deferred_paths and not defer_generation:
         try:
             observation = _live_repair_generation(vault_root) or observation
@@ -3559,16 +3572,26 @@ def _schedule_repair(
             # yields to a moving source or a failure leaves it for the next
             # trigger or the runtime's catalogue recovery.
             return True
-        permit = managed_stop.claim_work()
-        if permit is not None:
-            _REPAIRS_IN_FLIGHT.add(key)
-            _set_repair_progress(key, "queued")
+        if managed and not pending_only:
+            # The runtime's recovery thread owns managed admission and durable
+            # records. A foreground read can only leave an in-memory claim.
+            return False
+    permit = managed_stop.claim_work()
     if permit is None:
-        if not pending_only:
-            _record_managed_repair(key, lag_only=bool(deferred_paths) or lag_only)
+        with _REPAIRS_LOCK:
+            lag = key not in _FULL_REBUILD_REQUESTED or key in _LAG_ONLY_REBUILDS
+        _record_managed_repair(key, lag_only=lag)
         return pending_only
+    with _REPAIRS_LOCK:
+        if key in _REPAIRS_IN_FLIGHT or (
+            key not in _FULL_REBUILD_REQUESTED and not _DEFERRED_UPSERTS.get(key)
+        ):
+            permit.close()
+            return key in _REPAIRS_IN_FLIGHT
+        _REPAIRS_IN_FLIGHT.add(key)
+        _set_repair_progress(key, "queued")
 
-    def _run() -> None:
+    def _run(owner: str | None) -> None:
         rebuild = False
         full_pass = False
         full_passes = 0
@@ -3747,6 +3770,8 @@ def _schedule_repair(
                         _FULL_REBUILD_REOBSERVED.pop(key, None)
                         _FULL_REBUILDS_IN_FLIGHT.add(key)
                         _set_repair_progress(key, "building")
+                    if owner is not None and not lag_only:
+                        _record_managed_repair(key, lag_only=False, owner=owner)
                     if pass_kind is None:
                         pass_kind = "full"
                         _log_repair_started(pass_kind, len(paths), causes)
@@ -3906,17 +3931,17 @@ def _schedule_repair(
                 _set_repair_progress(key, "idle", result="error")
 
     def run_and_preserve() -> None:
-        managed = permit.descriptor is not None
-        if managed:
+        owner = uuid.uuid4().hex if permit.descriptor is not None else None
+        if owner is not None:
             with _REPAIRS_LOCK:
                 lag = key not in _FULL_REBUILD_REQUESTED or key in _LAG_ONLY_REBUILDS
-            _record_managed_repair(key, lag_only=lag)
+            _record_managed_repair(key, lag_only=lag, owner=owner)
         try:
-            _run()
+            _run(owner)
         finally:
-            if managed:
+            if owner is not None:
                 try:
-                    _preserve_managed_repair_after_flight(key)
+                    _preserve_managed_repair_after_flight(key, owner)
                 except (OSError, ValueError, sqlite3.Error):
                     log.warning("could not settle the managed lexical repair record", exc_info=True)
 

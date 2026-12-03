@@ -181,9 +181,9 @@ unattended_exit() {
         phase="$(json_get "$protection" 'print((s or {}).get("phase", "unknown"))' 2>/dev/null || true)"
         if [[ "$phase" == prepared ]] && unattended_withdraw_unit_stop; then
             UNATT_UNIT_STATE="unchanged"
-        elif [[ "$UNATT_UNIT_STATE" == unchanged ]]; then
-            UNATT_UNIT_STATE="unknown"
-            UNATT_NEXT="finish the recorded stop with: $(unattended_resume_command)"
+        else
+            [[ "$UNATT_UNIT_STATE" != unchanged ]] || UNATT_UNIT_STATE="unknown"
+            [[ -n "$UNATT_NEXT" ]] || UNATT_NEXT="finish the recorded stop with: $(unattended_resume_command)"
         fi
     elif [[ "$status" != 0 && "$UNATT_RECEIPT_OPEN" == 1 ]]; then
         local observed after=0
@@ -552,6 +552,11 @@ unattended_arm_unit_stop() {
         "$UNATT_STOP_FD" "$UNATT_STOP_ATTEMPT"
 }
 
+unattended_dispatch_unit_stop() {
+    unattended_stop_tool dispatch-unit "$RUNTIME_DIR" "$SERVICE_ID" "$UNATT_STOP_BINDING" \
+        "$UNATT_STOP_FD" "$UNATT_STOP_ATTEMPT" "$@"
+}
+
 unattended_clear_unit_stop() {
     unattended_stop_tool clear-unit "$RUNTIME_DIR" "$SERVICE_ID" "$UNATT_STOP_BINDING" \
         "$UNATT_STOP_FD" "$UNATT_STOP_ATTEMPT"
@@ -598,7 +603,7 @@ unattended_resume_unit_stop() {
     [[ "$receipt_attempt" == "$UNATT_STOP_ATTEMPT" ]] || return 1
     UNATT_RECEIPT_OPEN=1
     unattended_arm_unit_stop || return 1
-    systemctl --user stop --job-mode=fail "$SERVICE_ID" || return 1
+    unattended_dispatch_unit_stop --resume || return 1
     captured="$(exomem_transition_receipt_field "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
         "$BINDING_PATH" "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" proof_pids)" || return 1
     exomem_assert_service_stopped "$captured" "$PORT" "$SERVICE_ID" || return 1
@@ -666,9 +671,15 @@ sys.exit(0 if ready and same else 1)' "$ACTIVE_PYTHON" "$SERVING_VERSION" \
         if [[ -n "$UNATT_STOP_ATTEMPT" ]]; then
             unproven=unknown
             unattended_arm_unit_stop || unattended_die unknown "" "could not record dispatch authority for the stop"
-            systemctl --user stop --job-mode=fail "$SERVICE_ID" || unattended_die unknown \
+            unattended_dispatch_unit_stop || stop_status=$?
+            if [[ "$stop_status" == 3 ]]; then
+                unattended_withdraw_unit_stop || unattended_die unknown "" "could not withdraw the rejected stop reservation"
+                unattended_die unchanged "wait for the conflicting systemd job to finish, then run again" \
+                    "systemd rejected the protected stop before queuing it"
+            fi
+            [[ "$stop_status" == 0 ]] || unattended_die unknown \
                 "inspect the unit and finish the recorded stop with: $(unattended_resume_command)" \
-                "systemd did not confirm the protected stop job"
+                "systemd did not confirm the protected stop"
         else
             exomem_stop_managed_unit "$SERVICE_ID" "$UNATT_MAIN_PID" "$UNATTENDED_TERM_WAIT" || stop_status=$?
         fi
