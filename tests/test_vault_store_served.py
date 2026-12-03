@@ -961,8 +961,7 @@ def claimed_work(root):
     from exomem import vault as vault_module
 
     path = manifest_path()
-    text = read.owned_bytes(root, path).decode()
-    front, body, _ = vault_module.parse_frontmatter(text, strict=True)
+    front, body, _ = vault_module.parse_frontmatter((root / path).read_text(), strict=True)
     guards = call(root, "record_memory", action="inspect", collection=path)["lifecycle_guards"]
     manifest = "---\n" + yaml.safe_dump(
         {**front, "claims": {"terms": ["quokka", "census"]}}, sort_keys=False
