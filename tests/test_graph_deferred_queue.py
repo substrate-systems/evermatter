@@ -2474,6 +2474,7 @@ def test_a_background_dispatch_that_fails_unclassified_still_registers(
     with graph_sync.standalone_join_waived():
         index_sync.upsert_after_write(vault, [vault / CREATED], created_paths=[vault / CREATED])
 
+    graph_sync.await_active_rebuild(vault, timeout=5)
     assert whole_vault_passes, "an unclassified failure was left to the write's own paths"
 
 
