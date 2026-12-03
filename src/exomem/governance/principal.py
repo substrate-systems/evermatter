@@ -425,15 +425,16 @@ def _local_ingress_owner() -> bool:
 
 def cloud_owner_binding_matches(cell_id: str) -> bool:
     """Whether this process currently serves the immutable cell that granted authority."""
-    from ..cloud_cell import CloudConfigError, cloud_mode_enabled, configured_cell_id
+    from ..cloud_cell import CloudConfigError, cloud_mode_enabled
+    from ..cloud_origin import serving_credentials
 
     if not cloud_mode_enabled():
         return False
     try:
-        configured = configured_cell_id()
+        configured = serving_credentials()
     except CloudConfigError:
         return False
-    return configured == cell_id
+    return configured.cell_id == cell_id
 
 
 def cloud_owner_principal(cell_id: str, *, surface: str) -> RequestPrincipal:

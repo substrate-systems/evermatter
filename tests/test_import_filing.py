@@ -584,8 +584,9 @@ def _spy_on_file_calls(monkeypatch) -> list[str]:
     return callers
 
 
+@pytest.mark.parametrize("proof_only", [False, True], ids=["bearer", "proof-only"])
 def test_a_wake_call_after_the_login_ended_registers_the_stage_under_the_new_login_and_files_nothing_itself(
-    vault: Path, cloud_cell, monkeypatch,
+    vault: Path, cloud_cell, monkeypatch, proof_only: bool,
 ) -> None:
     """Home wakes a stage whose Cloud login ended: the call must resume it for the new caller and answer without filing."""
     import_id = _stage(vault)
@@ -598,7 +599,18 @@ def test_a_wake_call_after_the_login_ended_registers_the_stage_under_the_new_log
     assert ended["state"] == "parked" and ended["stop"]["code"] == "IMPORT_FILING_LOGIN_ENDED"
     assert ended["needs"] == [{"need": "login"}]
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", "t" * 64)
+    if proof_only:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        from exomem.cloud_origin import PROOF_PUBLIC_KEY_ENV
+
+        proof_key = Ed25519PrivateKey.generate().public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+        monkeypatch.setenv(PROOF_PUBLIC_KEY_ENV, proof_key.decode("ascii"))
+    else:
+        monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", "t" * 64)
     callers = _spy_on_file_calls(monkeypatch)
     import_filing.start(vault)
     try:

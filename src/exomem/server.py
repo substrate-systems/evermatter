@@ -1153,12 +1153,7 @@ def build_server(
     if cloud:
         from . import cloud_origin
 
-        credentials = cloud_cell.CloudCellCredentials.from_env()
-        cloud_origin.validate_configuration()
-        if not (credentials.token or credentials.previous_token or cloud_origin.verification_enabled()):
-            raise cloud_cell.CloudConfigError(
-                "CLOUD_CELL_CONFIG_MISSING", "a Cloud cell requires a gateway proof key or a cell bearer"
-            )
+        credentials = cloud_origin.serving_credentials()
         auth = CloudCellTokenVerifier(
             cell_id=credentials.cell_id,
             token=credentials.token,

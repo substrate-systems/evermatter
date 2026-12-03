@@ -153,6 +153,17 @@ def validate_configuration() -> None:
         _proof_key()
 
 
+def serving_credentials() -> cloud_cell.CloudCellCredentials:
+    """Require a configured gateway proof key or bearer for serving and owner replay."""
+    credentials = cloud_cell.CloudCellCredentials.from_env()
+    validate_configuration()
+    if not (credentials.token or credentials.previous_token or verification_enabled()):
+        raise cloud_cell.CloudConfigError(
+            "CLOUD_CELL_CONFIG_MISSING", "a Cloud cell requires a gateway proof key or a cell bearer"
+        )
+    return credentials
+
+
 def signed_claims(
     token: object, *, key: Ed25519PublicKey | None, cell_id: str | None, audience: str,
     fields: frozenset[str], lifetime: int,
