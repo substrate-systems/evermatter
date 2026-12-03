@@ -16,6 +16,6 @@
 ## 3. Decide whether to expand
 
 - [ ] 3.1 Compare both runtimes on the same host class, storage and data. Record latency, resource pressure, projected density, and serving and recovery host costs.
-- [ ] 3.2 Fence the disposable cell's original host and restore a Kata-produced backup on a qualified replacement. Verify the data and existing recovery point.
+- [ ] 3.2 Fence the source and verify the replacement's binding through the read-only placement Job. Restore the Kata-produced backup and verify the recovered data.
 - [ ] 3.3 Prove refusal of a restore outside the authorized snapshot or replacement volume. Verify tenant restore authorization before tenant recovery qualification.
 - [ ] 3.4 Before tenant rollout, prove normal Job overlap at the proposed occupancy with competing disposable cells and verify the replacement reserve.
