@@ -42,7 +42,7 @@ The image lane SHALL encode a query with a text encoder aligned to the space of 
 
 ### Requirement: The image vector sidecar records its vector space and nothing mixes image spaces
 
-The image vector sidecar (`.clip.sqlite`) SHALL record the image model that wrote its vectors, the vector width, the precision and the artifact identity. Every install SHALL encode images with one pinned image model at one precision, so that a personal install and a Cloud cell store interchangeable image vectors. A same-precision substitution that passes the parity bound of the `shared-model-runtime` capability SHALL keep the vector space, and the sidecar SHALL record its new artifact identity. Another model or another precision SHALL be another space. The record names the space, not the writer of each row: rows written before a space-keeping substitution, such as rows from the PyTorch implementation, stay in that space on the strength of the substitution's parity proof. Values calibrated on a space, such as the image-tags threshold, SHALL carry across a space-keeping substitution, and a space change SHALL void them until they are calibrated again. A sidecar with rows and no record SHALL be read as `clip-ViT-B-32` at 512 dimensions and full precision. A query vector SHALL NOT be scored against image vectors of another space. A change of image space SHALL re-encode every stored image vector once, and until an image is re-encoded the image lane SHALL NOT return it.
+The image vector sidecar (`.clip.sqlite`) SHALL record the image model that wrote its vectors, the vector width, the precision and the artifact identity. Every install SHALL encode images with one pinned image model at one precision, so that a personal install and a Cloud cell store interchangeable image vectors. A same-precision substitution that passes the parity bound of the `shared-model-runtime` capability SHALL keep the vector space, and the sidecar SHALL record its new artifact identity. Another model or another precision SHALL be another space. The record names the space, not the writer of each row: rows written before a space-keeping substitution, such as rows from the PyTorch implementation, stay in that space on the strength of the substitution's parity proof. Values calibrated on a space SHALL carry across a space-keeping substitution, and a space change SHALL void them until they are calibrated again. A sidecar with rows and no record SHALL be read as `clip-ViT-B-32` at 512 dimensions and full precision. A query vector SHALL NOT be scored against image vectors of another space. A change of image space SHALL re-encode every stored image vector once, and until an image is re-encoded the image lane SHALL NOT return it.
 
 #### Scenario: A legacy image vector sidecar is read in its own space
 
@@ -55,7 +55,6 @@ The image vector sidecar (`.clip.sqlite`) SHALL record the image model that wrot
 - **WHEN** a Cloud cell encodes images with an ONNX build of the personal install's image model at the same precision, and the build passes the parity bound
 - **THEN** its vectors share the personal install's space, and earlier rows are not re-encoded
 - **AND** the sidecar records the ONNX build's artifact identity
-- **AND** the image-tags threshold calibrated on that space still applies
 
 #### Scenario: A model change never mixes spaces
 
