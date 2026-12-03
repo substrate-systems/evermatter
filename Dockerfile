@@ -390,6 +390,34 @@ ENTRYPOINT ["exomem"]
 CMD ["--transport", "http", "--port", "8765"]
 
 ########################################################################
+# The fixed pack helper runs without a tool download in the protected worker.
+########################################################################
+FROM --platform=$BUILDPLATFORM golang:1.26.5-bookworm@sha256:53eeac89074db483fdf0ab3be1df32bf6e47562263d2d0d6baa7f26acb4957dd AS export-pack-builder
+ARG TARGETOS
+ARG TARGETARCH
+ENV GOTOOLCHAIN=local
+WORKDIR /export-pack
+COPY infra/tool-versions.env /tool-versions.env
+COPY infra/cloud-export-worker/ ./
+RUN --mount=type=cache,target=/go/pkg/mod \
+    . /tool-versions.env \
+ && test "$(go env GOVERSION)" = "go${GO_VERSION}" \
+ && export CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" \
+ && go build -mod=readonly -trimpath -buildvcs=false -o /evermatter-export-pack ./cmd/export-pack \
+ && go list -mod=readonly -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' \
+      ./cmd/export-pack > /tmp/export-pack-modules \
+ && printf 'go %s\n' "$(go env GOROOT)" >> /tmp/export-pack-modules \
+ && sort -u /tmp/export-pack-modules | while read -r module directory; do \
+      if [ -n "$directory" ]; then \
+        for notice in LICENSE NOTICE PATENTS; do \
+          if [ -f "$directory/$notice" ]; then \
+            install -D -m644 "$directory/$notice" "/export-pack-notices/$module/$notice" || exit 1; \
+          fi; \
+        done; \
+      fi; \
+    done
+
+########################################################################
 # Final: cloud (target `cloud`). Evermatter Cloud cell runtime (design D1/D2/D8).
 #
 # Derived from `cell-runtime`: the offline ONNX model environment,
@@ -415,6 +443,8 @@ CMD ["--transport", "http", "--port", "8765"]
 # image under the ValidatingAdmissionPolicy (D4, D8).
 ########################################################################
 FROM cell-runtime AS cloud
+COPY --from=export-pack-builder /evermatter-export-pack /usr/local/bin/evermatter-export-pack
+COPY --from=export-pack-builder /export-pack-notices/ /usr/share/doc/evermatter-export-pack/
 COPY --from=restic-fetch /usr/local/bin/restic /usr/local/bin/restic
 COPY --from=builder-cloud-model /opt/exomem-cloud-models /opt/exomem-models
 USER root
