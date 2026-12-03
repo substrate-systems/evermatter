@@ -4754,6 +4754,20 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         result = dry_run(operation)
         assert result.returncode == 0, (operation["metadata"]["name"], result.stderr)
 
+    serving_manifest = copy.deepcopy(registration_workload)
+    serving_manifest["spec"]["replicas"] = 1
+    result = dry_run(serving_manifest)
+    assert result.returncode == 0, result.stderr
+    for edit in (
+        lambda workload: workload["metadata"].update(name="other"),
+        lambda workload: workload["spec"].update(replicas=2),
+        lambda workload: workload["spec"].update(ordinals={"start": 1}),
+    ):
+        changed = copy.deepcopy(serving_manifest)
+        edit(changed)
+        result = dry_run(changed)
+        assert result.returncode != 0 and "canonical protected serving Pod" in result.stderr, result.stderr
+
     def registration_sources(pod):
         return next(volume for volume in pod["volumes"] if volume["name"] == "import-recipient")["projected"]["sources"]
 
@@ -4804,6 +4818,7 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
 
     for edit in (
         lambda policy: policy["podSelector"].pop("matchExpressions"),
+        lambda policy: policy["podSelector"]["matchLabels"].pop("exomem.io/import-registration"),
         lambda policy: policy["egress"][0]["to"][0]["podSelector"]["matchLabels"].update(
             {"app.kubernetes.io/name": "another-service"}),
     ):
@@ -4811,6 +4826,10 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         edit(changed_egress["spec"])
         result = dry_run(changed_egress)
         assert result.returncode != 0 and "only its own serving Pod" in result.stderr, result.stderr
+    unrelated = copy.deepcopy(backup)
+    unrelated["spec"]["template"]["metadata"]["labels"]["exomem.io/import-registration"] = "true"
+    result = dry_run(unrelated)
+    assert result.returncode != 0 and "registration egress label" in result.stderr, result.stderr
 
     protected = render_import_job(
         spec, replace(import_item, operation_grant="fixture-grant"), "import",
@@ -4871,3 +4890,24 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         edit(pod, pod["containers"][0])
         result = dry_run(modified)
         assert result.returncode != 0 and message in result.stderr, result.stderr
+
+    def update_hold():
+        return _kubectl(k3s.name, [
+            "annotate", "statefulset", "cell", "--namespace", registration_spec.namespace,
+            "exomem.io/hold=upgrade", "--overwrite", "--dry-run=server", controller,
+        ], check=False)
+
+    # A hold can still clear its annotations while the installed template
+    # awaits the next apply in either direction of the selection change.
+    _apply_server_side(k3s.name, [render_statefulset(replace(registration_spec, import_registration_url=""))])
+    result = update_hold()
+    assert result.returncode == 0, result.stderr
+    _apply_server_side(k3s.name, [registration_workload])
+    _kubectl(k3s.name, ["label", "namespace", registration_spec.namespace, "exomem.io/import-registration-"])
+    result = update_hold()
+    assert result.returncode == 0, result.stderr
+    denied = _kubectl(k3s.name, [
+        "patch", "statefulset", "cell", "--namespace", registration_spec.namespace,
+        "--type=merge", "--patch", '{"spec":{"replicas":1}}', "--dry-run=server", controller,
+    ], check=False)
+    assert denied.returncode != 0 and "exomem-cellctl-scope" in denied.stderr, denied.stderr

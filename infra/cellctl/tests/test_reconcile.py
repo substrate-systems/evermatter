@@ -1508,10 +1508,17 @@ async def test_import_registration_reapplies_the_selected_serving_cell_only(cell
         registration = next(e["value"] for e in pod["containers"][0]["env"]
                             if e["name"] == "EXOMEM_CLOUD_IMPORT_REGISTRATION_URL")
         assert registration == url
-        assert (namespace_name(selected), "NetworkPolicy", "import-registration") in cluster.applied
+        route = cluster.applied[(namespace_name(selected), "NetworkPolicy", "import-registration")]
         assert IMPORT_REGISTRATION_LABEL not in cluster.applied[("", "Namespace", namespace_name(selected))]["metadata"]["labels"]
         assert serving(ordinary)["metadata"]["annotations"][RENDER_DIGEST_ANNOTATION] == previous[ordinary]
         assert (namespace_name(ordinary), "NetworkPolicy", "import-registration") not in cluster.applied
+
+        cluster.observations[selected] = _observed_from_applied(cluster, selected)
+        now += timedelta(seconds=5)
+        await reconcile_cells()
+        template = serving(selected)["spec"]["template"]
+        assert IMPORT_REGISTRATION_LABEL not in template["metadata"]["labels"]
+        assert route["spec"]["podSelector"]["matchLabels"][IMPORT_REGISTRATION_LABEL] == "true"
     finally:
         await connection.close()
 

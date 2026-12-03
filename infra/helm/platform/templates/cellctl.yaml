@@ -929,11 +929,20 @@ spec:
     - name: podLabels
       expression: >-
         has(variables.target.spec.template.metadata.labels) ? variables.target.spec.template.metadata.labels : {}
+    # The controller clears hold annotations before applying a changed cell template.
+    - name: servingAnnotationUpdate
+      expression: >-
+        request.resource.resource == 'statefulsets' && request.operation == 'UPDATE' &&
+          request.?subResource.orValue('') == '' && variables.target.metadata.name == 'cell' &&
+          variables.target.spec == dyn(oldObject).spec &&
+          variables.target.metadata.?labels == dyn(oldObject).metadata.?labels &&
+          variables.target.metadata.?finalizers == dyn(oldObject).metadata.?finalizers &&
+          variables.target.metadata.?ownerReferences == dyn(oldObject).metadata.?ownerReferences
     {{- if $closedWorkload }}
     - name: checksPodTemplate
       expression: >-
         request.operation != 'DELETE' && request.?subResource.orValue('') == '' &&
-          request.resource.resource in ['statefulsets', 'jobs']
+          request.resource.resource in ['statefulsets', 'jobs'] && !variables.servingAnnotationUpdate
     - name: importRegistrationNamespace
       expression: >-
         {{ if $allowImportRegistration -}}
@@ -1291,17 +1300,25 @@ spec:
                (m.name == 'import-reply' && m.mountPath == '/run/exomem/import-reply' && !m.?readOnly.orValue(false))))
             {{- end }}))
       message: A serving cell must mount only its own data, temporary directory and declared media files.
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (('exomem.io/import-registration' in variables.podLabels) == variables.importRegistration &&
+          (!variables.importRegistration || variables.podLabels['exomem.io/import-registration'] == 'true'))
+      message: Only the protected serving Pod may carry the import registration egress label.
     {{- if $allowImportRegistration }}
     - expression: >-
         !variables.checksPodTemplate ||
         (variables.importRegistration
-          ? variables.podSpec.?serviceAccountName.orValue('') == 'exomem-import-serving' &&
+          ? variables.target.metadata.name == 'cell' && variables.target.spec.serviceName == 'cell' &&
+            variables.target.spec.replicas in [0, 1] &&
+            variables.target.spec.?ordinals.?start.orValue(0) == 0 &&
+            variables.podSpec.?serviceAccountName.orValue('') == 'exomem-import-serving' &&
             variables.servingContainer.env.exists(e, e.name == 'EXOMEM_CLOUD_SERVING_POD_UID') &&
             variables.servingContainer.env.exists(e, e.name == 'EXOMEM_CLOUD_IMPORT_REGISTRATION_URL') &&
             variables.validImportProjection
           : variables.podSpec.?serviceAccountName.orValue('default') in ['', 'default'] &&
             variables.servingContainer.?env.orValue([]).all(e, e.name != 'EXOMEM_CLOUD_IMPORT_REGISTRATION_URL'))
-      message: Only a protected serving container may take the dedicated account and the pinned import registration credential.
+      message: Only the canonical protected serving Pod may take the dedicated account and the pinned import registration credential.
     {{- end }}
     - expression: >-
         !variables.checksPodTemplate || request.resource.resource != 'jobs' || variables.servingContainer.name != 'prepare' ||
@@ -1618,7 +1635,7 @@ spec:
     # The protected serving projection is the sole serviceAccountToken exception.
     - expression: >-
         !(request.resource.resource in ['statefulsets', 'jobs']) || request.operation == 'DELETE' ||
-        !has(variables.podSpec.volumes) ||
+        variables.servingAnnotationUpdate || !has(variables.podSpec.volumes) ||
         variables.podSpec.volumes.all(v,
           !has(v.csi) &&
           (has(v.persistentVolumeClaim) || has(v.emptyDir) || has(v.secret) || has(v.configMap) ||
@@ -1902,7 +1919,8 @@ spec:
         (variables.importRegistrationNamespace &&
           variables.np.policyTypes == ['Egress'] &&
           variables.np.podSelector.matchLabels ==
-            {'app.kubernetes.io/name': 'exomem-cell', 'exomem.io/cell': variables.namespaceName.substring(9)} &&
+            {'app.kubernetes.io/name': 'exomem-cell', 'exomem.io/cell': variables.namespaceName.substring(9),
+             'exomem.io/import-registration': 'true'} &&
           variables.np.podSelector.?matchExpressions.orValue([]) ==
             [{'key': 'exomem.io/cell-job', 'operator': 'DoesNotExist'}] &&
           !has(variables.np.ingress) && size(variables.np.egress) == 2 &&

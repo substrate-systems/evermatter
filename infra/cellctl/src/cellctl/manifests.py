@@ -719,7 +719,7 @@ def render_network_policies(spec: CellManifestSpec) -> list[dict]:
             "metadata": {"name": "import-registration", "namespace": spec.namespace, "labels": _labels(spec)},
             "spec": {
                 "podSelector": {
-                    "matchLabels": _selector_labels(spec),
+                    "matchLabels": {**_selector_labels(spec), IMPORT_REGISTRATION_LABEL: "true"},
                     "matchExpressions": [{"key": JOB_KIND_LABEL, "operator": "DoesNotExist"}],
                 },
                 "policyTypes": ["Egress"],
@@ -1104,6 +1104,7 @@ def _dedicated_placement(spec: CellManifestSpec) -> dict:
 def render_statefulset(spec: CellManifestSpec) -> dict:
     r = spec.resources
     annotations: dict[str, str] = {}
+    serving_labels = _selector_labels(spec)
     registration_account: dict = {}
     registration_env: list[dict] = []
     registration_mounts: list[dict] = []
@@ -1113,6 +1114,7 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
             raise ValueError("import registration requires closed pod templates")
         # The platform owns the serving account and the CA ConfigMap.
         registration_account = {"serviceAccountName": "exomem-import-serving"}
+        serving_labels[IMPORT_REGISTRATION_LABEL] = "true"
         registration_env = [
             {"name": "EXOMEM_CLOUD_SERVING_POD_UID",
              "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.uid"}}},
@@ -1204,7 +1206,7 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
                 # D4: the digest is also a pod-template annotation, so a digest
                 # change restarts the pod and the new environment reaches it.
                 "metadata": {
-                    "labels": _selector_labels(spec),
+                    "labels": serving_labels,
                     "annotations": {RENDER_DIGEST_ANNOTATION: spec.render_digest} if spec.render_digest else {},
                 },
                 "spec": {
