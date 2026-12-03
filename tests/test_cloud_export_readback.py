@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
 import httpx
 import pytest
 
-from exomem.cloud_export_readback import CommittedExport, ReadbackRefused, open_readback
+from exomem.cloud_export_readback import (
+    CommittedExport,
+    ReadbackRefused,
+    ReadbackUnavailable,
+    open_readback,
+)
 from exomem.cloud_worker_identity import BoundWorker
 
 
-@pytest.mark.parametrize("provider_version", ["committed", "previous"])
-def test_readback_requires_the_committed_version_on_every_range(provider_version: str) -> None:
+@pytest.mark.parametrize("provider_version", ["committed", "previous", "query-authentication"])
+def test_readback_checks_the_provider_version_and_keeps_credentials_out_of_urls(provider_version: str, caplog) -> None:
     archive = CommittedExport("exports/cell-example/example.age", "committed", 12)
     worker = BoundWorker("cell-example", "pack", "account-uid", "pack-job", "pod-uid")
     audience = "https://executor.example"
@@ -30,13 +36,20 @@ def test_readback_requires_the_committed_version_on_every_range(provider_version
             }},
         }})
 
-    def sign(committed: CommittedExport, requested_range: str) -> str:
+    def sign(committed: CommittedExport, requested_range: str) -> httpx.Request:
         assert committed == archive and requested_range == "bytes=4-7"
-        return "https://storage.example/exports/cell-example/example.age?versionId=committed"
+        url = "https://storage.example/exports/cell-example/example.age?versionId=committed"
+        if provider_version == "query-authentication":
+            url += "&X-Amz-Signature=synthetic-query-credential"
+        return httpx.Request("GET", url, headers={
+            "Authorization": "AWS4-HMAC-SHA256 synthetic-header-credential",
+            "Range": requested_range, "Accept-Encoding": "identity",
+        })
 
     def storage(request: httpx.Request) -> httpx.Response:
         requests.append(request.headers["Range"])
         assert request.url.params["versionId"] == archive.version_id
+        assert request.headers["Authorization"] == "AWS4-HMAC-SHA256 synthetic-header-credential"
         return httpx.Response(206, headers={
             "X-Amz-Version-Id": provider_version, "Content-Range": "bytes 4-7/12", "Content-Length": "4",
         }, stream=httpx.ByteStream(b"seal"))
@@ -60,7 +73,66 @@ def test_readback_requires_the_committed_version_on_every_range(provider_version
             else:
                 with pytest.raises(ReadbackRefused):
                     await reader.read(4, 4)
-                assert requests == ["bytes=4-7"]
+                assert requests == ([] if provider_version == "query-authentication" else ["bytes=4-7"])
+
+    with caplog.at_level(logging.INFO, logger="httpx"):
+        asyncio.run(verify())
+    assert reviewed == ["/apis/authentication.k8s.io/v1/tokenreviews"]
+    assert "synthetic-query-credential" not in caplog.text
+    assert "synthetic-header-credential" not in caplog.text
+    if requests:
+        assert "https://storage.example/exports/cell-example/example.age?versionId=committed" in caplog.text
+
+
+@pytest.mark.parametrize("expire_during", ["signer", "buffered-response"])
+def test_a_range_cannot_cross_the_attempt_deadline(expire_during, monkeypatch) -> None:
+    archive = CommittedExport("exports/cell-example/example.age", "committed", 4)
+    worker = BoundWorker("cell-example", "pack", "account-uid", "pack-job", "pod-uid")
+    audience = "https://executor.example"
+    elapsed = 0
+    requests = []
+
+    def review(_request):
+        return httpx.Response(201, json={"status": {
+            "authenticated": True, "audiences": [audience],
+            "user": {"username": "system:serviceaccount:cell-example:pack", "uid": "account-uid", "extra": {
+                "authentication.kubernetes.io/pod-name": ["pack-job"],
+                "authentication.kubernetes.io/pod-uid": ["pod-uid"],
+            }},
+        }})
+
+    def sign(committed, requested_range):
+        nonlocal elapsed
+        if expire_during == "signer":
+            elapsed = 120
+        return httpx.Request("GET", "https://storage.example/exports/cell-example/example.age",
+                             params={"versionId": committed.version_id}, headers={
+                                 "Range": requested_range, "Accept-Encoding": "identity",
+                                 "Authorization": "AWS4-HMAC-SHA256 synthetic-header-credential",
+                             })
+
+    def storage(request):
+        nonlocal elapsed
+        requests.append(request.headers["Range"])
+        elapsed = 120
+        return httpx.Response(206, headers={
+            "X-Amz-Version-Id": "committed", "Content-Range": "bytes 0-3/4", "Content-Length": "4",
+        }, stream=httpx.ByteStream(b"seal"))
+
+    async def verify() -> None:
+        loop = asyncio.get_running_loop()
+        clock = loop.time
+        async with (
+            httpx.AsyncClient(base_url="https://kubernetes.example", transport=httpx.MockTransport(review)) as kube,
+            httpx.AsyncClient(transport=httpx.MockTransport(storage)) as provider,
+        ):
+            reader = await open_readback(kubernetes_api=kube, storage=provider, worker_token="test-worker-token",
+                                         expected_worker=worker, audience=audience, archive=archive,
+                                         deadline=clock() + 60, sign_read=sign, active=lambda: True)
+            with monkeypatch.context() as test_clock:
+                test_clock.setattr(loop, "time", lambda: clock() + elapsed)
+                with pytest.raises(ReadbackUnavailable):
+                    await reader.read(0, 4)
 
     asyncio.run(verify())
-    assert reviewed == ["/apis/authentication.k8s.io/v1/tokenreviews"]
+    assert requests == ([] if expire_during == "signer" else ["bytes=0-3"])

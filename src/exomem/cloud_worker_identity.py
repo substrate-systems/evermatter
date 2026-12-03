@@ -75,3 +75,5 @@ async def authenticate_worker(
             or claims.get("authentication.kubernetes.io/pod-name") != [expected.pod_name]
             or claims.get("authentication.kubernetes.io/pod-uid") != [expected.pod_uid]):
         raise WorkerNotAuthenticated
+    if asyncio.get_running_loop().time() >= deadline:
+        raise WorkerReviewUnavailable
