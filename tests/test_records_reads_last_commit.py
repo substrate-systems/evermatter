@@ -1040,7 +1040,7 @@ def test_a_save_by_title_never_waits_behind_its_own_clients_reads(service):
     with store_read_slots_held(root, [key]):
         reply = read_as(root, who, save)
 
-    assert reply["receipt"]["outcome"] == "committed"
+    assert reply["outcome"] == "committed"
 
 
 @pytest.mark.parametrize("when", ["before-admission", "during-slot-admission"])

@@ -336,8 +336,14 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                 response = await doors.local.post("/api/record_memory", headers={"Authorization": f"Bearer {local}"},
                                                   json=query)
             assert retired.is_set(), response.text
-            if cut in {"after-commit", "compatible-appends", "contributor-after-cutoff", "credential-reread",
-                       "brief-writer-lock"}:
+            if cut in {"after-commit", "compatible-appends", "contributor-after-cutoff",
+                       "credential-reread", "brief-writer-lock", "access-comment-at-cutoff",
+                       "access-comment-after-cutoff"}:
+                if cut.startswith("access-comment-"):
+                    # A comment edit changes the Access bytes that the release proved, so the page
+                    # is withheld and one fresh snapshot, proved under the edited bytes, answers
+                    # (design D4).
+                    assert source_proof_attempts == 2
                 assert response.status_code == 200
                 assert "Witnessed row" in response.text and "Later row" not in response.text
                 if "text/event-stream" in response.headers.get("content-type", ""):
@@ -372,20 +378,29 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                     assert not committed_disclosures
                 else:
                     assert "Witnessed row" in response.text and len(committed_disclosures) <= 1
-            elif cut in {"access-after-store-read", "access-comment-at-cutoff", "access-comment-after-cutoff",
-                         "access-during-origin"}:
+            elif cut in {"access-after-store-read", "access-during-origin"}:
+                # The fresh snapshot sees the exclusion and refuses for it, never for the lease
+                # (design D8).
                 assert source_proof_attempts == 1
                 assert "Witnessed row" not in response.text
-                assert "COLLECTION_STORE_BUSY" in response.text
+                assert "QUERY_RELEASE_CHANGED" in response.text
                 assert not committed_disclosures
             elif cut == "deadline-in-final-marker-check":
                 assert source_proof_attempts == 1
                 assert "Witnessed row" not in response.text
                 assert "QUERY_TIMEOUT" in response.text
                 assert not committed_disclosures
-            elif cut == "new-hold" or cut.startswith("queued-"):
+            elif cut.startswith("queued-"):
+                # A change of the release rules is no move of the lease (design D8).
                 assert "Witnessed row" not in response.text
-                assert "COLLECTION_STORE_BUSY" in response.text
+                assert "QUERY_RELEASE_CHANGED" in response.text
+                assert not committed_disclosures
+            elif cut == "new-hold":
+                # The release sees the new hold and takes one fresh snapshot, which cannot read
+                # the hold's metadata.
+                assert source_proof_attempts == 1
+                assert "Witnessed row" not in response.text
+                assert "COLLECTION_NOT_FOUND" in response.text
                 assert not committed_disclosures
             elif cut == "receipt-storage-unavailable":
                 if surface == "rest":

@@ -1848,13 +1848,21 @@ class OperationAuthorization:
         ).fetchone()
         item_type = types.parse_declaration(json.loads(declaration), builtin=bool(builtin)).item_type
         record_visits = _queued_record_visits()
-        held_subjects = self._summary_held_subjects(cid, record_visits)
-        if record_visits is None:
-            held = tuple((subject, self.decision(subject)) for subject in held_subjects)
-        else:
-            held_subjects = tuple(held_subjects)
-            decisions = self._queued_held_decisions(cid, held_subjects, record_visits=record_visits)
-            held = tuple((subject, decisions[subject.basis.identity][0]) for subject in held_subjects)
+        try:
+            held_subjects = self._summary_held_subjects(cid, record_visits)
+            if record_visits is None:
+                held = tuple((subject, self.decision(subject)) for subject in held_subjects)
+            else:
+                held_subjects = tuple(held_subjects)
+                decisions = self._queued_held_decisions(
+                    cid, held_subjects, record_visits=record_visits)
+                held = tuple((subject, decisions[subject.basis.identity][0])
+                             for subject in held_subjects)
+        except collections.CollectionError:
+            raise  # a refusal or a stale release, which is a ValueError too
+        except ValueError:
+            # A held row whose stored metadata cannot be read is refused, as `catalog` refuses one.
+            self.refuse()
         container = tokens.container_hash(cid, generation, audit_head)
         prefix = f"{context_refs.SCHEME}://{item_type}/{cid}/"
         varying, named = self._summary_row_variation(cid, prefix)
