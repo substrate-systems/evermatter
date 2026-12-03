@@ -954,7 +954,7 @@ def test_a_committed_save_keeps_a_content_free_outcome_when_its_store_stops_serv
 FAUNA = "55555555-5555-4555-8555-555555555555"
 
 
-def fauna_collection(root):
+def fauna_collection(root, monkeypatch):
     """A Records collection that claims a census of quokkas, so the QUOKKA save routes to it.
 
     It is created through the served door, and the due-state projection is reconciled after it.
@@ -962,6 +962,12 @@ def fauna_collection(root):
     from test_collection_store_writer import CID, manifest_path, manifest_text
 
     from exomem import due_state
+    from exomem.collection_store import capability
+
+    # The `vault` fixture releases only the migration; a release serves store collections too.
+    monkeypatch.setattr(
+        capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1}
+    )
 
     path = manifest_path().replace("Work", "Fauna")
     # A vault with a store keeps a new collection's rows there.
@@ -1030,7 +1036,7 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
     command = next(c for c in commands.product_commands_for("mcp") if c.name == "remember")
     with store_thread(stored):
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
-        fauna = fauna_collection(stored)
+        fauna = fauna_collection(stored, monkeypatch)
         with request_scope(principal):
             reply = writer_lease.invoke_command(command, stored, **arguments)
             replay = writer_lease.invoke_command(command, stored, **arguments)
@@ -1104,7 +1110,7 @@ def test_a_worker_save_whose_advice_cannot_run_says_so_and_keeps_its_review_stat
     arguments = {**QUOKKA, "idempotency_key": "advice-unavailable"}
     with store_thread(stored):
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
-        fauna_collection(stored)
+        fauna_collection(stored, monkeypatch)
         for module, name in (
             (promotions, "record_page_write"),
             (due_state, "apply_write_delta"),
