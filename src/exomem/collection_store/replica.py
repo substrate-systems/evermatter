@@ -24,6 +24,7 @@ _OWNER = "collection_store.replica"
 _DESCRIPTOR = reserved_paths.REPLICA_DESCRIPTOR_ID
 _TOKEN = snapshot._TOKEN
 _PENDING = schema.META_PENDING_REPLICA_PUBLICATION
+_CUSTODY = schema.META_PENDING_REPLICA_CUSTODY
 _DIGEST = schema.META_LAST_PUBLISHED_REPLICA_SHA256
 _PUBLISHED = schema.META_PUBLISHED_REPLICA_HEAD
 _EPOCH = schema.META_PUBLISHED_REPLICA_EPOCH
@@ -241,6 +242,7 @@ class _Publisher:
         self.identity = _head(self.metadata)
         self.epoch = self.metadata.get(schema.META_LEASE_EPOCH)
         self.pending_raw = self.metadata.get(_PENDING)
+        self.custody_raw = self.metadata.get(_CUSTODY)
         self.filesystem = None
         self.kb_parent = None
         self.parent = None
@@ -281,7 +283,7 @@ class _Publisher:
         metadata = _metadata(self.writer)
         # Business commits and pending creates may advance while the copy is verified.
         fixed = {key: metadata.get(key) for key in (
-            _PENDING, _DIGEST, _PUBLISHED, _EPOCH, _INTENT, schema.META_REPLICA_DIVERGENCE,
+            _PENDING, _CUSTODY, _DIGEST, _PUBLISHED, _EPOCH, _INTENT, schema.META_REPLICA_DIVERGENCE,
             schema.META_ADOPTED_FOREIGN_REPLICA,
         )}
         topology = [(parent, set(self.filesystem.iter_names(parent)))
@@ -332,6 +334,8 @@ class _Publisher:
             raise _Retry("lease epoch changed")
         if current.get(_PENDING) != self.pending_raw:
             raise _Retry("publication intent changed")
+        if current.get(_CUSTODY) != self.custody_raw:
+            raise _Retry("publication custody changed")
         for parent in (self.kb_parent, self.parent, self.workspace):
             if parent is not None:
                 self.filesystem.validate_directory(parent).require()
@@ -376,10 +380,10 @@ class _Publisher:
                 fields |= {"sha256", "commit_seq", "head_hash"}
             elif value.get("phase") != "staging":
                 raise ValueError("invalid publication phase")
-            if set(value) != fields:
-                raise ValueError("invalid publication intent")
             if type(value["version"]) is not int or value["version"] != 2:
                 raise ValueError("unsupported publication intent")
+            if set(value) != fields:
+                raise ValueError("invalid publication intent")
             if not isinstance(value["token"], str) or not _TOKEN.fullmatch(value["token"]):
                 raise ValueError("invalid publication token")
             if value["workspace_leaf"] != f".exomem-collection-replica-work-{value['token']}":
@@ -389,22 +393,10 @@ class _Publisher:
             for key in ("store_id", "instance_id"):
                 if value[key] != self.identity[key]:
                     raise ValueError("publication identity is foreign")
-            identity = value["workspace_identity"]
-            if identity is not None:
-                if not isinstance(identity, dict) or set(identity) != {
-                    "device",
-                    "inode",
-                    "kind",
-                    "link_count",
-                }:
-                    raise ValueError("invalid workspace identity")
-                if identity["kind"] != "directory" or any(
-                    type(identity[key]) is not int or identity[key] < 0
-                    for key in ("device", "inode", "link_count")
-                ):
-                    raise ValueError("invalid workspace identity")
+            workspace = self._intent_identity(value, "workspace_identity", "directory")
+            self._read_custody(value, self.pending_raw, self.custody_raw)
             if value["phase"] == "ready":
-                if identity is None:
+                if workspace is None:
                     raise ValueError("ready workspace identity is missing")
                 tokens._hex64(value["sha256"], "replica digest")
                 self.validate_head(value)
@@ -414,6 +406,63 @@ class _Publisher:
         except (ValueError, TypeError, KeyError, AttributeError) as error:
             self.diverge("invalid pending publication")
             raise _Diverged from error
+
+    def _read_custody(self, intent, raw, custody_raw):
+        if custody_raw is None:
+            return
+        custody = json.loads(custody_raw)
+        if set(custody) != {"intent_sha256", "build_identity", "stage_identity"}:
+            raise ValueError("invalid publication custody")
+        # A previous release can retire the v2 intent without touching the extra record.
+        if custody["intent_sha256"] != hashlib.sha256(raw.encode()).hexdigest():
+            return
+        build = self._intent_identity(custody, "build_identity", "file")
+        stage = self._intent_identity(custody, "stage_identity", "file")
+        if (build is not None and intent["workspace_identity"] is None) or (
+            build is None and (stage is not None or intent["phase"] == "ready")
+        ):
+            raise ValueError("publication identity has no recorded owner")
+        intent.update(build_identity=custody["build_identity"], stage_identity=custody["stage_identity"])
+
+    def _save_intent(self, intent, **values):
+        if intent is None:
+            raw = custody = None
+        else:
+            # Keep the older reader's exact v2 shape. The digest binds ownership to this intent and phase.
+            raw = _json({key: value for key, value in intent.items() if key not in ("build_identity", "stage_identity")})
+            custody = _json({
+                "intent_sha256": hashlib.sha256(raw.encode()).hexdigest(),
+                "build_identity": intent["build_identity"],
+                "stage_identity": intent["stage_identity"],
+            })
+        self.bookkeeping({**values, _PENDING: raw, _CUSTODY: custody})
+
+    @staticmethod
+    def _intent_identity(intent, name, kind):
+        identity = intent.get(name)
+        if identity is None:
+            return None
+        if (
+            not isinstance(identity, dict)
+            or set(identity) != {"device", "inode", "kind", "link_count"}
+            or identity["kind"] != kind
+            or any(type(identity[key]) is not int or identity[key] < 0
+                   for key in ("device", "inode", "link_count"))
+            or (kind == "file" and identity["link_count"] != 1)
+        ):
+            raise ValueError(f"invalid publication {name}")
+        return held_fs.StableIdentity(**identity)
+
+    def _stage_identity(self, intent):
+        return self._intent_identity(intent, "stage_identity", "file") or self._intent_identity(
+            intent, "build_identity", "file",
+        )
+
+    def _check_staged_owner(self, intent, file):
+        if "build_identity" in intent:
+            expected = self._stage_identity(intent)
+            if expected is None or not held_fs._same_file_identity(file.identity, expected):
+                raise _Retry("publication stage identity changed")
 
     def published(self):
         metadata = _metadata(self.writer)
@@ -455,6 +504,8 @@ class _Publisher:
                 self.writer.release_cache.account(conn.total_changes - before)
         if _PENDING in values:
             self.pending_raw = values[_PENDING]
+        if _CUSTODY in values:
+            self.custody_raw = values[_CUSTODY]
         self.metadata = _metadata(self.writer)
 
     def diverge(self, reason, *, foreign=None, leaf=None, parent=None):
@@ -614,7 +665,7 @@ class _Publisher:
         self.check()
         self.workspace_relative = self.relative / pending["workspace_leaf"]
         result = self.filesystem.parent(
-            self.workspace_relative.as_posix(), create=create, exclusive=create, access="mutate"
+            self.workspace_relative.as_posix(), create=create, exclusive=create, access="flush"
         )
         if result.error is not None and result.error.code == "MISSING" and not create:
             return
@@ -631,7 +682,10 @@ class _Publisher:
                 raise _Retry("unrecorded publication workspace is not empty")
             self.flush()
             pending["workspace_identity"] = asdict(identity)
-            self.bookkeeping({_PENDING: _json(pending)})
+            if "build_identity" in pending:
+                self._save_intent(pending)
+            else:
+                self.bookkeeping({_PENDING: _json(pending)})
         self.record(pending["workspace_leaf"], identity)
 
     def clean_workspace(self, pending, *, staging=False):
@@ -640,23 +694,32 @@ class _Publisher:
             return
         names = set(self.filesystem.iter_names(self.workspace))
         if staging:
-            allowed = {pending["stage_leaf"] + suffix for suffix in ("", *snapshot._COMPANIONS)}
+            suffixes = ("",) if "build_identity" in pending else ("", *snapshot._COMPANIONS)
+            allowed = {pending["stage_leaf"] + suffix for suffix in suffixes}
             if names - allowed:
                 raise _Retry("publication workspace contains unknown entries")
             for leaf in names:
                 self.check()
                 with self.file(leaf, required=True, parent=self.workspace) as file:
+                    self._check_staged_owner(pending, file)
                     self.filesystem.unlink(file).require()
                 self.record(leaf, None, parent=self.workspace)
         elif names:
             raise _Retry("publication workspace cleanup is incomplete")
+        self.remove_workspace(pending["workspace_leaf"])
+        self.flush(after_name_change=True)
+
+    def remove_workspace(self, leaf):
         self.flush()
         self.check()
-        self.filesystem.unlink_directory(self.workspace).require()
+        # A long-lived DELETE handle blocks a checked rename into this directory on Windows.
+        with self.filesystem.parent(self.workspace_relative.as_posix(), access="mutate").require() as retiring:
+            if not held_fs._same_file_identity(self.workspace.identity, retiring.identity):
+                raise _Retry("publication workspace identity changed before removal")
+            self.filesystem.unlink_directory(retiring).require()
         self.workspace.close()
         self.workspace = None
-        self.record(pending["workspace_leaf"], None)
-        self.flush(after_name_change=True)
+        self.record(leaf, None)
 
     def flush_installed(self, expected):
         leaf = connection.STORE_FILENAME
@@ -688,9 +751,11 @@ class _Publisher:
         if self.workspace is None:
             self.open_workspace(pending)
         if pending["phase"] == "staging":
-            snapshot.remove_collection_build(self.root, pending["token"])
+            snapshot.remove_collection_build(
+                self.root, pending["token"], self._intent_identity(pending, "build_identity", "file"),
+            )
             self.clean_workspace(pending, staging=True)
-            self.bookkeeping({_PENDING: None})
+            self._save_intent(None)
             return None
         predecessor, _ = self.published()
         aside_leaf = f".exomem-collection-replica-aside-{pending['token']}"
@@ -712,6 +777,7 @@ class _Publisher:
                 stage = self.file(pending["stage_leaf"], parent=self.workspace)
                 if stage is not None:
                     readers.enter_context(stage)
+                    self._check_staged_owner(pending, stage)
             target_digest = self.digest(target) if target is not None else None
             if aside is not None and (predecessor is None or self.digest(aside) != predecessor):
                 self.diverge(
@@ -745,7 +811,7 @@ class _Publisher:
                     if finish_staging is not None:
                         finish_staging()
                     self.clean_workspace(pending)
-                    self.bookkeeping({_PENDING: None})
+                    self._save_intent(None)
                     return None
                 if target is not None:
                     self.rename(target, aside_leaf, parent=self.workspace, capture=True)
@@ -776,9 +842,10 @@ class _Publisher:
         head = {key: pending[key] for key in self.identity}
         # A business commit can change the live intent while verification runs.
         # Only the installed copy proves which intent a successor will read.
-        self.bookkeeping({_DIGEST: pending["sha256"], _PUBLISHED: _json(head),
-                          _EPOCH: pending["lease_epoch"], _PENDING: None,
-                          _INTENT: _intent_digest({authority.PENDING_CREATE: self.copied_intent(pending, artifact)})})
+        self._save_intent(None, **{
+            _DIGEST: pending["sha256"], _PUBLISHED: _json(head), _EPOCH: pending["lease_epoch"],
+            _INTENT: _intent_digest({authority.PENDING_CREATE: self.copied_intent(pending, artifact)}),
+        })
         return head
 
     @contextmanager
@@ -839,25 +906,34 @@ class _Publisher:
                     witness.intent_loaded = True
             return witness.intent_raw
 
-    def abandon(self, intent, predecessor):
+    def abandon(self, raw, predecessor, *, custody):
         """Remove an adopted-over tenure's publication workspace: bounded recovery (A4).
 
         Only that intent's own stage family and an aside holding ``predecessor`` (the old
         tenure's own replica) are removed. Anything else keeps the workspace in place and
         returns why; None means it is gone or never existed.
         """
+        intent = json.loads(raw)
         if not isinstance(intent.get("token"), str) or not _TOKEN.fullmatch(intent["token"]) or (
                 intent.get("workspace_leaf") != f".exomem-collection-replica-work-{intent['token']}"):
             return "the abandoned intent names no owned workspace; nothing was removed"
-        snapshot.remove_collection_build(self.root, intent["token"])
+        if type(intent.get("version")) is not int or intent["version"] != 2:
+            return "the abandoned intent has an unknown version; nothing was removed"
+        self._read_custody(intent, raw, custody)
+        recorded = self._intent_identity(intent, "workspace_identity", "directory")
+        build = self._intent_identity(intent, "build_identity", "file")
+        snapshot.remove_collection_build(self.root, intent["token"], build)
         self.workspace_relative = self.relative / intent["workspace_leaf"]
         result = self.filesystem.parent(self.workspace_relative.as_posix(), access="mutate")
         if result.error is not None and result.error.code == "MISSING":
             return None
         self.workspace = result.require()
+        if recorded is None or not held_fs._same_file_identity(self.workspace.identity, recorded):
+            return "the abandoned workspace has a different identity; it was kept"
         aside = f".exomem-collection-replica-aside-{intent['token']}"
         names = set(self.filesystem.iter_names(self.workspace))
-        stage = {snapshot.stage_name(intent["token"]) + suffix for suffix in ("", *snapshot._COMPANIONS)}
+        suffixes = ("",) if "build_identity" in intent else ("", *snapshot._COMPANIONS)
+        stage = {snapshot.stage_name(intent["token"]) + suffix for suffix in suffixes}
         if names - stage - {aside}:
             return "the abandoned workspace holds unknown entries; it was kept"
         if aside in names:
@@ -868,16 +944,13 @@ class _Publisher:
             self.check()
             try:
                 with self.file(leaf, required=True, parent=self.workspace) as file:
+                    if leaf in stage:
+                        self._check_staged_owner(intent, file)
                     self.filesystem.unlink(file).require()
             finally:
                 self.forget(leaf, self.workspace)
             self.record(leaf, None, parent=self.workspace)
-        self.flush()
-        self.check()
-        self.filesystem.unlink_directory(self.workspace).require()
-        self.workspace.close()
-        self.workspace = None
-        self.record(intent["workspace_leaf"], None)
+        self.remove_workspace(intent["workspace_leaf"])
         self.flush()
         return None
 
@@ -929,6 +1002,8 @@ class _Publisher:
                         scratch_token=pending["token"],
                         cleanup=False,
                         workspace_identity=self.workspace.identity,
+                        build_identity=self._intent_identity(pending, "build_identity", "file"),
+                        stage_boundary=lambda pending=pending: self.stage_boundary(pending),
                     ))
                     head = self.install(pending, artifact, staging.close)
                     force = head is None
@@ -955,7 +1030,7 @@ class _Publisher:
         still be the one this store last published (check-then-swap, A4).
         """
         self.check()
-        if self.pending_raw is None or json.loads(self.pending_raw) != pending:
+        if self.pending() != pending:
             raise _Retry("publication intent changed")
         with self.bound():
             self.open_workspace(pending)
@@ -1003,7 +1078,7 @@ class _Publisher:
         )
 
     def begin(self):
-        """Record a staging intent and create its empty private workspace."""
+        """Record the two private allocations before SQLite can open the build."""
         self.check(effect=False)
         token = secrets.token_hex(16)
         pending = {
@@ -1012,14 +1087,37 @@ class _Publisher:
             "token": token,
             "workspace_leaf": f".exomem-collection-replica-work-{token}",
             "workspace_identity": None,
+            "build_identity": None,
+            "stage_identity": None,
             "stage_leaf": snapshot.stage_name(token),
             "store_id": self.identity["store_id"],
             "instance_id": self.identity["instance_id"],
             "lease_epoch": self.epoch,
         }
-        self.bookkeeping({_PENDING: _json(pending)})
+        self._save_intent(pending)
         self.open_workspace(pending, create=True)
+        build = snapshot.prepare_collection_build(self.root, token)
+        pending["build_identity"] = asdict(build)
+        self._save_intent(pending)
         return pending
+
+    @contextmanager
+    def stage_boundary(self, pending, *, concurrent=False):
+        with ExitStack() as steps:
+            if concurrent:
+                self.steps = steps
+                self.enter_step()
+            try:
+                self.check()
+
+                def record(identity):
+                    pending["stage_identity"] = asdict(identity)
+                    self._save_intent(pending)
+
+                yield record
+            finally:
+                if concurrent:
+                    self.writer = self.authority_check = None
 
     def install(self, pending, artifact, finish_staging):
         """Verify a staged copy against this store and the intent, mark it ready and swap it in."""
@@ -1031,6 +1129,7 @@ class _Publisher:
         if artifact.lease_epoch != self.epoch:
             raise _Retry("snapshot lease epoch changed")
         with self.file(artifact.path.name, required=True, parent=self.workspace) as staged:
+            self._check_staged_owner(pending, staged)
             if self.digest(staged) != artifact.file_sha256:
                 self.diverge(
                     "verified snapshot changed",
@@ -1041,7 +1140,7 @@ class _Publisher:
             self.record(artifact.path.name, staged.identity, parent=self.workspace)
         self.flush()
         pending.update(phase="ready", sha256=artifact.file_sha256, **copied)
-        self.bookkeeping({_PENDING: _json(pending)})
+        self._save_intent(pending)
         return self.resolve(pending, finish_staging=finish_staging, artifact=artifact)
 
     def _staging_cancelled(self):
@@ -1092,6 +1191,7 @@ def discard_abandoned_publication(
     intent: str,
     *,
     predecessor: str | None,
+    custody: str | None = None,
     authority_check: Callable[[], bool],
     deadline: float,
 ) -> str | None:
@@ -1104,7 +1204,7 @@ def discard_abandoned_publication(
     publisher = _publisher(vault_root, writer, authority_check, deadline, None)
     try:
         with _alone(publisher.root, deadline), publisher.bound():
-            return publisher.abandon(json.loads(intent), predecessor)
+            return publisher.abandon(intent, predecessor, custody=custody)
     except (_Diverged, _Retry, TimeoutError, held_fs.HeldFsError, OSError, ValueError, TypeError,
             AttributeError) as error:
         return f"the abandoned workspace was kept: {error}"
@@ -1132,7 +1232,7 @@ def publish_replica_concurrently(vault_root, *, step, deadline, cancelled=None, 
     validate the fencing token with the lease coordinator (A3). Copying,
     byte verification and file fsync run outside canonical and identity exclusion.
     Each resumed step compares metadata, name topology and exact held versions
-    before effects. A changed observation leaves the v2 intent for recovery.
+    before effects. A changed observation leaves the recorded intent for recovery.
 
     The result can carry a head older than the live one: the next window or orderly
     boundary publishes the newer head. Orderly publication in this process stops the
@@ -1170,6 +1270,8 @@ def publish_replica_concurrently(vault_root, *, step, deadline, cancelled=None, 
                     scratch_token=pending["token"],
                     cleanup=False,
                     workspace_identity=held_fs.StableIdentity(**pending["workspace_identity"]),
+                    build_identity=publisher._intent_identity(pending, "build_identity", "file"),
+                    stage_boundary=lambda: publisher.stage_boundary(pending, concurrent=True),
                 ))
                 with ExitStack() as steps:
                     publisher.steps = steps

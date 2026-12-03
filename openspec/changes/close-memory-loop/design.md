@@ -1852,14 +1852,22 @@ receipt advances the proof when it creates a directory or part under the KB.
 Register those identities before releasing their domain, even if a later flush
 fails. Withdraw the warm inventory if creation or validation can leave an
 unregistered name. Concurrent replica staging checks the recorded workspace
-before its first write. It creates and registers the unpublished name under
-its own domain. SQLite builds the database under the validated external state
-root. The recorded staging attempt owns both copies. The stage receives the closed database in one
-sequential transfer through the checked file descriptor. This keeps SQLite's
-path reopen away from the replaceable vault entry. Remove the external build
-before marking the stage ready, or retire it through the same staging intent
-after an interruption. Concurrent copying, validation, hashing, and syncing
-run outside identity coordination.
+before its first write. It records the external build's allocated identity
+before SQLite opens it under the validated external state root. Keep the
+publication intent readable by existing workers. Bind local file identities
+to the exact intent in a separate row in the same transaction. The replica
+does not carry that row to another host.
+
+Keep the build's descriptor through validation and publication. On the same
+volume, move the validated file to the stage without replacing an existing
+name. Across volumes, record the newly allocated stage identity before
+streaming from the validated descriptor. Register the unpublished stage
+under its own domain. Concurrent copying, validation, and hashing run outside
+identity coordination. Before marking the stage ready, retire the external
+build by its recorded identity. The new reader preserves files that lack
+a matching recorded identity for this format. An earlier reader recovers
+the recorded workspace using its existing stage-name checks and may leave
+an external build behind.
 The orderly drain retains its existing exclusion. Publication and retirement
 keep their existing held identity checks. An external sidecar keeps its domain
 lock and held placement checks. It leaves the

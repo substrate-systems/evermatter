@@ -592,13 +592,15 @@ def continue_past(session, runtime, token, preview, *, why):
         with writer.handle.transaction(resolve_divergence=True) as conn:
             (predecessor,) = conn.execute("SELECT value FROM store_meta WHERE key=?", (
                 schema.META_LAST_PUBLISHED_REPLICA_SHA256,)).fetchone() or (None,)
+            (custody,) = conn.execute("SELECT value FROM store_meta WHERE key=?", (
+                schema.META_PENDING_REPLICA_CUSTODY,)).fetchone() or (None,)
             identity = owner.record_fork(conn, preview, why=why, token=token)
             # The fork keeps this store, so it carries the newest store-mode decision of either
             # side.
             vault_marker.merge_replica(conn, session.root)
         runtime.rebind(identity)
         kept = None if abandoned is None else replica.discard_abandoned_publication(
-            session.root, writer.handle, abandoned, predecessor=predecessor,
+            session.root, writer.handle, abandoned, predecessor=predecessor, custody=custody,
             authority_check=_publication_authority(session, token), deadline=time.monotonic() + 30)
         published = _publish_current_epoch(session, writer, token)
     return published, identity, {} if abandoned is None else {"abandoned_workspace": kept or "removed"}

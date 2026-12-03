@@ -74,6 +74,7 @@ META_COMMIT_SEQ = "commit_seq"
 META_STORE_HEAD_HASH = "store_head_hash"
 META_LAST_PUBLISHED_REPLICA_SHA256 = "last_published_replica_sha256"
 META_PENDING_REPLICA_PUBLICATION = "pending_replica_publication"
+META_PENDING_REPLICA_CUSTODY = "pending_replica_custody"
 META_PUBLISHED_REPLICA_HEAD = "published_replica_head"
 # The lease epoch in the verified installed copy; business heads do not track lease changes.
 META_PUBLISHED_REPLICA_EPOCH = "published_replica_lease_epoch"
