@@ -79,7 +79,7 @@ jobs:
   served-write-load:
     name: served save load drill
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
         with:
@@ -89,7 +89,8 @@ jobs:
         with:
           enable-cache: true
           prune-cache: true
-      - name: Record the served save baseline
+      - name: Run the paired served save drill
+        timeout-minutes: 230
         env:
           KB_MCP_DISABLE_EMBEDDINGS: "1"
           KB_MCP_DISABLE_MEDIA_EXTRACTION: "1"
@@ -100,6 +101,7 @@ jobs:
           EXOMEM_ADMISSION_DRILL_LINKS: ${{ inputs.hub_links }}
           EXOMEM_ADMISSION_DRILL_UNITS: "5"
           EXOMEM_SERVED_WRITE_DRILL_REQUIRE_TARGET: "1"
+          EXOMEM_SERVED_WRITE_DRILL_TIMEOUT_SECONDS: "13800"
           EXOMEM_SERVED_WRITE_DRILL_REPORT: ${{ runner.temp }}/served-write-load.json
         run: >-
           uv run --frozen --python 3.13 python -m pytest tests/test_served_write_load.py

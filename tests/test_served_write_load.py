@@ -6,25 +6,29 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import sqlite3
 import statistics
+import subprocess
+import sys
 import time
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing
-from dataclasses import dataclass
+from contextlib import ExitStack
+from dataclasses import dataclass, replace
 from functools import wraps
 from pathlib import Path
-from threading import Event
 
 import pytest
-from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_collection_store_migration import stop_writer
+from test_managed_collections_migration import OPERATOR_SECRET, coordinator_url  # noqa: F401
 from test_vault_store_graph_readers import (
     CLAIM,
     PAGES,
     commit_linked,
+    drill_subprocess_env,
     host_identity,
     linked_page,
 )
@@ -39,7 +43,9 @@ from exomem import (
     command_surface,
     metrics,
     relation_registry,
+    semantic_contract,
     semantic_writes,
+    state_paths,
     vocabulary_delivery,
 )
 from exomem.cli_ops import OpError, public_refusal
@@ -49,13 +55,17 @@ from exomem.governance import egress
 from exomem.latency_watch import nearest_rank
 from exomem.mutation_terminal import reply_leaf
 from exomem.request_latency_contract import load_contract
-from exomem.vault_store import projector, read, rederive, write
+from exomem.vault_store import derivation, projector, read, rederive, write
 from exomem.write_intake import ACCEPTED_REFUSALS, UNCERTAIN_REFUSALS
+from exomem.writer_lease import LeaseConfig, LeaseCoordinatorClient
 
 REPORT = os.environ.get("EXOMEM_SERVED_WRITE_DRILL_REPORT")
 WHY = "Measure the served write path on generated data."
 DISK_EDIT = "Knowledge Base/Notes/.Drill File"
 DISK_REFRESH = "Reference/Drill File"
+HALVES = ("A1", "B1", "B2", "A2")
+ARMS = {"A": "baseline", "B": "S1"}
+WARM_TIMEOUT_SECONDS = 1800
 # The two scripted conflicts have precommit guards. Other failures keep the effect in their reply.
 CONFLICT_REFUSALS = {
     "same_title": ("DRAFT_DESTINATION_OCCUPIED", "PATH_GUARD_CHANGED"),
@@ -210,6 +220,12 @@ def save(root, case, index, scheduled, dispatched, client):
             committed = True
         elif case.tool == "remember" and leaf.get("path") and leaf.get("ref") and "draft_id" not in leaf:
             committed = True
+    sync = result.get("sync")
+    advice_unavailable = (
+        sync.get("reason")
+        if isinstance(sync, Mapping) and sync.get("state") == "unavailable"
+        else None
+    )
     return {
         "index": index, "operation": case.operation, "tool": case.tool, "client": client,
         "conflict": case.conflict, "code": code, "committed": committed,
@@ -222,22 +238,73 @@ def save(root, case, index, scheduled, dispatched, client):
         "store_queue_wait_ms": spans.get("store.queue_wait", {}).get("ms"),
         "worker_after_leaf_ms": spans.get("command.write_after_leaf", {}).get("ms"),
         "records_routing_calls": spans.get("post_commit.records_routing", {}).get("count"),
+        "filter_fallback": sorted(
+            spans.get("store.terminal_fallback", {}).get("fields", {}).keys() - call_spans.CPU_FIELDS
+        ),
+        "advice_fallback": sorted(
+            spans.get("store.advice_fallback", {}).get("fields", {}).keys() - call_spans.CPU_FIELDS
+        ),
+        "advice_unavailable": advice_unavailable,
+        "cut_reply": (result.get("withheld") or {}).get("reason") if committed is True else None,
     }
 
 
-def change_overlay(root, cell, stop):
-    began = time.perf_counter()
+def change_overlay(root, cell, monkeypatch, *, worker_writes):
     path = relation_registry.extension_registry_path(root).relative_to(root).as_posix()
     body = ("schema_version: 1\nextensions:\n  drill.signal:\n    parent: relates_to\n"
             f"    description: Harbour survey for the {cell} cell.\n").encode()
-    commit(root, puts=(write.PagePut(path, body),))
-    committed = time.perf_counter()
-    while True:
-        with closing(connection.open_reader(connection.store_path(root))) as reader:
-            if rederive.read(reader).state == rederive.CURRENT:
-                return began, committed, time.perf_counter()
-        if stop.wait(0.5):
-            return began, committed, None
+    ready_at = {}
+    if worker_writes:
+        marker = f"<store:{rederive.OVERLAY_REVISION}>"
+        finish = semantic_contract._finish_corpus_context_flight
+
+        def published(key, flight):
+            if flight.result is not None and flight.census is not None:
+                # The census is sorted and its configuration entries precede the generated pages.
+                revision = next((kind for name, kind, *_ in flight.census if name == marker), None)
+                ready_at.setdefault(revision, time.perf_counter())
+            finish(key, flight)
+
+        monkeypatch.setattr(semantic_contract, "_finish_corpus_context_flight", published)
+    else:
+        settle = rederive.settle
+
+        def settled(root, writer):
+            result = settle(root, writer)
+            if result == rederive.DONE:
+                reflected = rederive.recorded_revisions(writer.connection)[rederive.REGISTRY_REVISION]
+                ready_at.setdefault(f"cfg:{reflected}", time.perf_counter())
+            return result
+
+        monkeypatch.setattr(rederive, "settle", settled)
+
+    revision = committed = None
+
+    def commit_overlay(writer):
+        nonlocal revision, committed
+        revision = write.commit(writer, put(path, body)).revision
+        committed = time.perf_counter()
+
+    projector.store_thread_runner(root, operation="served_write_drill_overlay")(commit_overlay)
+
+    def timing():
+        return committed, ready_at.get(f"cfg:{revision}")
+
+    return timing
+
+
+def overlay_report(committed, ready, wall, end):
+    if ready is not None and ready <= end:
+        ready = max(ready, committed)
+        state, stop = "ended", ready
+    else:
+        state, stop, ready = "unfinished", end, None
+    return {
+        "state": state,
+        "commit_ms": (committed - wall) * 1000,
+        "ready_ms": None if ready is None else (ready - wall) * 1000,
+        "duration_ms": (stop - committed) * 1000,
+    }
 
 
 class Occupancy(logging.Handler):
@@ -281,40 +348,32 @@ def end_measurement_point(root, server, fence_id):
     return end or fenced_measurement_point(server, fence_id), frames, unavailable
 
 
-def run_script(root, server, cell, cases, conflicts, *, rate, clients, fence_id):
-    stop = Event()
+def run_script(root, server, cases, conflicts, *, rate, clients, fence_id, start_overlay=None):
     with ExitStack() as stack:
-        overlay_pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
         workers = [stack.enter_context(ThreadPoolExecutor(max_workers=1)) for _ in range(clients)]
         first = fenced_measurement_point(server, fence_id)
+        window = start_overlay() if start_overlay is not None else None
         rows, futures = [], []
-        try:
-            for pair in conflicts:
-                pair_started = time.perf_counter()
-                pair_index = len(rows)
-                active = [workers[i].submit(save, root, case, pair_index + i, pair_started, time.perf_counter(), i)
-                          for i, case in enumerate(pair)]
-                rows.extend(future.result() for future in active)
-            start = time.perf_counter()
-            for offset, case in enumerate(cases):
-                index = len(rows) + offset
-                if rate is not None:
-                    scheduled = start + offset / rate
-                    time.sleep(max(0.0, scheduled - time.perf_counter()))
-                else:
-                    scheduled = time.perf_counter()
-                if offset == len(cases) // 2:
-                    overlay = overlay_pool.submit(change_overlay, root, cell, stop)
-                client = index % len(workers)
-                future = workers[client].submit(save, root, case, index, scheduled, time.perf_counter(), client)
-                futures.append(future)
-                if rate is None:
-                    future.result()
-            rows.extend(future.result() for future in futures)
-            last, wal_frames, wal_unavailable = end_measurement_point(root, server, fence_id)
-        finally:
-            stop.set()
-    return rows, overlay.result(), first, last, wal_frames, wal_unavailable
+        for pair in conflicts:
+            scheduled = time.perf_counter()
+            active = [workers[i].submit(save, root, case, index, scheduled, time.perf_counter(), i)
+                      for i, (index, case) in enumerate(pair)]
+            rows.extend(future.result() for future in active)
+        start = time.perf_counter()
+        for offset, (index, case) in enumerate(cases):
+            if rate is not None:
+                scheduled = start + offset / rate
+                time.sleep(max(0.0, scheduled - time.perf_counter()))
+            else:
+                scheduled = time.perf_counter()
+            client = offset % len(workers)
+            future = workers[client].submit(save, root, case, index, scheduled, time.perf_counter(), client)
+            futures.append(future)
+            if rate is None:
+                future.result()
+        rows.extend(future.result() for future in futures)
+        last, wal_frames, wal_unavailable = end_measurement_point(root, server, fence_id)
+    return rows, window, first, last, wal_frames, wal_unavailable
 
 
 def counter_delta(before, after, name):
@@ -348,13 +407,83 @@ def call_span_summary(rows):
             for name, values in sorted(durations.items())}
 
 
+def cell_measurements(reference, cell, stage):
+    return {metric: bar for metric, bar in reference["measurements"].items()
+            if bar.get("cell", cell) == cell and bar.get("stage") in (None, stage)}
+
+
+def s1_qualification(cells, contract):
+    reference = contract.references["served-write-load"]
+    stage = ARMS["B"]
+    within_bar = 0
+    outside_bar, unverified = [], []
+    for cell in reference["cells"]:
+        measurements = cells.get(cell, {}).get("arms", {}).get(stage, {}).get("measurements", {})
+        for metric, bar in cell_measurements(reference, cell, stage).items():
+            if not bar.keys() & {"min", "max", "latency_bar", "max_from_bar", "max_from", "max_from_arm", "equal_to_arm"}:
+                continue
+            verdict = measurements.get(metric, {}).get("verdict", "unavailable")
+            if verdict == "within bar":
+                within_bar += 1
+            else:
+                findings = outside_bar if verdict == "outside bar" else unverified
+                findings.append({"cell": cell, "metric": metric, "verdict": verdict})
+    return {
+        "state": "not qualified" if outside_bar else "unverified" if unverified else "qualified",
+        "required_bars": within_bar + len(outside_bar) + len(unverified),
+        "within_bar": within_bar, "outside_bar": outside_bar, "unverified": unverified,
+    }
+
+
+def paired_request_comparison(halves):
+    from membench.outcome.stats import MIN_UNITS
+    from recall_parity.scoring import DEFAULT_RESAMPLES, percentile_bootstrap_ci
+
+    baseline, s1 = (
+        {row["index"]: row for half in HALVES if half[0] == arm for row in halves[half]["samples"]}
+        for arm in ARMS
+    )
+    cases = sorted(baseline.keys() | s1.keys())
+    seed = 0
+    metrics = {}
+    for field in ("ack_ms", "scheduled_ack_ms", "store_service_ms", "store_queue_wait_ms",
+                  "worker_after_leaf_ms", "store_cpu_ms", "worker_cpu_ms"):
+        differences = {}
+        without_baseline, without_s1 = [], []
+        for index in cases:
+            a = baseline.get(index, {}).get(field)
+            b = s1.get(index, {}).get(field)
+            if a is None:
+                without_baseline.append(index)
+            if b is None:
+                without_s1.append(index)
+            if a is not None and b is not None:
+                differences[index] = b - a
+        interval = None
+        verdict = "insufficient pairs"
+        if len(differences) >= MIN_UNITS:
+            low, high = percentile_bootstrap_ci(list(differences.values()), seed=seed)
+            interval = [low, high]
+            verdict = "no change" if low <= 0 <= high else ("decrease" if high < 0 else "increase")
+        metrics[field] = {
+            "paired_cases": len(differences), "case_differences": differences,
+            "without_baseline_value": without_baseline, "without_s1_value": without_s1,
+            "mean_difference": statistics.mean(differences.values()) if differences else None,
+            "ci95": interval, "verdict": verdict,
+        }
+    return {
+        "scope": "Per-case S1 minus baseline in this cell on the same runner, in milliseconds.",
+        "interval_method": "Percentile bootstrap of the mean over the paired cases.",
+        "bootstrap_resamples": DEFAULT_RESAMPLES, "bootstrap_seed": seed,
+        "metrics": metrics,
+    }
+
+
 def baseline_measurements(cell, summary, populations, contract, *, scripted_saves, vault_at_target,
-                          stage=None):
+                          stage=None, baseline=None):
     reference = contract.references["served-write-load"]
     results = {}
-    for metric, bar in reference["measurements"].items():
-        if bar.get("cell", cell) != cell or bar.get("stage") not in (None, stage):
-            continue
+    for metric, bar in cell_measurements(reference, cell, stage).items():
         value = summary[metric]
         sample = populations[metric] if metric in populations else population([summary], metric)
         minimum_arm_samples = reference["saves_per_arm_min"]
@@ -362,7 +491,7 @@ def baseline_measurements(cell, summary, populations, contract, *, scripted_save
         if not vault_at_target:
             limitations.append("vault below target size")
         if scripted_saves < minimum_arm_samples:
-            limitations.append("too few scripted saves for the served baseline")
+            limitations.append("too few scripted saves for the arm")
         if sample["unknown_eligibility_samples"]:
             limitations.append("sample eligibility unknown")
         if sample["measured_samples"] < sample["known_eligible_samples"]:
@@ -392,12 +521,22 @@ def baseline_measurements(cell, summary, populations, contract, *, scripted_save
         if (cell == "contended" and metric != "process_cpu_per_wall_second"
                 and summary["designed_interpreter_load"] is not True):
             limitations.append("the designed interpreter load is unverified")
-        if value is None:
+        comparison = bar.get("equal_to_arm") or bar.get("max_from_arm")
+        baseline_value = baseline[metric]["value"] if comparison and baseline is not None else None
+        if comparison and baseline is not None and baseline[metric]["verdict"] != "baseline":
+            limitations.append("baseline measurement unavailable")
+        if metric == "overlay_window_ms" and summary.get("overlay_window_state") == "unfinished":
+            verdict = "outside bar"
+        elif value is None:
             verdict = "unavailable"
         elif limitations:
             verdict = "partial"
-        elif "max_from_arm" in bar or "equal_to_arm" in bar:
-            verdict = "baseline"
+        elif comparison:
+            if baseline is None:
+                verdict = "baseline"
+            else:
+                within = value == baseline_value if "equal_to_arm" in bar else value <= baseline_value
+                verdict = "within bar" if within else "outside bar"
         elif minimum is None and maximum is None:
             verdict = "observed"
         elif ((minimum is not None and value < minimum)
@@ -418,20 +557,19 @@ def baseline_measurements(cell, summary, populations, contract, *, scripted_save
     return results
 
 
-def cell_report(root, cell, cases, conflicts, occupancy, contract, *, vault_at_target):
+def half_report(root, cell, cases, conflicts, occupancy, contract, start_overlay):
     reference = contract.references["served-write-load"]
     rate = reference["contended_saves_per_second"] if cell == "contended" else None
-    clients = reference["contended_clients"] if rate is not None else (2 if conflicts else 1)
-    ordinary_tools = contract.bar("ordinary-write-warm").operations
+    clients = reference["contended_clients"] if rate is not None else (2 if cell == "conflict" else 1)
     server = runtime._SERVERS[root.resolve()]
     fence_id = str(uuid.uuid4())
     occupancy.observed.clear()
-    rows, overlay, first, last, wal_frames, wal_unavailable = run_script(
-        root, server, cell, cases, conflicts, rate=rate, clients=clients, fence_id=fence_id,
+    rows, window, first, last, wal_frames, wal_unavailable = run_script(
+        root, server, cases, conflicts, rate=rate, clients=clients, fence_id=fence_id, start_overlay=start_overlay,
     )
     wall, cpu_before, _, before = first
     end, cpu_after, last_unix, end_metrics = last
-    began, committed, ready = overlay
+    overlay = overlay_report(*window(), wall, end) if window is not None else None
     observed = [record for logged, record in occupancy.observed.copy()
                 if wall < logged <= end and record["request_id"] != fence_id]
     by_request = defaultdict(list)
@@ -440,7 +578,6 @@ def cell_report(root, cell, cases, conflicts, occupancy, contract, *, vault_at_t
             by_request[record["request_id"]].append({key: record[key] for key in ("execution", "site", "elapsed_ms", "cpu_ms")})
     store_ms = sum(record["elapsed_ms"] for record in observed) if observed else None
     store_cpu_ms = sum(record["cpu_ms"] for record in observed) if observed else None
-    outcomes = Counter()
     for row in rows:
         takes = by_request[row.pop("request_id")]
         row["store_service_ms"] = sum(take["elapsed_ms"] for take in takes) if takes else None
@@ -459,12 +596,9 @@ def cell_report(root, cell, cases, conflicts, occupancy, contract, *, vault_at_t
             row["worker_after_leaf_status"] = "measurement missing"
         else:
             row["worker_after_leaf_status"] = "eligibility unknown"
-        if row["replied"] < began:
-            row["overlay_window"] = False
-        elif ready is not None:
-            row["overlay_window"] = row["started"] < ready
-        else:
-            row["overlay_window"] = True if row["started"] <= committed else None
+        row["overlay_window"] = overlay is not None and (
+            overlay["ready_ms"] is None or (row["started"] - wall) * 1000 < overlay["ready_ms"]
+        )
         row["dispatch_lag_ms"] = (row["dispatched"] - row["scheduled"]) * 1000
         row["client_queue_ms"] = (row["started"] - row["dispatched"]) * 1000
         row["scheduled_ack_ms"] = (row["replied"] - row["scheduled"]) * 1000
@@ -473,9 +607,38 @@ def cell_report(root, cell, cases, conflicts, occupancy, contract, *, vault_at_t
         row["outcome"] = row["code"] or (
             "committed" if row["committed"] is True else "not committed" if row["committed"] is False else "unknown"
         )
-        outcomes[row["outcome"]] += 1
+    return {
+        "pid": os.getpid(),
+        "samples": rows, "wall_seconds": end - wall, "process_cpu_seconds": cpu_after - cpu_before,
+        "scripted_saves": len(cases), "overlay_change": overlay,
+        "configured_saves_per_second": rate, "configured_clients": clients,
+        "store_occupancy_ms": store_ms, "store_cpu_ms": store_cpu_ms,
+        "wal_frames_at_half_end": wal_frames,
+        "wal_sample": {"source": "writer passive checkpoint at half end",
+                       "unix_seconds": last_unix if wal_frames is not None else None,
+                       "unavailable_reason": wal_unavailable},
+        **{name: counter_delta(before, end_metrics, f"exomem_{name}_total") for name in (
+            "store_publication_refused", "store_thread_corpus_builds", "store_thread_corpus_reconciles",
+        )},
+    }
+
+
+def arm_report(cell, halves, contract, *, stage, vault_at_target, baseline=None):
+    rows = [row for half in halves for row in half["samples"]]
+    final = halves[-1]
+    overlay = final["overlay_change"]
+    ordinary_tools = contract.bar("ordinary-write-warm").operations
+    reference = contract.references["served-write-load"]
+    rate = final["configured_saves_per_second"]
+    wal_frames = final["wal_frames_at_half_end"]
+    scripted_saves = sum(half["scripted_saves"] for half in halves)
+    wall_seconds = sum(half["wall_seconds"] for half in halves)
+    process_utilisation = sum(half["process_cpu_seconds"] for half in halves) / wall_seconds
+    occupancy = [half["store_occupancy_ms"] for half in halves]
+    store_ms = None if None in occupancy else sum(occupancy)
+    store_cpu = [half["store_cpu_ms"] for half in halves]
+    store_cpu_ms = None if None in store_cpu else sum(store_cpu)
     outside = [row for row in rows if row["overlay_window"] is False]
-    overlay_unknown = [row for row in rows if row["overlay_window"] is None]
     ordinary = [row for row in outside if row["tool"] in ordinary_tools]
     retries = [row for row in outside if row["code"] is not None or row["terminal_outcome_known"]]
     ordinary_ack = [row["ack_ms"] if row["terminal_outcome_known"] else None for row in ordinary]
@@ -484,11 +647,14 @@ def cell_report(root, cell, cases, conflicts, occupancy, contract, *, vault_at_t
     n_committed = sum(row["committed"] is True for row in rows)
     service = [row["store_service_ms"] for row in rows if row["store_service_ms"] is not None]
     mean = statistics.mean(service) if service else None
-    process_utilisation = (cpu_after - cpu_before) / (end - wall)
     cpu_bar = reference["measurements"]["process_cpu_per_wall_second"]
-    delta = {name: counter_delta(before, end_metrics, f"exomem_{name}_total") for name in (
-        "store_publication_refused", "store_thread_corpus_builds", "store_thread_corpus_reconciles",
-    )}
+    cut_replies = Counter(row["cut_reply"] for row in rows if row["cut_reply"] is not None)
+    filter_fallback = Counter(reason for row in tool_rows for reason in row["filter_fallback"])
+    advice_fallback = Counter(reason for row in tool_rows for reason in row["advice_fallback"])
+    advice_marked = [row for row in tool_rows if row["terminal_outcome_known"] and not row["cut_reply"]]
+    advice_unavailable = Counter(
+        row["advice_unavailable"] for row in advice_marked if row["advice_unavailable"] is not None
+    )
     coverage = {field: population(rows, field) for field in (
         "committed", "store_service_ms", "store_queue_wait_ms", "worker_cpu_ms", "scheduled_ack_ms",
     )}
@@ -509,11 +675,16 @@ def cell_report(root, cell, cases, conflicts, occupancy, contract, *, vault_at_t
         "ordinary_write_warm_p95_ms": {
             "measured_samples": sum(value is not None for value in ordinary_ack),
             "known_eligible_samples": len(ordinary),
-            "unknown_eligibility_samples": sum(row["tool"] in ordinary_tools for row in overlay_unknown),
+            "unknown_eligibility_samples": 0,
         },
         "retry_share_outside_overlay": {
             "measured_samples": len(retries), "known_eligible_samples": len(outside),
-            "unknown_eligibility_samples": len(overlay_unknown),
+            "unknown_eligibility_samples": 0,
+        },
+        "cut_replies": {
+            "measured_samples": sum(row["terminal_outcome_known"] for row in tool_rows),
+            "known_eligible_samples": len(tool_rows),
+            "unknown_eligibility_samples": 0,
         },
         "conflict_outcomes": {
             "measured_samples": sum(row["terminal_outcome_known"] for row in conflict_rows),
@@ -521,24 +692,20 @@ def cell_report(root, cell, cases, conflicts, occupancy, contract, *, vault_at_t
         },
     }
     report = {
-        "state": "measured", "arm": "baseline", "samples": rows, "outcomes": dict(outcomes),
-        "scripted_saves": len(cases), "measurement_coverage": coverage,
+        "state": "measured",
+        "outcomes": dict(Counter(row["outcome"] for row in rows)),
+        "scripted_saves": scripted_saves, "measurement_coverage": coverage,
         "call_span_summary": call_span_summary(rows),
         "call_span_scope": "Each span includes any nested work. Durations across span names can overlap.",
-        "after_leaf_scope": "Elapsed time from successful leaf return to reply, including the terminal filter on the store thread.",
-        "overlay_change": {"start_ms": (began - wall) * 1000, "commit_ms": (committed - wall) * 1000,
-                           "ready_ms": None if ready is None else (ready - wall) * 1000},
-        "wal_sample": {"source": "writer passive checkpoint at cell end",
-                       "unix_seconds": last_unix if wal_frames is not None else None,
-                       "unavailable_reason": wal_unavailable},
+        "after_leaf_scope": "Elapsed time from successful leaf return to reply, including the terminal filter.",
         "summary": {
-            "attempted": len(rows), "committed": n_committed, "wall_seconds": end - wall,
-            "configured_saves_per_second": rate, "configured_clients": clients,
+            "attempted": len(rows), "committed": n_committed, "wall_seconds": wall_seconds,
+            "configured_saves_per_second": rate, "configured_clients": final["configured_clients"],
             "process_cpu_per_wall_second": process_utilisation,
             "interpreter_saturated": process_utilisation > cpu_bar["max"] if rate is not None else None,
             "designed_interpreter_load": (cpu_bar["min"] <= process_utilisation <= cpu_bar["max"]
                                           if rate is not None else None),
-            "store_occupancy_per_wall_second": store_ms / ((end - wall) * 1000) if store_ms is not None else None,
+            "store_occupancy_per_wall_second": store_ms / (wall_seconds * 1000) if store_ms is not None else None,
             "store_occupancy_per_committed_save_ms": store_ms / n_committed if n_committed and store_ms is not None else None,
             "store_cpu_per_committed_save_ms": store_cpu_ms / n_committed if n_committed and store_cpu_ms is not None else None,
             "worker_cpu_per_committed_save_ms": sum(row["worker_cpu_ms"] for row in rows) / n_committed if n_committed else None,
@@ -552,23 +719,78 @@ def cell_report(root, cell, cases, conflicts, occupancy, contract, *, vault_at_t
             "ordinary_write_warm_p95_ms": p95(ordinary_ack),
             "retry_share_outside_overlay": sum(row["code"] in ACCEPTED_REFUSALS for row in retries) / len(retries) if retries else None,
             "outside_overlay_samples": len(outside),
-            "unknown_overlay_samples": len(overlay_unknown),
             "wal_frames_at_cell_end": wal_frames,
             "wal_frame_limit": runtime.CHECKPOINT_WAL_PAGES,
-            "publication_refusals": delta["store_publication_refused"],
-            "store_thread_corpus_builds": delta["store_thread_corpus_builds"],
-            "store_thread_corpus_reconciles": delta["store_thread_corpus_reconciles"],
-            "conflict_outcomes": {kind: sorted(row["outcome"] for row in rows if row["conflict"] == kind)
-                                  for kind in ("same_title", "same_page")} if conflicts else None,
-            "filter_fallback_by_reason": None, "advice_fallback_by_reason": None,
-            "advice_unavailable_by_reason": None, "cut_replies": None,
-            "cut_replies_by_reason": None, "whole_saves_by_reason": None,
+            "publication_refusals": sum(half["store_publication_refused"] for half in halves),
+            "store_thread_corpus_builds": sum(half["store_thread_corpus_builds"] for half in halves),
+            "store_thread_corpus_reconciles": sum(half["store_thread_corpus_reconciles"] for half in halves),
+            "conflict_outcomes": {kind: sorted(row["outcome"] for row in conflict_rows if row["conflict"] == kind)
+                                  for kind in CONFLICT_REFUSALS} if conflict_rows else None,
+            "filter_fallback_by_reason": {reason: count / len(tool_rows) for reason, count in filter_fallback.items()},
+            "advice_fallback_by_reason": (
+                {reason: count / len(tool_rows) for reason, count in advice_fallback.items()}
+                if stage == "S1" else None
+            ),
+            "advice_unavailable_by_reason": (
+                {reason: count / len(advice_marked) for reason, count in advice_unavailable.items()}
+                if stage == "S1" and advice_marked else None
+            ),
+            "advice_reply_unclassified": len(tool_rows) - len(advice_marked) if stage == "S1" else None,
+            "cut_replies": sum(cut_replies.values()),
+            "cut_replies_by_reason": {reason: count / len(tool_rows) for reason, count in cut_replies.items()},
+            "whole_saves_by_reason": None,
+            "overlay_window_ms": overlay["duration_ms"],
+            "overlay_window_state": overlay["state"],
         },
     }
     report["measurements"] = baseline_measurements(
-        cell, report["summary"], populations, contract, scripted_saves=len(cases), vault_at_target=vault_at_target,
+        cell, report["summary"], populations, contract, scripted_saves=scripted_saves,
+        vault_at_target=vault_at_target, stage=stage, baseline=baseline,
     )
     return report
+
+
+def test_paired_request_comparison_preserves_case_differences_and_missing_values():
+    halves = {
+        "A1": {"samples": [{"index": 0, "ack_ms": 8}, {"index": 1, "ack_ms": 10}]},
+        "B1": {"samples": [{"index": 0, "ack_ms": 5}, {"index": 1, "ack_ms": None}]},
+        "B2": {"samples": [{"index": 2, "ack_ms": 2}, {"index": 3, "ack_ms": 7}]},
+        "A2": {"samples": [{"index": 2, "ack_ms": 5}, {"index": 3, "ack_ms": None}]},
+    }
+    metrics = paired_request_comparison(halves)["metrics"]
+    ack = metrics["ack_ms"]
+    assert ack["case_differences"] == {0: -3, 2: -3}
+    assert ack["without_baseline_value"] == [3]
+    assert ack["without_s1_value"] == [1]
+    assert ack["mean_difference"] == -3 and ack["ci95"] == [-3, -3]
+    assert ack["verdict"] == "decrease"
+    assert metrics["worker_after_leaf_ms"]["ci95"] is None
+    halves["B2"]["samples"][0]["ack_ms"] = 8
+    assert paired_request_comparison(halves)["metrics"]["ack_ms"]["verdict"] == "no change"
+
+
+def test_s1_qualification_requires_every_bounded_measurement():
+    contract = load_contract()
+    reference = contract.references["served-write-load"]
+    cells = {
+        cell: {"arms": {"S1": {"measurements": {
+            metric: {"verdict": "within bar"} for metric in cell_measurements(reference, cell, "S1")
+        }}}}
+        for cell in reference["cells"]
+    }
+    measured = cells["contended"]["arms"]["S1"]["measurements"]
+    measured["advice_unavailable_by_reason"]["verdict"] = "unavailable"
+    assert s1_qualification(cells, contract)["state"] == "qualified"
+    del measured["store_queue_wait_p95_ms"]
+    qualification = s1_qualification(cells, contract)
+    assert qualification["state"] == "unverified"
+    assert qualification["unverified"] == [{"cell": "contended", "metric": "store_queue_wait_p95_ms",
+                                            "verdict": "unavailable"}]
+    measured["overlay_window_ms"]["verdict"] = "outside bar"
+    qualification = s1_qualification(cells, contract)
+    assert qualification["state"] == "not qualified"
+    assert qualification["outside_bar"] == [{"cell": "contended", "metric": "overlay_window_ms",
+                                             "verdict": "outside bar"}]
 
 
 def test_baseline_latency_bar_requires_a_complete_population():
@@ -623,21 +845,158 @@ def test_the_overlay_window_on_the_s1_arm_reads_against_its_own_limit():
         "wal_frame_limit": 1, "store_service_cv": None, "designed_interpreter_load": True,
     }
 
-    def verdict(window_ms):
+    def verdict(window_ms, state="ended"):
         return baseline_measurements(
-            "contended", summary | {metric: window_ms}, {}, contract,
+            "contended", summary | {metric: window_ms, "overlay_window_state": state}, {}, contract,
             scripted_saves=reference["saves_per_arm_min"], vault_at_target=True, stage="S1",
         )[metric]["verdict"]
 
     assert verdict(limit) == "within bar", "one window per cell must reach a verdict"
-    # The task 1.4 harness will record a window that never ends as the rest of its half,
-    # which is past this limit.
     assert verdict(limit + 1) == "outside bar"
+    window = overlay_report(11.0, 21.0, wall=10.0, end=20.0)
+    assert window["duration_ms"] == 9000
+    assert window["ready_ms"] is None
+    assert verdict(window["duration_ms"], window["state"]) == "outside bar"
+
+
+def prepare_seed(root, pages, links, saves):
+    stop_writer()
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(root, handle)
+        write.commit(writer, put(CLAIM, PAGES[CLAIM].encode()))
+        commit_linked(writer, pages, hub_links=links, link_cycle_pages=pages)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Seed compiled observation targets.",
+            puts=tuple(observation_page(index) for index in range(saves // 5)),
+        ))
+        project(writer, root)
+        derivation.drain(root, writer)
+    (root / DISK_REFRESH).parent.mkdir(exist_ok=True)
+    (count,), = store_rows(root, "SELECT COUNT(*) FROM collections")
+    assert count > 1
+    return count
+
+
+def warm_half(root, half, cell):
+    warm_case = Save("remember", "remember", remember(f"Survey warm-up {cell} {half[-1]}"))
+    deadline = time.monotonic() + WARM_TIMEOUT_SECONDS
+    derived(root, seconds=WARM_TIMEOUT_SECONDS)
+    while True:
+        try:
+            semantic_contract.warm_corpus_context(root)
+        except OpError as error:
+            if error.code not in ACCEPTED_REFUSALS:
+                raise
+            refusal = error.code
+        else:
+            now = time.perf_counter()
+            result = save(root, warm_case, -1, now, now, 0)
+            if result["committed"] is True:
+                break
+            refusal = result["code"]
+            assert refusal in ACCEPTED_REFUSALS, refusal
+        assert time.monotonic() < deadline, ("the save path never warmed", cell, half, refusal)
+        time.sleep(0.1)
+    derived(root, seconds=WARM_TIMEOUT_SECONDS)
+    semantic_contract.warm_corpus_context(root)
+
+
+def run_half(root, output, cell, half, saves, pages):
+    worker_writes = runtime.worker_writes_enabled()
+    assert worker_writes == (half[0] == "B")
+    script_cases = list(enumerate(script(cell, saves, pages)))
+    midpoint = len(script_cases) // 2
+    first = half[-1] == "1"
+    cases = script_cases[:midpoint] if first else script_cases[midpoint:]
+    for _, case in cases:
+        if case.operation == "file_owned_edit":
+            (root / case.arguments["path"]).write_text("# Lamp\n\nThe lamp burns.\n", encoding="utf-8")
+
+    logger = logging.getLogger(runtime.__name__)
+    occupancy = Occupancy()
+    logger.addHandler(occupancy)
+    logger.setLevel(logging.DEBUG)
+    contract = load_contract()
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        instrument_save_phases(monkeypatch, root)
+        with store_thread(root, startup_seconds=WARM_TIMEOUT_SECONDS, shutdown_seconds=120):
+            projections = projector.Projector(root)
+            projections.start()
+            try:
+                warm_half(root, half, cell)
+                conflicts = ()
+                if first and cell == "conflict":
+                    conflicts = tuple(
+                        tuple((saves + 2 * pair_index + position, case) for position, case in enumerate(pair))
+                        for pair_index, pair in enumerate(conflict_pairs(root))
+                    )
+                start_overlay = None if first else lambda: change_overlay(
+                    root, cell, monkeypatch, worker_writes=worker_writes,
+                )
+                report = half_report(root, cell, cases, conflicts, occupancy, contract, start_overlay)
+                pending = output.with_suffix(".writing")
+                pending.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+                pending.replace(output)
+                assert not store_rows(root, "SELECT 1 FROM store_pages WHERE path LIKE ? OR path LIKE ? LIMIT 1",
+                                      f"{DISK_EDIT}%", f"{DISK_REFRESH}%")
+                for row in report["samples"]:
+                    if row["operation"] == "file_owned_edit" and row["committed"] is True:
+                        path = root / script_cases[row["index"]][1].arguments["path"]
+                        assert "steadily" in path.read_text(encoding="utf-8"), row["index"]
+            finally:
+                projections.stop()
+
+
+def measure_half(root, state, arm_dir, vault_id, cell, half, saves, pages, timeout):
+    output = arm_dir / f"{half}.json"
+    # The placement manifest and single-host custody bind the resolved vault path.
+    # Rotate the two independent copies through that path only while the process is stopped.
+    (arm_dir / "vault").rename(root)
+    (arm_dir / "state").rename(state)
+    try:
+        process = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), str(root), str(output), cell, half, str(saves), str(pages)],
+            env=drill_subprocess_env() | {
+                "EXOMEM_STORE_WRITE_WORKER": "1" if half[0] == "B" else "0",
+                "EXOMEM_WRITER_LEASE_VAULT_ID": vault_id,
+                "EXOMEM_WRITER_LEASE_STATE_DIR": str(arm_dir / "lease"),
+            },
+            timeout=timeout, check=False,
+        )
+        returncode = process.returncode
+    except subprocess.TimeoutExpired:
+        returncode = None
+    finally:
+        root.rename(arm_dir / "vault")
+        state.rename(arm_dir / "state")
+    report = json.loads(output.read_text(encoding="utf-8")) if output.exists() else None
+    return report, returncode
+
+
+def check_paired_cases(cell, halves, saves):
+    indices = []
+    for arm in ARMS:
+        rows = [row for half in HALVES if half[0] == arm for row in halves[half]["samples"]]
+        indices.append({row["index"]: (row["operation"], row["conflict"]) for row in rows})
+        assert len(indices[-1]) == len(rows) and set(range(saves)) <= indices[-1].keys(), (cell, arm)
+        assert any(row["records_routing_calls"] for row in rows), (cell, arm)
+        assert any(row["worker_after_leaf_ms"] is not None for row in rows), (cell, arm)
+        for operation in ("observe", "remember", "edit", "refresh", "file_owned_edit"):
+            assert any(row["operation"] == operation and row["committed"] is True and row["store_takes"]
+                       for row in rows), (cell, arm, operation)
+        for conflict, expected in CONFLICT_REFUSALS.items() if cell == "conflict" else ():
+            pair = [row for row in rows if row["conflict"] == conflict]
+            assert sum(row["committed"] is True for row in pair) == 1, (arm, conflict, pair)
+            assert sum(row["committed"] is False for row in pair) == 1, (arm, conflict, pair)
+            refusals = [row["code"] for row in pair if row["code"]]
+            assert len(refusals) == 1 and refusals[0] in expected, (arm, conflict, refusals)
+    assert indices[0] == indices[1], cell
+    return sorted(indices[0])
 
 
 @pytest.mark.skipif(not REPORT, reason="Explicit load drill")
 @pytest.mark.timeout(int(os.environ.get("EXOMEM_SERVED_WRITE_DRILL_TIMEOUT_SECONDS", "5400")))
-def test_served_write_load(stored, monkeypatch):  # noqa: F811
+def test_served_write_load(stored, tmp_path, monkeypatch, coordinator_url):  # noqa: F811
     monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
     monkeypatch.delenv("EXOMEM_DISABLE_METRICS", raising=False)
     contract = load_contract()
@@ -649,85 +1008,71 @@ def test_served_write_load(stored, monkeypatch):  # noqa: F811
     assert pages > 0 and links > 0 and saves >= 5 and saves % 5 == 0
     vault_at_target = pages >= target["pages_min"] and links >= target["hub_links_min"]
     report = {
-        "schema_version": 2, "pages": pages, "hub_links": links, "host": host_identity(),
+        "schema_version": 3, "pages": pages, "hub_links": links, "host": host_identity(),
         "units_per_page": int(os.environ.get("EXOMEM_ADMISSION_DRILL_UNITS", "0")),
         "target_reached": vault_at_target and saves >= reference["saves_per_arm_min"],
-        "cells": {},
+        "half_order": HALVES,
+        "state": "partial", "cells": {},
     }
     if os.environ.get("GITHUB_ACTIONS") == "true":
         report["runner"] = {key.lower(): os.environ.get(key) for key in (
             "RUNNER_NAME", "RUNNER_OS", "RUNNER_ARCH", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA",
         )}
     report_path = Path(REPORT)
-    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
-        writer = CollectionWriter(stored, handle)
-        write.commit(writer, put(CLAIM, PAGES[CLAIM].encode()))
-        commit_linked(writer, pages, hub_links=links, link_cycle_pages=pages)
-        write.commit(writer, write.StoreChange(
-            write.Origin.GOVERNED, "Seed compiled observation targets.",
-            puts=tuple(observation_page(index) for index in range(saves // 5)),
-        ))
-        project(writer, stored)
-    report["seeded_collections"] = store_rows(stored, "SELECT COUNT(*) FROM collections")[0][0]
-    assert report["seeded_collections"] > 1
-    (stored / DISK_REFRESH).parent.mkdir(exist_ok=True)
-    logger = logging.getLogger(runtime.__name__)
-    level = logger.level
-    occupancy = Occupancy()
-    logger.addHandler(occupancy)
-    logger.setLevel(logging.DEBUG)
-    instrument_save_phases(monkeypatch, stored)
+    report["qualification"] = s1_qualification(report["cells"], contract)
+    report["seeded_collections"] = prepare_seed(stored, pages, links, saves)
+    report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    state = state_paths.state_store_root()
+    seed_config = LeaseConfig.from_env()
+    assert seed_config.url == coordinator_url
+    seed_fence = LeaseCoordinatorClient(seed_config).collection_store_fence()
+    assert seed_fence.enrolled
+    seed = tmp_path / "served-seed"
+    seed.mkdir()
+    stored.rename(seed / "vault")
+    state.rename(seed / "state")
     try:
-        with store_thread(stored):
-            projections = projector.Projector(stored)
-            projections.start()
-            try:
-                for cell in reference["cells"]:
-                    cases = list(script(cell, saves, pages))
-                    for case in cases:
-                        if case.operation == "file_owned_edit":
-                            (stored / case.arguments["path"]).write_text("# Lamp\n\nThe lamp burns.\n", encoding="utf-8")
-                    call(stored, "remember", **remember(f"Survey warm-up {cell}"))
-                    derived(stored)
-                    conflicts = conflict_pairs(stored) if cell == "conflict" else ()
-                    report["cells"][cell] = cell_report(
-                        stored, cell, cases, conflicts, occupancy, contract, vault_at_target=vault_at_target,
-                    )
-                    report_path.write_text(json.dumps(report, indent=2) + "\n")
-                    assert not store_rows(stored, "SELECT 1 FROM store_pages WHERE path LIKE ? OR path LIKE ? LIMIT 1",
-                                          f"{DISK_EDIT}%", f"{DISK_REFRESH}%")
-                    assert any("steadily" in path.read_text(encoding="utf-8") for path in
-                               stored.glob(f"{DISK_EDIT} {cell} *.md")), cell
-                    if cell != "conflict":
-                        deadline = time.monotonic() + 1800
-                        while True:
-                            with closing(connection.open_reader(connection.store_path(stored))) as reader:
-                                if rederive.read(reader).state == rederive.CURRENT:
-                                    break
-                            assert time.monotonic() < deadline, "the overlay registry did not settle"
-                            time.sleep(1)
-            finally:
-                projections.stop()
+        for cell in reference["cells"]:
+            cell_dir = tmp_path / cell
+            vault_ids = {}
+            for arm in ARMS:
+                shutil.copytree(seed, cell_dir / arm)
+                vault_ids[arm] = f"served-write-drill-{cell}-{arm}"
+                operator = LeaseCoordinatorClient(replace(seed_config, vault_id=vault_ids[arm], token=OPERATOR_SECRET))
+                fence = operator.transition_collection_store_fence(expected_generation=0, store_id=seed_fence.store_id)
+                assert fence.generation == seed_fence.generation
+            halves = {}
+            cell_report = report["cells"][cell] = {"state": "partial", "halves": halves, "process_exits": {}}
+            for half in HALVES:
+                data, returncode = measure_half(
+                    stored, state, cell_dir / half[0], vault_ids[half[0]], cell, half, saves, pages, timeout=3600,
+                )
+                if data is not None:
+                    halves[half] = data
+                cell_report["process_exits"][half] = "timed out" if returncode is None else returncode
+                report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+                assert returncode == 0 and data is not None, (cell, half, returncode)
+            cell_report["paired_case_indices"] = check_paired_cases(cell, halves, saves)
+            arms = {}
+            for arm, name in ARMS.items():
+                arms[name] = arm_report(
+                    cell, [halves[half] for half in HALVES if half[0] == arm], contract,
+                    stage=name, vault_at_target=vault_at_target,
+                    baseline=arms["baseline"]["measurements"] if arm == "B" else None,
+                )
+            cell_report.update(state="measured", arms=arms, comparison=paired_request_comparison(halves))
+            report["qualification"] = s1_qualification(report["cells"], contract)
+            report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            shutil.rmtree(cell_dir)
     finally:
-        logger.removeHandler(occupancy)
-        logger.setLevel(level)
-
-    for cell in report["cells"].values():
-        samples = cell["samples"]
-        assert len(samples) >= saves
-        assert cell["measurement_coverage"]["records_routing_calls"]["measured_samples"] > 0
-        assert cell["measurement_coverage"]["worker_after_leaf_ms"]["measured_samples"] > 0
-        assert "store_thread.preflight" in cell["call_span_summary"]
-        assert "store_thread.store_commit" in cell["call_span_summary"]
-        for operation in ("observe", "remember", "edit", "refresh", "file_owned_edit"):
-            assert any(row["operation"] == operation and row["committed"] is True and row["store_takes"]
-                       for row in samples), (operation, cell["outcomes"])
-    rows = report["cells"]["conflict"]["samples"]
-    for conflict, expected in CONFLICT_REFUSALS.items():
-        pair = [row for row in rows if row["conflict"] == conflict]
-        assert sum(row["committed"] is True for row in pair) == 1, (conflict, [row["code"] for row in pair])
-        assert sum(row["committed"] is False for row in pair) == 1, conflict
-        refusals = [row["code"] for row in pair if row["code"]]
-        assert len(refusals) == 1 and refusals[0] in expected, (conflict, refusals)
+        (seed / "vault").rename(stored)
+        (seed / "state").rename(state)
+    report["state"] = "measured"
+    report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     if os.environ.get("EXOMEM_SERVED_WRITE_DRILL_REQUIRE_TARGET"):
         assert report["target_reached"], "the generated vault or the sample count missed the drill target"
+
+
+if __name__ == "__main__":
+    root, output, cell, half, saves, pages = sys.argv[1:]
+    run_half(Path(root), Path(output), cell, half, int(saves), int(pages))
