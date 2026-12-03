@@ -963,6 +963,7 @@ def release_dispatch(head_branch: str, head_sha: str, repository: str = "example
     return {
         "path": ".github/workflows/release-please.yml",
         "event": "workflow_dispatch",
+        "conclusion": "success",
         "head_branch": head_branch,
         "head_sha": head_sha,
         "head_repository": {"full_name": repository},
@@ -989,6 +990,35 @@ def test_a_branch_named_like_a_release_tag_cannot_seed_the_build_cache(monkeypat
     }
 
     assert recovery.build_cache_run("av-lgpl-cache-arm64", "99", responses.__getitem__) == "20"
+
+
+@pytest.mark.parametrize(
+    ("producer_ids", "expected"),
+    [((30, 20), "20"), ((30,), None)],
+    ids=["use-older-success", "build-without-cache"],
+)
+def test_failed_release_run_cannot_seed_the_build_cache(monkeypatch, producer_ids, expected) -> None:
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example-org/example")
+    failed_commit = "b" * 40
+    failed_producer = release_dispatch("v1.2.0", failed_commit) | {"conclusion": "failure"}
+    responses = {
+        "repos/example-org/example/actions/artifacts?name=av-lgpl-cache-arm64&per_page=30": {
+            "artifacts": [
+                {"expired": False, "workflow_run": {"id": producer_id}}
+                for producer_id in producer_ids
+            ]
+        },
+        "repos/example-org/example/actions/runs/30": failed_producer,
+        "repos/example-org/example/actions/runs/20": release_dispatch("v1.1.0", BUILD_CACHE_COMMIT),
+        "repos/example-org/example/git/ref/tags/v1.2.0": {
+            "object": {"type": "commit", "sha": failed_commit}
+        },
+        "repos/example-org/example/git/ref/tags/v1.1.0": {
+            "object": {"type": "commit", "sha": BUILD_CACHE_COMMIT}
+        },
+    }
+
+    assert recovery.build_cache_run("av-lgpl-cache-arm64", "99", responses.__getitem__) == expected
 
 
 def test_a_run_on_a_tag_that_is_not_a_release_tag_cannot_seed_the_build_cache(monkeypatch) -> None:

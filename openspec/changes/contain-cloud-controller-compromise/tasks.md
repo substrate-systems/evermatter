@@ -29,7 +29,7 @@
 
 ## 5. Enforcement
 
-- [ ] 5.1 Switch the proof, grant and destination checks to refuse, after a release with no would-be refusals from legitimate traffic. Before the switch, give the cell a current-plus-next verifying key set (or dual signing at the gateway), so that a key rotation does not refuse legitimate traffic. Also before the switch, give the gateway its signing key, and every cell the proof key, whenever the gateway is enabled, not only under artifact transport or an upload list. Move the in-cell rehearsal probes and `scripts/passage_evidence_latency.py` to a path that carries a valid proof (design, "Task 2.3"). Restore enforcement also needs task 3.5. The repository check of 4.1 never enforces: task 6.1's derivation replaces it cell by cell, and task 6.2 ends it.
+- [ ] 5.1 Switch the proof, grant and destination checks to refuse after a release with no would-be refusals from legitimate traffic. Verify each target cell and its callers as D1 step 2 specifies. Before the switch, give the cell a current-plus-next verifying key set (or dual signing at the gateway), so that a key rotation does not refuse legitimate traffic. Also before the switch, give the gateway its signing key and every cell the proof key whenever the gateway is enabled. Move the in-cell rehearsal probes, `scripts/passage_evidence_latency.py` and `scripts/cell_memory_profile.py` to paths that carry a valid proof (design, "Task 2.3"). Restore enforcement also needs task 3.5. The repository check of 4.1 never enforces: task 6.1's derivation replaces it cell by cell, and task 6.2 ends it.
 
 ## 6. Backup custody
 
@@ -40,7 +40,7 @@
 
 ## 7. Retirements and alerts
 
-- [ ] 7.1 After task 5.1, after a release whose logs show no bearer-only request, and once every cell runs the image of task 3.4: retire the bearer key from the gateway, `cellctl` and the chart, and remove the cell's fallback from the proof key to the upload key. Drop the bearer from the cell manifest spec, the scratch restore, `scripts/cell_memory_profile.py` and the import-guidance benchmark worker, and the fleet key from the rehearsal platform (design, "Task 2.3").
+- [ ] 7.1 After task 5.1, confirm a release of credential logs that covers every cell and shows no bearer-only requests. Verify every cell runs an image that supports task 3.4. Retire the bearer key from the gateway, `cellctl` and the chart. Remove the cell's fallback from the proof key to the upload key. Drop the bearer from the cell manifest spec, the scratch restore, `scripts/cell_memory_profile.py` and the import-guidance benchmark worker. Drop the fleet key from the rehearsal platform (design, "Task 2.3").
 - [ ] 7.2 Add the attack-signal evaluator to the access record pipeline, once `make-cloud-cells-operator-resistant` task 2 is in force.
 
 ## 8. Egress (later phase)

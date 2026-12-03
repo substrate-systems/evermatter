@@ -502,7 +502,12 @@ def _membership_sets(root: Path, path: str, compiled: policy.Policy,
             operation = writer._operation
             if who != operation.who:
                 raise BoundaryUnavailable()
-            targets = operation.projection_subjects(path)
+            try:
+                targets = operation.projection_subjects(path)
+            except collections.CollectionError:
+                # The store refuses an owned path that it cannot release to this caller, such as a
+                # summary withheld from it. No subject is admitted, as `projection_decision` holds.
+                return ()
             if targets is not None:
                 return tuple(membership.evaluate_metadata(target.basis.subject, compiled) for target in targets)
     if path.lower().endswith(".md") and artifact_copy is None:

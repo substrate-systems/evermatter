@@ -1,7 +1,7 @@
 # multimodal-job-runtime Specification
 
 ## Purpose
-Define how multimodal extraction runs: capabilities are on by default without startup model residency, every operation is a durable idempotent job in a rebuildable SQLite ledger, and heavy work runs in one serialized disposable worker per vault. Job status is observable without loading heavy models, and captioning and diarization stay opt-in.
+Define how multimodal extraction runs. Capabilities are on by default without loading models at startup. A rebuildable SQLite ledger records each durable, idempotent job. One disposable worker per vault runs heavy work in sequence. Job status is available without loading models.
 
 ## Requirements
 

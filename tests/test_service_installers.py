@@ -1516,7 +1516,8 @@ def _managed_install(tmp_path: Path, operator: str) -> tuple[dict[str, str], Pat
             {
                 "ok": True,
                 "phase": "recovery-required",
-                "pending": {"phase": "failed", "failed_step": "migrating"},
+                "worker_pid": 0,
+                "pending": {"phase": "failed", "failed_step": "migrating", "owned_exit_proven": True},
                 "last_transition": {"transition": "t1", "ok": False, "error": "upgrade failed after shutdown"},
             },
             "the old worker is stopped after the migrating step failed; fix the cause, "

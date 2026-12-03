@@ -34,6 +34,7 @@ Send = Callable[[ASGIMessage], Awaitable[None]]
 logger = logging.getLogger("exomem.access")
 
 _REQUEST_ID_HEADER = b"x-exomem-request-id"
+ACCESS_REQUEST_ID_SCOPE_KEY = "exomem.access_request_id"
 _SESSION_ID_HEADER = b"mcp-session-id"
 _CF_RAY_HEADER = b"cf-ray"
 _HOST_HEADER = b"host"
@@ -104,6 +105,7 @@ class AccessLogMiddleware:
             request_id = str(uuid.uuid4())
             headers = [*headers, (_REQUEST_ID_HEADER, request_id.encode("latin-1"))]
             scope = {**scope, "headers": headers}
+        scope[ACCESS_REQUEST_ID_SCOPE_KEY] = request_id
 
         method = str(scope.get("method") or "")
         path = str(scope.get("path") or "")

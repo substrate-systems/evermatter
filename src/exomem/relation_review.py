@@ -49,6 +49,8 @@ _MAX_RAW_TARGET = 1_024
 MAX_DRAFT_TOKEN_ENCODED_BYTES = 16_384
 _LIFECYCLE_SCHEMA_VERSION = 1
 _LIFECYCLE_CONTRACT_VERSION = 1
+# A history census never keeps the writer, a worker or its WAL snapshot through an unbounded walk.
+_LIFECYCLE_CENSUS_SECONDS = 2.0
 _LIFECYCLE_MAX_DECISIONS = 256
 _LIFECYCLE_MAX_RESIDUE = 3
 _LIFECYCLE_MAX_DIRECTORY_ENTRIES = (
@@ -1207,46 +1209,91 @@ def _lifecycle_slot_names(
     return tuple(names)
 
 
+@contextmanager
+def stored_history_allowance():
+    from . import request_budget
+
+    budget = request_budget.RequestBudget(seconds=_LIFECYCLE_CENSUS_SECONDS)
+    with request_budget.checking(request_budget.ReadCheckpoint(budget, bound_store_reads=True)):
+        yield
+
+
 def _stored_slot_names(
     view: Any, relative: str, admission: Callable[[str], bool] | None
-) -> tuple[tuple[str, ...], bool]:
-    """The slot names of the pages stored directly below one lifecycle directory, checked as its
-    files are, and whether it holds any page at all, residue included.
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Enumerate and classify only the caller's admitted history."""
+    from . import request_budget
 
-    A stored page has no file to check; a folder below the directory is no slot.
-    """
     raw_names: list[str] = []
     for child in view.children(relative):
+        request_budget.checkpoint()
+        if admission is not None and not admission(f"{relative}/{child.name}"):
+            continue
         if child.is_dir:
             raise RelationReviewError("RELATION_REVIEW_UNSAFE_FILE", "review artifact is unsafe")
-        _require_artifact_admission(admission, f"{relative}/{child.name}")
         raw_names.append(child.name)
         if len(raw_names) > _LIFECYCLE_MAX_DIRECTORY_ENTRIES:
             raise RelationReviewError(
                 "RELATION_REVIEW_DIRECTORY_LIMIT",
                 "lifecycle directory exceeds its bounded entry limit",
             )
-    return _lifecycle_slot_names(raw_names), bool(raw_names)
+    return _lifecycle_slot_names(raw_names), tuple(raw_names)
+
+
+@dataclass(frozen=True, slots=True)
+class _StoredLifecycleCensus(vault.DirectoryCensusGuard):
+    admitted_names: tuple[str, ...] = ()
 
 
 def _stored_lifecycle_census(
-    root: Path, relative: str, admission: Callable[[str], bool] | None
+    root: Path, relative: str, admission: Callable[[str], bool] | None, *, join_request: bool = True,
 ) -> tuple[tuple[str, ...], vault.DirectoryCensusGuard] | None:
     """The slot names and the census of a lifecycle directory that a store-mode vault serves, read
     from the store; None when the store does not serve it, and the caller reads the disk.
 
     The review folder is store-owned, so its files only project the store and trail a commit: a slot
     that a write just committed is listed at once, and one that was only deleted from the store is not.
+    A write runs this census on the writer, so it is timed and kept within its allowance; past the
+    allowance the write refuses, and its retry counts again.
     """
+    from . import request_budget
     from .vault_store import read
+    from .vocabulary_auxiliaries import PrimaryAdmission
 
     if not read.serves(root, f"{relative}/prepared.json"):
         return None
-    with read.snapshot(root) as view:
-        names, held = _stored_slot_names(view, relative, admission)
-    return names, vault.DirectoryCensusGuard.of_stored(
-        relative, held=held, max_entries=_LIFECYCLE_MAX_DIRECTORY_ENTRIES
+    try:
+        with (
+            call_spans.span("relation_review.lifecycle_census"),
+            stored_history_allowance(),
+            read.snapshot(root, join_request=join_request) as view,
+        ):
+            if isinstance(admission, PrimaryAdmission):
+                with read.pinned(root, view):
+                    admission = admission.prepare()
+            names, admitted = _stored_slot_names(view, relative, admission)
+    except request_budget.ReadBudgetExhausted:
+        raise RelationReviewError(
+            "STALE_SEMANTIC_WRITE",
+            "lifecycle history could not be checked in time; retry the write",
+        ) from None
+    census = _StoredLifecycleCensus.of_stored(
+        relative, held=bool(admitted), max_entries=_LIFECYCLE_MAX_DIRECTORY_ENTRIES
     )
+    return names, replace(census, admitted_names=admitted)
+
+
+def _recheck_stored_lifecycle_census(
+    root: Path, census: vault.PathGuard | vault.DirectoryCensusGuard, admission: Callable[[str], bool],
+) -> None:
+    if not isinstance(census, _StoredLifecycleCensus):
+        return
+    try:
+        refreshed = _stored_lifecycle_census(root, census.target, admission, join_request=False)
+    except RelationReviewError as error:
+        raise vault.PathGuardError("PATH_GUARD_CHANGED", "lifecycle directory census changed") from error
+    if refreshed is None or refreshed[1] != census:
+        raise vault.PathGuardError("PATH_GUARD_CHANGED", "lifecycle directory census changed")
 
 
 def _parse_lifecycle_json(raw: bytes) -> dict[str, Any]:
@@ -1415,7 +1462,7 @@ def _load_lifecycle_decision_bound(
     if stored is not None:
         raw, guard = stored
         if raw is None:
-            return None, None
+            return None, guard
         return (
             _parse_lifecycle_decision(raw, page_identity=identity, after_fingerprint=fingerprint),
             guard,
@@ -1553,7 +1600,7 @@ def _stored_lifecycle_identities(root: Path) -> tuple[str, ...] | None:
                     "RELATION_REVIEW_DIRECTORY_UNSAFE",
                     "lifecycle identity directory is unsafe",
                 )
-            names, _held = _stored_slot_names(view, f"{folder}/{identity}", None)
+            names, _ = _stored_slot_names(view, f"{folder}/{identity}", None)
             if "prepared.json" in names:
                 identities.append(identity)
     return tuple(identities)
@@ -2587,13 +2634,11 @@ def _cleanup_stale_slots_in_store(
     return [], raced + [LifecyclePreparedIssue(code, item.prepared.page_identity) for item in ready]
 
 
-def _ensure_lifecycle_decision_capacity(
-    root: Path, page_identity: str, *, admission: Callable[[str], bool] | None = None,
-) -> None:
-    inspected = _inspect_lifecycle_identity(root, page_identity, admission=admission)
-    _, names, census = inspected
-    if not census.exists:
-        return
+def _plan_lifecycle_decision_install(
+    root: Path, decision: LifecycleDecision, names: tuple[str, ...],
+    *, admission: Callable[[str], bool] | None = None,
+) -> vault.PlannedWrite:
+    _require_artifact_admission(admission, decision.reference)
     count = sum(name != "prepared.json" for name in names)
     if count >= _LIFECYCLE_MAX_DECISIONS:
         raise RelationReviewError(
@@ -2601,14 +2646,6 @@ def _ensure_lifecycle_decision_capacity(
             "lifecycle review history already contains 256 decisions; clean it up "
             "through governed review tooling",
         )
-
-
-def _plan_lifecycle_decision_install(
-    root: Path, decision: LifecycleDecision,
-    *, admission: Callable[[str], bool] | None = None,
-) -> vault.PlannedWrite:
-    _require_artifact_admission(admission, decision.reference)
-    _ensure_lifecycle_decision_capacity(root, decision.page_identity, admission=admission)
     decision_path = lifecycle_decision_path(
         root, decision.page_identity, decision.after_fingerprint
     )
@@ -2845,7 +2882,7 @@ def plan_lifecycle_transition(
     _require_artifact_admission(admission, prepared.reference)
     if decision is not None:
         _require_artifact_admission(admission, decision.reference)
-    _, _, identity_guard = _inspect_lifecycle_identity(root, prepared.page_identity, admission=admission)
+    _, names, identity_guard = _inspect_lifecycle_identity(root, prepared.page_identity, admission=admission)
     read_guards: list[vault.PathGuard | vault.DirectoryCensusGuard] = [
         identity_guard
     ]
@@ -2935,7 +2972,9 @@ def plan_lifecycle_transition(
                 "new transition does not bind the current primary",
             )
         if decision is not None and existing_decision is None:
-            writes.append(_plan_lifecycle_decision_install(root, decision, admission=admission))
+            writes.append(_plan_lifecycle_decision_install(
+                root, decision, names, admission=admission,
+            ))
         writes.append(
             vault.PlannedWrite(
                 prepared_path,
@@ -2957,7 +2996,9 @@ def plan_lifecycle_transition(
             "next transition does not bind the committed primary",
         )
     if decision is not None and existing_decision is None:
-        writes.append(_plan_lifecycle_decision_install(root, decision, admission=admission))
+        writes.append(_plan_lifecycle_decision_install(
+            root, decision, names, admission=admission,
+        ))
     writes.append(
         vault.PlannedWrite(
             prepared_path,
@@ -3463,6 +3504,28 @@ def load_lifecycle_decision_at(
         return None
     fingerprint = reference.rsplit("/", 1)[-1].removesuffix(".json")
     return load_lifecycle_decision(vault_root, page_identity, fingerprint, admission=admission)
+
+
+def bound_decision_for_carry(
+    root: Path, identity: str, fingerprint: str, carried_from: str | None,
+    *, admission: Callable[[str], bool],
+) -> tuple[LifecycleDecision | None, tuple[vault.PathGuard, ...]]:
+    """Keep the active review and its exact guards, even if its slot was removed by reconcile."""
+    decision, exact = _load_lifecycle_decision_bound(root, identity, fingerprint, admission=admission)
+    if exact is None:
+        target = lifecycle_decision_path(root, identity, fingerprint).relative_to(root).as_posix()
+        exact = vault.PathGuard.capture(root, target, leaf_policy="absent")
+    if decision is not None or carried_from is None:
+        return decision, (exact,)
+
+    _validate_lifecycle_reference(carried_from, page_identity=identity)
+    prior_fingerprint = carried_from.rsplit("/", 1)[-1].removesuffix(".json")
+    decision, prior = _load_lifecycle_decision_bound(root, identity, prior_fingerprint, admission=admission)
+    if decision is None or prior is None:
+        raise RelationReviewError(
+            "LIFECYCLE_TRANSITION_DECISION_MISMATCH", "the carried lifecycle review no longer exists",
+        )
+    return decision, (exact, prior)
 
 
 def _carried_decision(

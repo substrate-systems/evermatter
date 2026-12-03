@@ -265,22 +265,28 @@ class StoreSnapshot:
 
         A page that a commit stored counts at once, whether or not the projector has written its
         file, so a collision check reads the store and not the projection. ``dir_rel`` is the
-        folder's vault-relative path, or "" for the vault root. The scan runs on the primary key and
-        jumps from one child to the next, so a folder's own pages are not visited.
+        folder's vault-relative path, or "" for the vault root. Fetch bounded batches of keys and
+        skip the rest of each child folder before issuing the next query.
         """
+        from .. import request_budget
+
         prefix = f"{dir_rel}/" if dir_rel else ""
         lower = prefix
         while True:
-            row = self.connection.execute(
-                "SELECT path FROM store_pages WHERE path >= ? AND path < ? ORDER BY path LIMIT 1",
-                (lower, prefix + AFTER),
-            ).fetchone()
-            if row is None:
+            request_budget.checkpoint()
+            rows = self.connection.execute(
+                "SELECT path FROM store_pages WHERE path >= ? AND path < ? ORDER BY path LIMIT ?",
+                (lower, prefix + AFTER, KEYS_PER_QUERY),
+            ).fetchall()
+            for (path,) in rows:
+                if path < lower:
+                    continue
+                name, slash, _ = path[len(prefix):].partition("/")
+                yield Child(name, is_dir=bool(slash))
+                # "0" is the code point after "/", so every path below "name/" sorts before it.
+                lower = prefix + name + ("0" if slash else "\x00")
+            if len(rows) < KEYS_PER_QUERY:
                 return
-            name, slash, _ = row[0][len(prefix) :].partition("/")
-            yield Child(name, is_dir=bool(slash))
-            # "0" is the code point after "/", so every path below "name/" sorts before it.
-            lower = prefix + name + ("0" if slash else "\x00")
 
     def held_pages(self, rels: Iterable[str]) -> frozenset[str]:
         """The paths in ``rels`` that the store holds a page at, read in a few queries."""

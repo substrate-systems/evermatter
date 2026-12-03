@@ -9,7 +9,9 @@ current.
 
 from __future__ import annotations
 
+import sqlite3
 import threading
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -138,6 +140,24 @@ def test_a_page_joins_a_topic_only_by_the_declarations_the_spec_names(vault: Pat
     }
     assert dict(joined.unresolved_project_domains) == {"fleet-ops": ("no-such-domain",)}
     assert topics["fleet-notes"] == ("fleet",)
+
+
+def test_an_existing_catalogue_rederives_the_profile_of_its_collections(vault: Path) -> None:
+    _seed(vault)
+    planning_path = _seed_planning(vault)
+    catalogue = _built(vault)
+    catalogue.close()
+    with closing(sqlite3.connect(catalogue.path)) as conn, conn:
+        conn.execute("ALTER TABLE entries DROP COLUMN collection_profile")
+        # Older entry digests predate the profile field as well.
+        conn.execute("UPDATE entries SET entry_digest = 'previous format' WHERE path = ?", (planning_path,))
+
+    with closing(cc.ContextCatalogue(vault)) as upgraded:
+        assert planning_path in upgraded.pending()
+        upgraded.update([])
+        collection, = upgraded.entries_by_id([planning_path])
+        assert planning_path not in upgraded.pending()
+        assert collection.collection_profile == "planning"
 
 
 def test_an_incremental_update_equals_a_fresh_build_after_every_kind_of_edit(vault: Path, tmp_path: Path) -> None:

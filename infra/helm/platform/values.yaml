@@ -359,6 +359,8 @@ lockExtender:
   runAt: "03:30"
   # The updates in flight at once.
   parallelism: 8
+  # Qualify the provider's delimiter listing before selecting parallel prefixes.
+  parallelListing: false
   resources:
     requests: {cpu: 20m, memory: 64Mi}
     limits: {cpu: 200m, memory: 192Mi}

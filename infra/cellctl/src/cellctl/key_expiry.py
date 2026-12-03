@@ -37,6 +37,27 @@ class _Source:
     seconds: int
 
 
+def backup_expiry(inventory: list, *, last_live_key: datetime, legacy_store: bool,
+                  hidden_at: datetime | None) -> datetime | None:
+    """Forecast the cell's backup window from its own retained source."""
+    if legacy_store:
+        return None
+    object_entries = [
+        entry for entry in inventory if isinstance(entry, dict) and entry.get("kind") == OBJECT_VERSIONS
+    ]
+    if len(object_entries) != 1 or (source := _read(object_entries[0], last_live_key)) is None:
+        return None
+    try:
+        return _window_end(source, last_live_key, hidden_at)
+    except OverflowError:
+        return None
+
+
+def _window_end(source: _Source, last_live_key: datetime, hidden_at: datetime | None) -> datetime | None:
+    start = hidden_at if source.starts == OBSERVED_HIDE else last_live_key
+    return start + timedelta(seconds=source.seconds) if start is not None else None
+
+
 def retained_inventory(sources: list, last_live_key: datetime, max_age_seconds: int | None) -> list:
     """What the deletion record retains: each deployed source as configured, plus `stale: true` on one whose
     observation was older than the maximum age at the last live key. The age is checked here once, and the
@@ -74,16 +95,13 @@ def key_expiry(inventory: list, *, last_live_key: datetime, legacy_store: bool,
             if source is None or source.kind in sources:
                 return None
             sources[source.kind] = source
-            if source.starts == LAST_LIVE_KEY:
-                ends.append(last_live_key + timedelta(seconds=source.seconds))
+            if (end := _window_end(source, last_live_key, hidden_at)) is not None:
+                ends.append(end)
         own = sources.get(OBJECT_VERSIONS)
         if own is None or not {CONTROL_DATABASE, CLUSTER_DATASTORE} <= sources.keys():
             return None
-        if own.starts == OBSERVED_HIDE:
-            if hidden_at is not None:
-                ends.append(hidden_at + timedelta(seconds=own.seconds))
-            elif absent_at is None:
-                return None
+        if own.starts == OBSERVED_HIDE and hidden_at is None and absent_at is None:
+            return None
         return max(ends)
     except OverflowError:
         return None

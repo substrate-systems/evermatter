@@ -5619,11 +5619,12 @@ def _space_stop(root: Path, run: dict, step: str) -> dict | None:
     if not halt:
         return None
     free = halt.get("free_bytes")
+    volume = "the import state volume" if halt.get("journal_space") else "the vault's volume"
     return {
         "code": halt["code"],
-        "reason": f"Reading {halt.get('export')} stopped because the vault's volume is full"
+        "reason": f"Reading {halt.get('export')} stopped because {volume} is full"
                   + (f"; {free} bytes are free." if isinstance(free, int) else "."),
-        "next": "Stop. The continuation reads the export again from the item that did not fit, once the vault's volume has room. "
+        "next": f"Stop. The continuation reads the export again from the item that did not fit, once {volume} has room. "
                 "Free space and tell the person, then repeat the call with its continuation.",
     }
 

@@ -213,7 +213,8 @@ def _reached(packet: Mapping[str, Any], linked: Iterable[tuple[str, str]]) -> li
     """The collections the packet reaches, strong routes first (strongest route first), each once."""
     found: list[Reach] = []
     for item in _items_of((packet.get("turn_slice") or {}).get("items")):
-        _add(found, _from_lead(item, item.get("match")))
+        if item.get("collection_profile") == "records":
+            _add(found, _from_lead(item, item.get("match")))
     methods = ((packet.get("task_context") or {}).get("methods") or {}).get("items")
     for item in _items_of(methods):
         route = METHOD_FIT if item.get("selection") == METHOD_FIT else RETRIEVED

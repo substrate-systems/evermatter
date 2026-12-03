@@ -45,7 +45,7 @@ def _preserved_original(vault):
     return original, original.relative_to(vault).as_posix()
 
 
-@pytest.mark.parametrize("fault", ["other_path", "other_purpose", "no_proof", "bad_bearer"])
+@pytest.mark.parametrize("fault", ["other_path", "other_purpose", "no_proof", "neither"])
 def test_a_wrong_proof_is_refused_before_any_byte_is_read(cell, monkeypatch, fault):
     key, app, vault = cell
     _, path = _preserved_original(vault)
@@ -59,7 +59,7 @@ def test_a_wrong_proof_is_refused_before_any_byte_is_read(cell, monkeypatch, fau
         "other_path": _headers(key, path) | {"x-exomem-cloud-origin": _proof(key, "another/path.txt")},
         "other_purpose": _headers(key, path) | {"x-exomem-cloud-origin": _proof(key, path, purpose="mcp")},
         "no_proof": {"authorization": f"Bearer {TOKEN}"},
-        "bad_bearer": _headers(key, path) | {"authorization": "Bearer not-the-cell-bearer"},
+        "neither": {},
     }[fault]
 
     async def scenario(client):
@@ -78,7 +78,9 @@ def test_an_evicted_original_downloads_byte_identical_after_hydration(cell, sele
     assert media_store.evict(vault, original)
     assert not original.exists()
 
-    response = _run(app, lambda client: _get(client, path, _headers(key, path)))
+    proved = _headers(key, path)
+    del proved["authorization"]
+    response = _run(app, lambda client: _get(client, path, proved))
     assert response.status_code == 200, response.text
     assert response.content == expected
     assert response.headers["x-exomem-sha256"] == hashlib.sha256(expected).hexdigest()

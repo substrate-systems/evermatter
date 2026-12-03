@@ -17,11 +17,12 @@ import test_subject_records as ledgers
 from test_activate_context_maps import _activate
 from test_activation_conventions import _override
 from test_collection_row_references import path
+from test_collection_store_writer import create, manifest_path
 from test_collection_store_writer import store as store  # noqa: F401
 from test_context_catalogue import _built
 from test_governance_egress import _external, write_rule, write_scope
 from test_subject_records import LEDGER, hide_rows
-from test_working_set_index import _seed_structure
+from test_working_set_index import _seed_planning, _seed_structure
 
 from exomem import call_spans, commands, records_digest, records_rows, request_budget
 from exomem import structured_collections as collections
@@ -60,7 +61,8 @@ def entry_of(packet, title):
 
 
 def lead(*, match="resolved", evidence=("exact_alias",), manifest=LEDGER_PATH, ref=LEDGER_REF, title="Tab"):
-    return {"kind": "collection", "title": title, "path": manifest, "ref": ref, "match": match,
+    return {"kind": "collection", "collection_profile": "records",
+            "title": title, "path": manifest, "ref": ref, "match": match,
             "evidence": list(evidence)}
 
 
@@ -118,6 +120,22 @@ def test_a_weak_lexical_match_gets_a_header_and_the_call_and_no_rows(vault, monk
     entry = entry_of(packet, "Depot stock")
     assert entry["state"] == "header" and "rows" not in entry and entry["reached_by"] == "partial"
     assert "Read it with: record_memory(action='query'" in entry["summary"]
+
+
+def test_a_planning_collection_in_the_map_has_a_read_route_in_the_hook(vault):
+    planning_path = _seed_planning(vault)
+    _built(vault).close()
+    _activate(vault, turn="Planning work", max_chars=8000)
+    packet = _activate(vault, turn="Planning work", max_chars=8000)
+    [item] = [
+        item for item in packet["map"]["items"]
+        if item.get("path") == planning_path and item["kind"] == "collection"
+    ]
+    text, _ = _hook()._format_map_block(packet["map"], 8000, "")
+    assert item["collection_profile"] == "planning"
+    assert f"read current items with {item['collection_read_tool']}" in text
+    assert item["collection_read_tool"] != "query_records"
+    assert "records" not in packet
 
 
 def test_a_turn_that_reaches_no_collection_carries_no_records_block(vault, monkeypatch):
@@ -511,6 +529,16 @@ def test_a_lead_that_is_not_a_collection_gets_no_entry(store, monkeypatch, corpu
     build = world(store, monkeypatch, indexes=BY_DAY)
     page = {"kind": "page", "title": "Tab", "path": LEDGER_PATH, "match": "resolved", "evidence": ["exact_alias"]}
     assert "records" not in digest(build.root, packet_of(page))
+
+
+def test_a_planning_collection_reached_as_a_method_stays_out_of_records(store, monkeypatch, corpus_cache_on):
+    build = world(store, monkeypatch, indexes=BY_DAY)
+    create(store, "planning")
+    packet = packet_of(lead(), task_context={"methods": {"items": [{
+        "kind": "collection", "source_ref": manifest_path("planning"), "title": "Work", "selection": "method_fit",
+    }]}})
+    entries = records(digest(build.root, packet))["entries"]
+    assert [entry["collection"]["title"] for entry in entries] == ["Tab"]
 
 
 def test_strong_collections_beyond_the_cap_are_counted_by_title_and_not_read(store, monkeypatch, corpus_cache_on):
