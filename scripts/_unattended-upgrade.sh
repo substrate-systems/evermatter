@@ -283,7 +283,7 @@ unattended_backup_command() (
 
 # D4: use the active worker's interpreter and the unit's vault and state settings.
 unattended_backup() {
-    local config directory="$PWD" started result
+    local config directory="$PWD" checked="$UNATT_SCRATCH/backup-config.json" started result
     unattended_step precondition:backup
     config="$(exomem_unit_env_value "$UNIT_FILE" EXOMEM_VAULT_BACKUP_CONFIG "$VENV_PYTHON")" || config=""
     if [[ -z "$config" ]]; then
@@ -293,14 +293,14 @@ unattended_backup() {
     [[ -n "$config" ]] || unattended_die unchanged \
         "provide EXOMEM_VAULT_BACKUP_CONFIG in the service or invoking environment, then run bash scripts/upgrade.sh --unattended again" \
         "the vault backup is not configured: EXOMEM_VAULT_BACKUP_CONFIG is empty in both environments"
-    (cd -- "$directory" && "$VENV_PYTHON" -I "$REPO_ROOT/src/exomem/backup_repository.py" "$config" "$VAULT") \
+    (cd -- "$directory" && "$VENV_PYTHON" -I "$REPO_ROOT/src/exomem/backup_repository.py" "$config" "$VAULT" "$checked") \
         || unattended_die unchanged "check the vault's backup configuration and place a local repository outside the vault" \
             "the backup configuration did not verify an external repository"
     started="$(date +%s)"
-    unattended_backup_command "$config" "$directory" run >/dev/null \
+    unattended_backup_command "$checked" "$directory" run >/dev/null \
         || unattended_die unchanged "run $ACTIVE_PYTHON -I -m exomem backup status, fix what it names, then run again" \
             "the backup run under the active worker's interpreter failed"
-    result="$(unattended_backup_command "$config" "$directory" status)" \
+    result="$(unattended_backup_command "$checked" "$directory" status)" \
         || unattended_die unchanged "run $ACTIVE_PYTHON -I -m exomem backup status and fix what it names" \
             "the backup status could not be read under the active worker's interpreter"
     json_get "$result" '
@@ -336,7 +336,7 @@ unattended_quiet() {
 
 # D3: every precondition of the stop. A failed one stops nothing.
 unattended_preconditions() {
-    local main_pid listeners repair body freeze launcher_python repo_directory rollback_next cache_dir cache_setting=""
+    local main_pid listeners repair body freeze launcher_python repo_directory rollback_next cache_dir cache_setting
     unattended_step precondition:supervisor_ready
     [[ "$(json_get "$STATUS" 't = s.get("transition"); print("ready" if s.get("phase") == "ready" and s.get("pending") is None and (t is None or (s.get("last_transition") or {}).get("transition") == t) else "not ready")')" == "ready" ]] \
         || unattended_die unchanged "read the transition with: $VENV_PYTHON -m exomem.service_upgrade --runtime-dir $RUNTIME_DIR --status" \
@@ -385,17 +385,18 @@ unattended_preconditions() {
     # install into a throwaway venv proves that the local cache can rebuild the launcher if the install fails.
     unattended_step precondition:offline_rollback_install
     freeze="$UNATT_SCRATCH/launcher-freeze.txt"
+    cache_dir="$(uv cache dir 2>/dev/null)" && [[ -n "$cache_dir" && "$cache_dir" != *$'\n'* ]] &&
+        UNATT_ROLLBACK_CACHE="$(realpath -m -- "$cache_dir")" \
+        || unattended_die unchanged "check UV_CACHE_DIR and rerun the upgrade" "the offline rollback cache could not be resolved"
     UNATT_ROLLBACK_VERSION="$(exomem_installed_version "$VENV_PYTHON" || true)"
     if ! { [[ -n "$UNATT_ROLLBACK_VERSION" ]] \
         && uv pip freeze --python "$VENV_PYTHON" >"$freeze" 2>/dev/null \
         && uv venv --python "$VENV_PYTHON" "$UNATT_SCRATCH/rollback-proof" >/dev/null 2>&1 \
-        && uv pip install --offline --python "$UNATT_SCRATCH/rollback-proof/bin/python" -r "$freeze" >/dev/null 2>&1; }; then
+        && UV_CACHE_DIR="$UNATT_ROLLBACK_CACHE" uv pip install --offline \
+            --python "$UNATT_SCRATCH/rollback-proof/bin/python" -r "$freeze" >/dev/null 2>&1; }; then
         printf -v launcher_python '%q' "$VENV_PYTHON"
         printf -v repo_directory '%q' "$REPO_ROOT"
-        cache_dir="$(uv cache dir 2>/dev/null || true)"
-        if [[ -n "$cache_dir" ]] && cache_dir="$(realpath -m -- "$cache_dir")"; then
-            printf -v cache_setting 'UV_CACHE_DIR=%q ' "$cache_dir"
-        fi
+        printf -v cache_setting 'UV_CACHE_DIR=%q ' "$UNATT_ROLLBACK_CACHE"
         rollback_next='Use the same uv settings as the upgrade. Run this while online, then retry the upgrade. '
         rollback_next+="cd $repo_directory && "
         rollback_next+='cache_proof="$(mktemp -d)" && '
@@ -499,6 +500,7 @@ unattended_maintenance() {
         (
             umask 077
             printf '# launcher-version: %s\n' "$UNATT_ROLLBACK_VERSION" >"$ROLLBACK_SET"
+            printf '# uv-cache-dir: %s\n' "$UNATT_ROLLBACK_CACHE" >>"$ROLLBACK_SET"
             cat "$UNATT_SCRATCH/launcher-freeze.txt" >>"$ROLLBACK_SET"
         )
         exomem_create_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
@@ -543,6 +545,9 @@ unattended_maintenance() {
             || unattended_die stopped "restore the launcher by hand and start the unit, as docs/managed-service-upgrades.md describes; the resume cannot roll back without that set" \
                 "no rollback set was recorded at $ROLLBACK_SET"
         UNATT_ROLLBACK_VERSION="$(sed -n '1s/^# launcher-version: //p' "$ROLLBACK_SET")"
+        UNATT_ROLLBACK_CACHE="$(sed -n '2s/^# uv-cache-dir: //p' "$ROLLBACK_SET")"
+        [[ -z "$UNATT_ROLLBACK_CACHE" || "$UNATT_ROLLBACK_CACHE" == /* ]] \
+            || unattended_die stopped "restore the recorded rollback cache path and resume" "the rollback cache path is invalid"
     fi
     unattended_step maintenance:backup_files
     cp -p "$BINDING_PATH" "$BINDING_PATH.before-maintenance"
@@ -559,7 +564,12 @@ unattended_maintenance() {
     else
         echo "Launcher install failed; reinstalling ${UNATT_ROLLBACK_VERSION:-the recorded set} from the local cache, offline..." >&2
         unattended_step launcher_install_rollback
-        uv pip install --offline --python "$VENV_PYTHON" -r "$ROLLBACK_SET" --compile-bytecode >/dev/null \
+        (
+            if [[ -n "$UNATT_ROLLBACK_CACHE" ]]; then
+                export UV_CACHE_DIR="$UNATT_ROLLBACK_CACHE"
+            fi
+            uv pip install --offline --python "$VENV_PYTHON" -r "$ROLLBACK_SET" --compile-bytecode
+        ) >/dev/null \
             || unattended_die stopped "read the install error in the journal (journalctl --user -u $(unattended_unit_name)); when the package index or the uv cache answers again, run: $(unattended_resume_command). Or restore the launcher by hand from $ROLLBACK_SET, as docs/managed-service-upgrades.md describes" \
                 "the launcher install failed and the offline reinstall of ${UNATT_ROLLBACK_VERSION:-the recorded set} failed too"
         UNATT_RESTORED_VERSION="$(exomem_installed_version "$VENV_PYTHON" || true)"
@@ -589,7 +599,7 @@ unattended_run() {
     UNATT_ACTIVE=1
     UNATT_STEP="start"; UNATT_UNIT_STATE="unchanged"; UNATT_NEXT=""; UNATT_TRIGGERS=""
     [[ "$RESUME_STOPPED_TRANSITION" == 0 ]] || UNATT_UNIT_STATE="stopped"
-    UNATT_REFRESHED=0; UNATT_ROLLBACK_VERSION=""; UNATT_RESTORED_VERSION=""; UNATT_WARM=""
+    UNATT_REFRESHED=0; UNATT_ROLLBACK_VERSION=""; UNATT_ROLLBACK_CACHE=""; UNATT_RESTORED_VERSION=""; UNATT_WARM=""
     UNATT_SCRATCH=""; UNATT_MAIN_PID=0; UNATT_RECEIPT_OPEN=0
     UNATT_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     ACTIVE_PYTHON=""; SERVING_VERSION=""; LISTENER_PIDS_BEFORE=""

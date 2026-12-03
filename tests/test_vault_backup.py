@@ -357,6 +357,13 @@ def test_local_backup_checks_the_clean_path_before_resolving_symlinks(vault: Pat
     assert (shown["state"], shown["field"]) == ("invalid_config", "repository")
 
 
+def test_a_local_repository_can_name_the_external_working_directory(vault: Path, configured, monkeypatch) -> None:
+    monkeypatch.chdir(vault.parent)
+    configured(repository="local:")
+
+    assert vault_backup.status(vault)["state"] == "configured"
+
+
 def test_a_second_flight_is_refused_while_one_runs(vault: Path, configured) -> None:
     configured()
     store = private_state.store(vault, vault_backup.STORE_DIRNAME)
