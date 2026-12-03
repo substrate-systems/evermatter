@@ -1237,15 +1237,17 @@ def _list_review_items(wire: dict[str, Any], ctx: Context) -> Translated:
                              **_given({"categories": wire.get("categories"), "limit": wire.get("limit")})}
 
 
-Decision = Literal["accept", "dismiss", "snooze", "reopen", "competing"]
+Decision = Literal["accept", "dismiss", "snooze", "reopen", "competing", "settle"]
 
 #: The decisions that triage one item; `accept` records a relation and takes the connection route.
 _TRIAGE_DECISIONS = tuple(decision for decision in get_args(Decision) if decision != "accept")
 
 
 class DecideReviewItem(Wire):
-    review_item: str = Field(description="A list_review_items id, or an advisory ref.")
+    review_item: str = Field(description="A list_review_items id, or an advisory or kept-save ref.")
     decision: Decision
+    outcome: Literal["landed", "not_landed"] | None = Field(
+        default=None, description="For settle on a kept save: whether the person found it saved.")
     until: str | None = Field(default=None, description="For snooze: the date it comes back.")
     why: str | None = None
     relation: str | None = Field(default=None, description="accept: the relation to record, if several are offered.")
@@ -1259,7 +1261,8 @@ def _spell_decision(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
     if arguments.get("item_id") is None or arguments.get("action") not in _TRIAGE_DECISIONS:
         return None
     return {"review_item": arguments["item_id"], "decision": arguments["action"],
-            **_given({"until": arguments.get("until"), "why": arguments.get("why"), "detail": arguments.get("response_detail")})}
+            **_given({"outcome": arguments.get("outcome"), "until": arguments.get("until"),
+                      "why": arguments.get("why"), "detail": arguments.get("response_detail")})}
 
 
 def _decide_review_item(wire: dict[str, Any], ctx: Context) -> Translated:
@@ -1272,7 +1275,8 @@ def _decide_review_item(wire: dict[str, Any], ctx: Context) -> Translated:
     if any(wire.get(key) is not None for key in ("relation", "vocabulary_ref", "vocabulary_fingerprint")):
         raise Refusal("INVALID_ARGUMENT", "relation and the vocabulary decision apply to accept only.")
     return "triage_memory", {"action": wire["decision"], "item_id": wire["review_item"],
-                             **_given({"until": wire.get("until"), "why": wire.get("why")}), **detail}
+                             **_given({"outcome": wire.get("outcome"), "until": wire.get("until"),
+                                       "why": wire.get("why")}), **detail}
 
 
 class MemorySettings(Wire):

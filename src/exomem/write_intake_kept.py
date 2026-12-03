@@ -72,6 +72,8 @@ _COLUMNS = (
     # The override a redeem leaves to fill with the row's current id (`Capture.fill`), so a
     # reply names it without reading the stored arguments.
     ("redeem_fill", "TEXT"),
+    # The decision an agent prepared for the person to confirm (`write_intake_settle`).
+    ("prepared_decision", "TEXT"),
 )
 #: The index of the claim an open receipt names, on the column that only such a receipt adds.
 REPLAY_KEY_INDEX = ("CREATE INDEX IF NOT EXISTS intake_replay_key ON intake(replay_key) "

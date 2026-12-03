@@ -1,0 +1,379 @@
+"""The owner's settlement or dismissal of a kept save.
+
+OpenSpec keep-every-write-attempt, decision 12.
+
+Nobody can tell whether an outcome-unknown save landed, so no agent sends it again or closes it. An
+agent prepares the decision through `decide_review_item`: the row records it, nothing else changes,
+and the reply gives the person a single-use link. Only the person completes the decision: on the
+confirmation page, which calls `confirm`, or with `evermatter intake settle` on the vault's host,
+which calls `settle`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import time
+from pathlib import Path
+from typing import Any, Literal, get_args
+from urllib.parse import quote, urlsplit
+
+from .cli_ops import OpError
+
+Decision = Literal["settle", "dismiss"]
+Outcome = Literal["landed", "not_landed"]
+SETTLE, DISMISS = get_args(Decision)
+LANDED, NOT_LANDED = get_args(Outcome)
+
+#: The error code of a failed row that the owner settled as not landed; its save can be sent again.
+NOT_LANDED_CODE = "SAVE_NOT_LANDED"
+#: How long a confirmation link works (decision 12).
+LINK_SECONDS = 24 * 60 * 60
+#: The confirmation page's path on the personal service.
+CONFIRM_PATH = "/review/confirm"
+
+#: The row's columns whose change makes a prepared decision stale: its version.
+_VERSION_COLUMNS = (
+    "state, attempt_count, argument_digest, error_code, superseded_at, updated_at, redeem_key"
+)
+
+
+def input_not_kept(targeted: bool) -> str:
+    """What a row without arguments says once it is settled as not landed, and on each redeem."""
+    if targeted:
+        return "Input not kept. Send the save again once; this entry closes when it lands."
+    return "Input not kept. Send the save again once; this entry stays until the owner removes it."
+
+
+def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -> dict[str, Any]:
+    """Record a decision on the kept row `ref` for the person to confirm; change nothing else."""
+    from . import cloud_cell, write_intake, write_intake_kept, write_intake_redeem
+    from .governance.principal import current_principal
+
+    intake_id = _intake_id(ref)
+    _check_arguments(decision, outcome, why)
+    if cloud_cell.cloud_mode_enabled():
+        # Decision 19: a Cloud cell has no confirmation surface until the gateway sets its
+        # assertion.
+        raise OpError(
+            "KEPT_DECISION_UNAVAILABLE",
+            "Not prepared: this memory cannot settle or dismiss a save yet.",
+            "Nothing more is needed from you; the entry stays listed.",
+            details={"ref": write_intake.ref_for(intake_id), "committed": False},
+        )
+    caller = write_intake_redeem.access(current_principal())
+    base = _service_base()
+    try:
+        with write_intake._write(Path(vault_root)) as conn:  # noqa: SLF001
+            row = (
+                _row(conn, intake_id) if write_intake_redeem.owns(conn, intake_id, caller) else None
+            )
+            if row is None:
+                raise write_intake.reference_unavailable(caller.started_at)
+            _check_open(row, decision)
+            if base is None:
+                return _command_reply(intake_id, decision, outcome, row)
+            # Lowercase hex: the egress scrubber blocks mixed-case high-entropy text, which would
+            # replace the person's link with its notice.
+            secret = secrets.token_hex(32)
+            expires_at = time.time() + LINK_SECONDS
+            prepared = {
+                "decision": decision,
+                "outcome": outcome,
+                "why": why,
+                "version": _version(row),
+                "digest": _digest(secret),
+                "expires_at": expires_at,
+            }
+            conn.execute(
+                "UPDATE intake SET prepared_decision = ? WHERE id = ?",
+                (json.dumps(prepared, sort_keys=True), intake_id),
+            )
+            write_intake_kept.bump_sequence(conn)
+    except FileNotFoundError:
+        raise write_intake.reference_unavailable(caller.started_at) from None
+    link = f"{base}{CONFIRM_PATH}?link={quote(f'{intake_id}.{secret}', safe='')}"
+    asked = _asked(decision, outcome, row["title"])
+    return {
+        "user_summary": "Prepared: nothing changes until the person confirms it at the link.",
+        "for_the_person": (
+            f"{asked} Open this link and confirm: {link} It works once, for 24 hours."
+        ),
+        "prepared": {
+            "ref": write_intake.ref_for(intake_id),
+            "decision": decision,
+            **({"outcome": outcome} if decision == SETTLE else {}),
+            "confirm_url": link,
+            "expires_at": write_intake._iso(expires_at),
+        },  # noqa: SLF001
+    }
+
+
+def confirm(vault_root: Path, link: str) -> dict[str, Any]:
+    """Complete the prepared decision that `link` names, once.
+
+    Only the confirmation page calls this.
+    """
+    from . import write_intake
+
+    intake_id, _, secret = str(link).partition(".")
+    kept_inputs = False
+    try:
+        with write_intake._write(Path(vault_root)) as conn:  # noqa: SLF001
+            row = _row(conn, intake_id) if intake_id and secret else None
+            prepared = (
+                json.loads(row["prepared_decision"]) if row and row["prepared_decision"] else None
+            )
+            if prepared is None or not hmac.compare_digest(
+                str(prepared.get("digest")), _digest(secret)
+            ):
+                raise _stale("this link was used, replaced or never issued")
+            if float(prepared["expires_at"]) <= time.time():
+                raise _stale("this link expired")
+            if prepared["version"] != _version(row):
+                raise _stale("the save changed after this link was made")
+            reply, kept_inputs = _apply(
+                conn, intake_id, row, prepared["decision"], prepared.get("outcome")
+            )
+    except FileNotFoundError:
+        raise _stale("this link was used, replaced or never issued") from None
+    if kept_inputs:
+        write_intake.release_inputs(Path(vault_root))
+    return reply
+
+
+def settle(vault_root: Path, ref: Any, outcome: Any) -> dict[str, Any]:
+    """Settle the outcome-unknown row `ref` as the owner on the vault's host.
+
+    `evermatter intake settle` calls this.
+    """
+    from . import write_intake
+
+    intake_id = _intake_id(ref)
+    if outcome not in (LANDED, NOT_LANDED):
+        raise OpError(
+            "INVALID_ARGUMENT",
+            "Not settled: say whether the save landed.",
+            "Pass --landed or --not-landed.",
+        )
+    try:
+        with write_intake._write(Path(vault_root)) as conn:  # noqa: SLF001
+            row = _row(conn, intake_id)
+            if row is None:
+                raise _not_found(intake_id)
+            _check_open(row, SETTLE)
+            reply, _ = _apply(conn, intake_id, row, SETTLE, outcome)
+    except FileNotFoundError:
+        raise _not_found(intake_id) from None
+    return reply
+
+
+# --------------------------------------------------------------------------- the row
+
+
+def _row(conn: Any, intake_id: str) -> Any:
+    from . import write_intake, write_intake_access
+
+    titled = write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
+    title = (
+        "(SELECT title FROM intake_titles WHERE intake_titles.seq = intake.seq)"
+        if titled
+        else "NULL"
+    )
+    return conn.execute(
+        f"SELECT kept_custody, prepared_decision, arguments IS NOT NULL AS holds, "
+        f"target_collection IS NOT NULL AS targeted, {title} AS title, "
+        f"{write_intake_access.unresolved_effect_sql()} AS unresolved, {_VERSION_COLUMNS} "
+        "FROM intake WHERE id = ? AND kept_custody = 1",
+        (intake_id,),
+    ).fetchone()
+
+
+def _version(row: Any) -> str:
+    values = [row[name.strip()] for name in _VERSION_COLUMNS.split(",")]
+    return hashlib.sha256(json.dumps(values, default=str).encode("utf-8")).hexdigest()
+
+
+def _digest(secret: str) -> str:
+    return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+
+
+def _check_open(row: Any, decision: str) -> None:
+    """Settle takes an outcome-unknown row; dismiss takes a kept or failed one."""
+    from . import write_intake, write_intake_kept
+
+    if decision == SETTLE and not row["unresolved"]:
+        raise OpError(
+            "KEPT_SAVE_NOT_UNKNOWN",
+            "Not changed: this save's outcome is known, so there is nothing to settle.",
+            "Send it again with review.redeem_save, or prepare `dismiss` to remove it.",
+        )
+    if decision == DISMISS and row["state"] not in (write_intake_kept.KEPT, write_intake.FAILED):
+        raise OpError(
+            "KEPT_SAVE_NOT_OPEN",
+            f"Not changed: this save is {row['state']}, so there is nothing to dismiss.",
+            "Wait until it ends, then look at it again in review.",
+        )
+
+
+def _apply(
+    conn: Any, intake_id: str, row: Any, decision: str, outcome: Any
+) -> tuple[dict[str, Any], bool]:
+    """Apply a confirmed decision inside the caller's transaction. The kept-custody mark stays."""
+    from . import write_intake, write_intake_kept
+
+    ref = write_intake.ref_for(intake_id)
+    if decision == DISMISS:
+        kept_inputs = write_intake.delete_row(conn, intake_id)
+        return {
+            "user_summary": "Dismissed: the kept save is removed.",
+            "dismissed": ref,
+        }, kept_inputs
+    now = time.time()
+    if outcome == LANDED:
+        conn.execute(
+            "UPDATE intake SET state = ?, arguments = NULL, error_code = NULL, error = NULL, "
+            "outcome = ?, "
+            "prepared_decision = NULL, updated_at = ?, finished_at = ? WHERE id = ?",
+            (
+                write_intake.APPLIED,
+                json.dumps({"committed": True, "settled": LANDED}),
+                now,
+                now,
+                intake_id,
+            ),
+        )
+        summary = "Settled: the save landed, so its entry is closed."
+    else:
+        message = (
+            input_not_kept(bool(row["targeted"]))
+            if not row["holds"]
+            else "Not landed: the owner checked, and this save is not there. It can be sent again."
+        )
+        conn.execute(
+            "UPDATE intake SET state = ?, error_code = ?, error = ?, commit_reached = 0, "
+            "outcome = ?, "
+            "prepared_decision = NULL, updated_at = ?, finished_at = ? WHERE id = ?",
+            (
+                write_intake.FAILED,
+                NOT_LANDED_CODE,
+                json.dumps({"code": NOT_LANDED_CODE, "message": message}),
+                json.dumps({"committed": False, "settled": NOT_LANDED}),
+                now,
+                now,
+                intake_id,
+            ),
+        )
+        summary = f"Settled: the save did not land. {message}"
+    write_intake_kept.bump_sequence(conn)
+    return {"user_summary": summary, "settled": {"ref": ref, "outcome": outcome}}, False
+
+
+# --------------------------------------------------------------------------- the replies
+
+
+def _intake_id(ref: Any) -> str:
+    from . import context_refs, write_intake
+
+    intake_id = (
+        context_refs.parse_ref(ref, write_intake.NAMESPACE) if isinstance(ref, str) else None
+    )
+    if not intake_id:
+        raise OpError(
+            "INVALID_REVIEW",
+            f"Not prepared: name a kept save as {write_intake.REF_PREFIX}<id>.",
+            "Pass the kept save's ref from the reply that kept it.",
+        )
+    return intake_id
+
+
+def _check_arguments(decision: Any, outcome: Any, why: Any) -> None:
+    if decision == SETTLE and outcome not in (LANDED, NOT_LANDED):
+        raise OpError(
+            "INVALID_ARGUMENT",
+            "Not prepared: `settle` needs `outcome`.",
+            "Set `outcome` to landed or not_landed, as the person found it.",
+        )
+    if decision == DISMISS and outcome is not None:
+        raise OpError(
+            "INVALID_ARGUMENT",
+            "Not prepared: `outcome` applies to `settle` only.",
+            "Remove `outcome`, or send `settle`.",
+        )
+    if not isinstance(why, str) or not why.strip():
+        raise OpError(
+            "INVALID_ARGUMENT",
+            "Not prepared: say why in `why`.",
+            "Set `why` to one sentence the person reads before confirming.",
+        )
+
+
+def _service_base() -> str | None:
+    """The personal service's own address, which serves the confirmation page; None without one."""
+    base = os.environ.get("EXOMEM_BASE_URL", "").strip().rstrip("/")
+    url = urlsplit(base)
+    if (
+        url.scheme not in ("http", "https")
+        or not url.netloc
+        or url.username
+        or url.query
+        or url.fragment
+    ):
+        return None
+    return base
+
+
+def _asked(decision: str, outcome: Any, title: Any) -> str:
+    """The sentence that tells the person what they confirm."""
+    named = f'"{title.strip()}"' if isinstance(title, str) and title.strip() else "a save"
+    if decision == DISMISS:
+        return f"Your assistant asks you to remove {named}, which Evermatter kept."
+    if outcome == LANDED:
+        return f"Your assistant found that {named} was saved, and asks you to confirm it."
+    return (
+        f"Your assistant found that {named} was not saved, and asks you to confirm it so it "
+        "can be sent again."
+    )
+
+
+def _command_reply(intake_id: str, decision: str, outcome: Any, row: Any) -> dict[str, Any]:
+    """No page serves a link here: the person decides with the local command instead."""
+    from . import write_intake
+
+    ref = write_intake.ref_for(intake_id)
+    if decision == DISMISS:
+        checked = " --effect-checked" if row["unresolved"] else ""
+        command = f"evermatter intake dismiss {ref}{checked}"
+    else:
+        command = f"evermatter intake settle {ref} --{str(outcome).replace('_', '-')}"
+    return {
+        "user_summary": "Not changed: only the person can decide this, with the command below.",
+        "for_the_person": f"{_asked(decision, outcome, row['title'])} On the machine that runs "
+        "Evermatter, "
+        f"run: {command}",
+        "prepared": {
+            "ref": ref,
+            "decision": decision,
+            **({"outcome": outcome} if decision == SETTLE else {}),
+            "command": command,
+        },
+    }
+
+
+def _stale(why: str) -> OpError:
+    return OpError(
+        "CONFIRM_LINK_STALE",
+        f"Not changed: {why}.",
+        "Ask your assistant to prepare the decision again for a new link.",
+    )
+
+
+def _not_found(intake_id: str) -> OpError:
+    return OpError(
+        "QUEUED_WRITE_NOT_FOUND",
+        f"no kept save {intake_id}",
+        "List saves with `evermatter intake list`.",
+    )

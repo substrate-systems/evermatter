@@ -12505,6 +12505,10 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
         raise ValueError(
             "INVALID_REVIEW_ACTION: item_id replaces ref, expected_fingerprint and source_path"
         )
+    from . import write_intake
+
+    if isinstance(item_id, str) and context_refs.parse_ref(item_id, write_intake.NAMESPACE):
+        return arguments  # a kept save is on no review queue; the leaf takes its decision itself
     if corpus_aware_module.is_write_advisory_ref(item_id):
         fingerprint = review_state_module.last_surfaced_fingerprint(
             vault_root, corpus_aware_module.parse_write_advisory_ref(item_id)
@@ -12544,14 +12548,16 @@ def op_triage_memory(
     decision: _VocabularyDecisionArgument = None,
     item_id: str | None = None,
     overrides: dict[str, Any] | None = None,
+    outcome: Literal["landed", "not_landed"] | None = None,
 ) -> dict:
     """Save review decisions or attention settings; use returned refs and fingerprints.
 
     Args:
         ref: `exomem://review/<id>` (also `adoption/`, `upkeep/`, `family/<family>`, a kept save).
         action: dismiss, snooze, reopen (item); quiet, off, normal (family);
-            decide-vocabulary; redeem-save (kept save). `off` also drops explicit review;
-            audit is unaffected.
+            decide-vocabulary; redeem-save, settle, dismiss (kept save: settle and dismiss
+            prepare the person's confirmation). `off` also drops explicit review; audit is
+            unaffected.
         until: YYYY-MM-DD; required for snooze.
         why: Rationale led by a code (`intentional:`, `false_positive:`, `handled:`,
             `deferred:`, `too_frequent:`); required for quiet and off.
@@ -12561,8 +12567,9 @@ def op_triage_memory(
         item_id: The id a review reply gives one item, or a write advisory's review ref; replaces
             `ref`, `expected_fingerprint` and `source_path`. A stale id refuses with the current one.
         overrides: For redeem-save: the fields to change in the kept save; null removes one.
+        outcome: For settle: whether the person found the save there (landed) or not.
     """
-    from . import write_intake_redeem
+    from . import write_intake, write_intake_redeem, write_intake_settle
 
     if str(action or "").strip().lower() == write_intake_redeem.ACTION:
         others = (until, why, expected_fingerprint, source_path, decision, item_id)
@@ -12571,6 +12578,19 @@ def op_triage_memory(
         return write_intake_redeem.redeem(vault_root, ref, overrides)
     if overrides is not None:
         raise ValueError("INVALID_REVIEW_ACTION: overrides is only supported by redeem-save")
+    named = item_id if item_id is not None else ref
+    if str(action or "").strip().lower() in get_args(write_intake_settle.Decision) and (
+        context_refs.parse_ref(named, write_intake.NAMESPACE) if isinstance(named, str) else None
+    ):
+        # A kept save's settlement or dismissal: prepared here, completed only by the person.
+        others = (until, expected_fingerprint, source_path, decision)
+        if (item_id is not None and ref is not None) or any(value is not None for value in others):
+            raise ValueError(
+                "INVALID_REVIEW_ACTION: a kept save's decision takes its ref, outcome and why")
+        chosen = str(action).strip().lower()
+        return write_intake_settle.prepare(vault_root, named, chosen, outcome, why)
+    if outcome is not None:
+        raise ValueError("INVALID_REVIEW_ACTION: outcome applies to settle on a kept save only")
     if item_id is not None:
         # Direct Python callers share the resolver; dispatched calls already carry bound arguments.
         bound = _bind_triage_arguments(

@@ -150,14 +150,20 @@ class _Taken:
         self.fill = row["redeem_fill"]
 
 
-def _take(
-    vault_root: Path, intake_id: str, claim: str | None, principal: Any
-) -> _Taken | dict[str, Any]:
-    """Move the row to `redeeming` under one conditional update, or answer without a dispatch."""
-    from . import write_intake, write_intake_access, write_intake_kept, writer_lease
+@dataclass(frozen=True, slots=True)
+class Access:
+    """The caller's reach over kept rows, checked once before the store is read."""
+
+    started_at: float
+    scopes: Any
+    current: Any
+
+
+def access(principal: Any) -> Access:
+    """The receipt read's own login checks, for a call that acts on one kept row."""
+    from . import write_intake, write_intake_access
 
     started_at = time.perf_counter()
-    # The receipt read's own login checks.
     write_intake._check_login(principal, write=True, exact=True)  # noqa: SLF001
     if (
         principal is not None
@@ -165,23 +171,42 @@ def _take(
         and not write_intake_access.can_release(principal, exact=True)
     ):
         raise write_intake.reference_unavailable(started_at)
-    scopes = write_intake._read_scope(principal)  # noqa: SLF001
-    current = write_intake.principal_record(principal) if principal is not None else None
+    return Access(
+        started_at,
+        write_intake._read_scope(principal),  # noqa: SLF001
+        write_intake.principal_record(principal) if principal is not None else None,
+    )
+
+
+def owns(conn: Any, intake_id: str, caller: Access) -> bool:
+    """Whether the row `intake_id` is the caller's, read inside the caller's transaction."""
+    from . import write_intake_access
+
+    binding = conn.execute("SELECT principal FROM intake WHERE id = ?", (intake_id,)).fetchone()
+    return write_intake_access.exact_lookup_matches(conn, binding, caller.current, caller.scopes)
+
+
+def _take(
+    vault_root: Path, intake_id: str, claim: str | None, principal: Any
+) -> _Taken | dict[str, Any]:
+    """Move the row to `redeeming` under one conditional update, or answer without a dispatch."""
+    from . import write_intake, write_intake_access, write_intake_kept, writer_lease
+
+    caller = access(principal)
+    started_at = caller.started_at
     owner = writer_lease.get_manager().idempotency.owner_id
     if owner is None:
         # Without its process lock, no sweep could ever tell that this redeem died.
         raise _busy("Not sent: Evermatter cannot send a kept save right now.")
     try:
         with write_intake._write(vault_root) as conn:  # noqa: SLF001
-            binding = conn.execute(
-                "SELECT principal FROM intake WHERE id = ?", (intake_id,)
-            ).fetchone()
             row = None
-            if write_intake_access.exact_lookup_matches(conn, binding, current, scopes):
+            if owns(conn, intake_id, caller):
                 unresolved = write_intake_access.unresolved_effect_sql()
                 row = conn.execute(
                     "SELECT state, command, arguments, argument_form, surface, attempt_count, "
-                    f"redeem_key, redeem_fill, outcome, kept_custody, {unresolved} AS unresolved "
+                    "redeem_key, redeem_fill, outcome, kept_custody, target_collection, "
+                    f"{unresolved} AS unresolved "
                     "FROM intake WHERE id = ?",
                     (intake_id,),
                 ).fetchone()
@@ -204,11 +229,13 @@ def _take(
                 row["state"] not in (write_intake_kept.KEPT, write_intake.FAILED)
                 or row["arguments"] is None
             ):
+                from . import write_intake_settle
+
+                # Nothing to send: the agent sends the save again itself.
                 raise OpError(
                     "KEPT_SAVE_INPUT_MISSING",
-                    "Not sent: this entry holds no input to send.",
-                    "Send the save again once with its full arguments; this entry closes when it "
-                    "lands.",
+                    write_intake_settle.input_not_kept(row["target_collection"] is not None),
+                    "Send the save again once with its full arguments.",
                     details={"committed": False, "ref": ref},
                 )
             conn.execute(

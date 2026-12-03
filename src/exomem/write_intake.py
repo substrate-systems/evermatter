@@ -3481,6 +3481,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     it when it is redeemed, superseded or dismissed.
     """
     from .write_intake_kept import GRACE_SECONDS, KEPT, fill_sentence, redeem_call
+    from .write_intake_settle import NOT_LANDED_CODE, input_not_kept
 
     drainer = drainer_for(vault_root)
     revision = drainer.unsettled_revision() if drainer is not None else 0
@@ -3508,7 +3509,11 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                 return None
             # Titles come from their own bounded table: a reply never opens a save's stored arguments.
             titled = details and _has_table(conn, "intake_titles")
-            columns = (f"intake.id, intake.command, scope_row.state, scope_row.seq, "
+            # A failed row that the owner settled as not landed names how to send it again. A
+            # row keeps its digest with its arguments, so the block reads no stored arguments.
+            columns = ("intake.id, intake.command, scope_row.state, scope_row.seq, "
+                       "intake.error_code, intake.argument_digest IS NOT NULL AS holds, "
+                       "intake.target_collection IS NOT NULL AS targeted, "
                        f"{'title_row.title' if titled else 'NULL'} AS title")
             titles = " LEFT JOIN intake_titles AS title_row ON title_row.seq = scope_row.seq" if titled else ""
             failed_rows, queued_rows, kept_rows = [], [], []
@@ -3594,6 +3599,11 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             save["redeem"] = redeem_call(save["ref"], row["redeem_fill"])
             if row["redeem_fill"]:
                 save["fill"] = fill_sentence(row["redeem_fill"])
+        elif row["error_code"] == NOT_LANDED_CODE:
+            if row["holds"]:
+                save["redeem"] = redeem_call(save["ref"])
+            else:
+                save["resend"] = input_not_kept(bool(row["targeted"]))
         saves.append(save)
     names = {save["ref"]: save.get("title") or f"untitled ({save['command']})" for save in saves}
     block: dict[str, Any] = {
@@ -4446,11 +4456,13 @@ def status(vault_root: Path, *, principal: RequestPrincipal | None = None) -> di
 
 
 def dismiss(vault_root: Path, intake_id: str, *, effect_checked: bool = False) -> dict[str, Any]:
-    """Remove one failed save. Open or applied saves are not dismissed.
+    """Remove one failed or kept save. Open or applied saves are not dismissed.
 
     A save that reached or may have reached its commit needs ``effect_checked``: the local owner
     confirms its effect was checked. The same save can then be sent again as a new save.
     """
+    from .write_intake_kept import KEPT
+
     named = context_refs.parse_ref(intake_id, NAMESPACE)
     intake_id = intake_id if named is None else named
     try:
@@ -4461,10 +4473,11 @@ def dismiss(vault_root: Path, intake_id: str, *, effect_checked: bool = False) -
                 raise OpError(
                     "QUEUED_WRITE_NOT_FOUND", f"no queued save {intake_id}", "List saves with `evermatter intake list`."
                 )
-            if row["state"] != FAILED:
+            if row["state"] not in (FAILED, KEPT):
                 raise OpError(
                     "QUEUED_WRITE_NOT_FAILED",
-                    f"save {intake_id} is {row['state']}; only a failed save can be dismissed",
+                    f"save {intake_id} is {row['state']}; only a failed or kept save can be "
+                    "dismissed",
                     "Wait for it to be applied, or list saves with `evermatter intake list`.",
                 )
             if not effect_checked and (row["commit_reached"] or row["error_code"] == "MUTATION_OUTCOME_UNKNOWN"):
@@ -4473,21 +4486,41 @@ def dismiss(vault_root: Path, intake_id: str, *, effect_checked: bool = False) -
                     "Check for the original effect, then dismiss it with "
                     "`evermatter intake dismiss <ref> --effect-checked` before sending it again.",
                 )
-            _add_retry_indexes(conn)
-            kept_inputs = conn.execute(
-                "SELECT 1 FROM sqlite_schema WHERE name = 'intake_input_preparations'").fetchone() is not None
-            if kept_inputs:
-                # A store whose last preparation predates the release trigger gains it before this delete.
-                from .write_intake_inputs import install_release
-
-                install_release(conn)
-            conn.execute("DELETE FROM intake WHERE id = ?", (intake_id,))
+            kept_inputs = delete_row(conn, intake_id)
     except FileNotFoundError:
         raise OpError(
             "QUEUED_WRITE_NOT_FOUND", f"no queued save {intake_id}", "List saves with `evermatter intake list`."
         ) from None
     if kept_inputs:
-        # Return the kept originals' bytes now, not at the drainer's next reclaim pass; wait out a preparer
-        # or the drainer's own pass that holds the shared lock file for a moment.
-        _reclaim_source_inputs(vault_root, lock_timeout=_DISMISS_RECLAIM_LOCK_SECONDS)
+        release_inputs(vault_root)
     return {"dismissed": ref_for(intake_id)}
+
+
+def delete_row(conn: sqlite3.Connection, intake_id: str) -> bool:
+    """Delete one save inside the caller's write transaction.
+
+    Returns True when kept originals may need release.
+    """
+    from .write_intake_kept import bump_sequence
+
+    _add_retry_indexes(conn)
+    kept_inputs = conn.execute(
+        "SELECT 1 FROM sqlite_schema WHERE name = 'intake_input_preparations'"
+    ).fetchone() is not None
+    if kept_inputs:
+        # A store whose last preparation predates the release trigger gains it before this
+        # delete.
+        from .write_intake_inputs import install_release
+
+        install_release(conn)
+    conn.execute("DELETE FROM intake WHERE id = ?", (intake_id,))
+    bump_sequence(conn)
+    return kept_inputs
+
+
+def release_inputs(vault_root: Path) -> None:
+    """Return the kept originals' bytes now, not at the drainer's next reclaim pass.
+
+    Waits out a preparer, or the drainer's own pass that holds the shared lock file for a moment.
+    """
+    _reclaim_source_inputs(vault_root, lock_timeout=_DISMISS_RECLAIM_LOCK_SECONDS)
