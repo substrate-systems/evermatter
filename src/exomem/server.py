@@ -283,7 +283,7 @@ class SaveNoticeMiddleware(Middleware):
         from .governance.principal import effective_principal
 
         result = await call_next(context)
-        if write_intake.drainer_for(self.vault_root) is None:
+        if write_intake.preparing_reference() or write_intake.drainer_for(self.vault_root) is None:
             return result
         notice = await to_thread.run_sync(
             write_intake_notice.save_notice, self.vault_root, effective_principal(),

@@ -502,9 +502,9 @@ None of these replies says saved or queued.
 Applied, superseded and dismissed rows are not counted. The line names a group only when its count is not zero:
 
 - "1 save failed; see review."
-- "N saves failed and are kept; see review."
+- "N saves failed; see review."
 - "1 save not confirmed; see review." or "N saves not confirmed; see review."
-- Both groups: "N saves failed and are kept, 1 save not confirmed; see review."
+- Both groups: "N saves failed, 1 save not confirmed; see review."
 
 While the caller's scope or its cell is at a kept cap (decision 14), the notice adds a second line, "Kept saves are full; review them to keep new ones." It carries that line alone when neither group has a count.
 
@@ -512,13 +512,13 @@ Rows that existed before this change count the same way, so they show until the 
 
 The notice carries counts and the full-cap line only: no title, reference, argument or time. This follows the count-only ruling above, which changes the approved wording. So a read needs no login check and no disclosure check to carry it. The notice goes to the same callers and scopes as the full block (`_unsettled_scopes`), and a delegated session gets neither. Titles stay in the full `unsettled_writes` block, which keeps today's login check (`write_intake.py:3111-3123`) and stored-detail disclosure check (`write_intake.py:3143-3158`). That block stays on save replies and recall, under its own 100 ms read bound (`write_intake.py:117`).
 
-**Where the counts come from.** The notice is level-triggered and records no delivery: a notice given once would be lost with a reply that never arrived. The counts live in count rows of the intake store, and the store's own triggers update them in the same transaction as each change, whichever process makes it. So no writer records a transition itself, and no process counts rows.
+**Where the counts come from.** The notice reports current counts on each eligible reply. The intake store's triggers update its count rows in the same transaction as each change, from any process. The count rows provide the totals for the notice.
 
 1. **Count rows.** The receipt counts (`intake_receipt_counts`) give each scope's failed rows. A new table, `intake_unknown_counts`, gives each receipt scope's outcome-unknown rows, kept or not; its triggers fire only for such rows. The kept totals gain `open_kept`, the scope's kept rows not yet superseded; the same triggers that charge the kept caps keep it. A store gains these with the kept schema; a store at an older formula version is counted again once, in the transaction that upgrades it.
-2. **The cache.** The serving process caches each caller's counts, with the time each of the caller's kept rows still in its grace was named. One read connection of its own serves them.
-3. **The change check.** Before each owner reply the counter reads `PRAGMA data_version` on that connection, under a 10 ms lock. The value moves after a commit by any other connection, this process's own included. When it has not moved, the reply uses the cache and reads nothing more.
-4. **The read.** When it moved, the counter reads the caller's count rows in one read transaction: point reads of the receipt counts, the unknown counts and the kept totals, and one read of the caller's kept rows still in their grace, which the kept caps bound. The read has a 50 ms bound. It never counts rows, so its cost does not grow with old failed rows. A reply that waits more than 10 ms for another reply's read uses the last counts.
-5. **A failed read** is retried after 1 s, then at doubling intervals of at most 30 s. Replies keep the last counts for 60 s after the first failure; then the counts are unknown until a read succeeds. A failed first read makes them unknown at once.
+2. **The cache.** One read connection serves each caller's cached counts and grace deadlines. The first reply for a scope reads its counts. Reopening the connection invalidates its cached versions.
+3. **The change check.** Before each owner reply the counter tries for up to 10 ms to take its read lock. With the lock held, it checks `PRAGMA data_version` on the read connection. A commit from any other connection changes that value. When a cached version still matches, the reply uses its counts and grace deadlines.
+4. **The read.** One 50 ms deadline covers opening the connection, checking its version and reading count rows and grace deadlines in one transaction. SQLite lock contention ends the refresh. Point reads and the kept caps bound the work. The counter checks receipt-projection and kept-formula readiness before using their totals.
+5. **A failed read** is retried after 1 s, then at doubling intervals of at most 30 s. After contention or read failure, a reply may reuse a nonempty notice until 60 s have passed since the first read failure. When no such notice is available, the reply reports unknown counts. A missing intake file counts as empty only before this process has observed the store.
 6. **Grace end.** A `kept` row enters the count when its grace deadline passes. The counter counts it from the cached deadlines on the next reply, with no store read.
 
 Unknown counts read "Evermatter could not check for failed saves; see review." until a read succeeds. Delegated sessions, stdio and the CLI get no notice, and a Cloud cell gets none until its switch is on (decision 19). The serving process is the one that runs the intake drainer.
@@ -582,7 +582,7 @@ The intake gains indexes on (scope, command, argument digest), on (target collec
 
 The gate is a measurement. Every step runs on a generated vault of 20,000 pages with the drainer active. The switch of decision 4 turns on by default only when steps 4, 5 and 6 pass.
 
-1. Before value: on today's build, before any of this change is built, measure `ordinary-write-warm` p95 over all terminal outcomes on the generated vault. Every later step compares against it on the same instrument (task 9.1).
+1. Before values: on the baseline build, measure `ordinary-write-warm` p95 over all terminal outcomes and `records-query` p95 on the generated vault. Later steps compare the matching route and cases on the same instrument (task 9.1).
 2. Measure uncontended covered saves, with and without early receipts mode, in argument-size buckets up to 4 MiB. Include refused saves in the mix, among them `decide_review_item` accepts refused before the leaf's binding, whose keep-time bind reads the review queues (decision 11). Report `ordinary-write-warm` over all terminal outcomes (p95 under 1000 ms, the unchanged bar) and `records-query` with the notice present, each against the step 1 value.
 3. Measure `records-query` p95 with the notice on while intake writes commit at a steady rate, from the serving process and from another process, the CLI's dismissals included. Each commit moves `data_version`, so this run shows the cost of the pragma and the count reads.
 4. Steady load: run 8 concurrent clients, each its own login, which is the tool worker pool size (`command_surface.py:178`). They save at a rate that keeps the writer about half busy, and the rate comes from the measured uncontended commit time. Report p95 time to answer for all covered saves (budget: W + 200 ms) and the busy share (budget: at most 1%).

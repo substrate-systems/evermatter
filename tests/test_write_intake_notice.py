@@ -11,6 +11,7 @@ import time
 import types
 from pathlib import Path
 
+import pytest
 import test_write_intake
 from test_write_no_loss import _mcp, _mcp_call
 
@@ -69,7 +70,7 @@ def test_saves_not_confirmed_are_counted_apart_from_failed_ones(
 
     notice = _search(mcp)["save_notice"]
 
-    assert notice == "2 saves failed and are kept, 1 save not confirmed; see review."
+    assert notice == "2 saves failed, 1 save not confirmed; see review."
 
 
 def test_a_dismissal_by_another_process_clears_the_notice_on_the_next_reply(
@@ -142,3 +143,43 @@ def test_an_intake_that_cannot_be_read_shows_as_unknown(
     notice = _search(mcp)["save_notice"]
 
     assert notice == "Evermatter could not check for failed saves; see review."
+
+
+def test_a_first_reply_waiting_for_a_count_refresh_shows_as_unknown(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    mcp = _mcp(monkeypatch)
+    with write_intake_notice._counter(vault).lock:
+        reply = _search(mcp)
+
+    assert reply["save_notice"] == "Evermatter could not check for failed saves; see review."
+
+
+def test_an_old_empty_notice_cannot_hide_a_new_failure_during_a_refresh(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    mcp = _mcp(monkeypatch)
+    _refuse_plan_item(mcp, "Ship the beta")
+    assert "save_notice" not in _search(mcp)
+    _end_every_grace(vault)
+    with write_intake_notice._counter(vault).lock:
+        busy = _search(mcp)
+
+    assert busy["save_notice"] == "Evermatter could not check for failed saves; see review."
+    assert _search(mcp)["save_notice"] == "1 save failed; see review."
+
+
+@pytest.mark.parametrize("upgrade_step", ["receipt projection", "kept counts"])
+def test_an_incomplete_receipt_upgrade_cannot_publish_counts(
+    vault, managers, drainer, monkeypatch, upgrade_step,
+):
+    mcp = _mcp(monkeypatch)
+    _refuse_plan_item(mcp, "Ship the beta")
+    _end_every_grace(vault)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        if upgrade_step == "receipt projection":
+            conn.execute("UPDATE intake_scope_progress SET ready = 0")
+        else:
+            conn.execute("DROP TABLE intake_kept_totals")
+
+    assert _search(mcp)["save_notice"] == "Evermatter could not check for failed saves; see review."

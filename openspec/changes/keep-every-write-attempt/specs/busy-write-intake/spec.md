@@ -1054,7 +1054,7 @@ A `kept` row, a superseded row and a `failed` row SHALL keep their arguments unt
 
 ### Requirement: Every owner reply carries a count-only save notice
 
-Every reply from the serving process to an owner caller, reads included, SHALL carry a `save_notice` while the caller has unresolved saves or a full kept cap. It SHALL carry counts and the full-cap line only, with no title or reference, and count outcome-unknown saves apart from failed ones. The service SHALL record no delivery. Delegated sessions, stdio, the CLI and a Cloud cell whose switch is off SHALL get none.
+An owner command's reply object from the serving process SHALL carry `save_notice` for unresolved saves, a full kept cap or unreadable counts. Closed schemas, MCP replies with a separate text projection, authorization refusals before dispatch and exact receipt replies SHALL retain their wire shape. The notice SHALL omit titles and references, count unknown outcomes apart from failed ones, and record no delivery. Delegated sessions, stdio, CLI and disabled Cloud notices SHALL get none.
 
 #### Scenario: A read carries the notice
 
@@ -1065,7 +1065,7 @@ Every reply from the serving process to an owner caller, reads included, SHALL c
 #### Scenario: Saves not confirmed are counted apart
 
 - **WHEN** a scope holds two failed rows and one row marked outcome unknown
-- **THEN** each owner reply carries "2 saves failed and are kept, 1 save not confirmed; see review."
+- **THEN** each eligible owner reply carries "2 saves failed, 1 save not confirmed; see review."
 
 #### Scenario: A reply that does not arrive loses no notice
 
@@ -1075,11 +1075,11 @@ Every reply from the serving process to an owner caller, reads included, SHALL c
 #### Scenario: Failed rows from an earlier release count
 
 - **WHEN** a scope holds three failed rows written by an earlier release
-- **THEN** each owner reply carries "3 saves failed and are kept; see review." until the owner dismisses them
+- **THEN** each eligible owner reply carries "3 saves failed; see review." until the owner dismisses them
 
 ### Requirement: Notice counts stay current without slowing a reply
 
-The intake store SHALL keep the notice counts in count rows that its own triggers update in the same transaction as each change. The serving process SHALL cache each caller's counts and read them again only after `PRAGMA data_version` shows a commit. A read SHALL take point reads and one read of the kept rows still in their grace, which the kept caps bound, under a 50 ms bound; it SHALL never count rows. A reply SHALL wait at most 10 ms for another reply's read.
+The intake store's triggers SHALL update notice count rows in the transaction that changes a save. The serving process SHALL cache each caller's counts and refresh them when `PRAGMA data_version` changes or the read connection reopens. A refresh SHALL use point reads and a kept-cap-bounded read of grace deadlines under a 50 ms bound. A reply SHALL wait at most 10 ms for another reply's read.
 
 #### Scenario: A failure in the serving process is on the next reply
 
@@ -1101,11 +1101,11 @@ The intake store SHALL keep the notice counts in count rows that its own trigger
 
 - **WHEN** a count read fails
 - **THEN** the counter retries it after 1 s, then at doubling intervals of at most 30 s
-- **AND** replies keep the last known counts until 60 s pass with no successful read
+- **AND** replies keep the last nonempty notice until 60 s pass with no successful read
 
 #### Scenario: A count that could not be read is visible
 
-- **WHEN** the first count read failed, or no read succeeded within 60 s of the first failure
+- **WHEN** no current counts are available and no recent nonempty notice can be reused
 - **THEN** the notice says that Evermatter could not check for failed saves
 
 #### Scenario: The notice adds no query when nothing changed
