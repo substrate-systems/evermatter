@@ -40,8 +40,7 @@ def _command(name: str):
 
 
 def _busy_save(root, tool: str, **arguments):
-    """A save as an agent's call sends it, under the busy intake's own scope, so a busy store
-    queues it."""
+    """Send an agent's save with a retry identity."""
     with request_scope(OWNER):
         return writer_lease.invoke_command(
             _command(tool), root, implicit_idempotency_scope="principal:session-b", **arguments)
@@ -211,15 +210,20 @@ def test_with_the_synchronous_answer_on_a_save_beside_one_in_flight_gets_its_ref
     assert refused.value.kept is not None
 
 
-def test_a_cloud_cell_leaves_the_snapshot_checks_to_the_save_until_its_switch_turns_them_on(
-        service, monkeypatch):
+def test_a_busy_cloud_save_defers_snapshot_checks_to_the_writer(service, monkeypatch):
+    """With Cloud snapshot checks off, an undeclared field does not cause a preflight refusal."""
     root = service.root
     monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
     try:
-        with _store_thread_held_with_intake_on(service, monkeypatch):
-            receipt = _busy_save(root, "record_memory", action="append", collection=CID,
-                                 item={"title": "Mood", "colour": "red"}, why="record the mood")
+        with _store_thread_held_with_intake_on(service, monkeypatch), _save_in_flight(
+                "record_memory", action="append", collection=CID, item={"title": "Another row"},
+                why="record another row"):
+            with pytest.raises(OpError) as refused:
+                _busy_save(root, "record_memory", action="append", collection=CID,
+                           item={"title": "Mood", "colour": "red"}, why="record the mood")
+            assert _queued(root) == []
     finally:
         write_intake.stop(root)
 
-    assert receipt["state"] == "queued"
+    assert refused.value.code == save_answer.BUSY_CODE
+    assert refused.value.details["committed"] is False

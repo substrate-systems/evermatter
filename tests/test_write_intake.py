@@ -1101,13 +1101,15 @@ def test_an_acknowledgement_pending_source_receipt_keeps_no_signed_link_and_sett
         with write_intake.receipt_delivery(managed_receipts=True, source_mode="accept"):
             receipt = _send(capture, vault, _FIGURES_CAPTURE, principal=caller, scope=retry, injected=(schema,))
         assert receipt["state"] == "queued" and receipt["committed"] is None, receipt
+        # Inspect the open receipt before the first claim lands and the drainer clears its arguments.
+        ref = receipt["queued_write"]["ref"].removeprefix(write_intake.REF_PREFIX)
+        with write_intake._store(vault, mode="read") as database:
+            stored = database.execute("SELECT arguments FROM intake WHERE id = ?", (ref,)).fetchone()["arguments"]
+        assert stored is not None
+        assert "download_url" not in stored and "files.example" not in stored, stored
     finally:
         release.set()
         other_process.join(_HOLD_SECONDS)
-    ref = receipt["queued_write"]["ref"].removeprefix(write_intake.REF_PREFIX)
-    with write_intake._store(vault, mode="read") as database:
-        stored = database.execute("SELECT arguments FROM intake WHERE id = ?", (ref,)).fetchone()["arguments"]
-    assert "download_url" not in stored and "files.example" not in stored, stored
     # The receipt settles through the first claim, which fetched the file once; it never fetches a link itself.
     _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
     assert fetched == ["file-a"]
