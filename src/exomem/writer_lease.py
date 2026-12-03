@@ -4344,6 +4344,52 @@ class IdempotencyStore:
             return True
         return not _probe_owner_liveness(self.state_dir, owner)
 
+    def process_gone(self, owner: str | None) -> bool:
+        """Whether the process that registered the store owner `owner` is provably gone.
+
+        Fail-closed: no owner, or an inconclusive probe, counts as alive.
+        """
+        if owner is None or owner == self.owner_id:
+            return False
+        return not _probe_owner_liveness(self.state_dir, owner)
+
+    def dead_redeem_claim(self, key: str, commit_evidence: Any) -> str:
+        """How the claim `key` of a redeem whose process is gone stands, without running anything.
+
+        "missing" when no claim exists, "open" while its owner may still run it, "applied" after a
+        success or verified commit evidence, and "unknown" for any other end. An open claim whose
+        owner is gone first takes the retry path's transition (`_abandon_if_dead`).
+        """
+        if not self.path.exists():
+            return "missing"
+        now = self.clock()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT digest, state, result, updated_at, owner, attempt_id, commit_token, "
+                "commit_secret FROM mutations WHERE key = ?",
+                (key,),
+            ).fetchone()
+            if row is not None:
+                row = self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence)
+        if row is None:
+            return "missing"
+        try:
+            disposition, stored = self._decode_disposition(
+                row, row[0], commit_evidence=commit_evidence
+            )
+        except Exception:  # noqa: BLE001 - an unreadable terminal is an outcome nobody knows
+            return "unknown"
+        if disposition == "pending":
+            return "open"
+        evidence = getattr(stored, "evidence", None)
+        if disposition == "completed" or (
+            disposition == "canonical_resume"
+            and getattr(evidence, "canonical_disposition", None) != "committed_failure"
+        ):
+            return "applied"
+        return "unknown"
+
     def dead_claims_with_input(
         self, receipt_root: str, *, limit: int,
     ) -> list[tuple[str, tuple[Any, ...], str]]:
@@ -7811,6 +7857,11 @@ class LeaseManager:
                     _ACTIVE_FAST_ACK_SESSION.reset(token)
 
             def invoke_protocol_leaf() -> Any:
+                if key is not None and write_intake._REDEEM.get() is not None:  # noqa: SLF001
+                    from . import write_intake_redeem
+
+                    # Its claim exists now: a redeem that dies from here is known to have run.
+                    write_intake_redeem.claimed(key)
                 if not capture_attempt_operation:
                     return invoke_leaf()
                 from . import capture_attempts

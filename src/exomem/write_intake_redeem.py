@@ -13,6 +13,8 @@ import hashlib
 import json
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -22,11 +24,22 @@ from .cli_ops import OpError
 ACTION = "redeem-save"
 #: The phase of a `redeeming` row whose merged call has not inserted its claim yet.
 BEFORE_CLAIM = "before_claim"
+#: The phase of a `redeeming` row whose merged call holds its claim, so it may have written.
+CLAIMED = "claimed"
 
 _BUSY_RETRY_MS = 1000
 
 #: One ending of a redeem: the row's state, error code, stored refusal and stored outcome.
 _Ending = tuple[str, str | None, Mapping[str, Any] | None, Mapping[str, Any] | None]
+
+
+@dataclass(frozen=True, slots=True)
+class Running:
+    """The redeem that this call runs: its vault, its row and the claim its merged call takes."""
+
+    vault_root: Path
+    intake_id: str
+    claim: str | None
 
 
 def merge(stored: Any, overrides: Any) -> Any:
@@ -94,7 +107,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         _end(vault_root, intake_id, claim, _returned(error))
         raise _kept(error, intake_id, taken) from None
     # The merged call queues nothing and keeps no row of its own.
-    token = write_intake._REDEEM.set(claim)  # noqa: SLF001
+    running = Running(Path(vault_root), intake_id, claim)
+    token = write_intake._REDEEM.set(running)  # noqa: SLF001
     try:
         result = writer_lease.invoke_command(
             command,
@@ -153,6 +167,10 @@ def _take(
         raise write_intake.reference_unavailable(started_at)
     scopes = write_intake._read_scope(principal)  # noqa: SLF001
     current = write_intake.principal_record(principal) if principal is not None else None
+    owner = writer_lease.get_manager().idempotency.owner_id
+    if owner is None:
+        # Without its process lock, no sweep could ever tell that this redeem died.
+        raise _busy("Not sent: Evermatter cannot send a kept save right now.")
     try:
         with write_intake._write(vault_root) as conn:  # noqa: SLF001
             binding = conn.execute(
@@ -173,16 +191,7 @@ def _take(
             if row["state"] == write_intake.APPLIED:
                 return _applied(ref, row, claim)
             if row["state"] == write_intake_kept.REDEEMING:
-                raise OpError(
-                    "MUTATION_BUSY",
-                    "Not sent: this kept save is being sent already.",
-                    "Wait a moment, then send the same redeem again; it runs once.",
-                    details={
-                        "status": "retryable",
-                        "committed": False,
-                        "retry_after_ms": _BUSY_RETRY_MS,
-                    },
-                )
+                raise _busy("Not sent: this kept save is being sent already.")
             if row["unresolved"]:
                 raise OpError(
                     "KEPT_SAVE_NEEDS_OWNER",
@@ -208,7 +217,7 @@ def _take(
                 (
                     write_intake_kept.REDEEMING,
                     claim,
-                    writer_lease.get_manager().idempotency.owner_id,
+                    owner,
                     BEFORE_CLAIM,
                     time.time(),
                     intake_id,
@@ -225,8 +234,10 @@ def _applied(ref: str, row: Mapping[str, Any], claim: str | None) -> dict[str, A
     """A redeem of an applied row: its own first outcome, else a reply that writes nothing."""
     from . import write_intake
 
-    if row["redeem_key"] is not None and row["redeem_key"] == claim and row["outcome"]:
-        return json.loads(row["outcome"])
+    outcome = json.loads(row["outcome"]) if row["outcome"] else None
+    if row["redeem_key"] is not None and row["redeem_key"] == claim and outcome:
+        if isinstance(outcome, Mapping) and "redeemed" in outcome:
+            return outcome  # the reply of the redeem that applied it; a sweep leaves none
     return {
         "user_summary": (
             "Already saved: this kept save was applied earlier, so nothing was written now."
@@ -360,3 +371,107 @@ def _kept(error: Exception, intake_id: str, row: _Taken) -> Exception:
             error, write_intake_kept.Keeping(intake_id, attempts=row.attempts + 1), fill=row.fill
         )
     return error
+
+
+def _busy(message: str) -> OpError:
+    return OpError(
+        "MUTATION_BUSY",
+        message,
+        "Wait a moment, then send the same redeem again; it runs once.",
+        details={"status": "retryable", "committed": False, "retry_after_ms": _BUSY_RETRY_MS},
+    )
+
+
+def claimed(key: str) -> None:
+    """Record on the running redeem's row that its merged call holds its claim `key`.
+
+    The dispatcher calls it once the claim exists and before the leaf runs. A phase that cannot
+    be written refuses the call before it writes anything: a redeem that dies after its claim
+    expired must be known to have run, never sent again.
+    """
+    from . import write_intake, write_intake_kept
+
+    running = write_intake._REDEEM.get()  # noqa: SLF001
+    if not isinstance(running, Running) or running.claim != key:
+        return
+    try:
+        with write_intake._write(running.vault_root) as conn:  # noqa: SLF001
+            moved = conn.execute(
+                "UPDATE intake SET owner_phase = ? WHERE id = ? AND state = ? AND redeem_key IS ?",
+                (CLAIMED, running.intake_id, write_intake_kept.REDEEMING, key),
+            ).rowcount
+            write_intake_kept.bump_sequence(conn)
+    except Exception as error:  # noqa: BLE001 - refused before the leaf: nothing was written
+        raise _busy("Not sent: Evermatter is busy.") from error
+    if moved != 1:
+        raise _busy("Not sent: this kept save changed while it was being sent.")
+
+
+def sweep_dead(vault_root: Path, manager: Any, limit: int) -> int:
+    """End this vault's `redeeming` rows whose process is provably gone; the number ended.
+
+    By the row's phase and its claim (design decision 11):
+
+    1. `before_claim` and no claim: the merged call never ran, so the row returns to `kept`.
+    2. A terminal claim: the row takes its outcome, as a live redeem would.
+    3. An open claim whose owner is gone: the retry path's transition first, then case 2.
+    4. `claimed` and no claim: the claim expired, so nobody knows the outcome; the row waits for
+       the owner and never returns to `kept`.
+    """
+    from . import write_intake, write_intake_kept
+
+    deadline = time.monotonic() + write_intake._STORE_TIMEOUT_SECONDS  # noqa: SLF001
+    try:
+        store = write_intake._store(vault_root, mode="read", deadline=deadline)  # noqa: SLF001
+        with store as conn:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
+            if "owner_phase" not in columns:
+                return 0  # a store from before kept rows holds no redeem
+            rows = conn.execute(
+                "SELECT id, redeem_key, owner_attempt, owner_phase FROM intake "
+                "WHERE state = ? ORDER BY seq LIMIT ?",
+                (write_intake_kept.REDEEMING, limit),
+            ).fetchall()
+    except FileNotFoundError:
+        return 0
+    ended = 0
+    for intake_id, claim, owner, phase in rows:
+        if not manager.idempotency.process_gone(owner):
+            continue
+        stands = "missing"
+        if claim is not None:
+            key_digest = hashlib.sha256(claim.encode("utf-8")).hexdigest()
+            evidence = partial(manager.exact_commit_evidence, vault_root, key_digest)
+            stands = manager.idempotency.dead_redeem_claim(claim, evidence)
+        if stands == "open":
+            continue  # its claim's owner may still run: the next pass reads it again
+        if stands == "missing" and phase == BEFORE_CLAIM:
+            _release(vault_root, intake_id, claim)
+        elif stands == "applied":
+            outcome = {"swept": True, "committed": True}
+            _end(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, outcome))
+        else:
+            _end(vault_root, intake_id, claim, _swept_unknown())
+        ended += 1
+    return ended
+
+
+def _swept_unknown() -> _Ending:
+    from . import writer_lease
+
+    unknown = writer_lease._mutation_outcome_unknown_error()  # noqa: SLF001
+    state, code, error, _outcome = _unknown(unknown)
+    return state, code, error, {"swept": True, "outcome_unknown": True}
+
+
+def _release(vault_root: Path, intake_id: str, claim: str | None) -> None:
+    """Return a redeem that never ran to `kept`, as it was before the redeem took it."""
+    from . import write_intake, write_intake_kept
+
+    with write_intake._write(vault_root) as conn:  # noqa: SLF001
+        conn.execute(
+            "UPDATE intake SET state = ?, redeem_key = NULL, owner_attempt = NULL, "
+            "owner_phase = NULL, updated_at = ? WHERE id = ? AND state = ? AND redeem_key IS ?",
+            (write_intake_kept.KEPT, time.time(), intake_id, write_intake_kept.REDEEMING, claim),
+        )
+        write_intake_kept.bump_sequence(conn)

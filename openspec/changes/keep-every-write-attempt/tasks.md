@@ -43,7 +43,8 @@
 - [ ] 5.3 Implement the target check per effect kind, with the sweep window. An inferred `applied` keeps the arguments; only verified commit evidence clears them.
   - Partly done. `update` and `append` are built: a Records or Planning row that holds every sent value is inferred `applied` with its arguments (`write_intake_target.check`; `tests/test_write_intake_sweep.py`), and only verified commit evidence writes `applied` with no arguments.
   - The `create` case stays open. None of the seven create custodies (`remember`, `capture_source`, `preserve_evidence`, `preserve_artifacts`, `record_memory` and `plan_memory` `create`, `connect_memory` `create-entity`) declares a target reader (`profile` and `values`), so no read can prove that a create's target is missing. Until a create custody declares one, a create ends outcome unknown and the sweep window has no use. A missed `committed: false` costs the owner one settlement; a wrong one would invite a second write.
-- [ ] 5.4 Record the redeem phase on `redeeming` rows and resolve dead redeems by phase and claim.
+- [x] 5.4 Record the redeem phase on `redeeming` rows and resolve dead redeems by phase and claim.
+  - Built in `write_intake_redeem.sweep_dead`, run by every sweep pass. The row's owner is the redeeming process's store lock (`idempotency.owner_id`), probed as the claim sweep probes a claim's owner; a row whose owner still holds its lock, or names none, is left alone. The phase moves to `claimed` when the merged call's claim exists (`invoke_protocol_leaf`). Dead redeems end by phase and claim as decision 11 says (`tests/test_write_intake_redeem.py`, 8.21's dead-redeem parts).
 
 ## 6. Redeem, settlement and dismissal
 

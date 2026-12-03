@@ -6,8 +6,14 @@ task 6.1).
 
 from __future__ import annotations
 
+import json
+import os
 import sqlite3
+import subprocess
+import sys
+import threading
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item, setup_ledger_collection
@@ -19,7 +25,13 @@ from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
 from test_write_no_loss import _command, _mcp, _mcp_call
 
-from exomem import write_intake, write_intake_access
+from exomem import (
+    write_intake,
+    write_intake_access,
+    write_intake_redeem,
+    write_intake_sweep,
+    writer_lease,
+)
 from exomem import write_intake_kept as kept
 from exomem.cli_ops import OpError
 from exomem.governance.principal import local_owner_principal
@@ -141,3 +153,133 @@ def test_an_entry_whose_outcome_nobody_knows_is_not_sent_again(vault: Path) -> N
 
     assert refused.value.code == "KEPT_SAVE_NEEDS_OWNER"
     assert _rows(vault) == [("failed", 1, 1)]
+
+
+_REDEEM_THEN_DIE = dedent(
+    """
+    import os
+    import sys
+    from pathlib import Path
+
+    from exomem import commands, graph_sync, write_intake_redeem, writer_lease
+    from exomem.governance.principal import local_owner_principal, request_scope
+
+    root, cut, ref = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+
+    def die(*_args, **_kwargs):
+        os._exit(70)
+
+    if cut == "before_claim":
+        write_intake_redeem._merged_call = die
+    elif cut == "commit_receipt_written":
+        write_receipt = graph_sync.write_graph_commit_receipt
+        def die_after_the_receipt(vault_root, receipt):
+            write_receipt(vault_root, receipt)
+            die()
+        graph_sync.write_graph_commit_receipt = die_after_the_receipt
+    else:
+        log_phase = writer_lease.log_active_mutation_phase
+        def die_at_the_phase(phase, **fields):
+            log_phase(phase, **fields)
+            if phase == cut:
+                die()
+        writer_lease.log_active_mutation_phase = die_at_the_phase
+    triage = next(command for command in commands.product_commands_for("mcp")
+                  if command.name == "triage_memory")
+    with request_scope(local_owner_principal(surface="mcp")):
+        writer_lease.invoke_command(triage, root, ref=ref, action="redeem-save",
+                                    overrides={"note_type": None})
+    """
+)
+
+
+def _kept_remember(vault: Path, number: int) -> str:
+    """A `remember` refused for an unknown note type, kept; the redeem that fixes it drops it."""
+    with pytest.raises((OpError, ValueError)) as refused:
+        _send(_command("remember"), vault,
+              {**_remember_kwargs(vault, number), "note_type": "no-such-type"})
+    return refused.value.kept["ref"]
+
+
+def _redeem_and_die(vault: Path, cut: str, ref: str) -> None:
+    """Redeem `ref` in its own process, which exits at `cut` without answering."""
+    stopped = subprocess.run(
+        [sys.executable, "-c", _REDEEM_THEN_DIE, str(vault), cut, ref],
+        capture_output=True, text=True, check=False, timeout=120,
+        env={**os.environ, "PYTHONPATH": str(Path.cwd() / "src")},
+    )
+    assert stopped.returncode == 70, stopped.stdout + stopped.stderr
+
+
+def _ending(vault: Path) -> tuple:
+    """The only row's state, outcome and whether it still holds its arguments."""
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        ((state, outcome, holds),) = conn.execute(
+            "SELECT state, outcome, arguments IS NOT NULL FROM intake").fetchall()
+    return state, json.loads(outcome) if outcome else None, bool(holds)
+
+
+@pytest.mark.parametrize(
+    ("cut", "ending"),
+    [
+        ("before_claim", ("kept", None, True)),
+        ("canonical_commit_started", ("failed", {"swept": True, "outcome_unknown": True}, True)),
+        ("commit_receipt_written", ("applied", {"swept": True, "committed": True}, False)),
+    ],
+)
+def test_a_redeem_whose_process_died_ends_by_its_phase_and_its_claim(
+    vault: Path, cut: str, ending: tuple
+) -> None:
+    """Defect: a redeem whose process died left its row `redeeming`, so every later redeem
+    answered busy and the save was never sent or settled."""
+    ref = _kept_remember(vault, 63)
+    _redeem_and_die(vault, cut, ref)
+
+    assert write_intake_sweep.sweep(vault) == 1
+
+    assert _ending(vault) == ending
+
+
+def test_a_claimed_redeem_whose_claim_expired_waits_for_the_owner(vault: Path) -> None:
+    """Defect: a redeem that ran and whose claim was pruned went back to `kept`, so a second
+    redeem could write the save twice."""
+    ref = _kept_remember(vault, 64)
+    _redeem_and_die(vault, "canonical_commit_started", ref)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        (claim,) = conn.execute("SELECT redeem_key FROM intake").fetchone()
+    with writer_lease.get_manager().idempotency._connect() as conn:  # noqa: SLF001
+        conn.execute("DELETE FROM mutations WHERE key = ?", (claim,))  # retention pruned it
+
+    assert write_intake_sweep.sweep(vault) == 1
+
+    assert _ending(vault) == ("failed", {"swept": True, "outcome_unknown": True}, True)
+    with pytest.raises(OpError) as refused:
+        _send(_command("triage_memory"), vault, {"ref": ref, "action": "redeem-save"})
+    assert refused.value.code == "KEPT_SAVE_NEEDS_OWNER"
+
+
+def test_a_redeem_that_still_runs_is_left_alone(vault: Path, monkeypatch) -> None:
+    """Defect: a sweep that took a live redeem with no claim yet for a dead one returned its row to
+    `kept`, so a second redeem could send the same save while the first still ran."""
+    ref = _kept_remember(vault, 65)
+    entered, release = threading.Event(), threading.Event()
+    merged_call = write_intake_redeem._merged_call  # noqa: SLF001
+
+    def hold_before_the_claim(*args, **kwargs):
+        entered.set()
+        assert release.wait(30)
+        return merged_call(*args, **kwargs)
+
+    monkeypatch.setattr(write_intake_redeem, "_merged_call", hold_before_the_claim)
+    redeem = {"ref": ref, "action": "redeem-save", "overrides": {"note_type": None}}
+    running = threading.Thread(target=_send, args=(_command("triage_memory"), vault, redeem),
+                               daemon=True)
+    running.start()
+    try:
+        assert entered.wait(30)
+        assert write_intake_sweep.sweep(vault) == 0
+        assert _ending(vault)[0] == kept.REDEEMING
+    finally:
+        release.set()
+        running.join(30)
+    assert _ending(vault)[0] == write_intake.APPLIED

@@ -644,11 +644,9 @@ class _Replay:
 
 
 _REPLAY: contextvars.ContextVar[_Replay | None] = contextvars.ContextVar("exomem_intake_replay", default=None)
-#: The claim key of a redeem's merged call while it runs (`write_intake_redeem`). The kept row is
-#: its entry, so the call queues nothing and keeps no row of its own.
-_REDEEM: contextvars.ContextVar[str | None] = contextvars.ContextVar(
-    "exomem_intake_redeem", default=None
-)
+#: The redeem whose merged call runs (`write_intake_redeem.Running`). The kept row is its entry, so
+#: the call queues nothing and keeps no row of its own.
+_REDEEM: contextvars.ContextVar[Any] = contextvars.ContextVar("exomem_intake_redeem", default=None)
 _WAIT_CAP: contextvars.ContextVar[tuple[float, float] | None] = contextvars.ContextVar(
     "exomem_intake_wait_cap", default=None
 )
