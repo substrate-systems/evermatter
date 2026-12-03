@@ -51,6 +51,12 @@ _REREAD_PAUSE_SECONDS = 0.005
 _REREAD_PAUSE_MAX_SECONDS = 0.1
 #: What `_read_beside` returns when a commit moved a collection under a read, for `read_beside` to read again.
 _COMMIT_MOVED = object()
+#: How often a read's queued admission unit looks for a writer that another request's
+#: checkout admitted, as `await_open` looks for the store's opening. Each look reads a few
+#: attributes under the queue's lock.
+_WRITER_LOOK_SECONDS = 0.05
+#: What `_call` returns for a request that it withdrew before the store thread took it.
+_WITHDRAWN = object()
 
 
 class _StaleSnapshot(NamedTuple):
@@ -1664,7 +1670,7 @@ class StoreServer:
         self.thread.start()
 
     def call(self, work, *, wake_maintenance=True, read_only=False, extend=None, on_refusal=None, initial=None,
-             _execution="store", _accept_until=None):
+             _execution="store", _accept_until=None, _withdraw_when=None):
         """Run ``work`` on the store thread and return its result or raise its error.
 
         ``read_only`` says the work changes nothing, so it runs under one view of path
@@ -1691,7 +1697,7 @@ class StoreServer:
                 return self._call(
                     work, wake_maintenance=wake_maintenance, read_only=read_only,
                     extend=extend, on_refusal=on_refusal, initial=initial, execution=_execution, site=site,
-                    accept_until=_accept_until,
+                    accept_until=_accept_until, withdraw_when=_withdraw_when,
                 )
             except BaseException:
                 fields["refused"] = 1
@@ -1755,7 +1761,7 @@ class StoreServer:
 
     def _call(
         self, work, *, wake_maintenance, read_only, extend, on_refusal, initial,
-        execution="store", site=None, accept_until=None,
+        execution="store", site=None, accept_until=None, withdraw_when=None,
     ):
         from .. import write_intake
         from ..cli_ops import OpError
@@ -1814,9 +1820,18 @@ class StoreServer:
         # Between two rebuild steps this thread waits as a bulk pass while other requests run;
         # a request waiting to be taken waits on it, so it releases the pass (``_derived_tick``).
         refusal = None
+        withdrawn = False
         with foreground_priority.foreground(), foreground_priority.awaiting_bulk(), self._condition, \
                 call_spans.span("store.queue_wait"):
             while not request.taken:
+                if withdraw_when is not None and not self._closed and withdraw_when():
+                    # Only the empty admission unit passes this. Untaken, it never ran, so
+                    # dropping it changes nothing.
+                    if request in self._requests:
+                        self._requests.remove(request)
+                        self._record_requests.discard(request)
+                    withdrawn = True
+                    break
                 now = time.monotonic()
                 remaining = deadline - now
                 intake_expired = take_before is not None and now >= take_before
@@ -1841,7 +1856,12 @@ class StoreServer:
                     wait_name = "intake wait" if intake_expired else "mutation timeout"
                     refusal = self._busy_refusal(f"the collection store did not take this request within the {wait_name}")
                     break
-                self._condition.wait(remaining)
+                # The queue's own events wake a wait. A writer that another request
+                # admitted does not, so the unit looks again.
+                self._condition.wait(remaining if withdraw_when is None
+                                     else min(remaining, _WRITER_LOOK_SECONDS))
+        if withdrawn:
+            return _WITHDRAWN
         if refusal is not None:
             if waiting_check is not None:
                 waiting_check()
@@ -1964,7 +1984,7 @@ class StoreServer:
                                            refreshed=refreshed, title_preflight=title_preflight,
                                            accept_until=acceptance)
                 attempt = 0
-                opening_writer = False
+                opening_writer = withdrawn = False
                 refreshing = False
                 while answer is _COMMIT_MOVED or isinstance(answer, (_StaleSnapshot, _WriterAdmission)):
                     # A commit moved a collection this read opened a second reader on (design D6). Read again from a
@@ -1999,8 +2019,12 @@ class StoreServer:
                                         "COLLECTION_STORE_LEASE_REQUIRED",
                                         "the takeover of the store's writer is still pending; "
                                         "send the same read again")
-                                opening_writer = True
-                                self._open_snapshot_writer(acceptance)
+                                # A unit that another request's checkout made needless is
+                                # withdrawn once. The next unit runs, so a writer that
+                                # keeps failing admission ends the tries.
+                                opening_writer = self._open_snapshot_writer(
+                                    acceptance, withdraw=not withdrawn)
+                                withdrawn = withdrawn or not opening_writer
                         else:
                             acceptance = min(until, self._deadlines(
                                 time.monotonic(), request_budget.current_checkpoint(),
@@ -2066,17 +2090,38 @@ class StoreServer:
         if self.runtime is None and not self.await_open(until=until):
             raise self.unserved()
 
+    def _snapshot_writer_admitted(self):
+        """Whether a writer looks admitted, read without the lease's lock.
+
+        The read's next try proves it under that lock.
+        """
+        runtime, manager = self.runtime, self.manager
+        if runtime is None:
+            return False
+        token, handle = manager._fencing_token, runtime._handle
+        return (token is not None and handle is not None and not handle._closed
+                and runtime._writer_token == token
+                and not manager._store_lease_moving and not manager._store_closed
+                and not (runtime._bootstrap and runtime._admitted_token != token))
+
     @staticmethod
     def _snapshot_writer_opening():
         return connection.busy("the collection store is still opening or taking over its writer; send the same read again")
 
-    def _open_snapshot_writer(self, until):
-        """Send one empty admission unit within the read's original acceptance window."""
+    def _open_snapshot_writer(self, until, *, withdraw):
+        """Send one empty admission unit within the read's acceptance window; whether it ran.
+
+        With ``withdraw``, the unit leaves the queue untaken once another request's checkout
+        admits a writer, such as the first save after an idle release. The read then goes on
+        beside that writer, not behind the save.
+        """
         from ..cli_ops import OpError
 
         try:
-            self.call(lambda: None, wake_maintenance=False, read_only=True,
-                      _execution="admit_read", _accept_until=until)
+            look = self._snapshot_writer_admitted if withdraw else None
+            return self.call(lambda: None, wake_maintenance=False, read_only=True,
+                             _execution="admit_read", _accept_until=until,
+                             _withdraw_when=look) is not _WITHDRAWN
         except OpError as error:
             if error.code == "WRITER_FENCED":
                 raise connection.busy(

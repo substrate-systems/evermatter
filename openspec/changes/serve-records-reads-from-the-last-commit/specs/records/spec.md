@@ -31,9 +31,15 @@ A read-only invocation that the service routes to a vault's collection store, su
 
 #### Scenario: The store is not open
 
-- **WHEN** the store is still opening, or a takeover is still pending at the read's deadline
+- **WHEN** the store is still opening at the read's deadline, or the store thread's attempt to take over the writer leaves the takeover pending
 - **THEN** the read answers a refusal that names why the store is not open
-- **AND** it never waits for a write on the store thread
+- **AND** its body never runs on the store thread
+
+#### Scenario: The first save after an idle release holds the store thread
+
+- **WHEN** the store released its writer while idle
+- **AND** the next save takes the writer back, then holds the store thread
+- **THEN** a read that arrives while the save runs answers from the last commit before the save ends
 
 ### Requirement: A Snapshot Read Releases Only What The Rules Permit At Its Commit
 
