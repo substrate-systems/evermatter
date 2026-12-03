@@ -4651,6 +4651,8 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     endpoint = "https://backup.example"
     bucket = "cell-backups"
     staging_bucket = "cell-staging"
+    cell_id, ordinary_cell_id = _cell_id(), _cell_id()
+    model_env = {"EXOMEM_DISABLE_CLIP": "1"}
     documents = _render_platform("templates/cellctl.yaml", settings=(
         *ARTIFACT_BROKER_ARGS,
         "--set", "cloudGateway.artifactTransportEnabled=true",
@@ -4663,6 +4665,8 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         "--set", "cellStorage.local.reservations=false",
         "--set-json", f"cellOperations.proofPublicKeys={json.dumps([proof_key])}",
         "--set-json", f"cellOperations.grantPublicKeys={json.dumps([grant_key])}",
+        "--set-json", f"cellctl.facesHostedCellIds={json.dumps([cell_id])}",
+        "--set-json", f"cellctl.modelEnvironment={json.dumps(model_env)}",
         "--set", "cellctl.cataloguePrewarm=true",
         "--set-string", f"cellData.endpoint={endpoint}",
         "--set-string", f"cellData.backupBucketName={bucket}",
@@ -4676,17 +4680,18 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     env = {entry["name"]: entry.get("value") for entry in deployment["spec"]["template"]["spec"]["containers"][0]["env"]}
     profile = json.loads(env["CELLCTL_CATALOGUE_BUILD_RESOURCES"])
     now = datetime.now(UTC)
-    cell_id = _cell_id()
     image = STANDIN_REPOSITORY + "@sha256:" + "a" * 64
     spec = CellManifestSpec(
         cell_id, image, 0, False, hold_kind="backup", hold_started_at=now.isoformat(),
         enforce_pod_templates=True, proof_public_key=proof_key, grant_public_key=grant_key,
         object_store_endpoint=endpoint, object_store_bucket=staging_bucket,
+        faces_hosted=True, model_env=model_env,
         job_egress_except=tuple(env["CELLCTL_JOB_EGRESS_EXCEPT"].split(",")),
         catalogue_build_resources=ResourceSettings(profile["requests"]["cpu"], profile["limits"]["cpu"],
                                                   profile["requests"]["memory"], profile["limits"]["memory"]),
     )
-    _apply_server_side(k3s.name, [render_namespace(spec), *render_network_policies(spec)])
+    ordinary_spec = replace(spec, cell_id=ordinary_cell_id, faces_hosted=False)
+    _apply_server_side(k3s.name, [render_namespace(spec), render_namespace(ordinary_spec), *render_network_policies(spec)])
     controller = "--as=system:serviceaccount:exomem-cloud:cellctl"
 
     def dry_run(document):
@@ -4705,7 +4710,8 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
                             ciphertext_sha256="a" * 64, ciphertext_bytes=256)
     export_item = ExportRow(str(uuid.uuid4()), cell_id, "requested", now,
                             archive_bytes=64, archive_sha256="a" * 64, archive_version_id="example-version")
-    operations = [render_statefulset(spec), render_prepare_job(spec, node=k3s.name, image=image),
+    operations = [render_statefulset(spec), render_statefulset(ordinary_spec),
+                  render_prepare_job(spec, node=k3s.name, image=image),
                   render_catalogue_build_job(spec, deadline_seconds=60, node=k3s.name), backup, restore, clone_restore,
                   render_restic_verify_job(spec, bucket_name=bucket, endpoint=endpoint, **verification),
                   render_restic_verify_job(replace(spec, b2_key_id="older-key"), bucket_name="older-backups",
@@ -4737,6 +4743,12 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     next(entry for entry in environment if entry["name"] == "EXOMEM_CLOUD_CELL")["value"] = "0"
     result = dry_run(statefulset)
     assert result.returncode != 0 and "must keep Cloud mode" in result.stderr, result.stderr
+
+    statefulset = render_statefulset(ordinary_spec)
+    environment = statefulset["spec"]["template"]["spec"]["containers"][0]["env"]
+    environment.append({"name": "EXOMEM_FACES_HOSTED", "value": "1"})
+    result = dry_run(statefulset)
+    assert result.returncode != 0 and "model settings supplied by the platform" in result.stderr, result.stderr
 
     # Every change starts from an admitted manifest and alters one independently enforced field.
     for edit, message in (

@@ -1039,13 +1039,24 @@ spec:
     - name: modelEnvironment
       expression: >-
         {{ .Values.cellctl.modelEnvironment | toJson }}
+    - name: facesHosted
+      expression: >-
+        variables.namespaceName.substring(9) in {{ .Values.cellctl.facesHostedCellIds | toJson }}
+    - name: facesEnvironment
+      expression: >-
+        variables.facesHosted ? {'EXOMEM_FACES_HOSTED': '1', 'EVERMATTER_DISABLE_CLIP': ''} : {}
+    # The runtime drops all aliases of the CLIP setting on a face-enabled cell. These prefixes match cellctl.setting_alias.
+    - name: modelEnvironmentNames
+      expression: >-
+        variables.modelEnvironment.filter(name, !variables.facesHosted ||
+          !(name in ['EXOMEM_DISABLE_CLIP', 'EVERMATTER_DISABLE_CLIP', 'KB_MCP_DISABLE_CLIP']))
     - name: servingEnvironment
       expression: >-
         ['EXOMEM_CLOUD_CELL', 'EXOMEM_CLOUD_CELL_ID', 'EXOMEM_CLOUD_HEALTH_PORT', 'EXOMEM_CLOUD_READ_ONLY',
          'EXOMEM_CLOUD_ARTIFACT_BROKER_URL', 'EXOMEM_CLOUD_MEDIA_SLOT_URL', 'EXOMEM_MEDIA_STORE_CONFIG',
          'EXOMEM_MEDIA_EDGE_URL', 'EXOMEM_MEDIA_EDGE_CREDENTIAL_FILE', 'EXOMEM_MEDIA_ENGINES',
          'EXOMEM_VAULT_PATH', 'TMPDIR', 'EXOMEM_LOG_DIR', 'EXOMEM_PASSAGE_MATRIX_BYTES',
-         'EXOMEM_SOURCE_ERASURE_POLICY', 'EXOMEM_FACES_HOSTED'] + variables.publicAnchorNames
+         'EXOMEM_SOURCE_ERASURE_POLICY'] + variables.publicAnchorNames
     - name: servingPaths
       expression: >-
         {'EXOMEM_VAULT_PATH': '/data/vault', 'TMPDIR': '/data/scratch/tmp', 'EXOMEM_LOG_DIR': '/tmp/exomem-logs',
@@ -1415,11 +1426,16 @@ spec:
     - expression: >-
         !variables.checksPodTemplate || request.resource.resource != 'statefulsets' ||
         (variables.servingContainer.env.all(e,
-          e.name in variables.servingEnvironment || e.name in variables.cellBearerFields || e.name in variables.modelEnvironment) &&
-        variables.modelEnvironment.all(name, variables.servingContainer.env.exists(e,
+          e.name in variables.servingEnvironment || e.name in variables.cellBearerFields ||
+          e.name in variables.modelEnvironmentNames || e.name in variables.facesEnvironment) &&
+        variables.modelEnvironmentNames.all(name, variables.servingContainer.env.exists(e,
           e.name == name && !has(e.valueFrom) && e.value == variables.modelEnvironment[name])) &&
-        variables.servingContainer.env.all(e, !(e.name in variables.modelEnvironment) ||
+        variables.servingContainer.env.all(e, !(e.name in variables.modelEnvironmentNames) ||
           (!has(e.valueFrom) && e.value == variables.modelEnvironment[e.name])) &&
+        variables.facesEnvironment.all(name, variables.servingContainer.env.exists(e,
+          e.name == name && !has(e.valueFrom) && e.value == variables.facesEnvironment[name])) &&
+        variables.servingContainer.env.all(e, !(e.name in variables.facesEnvironment) ||
+          (!has(e.valueFrom) && e.value == variables.facesEnvironment[e.name])) &&
         variables.servingContainer.env.all(e,
           (e.name in variables.servingPaths ? !has(e.valueFrom) && e.value == variables.servingPaths[e.name] :
            !(e.name in variables.servingEndpoints) || (!has(e.valueFrom) &&
