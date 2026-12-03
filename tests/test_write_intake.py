@@ -48,6 +48,7 @@ from exomem import (
     request_budget,
     write_intake,
     write_intake_access,
+    write_intake_kept,
     writer_lease,
 )
 from exomem import schema as schema_module
@@ -144,6 +145,13 @@ def _remember_kwargs(vault: Path, number: int) -> dict:
         relation_review_reason="No honest relation exists in the isolated fixture.",
     )
     return kwargs
+
+
+def _queue_listing(vault: Path) -> list[dict]:
+    """The listed saves apart from kept ones. A refused save keeps its input as a `kept` row, which
+    never queues, so "never queued" reads this listing."""
+    return [item for item in write_intake.read(vault)["items"]
+            if item["state"] not in write_intake_kept.KEPT_STATES]
 
 
 def _send(command, vault: Path, kwargs: dict, *, scope: str | None = "principal:session-a",
@@ -1490,7 +1498,7 @@ def test_a_compact_save_with_governed_metadata_behind_the_queue_is_refused_at_on
     with pytest.raises(ValueError, match="COMPACT_METADATA_REQUIRES_RICH_KIND") as refused:
         _send(observe, vault, {**plain, "content": "Checked constraint", "verdict": "confirmed"},
               scope="principal:session-b")
-    assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first["queued_write"]["ref"]]
+    assert [item["ref"] for item in _queue_listing(vault)] == [first["queued_write"]["ref"]]
     paused.set()
     _wait_for_state(vault, first["queued_write"]["ref"], "applied")
     assert "verdict" in str(refused.value) and "`kind`" in str(refused.value)
@@ -1543,7 +1551,7 @@ def test_an_oversized_recap_behind_the_queue_is_refused_at_once_and_never_queued
             "action": "record", "subject": "Rollout review", "summary": "Reviewed the rollout steps.",
             "decided": ["Keep the cohort steps " + "x" * 300],
         }, scope="principal:session-b")
-    assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first["queued_write"]["ref"]]
+    assert [item["ref"] for item in _queue_listing(vault)] == [first["queued_write"]["ref"]]
     paused.set()
     _wait_for_state(vault, first["queued_write"]["ref"], "applied")
 
@@ -1559,7 +1567,7 @@ def test_an_oversized_recap_sent_while_the_store_is_held_is_refused_not_queued(
                 "action": "record", "subject": "Rollout review", "summary": "Reviewed the rollout steps.",
                 "decided": ["Keep the cohort steps " + "x" * 300],
             }, injected=(schema_module.load_source_schema(vault),))
-    assert write_intake.read(vault)["items"] == []
+    assert _queue_listing(vault) == []
 
 
 def test_a_note_of_an_unsupported_type_behind_the_queue_is_refused_at_once_and_never_queued(
@@ -1574,7 +1582,7 @@ def test_a_note_of_an_unsupported_type_behind_the_queue_is_refused_at_once_and_n
                 "content": "# Rollout\n\n## Observations\n\n- [operating constraint] Roll out in steps\n",
                 "title": "Rollout", "note_type": "entity", "suggestions": False,
             }, scope="principal:session-b")
-        assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")
@@ -1652,7 +1660,7 @@ def test_a_save_whose_own_arguments_its_commit_refuses_is_refused_behind_the_que
             assert refused_message.partition(" Remediation: ")[0] == committed_message.partition(" Remediation: ")[0]
         else:
             assert refused_message == committed_message
-        assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")
@@ -1678,7 +1686,7 @@ def test_ambiguous_titles_get_the_same_argument_check_before_lookup_and_before_q
             _send(observe, vault, invalid, scope="principal:session-b")
         assert direct.value.code == busy.value.code == "INVALID_OBSERVE_INPUT"
         assert direct.value.details["retry_with"] == busy.value.details["retry_with"] == {"content": "<text>"}
-        assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")
@@ -1782,7 +1790,7 @@ def test_log_body_precedes_a_value_refusal_only_when_the_candidate_can_be_held(
             with pytest.raises(OpError) as early:
                 _send(command, vault, call, scope="principal:session-b")
             assert early.value.code == code
-            assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
+            assert [item["ref"] for item in _queue_listing(vault)] == [first]
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")
@@ -1928,7 +1936,7 @@ def test_a_record_call_with_arguments_its_action_refuses_behind_the_queue_is_nev
     with pytest.raises(Exception, match="arguments do not match the selected record action"):
         _send(_command("record_memory"), vault, {"action": "append", "collection": "Reading list"},
               scope="principal:session-b")
-    assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first["queued_write"]["ref"]]
+    assert [item["ref"] for item in _queue_listing(vault)] == [first["queued_write"]["ref"]]
     paused.set()
     _wait_for_state(vault, first["queued_write"]["ref"], "applied")
 
@@ -1959,7 +1967,7 @@ def test_a_row_update_whose_row_selector_its_command_refuses_behind_the_queue_is
         with pytest.raises(OpError) as refused:
             _send(_command(command), vault, call, scope="principal:session-b")
         assert refusal in refused.value.message
-        assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")
@@ -1980,7 +1988,7 @@ def test_a_record_call_its_arguments_refuse_is_still_refused_when_the_egress_fil
     with pytest.raises(Exception, match="arguments do not match the selected record action"):
         _send(_command("record_memory"), vault, {"action": "append", "collection": "Reading list"},
               scope="principal:session-b")
-    assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
+    assert [item["ref"] for item in _queue_listing(vault)] == [first]
     paused.set()
     _wait_for_state(vault, first, "applied")
 
@@ -2043,7 +2051,7 @@ def test_an_undeclared_record_append_is_refused_behind_an_ordinary_save(
         assert refused.value.message.endswith('allowed: "draft", "published"')
         assert refused.value.details["field"] == "status"
         assert "held" not in refused.value.details
-        assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")
@@ -2139,7 +2147,7 @@ def test_a_busy_file_record_edit_with_an_empty_queue_checks_the_writer_order(
             with pytest.raises(OpError) as busy:
                 _send(record, vault, call, scope="principal:session-b")
             assert (busy.value.code, busy.value.message) == (direct.value.code, direct.value.message)
-            assert write_intake.read(vault)["items"] == []
+            assert _queue_listing(vault) == []
             return
         receipt = _send(record, vault, call, scope="principal:session-b")
         assert receipt["state"] == "queued"
@@ -2353,7 +2361,7 @@ def test_a_record_value_is_still_refused_when_an_ordinary_queued_save_applies_du
     with pytest.raises(OpError) as refused:
         _send(record, vault, _status_call(collection, "append", "resolved"), scope="principal:session-c")
     assert refused.value.code == "SCHEMA_ENUM"
-    assert write_intake.read(vault)["items"] == []
+    assert _queue_listing(vault) == []
 
 
 def _drop_the_declaration_marker(vault: Path) -> None:
@@ -2597,7 +2605,7 @@ def test_a_busy_save_reads_no_more_of_the_queue_behind_a_longer_backlog(
     behind_short = queue_reads_of_a_valid_append("ship-the-release")
     refused_behind_short = queue_reads_of_a_refused_append()
     queue_backlog(range(limit, limit + 25))
-    assert len(write_intake.read(vault)["items"]) == limit + 27
+    assert len(_queue_listing(vault)) == limit + 27
     assert queue_reads_of_a_valid_append("ship-the-patch") == behind_short
     assert queue_reads_of_a_refused_append() == refused_behind_short
 
@@ -2907,7 +2915,7 @@ def test_a_busy_record_refusal_blocks_a_credential_in_the_declared_values_as_the
             direct = await add(client, "record a published entry")
             first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
             busy = await add(client, "record a published entry again")
-            assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
+            assert [item["ref"] for item in _queue_listing(vault)] == [first]
             paused.set()
             _wait_for_state(vault, first, "applied")
         return direct, busy
@@ -2944,7 +2952,7 @@ def test_an_undeclared_record_value_by_title_over_mcp_is_refused_behind_an_ordin
                 "collection": "Publications ledger", "why": "record a resolved entry",
                 "item": ledger_item(slug="second-note", status="resolved"),
             }), raise_on_error=False)
-            queued = [item["ref"] for item in write_intake.read(vault)["items"]]
+            queued = [item["ref"] for item in _queue_listing(vault)]
             paused.set()
             _wait_for_state(vault, ordinary.structured_content["queued_write"]["ref"], "applied")
         return ordinary.structured_content, wrong.structured_content, queued
@@ -2978,7 +2986,7 @@ def test_a_natural_key_given_as_the_item_key_keeps_its_commit_refusal(
                 busy = await add(client, "record a published entry again")
                 assert busy.structured_content["state"] == "queued"
                 ref = busy.structured_content["queued_write"]["ref"]
-                assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first, ref]
+                assert [item["ref"] for item in _queue_listing(vault)] == [first, ref]
             finally:
                 paused.set()
             _wait_for_state(vault, first, "applied")
@@ -3008,7 +3016,7 @@ def test_a_revisit_save_with_relations_behind_a_backlog_is_refused_with_only_the
     try:
         with pytest.raises((ValueError, OpError)) as refused:
             _send(observe, vault, call, scope="principal:session-b")
-        assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")
@@ -3624,7 +3632,7 @@ def test_a_file_capture_that_meets_a_busy_vault_goes_back_to_its_caller(
     assert refused.value.code == "MUTATION_BUSY"
     assert refused.value.details["committed"] is False
     assert fetched == ["file-a"]
-    assert write_intake.read(vault)["items"] == []
+    assert _queue_listing(vault) == []
 
 
 def test_a_file_capture_waits_out_a_short_busy_boundary_as_if_the_intake_were_off(
@@ -3675,7 +3683,10 @@ def test_a_write_the_intake_does_not_accept_keeps_the_busy_refusal(
         with pytest.raises(OpError) as refused_delegate:
             _send(_command("remember"), vault, _remember_kwargs(vault, 7), principal=delegated)
         assert refused_delegate.value.code == "MUTATION_BUSY"
-    assert write_intake.read(vault)["items"] == []
+    assert _queue_listing(vault) == []
+    # The busy refusal keeps the owner's input. A delegated session has no scope, so it keeps none.
+    assert refused.value.kept is not None
+    assert getattr(refused_delegate.value, "kept", None) is None
 
 
 def test_a_protocol_step_keeps_the_busy_refusal_while_a_save_of_the_same_command_queues(
@@ -3710,7 +3721,7 @@ def test_a_protocol_step_keeps_the_busy_refusal_while_a_save_of_the_same_command
                 },
             }, injected=schema)
         assert reserved.value.code == "MUTATION_BUSY"
-    assert all(item["command"] == "episode_memory" for item in write_intake.read(vault)["items"])
+    assert all(item["command"] == "episode_memory" for item in _queue_listing(vault))
 
 
 def test_coordination_status_reports_the_intake_and_unknown_when_unreadable(
@@ -5850,7 +5861,7 @@ def test_a_save_without_an_idempotency_identity_keeps_the_busy_refusal(
     with _Hold(holder, vault), pytest.raises(OpError) as refused:
         _send(_command("remember"), vault, _remember_kwargs(vault, 26), scope=None)
     assert refused.value.code == "MUTATION_BUSY"
-    assert write_intake.read(vault)["items"] == []
+    assert _queue_listing(vault) == []
 
 
 def test_a_resend_sent_while_the_original_waits_for_the_boundary_lands_once(

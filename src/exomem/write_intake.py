@@ -3947,6 +3947,14 @@ class _StatusUnavailable(_ReceiptUnavailable):
     """The service could not check the login or the store before reading any receipt row."""
 
 
+def refuses_login(error: BaseException) -> bool:
+    """Whether `error` refused the caller's login, as not valid or not verifiable now.
+
+    That is an authority refusal, so the seam keeps no input for it.
+    """
+    return isinstance(error, _ReceiptUnavailable)
+
+
 class _ReceiptCountsUnavailable(Exception):
     """The transport must replace unproved signed status with unknown counts."""
 

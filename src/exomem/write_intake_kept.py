@@ -624,8 +624,9 @@ def _fill_field(command: Any, leaf: Mapping[str, Any], custody: Any, form: Argum
 
 def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: BaseException) -> None:
     """Keep one exit's input. A refusal that is no certain, uncommitted one of the owner's own keeps nothing:
-    a fault without a code, a committed or unknown outcome, a refusal that wrote a held candidate."""
-    from . import cli_ops
+    a fault without a code, a committed or unknown outcome, a login the service could not verify
+    (an authority refusal), a refusal that wrote a held candidate."""
+    from . import cli_ops, write_intake
 
     if getattr(error, "kept", None) is not None or not isinstance(error, Exception):
         return
@@ -633,7 +634,7 @@ def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: Ba
     if refusal is not None and refusal.get("code") == OUTCOME_UNKNOWN:
         _settle_unknown(vault_root, command, leaf, error, refusal)
         return
-    if refusal is None or _committed(refusal) is not False:
+    if refusal is None or _committed(refusal) is not False or write_intake.refuses_login(error):
         return
     held = refusal.get("held")
     if isinstance(held, Mapping) and held.get("held_id"):
