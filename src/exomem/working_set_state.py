@@ -629,11 +629,14 @@ def _from_neighbourhood(
 
 def _profile_data(vault_root: Path, rel: str) -> tuple[Mapping[str, Any], str] | None:
     """Read collection-owned profiles canonically; ordinary knowledge stays Markdown."""
-    from . import find_corpus, recall_policy
+    from . import find_corpus, recall_policy, structured_collections
 
-    writer = selected_projection_writer(vault_root, rel)
+    try:
+        writer = selected_projection_writer(vault_root, rel)
+    except structured_collections.CollectionError:
+        return None
     if writer is not None and recall_policy.is_structured_only_path(vault_root, rel):
-        from . import record_formats, structured_collections
+        from . import record_formats
 
         with writer.read_snapshot():
             identity = writer.connection.execute(

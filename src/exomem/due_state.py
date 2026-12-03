@@ -1167,7 +1167,12 @@ def _page_exists(vault_root: Path, rel_path: str) -> bool:
     remove: patching `Path.exists` wholesale also breaks reading the projection,
     which would make the removal test pass for the wrong reason.
     """
-    writer = selected_projection_writer(vault_root, rel_path)
+    from .structured_collections import CollectionError
+
+    try:
+        writer = selected_projection_writer(vault_root, rel_path)
+    except CollectionError:
+        return False
     if writer is not None:
         with writer.read_snapshot():
             if writer._projection_path_exists(rel_path):

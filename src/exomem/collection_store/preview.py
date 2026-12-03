@@ -669,8 +669,14 @@ def released_summary(vault_root, path, principal, *, include_raw=False):
             "SELECT collection_id FROM projection_state WHERE path=? AND kind='summary'", (path,)).fetchone()
         if row is None:
             return False, None
-        if selected_writer(vault_root, row[0]) is None or selected_projection_writer(vault_root, path) is None:
-            return False, None
+        try:
+            if selected_writer(vault_root, row[0]) is None:
+                return True, None
+            if selected_projection_writer(vault_root, path) is None:
+                return True, None
+        except collections.CollectionError:
+            # The summary still owns the path, so egress withholds the page.
+            return True, None
         manifest = operation.field_manifest(row[0])
         plan = operation.field_plan(manifest)
         if plan.owner:

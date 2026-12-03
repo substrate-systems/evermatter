@@ -3072,10 +3072,13 @@ class OperationAuthorization:
 
         if not raw_protection.permits(self.root, path, self.who):
             return False
-        targets = self.projection_subjects(path)
-        if targets:
-            return all(self.decision(subject).level >= 6 for subject in targets)
-        return self._allows_path_metadata(path)
+        try:
+            targets = self.projection_subjects(path)
+        except collections.CollectionError:
+            return False
+        if targets is None:
+            return self._allows_path_metadata(path)
+        return bool(targets) and all(self.decision(subject).level >= 6 for subject in targets)
 
     def _allows_path_metadata(
         self, path: str, content_sha256: str | Callable[[], str] | None = None, *, metadata=None,
