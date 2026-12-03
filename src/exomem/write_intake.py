@@ -3714,11 +3714,11 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             kept_columns = ("intake.argument_digest IS NOT NULL AS holds, "
                             "intake.target_item IS NOT NULL AS targeted, intake.kept_custody AS custody, "
                             if write_intake_kept.ready(conn) else "0 AS holds, 0 AS targeted, 0 AS custody, ")
-            columns = ("intake.id, intake.command, scope_row.state, scope_row.seq, "
+            columns = ("intake.id, intake.command, intake.state, intake.seq, "
                        f"intake.error_code, {kept_columns} intake.commit_reached, "
                        f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved, "
                        f"{'title_row.title' if titled else 'NULL'} AS title")
-            titles = " LEFT JOIN intake_titles AS title_row ON title_row.seq = scope_row.seq" if titled else ""
+            titles = " LEFT JOIN intake_titles AS title_row USING (seq)" if titled else ""
             failed_rows, queued_rows, kept_rows = [], [], []
             own_failed, own_queued, own_kept = 0, 0, 0
             for scope in scopes:
@@ -3750,26 +3750,24 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                     (scope, queued_before),
                 ).fetchone()[0]
                 own_queued += max(0, open_total - waiting)
-                # Only a scope that holds a kept row reads the kept columns, so a store from the
-                # previous release is never asked for them. The scope's kept caps bound the rows
-                # that these two reads visit.
+                # Stores without the kept schema have no kept receipts.
                 holds_kept = conn.execute(
                     "SELECT 1 FROM intake_receipt_counts WHERE scope = ? AND state = ? AND n > 0",
                     (scope, KEPT),
                 ).fetchone()
                 if holds_kept is not None:
-                    named = ("FROM intake_scoped_receipts AS scope_row "
-                             "INDEXED BY intake_receipt_scope "
-                             f"JOIN intake USING (seq){titles} WHERE scope_row.receipt_scope = ? "
-                             "AND scope_row.state = ? AND intake.superseded_at IS NULL "
-                             "AND COALESCE(intake.told_at, 0) <= ?")
+                    # Custody records the same owner scope as the receipt projection. Use the
+                    # active index so both reads visit only the scope's capped open kept rows.
+                    kept_source = "FROM intake INDEXED BY intake_kept_grace"
+                    kept_where = (f"WHERE intake.scope = ? AND intake.state = '{KEPT}' "
+                                  "AND intake.superseded_at IS NULL AND COALESCE(intake.told_at, 0) <= ?")
                     kept_rows += conn.execute(
-                        f"SELECT {columns}, intake.redeem_fill {named} "
-                        "ORDER BY scope_row.seq DESC LIMIT ?",
-                        (scope, KEPT, told_before, _UNSETTLED_LIMIT),
+                        f"SELECT {columns}, intake.redeem_fill {kept_source}{titles} {kept_where} "
+                        "ORDER BY intake.seq DESC LIMIT ?",
+                        (scope, told_before, _UNSETTLED_LIMIT),
                     ).fetchall()
                     own_kept += conn.execute(
-                        f"SELECT COUNT(*) {named}", (scope, KEPT, told_before),
+                        f"SELECT COUNT(*) {kept_source} {kept_where}", (scope, told_before),
                     ).fetchone()[0]
             all_failed = conn.execute(
                 "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE state = ?", (FAILED,),

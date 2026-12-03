@@ -2666,6 +2666,47 @@ def test_the_unsettled_block_reads_no_stored_arguments_and_no_more_behind_a_long
     assert ("intake", "arguments") not in columns_read
 
 
+def test_unsettled_kept_saves_read_no_more_with_superseded_history(vault: Path, monkeypatch) -> None:
+    """A recall scanned old superseded saves even when its visible kept saves stayed the same."""
+    owner = local_owner_principal(surface="mcp")
+    principal = json.dumps(write_intake.principal_record(owner))
+    scopes = write_intake._unsettled_scopes(owner)
+    (scope,) = scopes
+    now = time.time()
+    insert = ("INSERT INTO intake (id, command, principal, scope, state, accepted_at, updated_at, "
+              "next_attempt_at, arguments, told_at, superseded_at, kept_custody) "
+              "VALUES (?, 'remember', ?, ?, 'kept', 1, 1, 1, '{}', ?, ?, 1)")
+    with write_intake._write(vault, create=True) as conn:
+        assert write_intake_access.ensure_index(conn)
+        conn.executemany(insert, [
+            ("old", principal, scope, now - write_intake_kept.GRACE_SECONDS - 1, None),
+            ("untold", principal, scope, None, None),
+            ("recent", principal, scope, now, None),
+        ])
+
+    steps = [0]
+    real_store = write_intake._store
+
+    @contextmanager
+    def counted_store(vault_root, **options):
+        with real_store(vault_root, **options) as conn:
+            yield _CountedQueueReads(conn, steps) if options.get("mode") == "read" else conn
+
+    monkeypatch.setattr(write_intake, "_store", counted_store)
+    with request_scope(owner):
+        short = write_intake._pending_unsettled(vault, scopes)
+        short_steps = steps[0]
+        with write_intake._write(vault) as conn:
+            conn.executemany(insert, ((f"superseded-{n}", principal, scope, None, now) for n in range(1000)))
+        steps[0] = 0
+        long = write_intake._pending_unsettled(vault, scopes)
+
+    assert short["kept"] == 2
+    assert [save["ref"] for save in short["saves"]] == [write_intake.ref_for(ref) for ref in ("untold", "old")]
+    assert long == short
+    assert steps[0] == short_steps
+
+
 @pytest.mark.parametrize("hold_rollback_incomplete", [False, True])
 def test_a_refusal_whose_queue_answers_after_the_budget_queues_the_save(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, hold_rollback_incomplete: bool,
