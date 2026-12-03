@@ -520,6 +520,31 @@ def test_a_folders_children_are_its_direct_pages_and_folders_each_listed_once(st
     ]
 
 
+def test_a_folder_existence_check_does_not_read_its_descendants(tmp_path, monkeypatch):
+    """Checking whether a folder exists must stop at its first stored path."""
+    root = tmp_path / "vault"
+    monkeypatch.setattr(read.mode, "store_mode_for_reads", lambda _root: True)
+    with closing(sqlite3.connect(tmp_path / "pages.sqlite")) as db:
+        db.execute("CREATE TABLE store_pages (path TEXT PRIMARY KEY)")
+        db.executemany(
+            "INSERT INTO store_pages VALUES (?)",
+            ((f"Folder/Child/Page-{page:05d}.md",) for page in range(20_000)),
+        )
+        snapshot = read.StoreSnapshot(1, db)
+        steps = 0
+
+        def count_step():
+            nonlocal steps
+            steps += 1
+            return 0
+
+        db.set_progress_handler(count_step, 1)
+        with read.pinned(root, snapshot):
+            assert read.holds_folder(root, "Folder")
+            assert not read.holds_folder(root, "Missing")
+        assert steps < 250
+
+
 def test_a_projection_that_lags_the_store_is_not_what_the_byte_readers_return(stored, writer):
     """A reader that returns the file that the projector has not yet rewritten, which is the
     previous version of a page that the service acknowledged."""
