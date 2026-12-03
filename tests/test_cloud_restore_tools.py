@@ -288,6 +288,52 @@ def _settings(manifests, job_egress_except: tuple[str, ...]):
     )
 
 
+@pytest.mark.parametrize("claim_replaced", [False, True])
+def test_restore_preview_reports_only_the_currently_bound_destination(monkeypatch, capsys, claim_replaced):
+    manifests = _manifests()
+    namespace = manifests.namespace_name(CELL_ID)
+    namespace_uid = "0c74ffda-8a33-40f5-897f-45ad7df4a017"
+    claim_uid = "99d7c14b-abae-46ae-b10f-6efdb748c63e"
+    volume_uid = "c617e3a8-39fd-4aeb-818a-e7d254b4d8df"
+    objects = {
+        ("namespace", namespace, None): {
+            "metadata": {"uid": namespace_uid, "labels": {"exomem.io/cloud-cell": CELL_ID}},
+        },
+        ("pvc", "cell-data", namespace): {
+            "metadata": {"name": "cell-data", "uid": claim_uid},
+            "spec": {"volumeName": "test-pv"},
+            "status": {"phase": "Bound"},
+        },
+        ("pv", "test-pv", None): {
+            "metadata": {"uid": volume_uid},
+            "spec": {
+                "claimRef": {"namespace": namespace, "name": "cell-data", "uid": "old" if claim_replaced else claim_uid},
+                "csi": {"driver": "storage.example.test", "volumeHandle": "volume-1"},
+            },
+        },
+    }
+    monkeypatch.setattr(manifests, "_get", lambda _, kind, name, ns=None: objects[kind, name, ns])
+    result = manifests.main([
+        "preview", "--kubeconfig", "test-config", "--cell-id", CELL_ID, "--snapshot", "a" * 64,
+        "--backup-endpoint", "https://backup.example.test", "--backup-bucket", "backups",
+        "--repository-generation", "3",
+    ])
+    output = capsys.readouterr()
+    if claim_replaced:
+        assert result == 1
+        assert output.out == ""
+        assert "the volume no longer binds the selected claim" in output.err
+    else:
+        assert result == 0
+        assert json.loads(output.out) == {
+            "action": "preview", "cell_id": CELL_ID,
+            "source": {"endpoint": "https://backup.example.test", "bucket": "backups",
+                       "generation": 3, "snapshot_id": "a" * 64},
+            "destination": {"namespace_uid": namespace_uid, "claim_uid": claim_uid, "volume_uid": volume_uid,
+                            "csi_driver": "storage.example.test", "csi_volume_handle": "volume-1"},
+        }
+
+
 def test_a_scratch_restore_never_creates_a_runtime_or_a_cell(tmp_path: Path) -> None:
     manifests = _manifests()
     scratch = f"exo-scratch-{CELL_ID}-0123abcd"

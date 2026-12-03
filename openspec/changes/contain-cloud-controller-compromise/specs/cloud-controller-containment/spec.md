@@ -116,16 +116,36 @@ A refused operation SHALL log a cataloged, content-free event that names the cel
 - **WHEN** the controller starts a restore Job without a restore grant for that snapshot
 - **THEN** the cell refuses the restore and leaves its volume unchanged
 
+### Requirement: An independent authority approves a restore
+
+Substrate SHALL sign a manual restore grant only after an authenticated operator confirms the exact source and target. Before signing for automatic rollback or relocation, Substrate SHALL verify the eligibility of the attempt and its restore point independently of the controller.
+
+#### Scenario: An operator confirms a manual restore
+
+- **WHEN** an authenticated operator confirms the displayed backup and target cell
+- **THEN** Substrate records the confirmed attempt and signs a grant for its exact source and destination once independent execution proof exists
+
+### Requirement: A restore writes only to its verified destination
+
+Before a restore writes, the cell SHALL verify that the grant matches the mounted source and destination. The platform SHALL keep those mounts stable and stop other writers during the restore. Restore permission SHALL end before the cell resumes. The prior contents SHALL remain available until acceptance.
+
 #### Scenario: A restore carries a grant for another source
 
 - **WHEN** the selected restic snapshot or clone source differs from the source bound to the signed grant
 - **THEN** the cell refuses the restore before changing its volume
+
+#### Scenario: The cell has already resumed
+
+- **WHEN** a restore Job presents the previous attempt's grant after the destination cell has resumed
+- **THEN** the platform refuses restore writes and the cell keeps its current data
 
 ### Requirement: Exports and imports are encrypted to recipients the controller cannot replace
 
 A cell SHALL encrypt an owner export, before upload, to the recipient that the signed export grant names. The tenant's client SHALL generate that recipient.
 
 The cell SHALL report the archive's SHA-256 on a gateway-authenticated route that the controller cannot reach. The tenant's client SHALL accept a download only when its digest matches, and SHALL refuse it when no digest is available. Substrate SHALL take the digest only from that route.
+
+The CLI SHALL preserve verified ZIP download for exports it requested. The platform SHALL preserve verified export while a cell remains stopped, with digest evidence independent of the controller.
 
 A cell SHALL decrypt an import only when the signed import grant names the cell's own import recipient. Substrate SHALL obtain that recipient from the cell through the gateway, on a path that the controller cannot reach.
 
@@ -143,6 +163,15 @@ A cell SHALL decrypt an import only when the signed import grant names the cell'
 
 - **WHEN** the controller writes its own recipient into an import request row
 - **THEN** the signed grant still names the cell's recipient, and the cell refuses an upload that was encrypted to any other recipient
+
+### Requirement: The owner can replace an export after key loss
+
+The authenticated owner SHALL be able to request a replacement export with a new recipient. Substrate SHALL apply the existing export limit, supersede the earlier request on acceptance and schedule the earlier archive for deletion. Home SHALL explain those effects and when the replacement captures the data. The platform SHALL hold no recovery key.
+
+#### Scenario: The owner loses the export key
+
+- **WHEN** the owner confirms a new export with a new recipient and Substrate accepts it
+- **THEN** the old request becomes superseded, any prior archive is scheduled for deletion, and the new request remains bound to its own recipient
 
 ### Requirement: The controller cannot decrypt a cell's backups
 
