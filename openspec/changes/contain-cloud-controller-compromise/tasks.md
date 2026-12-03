@@ -31,6 +31,7 @@
 - [ ] 4.2 Add the admission rules for the closed pod templates, backup mode and token, trust anchors, cell ID and minimum release. Move the gateway's public key from its Secret to a chart value and pin the backup-store anchors. Prove all rendered kinds, including verification with both credential paths. Deny each change D3 forbids in the K3s Live job. Remove the fallback only after the D8 compatibility checks for the fleet, rollbacks and operator restores. Remove `cellctl`'s copies of the paths and excludes once the operator restore tool, script and rehearsal use the cell's definitions.
 - [ ] 4.3 Encrypt owner exports to the grant's recipient, and serve the cell's import recipient on a gateway-authenticated route. Substrate (separate repository): the browser-side key pair, verified decryption and recipients in the grants. Confirm fresh export with a new key after loss. Prove the verified CLI and stopped-cell paths retain their existing use.
   - Publication: prove the protected source and staging binding, authenticated phase identities and exact provider version. Exercise a stopped cell, changed storage, late evidence after replacement, and bounded verification of a large archive. Verify Home and CLI accept only the version that matches the authenticated receipt.
+  - Imports: prove the gateway's exact ID proof, the owner API's independently sourced recipient and the worker's recipient check. Exercise replacement of the controller's recipient, stale generations, cancellation, retry and the enrolled cell's refusal of legacy grants.
 
 ## 5. Enforcement
 
