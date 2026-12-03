@@ -3,17 +3,31 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 
 import pytest
+from conftest import FIXTURE_VAULT, initialize_vault_state_offline
 from test_relation_queue_commands import _first_item, _group_hash, _offered, _seed, _write_page
 from test_write_intake import _send
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
 from test_write_intake_redeem import _redeem
 from test_write_no_loss import _command, _mcp, _mcp_call
 
-from exomem import commands, epistemic_graph, find, write_intake
+from exomem import commands, epistemic_graph, find, relation_queue, request_budget, write_intake
 from exomem.cli_ops import OpError
+
+
+@pytest.fixture
+def relation_vault(tmp_path, monkeypatch):
+    """Use the two graph endpoints so the keep-time read need not scan unrelated fixture pages."""
+    root = tmp_path / "vault"
+    schema = "Knowledge Base/_Schema"
+    shutil.copytree(FIXTURE_VAULT / schema, root / schema)
+    initialize_vault_state_offline(root, source="relation proof fixture")
+    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+    _seed(root)
+    return root
 
 
 def _edit_only_source_bytes(vault, source):
@@ -25,9 +39,9 @@ def _edit_only_source_bytes(vault, source):
 
 
 @pytest.mark.parametrize("changed", [False, True])
-def test_a_wire_refused_relation_binds_before_reply_and_redeems_only_on_that_version(vault, monkeypatch, changed):
+def test_a_wire_refused_relation_binds_before_reply_and_redeems_only_on_that_version(relation_vault, monkeypatch, changed):
     """The typed refusal precedes the writer binder. A later redeem must still use the kept page version."""
-    _seed(vault)
+    vault = relation_vault
     item = _first_item(vault)
     source = vault / item["from"]
     original_hash = _group_hash(vault, "acorn.md")
@@ -41,6 +55,11 @@ def test_a_wire_refused_relation_binds_before_reply_and_redeems_only_on_that_ver
     ref = refused["error"]["kept"]["ref"]
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         (binding,) = conn.execute("SELECT resolved_guard FROM intake").fetchone()
+    assert binding is not None, "the early refusal kept no source version"
+    assert json.loads(binding) == {
+        "ref": item["ref"], "path": item["from"], "expected_fingerprint": item["fingerprint"],
+        "expected_hash": original_hash,
+    }
 
     if changed:
         current = _edit_only_source_bytes(vault, source)
@@ -61,10 +80,39 @@ def test_a_wire_refused_relation_binds_before_reply_and_redeems_only_on_that_ver
     else:
         assert result["redeemed"] == {"ref": ref, "state": "applied"}
         assert source.read_text(encoding="utf-8").count("## Relations") == 1
-    assert json.loads(binding) == {
-        "ref": item["ref"], "path": item["from"], "expected_fingerprint": item["fingerprint"],
-        "expected_hash": original_hash,
-    }
+
+
+def test_a_refused_relation_without_a_completed_proof_cannot_redeem(relation_vault, monkeypatch):
+    """An expired keep-time queue read cannot adopt the source bytes seen at redeem time."""
+    vault = relation_vault
+    item = _first_item(vault)
+    source = vault / item["from"]
+    mcp = _mcp(monkeypatch)
+    proof_checks = []
+
+    def expire_proof(*args, **kwargs):
+        check = request_budget.store_read_checkpoint()
+        proof_checks.append(check)
+        assert check is not None
+        check.budget.deadline = 0.0
+        request_budget.checkpoint()
+
+    with monkeypatch.context() as elapsed:
+        elapsed.setattr(relation_queue, "build_queue", expire_proof)
+        refused = _mcp_call(mcp, "decide_review_item", {
+            "review_item": item["id"], "decision": "accept", "relation": _offered(item), "why": 17,
+        })
+
+    error = refused.get("result", refused)["error"]
+    assert error["code"] == "INVALID_ARGUMENT"
+    assert len(proof_checks) == 1 and proof_checks[0] is not None
+    ref = error["kept"]["ref"]
+    current = _edit_only_source_bytes(vault, source)
+    result = _mcp_call(mcp, "manage_memory", _redeem(ref, {"why": "Record the supported connection"}))
+
+    assert result["error"]["code"] == "KEPT_SAVE_TARGET_UNVERIFIED"
+    assert result["error"]["kept"]["ref"] == ref
+    assert source.read_text(encoding="utf-8") == current
 
 
 def test_a_relation_refused_after_binding_keeps_the_hash_the_writer_used(vault, managers, monkeypatch):
