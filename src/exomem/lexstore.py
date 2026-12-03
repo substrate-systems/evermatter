@@ -6871,9 +6871,11 @@ def stamp_catalogue_schema(conn: sqlite3.Connection) -> None:
     )
 
 
-def invalidate_catalogue_schema(conn: sqlite3.Connection) -> None:
-    """Clear the schema stamp before an incremental pass can change any rows."""
-    conn.execute("DELETE FROM meta WHERE key = 'schema_version'")
+def clear_incompatible_catalogue_stamp(conn: sqlite3.Connection) -> None:
+    """In the row writer's transaction, clear a stamp that a rollback could mistake for current."""
+    conn.execute(
+        "DELETE FROM meta WHERE key = 'schema_version' AND value <> ?", (str(SCHEMA_VERSION),),
+    )
 
 
 def name_mention_candidates(

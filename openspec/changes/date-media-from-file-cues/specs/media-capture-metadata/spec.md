@@ -142,7 +142,7 @@ A `matched-original` date SHALL record `capture_date_matched_from`, a page id or
 
 ### Requirement: The recovery preview reports what it will date
 
-The preview SHALL report `dated_by_source` (dates by source after the plan applies), `undated`, each unmatched reason with its count and a bounded page list (`unmatched`, `unmatched_listed`), and a bounded list of planned matches with time and origin (`matched_listed`). Each planned page's receipt row SHALL carry its source, day or timestamp, any match origin and any saved day. The `plan_id` SHALL bind `recover` and `originals_root`, so a plan names exactly one recovery.
+The preview SHALL report planned `dated_by_source` and `undated` counts for classified pages, with skips separate. It SHALL show each `unmatched` reason and count, plus bounded `unmatched_listed` and `matched_listed` rows. Each planned receipt row SHALL show its source, day or time, any match origin and any saved day. The `plan_id` SHALL bind `recover` and `originals_root` to one recovery.
 
 #### Scenario: A preview before the write
 
@@ -155,7 +155,8 @@ The preview SHALL report `dated_by_source` (dates by source after the plan appli
 
 - **WHEN** the owner previews a recovery
 - **THEN** the counts describe the evidence and saved days after the plan applies
-- **AND** `undated` counts photos and videos with neither an evidence day nor a saved day
+- **AND** `undated` counts classified photos and videos with neither an evidence day nor a saved day
+- **AND** the preview reports skipped pages separately
 - **AND** the planned matches list their time and origin
 
 ### Requirement: A photo or video with no evidence date answers a date search under a fallback day

@@ -14,7 +14,7 @@ Reuse Pillow for the metadata sections and the existing hardened XML parser for 
 
 Add clock basis and purpose to name formats. Existing formats default to local capture time. Ship the Pixel UTC timestamp, the macOS and Windows screenshot timestamps, and the chat attachment save stamp. Count only complete names that the shipped formats accept. A save format records a day in `capture_saved_date`. Re-extraction reproduces it from the original name, including when evidence supplies the capture date.
 
-The page view selects the evidence day first, the saved day second and the vault-entry day third. It supplies the existing date and source index columns. Keep one owner recovery preview and the existing plan-bound write. Matching can give a timestamp to a copy that has no original date. It requires a donor with an original timestamp and copies that timestamp's clock basis. Upload and re-extraction use the same file and name readers.
+The page view selects the evidence day first, the saved day second and the vault-entry day third. It supplies the existing date and source index columns. Keep one owner recovery preview and the existing plan-bound write. The preview counts dates for classified pages and reports skipped pages separately. Matching can give a timestamp to a copy that has no original date. It requires a donor with an original timestamp and copies that timestamp's clock basis. Upload and re-extraction use the same file and name readers.
 
 ## Proof
 
@@ -22,6 +22,6 @@ Drive ingest and date search with an original day, a UTC named timestamp and a s
 
 ## Migration
 
-The owner can preview recovery for existing sidecars. Bump the catalogue derivation stamp so upgrade and rollback rebuild the date rows from sidecars with the active rules. The first incremental rewrite clears the old stamp in its transaction. Both versions can detect a partial rebuild.
+The owner can preview recovery for existing sidecars. Bump the catalogue derivation stamp so upgrade and rollback rebuild the date rows from sidecars with the active rules. A foreground write or a rebuild batch clears an incompatible stamp in the same transaction that writes the derived rows. The last rebuild batch records the new stamp.
 
 Pending extraction results keep their previous capture projection. A separately validated extension carries capture facts that require day precision or a saved day. An older publisher can still commit the extracted text. An older date search uses the vault-entry fallback for a page with only a saved day.

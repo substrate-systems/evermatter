@@ -307,11 +307,7 @@ def settle(root: Path, writer) -> str:
         return due
     with writer.handle.transaction() as tx:
         if registry.owner_schema_behind:
-            catalogue_behind = not lexstore.catalogue_schema_current(tx)
             _create_owner_objects(tx, root)
-            # A rollback after this batch must rebuild the mixed rows too.
-            if catalogue_behind:
-                lexstore.invalidate_catalogue_schema(tx)
         target, found = _resume(tx, target, registry.state)
         paths = [
             row[0]
