@@ -63,6 +63,11 @@ A procedure SHALL restore a cell's backup repository from its hidden versions. A
 - **WHEN** the key watcher observes a lock failure and cannot check the entire listing
 - **THEN** it raises `BACKUP_LOCK_UNKNOWN` and the observed lock alert, and sends no clear states
 
+#### Scenario: Parallel listing covers names outside cell prefixes
+
+- **WHEN** parallel listing is enabled and current versions exist at the bucket root, under a cell prefix, and under another prefix
+- **THEN** the extender checks all three locations and the watcher reports clear states only after every prefix listing is complete
+
 #### Scenario: Restic prunes
 
 - **WHEN** a cell's backup runs `forget --prune`

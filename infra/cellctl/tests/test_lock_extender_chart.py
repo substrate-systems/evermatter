@@ -29,6 +29,13 @@ def test_the_extender_renders_nothing_until_it_is_switched_on() -> None:
     assert not [d for d in documents if d["metadata"]["name"] in {"lock-extender", NAMESPACE}]
 
 
+def test_the_extender_passes_the_partitioned_listing_setting_to_the_job() -> None:
+    documents = _helm_template(*EXTENDER, "--set", "lockExtender.parallelListing=true")
+    job = _find(documents, "CronJob", "lock-extender")
+    container = job["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
+    assert "--parallel-listing" in container["args"]
+
+
 def test_the_extender_runs_daily_in_utc_with_one_run_at_a_time_and_a_hard_deadline() -> None:
     """Defect: two runs race, a hung run blocks the next, or a failed run retries after its window."""
     job = _cron_job()

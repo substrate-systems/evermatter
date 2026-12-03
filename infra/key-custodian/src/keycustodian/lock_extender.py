@@ -40,6 +40,7 @@ from .storage.b2_locks import (
     Refused,
     Stopped,
 )
+from .storage.b2_prefix_listing import MAX_PREFIX_PAGES
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +71,7 @@ class Settings:
     run_at: tuple[int, int] | None
     parallelism: int
     bucket_id: str
+    parallel_listing: bool = False
 
     def __post_init__(self) -> None:
         if not 1 <= self.retention_days <= 60:
@@ -301,8 +303,12 @@ class _Run:
                 return True
             return False
 
-        pages = self.client.current_pages(self.settings.bucket_id, PAGE_SIZE, stopped=stopped)
         with ThreadPoolExecutor(max_workers=self.settings.parallelism) as pool:
+            pages = self.client.current_pages(
+                self.settings.bucket_id, PAGE_SIZE, stopped=stopped,
+                pool=pool if self.settings.parallel_listing else None,
+                slots=min(MAX_PREFIX_PAGES, self.settings.parallelism),
+            )
             try:
                 while not stopped():
                     try:
@@ -323,6 +329,8 @@ class _Run:
                     self.refused += outcomes.count("refused")
             except Exception as error:  # noqa: BLE001 - stop the pool's pending tasks before it waits for them
                 self.control.fail(INTERNAL, error)
+            finally:
+                pages.close()
 
     def execute(self) -> Report:
         try:
@@ -368,13 +376,14 @@ def main(argv: list[str] | None = None, *, client: httpx.Client | None = None) -
     parser.add_argument("--run-at", type=_time_of_day, help="the scheduled time of day, UTC, HH:MM")
     parser.add_argument("--manual", action="store_true", help="use the provider's current time instead of --run-at")
     parser.add_argument("--parallelism", type=int, required=True, help="updates in flight at once")
+    parser.add_argument("--parallel-listing", action="store_true", help="list backup prefixes in parallel")
     parser.add_argument("--bucket-id", required=True, help="the locked backup bucket")
     args = parser.parse_args(argv)
     if args.run_at is None and not args.manual:
         parser.error("set --run-at for a scheduled run or --manual for an extra run")
     try:
         settings = Settings(args.retention_days, args.margin_days, args.window_hours, None if args.manual else args.run_at,
-                            args.parallelism, args.bucket_id)
+                            args.parallelism, args.bucket_id, parallel_listing=args.parallel_listing)
     except ValueError as error:
         parser.error(str(error))
     key_id, application_key = os.environ.get(KEY_ID_ENV), os.environ.get(APPLICATION_KEY_ENV)
