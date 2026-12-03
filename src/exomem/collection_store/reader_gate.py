@@ -133,6 +133,8 @@ class ReaderGate:
             if until is not None:
                 while self._closed and (left := min(until, self._reopen_by) - time.monotonic()) > 0:
                     self._condition.wait(left)
+                if time.monotonic() >= until:
+                    return None
             if self._closed or len(self._held) >= self.slots + self.reserve - leave_free:
                 return None
             slot = ReadSlot(self, None, False)

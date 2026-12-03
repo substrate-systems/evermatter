@@ -114,6 +114,16 @@ def test_a_move_of_the_lease_that_outlasts_the_deadline_answers_busy_naming_the_
     assert "lease is moving" in refused.value.message
 
 
+def test_snapshot_admission_leaves_at_its_deadline_while_the_manager_lock_is_held(service, monkeypatch):
+    root, manager = service.root, service.manager
+    with monkeypatch.context() as bounds, ThreadPoolExecutor(max_workers=1) as pool:
+        bounds.setattr(manager, "_mutation_timeout_seconds", 0.25)
+        with manager._lock:
+            answer = pool.submit(call, root, "record_memory", **QUERY)
+            with pytest.raises(OpError, match="QUERY_TIMEOUT"):
+                answer.result(timeout=2)
+
+
 def test_an_owner_read_answers_while_a_job_holds_the_store_thread_and_an_export_flush_waits(service, monkeypatch):
     """The acceptance test: a held store thread and a short mutation timeout never refuse or delay the owner."""
     root, server = service.root, runtime._server(service.root)
@@ -1528,6 +1538,14 @@ def test_an_internal_reader_stops_waiting_when_the_copy_overruns_its_bound(servi
             assert time.monotonic() - started < 2, "the reader waited past the copy's bound"
         finally:
             reopen.set()
+
+
+def test_an_internal_reader_without_time_left_cannot_take_a_reserve():
+    from exomem.collection_store import reader_gate
+
+    gate = reader_gate.ReaderGate(slots=1, reserve=1)
+    assert gate.take_reserve(until=time.monotonic()) is None
+    assert gate.open_slots() == 0
 
 
 def test_a_truncating_attempt_that_leaves_frames_is_not_retried_before_a_lifetime_and_a_backoff(service, monkeypatch):

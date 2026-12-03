@@ -2032,7 +2032,12 @@ class StoreServer:
 
     def _prepare_snapshot_attempt(self, until, *, derive=False):
         # A lease move or an unopened store can wait without using a reader slot.
-        self.manager.admit_snapshot_read(until)
+        entry = time.monotonic()
+        admission = request_budget.ReadCheckpoint(
+            request_budget.RequestBudget(seconds=until - entry, entry=entry), bound_store_reads=True,
+        )
+        with request_budget.checking(admission):
+            self.manager.admit_snapshot_read(until)
         if self.runtime is None and not self.await_open(until=until):
             raise self.unserved()
         if derive:
