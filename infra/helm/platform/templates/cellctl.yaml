@@ -1,3 +1,11 @@
+{{- /* Kubernetes admission checks homogeneous CEL literal values before evaluating the map. */ -}}
+{{- define "exomem.celDynValues" -}}
+{{- $entries := list -}}
+{{- range $key := keys . | sortAlpha -}}
+{{- $entries = append $entries (printf "%s: dyn(%s)" ($key | toJson) (index $ $key | toJson)) -}}
+{{- end -}}
+{{- printf "{%s}" (join ", " $entries) -}}
+{{- end -}}
 {{- if .Values.cellctl.enabled }}
 {{- $workloadName := "cellctl" }}
 {{- $cellPort := 8765 }}
@@ -913,7 +921,7 @@ spec:
     {{- if $closedWorkload }}
     - name: checksPodTemplate
       expression: >-
-        request.operation != 'DELETE' && request.subResource == '' &&
+        request.operation != 'DELETE' && request.?subResource.orValue('') == '' &&
           request.resource.resource in ['statefulsets', 'jobs']
     - name: isExportUpload
       expression: >-
@@ -947,10 +955,10 @@ spec:
         variables.servingContainer.name in ['import', 'export', 'export-pause', 'export-pack']
     - name: transferOperationId
       expression: >-
-        variables.jobCommand[variables.servingContainer.name == 'import' ? 8 : 7]
+        string(variables.jobCommand[variables.servingContainer.name == 'import' ? 8 : 7])
     - name: transferPhase
       expression: >-
-        variables.target.metadata.name.split('-')[2]
+        string(variables.target.metadata.name).split('-')[2]
     - name: transferHasGrant
       expression: >-
         variables.jobCommand[variables.jobCommand.size() - 1].startsWith('--grant=')
@@ -1206,9 +1214,10 @@ spec:
       message: A cell container may not add process hooks, mount overrides or implicit environment, and may report only from its termination file.
     - expression: >-
         !variables.checksPodTemplate ||
-        (variables.podSpec.securityContext == {{ $podSecurity | toJson }} &&
+        (variables.podSpec.securityContext == {{ include "exomem.celDynValues" $podSecurity }} &&
           (variables.podSpec.containers + variables.podSpec.?initContainers.orValue([])).all(c,
-            c.securityContext == (c.name == 'catalogue-build' ? {{ $containerSecurity | toJson }} : {{ $runtimeSecurity | toJson }})))
+            c.securityContext == (c.name == 'catalogue-build' ? {{ include "exomem.celDynValues" $containerSecurity }} :
+              {{ include "exomem.celDynValues" $runtimeSecurity }})))
       message: A cell workload must use the runtime identity and security contexts that the platform supplies.
     - expression: >-
         !variables.checksPodTemplate || request.resource.resource != 'statefulsets' ||
@@ -1269,7 +1278,7 @@ spec:
         (variables.jobCommand.size() == 10 && variables.jobCommand[7] in ['daily', 'hourly', 'none'] &&
           variables.jobCommand[9].matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$') &&
           variables.jobCommand == {{ concat $cellDirectCommand (list "exomem" "cell-backup" "--retention") | toJson }} +
-            [variables.jobCommand[7], '--captured-at', variables.jobCommand[9]])
+            [string(variables.jobCommand[7]), '--captured-at', string(variables.jobCommand[9])])
       message: A backup Job must use the cell-backup command and its declared arguments.
     - expression: >-
         !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
@@ -1277,7 +1286,7 @@ spec:
         (variables.jobCommand == {{ concat $cellDirectCommand (list "exomem" "cell-restore" "--from-clone") | toJson }} ||
           (variables.jobCommand.size() == 8 && variables.jobCommand[7].matches('^[0-9a-f]{64}$') &&
             variables.jobCommand == {{ concat $cellScratchCommand (list "exomem" "cell-restore" "--snapshot") | toJson }} +
-              [variables.jobCommand[7]]))
+              [string(variables.jobCommand[7])]))
       message: A restore Job must use the cell-restore command with a snapshot ID or its own clone.
     # restic 0.19.1 limits a verification slice to 256 parts. The other variable arguments are positive integers.
     - expression: >-
@@ -1289,7 +1298,8 @@ spec:
           int(variables.resticVerificationSlice[0]) <= int(variables.resticVerificationSlice[1]) &&
           int(variables.resticVerificationSlice[1]) <= 256 &&
           variables.jobCommand == {{ $resticVerifyCommand | toJson }} +
-            [variables.jobCommand[4], 'restic', 'check', '--no-lock', variables.jobCommand[8], variables.jobCommand[9]] &&
+            [string(variables.jobCommand[4]), 'restic', 'check', '--no-lock',
+              string(variables.jobCommand[8]), string(variables.jobCommand[9])] &&
           variables.target.spec.activeDeadlineSeconds > 0 && variables.target.spec.activeDeadlineSeconds <= 300 &&
           variables.podSpec.activeDeadlineSeconds == variables.target.spec.activeDeadlineSeconds)
       message: A backup verification Job must use the fixed read-only check within its deadline and slice limits.
@@ -1307,8 +1317,9 @@ spec:
           ((variables.transferPhase == 'import' && variables.transferArgumentCount == 13 &&
             variables.jobCommand[10].startsWith('{') && variables.jobCommand[12].startsWith('https://') &&
             variables.jobCommand == {{ concat $cellScratchCommand (list "exomem" "cell-import" "import" "--import-id") | toJson }} +
-              [variables.transferOperationId, '--request', variables.jobCommand[10], '--url', variables.jobCommand[12]] +
-              (variables.transferHasGrant ? [variables.jobCommand[13]] : [])) ||
+              [variables.transferOperationId, '--request', string(variables.jobCommand[10]), '--url',
+                string(variables.jobCommand[12])] +
+              (variables.transferHasGrant ? [string(variables.jobCommand[13])] : [])) ||
            (variables.transferPhase != 'import' &&
             variables.jobCommand == {{ concat $cellScratchCommand (list "exomem" "cell-import") | toJson }} +
               [variables.transferPhase == 'cleanup' ? 'discard' : variables.transferPhase, '--import-id', variables.transferOperationId] +
@@ -1321,24 +1332,27 @@ spec:
         (variables.jobCommand.size() >= 9 &&
           (variables.servingContainer.name == 'export-pause' ? variables.transferPhase == 'pause' &&
             variables.jobCommand == {{ concat $cellScratchCommand (list "exomem" "cell-export" "--export-id") | toJson }} +
-              [variables.transferOperationId, '--phase', 'pause', '--staging', '/staging', '--max-bytes', variables.jobCommand[13]] +
+              [variables.transferOperationId, '--phase', 'pause', '--staging', '/staging', '--max-bytes',
+                string(variables.jobCommand[13])] +
               (variables.jobCommand.size() == 16 && variables.jobCommand[15] in ['served', 'retained'] ?
-                ['--media-mode', variables.jobCommand[15]] : []) &&
+                ['--media-mode', string(variables.jobCommand[15])] : []) &&
             variables.jobCommand[13].matches('^[1-9][0-9]{0,18}$') :
            variables.servingContainer.name == 'export-pack' ? variables.transferPhase == 'pack' &&
             variables.jobCommand.size() == 18 &&
             [variables.jobCommand[13], variables.jobCommand[15], variables.jobCommand[17]].all(arg, arg.matches('^[1-9][0-9]{0,18}$')) &&
             variables.jobCommand == {{ concat $cellScratchCommand (list "exomem" "cell-export" "--export-id") | toJson }} +
-              [variables.transferOperationId, '--phase', 'pack', '--staging', '/data', '--part-bytes', variables.jobCommand[13],
-                '--max-parts', variables.jobCommand[15], '--max-bytes', variables.jobCommand[17]] :
+              [variables.transferOperationId, '--phase', 'pack', '--staging', '/data', '--part-bytes',
+                string(variables.jobCommand[13]), '--max-parts', string(variables.jobCommand[15]),
+                '--max-bytes', string(variables.jobCommand[17])] :
            variables.transferPhase == 'verify' ? variables.transferArgumentCount == 19 &&
              [variables.jobCommand[9], variables.jobCommand[11], variables.jobCommand[14]].all(arg, arg.matches('^[1-9][0-9]{0,18}$')) &&
              variables.jobCommand[16].matches('^[0-9a-f]{64}$') &&
              variables.jobCommand[18].size() > 0 && !variables.jobCommand[18].startsWith('-') &&
              variables.jobCommand == {{ concat $cellDirectCommand (list "exomem" "cell-export" "--export-id") | toJson }} +
-              [variables.transferOperationId, '--part-bytes', variables.jobCommand[9], '--max-bytes', variables.jobCommand[11],
-                '--verify', '--archive-bytes', variables.jobCommand[14], '--archive-sha256', variables.jobCommand[16],
-                '--archive-version-id', variables.jobCommand[18]] + (variables.transferHasGrant ? [variables.jobCommand[19]] : []) :
+              [variables.transferOperationId, '--part-bytes', string(variables.jobCommand[9]), '--max-bytes',
+                string(variables.jobCommand[11]), '--verify', '--archive-bytes', string(variables.jobCommand[14]),
+                '--archive-sha256', string(variables.jobCommand[16]), '--archive-version-id',
+                string(variables.jobCommand[18])] + (variables.transferHasGrant ? [string(variables.jobCommand[19])] : []) :
            variables.transferPhase == 'upload' && variables.transferArgumentCount >= 16 && variables.transferArgumentCount % 2 == 0 &&
              variables.jobCommand[13].matches('^[1-9][0-9]{0,18}$') &&
              variables.jobCommand.all(i, arg, i < 13 ? arg == variables.exportUploadPrefix[i] :
