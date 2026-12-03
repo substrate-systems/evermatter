@@ -5045,7 +5045,10 @@ def prepare_heading_enrichment(root: Path, change: instances.ProspectiveDefiniti
     # Preparation may reuse old page identities, but it never starts or joins a structural build.
     # The canonical reader still proves the current structural context before using the candidate.
     # Ordinary reads and unrelated saves never wait for the candidate prepared here.
-    budget = foreground_priority.PassBudget(independent=True)
+    checkpoint = request_budget.current_checkpoint()
+    budget = foreground_priority.PassBudget(
+        independent=True, wait_share=0.9, max_waited=checkpoint.remaining() if checkpoint is not None else None,
+    )
     with (call_spans.span("preflight.heading_enrichment", {}) as measured,
           foreground_priority.bulk(budget=budget), foreground_priority.recording_waits(measured)):
         for supplied in warm_slots:
