@@ -1721,6 +1721,15 @@ def test_the_download_route_reaches_the_gateway_for_selected_cells() -> None:
     assert download["services"] == [CLOUD_GATEWAY_SERVICE]
 
 
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_import_recipient_lookup_uses_the_trusted_gateway_without_upload_enrolment() -> None:
+    routes = _find(_helm_template(), "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
+    (recipient,) = [route for route in routes if "/import-recipient" in route["match"]]
+    assert recipient["match"] == "Host(`mcp.example.test`) && Path(`/import-recipient`) && Method(`GET`)"
+    assert recipient["middlewares"] == [{"name": "exomem-cloud-trusted-ingress"}]
+    assert recipient["services"] == [CLOUD_GATEWAY_SERVICE]
+
+
 # --- Additional hostnames: the gateway serves and accepts a second host while the first keeps working ---
 
 OLD_HOST, NEW_HOST = "mcp.example.test", "mcp.new.example.test"
@@ -1730,7 +1739,7 @@ EVERY_ROUTE_ARGS = (*UPLOAD_ARGS, "--set", "cloudIngress.functionalHealthEnabled
 
 def _cloud_route_matches(documents: list[dict[str, Any]]) -> list[str]:
     routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
-    assert len(routes) == 6, "the test must cover every route the chart can render"
+    assert len(routes) == 7, "the test must cover every route the chart can render"
     return [route["match"] for route in routes]
 
 

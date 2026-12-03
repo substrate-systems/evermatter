@@ -134,6 +134,21 @@ def test_an_import_grant_passes_only_for_the_ciphertext_the_request_names(signer
         Reason.GRANT_REQUEST]
 
 
+def test_a_protected_import_requires_the_signed_recipient_in_report_mode(signer, env):
+    recipient = "age1lvyvwawkr0mcnnnncaghunadrqkmuf9e6507x9y920xxpp866cnql7dp2z"
+    parameters = dict(
+        operation=Operation.IMPORT, cell_id=CELL, operation_id=OPERATION_ID, urls=[_url(IMPORT_KEY)],
+        bound={"ciphertext_bytes": 10, "ciphertext_sha256": DIGEST}, env=env,
+        enforce=False, require_import_recipient=True,
+    )
+    assert cloud_grant.authorize_operation(
+        grant=_grant(signer, Operation.IMPORT, recipient=recipient), **parameters,
+    ) == recipient
+    with pytest.raises(OperationRefused) as refused:
+        cloud_grant.authorize_operation(grant=_grant(signer, Operation.IMPORT), **parameters)
+    assert refused.value.reason is Reason.GRANT_INVALID
+
+
 def test_a_restore_grant_verifies_so_the_restore_job_can_reuse_the_check(signer, env):
     grant = _grant(signer, Operation.RESTORE, object_key=f"cells/{CELL}/backups/repo")
     url = _url(f"cells/{CELL}/backups/repo")
@@ -320,18 +335,19 @@ def test_enforce_mode_with_no_trust_anchors_refuses_everything(signer):
     assert refused.value.reason is Reason.GRANT_UNCONFIGURED
 
 
-def test_a_check_that_fails_unexpectedly_never_stops_report_mode_and_stops_enforce_mode(env, caplog, monkeypatch):
-    def broken(**_kwargs):
-        raise RuntimeError("unexpected")
+def test_a_check_that_fails_unexpectedly_never_stops_report_mode_and_stops_enforce_mode(env, caplog):
+    class UnavailableConfiguration(dict):
+        def get(self, *_args, **_kwargs):
+            raise RuntimeError("unexpected")
 
     caplog.set_level(logging.INFO)
-    monkeypatch.setattr(cloud_grant, "reasons_for", broken)
+    unavailable = UnavailableConfiguration(env)
     cloud_grant.authorize_operation(operation=Operation.EXPORT, operation_id=OPERATION_ID, cell_id=CELL,
-                                    urls=[_url()], grant=None, env=env)
+                                    urls=[_url()], grant=None, env=unavailable)
     assert [record.fields["reason"] for record in _events(caplog)] == ["check_failed"]
     with pytest.raises(RuntimeError):
         cloud_grant.authorize_operation(operation=Operation.EXPORT, operation_id=OPERATION_ID, cell_id=CELL,
-                                        urls=[_url()], grant=None, env=env, enforce=True)
+                                        urls=[_url()], grant=None, env=unavailable, enforce=True)
 
 
 def test_an_event_names_only_a_reason_the_operation_and_the_cell(signer, env, caplog):
