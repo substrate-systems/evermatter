@@ -1706,6 +1706,48 @@ def test_an_anchor_prepares_again_when_the_saver_queues_another_unit_of_the_page
     assert all(unit_anchors.lookup(served, unit.unit_ref) for unit in units[:2])
 
 
+def test_a_pending_anchor_ends_with_an_encoding_failure(
+    served, writer, monkeypatch,  # noqa: F811
+):
+    """An anchor with no expiry must leave the retry queue when the page cannot be decoded."""
+    from exomem.collection_store import edit_back
+
+    path = "Knowledge Base/Notes/Insights/Tide.md"
+    original = (
+        b"---\ntitle: Tide\ntype: insight\n---\n\n"
+        b"## Observations\n\n- [rule] Check the tide.\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Save an observation.", puts=(write.PagePut(path, original),),
+    ))
+    project = projector.Projector(served, run=lambda work: work(writer))
+    project.run_pass()
+    with principal.library_scope():
+        (unit,) = semantic_index.selected_parent_index_state(served, path).document.units
+    who = principal.owner_principal()
+    inbox = unit_anchors.AnchorInbox()
+    inbox.offer((unit_anchors.AnchorRequest(unit.unit_ref, who, time.time(), None),))
+    assert unit_anchors.persist(inbox, writer)
+    (request,) = unit_anchors.pending(writer.connection, now=time.time())
+    monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0)
+    assert isinstance(
+        unit_anchors.prepare(served, request, who, time.time()), unit_anchors.PreparedAnchor,
+    )
+    malformed = original + b"\xff"
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "Save malformed page bytes.",
+        puts=(write.PagePut(path, malformed),),
+    ))
+    project.run_pass()
+
+    prepared = unit_anchors.prepare(served, request, who, time.time())
+    unit_anchors.run(writer, request, prepared)
+
+    assert unit_anchors.pending(writer.connection, now=time.time() + 301) == ()
+    assert unit_anchors.figures(served, writer.connection)["invalid_encoding"] == 1
+    assert stored_body(served, path) == malformed
+
+
 @pytest.mark.parametrize("failure", [
     ValueError("WRITE_REFUSED: target is unavailable"),
     relation_review.RelationReviewError("RELATION_REVIEW_IO", "review artifact cannot be opened"),
