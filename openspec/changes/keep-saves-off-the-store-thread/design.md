@@ -371,9 +371,11 @@ A batch scope and a Source capture keep their advice in the leaf, because their 
 
 **Advice that cannot run (2.10).** When neither a snapshot nor the store-thread fallback runs step 2, the reply and the stored outcome carry `sync: unavailable` with the reason, and a replay returns it. Step 1 still runs: `promotions.record_page_write`, the capture-sweep ledger record, and the vocabulary notice with its `take_advisory`. The due-state delta still runs in step 3.
 
-**Deviation: two writes need the answer of step 2.** The observation delta takes the routing answer as input. Without it, a delta would either remove the page's observation or record a guess. The worker therefore skips it only when step 2 did not run. The entry heals at the page's next save or at `due_state.reconcile`. The carrier notice is reserved only when the carrier read ran. Without that read there is no notice to reserve.
+**Degraded path, accepted: two writes need the answer of step 2.** The observation delta takes the routing answer as input. Without it, a delta would either remove the page's observation or record a guess. The worker therefore skips it only when step 2 did not run. The entry heals at the page's next save or at `due_state.reconcile`. The carrier notice is reserved only when the carrier read ran. Without that read there is no notice to reserve.
 
 **Due-state count (2.10).** The delta runs on the worker, outside the snapshot. The count (`affected_block_for_write`) runs in the snapshot that releases the reply, inside its `due_state_advisory` boundary, under the caller's principal. It counts only the saved page's items (`affected_paths`), so a page hidden from the caller cannot enter it.
+
+**Relation context (2.10).** The leaf keeps `_relation_advisory_context`, the vault and the relation registry hash of the committed state, on both paths. The terminal builds the `relation_advisory` block from it when the worker projects the reply, inside the reply's snapshot.
 
 **The vocabulary carrier (2.11).** The carrier probes each hold once with no wait, and never waits. The tag notice keeps the shared optional deadline of `after_commit`.
 
