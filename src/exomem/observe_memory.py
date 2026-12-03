@@ -635,6 +635,25 @@ def observe_memory(
             and semantic_language_registry.normalize_label(kind) not in compact_kinds
         )
         if normalized_relations and not explicit_rich_kind and not store_edges:
+            sent_metadata = _governed_names(
+                verdict=normalized_verdict, check_by=normalized_check_by,
+                as_of=normalized_as_of, until=normalized_until,
+            )
+            if (sent_metadata and selected_kind in compact_kinds
+                    and (base_unit is None or base_unit.form != "rich")):
+                # The call's own metadata condemns a compact unit whatever its relations do, so it is
+                # refused before the lift, as the busy reply refuses it from the arguments alone.
+                raise _compact_metadata_refusal(
+                    passed=sent_metadata,
+                    kinds=_rich_kind_remediation(
+                        language,
+                        category=normalized_category,
+                        projects=page_projects,
+                        page_type=page_type,
+                    ),
+                    with_relations=True,
+                    kind_named=kind is not None,
+                )
             # A rich unit that keeps its kind on update carries its own relations, so only a unit
             # that is compact lifts a provenance link to the page.
             if selected_kind in semantic_kinds.compact_kinds():
@@ -2297,9 +2316,7 @@ def refusal_before_page(
         "operation": op, "kind": kind,
         **dict(zip(_GOVERNED_ARGUMENT_KEYS, (verdict, check_by, as_of, until), strict=True)),
     })
-    if not passed or relations:
-        # Relations on a compact unit are refused before its metadata unless every one can move to
-        # a page field, which only the page's relation registry and their targets decide.
+    if not passed:
         return None
     try:
         origin_bindings.extract_origin_metadata(str(content))
@@ -2324,7 +2341,8 @@ def refusal_before_page(
     kinds = (_page_kinds_remediation(vault_root, rel_path, category)
              if vault_root is not None and rel_path is not None else None)
     return _compact_metadata_refusal(
-        passed=passed, kinds=kinds or _core_kinds_remediation(), kind_named=kind is not None
+        passed=passed, kinds=kinds or _core_kinds_remediation(), with_relations=bool(relations),
+        kind_named=kind is not None,
     )
 
 

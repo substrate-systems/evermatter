@@ -2968,9 +2968,12 @@ def test_a_natural_key_given_as_the_item_key_keeps_its_commit_refusal(
     assert "omit item_key" in _reply_text(direct)
 
 
-def test_a_revisit_save_with_relations_keeps_the_commit_order_behind_a_backlog(
+def test_a_revisit_save_with_relations_behind_a_backlog_is_refused_with_only_the_exit_that_lands(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A compact unit's own metadata condemns the save whatever its relations do, so the busy reply refuses it
+    with the commit's code and message instead of queueing a save that fails at replay. Dropping the date alone
+    would meet the page's relations refusal, so only a rich kind is offered."""
     observe = _command("observe_memory")
     call = {**_ADD_TO_THE_FLAG_PAGE, "content": "Constraint to revisit", "check_by": "2026-11-25",
             "relations": [{"kind": "supersedes", "target": "applied-export"}]}
@@ -2980,13 +2983,21 @@ def test_a_revisit_save_with_relations_keeps_the_commit_order_behind_a_backlog(
     _, holder = managers
     first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
     try:
-        receipt = _send(observe, vault, call, scope="principal:session-b")
-        assert receipt["state"] == "queued"
+        with pytest.raises((ValueError, OpError)) as refused:
+            _send(observe, vault, call, scope="principal:session-b")
+        assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")
-    failed = _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")
-    assert failed["error"]["code"] == _code_and_message(direct.value)[0]
+
+    code, message = _code_and_message(refused.value)
+    direct_code, direct_message = _code_and_message(direct.value)
+    assert code == direct_code == "COMPACT_METADATA_REQUIRES_RICH_KIND"
+    # The live path can use the page's registered kinds when it writes the repair text.
+    assert message.partition(" Remediation: ")[0] == direct_message.partition(" Remediation: ")[0]
+    remediation = message.partition(" Remediation: ")[2]
+    assert "omit check_by" not in remediation
+    assert "passing a rich kind" in remediation
 
 
 def _send_after_deadline(command, vault: Path, kwargs: dict, **send) -> object:
