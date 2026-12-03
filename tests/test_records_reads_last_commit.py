@@ -23,14 +23,7 @@ from test_collection_store_service import service as service  # noqa: F401  (the
 
 from exomem import call_spans, commands, writer_lease
 from exomem.cli_ops import OpError
-from exomem.governance.principal import (
-    OWNER_AUDIENCE,
-    ClientBinding,
-    OriginSessionBinding,
-    RequestPrincipal,
-    local_owner_principal,
-    request_scope,
-)
+from exomem.governance.principal import local_owner_principal, request_scope
 
 QUERY = dict(action="query", collection=CID, columns=["title"], limit=10)
 
@@ -281,58 +274,140 @@ def _call_as(who, root, tool, **arguments):
         return writer_lease.invoke_command(command, root, **arguments)
 
 
-#: One OAuth app that every login of the owner signs in through, as one app on two devices does.
-ONE_APP = ClientBinding(issuer="https://vault.example", client_id="one-app")
+#: The owner's account at the sign-in provider, which every login below signs in as.
+OWNER_ACCOUNT = 42
 
 
-def _oauth_login(token_session):
-    """The owner signed in through ``ONE_APP``, with the origin session of one access token."""
-    return RequestPrincipal(
-        audience_id=OWNER_AUDIENCE, surface="mcp", issuer_family="mcp-oauth:one-issuer",
-        remote_owner=True, client_binding=ONE_APP, origin_session=OriginSessionBinding(
-            session_id=token_session, generation="one", audience="https://vault.example/mcp"))
+class _LocalClient:
+    """Tokens of the local client "desktop", issued as `exomem auth issue-local` issues them, with
+    no refresh token and so no login family, and verified by the local ingress gate's verifier."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        from exomem import auth_sessions, local_ingress, server_auth
+
+        self.authority = auth_sessions.SessionAuthority.local(
+            directory=tmp_path / "local-sessions", signing_root="disposable-local-key",
+            issuer=local_ingress.LOCAL_ISSUER, audience=local_ingress.LOCAL_AUDIENCE,
+            allowed_github_user_id=OWNER_ACCOUNT)
+        monkeypatch.setattr(server_auth, "build_local_session_authority", lambda: self.authority)
+
+    def sign_in(self):
+        """A new token of the client, as the gate binds it to a request."""
+        from exomem import auth_sessions, local_ingress
+
+        async def issued():
+            bearer, _ = await self.authority.issue(
+                client_id="desktop", scopes=local_ingress.LOCAL_SCOPES,
+                identity=auth_sessions.SessionIdentity(OWNER_ACCOUNT, "fixture-owner"))
+            return await local_ingress.LocalCredentialVerifier(self.authority).verify(bearer)
+
+        return asyncio.run(issued())
+
+    @contextmanager
+    def over(self, grant):
+        """Bind ``grant`` in this thread only, as the gate does; yield the request's principal."""
+        from exomem import local_ingress
+
+        bound = local_ingress._GRANT.set(grant)
+        try:
+            yield local_owner_principal(surface="mcp")
+        finally:
+            local_ingress._GRANT.reset(bound)
 
 
-def _call_over_oauth(token_session, root, tool, **arguments):
-    """``call`` as the owner signed in through ``ONE_APP`` with the token ``token_session``."""
-    return _call_as(_oauth_login(token_session), root, tool, **arguments)
+class _OAuthApp:
+    """Logins of the owner through the OAuth app "reader", one per device. Each has a refresh token
+    and so a login family. The service's own OAuth proxy verifies their access tokens."""
+
+    SCOPES = ("offline_access", "exomem:read", "exomem:write")
+
+    def __init__(self, tmp_path, monkeypatch):
+        from test_session_oauth import _proxy
+
+        from exomem import auth_sessions, server_auth
+
+        issuer = "https://memory.example"
+        monkeypatch.setenv("EXOMEM_BASE_URL", issuer)
+        monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", str(OWNER_ACCOUNT))
+        monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{OWNER_ACCOUNT}")
+        self.authority = auth_sessions.SessionAuthority.local(
+            directory=tmp_path / "oauth-sessions", signing_root="disposable-issuer-key",
+            issuer=issuer, audience=f"{issuer}/mcp", allowed_github_user_id=OWNER_ACCOUNT)
+        monkeypatch.setattr(server_auth, "build_session_authority",
+                            lambda **_kwargs: self.authority)
+        self.proxy, self.refresh_token = _proxy(authority=self.authority), None
+
+    def sign_in(self):
+        """The access token of a new login of the app, as the proxy verifies it."""
+        from exomem import auth_sessions
+
+        async def issued():
+            access, _, self.refresh_token = await self.authority.issue_offline(
+                client_id="reader", scopes=self.SCOPES,
+                identity=auth_sessions.SessionIdentity(OWNER_ACCOUNT, "fixture-owner"))
+            return await self.proxy.load_access_token(access)
+
+        return asyncio.run(issued())
+
+    def refresh(self):
+        """The access token that a refresh of the last login gives: a new session in its family."""
+        async def rotated():
+            access, _, self.refresh_token = await self.authority.rotate_refresh(
+                self.refresh_token, client_id="reader", scopes=self.SCOPES)
+            return await self.proxy.load_access_token(access)
+
+        return asyncio.run(rotated())
+
+    @contextmanager
+    def over(self, token):
+        """Bind ``token`` in this thread only, as the MCP auth middleware does, and yield the
+        request's principal."""
+        from mcp.server.auth.middleware.auth_context import auth_context_var
+        from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+
+        from exomem.governance.principal import resolve_mcp_principal
+
+        bound = auth_context_var.set(AuthenticatedUser(token))
+        try:
+            who = resolve_mcp_principal()
+            assert who.remote_owner and who.origin_session is not None, who
+            yield who
+        finally:
+            auth_context_var.reset(bound)
 
 
-def _call_in_session(session, root, tool, **arguments):
-    """``call`` over local ingress, with a token of the client "desktop" in session ``session``."""
-    from exomem import local_ingress
-
-    access_token = local_ingress.LocalIngressAccessToken(
-        token=f"synthetic-{session}", client_id="desktop", scopes=list(local_ingress.LOCAL_SCOPES))
-    grant = local_ingress.LocalGrant(
-        bearer=f"synthetic-{session}", access_token=access_token, client_id="desktop",
-        session_id=session, origin_session=OriginSessionBinding(
-            session_id=session, generation="one", audience=local_ingress.LOCAL_AUDIENCE))
-    bound = local_ingress._GRANT.set(grant)
-    try:
-        return _call_as(local_owner_principal(surface="mcp"), root, tool, **arguments)
-    finally:
-        local_ingress._GRANT.reset(bound)
+def _call_over(login, credential, root, tool, **arguments):
+    """``call`` over ``login`` with ``credential``, bound in the calling thread only."""
+    with login.over(credential) as who:
+        return _call_as(who, root, tool, **arguments)
 
 
-@pytest.mark.parametrize("save, read", [
-    pytest.param(call, call, id="door-without-a-login"),
-    pytest.param(partial(_call_over_oauth, "first-token"),
-                 partial(_call_over_oauth, "refreshed-token"),
-                 id="oauth-login-after-a-token-refresh"),
+def _the_stdio_door(tmp_path, monkeypatch):
+    """A save and a read over stdio, a door without a login."""
+    return call, call
+
+
+def _one_oauth_login_across_a_refresh(tmp_path, monkeypatch):
+    """A save over an OAuth login's first token and a read over the token that its refresh gave."""
+    app = _OAuthApp(tmp_path, monkeypatch)
+    first = app.sign_in()
+    return partial(_call_over, app, first), partial(_call_over, app, app.refresh())
+
+
+@pytest.mark.parametrize("over", [
+    pytest.param(_the_stdio_door, id="door-without-a-login"),
+    pytest.param(_one_oauth_login_across_a_refresh, id="oauth-login-after-a-token-refresh"),
 ])
 def test_a_read_whose_connections_save_waits_past_the_reads_deadline_answers_query_busy(
-        service, monkeypatch, save, read):
+        service, tmp_path, monkeypatch, over):
     """Defect: a read queued behind a save of its connection, which waited behind other work, so it
     answered COLLECTION_STORE_BUSY once the save outlasted the read's deadline. The read waits for
     the save beside the store thread and answers QUERY_BUSY, which tells the agent to read again
     (design D9). A token refresh keeps the OAuth login, so its read still waits for the save that
     its first token sent; a key on the token's origin session alone would answer without it."""
-    from exomem import auth_sessions, request_budget
+    from exomem import request_budget
 
-    # The verifier names the login family of both tokens, as a refresh keeps it.
-    monkeypatch.setattr(auth_sessions, "current_receipt_family", {
-        _oauth_login("first-token"): "family-a", _oauth_login("refreshed-token"): "family-a"}.get)
+    save, read = over(tmp_path, monkeypatch)
     root, server = service.root, runtime._server(service.root)
     with ThreadPoolExecutor(max_workers=1) as pool:
         with store_thread_held(server):
@@ -354,34 +429,77 @@ def test_a_read_whose_connections_save_waits_past_the_reads_deadline_answers_que
     assert refused.value.details["status"] == "retryable"
 
 
-@pytest.mark.parametrize("over", [
-    pytest.param(_call_in_session, id="local-client-tokens-of-one-client"),
-    pytest.param(_call_over_oauth, id="oauth-logins-of-one-app"),
+@pytest.mark.parametrize("login", [
+    pytest.param(_LocalClient, id="local-client-tokens-of-one-client"),
+    pytest.param(_OAuthApp, id="oauth-logins-of-one-app"),
 ])
 def test_a_read_over_another_connection_answers_beside_a_save_that_waits_behind_other_work(
-        service, over):
+        service, tmp_path, monkeypatch, login):
     """Defect: a read waited for a save that another login of the same client app sent, because the
     client key names the app, which every login through it shares. Only the reads of the saving
     login wait for its save (design D9)."""
     from exomem import request_budget
 
+    login = login(tmp_path, monkeypatch)
+    saving_login, reading_login = login.sign_in(), login.sign_in()
     root, server = service.root, runtime._server(service.root)
     with ThreadPoolExecutor(max_workers=1) as pool:
         with store_thread_held(server):
-            saving = pool.submit(over, "saving", root, "record_memory", action="append",
-                                 collection=CID, item={"title": "Behind other work"},
+            saving = pool.submit(_call_over, login, saving_login, root, "record_memory",
+                                 action="append", collection=CID,
+                                 item={"title": "Behind other work"},
                                  why="a save behind other work")
             _until(lambda: len(server._requests) == 1)
             token = request_budget.set_current(request_budget.RequestBudget(
                 seconds=request_budget.DELIVERY_RESERVE_SECONDS + 1.0))
             try:
-                reply = over("reading", root, "record_memory", **QUERY)
+                reply = _call_over(login, reading_login, root, "record_memory", **QUERY)
             finally:
                 request_budget.reset_current(token)
             assert not saving.done()
         saving.result(timeout=10)
 
     assert "Canonical" in [row["title"] for row in reply["rows"]]
+
+
+@pytest.mark.parametrize("login", [
+    pytest.param(_LocalClient, id="local-client-token"),
+    pytest.param(_OAuthApp, id="oauth-login-with-a-refresh-token"),
+])
+def test_a_read_waits_for_a_save_of_its_login_that_the_write_intake_replays(
+        service, tmp_path, monkeypatch, login):
+    """Defect: a save that the write intake replays, or the import filer runs, for its stored login
+    counted as that login's origin session, while the login's own reads counted as its login
+    family, so a read answered without the save. The replay keeps the connection that its request
+    recorded (design D9)."""
+    from exomem import request_budget, write_intake
+
+    login = login(tmp_path, monkeypatch)
+    credential = login.sign_in()
+    with login.over(credential) as who:
+        stored = write_intake.principal_record(who)
+    command = next(command for command in commands.product_commands_for("mcp")
+                   if command.name == "record_memory")
+    root, server = service.root, runtime._server(service.root)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with store_thread_held(server):
+            # The replay's thread holds no credential, as the intake's drainer holds none.
+            saving = pool.submit(
+                write_intake.invoke_in_background, write_intake.restore_principal(stored), None,
+                command, root, action="append", collection=CID, item={"title": "Replayed"},
+                why="a save that the intake replays")
+            _until(lambda: len(server._requests) == 1)
+            token = request_budget.set_current(request_budget.RequestBudget(
+                seconds=request_budget.DELIVERY_RESERVE_SECONDS + 1.0))
+            try:
+                with pytest.raises(OpError) as refused:
+                    _call_over(login, credential, root, "record_memory", **QUERY)
+            finally:
+                request_budget.reset_current(token)
+            assert not saving.done()
+        assert saving.result(timeout=10)["outcome"] == "committed"
+
+    assert refused.value.code == "QUERY_BUSY", refused.value
 
 
 def test_reads_that_open_no_row_snapshot_answer_while_an_export_flush_waits(service, monkeypatch):

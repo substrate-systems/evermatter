@@ -20,7 +20,7 @@ A read-only invocation that the service routes to a vault's collection store, su
 
 #### Scenario: A save over the caller's connection is still running
 
-- **WHEN** a save that the owner sent over one login runs on the store thread or waits for it
+- **WHEN** a save that the owner sent over one login, or its later replay, runs on the store thread or waits for it
 - **AND** the owner queries the collection that the save writes over the same login, from that chat or another
 - **THEN** the query waits for the save, within the query's deadline, and returns rows that hold it
 - **WHEN** the save outlasts the query's deadline

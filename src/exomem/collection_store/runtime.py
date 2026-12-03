@@ -1656,15 +1656,17 @@ def _store_thread_occupancy(execution, site, request_id=None):
 def _request_connection():
     """The login that the request signed in with, or None on a door without one (design D9).
 
-    A local client token, an OAuth login or a hosted login is one connection. Remote MCP is
-    stateless, so no door names a chat: every chat on one login shares its connection.
+    A local client token, an OAuth login or a hosted login is one connection, and a save that the
+    write intake replays keeps its request's. Remote MCP is stateless, so no door names a chat:
+    every chat on one login shares its connection.
     """
     from .. import auth_sessions
     from ..governance.principal import effective_principal
 
     who = effective_principal()
     # An OAuth refresh starts a new origin session in one family, so the family is the connection.
-    return auth_sessions.current_receipt_family(who) or who.origin_session
+    # A replayed save has no verifier, so it carries the family that its request recorded.
+    return who.stored_login or auth_sessions.current_receipt_family(who) or who.origin_session
 
 
 def _same_writer(request, via, client):

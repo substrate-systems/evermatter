@@ -548,6 +548,8 @@ def restore_principal(record: Mapping[str, Any]) -> Any:
             if isinstance(origin, Mapping)
             else None
         ),
+        # A record from before receipt families has none; its replay keys on its origin session.
+        stored_login=record.get("receipt_family"),
     )
 
 
