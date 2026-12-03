@@ -1294,6 +1294,10 @@ def _census_payload(
             return None
         return types.family_of(definition.id)
 
+    def is_person(path: str) -> bool:
+        page = reader.pages[path]
+        return types.has_trait(page.entity_type, entity_types.TRAIT_PERSON)
+
     entity_pages = {path for path in eligible if entity_family(path) is not None}
     pages_with_sources = reader.sources_pages()
     chain = reader.supersession_chains()
@@ -1418,7 +1422,7 @@ def _census_payload(
     core_used = sorted(key for key in predicate_edges if key in registry.core)
     extension_used = sorted(key for key in predicate_edges if key in registry.extensions)
     disconnected = eligible - connected
-    persons = {path for path in entity_pages if entity_family(path) == "person"}
+    persons = {path for path in entity_pages if is_person(path)}
 
     metrics: dict[str, Any] = {
         "authored_edges": authored_edges,

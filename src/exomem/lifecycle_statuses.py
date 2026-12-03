@@ -140,6 +140,9 @@ SPEC = registry.RegistrySpec(
     attributes=frozenset({"class"}),
     immutable=frozenset({"attributes.class"}),
     replacement_required=True,
+    # A reverted status steps back to the shipped status of its lifecycle class, so pages that
+    # carry it keep their class; nothing is counted.
+    revert_replacement=lambda entry: pack_status_for_class(str(entry.attributes["class"])),
 )
 
 

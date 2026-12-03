@@ -590,11 +590,12 @@ def test_a_vault_adds_a_verdict_and_labels_a_shipped_one_in_another_language() -
         ({"retracted": {"labels": {"en": "Retracted"}}}, "missing_description"),
         ({"retracted": {"description": "Withdrawn", "behaviour": "closes"}}, "unknown_field"),
         ({"Not A Key": {"description": "Withdrawn"}}, "invalid_key"),
+        ({"retracted": {"description": "Withdrawn", "status": "retired"}}, "invalid_status"),
     ],
     ids=[
         "label-is-another-key", "label-is-another-label", "bad-language-tag", "labels-not-a-map",
         "no-description",
-        "unknown-field", "bad-key",
+        "unknown-field", "bad-key", "unknown-status",
     ],
 )
 def test_a_malformed_verdict_is_refused_and_hides_every_vault_verdict(verdicts, code: str) -> None:
@@ -603,6 +604,51 @@ def test_a_malformed_verdict_is_refused_and_hides_every_vault_verdict(verdicts, 
     assert code in [item["code"] for item in registry.findings]
     # The shipped verdicts always resolve; the vault's own wait for a clean registry.
     assert registry.label_keys(semantic_labels.VERDICTS) == language_registry.core_registry().label_keys(semantic_labels.VERDICTS)
+
+
+def test_a_deprecated_verdict_still_reads_on_a_page_but_no_list_offers_it() -> None:
+    """Catches a deprecated entry that stops classifying a page that stores its key, or that a
+    listing, a menu of keys or a save's proposal still offers or drops."""
+    proposal = _proposal(
+        verdicts={
+            "retracted": {
+                "labels": {"en": "Retracted by authors"}, "description": "Withdrawn", "status": "deprecated",
+            }
+        }
+    )
+    registry = language_registry.load_registry(proposal=proposal)
+    unit = parse_semantic_units(
+        "## Prediction\n- verdict: Retracted by authors\n\nRetry budgets hold.\n",
+        language_registry=registry,
+    ).units[0]
+
+    assert registry.findings == ()
+    assert unit.verdict == "retracted"
+    assert "retracted" not in registry.label_keys(semantic_labels.VERDICTS)
+    assert "retracted" not in registry.label_definitions(semantic_labels.VERDICTS)
+    assert language_registry.registry_proposal(registry) == proposal
+
+
+def test_a_status_written_as_a_list_is_a_finding_not_a_crash(tmp_path: Path) -> None:
+    """Catches a status check that hashes the written value: a list must report, not raise."""
+    from exomem.vocabulary import registry as vocabulary_registry
+
+    overlay = language_registry.registry_path(tmp_path)
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text(
+        yaml.safe_dump(_proposal(verdicts={"partly": {"status": ["deprecated"]}})),
+        encoding="utf-8",
+    )
+
+    registry = language_registry.load_registry(tmp_path)
+    loaded = vocabulary_registry.load(language_registry.CATEGORY_SPEC, tmp_path)
+
+    assert [(item.code, item.path) for item in registry.findings] == [
+        ("invalid_status", "verdicts.partly.status")
+    ]
+    assert [item["code"] for item in loaded.findings if item["severity"] == "error"] == [
+        "invalid_status"
+    ]
 
 
 def test_a_vault_entry_that_redescribes_a_shipped_verdict_is_ignored_with_a_warning() -> None:
@@ -932,3 +978,36 @@ def test_a_saved_vault_dimension_keeps_its_members_and_display(tmp_path: Path) -
     assert language_registry.registry_proposal(reloaded) == proposal
 
 
+
+
+def test_saved_kind_and_label_sections_load_through_the_registry_contract(tmp_path: Path) -> None:
+    """Catches a reader that rejects a section a later release saves: a vault with a promoted
+    kind, a German label on a shipped kind and a new verdict must load without an error."""
+    from exomem.vocabulary import registry as vocabulary_registry
+
+    overlay = language_registry.registry_path(tmp_path)
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text(
+        yaml.safe_dump(
+            _proposal(
+                kinds={
+                    "protocol": {"description": "A fixed procedure", "traits": ["assertion"]},
+                    "claim": {"labels": {"de": "Behauptung"}},
+                },
+                verdicts={"parked": {"labels": {"en": "Parked"}, "description": "Set aside"}},
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    kinds = vocabulary_registry.load(language_registry.KIND_SPEC, tmp_path)
+    verdicts = vocabulary_registry.load(language_registry.LABEL_SPECS["verdicts"], tmp_path)
+
+    assert [item for item in kinds.findings if item["severity"] == "error"] == []
+    assert kinds.entries["protocol"].origin == "vault"
+    assert kinds.entries["protocol"].attributes["traits"] == ["assertion"]
+    assert kinds.entries["claim"].origin == "pack"
+    assert kinds.entries["claim"].attributes["labels"]["de"] == "Behauptung"
+    assert verdicts.entries["parked"].origin == "vault"
+    assert verdicts.entries["refuted"].origin == "pack"
+    assert language_registry.load_registry(tmp_path).findings == ()
