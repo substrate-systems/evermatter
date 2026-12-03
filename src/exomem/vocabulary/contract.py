@@ -409,7 +409,7 @@ def save_contract(spec: RegistrySpec) -> dict[str, Any]:
     return {
         # `remove` reverts a vault key in every registry: one with a usage check takes an unused
         # key out and deprecates a used one; one without deprecates every key it names.
-        "verbs": ["upsert", "alias", "deprecate", "remove"],
+        "verbs": list(registry.delta_schema()["properties"]),
         "fields": sorted(spec.fields),
         "attributes": sorted(spec.attributes),
         "fixed_once_saved": sorted(spec.immutable),
