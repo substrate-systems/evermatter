@@ -1100,6 +1100,62 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
     }
 
 
+def test_a_worker_evidence_save_routes_after_the_commit_in_the_writers_snapshot(
+    stored, monkeypatch
+):
+    """An Evidence save defers its records routing (`TermsRoutingAdvice`) to the worker.
+
+    Defect: the worker routes an Evidence save outside the writer's snapshot, or drops the route
+    it computed, so the reply and its replay lose the collection that claims the evidence, or the
+    observation delta never sees that route.
+    """
+    from test_collection_store_s1_gate import _until
+
+    from exomem import semantic_contract, semantic_writes, write_advice
+    from exomem.collection_store.preview import bound_writer
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    runs, deltas = [], []
+    inside, delta = write_advice.Run.inside, semantic_writes.terms_observation_delta
+
+    def observed_inside(run):
+        runs.append((run, runtime.on_store_thread(stored), bound_writer(stored) is not None))
+        return inside(run)
+
+    def observed_delta(vault_root, **kwargs):
+        route = kwargs["routing"] or {}
+        deltas.append((runtime.on_store_thread(stored), route.get("collection")))
+        return delta(vault_root, **kwargs)
+
+    monkeypatch.setattr(write_advice.Run, "inside", observed_inside)
+    monkeypatch.setattr(semantic_writes, "terms_observation_delta", observed_delta)
+    # The description names the census that the Work collection claims.
+    arguments = {
+        "scope": "fauna", "category": "counts", "filename": "census.txt",
+        "content": "Quokkas counted: 41.\n", "description": "Quokka census tally",
+        "idempotency_key": "evidence-advice",
+    }
+    command = next(
+        c for c in commands.product_commands_for("mcp") if c.name == "preserve_evidence"
+    )
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        work = claimed_work(stored)
+        with request_scope(owner_principal(surface="mcp")):
+            reply = writer_lease.invoke_command(command, stored, **arguments)
+            replay = writer_lease.invoke_command(command, stored, **arguments)
+
+    ((run, on_store, bound),) = runs
+    (advice,) = run.collector.entries.values()
+    assert isinstance(advice, semantic_writes.TermsRoutingAdvice)
+    assert (on_store, bound) == (False, True)
+    assert deltas == [(False, work)]
+    assert reply["records_routing"]["collection"] == work
+    assert replay["replayed"] is True
+    assert replay["records_routing"] == reply["records_routing"]
+
+
 def test_a_worker_edit_warms_the_resolver_off_the_store_thread(stored, monkeypatch):
     """Defect: the resolver warm after an edit's commit holds the store thread.
 
