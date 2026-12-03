@@ -204,6 +204,13 @@ This reuses a settled contract and adds one sentence to it, so it adds no questi
 - `_caught_up` waits only while the store thread derives or is between turns (`StoreServer.derives_at_once`, read by `drains` under the queue's lock). A queued request does not stop the wait: a turn derives before it takes the queue, so a read that waited for an empty queue would answer from rows that lack its own save. A slice that its deadline cut does stop it. The next turn then serves the queued requests first, for up to `derivation.SLICE_SECONDS` after the cut (`_serves_queue_first`, read by both `_derive_owed` and `derives_at_once`), so the wait would be for a derivation that comes only after the queue.
 - Otherwise the read answers at once from its first snapshot and keeps the existing `held_back` lag. A lookup that would answer "nothing matches" keeps its `DERIVED_BEHIND` refusal (D8).
 - `has_competing_work` is removed. Nothing else reads it, and its test of "any work on the thread" was wrong for this wait.
+- **A read on the snapshot route waits for no derivation.** It binds its page reads to the commit that it pinned (`page_snapshot_at_pin`). Its request door joins that scope, so `_caught_up` never runs for it. The scope keeps the `held_back` lag mark, which one indexed probe of the derivation queue reads (`derivation.holds_back`, `LIMIT 1`).
+- It needs no wait, because nothing that it answers comes from page derivation:
+  - Rows, manifests, held candidates and the reference index commit in the transaction of the change that makes them.
+  - A link check reads identity and inbound rows. For a page whose rows still derive, it reads the page's stored bytes instead (`derivation.underived_parsed`, `vault._underived_inbound`). While more pages wait than `UNDERIVED_CAP`, the check answers `DERIVED_BEHIND` (D8).
+  - `held_back` has one reader, `require_caught_up`. Only page reads call it (`fetch`, `get` and graph context), and they never take this route.
+- So a Records, Planning or curation read answers during a derivation slice, as a Records query on the detached snapshot did before this change (`test_a_records_query_returns_during_an_active_derivation_slice`). A wait there would hold every collection read for the derivation of unrelated pages anywhere in the vault.
+- The unsettled-writes block (D9) does not change. It counts saves that have not committed. A committed save is in the snapshot, whether or not its page rows have derived.
 
 ### D11. The row-visit allowance binds every read
 

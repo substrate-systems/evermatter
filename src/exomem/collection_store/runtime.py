@@ -1930,7 +1930,7 @@ class StoreServer:
                     # deadline, before a Records budget starts. The snapshot route waits only for a move of the lease.
                     self._await_admission(acceptance, initial_checkpoint)
                 if not borrow:
-                    self._prepare_snapshot_attempt(acceptance, derive=title_preflight is None)
+                    self._prepare_snapshot_attempt(acceptance)
                 if records_query or not borrow:
                     # Before the Records allowance starts, so waiting for a slot never spends query time.
                     held.enter_context(self._read_slot(until=acceptance))
@@ -2044,8 +2044,10 @@ class StoreServer:
                 fields["refused"] = 1
                 raise
 
-    def _prepare_snapshot_attempt(self, until, *, derive=False):
-        # A lease move or an unopened store can wait without using a reader slot.
+    def _prepare_snapshot_attempt(self, until):
+        # A lease move or an unopened store can wait without using a reader slot. No wait for
+        # page derivation: a read on this route reads committed collection rows, and a check of a
+        # page whose rows still derive reads its stored bytes (design D10).
         entry = time.monotonic()
         admission = request_budget.ReadCheckpoint(
             request_budget.RequestBudget(seconds=until - entry, entry=entry),
@@ -2063,10 +2065,6 @@ class StoreServer:
                 ) from None
         if self.runtime is None and not self.await_open(until=until):
             raise self.unserved()
-        if derive:
-            from ..vault_store.read import await_snapshot_derivation
-
-            await_snapshot_derivation(self.root, until=until, reader_slot=self._read_slot)
 
     @staticmethod
     def _snapshot_writer_opening():

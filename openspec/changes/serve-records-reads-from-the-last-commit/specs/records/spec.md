@@ -2,7 +2,7 @@
 
 ### Requirement: A Store Read Never Waits For The Store Thread
 
-A read-only invocation that the service routes to a vault's collection store, such as a Records, Planning or curation read, SHALL run on the request's own thread over one snapshot of the store's last commit, whether the store thread is busy or idle. It MUST NOT queue on the store thread, nor wait for derivation that only an occupied store thread can do. Whether it takes the snapshot route SHALL depend on the read classification alone, never on a list of command names, actions or arguments.
+A read-only invocation that the service routes to a vault's collection store, such as a Records, Planning or curation read, SHALL run on the request's own thread over one snapshot of the store's last commit, whether the store thread is busy or idle. It MUST NOT queue on the store thread, nor wait for page derivation. Whether it takes the snapshot route SHALL depend on the read classification alone, never on a list of command names, actions or arguments.
 
 #### Scenario: A maintenance job holds the store thread
 
@@ -17,11 +17,12 @@ A read-only invocation that the service routes to a vault's collection store, su
 - **AND** a caller describes a collection, queries Planning items and previews a curation
 - **THEN** each read answers from the last commit before the save ends
 
-#### Scenario: Derivation lags while the store thread is occupied
+#### Scenario: Derivation lags
 
-- **WHEN** acknowledged saves are not yet derived and a unit occupies the store thread
+- **WHEN** acknowledged saves are not yet derived, while the store thread derives them or runs other work
 - **THEN** a read answers at once from its snapshot with the existing lag mark
-- **AND** a lookup that would answer that nothing matches answers `DERIVED_BEHIND` instead of a false absence
+- **AND** a link to a page whose rows still derive is checked against the page's stored bytes
+- **AND** a check that cannot read every such page answers `DERIVED_BEHIND` instead of a false absence
 
 #### Scenario: The store thread is idle
 
