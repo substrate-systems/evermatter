@@ -414,7 +414,7 @@ On, every S1 behaviour runs: the reply built on the worker, the corpus key on th
 Not switched, each because it does not change what the off arm does:
 
 - The idempotency store creates the `terminal_withheld` table and its index when it opens (`CREATE ... IF NOT EXISTS`). The off arm never writes it, and no code on either arm reads it until task 2.10 lands. One schema for both arms lets a process on either arm open a state directory that the other arm wrote.
-- A `COLLECTION_STORE_BUSY` refusal carries its admission cause as an attribute of the error (`store_admission`), which the terminal read's fallback reads. Its public code, message, retry hint and details are unchanged.
+- The read-beside `COLLECTION_STORE_BUSY` refusal carries its admission cause in the error's `store_admission` attribute. The terminal read records that cause with the fallback.
 - `StoreIdentity` carries the store revision beside its entries. On the off arm the entries already hold the revision, so the added comparison decides nothing new.
 - `Routed.store_mode_write`, the `keep_store` parameter of `_attempt_store_write`, the `optional` parameter of `_schedule_resolver_warm`, `StoreServer.read_write_terminal` and the `terminal` execution mode: their defaults keep the off arm's path, and only S1 code passes another value or calls them.
 - `is_canonical_terminal` and the renamed census helpers are refactors with the off arm's results unchanged.
