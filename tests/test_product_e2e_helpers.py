@@ -5,6 +5,7 @@ import socket
 import subprocess
 import sys
 import tomllib
+import urllib.request
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -193,6 +194,42 @@ def test_port_reservations_close_a_socket_that_fails_to_bind(
         e2e_product_loop._reserve_port_reservations(1)
 
     assert reservation.closed
+
+
+def test_a_server_that_loses_its_port_to_another_socket_starts_on_a_fresh_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Another process can bind the port that the journey found free before the server binds it.
+    taken = socket.socket()
+    taken.bind(("127.0.0.1", 0))
+    taken.listen()
+    taken_port = taken.getsockname()[1]
+    ports = iter([taken_port, e2e_product_loop._reserve_port()])
+    monkeypatch.setattr(e2e_product_loop, "_reserve_port", lambda: next(ports))
+    log_path = tmp_path / "server.log"
+
+    def serves(url: str) -> bool:
+        with urllib.request.urlopen(url, timeout=1) as response:
+            return response.status == 200
+
+    with taken, log_path.open("w", encoding="utf-8") as log:
+        proc, url = e2e_product_loop._start_on_free_port(
+            lambda port: subprocess.Popen(
+                [sys.executable, "-m", "http.server", "--bind", "127.0.0.1", str(port)],
+                cwd=tmp_path,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            ),
+            serves,
+            log=log_path,
+            timeout=30,
+            label="test server",
+        )
+        try:
+            assert url != f"http://127.0.0.1:{taken_port}"
+            assert serves(url)
+        finally:
+            e2e_product_loop._terminate(proc, 5)
 
 
 def test_records_fixture_cannot_prewrite_collection_or_source(tmp_path: Path) -> None:
