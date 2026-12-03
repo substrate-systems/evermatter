@@ -3031,3 +3031,64 @@ def test_an_http_upload_commits_on_the_store_thread(stored, upload_env, monkeypa
     assert arrived.json()["hash"] == hashlib.sha256(LABEL).hexdigest()
     assert posted.status_code == 201, posted.text
     assert posted.json()["hash"] == hashlib.sha256(LABEL + b" receipt").hexdigest()
+
+
+def test_a_restricted_save_succeeds_beside_a_summary_collection_it_cannot_see(
+    stored, tmp_path, monkeypatch
+):
+    """Defect: a restricted writer's save on a store vault failed with COLLECTION_NOT_FOUND once a
+    summary collection hidden from that writer existed. The save's corpus admission asked the
+    store for the summary page's subjects, and the store's refusal escaped instead of withholding
+    the page.
+    """
+    from granted_writer import grant_writer
+    from test_collection_store_writer import CID, manifest_path, manifest_text
+
+    from exomem import structured_collections as collections
+    from exomem.collection_store import capability
+    from exomem.collection_store.connection import CollectionStoreError
+    from exomem.vocabulary import instances
+
+    hidden = "55555555-5555-4555-8555-555555555555"
+    # The `vault` fixture releases only the migration; this release serves summary collections too.
+    monkeypatch.setattr(
+        capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1}
+    )
+    # The Fauna collection is withheld from the external audience.
+    govern(stored, "Knowledge Base/Records/Fauna/**")
+    principal = grant_writer(
+        stored, tmp_path, monkeypatch, protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+        writable_paths=["Notes/**"], capture_paths=["Knowledge Base/Notes"],
+        config_dir=tmp_path.parent,
+    )("external")
+    # The grant arms a boundary that assigns no registry instance, where the relation registry
+    # that a save reads refuses. The shipped registries stand in.
+    monkeypatch.setattr(instances, "configuration", lambda _root: None)
+    # A store vault keeps a new collection's rows in the store, as a summary.
+    text = (
+        manifest_text().replace(CID, hidden).replace("title: Work", "title: Fauna")
+        .replace(
+            "strategy: markdown-items\n  source: Items\n", "strategy: sqlite\n  source: Summary\n"
+        )
+    )
+    commands_by_name = {c.name: c for c in commands.product_commands_for("mcp")}
+    with store_thread(stored):
+        call(stored, "record_memory", action="create", why="a census",
+             manifest_path=manifest_path().replace("Work", "Fauna"), manifest_text=text)
+        with request_scope(principal):
+            reply = writer_lease.invoke_command(
+                commands_by_name["remember"], stored, title="Quokka census", status="draft",
+                summary="A census finding.",
+                content="## Observations\n\n- [finding] The quokka population grew.\n",
+            )
+            # The save withholds the summary from its writer; it does not release it.
+            refusals = (OpError, collections.CollectionError, CollectionStoreError)
+            with pytest.raises(refusals) as error:
+                writer_lease.invoke_command(
+                    commands_by_name["record_memory"], stored, action="query", collection=hidden
+                )
+
+    assert reply["path"].startswith(f"{NOTES}/")
+    assert read.owned_bytes(stored, reply["path"]) is not None
+    assert "Fauna" not in json.dumps(reply) and hidden not in json.dumps(reply)
+    assert error.value.code == "COLLECTION_NOT_FOUND"

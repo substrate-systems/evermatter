@@ -9,6 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 from test_collection_store_s1_gate import _until
+from test_connector_boundary import configured_boundary as configured_boundary
+from test_connector_boundary import public_matter_writer as public_matter_writer
+from test_lifecycle_admission_boundaries import _deny_paths
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA, vault  # noqa: F401
 from test_vault_store_read_write import rows, stored, stored_body, writer  # noqa: F401
@@ -16,10 +19,13 @@ from test_vault_store_served import call, store_thread
 from test_vault_store_write_path import served  # noqa: F401
 
 from exomem import (
+    activation_manifest,
     commands,
     context_refs,
     epistemic_graph,
     lexstore,
+    reconcile,
+    relation_review,
     semantic_index,
     semantic_writes,
     served_context,
@@ -232,7 +238,7 @@ def test_a_queued_reference_cannot_pin_a_later_page_version(stored, writer, monk
     assert fresh.unit_ref != first.unit_ref
     monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0)
     [request] = unit_anchors.pending(writer.connection, time.time())
-    unit_anchors.run(writer, request, who)
+    unit_anchors.run(writer, request, unit_anchors.prepare(stored, request, who, time.time()))
 
     assert not unit_anchors.pending(writer.connection, time.time())
     assert not unit_anchors.lookup(stored, first.unit_ref)
@@ -1352,3 +1358,485 @@ def test_promoting_an_embedded_compact_unit_keeps_the_obsidian_name(served, writ
     assert [(link.fragment, link.resolution) for path, link in links if path == BETA and link.embed] == [
         ("^signal", "unit"),
     ]
+
+
+LIFECYCLE_PAGE = "Knowledge Base/Notes/Insights/Tide.md"
+LIFECYCLE_PAGE_ID = "00000000-0000-4000-8000-000000000321"
+
+
+def _page_with_a_lifecycle_record(served, writer, *, related, path=LIFECYCLE_PAGE, note_type="insight"):  # noqa: F811
+    """A page past the activation boundary whose observations left its lifecycle record.
+
+    A page with a link needs no relation review; one without records a reviewed-none decision.
+    """
+    activation_manifest.ensure_manifest(served)
+    page = (
+        f"---\ntitle: Tide\ntype: {note_type}\nstatus: active\nexomem_id: {LIFECYCLE_PAGE_ID}\n"
+        "updated: 2026-07-15\nproject: public-project\n---\n\n# Tide\n\n"
+        + ("The dock is described in [[Dock]].\n\n" if related else "")
+        + "## Observations\n\n- [rule] Check the tide.\n- [rule] Inspect the dock.\n"
+    )
+    puts = [write.PagePut(path, page.encode())]
+    if related:
+        puts.append(write.PagePut(
+            "Knowledge Base/Notes/Insights/Dock.md",
+            b"---\ntitle: Dock\ntype: insight\nstatus: active\n"
+            b"exomem_id: 00000000-0000-4000-8000-000000000322\nupdated: 2026-07-15\n---\n\n# Dock\n",
+        ))
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Save a page with a lifecycle record.", puts=tuple(puts),
+    ))
+    _observe_with_its_review(served, "Moor the boat.", related=related, path=path)
+    reviewed = stored_body(served, path)
+    with principal.library_scope():
+        commands.op_observe_memory(served, path=path, category="rule", content="Wash the deck.")
+    assert relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID) is not None
+    return reviewed
+
+
+def _observe_with_its_review(served, content, *, related, path=LIFECYCLE_PAGE):  # noqa: F811
+    """An observation as a caller makes it: validated first, with the review that an unlinked page needs."""
+    proposal = {"path": path, "category": "rule", "content": content}
+    with principal.library_scope():
+        preview = commands.op_observe_memory(served, **proposal, operation="validate")["semantic"]
+        review = {} if related else {
+            "relation_disposition": "reviewed_none", "relation_review_hash": preview["transition_hash"],
+            "relation_review_reason": "No honest relation exists for this observation",
+        }
+        return commands.op_observe_memory(
+            served, **proposal, operation="add", transition_token=preview["transition_token"], **review,
+        )
+
+
+def _anchor_every_unit(served, writer, monkeypatch, *, who=None, path=LIFECYCLE_PAGE):  # noqa: F811
+    """Run the background anchor writer over the page's units, as the store thread does for a served page."""
+    from exomem.collection_store import edit_back
+
+    project = projector.Projector(served, run=lambda work: work(writer))
+    assert project.run_pass().held == 0
+    with principal.library_scope():
+        units = [unit for unit in semantic_index.selected_parent_index_state(
+            served, path).document.units if unit.anchor is None]
+    assert len(units) == 2, "the two seeded observations are the unanchored ones"
+    who = who or principal.owner_principal()
+    inbox = unit_anchors.AnchorInbox()
+    inbox.offer(tuple(unit_anchors.AnchorRequest(unit.unit_ref, who, time.time(), None) for unit in units))
+    assert unit_anchors.persist(inbox, writer)
+    monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0)
+    for request in unit_anchors.pending(writer.connection, time.time()):
+        unit_anchors.run(writer, request, unit_anchors.prepare(served, request, who, time.time()))
+    return units
+
+
+@pytest.mark.parametrize("related", [True, False], ids=["a linked page", "a page with a standing review"])
+def test_an_observation_commits_on_a_page_whose_anchors_the_background_writer_added(served, writer, monkeypatch, related):  # noqa: F811
+    """Defect: the anchor writer rewrote the page without its lifecycle record, so every later observation
+    on that page was refused inside the commit."""
+    _page_with_a_lifecycle_record(served, writer, related=related)
+
+    units = _anchor_every_unit(served, writer, monkeypatch)
+
+    assert all(unit_anchors.lookup(served, unit.unit_ref) for unit in units)
+    with principal.library_scope():
+        commands.op_observe_memory(served, path=LIFECYCLE_PAGE, category="rule", content="Log the tide table.")
+    assert b"Log the tide table." in stored_body(served, LIFECYCLE_PAGE)
+
+
+@pytest.mark.parametrize("denied_artifact", ["slot", "carried decision"])
+def test_an_anchor_preserves_lifecycle_state_denied_to_its_original_saver(
+    served, writer, monkeypatch, public_matter_writer, denied_artifact,  # noqa: F811
+):
+    from exomem.governance import connector_boundary, egress
+
+    _, authenticate = public_matter_writer
+    _page_with_a_lifecycle_record(served, writer, related=denied_artifact == "slot")
+    slot = relation_review.lifecycle_prepared_path(served, LIFECYCLE_PAGE_ID)
+    page_before = stored_body(served, LIFECYCLE_PAGE)
+    prepared_before, _ = vault_files.read_guarded_bytes(served, slot)
+    prior = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    if denied_artifact == "carried decision":
+        assert prior.decision_reference is None and prior.carried_from is not None
+        relative = prior.carried_from
+    else:
+        relative = prior.reference
+    scope = served / "Knowledge Base/_Governance/scopes/private.yaml"
+    policy_before = scope.read_text(encoding="utf-8")
+    _deny_paths(served, relative)
+    who = authenticate("limited")
+    with principal.request_scope(who):
+        assert egress.quick_page_visible(served, LIFECYCLE_PAGE)
+        connector_boundary.require_write(served, LIFECYCLE_PAGE, content=page_before)
+
+    units = _anchor_every_unit(served, writer, monkeypatch, who=who)
+
+    assert all(unit_anchors.lookup(served, unit.unit_ref) is None for unit in units)
+    assert stored_body(served, LIFECYCLE_PAGE) == page_before
+    assert vault_files.read_guarded_bytes(served, slot)[0] == prepared_before
+
+    # The same client can anchor and carry the admitted record once its scope allows the slot.
+    scope.write_text(policy_before, encoding="utf-8")
+    _anchor_every_unit(served, writer, monkeypatch, who=who)
+    assert all(unit_anchors.lookup(served, unit.unit_ref) for unit in units)
+    after = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    assert after.after_source_hash != prior.after_source_hash
+    assert after.carried_from == prior.carried_from
+
+
+def test_anchoring_carries_an_exact_review_whose_lifecycle_slot_was_removed(served, writer, monkeypatch):  # noqa: F811
+    reviewed = _page_with_a_lifecycle_record(served, writer, related=False)
+    prior = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    assert prior.carried_from is not None
+    # A previous reconcile can leave immutable decisions after removing their stale slot.
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Preserve the review for restored bytes.",
+        puts=(write.PagePut(LIFECYCLE_PAGE, reviewed),), deletes=(write.PageDelete(prior.reference),),
+    ))
+    assert relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID) is None
+
+    units = _anchor_every_unit(served, writer, monkeypatch)
+
+    assert all(unit_anchors.lookup(served, unit.unit_ref) for unit in units)
+    anchored = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    assert anchored is not None and anchored.carried_from == prior.carried_from
+
+
+def test_anchoring_rejects_an_admitted_history_alias_but_ignores_the_same_denied_alias(
+    served, writer, monkeypatch, public_matter_writer,  # noqa: F811
+):
+    _, authenticate = public_matter_writer
+    _page_with_a_lifecycle_record(served, writer, related=True)
+    before = stored_body(served, LIFECYCLE_PAGE)
+    slot = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    alias = slot.reference.removesuffix("prepared.json") + "not-a-decision.json"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Restore an unsafe review artifact.", puts=(write.PagePut(alias, b"{}\n"),),
+    ))
+
+    units = _anchor_every_unit(served, writer, monkeypatch)
+
+    assert all(unit_anchors.lookup(served, unit.unit_ref) is None for unit in units)
+    assert stored_body(served, LIFECYCLE_PAGE) == before
+    assert relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID) == slot
+
+    _deny_paths(served, alias)
+    who = authenticate("limited")
+    units = _anchor_every_unit(served, writer, monkeypatch, who=who)
+    assert all(unit_anchors.lookup(served, unit.unit_ref) for unit in units)
+    assert stored_body(served, alias) == b"{}\n"
+
+
+def test_stored_lifecycle_primary_authorization_does_not_grow_with_denied_history(
+    served, writer, monkeypatch, public_matter_writer,  # noqa: F811
+):
+    from exomem import vocabulary_auxiliaries
+    from exomem.governance import connector_boundary
+
+    _, authenticate = public_matter_writer
+    _page_with_a_lifecycle_record(served, writer, related=True)
+    slot = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    directory = slot.reference.removesuffix("/prepared.json")
+    _deny_paths(served, f"{directory}/0*.json")
+    who = authenticate("limited")
+    checks = 0
+    real_require_write = connector_boundary.require_write
+
+    def count_primary(root, path, **kwargs):
+        nonlocal checks
+        if path == LIFECYCLE_PAGE:
+            checks += 1
+        return real_require_write(root, path, **kwargs)
+
+    monkeypatch.setattr(connector_boundary, "require_write", count_primary)
+    with principal.request_scope(who):
+        source, guard = vault_files.read_guarded_text(served, served / LIFECYCLE_PAGE)
+        admission = vocabulary_auxiliaries.lifecycle_admission(
+            served, primary_path=LIFECYCLE_PAGE, current_source=source, proposed_source=source,
+            primary_guard=guard,
+        )
+        before = checks
+        _, small_history, _ = relation_review._inspect_lifecycle_identity(served, LIFECYCLE_PAGE_ID, admission=admission)
+        small_checks = checks - before
+
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Restore withheld review history.",
+        puts=tuple(write.PagePut(f"{directory}/{index:064x}.json", b"{}\n") for index in range(64)),
+    ))
+    with principal.request_scope(who):
+        before = checks
+        _, large_history, _ = relation_review._inspect_lifecycle_identity(served, LIFECYCLE_PAGE_ID, admission=admission)
+        large_checks = checks - before
+
+    assert small_history == large_history == ("prepared.json",)
+    assert small_checks > 0
+    assert large_checks == small_checks
+
+
+@pytest.mark.parametrize("withheld_history", [False, True])
+def test_withheld_history_does_not_change_a_scoped_writers_decision_limit(
+    served, writer, public_matter_writer, withheld_history,  # noqa: F811
+):
+    from exomem.vault_store import read
+
+    _, authenticate = public_matter_writer
+    _page_with_a_lifecycle_record(served, writer, related=True)
+    slot = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    directory = slot.reference.removesuffix("/prepared.json")
+    if withheld_history:
+        with read.snapshot(served) as view:
+            existing, _ = relation_review._stored_slot_names(view, directory, None)
+        missing = relation_review._LIFECYCLE_MAX_DECISIONS - sum(name != "prepared.json" for name in existing)
+        withheld = tuple(f"{directory}/{index:064x}.json" for index in range(missing))
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Restore older review history.",
+            puts=tuple(write.PagePut(path, b"{}\n") for path in withheld),
+        ))
+    _deny_paths(served, f"{directory}/00000000*.json")
+    who = authenticate("limited")
+    before = stored_body(served, LIFECYCLE_PAGE)
+    source = before.decode().replace("[[Dock]]", "the harbour guide")
+    with principal.request_scope(who):
+        preview = semantic_writes.preflight_existing(
+            served, path=LIFECYCLE_PAGE, after_source=source, operation="edit", validate_only=True,
+        )
+        planned = semantic_writes.preflight_existing(
+            served, path=LIFECYCLE_PAGE, after_source=source, operation="edit",
+            transition_token=preview.transition_token, relation_disposition="reviewed_none",
+            relation_review_hash=preview.transition_hash, relation_review_reason="The tide note names no subject.",
+        )
+        assert planned.requested_decision is not None
+        semantic_writes.commit_existing(served, preflight=planned)
+    assert b"the harbour guide" in stored_body(served, LIFECYCLE_PAGE)
+    assert relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID) != slot
+
+
+def test_anchor_rechecks_expiry_inside_publication(served, writer, monkeypatch):  # noqa: F811
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from exomem.collection_store import edit_back
+
+    _page_with_a_lifecycle_record(served, writer, related=True)
+    projector.Projector(served, run=lambda work: work(writer)).run_pass()
+    before = stored_body(served, LIFECYCLE_PAGE)
+    with principal.library_scope():
+        unit = next(unit for unit in semantic_index.selected_parent_index_state(
+            served, LIFECYCLE_PAGE,
+        ).document.units if unit.anchor is None)
+    who = principal.owner_principal()
+    now = time.time()
+    expires = now + 30
+    inbox = unit_anchors.AnchorInbox()
+    inbox.offer((unit_anchors.AnchorRequest(unit.unit_ref, who, now, expires),))
+    assert unit_anchors.persist(inbox, writer)
+    (request,) = unit_anchors.pending(writer.connection, now + 1)
+    monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0)
+    prepared = unit_anchors.prepare(served, request, who, now + 1)
+    assert isinstance(prepared, unit_anchors.PreparedAnchor)
+
+    at = [now + 1]
+    real_boundary = projector._holding_boundary
+
+    @contextmanager
+    def reaching_publication(root, operation, **kwargs):
+        with real_boundary(root, operation, **kwargs) as boundary:
+            if operation == "unit-anchor":
+                at[0] = expires + 1
+            yield boundary
+
+    monkeypatch.setattr(projector, "_holding_boundary", reaching_publication)
+    monkeypatch.setattr(unit_anchors, "time", SimpleNamespace(time=lambda: at[0], monotonic=time.monotonic))
+    assert unit_anchors.run(writer, request, prepared) is None
+    assert stored_body(served, LIFECYCLE_PAGE) == before
+    assert unit_anchors.lookup(served, unit.unit_ref) is None
+
+
+def _prepared_first_anchor(served, writer, monkeypatch):  # noqa: F811
+    """Queue the page's first unanchored unit and prepare its anchor, as the detached reader does."""
+    from exomem.collection_store import edit_back
+
+    _page_with_a_lifecycle_record(served, writer, related=True)
+    projector.Projector(served, run=lambda work: work(writer)).run_pass()
+    with principal.library_scope():
+        units = [unit for unit in semantic_index.selected_parent_index_state(
+            served, LIFECYCLE_PAGE).document.units if unit.anchor is None]
+    who = principal.owner_principal()
+    inbox = unit_anchors.AnchorInbox()
+    inbox.offer((unit_anchors.AnchorRequest(units[0].unit_ref, who, time.time(), None),))
+    assert unit_anchors.persist(inbox, writer)
+    monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0)
+    (request,) = unit_anchors.pending(writer.connection, time.time())
+    prepared = unit_anchors.prepare(served, request, who, time.time())
+    assert isinstance(prepared, unit_anchors.PreparedAnchor)
+    return units, who, request, prepared
+
+
+def test_an_anchor_does_not_advance_history_while_another_page_holds_its_page_id(served, writer, monkeypatch):  # noqa: F811
+    """Defect: a copy of the page took its page ID after the anchor writer read the page, and the anchor
+    still carried the page's lifecycle history forward under an ID that two pages held."""
+    units, _, request, prepared = _prepared_first_anchor(served, writer, monkeypatch)
+    slot = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    page_before, slot_before = stored_body(served, LIFECYCLE_PAGE), stored_body(served, slot.reference)
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "Copy the page in the editor.",
+        puts=(write.PagePut("Knowledge Base/Notes/Insights/Tide copy.md", page_before),),
+    ))
+
+    assert unit_anchors.run(writer, request, prepared) is None
+
+    assert stored_body(served, LIFECYCLE_PAGE) == page_before
+    assert stored_body(served, slot.reference) == slot_before
+    assert unit_anchors.lookup(served, units[0].unit_ref) is None
+    assert rows(served, "SELECT attempts FROM store_unit_anchor_requests WHERE unit_ref = ?", request.unit_ref) == [(1,)]
+
+
+def test_an_anchor_prepares_again_when_the_saver_queues_another_unit_of_the_page(served, writer, monkeypatch):  # noqa: F811
+    """Defect: publication used the sibling requests it read at preparation, so a unit queued in between
+    lost its address when the published anchors changed the page, and never got its anchor."""
+    units, who, request, prepared = _prepared_first_anchor(served, writer, monkeypatch)
+    page_before = stored_body(served, LIFECYCLE_PAGE)
+    inbox = unit_anchors.AnchorInbox()
+    inbox.offer((unit_anchors.AnchorRequest(units[1].unit_ref, who, time.time(), None),))
+    assert unit_anchors.persist(inbox, writer)
+
+    assert unit_anchors.run(writer, request, prepared) is None
+    assert stored_body(served, LIFECYCLE_PAGE) == page_before
+    for due in unit_anchors.pending(writer.connection, time.time()):
+        unit_anchors.run(writer, due, unit_anchors.prepare(served, due, who, time.time()))
+
+    assert all(unit_anchors.lookup(served, unit.unit_ref) for unit in units[:2])
+
+
+@pytest.mark.parametrize("failure", [
+    ValueError("WRITE_REFUSED: target is unavailable"),
+    relation_review.RelationReviewError("RELATION_REVIEW_IO", "review artifact cannot be opened"),
+], ids=["admission refused", "history unreadable"])
+def test_only_an_admission_refusal_ends_an_anchor_request_in_preparation(
+    served, writer, monkeypatch, failure,  # noqa: F811
+):
+    """Defect: preparation ended the request on any ValueError, so a passing failure to read the
+    page's review history dropped the anchor for good, as if admission had refused the saver."""
+    units, who, request, _ = _prepared_first_anchor(served, writer, monkeypatch)
+    plan = semantic_writes.plan_anchor_lifecycle
+
+    def fail(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(semantic_writes, "plan_anchor_lifecycle", fail)
+    unit_anchors.run(writer, request, unit_anchors.prepare(served, request, who, time.time()))
+    monkeypatch.setattr(semantic_writes, "plan_anchor_lifecycle", plan)
+
+    attempts = rows(
+        served, "SELECT attempts FROM store_unit_anchor_requests WHERE unit_ref = ?", request.unit_ref,
+    )
+    if isinstance(failure, relation_review.RelationReviewError):
+        assert attempts == [(1,)]
+        (due,) = unit_anchors.pending(writer.connection, time.time())
+        unit_anchors.run(writer, due, unit_anchors.prepare(served, due, who, time.time()))
+        assert unit_anchors.lookup(served, units[0].unit_ref)
+    else:
+        assert attempts == []
+        assert unit_anchors.lookup(served, units[0].unit_ref) is None
+
+
+@pytest.mark.parametrize("publication_check", [1, 2], ids=["entry", "completion"])
+@pytest.mark.parametrize("operation", ["anchor", "observation"])
+def test_publication_refuses_a_lifecycle_alias_admitted_after_planning(
+    served, writer, monkeypatch, public_matter_writer, publication_check, operation,  # noqa: F811
+):
+    _, authenticate = public_matter_writer
+    _page_with_a_lifecycle_record(served, writer, related=True)
+    slot = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    page_before = stored_body(served, LIFECYCLE_PAGE)
+    slot_before = stored_body(served, slot.reference)
+    alias = slot.reference.removesuffix("prepared.json") + "not-a-decision.json"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Restore an unsafe review artifact.", puts=(write.PagePut(alias, b"{}\n"),),
+    ))
+    scope = served / "Knowledge Base/_Governance/scopes/private.yaml"
+    policy_before = scope.read_text(encoding="utf-8")
+    _deny_paths(served, alias)
+    who = authenticate("limited")
+    real_commit = batch.commit_batch
+    checked = 0
+
+    def admit_alias_during_publication(*args, **kwargs):
+        validate = kwargs.get("validate_prepared_bindings")
+        if validate is None:
+            return real_commit(*args, **kwargs)
+
+        def recheck():
+            nonlocal checked
+            checked += 1
+            if checked == publication_check:
+                scope.write_text(policy_before, encoding="utf-8")
+            validate()
+
+        kwargs["validate_prepared_bindings"] = recheck
+        return real_commit(*args, **kwargs)
+
+    monkeypatch.setattr(batch, "commit_batch", admit_alias_during_publication)
+    if operation == "anchor":
+        units = _anchor_every_unit(served, writer, monkeypatch, who=who)
+        assert all(unit_anchors.lookup(served, unit.unit_ref) is None for unit in units)
+    else:
+        with principal.request_scope(who), pytest.raises(ValueError, match="^STALE_SEMANTIC_WRITE:"):
+            commands.op_observe_memory(served, path=LIFECYCLE_PAGE, category="rule", content="Log the tide table.")
+
+    assert checked == publication_check
+    assert stored_body(served, LIFECYCLE_PAGE) == page_before
+    assert stored_body(served, slot.reference) == slot_before
+
+
+def test_a_withheld_note_type_does_not_bypass_anchor_admission(
+    served, writer, monkeypatch, public_matter_writer,  # noqa: F811
+):
+    from test_note_type_registry import MEETING_TYPE
+
+    from exomem import note_types, semantic_contract
+    from exomem.governance import connector_boundary
+
+    _, authenticate = public_matter_writer
+    path = "Knowledge Base/Notes/Meetings/Tide.md"
+    with principal.library_scope():
+        inspected = commands.op_schema_memory(served, subject="note-types", operation="inspect")
+        saved = commands.op_schema_memory(
+            served, subject="note-types", operation="save", proposal={"upsert": {"meeting-note": MEETING_TYPE}},
+            expected_hash=inspected["content_hash"], why="compile meeting outcomes",
+        )
+        assert saved["saved"]
+    _page_with_a_lifecycle_record(served, writer, related=True, path=path, note_type="meeting-note")
+    before = stored_body(served, path)
+    slot = relation_review.lifecycle_prepared_path(served, LIFECYCLE_PAGE_ID)
+    prior = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    _deny_paths(served, slot.relative_to(served).as_posix(), note_types.overlay_path(served).relative_to(served).as_posix())
+    who = authenticate("limited")
+    with principal.request_scope(who):
+        connector_boundary.require_write(served, path, content=before)
+        assert not semantic_contract.build_page_state(served, path, before.decode()).eligible_compiled
+
+    units = _anchor_every_unit(served, writer, monkeypatch, who=who, path=path)
+
+    assert all(unit_anchors.lookup(served, unit.unit_ref) is None for unit in units)
+    assert stored_body(served, path) == before
+    assert relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID) == prior
+
+
+@pytest.mark.parametrize("related", [True, False], ids=["a linked page", "a page with a standing review"])
+def test_reconcile_settles_a_page_that_the_anchor_writer_left_with_a_stale_record(served, writer, monkeypatch, related):  # noqa: F811
+    """The anchor writer once rewrote a page without its lifecycle record. Reconcile is the governed route that
+    settles such a page: it must clear the record, and the page must then take the caller's write."""
+    _page_with_a_lifecycle_record(served, writer, related=related)
+    # The writer as it was before it carried the record (the name is absent on a tree before that change).
+    monkeypatch.setattr(semantic_writes, "plan_anchor_lifecycle", lambda *_args, **_kwargs: ((), (), None), raising=False)
+    _anchor_every_unit(served, writer, monkeypatch)
+    # The projector writes the anchored page's file, as it does in the service, where reconcile reads it.
+    assert projector.Projector(served, run=lambda work: work(writer)).run_pass().projected == 1
+    with pytest.raises(ValueError, match="LIFECYCLE_TRANSITION_STALE"):
+        _observe_with_its_review(served, "Log the tide table.", related=related)
+
+    settled = reconcile.reconcile(served).as_dict()
+
+    slot = relation_review.lifecycle_prepared_path(served, LIFECYCLE_PAGE_ID).relative_to(served).as_posix()
+    assert settled["lifecycle_prepared_cleaned"] == [slot]
+    _observe_with_its_review(served, "Log the tide table.", related=related)
+    assert b"Log the tide table." in stored_body(served, LIFECYCLE_PAGE)

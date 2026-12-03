@@ -980,56 +980,6 @@ def test_explicit_timestamp_transcription_treats_silent_audio_as_success(
     assert result.engine == f"faster-whisper:{extract.WHISPER_MODEL}+timed"
 
 
-# ---------------- optional: vision captioning (EXOMEM_VISION_CAPTION, default OFF) ----
-
-
-def test_vision_caption_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_VISION_CAPTION", raising=False)
-    assert extract._vision_caption_enabled() is False
-    monkeypatch.setenv("EXOMEM_VISION_CAPTION", "1")
-    assert extract._vision_caption_enabled() is True
-
-
-def test_maybe_caption_ocr_only_when_flag_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_VISION_CAPTION", raising=False)
-    called: list = []
-    monkeypatch.setattr(extract, "_caption_image", lambda p: called.append(p) or "nope")
-    text, engine = extract._maybe_caption("ocr body", Path("x.png"))
-    assert text == "ocr body"
-    assert engine == "tesseract"
-    assert called == []  # flag off → captioner is never invoked
-
-
-def test_maybe_caption_prepends_when_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_VISION_CAPTION", "1")
-    monkeypatch.setattr(extract, "_caption_image", lambda p: "a cat sitting on a mat")
-    text, engine = extract._maybe_caption("INVOICE 7731", Path("x.png"))
-    assert text == "a cat sitting on a mat\n\nINVOICE 7731"
-    assert engine.startswith("tesseract+")
-
-
-def test_maybe_caption_empty_ocr_returns_caption_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_VISION_CAPTION", "1")
-    monkeypatch.setattr(extract, "_caption_image", lambda p: "a beach at sunset")
-    text, engine = extract._maybe_caption("", Path("x.png"))
-    assert text == "a beach at sunset"
-    assert engine.startswith("tesseract+")
-
-
-def test_maybe_caption_soft_fails_to_ocr_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_VISION_CAPTION", "1")
-    monkeypatch.setattr(extract, "_CAPTIONER", None)
-
-    def _no_dep():
-        raise ImportError("transformers not installed")
-
-    # Real _caption_image runs; its model loader raises ImportError → soft-fail.
-    monkeypatch.setattr(extract, "_load_captioner", _no_dep)
-    text, engine = extract._maybe_caption("ocr body", Path("x.png"))
-    assert text == "ocr body"
-    assert engine == "tesseract"
-
-
 # ---------------- opt-in env-flag parse + diarization readiness diagnostics ----------
 
 
@@ -1043,11 +993,9 @@ def test_maybe_caption_soft_fails_to_ocr_only(monkeypatch: pytest.MonkeyPatch) -
 )
 def test_env_flag_truthy_parse(monkeypatch: pytest.MonkeyPatch, value: str, expected: bool) -> None:
     # A bare presence check would read `EXOMEM_DIARIZE=0` as opted IN — falsy values
-    # must count as unset, for both opt-in flags.
+    # must count as unset.
     monkeypatch.setenv("EXOMEM_DIARIZE", value)
     assert extract._diarize_enabled() is expected
-    monkeypatch.setenv("EXOMEM_VISION_CAPTION", value)
-    assert extract._vision_caption_enabled() is expected
 
 
 def _readiness_record(caplog: pytest.LogCaptureFixture) -> logging.LogRecord:

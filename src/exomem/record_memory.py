@@ -686,6 +686,23 @@ def _field_refusal_details(
         return {**details, "retry_unavailable": unavailable.message}
 
 
+def _validate_new_fields(
+    action: object, values: Mapping[str, Any], names: Any, new_collection: Any,
+) -> Mapping[str, Any]:
+    carried_key = "item" if action == "append" else "changes"
+    carried = values.get(carried_key)
+    if new_collection is not None:
+        _invalid_arguments("new_fields adds fields to an existing collection, and new_collection starts one")
+    if not (
+        isinstance(names, list) and names and all(isinstance(name, str) and name for name in names)
+        and len(set(names)) == len(names)
+    ):
+        _invalid_arguments("new_fields is a list of distinct field names")
+    if not isinstance(carried, Mapping) or any(name not in carried for name in names):
+        _invalid_arguments(f"new_fields names fields that {carried_key} does not carry")
+    return carried
+
+
 def _with_new_fields(
     vault_root: Path, action: str, values: dict[str, Any], names: Any, new_collection: Any
 ) -> dict[str, Any]:
@@ -696,17 +713,7 @@ def _with_new_fields(
     the row's own validation judges its value, so a replay of the call, or a second call with the same row, writes only the row. The fields
     commit before the row, and a failure of the row leaves them declared; the retry adds nothing twice.
     """
-    carried_key = "item" if action == "append" else "changes"
-    carried = values[carried_key]
-    if new_collection is not None:
-        _invalid_arguments("new_fields adds fields to an existing collection, and new_collection starts one")
-    if not (
-        isinstance(names, list) and names and len(set(names)) == len(names)
-        and all(isinstance(name, str) and name for name in names)
-    ):
-        _invalid_arguments("new_fields is a list of distinct field names")
-    if not isinstance(carried, Mapping) or [name for name in names if name not in carried]:
-        _invalid_arguments(f"new_fields names fields that {carried_key} does not carry")
+    carried = _validate_new_fields(action, values, names, new_collection)
     manifest, text, store_created = _current_manifest(vault_root, values["collection"])
     added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names})
     if added:
@@ -1175,7 +1182,7 @@ def value_refusal(
     declaration first). It takes no lock and no store writer, and reads within `budget`. Whatever is not
     certain answers None, including a disabled route or a row whose guards the writer would refuse first.
     """
-    from .collection_store import preview
+    from .collection_store import preview, timeline
 
     action = arguments.get("action")
     values = arguments.get("item") if action == "append" else arguments.get("changes") if action == "update" else None
@@ -1191,12 +1198,19 @@ def value_refusal(
         if expected is None:
             return None
         if preview.selected_writer(root, manifest) is None:
-            first = records.file_save_value_refusal(root, manifest, action, arguments)
+            if timeline.given(arguments):
+                return None  # The facade's timeline refusal precedes every file-backed write.
+            try:
+                first = records.file_save_value_refusal(root, manifest, action, arguments)
+            except CollectionError as error:
+                first = error
         else:
             call = {**arguments, "collection": selector}
             del call["action"]
             first = preview.row_save_refusal(root, "records", action, call, released_manifest=manifest)
-        if first is None or (first.code, first.reason) != (expected.code, expected.reason):
+        if first is None:
+            return None
+        if (first.code, first.reason) != (expected.code, expected.reason):
             return None
         return first if first.details.get("field") == expected.details.get("field") else None
 
@@ -1205,10 +1219,33 @@ def value_refusal(
     )
     if refusal is None:
         return None
-    return OpError(
-        refusal.code, refusal.reason, collection_refs.RESEND_WITH_A_DECLARED_VALUE,
-        details=_json_safe_details(refusal.details),
-    )
+    return OpError(refusal.code, refusal.reason, collection_refs.RESEND_WITH_A_DECLARED_VALUE,
+                   details=_json_safe_details(refusal.details))
+
+
+def reference_refusal(arguments: Mapping[str, Any]) -> OpError | None:
+    """Prove collection spelling for a plain append after its earlier argument checks."""
+    # These are the fields of the plain append. Other forms can bind a row, resume a hold or start a collection first.
+    plain = {"action", "collection", "item", "why", "new_fields"}  # nosemgrep: ep-word-membership -- closed facade fields.
+    if arguments.get("action") != "append" or any(value is not None and key not in plain
+                                                   for key, value in arguments.items()):
+        return None
+    error = collection_refs.unspellable_path_refusal(arguments.get("collection"))
+    if error is None:
+        return None  # Title selection or row binding may refuse before new_fields is considered.
+    if (names := arguments.get("new_fields")) is not None:
+        try:
+            _validate_new_fields(arguments.get("action"), arguments, names, arguments.get("new_collection"))
+        except OpError as facade_refusal:
+            return facade_refusal
+    if not isinstance(item := arguments.get("item"), Mapping):
+        return None
+    try:
+        records._validate_why(arguments.get("why"))
+        records._refuse_excluded_authored_names(item)
+    except CollectionError:
+        return None  # A leaf can refuse its own item or rationale before resolving the manifest.
+    return error
 
 
 def refuse_arguments(detail: str) -> Never:

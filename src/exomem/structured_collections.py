@@ -1516,7 +1516,7 @@ def parse_manifest_bytes(
         raise CollectionError(
             "INVALID_COLLECTION_PATH", "collection path is outside the governed vault"
         ) from error
-    if managed_split(rel) is None or _unsafe_relative(rel):
+    if _governed_spelling(rel) is None:
         raise CollectionError(
             "INVALID_COLLECTION_PATH", "collection path is outside the governed vault"
         )
@@ -4253,10 +4253,27 @@ def _reference_key(root: Path, raw: str) -> str | None:
             candidate = Path(candidate.relative_to(root))
         except ValueError:
             return None
-    normalized = candidate.as_posix()
-    if managed_split(normalized) is None or _unsafe_relative(normalized):
+    return _governed_spelling(candidate.as_posix())
+
+
+def _governed_spelling(relative: str) -> str | None:
+    """`relative` when it is a safe path under a governed layer of the vault, else None; it reads no disk."""
+    return None if managed_split(relative) is None or _unsafe_relative(relative) else relative
+
+
+def reference_spelling_refusal(raw: str) -> CollectionError | None:
+    """The refusal that `resolve_collection` gives a relative path from its spelling alone, else None.
+
+    A busy save is refused with this before it queues. A reference, a UUID or an absolute path is left to
+    the resolver: judging it needs the vault's identities, its root or its collection store.
+    """
+    spelled = raw.strip()
+    if not spelled or memory_refs.names_reference(spelled) or memory_refs.normalize_id(spelled) is not None:
         return None
-    return normalized
+    relative = Path(spelled.replace("\\", "/"))
+    if relative.is_absolute() or _governed_spelling(relative.as_posix()) is not None:
+        return None
+    return _spelling_reference_error(spelled)
 
 
 def _spelling_reference_error(raw: str) -> CollectionError:

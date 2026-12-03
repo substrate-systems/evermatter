@@ -1471,6 +1471,16 @@ def reserved_preflight(command: object, kwargs: Mapping[str, object]) -> Reserve
     return None
 
 
+def mutation_refusal(hit: ReservedPathHit):
+    """The spelling-only refusal shared by dispatch and write intake."""
+    from .cli_ops import OpError
+
+    return OpError(
+        "RESERVED_PATH", "path is reserved for its owning subsystem",
+        mutation_remediation(hit.classification.descriptor_id),
+    )
+
+
 def mutation_remediation(descriptor_id: str | None) -> str:
     descriptor = next(
         (descriptor for descriptor in _REGISTRY if descriptor.id == descriptor_id),

@@ -34,10 +34,13 @@ UPLOAD_ACTION = "upload"
 START_ACTION = "start"
 HIDE_ACTION = "hide"
 
+# Cloud backups use this bucket prefix and one directory per cell.
+CELL_OBJECT_ROOT = "cells/"
+
 
 def cell_object_prefix(cell_id: str) -> str:
     """Where a cell's objects live in a bucket; also a per-cell key's `namePrefix`."""
-    return f"cells/{cell_id}/"
+    return f"{CELL_OBJECT_ROOT}{cell_id}/"
 
 
 @dataclass(frozen=True)

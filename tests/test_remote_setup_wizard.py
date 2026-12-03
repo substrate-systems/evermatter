@@ -886,7 +886,7 @@ def test_the_doctor_gate_does_not_see_a_removed_binding(
 @pytest.mark.parametrize(
     ("script", "argv", "key"),
     [
-        ("set-env.py", ["EXOMEM_VISION_CAPTION", "1"], "VISION_CAPTION"),
+        ("set-env.py", ["EXOMEM_DIARIZE", "1"], "DIARIZE"),
         ("set-rest-key.py", ["--force"], "REST_API_KEY"),
         ("set-upload-token.py", ["--force"], "UPLOAD_TOKEN"),
     ],

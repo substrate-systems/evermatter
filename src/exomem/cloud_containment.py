@@ -87,19 +87,22 @@ def emit(event: str, verdict: Verdict, *, cell_id: object, operation_id: object 
               fields={**fields, "verdict": verdict})
 
 
-def judge_request(*, bearer_valid: bool, proof: Proof, cell_id: object, enforce: bool = ENFORCE) -> Verdict:
-    """Log the credential an MCP request used and return the proof gate's verdict.
+def judge_request(
+    *, bearer_valid: bool, proof: Proof, cell_id: object, request_id: str | None = None, enforce: bool = ENFORCE,
+) -> Verdict:
+    """Log the credential a Cloud request used and return the proof gate's verdict.
 
     The gate passes only on a valid proof. Whether the bearer is also valid
-    changes the credential that the event names, never the verdict: the bearer
-    check itself stays with the server's own authentication.
+    changes the credential that the event names. The server verifies the
+    bearer independently when a route still accepts it.
     """
     if proof is Proof.VALID:
         credential = Credential.BOTH if bearer_valid else Credential.PROOF_ONLY
     else:
         credential = Credential.BEARER_ONLY if bearer_valid else Credential.NEITHER
     verdict = Verdict.PASS if proof is Proof.VALID else refusal_verdict(enforce)
-    emit(REQUEST_EVENT, verdict, credential=credential, proof=proof, cell_id=cell_id)
+    correlation = {"request_id": request_id} if request_id is not None else {}
+    emit(REQUEST_EVENT, verdict, credential=credential, proof=proof, cell_id=cell_id, **correlation)
     return verdict
 
 
