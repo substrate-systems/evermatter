@@ -4240,7 +4240,7 @@ def test_local_storage_admission_confines_backup_clones_and_retains_before_a_cla
     # Tasks 6.4 and 7.3: a local backup Job tolerates its node's cordon, so a
     # move's stopped backup runs on the cordoned agent the move leaves. No
     # wider toleration, and no cell pod, may.
-    backup = render_backup_job(spec, bucket_name="b", endpoint="https://s3.example", retention=None)
+    backup = render_backup_job(spec, bucket_name="b", endpoint="https://s3.example", retention="none")
     assert backup["spec"]["template"]["spec"]["tolerations"] == [CORDON_TOLERATION]
     result = create(backup)
     assert result.returncode == 0, result.stderr
@@ -4291,22 +4291,9 @@ def test_local_storage_admission_confines_backup_clones_and_retains_before_a_cla
 # === automate-cloud-releases 3.1: the clone restore Job on real K3s ===
 
 
-def test_clone_restore_copy_command_on_real_k3s(k3s: K3sCluster) -> None:
-    """Prove the copy command on mounted local-path claims in CI.
+def _restore_job_fixture(k3s: K3sCluster, image: str):
+    from cellctl.manifests import CellManifestSpec, render_namespace, render_network_policies
 
-    The command copies prepared files, removes target-only files, and keeps
-    the volume root intact. This test takes no VolumeSnapshot, stops no cell,
-    and does not prove the acknowledged-write or TopoLVM flush contract.
-    """
-
-    from cellctl.manifests import (
-        CellManifestSpec,
-        render_clone_restore_job,
-        render_namespace,
-        render_network_policies,
-    )
-
-    image = _import_image(k3s.name, _build_standin_image(IMAGE_DIR), repository=STANDIN_REPOSITORY)
     spec = CellManifestSpec(
         cell_id=_cell_id(),
         image=image,
@@ -4339,7 +4326,8 @@ def test_clone_restore_copy_command_on_real_k3s(k3s: K3sCluster) -> None:
         k3s.name,
         [
             secret("cell-credentials", {"backup-password": "k3s-test-password"}),
-            secret("cell-object-store-key", {"keyId": "k3s-test-key", "applicationKey": "k3s-test-secret"}),
+            secret(OBJECT_STORE_KEY_SECRET, {OBJECT_STORE_KEY_ID_FIELD: MINIO_ACCESS_KEY,
+                                             OBJECT_STORE_KEY_SECRET_FIELD: MINIO_SECRET_KEY}),
         ],
     )
 
@@ -4404,20 +4392,25 @@ def test_clone_restore_copy_command_on_real_k3s(k3s: K3sCluster) -> None:
             },
         }
 
-    def run_job(document: dict, description: str) -> None:
-        _kubectl(k3s.name, ["create", "--filename=-"], documents=[document])
+    def run_job(document: dict) -> str:
         name = document["metadata"]["name"]
-        _kubectl(
-            k3s.name,
-            [
-                "wait",
-                "--for=condition=complete",
-                f"job/{name}",
-                f"--namespace={namespace}",
-                "--timeout=120s",
-            ],
-        )
+        _kubectl(k3s.name, ["create", "--filename=-"], documents=[document])
+        wait = _kubectl(k3s.name, ["wait", "--for=condition=complete", f"job/{name}",
+                                  f"--namespace={namespace}", "--timeout=120s"], check=False)
+        logs = _kubectl(k3s.name, ["logs", f"job/{name}", f"--namespace={namespace}"], check=False)
+        assert wait.returncode == 0, f"{wait.stderr}\n{logs.stdout}{logs.stderr}"
+        assert logs.returncode == 0, logs.stderr
+        return logs.stdout
 
+    return spec, clone_claim, helper_job, run_job
+
+
+def test_clone_restore_copy_command_on_real_k3s(k3s: K3sCluster) -> None:
+    """An old image restores its clone and leaves the volume root intact."""
+    from cellctl.manifests import render_clone_restore_job
+
+    image = _import_image(k3s.name, _build_standin_image(IMAGE_DIR), repository=STANDIN_REPOSITORY)
+    spec, clone_claim, helper_job, run_job = _restore_job_fixture(k3s, image)
     acknowledged = "k3s-acknowledged-write"
     run_job(
         helper_job(
@@ -4427,13 +4420,14 @@ def test_clone_restore_copy_command_on_real_k3s(k3s: K3sCluster) -> None:
             "printf %s keeper > /data/keeper && "
             "printf %s target > /data/vault/created-by-target",
         ),
-        "seeding the clone and the cell volume",
     )
 
     # The manifest reconcile renders for the attempt's clone restore; the
     # forced failure that would have run it lives at the decision level, in
     # test_upgrade_snapshot_restore.py.
-    run_job(render_clone_restore_job(spec, snapshot_claim=clone_claim), "the clone restore Job")
+    logs = run_job(render_clone_restore_job(spec, snapshot_claim=clone_claim))
+    # The source command always logs completion, so a successful copy without it used the legacy script.
+    assert "cell-restore: clone restore complete" not in logs
 
     run_job(
         helper_job(
@@ -4442,9 +4436,79 @@ def test_clone_restore_copy_command_on_real_k3s(k3s: K3sCluster) -> None:
             "test ! -e /data/vault/created-by-target && "
             'test "$(cat /data/keeper)" = keeper',
         ),
-        "the acknowledged write and the volume root surviving the restore",
     )
 
+
+
+def test_source_cell_subcommands_back_up_prune_and_restore(k3s: K3sCluster) -> None:
+    """The rendered Jobs run the source-built cell commands and real restic against MinIO."""
+    from cellctl.k8s_client import _backup_report
+    from cellctl.manifests import render_backup_job, render_clone_restore_job, render_restore_job
+
+    source_image = os.environ.get("CELLCTL_K3S_IMPORT_IMAGE")
+    assert source_image, "the protected-import group must provide the source-built Cloud image"
+    image = _import_image(k3s.name, source_image, repository="cellctl-import.test/exomem-cell")
+    spec, clone_claim, helper_job, run_job = _restore_job_fixture(k3s, image)
+    endpoint = f"http://{k3s.minio_ip}:443"
+    anchors = {"backup_endpoint": endpoint, "backup_bucket": BUCKET_NAME}
+    repository = {"endpoint": endpoint, "bucket_name": BUCKET_NAME, **anchors}
+    run_job(helper_job(
+        "seed-backup",
+        "mkdir -p /data/vault/.exomem/schema /data/host /clone/vault /clone/host && "
+        "touch /data/vault/.exomem/schema/SKILL.md && "
+        "printf restic > /data/vault/marker && printf backed-up-host > /data/host/marker && "
+        "printf untouched > /data/keeper && printf clone > /clone/vault/marker && "
+        "printf cloned-host > /clone/host/marker",
+    ))
+
+    started = datetime.now(UTC)
+    created = []
+    with _admin_api_client(k3s) as api:
+        cluster = ClusterClient(api)
+        for offset, retention in enumerate(("daily", "none", "none", "daily")):
+            hold = replace(spec, hold_started_at=(started + timedelta(seconds=offset)).isoformat())
+            backup = render_backup_job(hold, retention=retention, **repository)
+            logs = run_job(backup)
+            assert any("cloud_operation_check" in line and "operation=backup" in line and "verdict=pass" in line
+                       for line in logs.splitlines()), logs
+            report = cluster._job_pod_termination_message(spec.namespace, backup["metadata"]["name"])
+            snapshot, used, total = _backup_report(report)
+            assert snapshot is not None and re.fullmatch(r"[a-f0-9]{64}", snapshot)
+            assert used is not None and total is not None
+            created.append(snapshot)
+
+    # Across midnight restic can keep two daily points and the oldest. Four distinct backups
+    # still leave at least one obsolete point for the final prune to remove.
+    listing = render_backup_job(spec, retention="none", **repository)
+    listing["metadata"]["name"] = "list-backup-snapshots"
+    listing["spec"]["template"]["spec"]["containers"][0]["command"] = ["restic", "snapshots", "--json"]
+    kept = {snapshot["id"] for snapshot in json.loads(run_job(listing))}
+    latest = created[-1]
+    assert len(set(created)) == len(created)
+    assert {created[0], latest} <= kept < set(created)
+
+    run_job(helper_job(
+        "change-backed-up-paths",
+        "printf changed > /data/vault/marker && printf extra > /data/host/extra",
+    ))
+    restore = render_restore_job(spec, snapshot_id=latest, **repository)
+    logs = run_job(restore)
+    assert any("cloud_operation_check" in line and "operation=restore" in line and "verdict=pass" in line
+               for line in logs.splitlines()), logs
+    run_job(helper_job(
+        "verify-restic-restore",
+        'test "$(cat /data/vault/marker)" = restic && test "$(cat /data/host/marker)" = backed-up-host && '
+        'test ! -e /data/host/extra && test "$(cat /data/keeper)" = untouched',
+    ))
+
+    clone_hold = replace(spec, hold_started_at=(started + timedelta(seconds=len(created))).isoformat())
+    logs = run_job(render_clone_restore_job(clone_hold, snapshot_claim=clone_claim, **anchors))
+    assert "cell-restore: clone restore complete" in logs
+    run_job(helper_job(
+        "verify-clone-restore",
+        'test "$(cat /data/vault/marker)" = clone && test "$(cat /data/host/marker)" = cloned-host && '
+        'test ! -e /data/vault/.exomem && test "$(cat /data/keeper)" = untouched',
+    ))
 
 def test_topolvm_node_agent_writes_only_its_own_node_and_volumes(k3s: K3sCluster) -> None:
     # TopoLVM's chart lets its node agent write every Node and LogicalVolume;

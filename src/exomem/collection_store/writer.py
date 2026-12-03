@@ -3566,7 +3566,7 @@ class CollectionWriter:
                     "RETRACT_UNAVAILABLE",
                     "a collection with one view file per row cannot retract a row; its file would remain")
             cid = manifest.collection_id
-            key = records._validate_item_key(item_key, manifest=manifest)
+            key = records._validate_item_key(item_key, manifest=manifest, for_edit=True)
             before = self._item(cid, key)
             if before is None:
                 raise collections.CollectionError("RECORD_NOT_FOUND", "record key does not exist")
