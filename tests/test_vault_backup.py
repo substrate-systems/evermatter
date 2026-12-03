@@ -24,6 +24,7 @@ import pytest
 from filelock import FileLock
 
 from exomem import (
+    backup_repository,
     preserve,
     private_state,
     reserved_paths,
@@ -362,6 +363,15 @@ def test_a_local_repository_can_name_the_external_working_directory(vault: Path,
     configured(repository="local:")
 
     assert vault_backup.status(vault)["state"] == "configured"
+
+
+def test_backup_settings_cannot_be_staged_inside_the_vault(vault: Path, configured) -> None:
+    configured()
+    source = Path(os.environ[vault_backup.CONFIG_ENV])
+    stage = vault / "checked-backup.json"
+
+    assert backup_repository.stage_config(source, vault, stage) == 1
+    assert not stage.exists()
 
 
 def test_a_second_flight_is_refused_while_one_runs(vault: Path, configured) -> None:

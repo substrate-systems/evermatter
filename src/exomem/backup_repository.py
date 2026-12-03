@@ -28,6 +28,8 @@ def stage_config(config: Path, vault: Path, staged: Path) -> int:
     """Give the installed worker the same settings the preflight checked."""
     try:
         vault = vault.resolve()
+        if staged.resolve().is_relative_to(vault):
+            return 1
         with config.open(encoding="utf-8") as handle:
             opened = Path(f"/proc/self/fd/{handle.fileno()}").resolve()
             if opened.is_relative_to(vault):

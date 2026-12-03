@@ -190,6 +190,7 @@ unattended_exit() {
         unattended_report failed || echo "upgrade: the unattended report could not be written to $RUNTIME_DIR" >&2
     fi
     [[ -z "$UNATT_SCRATCH" ]] || rm -rf -- "$UNATT_SCRATCH"
+    [[ -z "$UNATT_BACKUP_SCRATCH" ]] || rm -rf -- "$UNATT_BACKUP_SCRATCH"
     exit "$status"
 }
 
@@ -283,7 +284,7 @@ unattended_backup_command() (
 
 # D4: use the active worker's interpreter and the unit's vault and state settings.
 unattended_backup() {
-    local config directory="$PWD" checked="$UNATT_SCRATCH/backup-config.json" started result
+    local config directory="$PWD" checked started result
     unattended_step precondition:backup
     config="$(exomem_unit_env_value "$UNIT_FILE" EXOMEM_VAULT_BACKUP_CONFIG "$VENV_PYTHON")" || config=""
     if [[ -z "$config" ]]; then
@@ -293,6 +294,10 @@ unattended_backup() {
     [[ -n "$config" ]] || unattended_die unchanged \
         "provide EXOMEM_VAULT_BACKUP_CONFIG in the service or invoking environment, then run bash scripts/upgrade.sh --unattended again" \
         "the vault backup is not configured: EXOMEM_VAULT_BACKUP_CONFIG is empty in both environments"
+    # The service root may sit in the vault. Keep backup credentials in private external scratch.
+    UNATT_BACKUP_SCRATCH="$(mktemp -d /tmp/evermatter-checked-backup.XXXXXXXX)" \
+        || unattended_die unchanged "check that /tmp can hold private backup settings" "could not stage the backup settings"
+    checked="$UNATT_BACKUP_SCRATCH/backup-config.json"
     (cd -- "$directory" && "$VENV_PYTHON" -I "$REPO_ROOT/src/exomem/backup_repository.py" "$config" "$VAULT" "$checked") \
         || unattended_die unchanged "check the vault's backup configuration and place a local repository outside the vault" \
             "the backup configuration did not verify an external repository"
@@ -600,7 +605,7 @@ unattended_run() {
     UNATT_STEP="start"; UNATT_UNIT_STATE="unchanged"; UNATT_NEXT=""; UNATT_TRIGGERS=""
     [[ "$RESUME_STOPPED_TRANSITION" == 0 ]] || UNATT_UNIT_STATE="stopped"
     UNATT_REFRESHED=0; UNATT_ROLLBACK_VERSION=""; UNATT_ROLLBACK_CACHE=""; UNATT_RESTORED_VERSION=""; UNATT_WARM=""
-    UNATT_SCRATCH=""; UNATT_MAIN_PID=0; UNATT_RECEIPT_OPEN=0
+    UNATT_SCRATCH=""; UNATT_BACKUP_SCRATCH=""; UNATT_MAIN_PID=0; UNATT_RECEIPT_OPEN=0
     UNATT_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     ACTIVE_PYTHON=""; SERVING_VERSION=""; LISTENER_PIDS_BEFORE=""
     PORT="$(exomem_service_port "$UNIT_FILE")"

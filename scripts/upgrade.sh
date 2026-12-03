@@ -213,10 +213,10 @@ elif phase == "recovery-required":
     stopped = "the old worker is stopped" + (
         " after the {} step failed".format(step) if step else " (this supervisor records no failed step)")
     if not exit_proven:
-        stopped = "the supervisor could not prove exit of the worker it stopped"
+        stopped = "the supervisor could not prove exit of the worker and its owned descendants"
         if step:
             stopped += " after the {} step failed".format(step)
-        stopped += "; inspect --status and confirm that worker exited before recovery"
+        stopped += "; inspect --status and confirm that process group exited before recovery"
     last = status.get("last_transition") or {}
     handoff = {} if last.get("ok") else last.get("handoff") or {}
     # `timed_out` and `unsafe` are the outcome values the supervisor records for the collections migrator.
