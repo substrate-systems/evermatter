@@ -8310,7 +8310,7 @@ class LeaseManager:
                 if server is None:
                     return run()
                 call = (server.call_record_request if needs_acquisition_request(command.name, kwargs)
-                        else partial(server.call, read_only=False))
+                        else partial(server.call, read_only=False, client_write=True))
                 return call(
                     run,
                     wake_maintenance=True,
@@ -9679,6 +9679,7 @@ def _collection_store_thread(func):
                         # every tick after it kept the store thread busy beside the next request.
                         wake_maintenance=not (read_only or import_status),
                         read_only=read_only,
+                        client_write=not (read_only or import_status),
                         # The queue refuses before `invoke` runs, so a refused write records itself here.
                         on_refusal=None if read_only else partial(
                             _record_store_queue_refusal, command, kwargs, server.root

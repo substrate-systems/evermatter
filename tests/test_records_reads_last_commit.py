@@ -192,6 +192,68 @@ def test_store_reads_answer_when_the_governance_folder_outgrows_the_release_poli
     assert call(root, "record_memory", **QUERY)["rows"] == idle["rows"]
 
 
+def test_a_query_after_a_save_that_outlasts_its_acknowledgement_includes_that_save(
+    service, monkeypatch
+):
+    """Defect: a query answered from the last commit without the caller's own save that still
+    ran on the store thread, and named no unsettled save, so an agent that checked found no row
+    and saved again. Until a reply names such a save (design D9), a read of that client queues
+    behind it."""
+    from exomem import request_budget
+    from exomem.collection_store.writer import CollectionWriter
+
+    root, release = service.root, threading.Event()
+    append = CollectionWriter.append_record
+
+    def slow(writer, *args, **kwargs):
+        assert release.wait(10), "the test did not let the save finish"
+        return append(writer, *args, **kwargs)
+
+    monkeypatch.setattr(CollectionWriter, "append_record", slow)
+    token = request_budget.set_current(request_budget.RequestBudget(
+        seconds=request_budget.DELIVERY_RESERVE_SECONDS + 1.0))
+    try:
+        with pytest.raises(OpError) as pending:
+            call(root, "record_memory", action="append", collection=CID,
+                 item={"title": "Still saving"}, why="a save that outlasts its acknowledgement")
+    finally:
+        request_budget.reset_current(token)
+    assert pending.value.code == "MUTATION_ACKNOWLEDGEMENT_PENDING", pending.value
+    finishing = threading.Timer(0.3, release.set)
+    finishing.start()
+    try:
+        reply = call(root, "record_memory", **{**QUERY, "limit": 100})
+    finally:
+        release.set()
+        finishing.join()
+
+    assert "Still saving" in [row["title"] for row in reply["rows"]]
+
+
+def test_a_planning_query_waits_for_its_own_clients_add_that_waits_behind_other_work(service):
+    """Defect: a Planning query answered at once without its client's add, which waited for the
+    store thread behind another request. Until a reply names such a save (design D9), the query
+    queues behind it."""
+    from test_records_read_routes_agree import PLAN, a_plan_with_an_item
+
+    root, server = service.root, runtime._server(service.root)
+    a_plan_with_an_item(root)
+    item = {"title": "Write the notes", "kind": "outcome", "status": "active",
+            "commitment": "committed", "horizon": "week"}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with store_thread_held(server) as (_holder, release):
+            adding = pool.submit(call, root, "plan_memory", action="add", collection=PLAN,
+                                 why="plan more", item=item)
+            _until(lambda: len(server._requests) == 1)
+            querying = pool.submit(call, root, "plan_memory", action="query", collection=PLAN)
+            _until(lambda: querying.done() or len(server._requests) == 2)
+            release.set()
+        adding.result(timeout=10)
+        reply = querying.result(timeout=10)
+
+    assert "Write the notes" in [row["title"] for row in reply["rows"]]
+
+
 def test_reads_that_open_no_row_snapshot_answer_while_an_export_flush_waits(service, monkeypatch):
     """Every store read takes the snapshot route (design D2): none waits for a handoff or counts as a borrower (D12)."""
     from test_records_read_routes_agree import a_collection_with_a_link

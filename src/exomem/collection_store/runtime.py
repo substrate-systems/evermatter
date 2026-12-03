@@ -1731,7 +1731,7 @@ class StoreServer:
         self.thread.start()
 
     def call(self, work, *, wake_maintenance=True, read_only=False, extend=None, on_refusal=None, initial=None,
-             _execution="store", _accept_until=None, _withdraw_when=None):
+             client_write=False, _execution="store", _accept_until=None, _withdraw_when=None):
         """Run ``work`` on the store thread and return its result or raise its error.
 
         ``read_only`` says the work changes nothing, so it runs under one view of path
@@ -1743,6 +1743,8 @@ class StoreServer:
         ``on_refusal(error, waited_seconds)`` hears a write refusal this queue makes
         itself, just before the caller gets it: a timeout in the queue, or accepted work
         still running. A refusal the work or ``extend`` raises reaches the caller from there.
+        ``client_write`` marks a write that a client sent: that client's store reads queue behind it
+        (``client_write_pending``), as an acquisition request's do.
 
         One ``store.call@<site>`` span covers admission, queue and serve, so a slow site
         survives the ledger's span cap. ``pages`` is how many pages the work decides
@@ -1759,6 +1761,7 @@ class StoreServer:
                     work, wake_maintenance=wake_maintenance, read_only=read_only,
                     extend=extend, on_refusal=on_refusal, initial=initial, execution=_execution, site=site,
                     accept_until=_accept_until, withdraw_when=_withdraw_when,
+                    client_write=client_write,
                 )
             except BaseException:
                 fields["refused"] = 1
@@ -1822,7 +1825,7 @@ class StoreServer:
 
     def _call(
         self, work, *, wake_maintenance, read_only, extend, on_refusal, initial,
-        execution="store", site=None, accept_until=None, withdraw_when=None,
+        execution="store", site=None, accept_until=None, withdraw_when=None, client_write=False,
     ):
         from .. import write_intake
         from ..cli_ops import OpError
@@ -1858,10 +1861,12 @@ class StoreServer:
         refusal = None
         request = _Call(work, wake_maintenance=wake_maintenance, read_only=read_only, initial=initial,
                         execution=execution, take_before=take_before, site=site)
+        if record_request or client_write:
+            # Whom the acquisition pool limits, and whose store reads wait for this write.
+            request.client = reader_gate.request_client()
         if record_request:
             from .. import runtime_resources
 
-            request.client = reader_gate.request_client()
             maximum = max(1, runtime_resources.resolve_policy().sync_workers // 2)
         with self._condition:
             if take_before is not None and time.monotonic() >= take_before:
@@ -2271,6 +2276,12 @@ class StoreServer:
             if not borrow and not title_preflight:
                 from .. import access
 
+                client = reader_gate.request_client()
+                if queue and not refreshing and self.client_write_pending(client):
+                    # The snapshot cannot hold the caller's own save that the store thread
+                    # still runs or has queued. Until the reply names such a save (design D9,
+                    # task 6.1), the read queues behind it.
+                    return ordinary(scope, "own_write_pending")
                 access_state = access.bounded_policy_state(self.root)
                 if access_state is not None and access_state[1]["excluded"]:
                     return ordinary(scope, "access_exclusions",
@@ -2734,6 +2745,16 @@ class StoreServer:
 
         return (bool(self._requests) and self._slice_cut
                 and time.monotonic() - self._slice_ended < derivation.SLICE_SECONDS)
+
+    def client_write_pending(self, client):
+        """Whether a write that ``client`` sent runs on this store or waits for it (design D9).
+
+        It walks the queue under its lock and visits each queued or running request once. The number
+        of request workers bounds them, so it reads no store and costs no query.
+        """
+        with self._condition:
+            return any(request is not None and request.client == client
+                       for request in (self._running, *self._requests, *self._record_requests))
 
     def has_queued_requests(self):
         """Whether a request waits for the store thread now. Work that visits the thread in units
