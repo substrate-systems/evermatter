@@ -4095,6 +4095,8 @@ def publish_store_corpus(vault_root: Path, *, wait: bool = False) -> bool:
     if not owns_flight:
         if not wait:
             return False
+        # Only a warm waits here (`warm_corpus_context` at startup, at standby promotion or on the
+        # link-index thread), never a request, so it joins the build's whole lifetime.
         with foreground_priority.awaiting_bulk():
             flight.done.wait()
         return _store_resident_entry(root, key, registry, language) is not None
