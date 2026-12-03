@@ -1817,9 +1817,11 @@ generation, so revalidating on each reuse would cost a whole-vault walk after
 every write, and within one process role the live publication layer already
 covers cooperative churn. After the lease is held nothing may escape promotion,
 so a moved generation, an unproved inventory, an unreadable token and a busy
-gate are all a mismatch: the inventory is dropped, a background rebuild is
-scheduled, promotion completes and the record names the cause. The standby's own
-warm-time reads before promotion remain a known residual, unchanged from before.
+gate all discard the inventory. The worker schedules a background rebuild and
+the promotion record names the cause. An equal generation proves freshness
+only when every outgoing identity producer advances it. The current handoff
+has no proof of that coverage, so an equal generation also schedules a rebuild.
+The standby's own warm-time reads before promotion remain a known residual.
 
 After promotion, the serving worker gives one background task ownership of the
 rebuild and its retries. Both optimistic samples take the gate and every owner
@@ -1846,12 +1848,17 @@ Include every producer that changes private names in the generation proof. The
 relationship projector publishes and removes reserved files. A governance
 receipt advances the proof when it creates a directory or part under the KB.
 Register those identities before releasing their domain, even if a later flush
-fails. If registration fails after creation, withdraw the warm inventory before
-releasing the domain. Replica staging holds its own identity domain while SQLite can create or
-remove a companion. Release it before reacquiring the canonical writer. An
+fails. Withdraw the warm inventory if creation or validation can leave an
+unregistered name. Concurrent replica staging checks the recorded workspace
+before its first write. It creates and registers the unpublished name under
+its own domain. SQLite builds that private copy without a journal. Concurrent
+copying, validation, hashing, and syncing run outside identity coordination.
+The orderly drain retains its existing exclusion. Publication and retirement
+keep their existing held identity checks. An
 external sidecar keeps its domain lock and held placement checks. It leaves the
 KB generation untouched. An identity-changing scope requires an advancing
-guard, including when a surrounding read already holds its domain.
+guard. An existing all-domain exclusive owner can advance the generation in
+place. A domain-only reader cannot.
 
 A managed request checks for a cold catalogue before taking identity or
 mutation coordination. An alias-dependent request can wait within its budget

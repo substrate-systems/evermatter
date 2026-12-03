@@ -700,15 +700,11 @@ class Projector:
         descriptor = reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID
 
         def remember(identity: held_fs.StableIdentity | None) -> None:
-            try:
-                reserved_paths._publish_owner_identity_delta(
-                    self._root, descriptor,
-                    put={} if identity is None else {rel: identity},
-                    remove={} if previous is None else {rel: previous.identity},
-                )
-            except RuntimeError:
-                reserved_paths.invalidate_identity_catalogue(self._root)
-                raise
+            reserved_paths._publish_owner_identity_delta(
+                self._root, descriptor,
+                put={} if identity is None else {rel: identity},
+                remove={} if previous is None else {rel: previous.identity},
+            )
 
         def guarded(check: Callable[[], None]) -> OnDisk | None:
             with (
@@ -718,9 +714,14 @@ class Projector:
                     deadline=time.monotonic(),
                 ),
             ):
-                installed = effect(check, remember)
-                if installed is None:
-                    remember(None)
+                try:
+                    installed = effect(check, remember)
+                    if installed is None:
+                        remember(None)
+                except BaseException:
+                    # A failed publication may already have installed the new name.
+                    reserved_paths.invalidate_identity_catalogue(self._root)
+                    raise
                 return installed
 
         return self._with_authority(guarded)

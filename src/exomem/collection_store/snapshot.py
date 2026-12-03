@@ -11,7 +11,7 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -340,6 +340,7 @@ def staged_collection_snapshot(
     cancelled: Callable[[], bool] | None = None,
     scratch_token: str | None = None,
     cleanup: bool = True,
+    workspace_identity: held_fs.StableIdentity | None = None,
 ) -> Iterator[SnapshotArtifact]:
     """Stage the live vault store as the collection replica: its collection data without store mode's tables.
 
@@ -349,7 +350,8 @@ def staged_collection_snapshot(
     """
     with _staged_copy(
         _collection_fill(connection.store_path(vault_root)), directory=directory, deadline=deadline,
-        cancelled=cancelled, scratch_token=scratch_token, cleanup=cleanup, attaches_source=True,
+        cancelled=cancelled, scratch_token=scratch_token, cleanup=cleanup, collection_vault=vault_root.resolve(),
+        workspace_identity=workspace_identity,
     ) as artifact:
         yield artifact
 
@@ -364,7 +366,8 @@ def _staged_copy(
     scratch_token: str | None = None,
     preserve_schema: bool = False,
     cleanup: bool = True,
-    attaches_source: bool = False,
+    collection_vault: Path | None = None,
+    workspace_identity: held_fs.StableIdentity | None = None,
 ) -> Iterator[SnapshotArtifact]:
     """Yield a closed, fsynced copy in the caller's existing private directory.
 
@@ -378,7 +381,7 @@ def _staged_copy(
     never COLLECTION_SNAPSHOT_INVALID.
     ``fill`` opens and closes whatever it reads the live store through: a reader for the backup, an attached
     database for the collection copy. This function owns only the scratch database's connection.
-    ``attaches_source`` opens the scratch database as a URI, so that the fill can attach the source read-only.
+    A collection replica attaches the source read-only and writes its stage without companions.
     Publication passes ``cleanup=False`` because its durable intent owns scratch;
     context exit then closes handles and leaves retirement to witnessed recovery.
     """
@@ -406,22 +409,55 @@ def _staged_copy(
         not isinstance(scratch_token, str) or not _TOKEN.fullmatch(scratch_token)
     ):
         raise ValueError("invalid snapshot scratch token")
-    directory = Path(directory).resolve(strict=True)
+    if workspace_identity is None:
+        directory = Path(directory).resolve(strict=True)
+        filesystem_root, parent_relative = directory, "."
+    else:
+        assert collection_vault is not None
+        filesystem_root = collection_vault
+        parent_relative = Path(directory).relative_to(filesystem_root).as_posix()
     path = directory / f"{_PREFIX}{scratch_token or secrets.token_hex(16)}.sqlite"
+    descriptor = reserved_paths.REPLICA_DESCRIPTOR_ID
+    relative = (
+        path.relative_to(collection_vault).as_posix()
+        if collection_vault is not None and path.is_relative_to(collection_vault) else None
+    )
+    if relative is not None and reserved_paths.classify_logical(relative).descriptor_id != descriptor:
+        raise ValueError("a vault-local replica stage needs a reserved replica path")
+
+    def stage_identity_scope():
+        return (nullcontext() if relative is None else
+                reserved_paths._identity_coordination_scope(
+                    collection_vault, descriptor_ids=(descriptor,), deadline=deadline,
+                ))
+
     owned_file = None
     owns_companions = False
     cleanup_digest = None
-    with held_fs.acquire(directory).require() as filesystem:
-        with filesystem.parent(".").require() as parent:
+    with held_fs.acquire(filesystem_root).require() as filesystem:
+        with filesystem.parent(parent_relative).require() as parent:
+            if workspace_identity is not None and not held_fs._same_file_identity(parent.identity, workspace_identity):
+                raise connection.CollectionStoreError(
+                    "COLLECTION_STORE_CUSTODY_UNVERIFIED", "publication workspace identity changed",
+                )
             try:
                 check()
-                with reserved_paths._subsystem_authority_scope("collection_store.replica"):
+                with reserved_paths._subsystem_authority_scope("collection_store.replica"), stage_identity_scope():
                     # Retain the original inode so an unlinked name cannot reuse it.
                     # Read access permits SQLite's separate writer on Windows.
-                    owned_file = filesystem.file(
-                        parent, path.name, create=True, exclusive=True
-                    ).require()
-                    identity = owned_file.identity
+                    try:
+                        owned_file = filesystem.file(
+                            parent, path.name, create=True, exclusive=True
+                        ).require()
+                        identity = owned_file.identity
+                        if relative is not None:
+                            reserved_paths._publish_owner_identity_delta(
+                                collection_vault, descriptor, put={relative: identity}, remove={},
+                            )
+                    except BaseException:
+                        if relative is not None:
+                            reserved_paths.invalidate_identity_catalogue(collection_vault)
+                        raise
                 for suffix in _COMPANIONS:
                     existing = filesystem.file(parent, path.name + suffix)
                     if existing.ok:
@@ -433,11 +469,20 @@ def _staged_copy(
                         raise existing.error
                 owns_companions = True
                 check()
+                if workspace_identity is not None:
+                    filesystem.validate_directory(parent).require()
                 with closing(sqlite3.connect(
-                    path.as_uri() if attaches_source else path, uri=attaches_source,
+                    f"{path.as_uri()}?mode=rw" if collection_vault is not None else path, uri=collection_vault is not None,
                     isolation_level=None, timeout=_BUSY_TIMEOUT_MS / 1000,
                 )) as destination:
                     check()
+                    if collection_vault is not None:
+                        # A stage is unpublished and validated before the swap. Avoid a rollback
+                        # journal so the long copy creates no additional private names.
+                        if destination.execute("PRAGMA journal_mode=OFF").fetchone() != ("off",):
+                            raise connection.CollectionStoreError(
+                                "COLLECTION_SNAPSHOT_INVALID", "replica staging requires a companion-free copy",
+                            )
                     fill(destination, check, paced_check)
                     check()
                     with connection.checked_sql(destination, paced_check):
@@ -477,26 +522,33 @@ def _staged_copy(
             finally:
                 try:
                     if owned_file is not None and cleanup:
-                        for suffix in ("", *(_COMPANIONS if owns_companions else ())):
-                            current = filesystem.file(parent, path.name + suffix, access="mutate")
-                            if current.error is not None and current.error.code == "MISSING":
-                                continue
-                            if cleanup_digest is not None and current.error is not None:
-                                continue
-                            with current.require() as file:
-                                if suffix == "" and not held_fs._same_file_identity(
-                                    file.identity, identity
-                                ):
+                        with reserved_paths._subsystem_authority_scope("collection_store.replica"), stage_identity_scope():
+                            for suffix in ("", *(_COMPANIONS if owns_companions else ())):
+                                current = filesystem.file(parent, path.name + suffix, access="mutate")
+                                if current.error is not None and current.error.code == "MISSING":
                                     continue
-                                if suffix == "" and cleanup_digest is not None:
-                                    # Publication can fail while the original
-                                    # inode now contains foreign input. Retain it.
-                                    try:
-                                        if _file_sha256(file.descriptor) != cleanup_digest:
-                                            continue
-                                    except OSError:
+                                if cleanup_digest is not None and current.error is not None:
+                                    continue
+                                with current.require() as file:
+                                    if suffix == "" and not held_fs._same_file_identity(file.identity, identity):
                                         continue
-                                filesystem.unlink(file).require()
+                                    if suffix == "" and cleanup_digest is not None:
+                                        # Keep foreign input that replaced the original bytes.
+                                        try:
+                                            if _file_sha256(file.descriptor) != cleanup_digest:
+                                                continue
+                                        except OSError:
+                                            continue
+                                    try:
+                                        filesystem.unlink(file).require()
+                                        if suffix == "" and relative is not None:
+                                            reserved_paths._publish_owner_identity_delta(
+                                                collection_vault, descriptor, put={}, remove={relative: identity},
+                                            )
+                                    except BaseException:
+                                        if relative is not None:
+                                            reserved_paths.invalidate_identity_catalogue(collection_vault)
+                                        raise
                 finally:
                     if owned_file is not None:
                         owned_file.close()

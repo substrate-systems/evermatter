@@ -10,12 +10,13 @@ import sqlite3
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
 
-from exomem import held_fs, reserved_paths
+from exomem import held_fs, reserved_paths, writer_lease
 from exomem.cli_ops import OpError
 from exomem.collection_store import authority, connection, replica, schema, snapshot, tokens
 from exomem.kbdir import kb_dirname
@@ -103,6 +104,67 @@ def test_first_and_successive_publish_are_reopenable_business_snapshots(store):
             target.with_name(target.name + suffix).exists()
             for suffix in ("-wal", "-shm", "-journal")
         )
+
+
+def test_concurrent_replica_copy_leaves_identity_check_available_during_sql(store, monkeypatch):
+    root, writer = store
+    manager = writer_lease.active_manager()
+    collection_fill = snapshot._collection_fill
+    checked = False
+
+    def check_identity():
+        with manager.reserved_identity_guard(
+            root, domains={"collection-replica"}, exclusive=True, deadline=time.monotonic(),
+        ):
+            pass
+
+    def fill_with_foreground_check(source):
+        fill = collection_fill(source)
+
+        def copy(destination, check, paced_check):
+            def checkpoint():
+                nonlocal checked
+                check()
+                if destination.in_transaction and not checked:
+                    with ThreadPoolExecutor(max_workers=1) as pool:
+                        pool.submit(check_identity).result(timeout=5)
+                    stage = Path(destination.execute("PRAGMA database_list").fetchone()[2])
+                    assert not stage.with_name(stage.name + "-journal").exists()
+                    checked = True
+
+            fill(destination, checkpoint, paced_check)
+
+        return copy
+
+    @contextmanager
+    def step(_patience, _cancelled):
+        yield writer, lambda: True
+
+    monkeypatch.setattr(snapshot, "_collection_fill", fill_with_foreground_check)
+    result = replica.publish_replica_concurrently(root, step=step, deadline=time.monotonic() + 10)
+    assert result.status == "published"
+    assert checked
+
+
+def test_concurrent_replica_copy_keeps_a_replacement_workspace_untouched(store):
+    root, writer = store
+    workspace = None
+
+    @contextmanager
+    def step(_patience, _cancelled):
+        nonlocal workspace
+        yield writer, lambda: True
+        if workspace is None:
+            (workspace,) = replica.replica_path(root).parent.glob(".exomem-collection-replica-work-*")
+            workspace.rename(workspace.with_name("displaced-workspace"))
+            workspace.mkdir()
+
+    result = replica.publish_replica_concurrently(root, step=step, deadline=time.monotonic() + 10)
+
+    assert result.status == "retry_pending"
+    assert workspace is not None
+    assert list(workspace.iterdir()) == []
+    assert not replica.replica_path(root).exists()
 
 
 @pytest.mark.parametrize("concurrent", [False, True])

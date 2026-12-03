@@ -357,6 +357,41 @@ def test_an_unregistered_new_receipt_part_invalidates_the_warm_catalogue(vault, 
     assert inventory.descriptor_for(reserved_paths._lstat_identity(part)) == "governance-tree"
 
 
+def test_receipt_creation_advances_while_offline_restore_owns_all_domains(vault):
+    with receipts.exclusive_sequence(vault), reserved_paths._identity_coordination_scope(
+        vault, identity_may_change=False,
+    ) as before:
+        record = receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
+
+    assert record["seq"] == 1
+    with reserved_paths._identity_coordination_scope(vault) as after:
+        assert after != before
+
+
+def test_a_failed_held_open_invalidates_the_catalogue_after_creating_a_part(vault, monkeypatch):
+    reserved_paths._baseline_identity_catalogue(vault)
+    open_month = receipts._open_month_fd
+
+    @contextmanager
+    def failed_validation(directory, name, *, write=False, create=False):
+        with open_month(directory, name, write=write, create=create) as fd:
+            if write and create:
+                raise receipts.ReceiptError("receipt evidence path could not be inspected")
+            yield fd
+
+    with monkeypatch.context() as failure:
+        failure.setattr(receipts, "_open_month_fd", failed_validation)
+        with pytest.raises(receipts.ReceiptError, match="could not be inspected"):
+            receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
+
+    (part,) = receipts._events_root(vault).glob("*/*.jsonl")
+    assert part.stat().st_size == 0
+    assert not reserved_paths.identity_catalogue_ready(vault)
+    assert receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})["seq"] == 1
+    inventory = reserved_paths._baseline_identity_catalogue(vault)
+    assert inventory.descriptor_for(reserved_paths._lstat_identity(part)) == "governance-tree"
+
+
 def test_a_consistent_copy_without_a_local_anchor_reads_as_unanchored_but_valid(
     vault: Path, tmp_path: Path, receipt_state_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

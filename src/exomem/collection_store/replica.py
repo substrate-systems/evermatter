@@ -21,7 +21,7 @@ from ..kbdir import managed_root, managed_root_rel
 from . import authority, connection, legacy_originals, schema, snapshot, tokens
 
 _OWNER = "collection_store.replica"
-_DESCRIPTOR = "collection-replica"
+_DESCRIPTOR = reserved_paths.REPLICA_DESCRIPTOR_ID
 _TOKEN = snapshot._TOKEN
 _PENDING = schema.META_PENDING_REPLICA_PUBLICATION
 _DIGEST = schema.META_LAST_PUBLISHED_REPLICA_SHA256
@@ -926,6 +926,7 @@ class _Publisher:
                         cancelled=self._staging_cancelled,
                         scratch_token=pending["token"],
                         cleanup=False,
+                        workspace_identity=self.workspace.identity,
                     ))
                     head = self.install(pending, artifact, staging.close)
                     force = head is None
@@ -1127,7 +1128,7 @@ def publish_replica_concurrently(vault_root, *, step, deadline, cancelled=None, 
     boundary step: at an idle instant it holds the boundary, rechecks lease and
     custody, and yields this vault's writer with its authority check, which must
     validate the fencing token with the lease coordinator (A3). Copying,
-    byte verification and file fsync hold only the replica identity domain.
+    byte verification and file fsync run outside canonical and identity exclusion.
     Each resumed step compares metadata, name topology and exact held versions
     before effects. A changed observation leaves the v2 intent for recovery.
 
@@ -1159,17 +1160,15 @@ def publish_replica_concurrently(vault_root, *, step, deadline, cancelled=None, 
                 if isinstance(pending, PublicationResult):
                     return pending
             with ExitStack() as staging:
-                # The staging connection may create and retire SQLite companions. Release the
-                # identity domain before taking the canonical boundary for the swap.
-                with reserved_paths._identity_coordination_scope(root, descriptor_ids=(_DESCRIPTOR,)):
-                    artifact = staging.enter_context(snapshot.staged_collection_snapshot(
-                        root,
-                        directory=replica_path(root).parent / pending["workspace_leaf"],
-                        deadline=deadline,
-                        cancelled=stop,
-                        scratch_token=pending["token"],
-                        cleanup=False,
-                    ))
+                artifact = staging.enter_context(snapshot.staged_collection_snapshot(
+                    root,
+                    directory=replica_path(root).parent / pending["workspace_leaf"],
+                    deadline=deadline,
+                    cancelled=stop,
+                    scratch_token=pending["token"],
+                    cleanup=False,
+                    workspace_identity=held_fs.StableIdentity(**pending["workspace_identity"]),
+                ))
                 with ExitStack() as steps:
                     publisher.steps = steps
                     publisher.enter_step()

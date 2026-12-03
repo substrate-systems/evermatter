@@ -1292,14 +1292,13 @@ def _promote_owned(
 
     identity_cause = reserved_paths.identity_catalogue_refusal(Path(vault_root))
     if identity_cause is None:
-        record["identity_catalogue"] = "current"
-    else:
-        # Name the cause: a vault that moved under the standby and a gate that
-        # was merely busy refuse identically, and the record is the only place
-        # the difference survives.
-        record["identity_catalogue"] = "rebuild-after-promotion"
-        record["identity_catalogue_cause"] = identity_cause
-        reserved_paths.schedule_identity_catalogue_warm(Path(vault_root), defer_projections=True)
+        # A previous release can change a private name without advancing the token.
+        # This handoff carries no producer capability, so equality cannot prove the inventory.
+        reserved_paths.invalidate_identity_catalogue(Path(vault_root))
+        identity_cause = "producer-coverage-unverified"
+    record["identity_catalogue"] = "rebuild-after-promotion"
+    record["identity_catalogue_cause"] = identity_cause
+    reserved_paths.schedule_identity_catalogue_warm(Path(vault_root), defer_projections=True)
     # Only now, after the graph seal: the store's takeover holds the boundary
     # and its view passes advance the commit generation, both of which the
     # sample and the seal compare. Nothing above this point uses the store.

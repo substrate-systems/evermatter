@@ -230,6 +230,27 @@ def test_an_owner_that_waits_past_its_deadline_is_refused_naming_its_domain(
     assert "boundary" not in refused.value.message
 
 
+def test_exclusive_scan_does_not_retry_a_lock_after_its_deadline(tmp_path, vault, monkeypatch):
+    manager = _manager(tmp_path)
+    try_hold = writer_lease.VaultMutationCoordinator.try_hold
+
+    @contextlib.contextmanager
+    def brief_contention(lock, **options):
+        if lock.name == "claims-store":
+            yield False  # It releases immediately after the initial probe sees it held.
+        else:
+            with try_hold(lock, **options) as held:
+                yield held
+
+    monkeypatch.setattr(writer_lease.VaultMutationCoordinator, "try_hold", brief_contention)
+    with pytest.raises(OpError) as refused:
+        with manager.reserved_identity_guard(
+            vault, domains={"claims-store"}, exclusive=True, deadline=time.monotonic(),
+        ):
+            pytest.fail("a previous miss cannot retry without budget")
+    assert refused.value.details["coordinator_name"] == "claims-store"
+
+
 def test_a_refusal_at_the_vault_boundary_still_says_so(tmp_path: Path, vault: Path) -> None:
     manager = _manager(tmp_path, timeout=0.2)
     held, release = threading.Event(), threading.Event()

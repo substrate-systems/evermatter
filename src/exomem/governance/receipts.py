@@ -1517,7 +1517,12 @@ def _receipt_name_creation(vault_root: Path, path: Path, check: request_budget.R
                 deadline=None if check is None else check.budget.deadline,
             ),
         ):
-            yield True
+            try:
+                yield True
+            except BaseException:
+                # The name may exist even when the held open or registration failed.
+                reserved_paths.invalidate_identity_catalogue(vault_root)
+                raise
     else:
         yield False
 
@@ -1542,9 +1547,6 @@ def _publish_receipt_identity(vault_root: Path, path: Path, *, descriptor: int |
                         published[relative] = held.identity
         reserved_paths._publish_owner_identity_delta(vault_root, "governance-tree", put=published, remove={})
     except (OSError, RuntimeError, held_fs.HeldFsError, ReceiptError) as error:
-        # A retry can find the newly created name. A warm baseline that omits it
-        # must not remain available for other calls in the meantime.
-        reserved_paths.invalidate_identity_catalogue(vault_root)
         raise ReceiptError("the receipt identity could not be recorded") from error
 
 

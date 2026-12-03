@@ -6362,7 +6362,9 @@ class LeaseManager:
                         # The deadline is checked here, not only inside the wait, so the retry
                         # loop cannot outlive it; a lock still busy then is refused by name.
                         label, mutation = won
-                        remaining = max(0.0, deadline - time.monotonic())
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0.0:
+                            raise _mutation_busy(kind=mutation.kind, name=mutation.name)
                         stack = gate_stack if label == "gate" else domains_stack
                         stack.enter_context(
                             mutation.hold(timeout_seconds=remaining, **hold_args(label))

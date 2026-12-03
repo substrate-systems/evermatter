@@ -56,6 +56,7 @@ CONNECTOR_BOUNDARY_REQUIREMENT_NAME = ".connector-boundary.json"
 # Fixed suffix for the owner's portable relationship files.
 RELATIONS_FILE_DESCRIPTOR_ID = "store-relationships"
 RELATIONS_FILE_SUFFIX = ".evermatter-relations.jsonl"
+REPLICA_DESCRIPTOR_ID = "collection-replica"
 # Face search keeps two databases in one owner-only store: the index is rebuilt by a re-scan, the people store
 # holds the owner's names and corrections, which nothing else records.
 FACES_DIRNAME = "faces"
@@ -368,9 +369,17 @@ class _OwnerAuthority:
 _ACTIVE_OWNER_AUTHORITY: ContextVar[_OwnerAuthority | None] = ContextVar(
     "exomem_reserved_owner_authority", default=None
 )
-_ACTIVE_IDENTITY_COORDINATION: ContextVar[
-    tuple[tuple[str, frozenset[str], bool], ...]
-] = ContextVar(
+
+
+@dataclass(frozen=True, slots=True)
+class _IdentityScope:
+    key: str
+    domains: frozenset[str]
+    advancing: bool
+    exclusive: bool
+
+
+_ACTIVE_IDENTITY_COORDINATION: ContextVar[tuple[_IdentityScope, ...]] = ContextVar(
     "exomem_reserved_identity_coordination", default=()
 )
 
@@ -423,9 +432,8 @@ def _identity_coordination_active(
 
     key = _vault_identity_key(vault_root)
     return any(
-        active_key == key
-        and (descriptor_id is None or descriptor_id in active_domains)
-        for active_key, active_domains, _advancing in _ACTIVE_IDENTITY_COORDINATION.get()
+        scope.key == key and (descriptor_id is None or descriptor_id in scope.domains)
+        for scope in _ACTIVE_IDENTITY_COORDINATION.get()
     )
 
 
@@ -443,26 +451,33 @@ def _identity_coordination_scope(
     domains, exclusive = _identity_coordination_domains(descriptor_ids)
     if not domains:
         raise RuntimeError("private identity coordination has no registered domain")
+    from .writer_lease import _bump_reserved_identity_generation, active_manager
+
     active = _ACTIVE_IDENTITY_COORDINATION.get()
     held_domains = frozenset(
         domain
-        for active_key, active_set, _advancing in active
-        if active_key == key
-        for domain in active_set
+        for scope in active if scope.key == key
+        for domain in scope.domains
     )
     advancing = identity_may_change and not exclusive
     if domains <= held_domains:
         if advancing and not any(
-            active_key == key and domains <= active_set and can_advance
-            for active_key, active_set, can_advance in active
+            scope.key == key and domains <= scope.domains and scope.advancing for scope in active
         ):
-            raise RuntimeError("private identity coordination cannot advance while held for reading")
+            if not any(scope.key == key and scope.exclusive for scope in active):
+                raise RuntimeError("private identity coordination cannot advance while held for reading")
+            # The exclusive scope already holds the generation gate and every domain.
+            _bump_reserved_identity_generation(active_manager().config.state_dir, vault_root)
+            token = _ACTIVE_IDENTITY_COORDINATION.set((*active, _IdentityScope(key, domains, True, False)))
+            try:
+                yield None
+            finally:
+                _ACTIVE_IDENTITY_COORDINATION.reset(token)
+            return
         yield None
         return
     if held_domains:
         raise RuntimeError("private identity coordination cannot widen while held")
-
-    from .writer_lease import active_manager
 
     with active_manager().reserved_identity_guard(
         vault_root,
@@ -473,7 +488,7 @@ def _identity_coordination_scope(
         holder_kind="reserved-state",
         deadline=deadline,
     ) as generation:
-        token = _ACTIVE_IDENTITY_COORDINATION.set((*active, (key, domains, advancing)))
+        token = _ACTIVE_IDENTITY_COORDINATION.set((*active, _IdentityScope(key, domains, advancing, exclusive)))
         try:
             yield generation
         finally:
@@ -889,7 +904,7 @@ _REGISTRY = (
         rebuildable=False,
     ),
     InternalStateDescriptor(
-        "collection-replica",
+        REPLICA_DESCRIPTOR_ID,
         "collection_store.replica",
         StatePlacement.VAULT_CANONICAL,
         trees=("_collections",),
@@ -3606,7 +3621,7 @@ def _classify_parts(parts: tuple[str, ...]) -> PathClassification:
     canonical = managed_root_rel() if not parts else managed_join("/".join(parts))
     if not _prefilter().may_match(parts):
         return PathClassification(PathDisposition.ORDINARY, canonical=canonical)
-    replica = _DESCRIPTOR_BY_ID["collection-replica"]
+    replica = _DESCRIPTOR_BY_ID[REPLICA_DESCRIPTOR_ID]
     if replica.matches(parts):
         return PathClassification(
             PathDisposition.RESERVED,
