@@ -42,7 +42,7 @@ _SAVE_THEN_DIE = dedent(
     from exomem import commands, graph_sync, writer_lease
     from exomem.governance.principal import local_owner_principal, request_scope
 
-    root, cut, sent = Path(sys.argv[1]), sys.argv[2], json.loads(sys.argv[3])
+    root, cut, sent, tool = Path(sys.argv[1]), sys.argv[2], json.loads(sys.argv[3]), sys.argv[4]
     if cut == "commit_receipt_written":
         write_receipt = graph_sync.write_graph_commit_receipt
         def die_after_the_receipt(vault_root, receipt):
@@ -56,18 +56,17 @@ _SAVE_THEN_DIE = dedent(
             if phase == cut:
                 os._exit(70)
         writer_lease.log_active_mutation_phase = die_at_the_phase
-    record = next(command for command in commands.product_commands_for("mcp")
-                  if command.name == "record_memory")
+    command = next(command for command in commands.product_commands_for("mcp") if command.name == tool)
     with request_scope(local_owner_principal(surface="mcp")):
-        writer_lease.invoke_command(record, root, idempotency_key="the-save-that-died", **sent)
+        writer_lease.invoke_command(command, root, idempotency_key="the-save-that-died", **sent)
     """
 )
 
 
-def _save_and_die(vault: Path, cut: str, sent: dict) -> None:
+def _save_and_die(vault: Path, cut: str, sent: dict, *, tool: str = "record_memory") -> None:
     """Run `sent` as a keyed save in its own process, which exits at `cut` without answering."""
     stopped = subprocess.run(
-        [sys.executable, "-c", _SAVE_THEN_DIE, str(vault), cut, json.dumps(sent)],
+        [sys.executable, "-c", _SAVE_THEN_DIE, str(vault), cut, json.dumps(sent), tool],
         capture_output=True, text=True, check=False, timeout=120,
         env={**os.environ, "PYTHONPATH": str(Path.cwd() / "src")},
     )
@@ -165,6 +164,30 @@ def test_a_sweep_cut_short_after_its_row_resumes_with_no_second_row(
 
     assert write_intake_sweep.sweep(vault) == 1
     assert len(_rows(vault)) == 1 and _claims_holding_an_input() == 0
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_a_dead_create_requires_recent_canonical_absence_to_allow_redeeming(vault, monkeypatch, expired):
+    from test_write_intake_redeem import _redeem
+    from test_write_no_loss import _mcp, _mcp_call
+
+    sent = _remember_kwargs(vault, 71)
+    _save_and_die(vault, "canonical_commit_started", sent, tool="remember")
+    if expired:
+        with writer_lease.get_manager().idempotency._connect() as conn:  # noqa: SLF001
+            conn.execute("UPDATE mutations SET updated_at=updated_at-1000 WHERE arguments IS NOT NULL")
+    assert write_intake_sweep.sweep(vault) == 1
+
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        saved = conn.execute("SELECT id, state, outcome FROM intake").fetchone()
+    intake_id, state, outcome = saved
+    assert state == "failed"
+    if expired:
+        assert json.loads(outcome) == {"swept": True, "outcome_unknown": True}
+    else:
+        assert json.loads(outcome) == {"swept": True, "committed": False}
+        reply = _mcp_call(_mcp(monkeypatch), "manage_memory", _redeem(write_intake.ref_for(intake_id), {}))
+        assert reply["redeemed"]["state"] == "applied"
 
 
 def test_a_claim_whose_save_still_runs_is_left_alone(vault: Path, monkeypatch) -> None:

@@ -15,10 +15,13 @@ import hashlib
 import logging
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any
+
+from . import write_intake_target
 
 log = logging.getLogger(__name__)
 
@@ -82,31 +85,47 @@ def _sweep_claims(root: Path, manager: Any, limit: int) -> int:
         key_digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
         evidence = partial(manager.exact_commit_evidence, root, key_digest)
         committed = manager.idempotency.claim_committed(row, evidence)
-        if not _keep_claim(root, key, stored, committed):
+        # The executing timestamp bounds inference after a create's owner disappeared.
+        started = row[3]
+        expires = started + manager.config.mutation_timeout_seconds + 2 * SWEEP_INTERVAL_SECONDS
+
+        def within_window(start: float = started, end: float = expires) -> bool:
+            return start <= manager.idempotency.clock() <= end
+
+        if not _keep_claim(root, key, stored, committed, within_window=within_window):
             continue  # no row was written: the claim keeps its input for the next pass
         manager.idempotency.settle_dead_claim(key, evidence)
         settled += 1
     return settled
 
 
-def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool) -> bool:
+def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
+                within_window: Callable[[], bool]) -> bool:
     """Write the claim's row; whether the row exists now.
 
     Commit evidence gives `applied` with no input. A target that holds what the save sent gives
-    `applied`, inferred, with its input. Anything else gives `failed` with its outcome unknown.
+    `applied`, inferred, with its input. An authoritative absent create target gives a safe resend.
     """
-    from . import cli_ops, write_intake, write_intake_kept, writer_lease
+    from . import cli_ops, write_intake, write_intake_kept, write_intake_settle, writer_lease
 
     captured = write_intake_kept.Capture.decode(stored)
     unknown = writer_lease._mutation_outcome_unknown_error()  # noqa: SLF001
     ended = cli_ops.public_refusal(unknown) or {}
+    target = "unknown" if committed else _target_verdict(vault_root, captured, within_window=within_window)
     if committed:
         attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.APPLIED,
                                      outcome={"swept": True, "committed": True})
         attempt = replace(attempt, keeps_input=False)
-    elif _target_holds(vault_root, captured):
+    elif target == "match":
         attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.APPLIED,
                                      outcome={"swept": True, "inferred": True})
+    elif target == "absent" and within_window():
+        uncommitted = cli_ops.OpError(
+            write_intake_settle.NOT_LANDED_CODE, "The save did not create its destination.",
+            "Send the save again.", details={"committed": False},
+        )
+        attempt = captured.attempted(cli_ops.public_refusal(uncommitted) or {}, told=False, claim_key=key,
+                                     state=write_intake.FAILED, outcome={"swept": True, "committed": False})
     else:
         attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.FAILED,
                                      outcome={"swept": True, "outcome_unknown": True})
@@ -114,9 +133,9 @@ def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool) -> boo
     return write_intake_kept.keep(vault_root, replace(attempt, ending=True)).intake_id is not None
 
 
-def _target_holds(vault_root: Path, captured: Any) -> bool:
+def _target_verdict(vault_root: Path, captured: Any, *, within_window: Callable[[], bool]) -> write_intake_target.Verdict:
     """The target check of the save's effect kind, read as the save's own login reads it."""
-    from . import commands, write_intake, write_intake_target
+    from . import commands, write_intake
     from .command_surface import resolve_command
     from .governance.principal import request_scope
 
@@ -124,12 +143,12 @@ def _target_holds(vault_root: Path, captured: Any) -> bool:
         leaf = captured.leaf()
         command = resolve_command(captured.command, commands.product_commands_for("mcp"))
         if leaf is None or command is None:
-            return False
+            return "unknown"
         custody = commands.save_custody(command, leaf)
         if custody is None:
-            return False
+            return "unknown"
         with request_scope(write_intake.restore_principal(captured.principal)):
-            return write_intake_target.check(vault_root, custody, leaf) == "match"
+            return write_intake_target.check(vault_root, custody, leaf, allow_create_absence=within_window())
     except Exception:  # noqa: BLE001 - an unreadable target leaves the outcome for the owner
         log.debug("a swept claim's target could not be read", exc_info=True)
-        return False
+        return "unknown"
