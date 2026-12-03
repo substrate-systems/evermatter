@@ -38,7 +38,7 @@ Packets P2, P3, P6 and P7 of the paired Substrate change `admit-cloud-imports-ag
     `tests/test_adoption_run.py` covers repeated and intersecting runs, subtree selection, incomplete history, malformed paths and a complete zero before adoption.
     `tests/test_adoption_studio_surface.py` checks the scoped count in the default MCP reply and the REST workflow.
     The Home acceptance remains separate in 4.2.
-- [ ] 4.2 The Home side is task 5.1 of the Substrate change. Verify: Home shows the adopted count against a cell that runs this version.
+- [x] 4.2 Superseded by Home's filing view. Home reads filed, duplicate and left-out counts from the cell. Substrate tracks that proof in `let-home-take-anything` task 3.1.
 
 ## 5. Delivery
 

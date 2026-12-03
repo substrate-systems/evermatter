@@ -1759,7 +1759,7 @@ class StoreServer:
         except OpError as error:
             if allowance.opened or error.code != "COLLECTION_STORE_BUSY":
                 raise
-            fallback_reason = error.details.get("store_admission", "snapshot_busy")
+            fallback_reason = getattr(error, "store_admission", None) or "snapshot_busy"
             if self._closed or self._stopping() or fallback_reason == "store_closed":
                 raise TerminalReadUnavailable("store_closed") from None
         except connection.CollectionStoreError as error:
@@ -2018,12 +2018,10 @@ class StoreServer:
             if refreshing:
                 raise connection.busy("the collection changed before a fresh snapshot could be admitted")
             if not queue:
-                refusal = connection.busy(
-                    "the store has no open writer to read beside, and this read never queues"
+                raise connection.busy(
+                    "the store has no open writer to read beside, and this read never queues",
+                    admission=admission,
                 )
-                if admission is not None:
-                    refusal.details["store_admission"] = admission
-                raise refusal
             if not records_query:
                 return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
             if not bounded_records:
@@ -2399,16 +2397,25 @@ class StoreServer:
         if retry_due:
             self._wal_retry_at = now + WAL_RETRY_SECONDS
         runtime = self.runtime
-        handle = None if runtime is None else runtime._handle
-        if runtime is None or handle is None or handle._closed:
+        if runtime is None or runtime._handle is None:
             return
         try:
-            self._seed_wal_record(handle, now)
             wal = runtime.path.with_name(runtime.path.name + "-wal")
             small = not wal.exists() or wal.stat().st_size <= wal_limit_bytes()
-            if small and self._wal_recorded is None:
+            if small and self._wal_recorded is None and self._wal_seen is runtime._handle:
                 return
-            changes = handle.connection.total_changes
+            # Another thread may retire the writer (an export, an admission, a stop's flush), and a
+            # close during a read of its connection can crash the process. Every retire waits for or
+            # refuses beside a store borrower, so this thread reads the connection only as one. The
+            # look never waits on a publication: the next turn looks again.
+            with runtime.manager._collection_store_checkout(wait_for_publication=False):
+                handle = runtime._handle
+                if handle is None or handle._closed:
+                    return
+                self._seed_wal_record(handle, now)
+                if small and self._wal_recorded is None:
+                    return
+                changes = handle.connection.total_changes
             over = self._wal_pending > CHECKPOINT_WAL_PAGES
             # SQLite reuses a checkpointed WAL without shrinking it, so its size alone would repeat a
             # copy that has nothing left to do: only a turn with new changes looks at it, and a turn
@@ -2423,8 +2430,8 @@ class StoreServer:
                     _, self._wal_pending = writer.handle.checkpoint_frames(passive=not over)
                     metrics.set_gauge("exomem_store_wal_frames_last_copy", self._wal_pending)
                 self._record_wal(writer.handle, runtime.path, now)
-            # Read after the record's own commit, which is no change that the next copy is owed for.
-            self._checkpointed_changes = handle.connection.total_changes
+                # Read after the record's own commit, which the next copy does not owe.
+                self._checkpointed_changes = writer.handle.connection.total_changes
         except Exception:  # noqa: BLE001 - the WAL keeps every commit; the next turn copies it
             logger.debug("the store WAL could not be copied this turn", exc_info=True)
 
@@ -3041,11 +3048,11 @@ class StoreServer:
                     unit_anchors.persist(self._anchor_inbox, writer)
             if self._anchor_check is not None and self._anchor_check[1].done():
                 request, check = self._anchor_check
-                checked, authority = check.result()
+                checked, prepared = check.result()
                 if time.monotonic() - checked > self.manager._mutation_timeout_seconds:
-                    authority = unit_anchors.Outcome.RETRY
+                    prepared = unit_anchors.Outcome.RETRY
                 with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
-                    landed = unit_anchors.run(writer, request, authority)
+                    landed = unit_anchors.run(writer, request, prepared)
                 if landed:
                     self._anchor_batch = deque(item for item in self._anchor_batch if item.unit_ref not in landed)
                 self._anchor_check = None
@@ -3076,7 +3083,7 @@ class StoreServer:
             return IMPORT_RETRY_SECONDS
 
     def _start_anchor_check(self, request):
-        """Use one verifier without retaining any store checkout or vault boundary."""
+        """Prepare one anchor without retaining a writer checkout or vault boundary."""
         from ..vault_store import unit_anchors
 
         result = Future()
@@ -3084,10 +3091,20 @@ class StoreServer:
         def verify():
             try:
                 authority = unit_anchors.origin_authority(request)
+                checked = time.monotonic()
+                prepared = authority
+                if not isinstance(authority, unit_anchors.Outcome):
+                    prepared = unit_anchors.prepare(self.root, request, authority, time.time())
+                    if time.monotonic() - checked > self.manager._mutation_timeout_seconds:
+                        current = unit_anchors.origin_authority(request)
+                        checked = time.monotonic()
+                        if current != authority:
+                            prepared = current if isinstance(current, unit_anchors.Outcome) else unit_anchors.Outcome.RETRY
             except Exception:  # noqa: BLE001 - loss of the authority service is retryable
-                logger.debug("unit anchor authority could not be checked", exc_info=True)
-                authority = unit_anchors.Outcome.RETRY
-            result.set_result((time.monotonic(), authority))
+                logger.debug("unit anchor could not be prepared", exc_info=True)
+                checked = time.monotonic()
+                prepared = unit_anchors.Outcome.RETRY
+            result.set_result((checked, prepared))
             self._anchor_wake.set()
             _wake_anchor_tick(self)
 

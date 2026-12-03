@@ -108,6 +108,8 @@ def read_store(session, collection_id: str, *, rows: int, scan_rows: int) -> Rea
     """
     lookup = session.admit_lookup(collection_id, visit_rows=False)
     manifest, plan = lookup.manifest, lookup.plan
+    if manifest.semantic_profile != "records":
+        raise QueryError("COLLECTION_NOT_FOUND")
     title = manifest.title
     if not lookup.uniform:
         return Read(HEADER, title, ROWS_NOT_READ)

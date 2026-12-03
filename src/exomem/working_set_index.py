@@ -293,54 +293,6 @@ def _unicode_tokens(text: str) -> tuple[str, ...]:
     return tuple(tokens)
 
 
-#: Section/tag names that structurally imply a semantic-unit category. The map
-#: is the shipped core category vocabulary plus its plural section spellings; it
-#: is a lookup, not an inference, so the same page always yields the same set.
-# Debt (category registry, out of scope for the kind-trait change): the shipped category spellings.
-_CATEGORY_BY_LABEL: Mapping[str, str] = {
-    "decision": "decision",
-    "decisions": "decision",
-    "fact": "fact",
-    "facts": "fact",
-    "finding": "finding",
-    "findings": "finding",
-    "insight": "insight",
-    "insights": "insight",
-    "constraint": "constraint",
-    "constraints": "constraint",
-    "requirement": "requirement",
-    "requirements": "requirement",
-    "assumption": "assumption",
-    "assumptions": "assumption",
-    "risk": "risk",
-    "risks": "risk",
-    "problem": "problem",
-    "problems": "problem",
-    "question": "question",
-    "questions": "question",
-    "open question": "question",
-    "open questions": "question",
-    "action": "action",
-    "actions": "action",
-    "next steps": "action",
-    "technique": "technique",
-    "techniques": "technique",
-    "method": "technique",
-    "methods": "technique",
-    "preference": "preference",
-    "preferences": "preference",
-    "code": "code",
-    "design": "design",
-    "designs": "design",
-    "config": "config",
-    "configs": "config",
-    "configuration": "config",
-    "current state": "fact",
-    "status": "fact",
-    "summary": "fact",
-}
-
-
 def disabled() -> bool:
     """True when the kill switch forbids opening or creating the sidecar."""
     return os.environ.get(DISABLE_ENV, "").strip().casefold() in _TRUE
@@ -1006,39 +958,44 @@ def _signature(title: str, body: str, *, owner_path: str = "", extra: Iterable[s
 def _categories(
     sections: Iterable[str], tags: Iterable[str], *, semantic_registry: Any = None
 ) -> tuple[str, ...]:
-    """A section/tag label's category: the semantic-language registry first,
-    the built-in `_CATEGORY_BY_LABEL` map second.
+    """A section/tag label's category, from the semantic-language registry.
 
-    The product already owns this vocabulary, vault-overridably, in the
-    semantic-language registry's `category_aliases`; consulting it first
-    means a vault that heads its sections in another language earns
-    categories once its owner adds the aliases there, in the registry they
-    already use for semantic units. The registry's result is taken only
-    when its status names a genuine match (`core`, `alias`, `extension` or
-    `deprecated`) — never `unregistered`, `registry_invalid` or
-    `scope_violation`, each of which sets `resolved` to the raw label's own
-    key rather than to nothing, and would otherwise inject that key as a
-    fabricated "category" the moment a vault's own semantic-language
-    override happened to be broken. An excluded label falls through to the
-    built-in map rather than earning nothing, so a heading such as "Next
-    Steps" (which the shipped semantic-language registry does not itself
-    know) still maps to `action`. `semantic_registry` defaults to the
-    shipped registry with no vault override; the real build passes the
-    vault's own effective registry, loaded once per build.
+    The product owns this vocabulary, vault-overridably, in the registry's
+    categories and their aliases (the shipped ones are the `categories.yaml`
+    pack, whose `heading_labels` add heading-only spellings): a vault that
+    heads its sections in another language earns categories once its owner
+    adds the aliases there, in the registry they already use for semantic
+    units. A registry's result is taken only when its status names a genuine
+    match (`core`, `alias`, `extension` or `deprecated`) — never
+    `unregistered`, `registry_invalid` or `scope_violation`, each of which
+    sets `resolved` to the raw label's own key rather than to nothing, and
+    would otherwise inject that key as a fabricated "category" the moment a
+    vault's own semantic-language override happened to be broken. An
+    excluded label falls back to the shipped core registry, then to a core
+    `heading_labels` spelling, so a broken vault override costs no core
+    category. `semantic_registry` defaults to the shipped registry with no
+    vault override; the real build passes the vault's own effective
+    registry, loaded once per build.
     """
     from . import semantic_language_registry
 
-    registry = (
-        semantic_registry if semantic_registry is not None else semantic_language_registry.load_registry(None)
-    )
+    core = semantic_language_registry.core_registry()
+    registry = semantic_registry if semantic_registry is not None else core
     excluded_statuses = frozenset({"unregistered", "registry_invalid", "scope_violation"})
+
+    def matched(source: Any, label: str) -> str | None:
+        resolution = source.resolve_category(label)
+        if resolution.status in excluded_statuses:
+            return None
+        return resolution.resolved or None
+
     found: dict[str, None] = {}
     for label in (*sections, *tags):
-        resolution = registry.resolve_category(label)
-        if resolution.status not in excluded_statuses and resolution.resolved:
-            found.setdefault(resolution.resolved, None)
-            continue
-        category = _CATEGORY_BY_LABEL.get(normalize(label))
+        category = (
+            matched(registry, label)
+            or matched(core, label)
+            or semantic_language_registry.core_heading_category(label)
+        )
         if category is not None:
             found.setdefault(category, None)
     return tuple(sorted(found))

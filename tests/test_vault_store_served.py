@@ -633,7 +633,7 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
             replay = call(stored, "remember", **QUOKKA, **key, response_detail=detail)
             assert replay["replayed"] is True and read.page_exists(stored, replay["path"])
             assert "withheld" not in replay
-            assert replay["sync"] == {"state": "unavailable", "reason": "terminal_filter_failed"}
+            assert "sync" not in replay, "the leaf stored this save's advice; the replay marked it"
 
     assert invocations == ([True, True] if replay_cut else [True])
     assert filters == ([False, False] if replay_cut else [release_route == "open_timeout"])
@@ -1324,6 +1324,136 @@ def test_a_replay_with_the_worker_switch_off_never_reads_the_withheld_record(sto
     assert replay["replayed"] is True and replay["path"] == saved["path"]
     assert unreadable == replay
 
+
+def test_a_cut_save_replays_the_withheld_reason_when_advice_never_attached(stored, monkeypatch):
+    """The recorded reason survives a cut reply and an interrupted advice attachment."""
+    from test_collection_store_s1_gate import _until
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    keyed = {**QUOKKA, "slug": "cut-before-advice", "idempotency_key": "cut-before-advice"}
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        server = runtime._SERVERS[stored.resolve()]
+
+        def terminal_unavailable(_reply):
+            raise runtime.TerminalReadUnavailable("snapshot_open_timeout")
+
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_terminal", terminal_unavailable)
+            cut.setattr(
+                server.manager.idempotency, "_advance_completed_terminal", lambda *_args: None,
+            )
+            result = call(stored, "remember", **keyed)
+        assert result["committed"] is True
+        assert result["withheld"]["reason"] == "snapshot_open_timeout"
+
+        replay = call(stored, "remember", **keyed)
+
+    assert replay["replayed"] is True
+    assert replay["sync"] == {"state": "unavailable", "reason": "snapshot_open_timeout"}
+    assert store_rows(
+        stored, "SELECT path FROM store_pages WHERE path LIKE ?", "%/cut-before-advice.md",
+    ) == [(replay["path"],)]
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["switch-off", "switch-on"])
+def test_a_served_save_marks_where_its_leaf_returned(stored, monkeypatch, enabled):
+    """Defect that this guards: the worker path never marks the leaf's return, so the drill reads
+    every committed save on the S1 arm as missing its worker-side time (task 1.6)."""
+    from test_collection_store_s1_gate import _until
+
+    from exomem import call_spans, command_surface
+
+    worker_writes(monkeypatch, enabled)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    with store_thread(stored):
+        if enabled:
+            _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        request = command_surface.mcp_request_context("leaf-return", tool="remember")
+        with request as token:
+            try:
+                reply = call(stored, "remember", **QUOKKA)
+            finally:
+                call_spans.record_span_since(
+                    "command.write_after_leaf", "command.write_leaf_returned"
+                )
+                names = {span["name"] for span in call_spans.pop_call_spans(token)}
+
+    assert reply["path"]
+    assert "command.write_after_leaf" in names
+
+
+def test_a_save_on_the_s1_arm_with_the_corpus_cache_off_builds_as_before(stored, monkeypatch):
+    """Defect that this guards: with the corpus cache off no builder runs and no corpus is ever
+    resident, so the store thread's refusal answered every save `MUTATION_WARMING`."""
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    with store_thread(stored):
+        first = call(stored, "remember", **QUOKKA, slug="cache-off-first")
+        second = call(stored, "remember", **QUOKKA, slug="cache-off-second")
+
+    assert first["path"] and second["path"]
+
+
+def test_a_refusal_that_the_store_cannot_release_answers_a_retryable_busy(stored, monkeypatch):
+    """Defect that this guards: a save that did not commit, and whose refusal the store could not
+    release, answered a code with no retry status and no remediation, so a client could not tell
+    that the same save is safe to send again."""
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    real_invoke = writer_lease.LeaseManager.invoke
+
+    def refuse(manager, command, injected, *args, **kwargs):
+        if command.name == "remember":
+            raise OpError("SAVE_REFUSED", "the private title is taken",
+                          details={"committed": False})
+        return real_invoke(manager, command, injected, *args, **kwargs)
+
+    def store_closed(_work):
+        raise runtime.TerminalReadUnavailable("store_closed")
+
+    monkeypatch.setattr(writer_lease.LeaseManager, "invoke", refuse)
+    with store_thread(stored):
+        monkeypatch.setattr(runtime._SERVERS[stored.resolve()], "read_write_terminal", store_closed)
+        with pytest.raises(OpError) as refused:
+            call(stored, "remember", **QUOKKA)
+
+    public = refused.value.as_public_dict()
+    assert refused.value.code == "COLLECTION_STORE_BUSY"
+    assert refused.value.details["status"] == "retryable"
+    assert refused.value.details["committed"] is False
+    assert refused.value.remediation
+    assert "private title" not in json.dumps(public, default=str)
+
+
+def test_a_refusal_whose_filter_fails_answers_as_the_store_thread_path_does(stored, monkeypatch):
+    """Defect that this guards: a filter fault, which fails every retry the same way, answered a
+    retryable busy on the S1 arm, so a client kept retrying a save that no retry could answer."""
+    from exomem.governance import egress
+
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    real_invoke = writer_lease.LeaseManager.invoke
+
+    def refuse(manager, command, injected, *args, **kwargs):
+        if command.name == "remember":
+            raise OpError("SAVE_REFUSED", "the private title is taken",
+                          details={"committed": False})
+        return real_invoke(manager, command, injected, *args, **kwargs)
+
+    def filter_fails(*_args, **_kwargs):
+        raise RuntimeError("the terminal filter failed")
+
+    monkeypatch.setattr(writer_lease.LeaseManager, "invoke", refuse)
+    monkeypatch.setattr(egress, "postfilter_error", filter_fails)
+
+    def answer(enabled):
+        worker_writes(monkeypatch, enabled)
+        with store_thread(stored), pytest.raises(Exception) as failed:
+            call(stored, "remember", **QUOKKA)
+        return type(failed.value), getattr(failed.value, "code", None), str(failed.value)
+
+    assert answer(True) == answer(False)
 
 def test_a_keyed_store_records_replay_keeps_the_row_label_through_the_worker_filter(
     stored, monkeypatch
@@ -3303,3 +3433,64 @@ def test_an_http_upload_commits_on_the_store_thread(stored, upload_env, monkeypa
     assert arrived.json()["hash"] == hashlib.sha256(LABEL).hexdigest()
     assert posted.status_code == 201, posted.text
     assert posted.json()["hash"] == hashlib.sha256(LABEL + b" receipt").hexdigest()
+
+
+def test_a_restricted_save_succeeds_beside_a_summary_collection_it_cannot_see(
+    stored, tmp_path, monkeypatch
+):
+    """Defect: a restricted writer's save on a store vault failed with COLLECTION_NOT_FOUND once a
+    summary collection hidden from that writer existed. The save's corpus admission asked the
+    store for the summary page's subjects, and the store's refusal escaped instead of withholding
+    the page.
+    """
+    from granted_writer import grant_writer
+    from test_collection_store_writer import CID, manifest_path, manifest_text
+
+    from exomem import structured_collections as collections
+    from exomem.collection_store import capability
+    from exomem.collection_store.connection import CollectionStoreError
+    from exomem.vocabulary import instances
+
+    hidden = "55555555-5555-4555-8555-555555555555"
+    # The `vault` fixture releases only the migration; this release serves summary collections too.
+    monkeypatch.setattr(
+        capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1}
+    )
+    # The Fauna collection is withheld from the external audience.
+    govern(stored, "Knowledge Base/Records/Fauna/**")
+    principal = grant_writer(
+        stored, tmp_path, monkeypatch, protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+        writable_paths=["Notes/**"], capture_paths=["Knowledge Base/Notes"],
+        config_dir=tmp_path.parent,
+    )("external")
+    # The grant arms a boundary that assigns no registry instance, where the relation registry
+    # that a save reads refuses. The shipped registries stand in.
+    monkeypatch.setattr(instances, "configuration", lambda _root: None)
+    # A store vault keeps a new collection's rows in the store, as a summary.
+    text = (
+        manifest_text().replace(CID, hidden).replace("title: Work", "title: Fauna")
+        .replace(
+            "strategy: markdown-items\n  source: Items\n", "strategy: sqlite\n  source: Summary\n"
+        )
+    )
+    commands_by_name = {c.name: c for c in commands.product_commands_for("mcp")}
+    with store_thread(stored):
+        call(stored, "record_memory", action="create", why="a census",
+             manifest_path=manifest_path().replace("Work", "Fauna"), manifest_text=text)
+        with request_scope(principal):
+            reply = writer_lease.invoke_command(
+                commands_by_name["remember"], stored, title="Quokka census", status="draft",
+                summary="A census finding.",
+                content="## Observations\n\n- [finding] The quokka population grew.\n",
+            )
+            # The save withholds the summary from its writer; it does not release it.
+            refusals = (OpError, collections.CollectionError, CollectionStoreError)
+            with pytest.raises(refusals) as error:
+                writer_lease.invoke_command(
+                    commands_by_name["record_memory"], stored, action="query", collection=hidden
+                )
+
+    assert reply["path"].startswith(f"{NOTES}/")
+    assert read.owned_bytes(stored, reply["path"]) is not None
+    assert "Fauna" not in json.dumps(reply) and hidden not in json.dumps(reply)
+    assert error.value.code == "COLLECTION_NOT_FOUND"

@@ -53,11 +53,14 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import count
 from typing import Any, Protocol, TextIO
 from urllib.parse import urlsplit
 
@@ -75,6 +78,9 @@ MAX_PAGES = 100
 FILE_PAGE_SIZE = 10000
 # A listing that needs more pages than this is a failure, never a partial count: 2.5 million versions.
 MAX_FILE_PAGES = 250
+# Give the partitioned check ten minutes to finish and leave room for delivery.
+LOCK_LISTING_SECONDS = 10 * 60
+LOCK_PREFIX_PAGE_SIZE = 1000
 
 # The reason tokens are this script's own alert protocol with the receiver: a closed
 # set the script owns, not data that a customer or the vault defines.
@@ -205,6 +211,7 @@ class BackupLock:
     margin: the extender's own threshold absorbs its run window, so the watcher checks the margin itself."""
 
     margin_days: int
+    parallel_listing: bool = False
 
 
 @dataclass(frozen=True)
@@ -468,7 +475,10 @@ def _parse_deletions(value: Any, accounts: list[Account]) -> DeletionWatch:
 
 
 def _parse_backup_lock(value: Any, retention_days: int, path: str) -> BackupLock:
-    item = _exact_object(value, {"margin_days"}, path)
+    fields = {"margin_days"}
+    if isinstance(value, dict) and "parallel_listing" in value:
+        fields.add("parallel_listing")
+    item = _exact_object(value, fields, path)
     margin = item["margin_days"]
     if type(margin) is not int or margin < 1:
         raise ConfigError(f"{path}.margin_days: expected a whole number of days, one or more")
@@ -476,7 +486,10 @@ def _parse_backup_lock(value: Any, retention_days: int, path: str) -> BackupLock
     # (margin, plus a day, plus its run window) must stay below the retention (lock design D2).
     if margin + 1 >= retention_days:
         raise ConfigError(f"{path}.margin_days: must be less than the bucket's retention less one day")
-    return BackupLock(margin)
+    parallel_listing = item.get("parallel_listing", False)
+    if type(parallel_listing) is not bool:
+        raise ConfigError(f"{path}.parallel_listing: expected a boolean")
+    return BackupLock(margin, parallel_listing)
 
 
 def receiver_capability(url: str) -> str:
@@ -495,8 +508,16 @@ def parse_alert_url(raw: str) -> str:
 # --- B2 native API --------------------------------------------------------------
 
 
-def _open(opener: Opener, request: urllib.request.Request) -> bytes:
-    with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
+def _listing_time_left(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ApiError("file listing reached its deadline")
+    return remaining
+
+
+def _open(opener: Opener, request: urllib.request.Request, deadline: float | None) -> bytes:
+    timeout = TIMEOUT_SECONDS if deadline is None else min(TIMEOUT_SECONDS, _listing_time_left(deadline))
+    with opener.open(request, timeout=timeout) as response:
         body: bytes = response.read()
     return body
 
@@ -506,20 +527,22 @@ def _open(opener: Opener, request: urllib.request.Request) -> bytes:
 _TRANSPORT_ERRORS = (OSError, http.client.HTTPException)
 
 
-def _send(opener: Opener, request: urllib.request.Request) -> bytes:
+def _send(opener: Opener, request: urllib.request.Request, deadline: float | None = None) -> bytes:
     """Send once, and once more after a 5xx, a timeout or a network error."""
     try:
-        return _open(opener, request)
+        return _open(opener, request, deadline)
     except _TRANSPORT_ERRORS as exc:
         client_error = isinstance(exc, urllib.error.HTTPError) and exc.code < 500
         if client_error:
             raise
-    return _open(opener, request)
+    return _open(opener, request, deadline)
 
 
-def _call_json(opener: Opener, request: urllib.request.Request) -> dict[str, Any]:
+def _call_json(
+    opener: Opener, request: urllib.request.Request, deadline: float | None = None,
+) -> dict[str, Any]:
     try:
-        payload = json.loads(_send(opener, request))
+        payload = json.loads(_send(opener, request, deadline))
     except (*_TRANSPORT_ERRORS, ValueError) as exc:
         raise ApiError("request failed") from exc
     if not isinstance(payload, dict):
@@ -551,7 +574,7 @@ def authorize(opener: Opener, key_id: str, key: str) -> Session:
 
 
 def _api_post(
-    opener: Opener, session: Session, endpoint: str, body: dict[str, Any]
+    opener: Opener, session: Session, endpoint: str, body: dict[str, Any], *, deadline: float | None = None,
 ) -> dict[str, Any]:
     request = urllib.request.Request(
         f"{session.api_url}/b2api/{API_VERSION}/{endpoint}",
@@ -559,7 +582,7 @@ def _api_post(
         headers={"Authorization": session.token, "Content-Type": "application/json"},
         method="POST",
     )
-    return _call_json(opener, request)
+    return _call_json(opener, request, deadline)
 
 
 def list_keys(opener: Opener, session: Session) -> list[dict[str, Any]]:
@@ -597,17 +620,38 @@ def list_keys(opener: Opener, session: Session) -> list[dict[str, Any]]:
 _FILE_CURSORS = {"b2_list_file_versions": ("Name", "Id"), "b2_list_file_names": ("Name",)}
 
 
-def _iter_files(
-    opener: Opener, session: Session, endpoint: str, bucket_id: str, prefix: str | None = None
-) -> Iterator[dict[str, Any]]:
-    body: dict[str, Any] = {"bucketId": bucket_id, "maxFileCount": FILE_PAGE_SIZE}
+def _file_pages(
+    opener: Opener, session: Session, endpoint: str, bucket_id: str, prefix: str | None = None, *,
+    delimiter: str | None = None, page_size: int = FILE_PAGE_SIZE, page_limit: int | None = MAX_FILE_PAGES,
+    deadline: float | None = None,
+) -> Iterator[list[dict[str, Any]]]:
+    body: dict[str, Any] = {"bucketId": bucket_id, "maxFileCount": page_size}
     if prefix is not None:
         body["prefix"] = prefix
-    for _ in range(MAX_FILE_PAGES):
-        page = _api_post(opener, session, endpoint, body)
+    if delimiter is not None:
+        body["delimiter"] = delimiter
+    for _ in count() if page_limit is None else range(page_limit):
+        page = _api_post(opener, session, endpoint, body, deadline=deadline)
         entries = page.get("files")
         if not isinstance(entries, list):
             raise ApiError("unexpected file page")
+        yield entries
+        try:
+            cursor = {f"startFile{field}": page[f"nextFile{field}"] for field in _FILE_CURSORS[endpoint]}
+        except KeyError:
+            raise ApiError("missing file cursor") from None
+        if all(value is None for value in cursor.values()):
+            return
+        if not all(isinstance(value, str) and value for value in cursor.values()):
+            raise ApiError("unexpected file cursor")
+        if endpoint == "b2_list_file_names" and cursor["startFileName"] <= body.get("startFileName", ""):
+            raise ApiError("file name cursor did not advance")
+        body = {**body, **cursor}
+    raise ApiError("file listing did not end")
+
+
+def _file_entries(pages: Iterator[list[dict[str, Any]]]) -> Iterator[dict[str, Any]]:
+    for entries in pages:
         for entry in entries:
             if not (
                 isinstance(entry, dict)
@@ -617,16 +661,6 @@ def _iter_files(
             ):
                 raise ApiError("unexpected file entry")
             yield entry
-        try:
-            cursor = {f"startFile{field}": page[f"nextFile{field}"] for field in _FILE_CURSORS[endpoint]}
-        except KeyError:
-            raise ApiError("missing file cursor") from None
-        if all(value is None for value in cursor.values()):
-            return
-        if not all(isinstance(value, str) and value for value in cursor.values()):
-            raise ApiError("unexpected file cursor")
-        body = {**body, **cursor}
-    raise ApiError("file listing did not end")
 
 
 def iter_versions(
@@ -637,7 +671,7 @@ def iter_versions(
     A caller that stops at an ApiError has seen only part of the listing, and must treat the
     whole listing as failed.
     """
-    return _iter_files(opener, session, "b2_list_file_versions", bucket_id, prefix)
+    return _file_entries(_file_pages(opener, session, "b2_list_file_versions", bucket_id, prefix))
 
 
 def iter_current_files(
@@ -648,7 +682,34 @@ def iter_current_files(
     B2 returns the newest version of each name, and leaves out a name whose newest version is a hide
     marker and an unfinished large file. The same rule for a failed listing applies as for `iter_versions`.
     """
-    return _iter_files(opener, session, "b2_list_file_names", bucket_id, prefix)
+    return _file_entries(_file_pages(opener, session, "b2_list_file_names", bucket_id, prefix))
+
+
+def iter_partitioned_current_files(opener: Opener, session: Session, bucket_id: str) -> Iterator[dict[str, Any]]:
+    from keycustodian.storage.b2_prefix_listing import (
+        MAX_PREFIX_PAGES,
+        InvalidPartition,
+        parallel_current_pages,
+    )
+
+    deadline = time.monotonic() + LOCK_LISTING_SECONDS
+
+    def list_names(prefix: str, delimiter: str | None) -> Iterator[list[dict[str, Any]]]:
+        # The shared deadline bounds these listings, including unusually large prefixes.
+        return _file_pages(opener, session, "b2_list_file_names", bucket_id, prefix or None,
+                           delimiter=delimiter, page_size=LOCK_PREFIX_PAGE_SIZE, page_limit=None, deadline=deadline)
+
+    with ThreadPoolExecutor(max_workers=MAX_PREFIX_PAGES) as pool:
+        pages = parallel_current_pages(list_names, pool, MAX_PREFIX_PAGES)
+        try:
+            yield from _file_entries(pages)
+        except InvalidPartition as error:
+            raise ApiError("invalid file partition") from error
+        finally:
+            pages.close()
+    # A transport timeout is per socket operation. A late terminal page may still carry an
+    # alert, but even a valid terminal cursor cannot prove complete coverage by the deadline.
+    _listing_time_left(deadline)
 
 
 def _cell_of(name: str) -> str | None:
@@ -997,7 +1058,8 @@ def check_backup_lock(
         if not key_id or not key:
             raise ApiError("credential missing")
         session = authorize(opener, key_id, key)
-        for entry in iter_current_files(opener, session, watch.backup_bucket_id):
+        list_current = iter_partitioned_current_files if lock.parallel_listing else iter_current_files
+        for entry in list_current(opener, session, watch.backup_bucket_id):
             # An unfinished large file is an upload in progress with no lock to judge yet. B2's names
             # listing should leave it out; if it lists one, skip it so a running backup cannot flap UNKNOWN.
             if entry["action"] == START_ACTION:

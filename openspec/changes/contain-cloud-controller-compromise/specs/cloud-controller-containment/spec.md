@@ -2,9 +2,9 @@
 
 ### Requirement: A cell accepts a request only with a valid gateway proof
 
-A Cloud cell SHALL accept a request on its service port only when the request carries a valid gateway proof for that request's purpose and for the cell's own cell ID. The cell SHALL verify the proof against the pinned gateway verifying key.
+A Cloud cell SHALL require a gateway proof on `/mcp`, `/upload` and `/download`. It SHALL verify the proof against the pinned gateway key and match the request's purpose and the cell's own ID. Service-port health probes and cell discovery SHALL remain credential-free.
 
-No component SHALL hold a key that derives a static credential that a cell accepts for a request. The cell's health-only port SHALL stay unauthenticated, and it SHALL serve only the readiness answer.
+No component SHALL hold a key that derives a static credential that a cell accepts for a request. The health-only port SHALL stay unauthenticated and serve only readiness.
 
 #### Scenario: A request with a bearer and no proof
 

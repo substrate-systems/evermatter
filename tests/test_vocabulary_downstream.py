@@ -596,6 +596,7 @@ def test_a_registered_relation_the_candidate_does_not_offer_refuses_without_a_vo
                         "description": "A venue hosts a recurring event.",
                         "direction": "directed",
                         "origins": ["markdown_relation", "semantic_relation"],
+                        "endpoints": {"subject": ["entity:person"], "object": ["entity:person"]},
                     }
                 },
             },
@@ -609,7 +610,8 @@ def test_a_registered_relation_the_candidate_does_not_offer_refuses_without_a_vo
         if item["from"] == source and item["to"] == target
     )
 
-    # The registered relation declares no endpoints, so the candidate does not offer it.
+    # The registered relation joins two people, and the candidate joins two notes, so it does not offer it.
+    assert "venue.hosts" not in {option["key"] for option in candidate["options"]}
     with library_scope(), pytest.raises(OpError, match="VOCABULARY_APPLICATION_INVALID"):
         commands.op_connect_memory(
             tmp_path,

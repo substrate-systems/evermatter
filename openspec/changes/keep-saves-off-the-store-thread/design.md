@@ -96,7 +96,7 @@ The inputs of the contract verdict are a separate check. The S1 stamp keeps the 
   - the walk of the files that the store does not own cannot be trusted, or such a file cannot be read safely.
 
   A change to a file that the store does not own is not among them. A save that needs the context on the store thread keeps getting retryable `MUTATION_WARMING`, and each refusal and each failed advance wakes the builder again. The 1% bar on `MUTATION_WARMING` answers in task 1.6 counts these refusals outside the overlay change window. Inside that window, the bar on the window's length covers them. At the designed rate of 2.4 saves per second, a round that re-reads 64 pages ends long before 64 more pages change (inferred). The bound on rounds is therefore a bound on wasted work, not the expected path.
-- **Refusal on the store thread.** S1 will make `_build_corpus_context_with_census` and the census-walk reconcile raise `MUTATION_WARMING` (retryable, `committed: false`) when `on_store_thread(root)` is true, and wake the builder. `hosted-mutation-safety` already gives a write on the store thread the immediate warm-up refusal, because that thread never parks. A refusal ships in S1, not a counter, because a counter lets the O(N) step run.
+- **Refusal on the store thread.** S1 will make `_build_corpus_context_with_census` and the census-walk reconcile raise `MUTATION_WARMING` (retryable, `committed: false`) when `on_store_thread(root)` is true, and wake the builder. `hosted-mutation-safety` already gives a write on the store thread the immediate warm-up refusal, because that thread never parks. A refusal ships in S1, not a counter, because a counter lets the O(N) step run. With the corpus cache off (`EXOMEM_DISABLE_CORPUS_CACHE`) no context is resident and no builder runs, so the refusal does not apply and the store thread builds as before. Otherwise every save would be refused.
 - **The first save does not own a build.** A save asks the builder and never runs a cold build on its own thread. After S2 a keyed save joins the builder's build for at most W, then answers `MUTATION_WARMING` with its input kept. An unkeyed save answers at once, as `hosted-mutation-safety` already requires. The canonical requirement "Keyed Writes Wait Out Warm-Up Within Their Request" stays as it is. A change of it would add a requirement body over 500 characters.
 - **Existing bounds still apply.** The join also obeys the parked-worker cap of a busy boundary. The 2.0 s join bound of `bound-corpus-context-flight-join` is on main (`_CORPUS_CONTEXT_JOIN_TIMEOUT_SECONDS`). The smallest bound wins.
 - **Misses on registry, overlay and policy inputs.** Partly open: why the misses that the diagnosis saw fire (`config_changed` and `registry_not_live`). A change of such an input is a rebuild by design. The labels were wrong for a store-mode vault, and S1 names its misses by the proof that failed. Whether each observed miss follows such a change is not shown (task 2.12, "Evidence: the corpus cache misses"). With the refusal in place each miss is a retry that an agent sees, so the cause matters.
@@ -144,7 +144,7 @@ So the worker runs the filter, the receipt and the advice inside one served snap
 - A withheld mark with a reason, in the reply and in the stored outcome. The mark takes the shape of the `sync: unavailable` mark below. The stored outcome lives in the `IdempotencyStore` under the state directory (`writer_lease.py`), not in the collection store, so the mark is recorded there in all three cut cases.
 - Never a page path.
 
-It never answers busy with `committed: false`, because an unkeyed retry would then duplicate the save. A replay after a cut reply re-runs the filter on the stored result. It returns the filtered result when the filter now runs, and the cut reply with its mark again when it still cannot. Its advice is `sync: unavailable` with the withheld reason, unless advice was attached to the stored outcome since. It never returns the omission as the whole reply. These three cases are the only exception to "the reply's content does not change". A cut reply is a defect at the designed load, so task 1.6 gives its share a bar. Task 2.8 tests each case.
+It never answers busy with `committed: false`, because an unkeyed retry would then duplicate the save. A save that did not commit, and whose refusal the store cannot release (a rollback disabled the store, the store is closed, or the queued read missed its deadline), answers the store's retryable `COLLECTION_STORE_BUSY` ("Retry shortly.") with the request id and the withheld mark, never the refusal's own text. A retry of it is safe. When the filter itself fails on such a refusal, the save answers what the store-thread path answers: the filter's own failure. A retry would fail the same way, so it is not marked retryable. A replay after a cut reply re-runs the filter on the stored result. It returns the filtered result when the filter now runs, and the cut reply with its mark again when it still cannot. Its advice is `sync: unavailable` with the withheld reason, unless advice was attached to the stored outcome since. Until task 2.10 moves it to the worker, the advice runs in the leaf and is stored with the outcome before the filter runs, so a replay returns that advice and adds no mark. Task 2.10 reads the withheld record to mark a replay whose stored outcome lacks the advice. It never returns the omission as the whole reply. These three cases are the only exception to "the reply's content does not change". A cut reply is a defect at the designed load, so task 1.6 gives its share a bar. Task 2.8 tests each case.
 
 **Advice that still cannot run is marked, never dropped.** If the queued advice is refused too (the store closes, or the handoff outlasts the deadline), the reply carries `sync: unavailable` with a reason, in the shape of `vocabulary_delivery._sync`, which marks an unreadable projection the same way. The stored outcome carries the same mark. A replay then never presents the omission as the whole advice. Empty advice means "nothing to say", never "could not run".
 
@@ -401,74 +401,26 @@ Off, a save runs as before the change:
 - no background builder starts or wakes, and a corpus build or reconcile on the store thread is allowed;
 - a reader whose store-hit misses does not advance the context;
 - a borrowed corpus reports the store revision from its census, as on main;
-- a replay reads no withheld-reply record, so a failed read of that record cannot turn its reply into `sync: unavailable`;
+- no reply is cut, so no withheld-reply record is written;
 - the corpus miss labels are those from before the change.
 
-On, every S1 behaviour runs: the reply built on the worker, the corpus key on the audit log, the commit hook's and the reader's advance by the log, the builder, the refusal on the store thread, the withheld-reply record and its read on a committed replay, the revision of a borrowed corpus from the store's snapshot, and the store-mode miss labels.
+On, every S1 behaviour runs: the reply built on the worker, the corpus key on the audit log, the commit hook's and the reader's advance by the log, the builder, the refusal on the store thread, the withheld-reply record of a cut reply, the revision of a borrowed corpus from the store's snapshot, and the store-mode miss labels.
 
 Not switched, each because it does not change what the off arm does:
 
-- The idempotency store creates the `terminal_withheld` table and its index when it opens (`CREATE ... IF NOT EXISTS`). The off arm never reads or writes it. One schema for both arms lets a process on either arm open a state directory that the other arm wrote.
-- A `COLLECTION_STORE_BUSY` refusal carries a `store_admission` detail that names its cause. The code, the message and the retry hint are unchanged, and the detail is one added key.
+- The idempotency store creates the `terminal_withheld` table and its index when it opens (`CREATE ... IF NOT EXISTS`). The off arm never writes it, and no code on either arm reads it until task 2.10 lands. One schema for both arms lets a process on either arm open a state directory that the other arm wrote.
+- A `COLLECTION_STORE_BUSY` refusal carries its admission cause as an attribute of the error (`store_admission`), which the terminal read's fallback reads. Its public code, message, retry hint and details are unchanged.
 - `StoreIdentity` carries the store revision beside its entries. On the off arm the entries already hold the revision, so the added comparison decides nothing new.
 - `Routed.store_mode_write`, the `keep_store` parameter of `_attempt_store_write`, the `optional` parameter of `_schedule_resolver_warm`, `StoreServer.read_write_terminal` and the `terminal` execution mode: their defaults keep the off arm's path, and only S1 code passes another value or calls them.
-- `project_terminal` reads a withheld-advice mark that only S1 code sets.
 - `is_canonical_terminal` and the renamed census helpers are refactors with the off arm's results unchanged.
 
-Tests on the off arm: `test_the_corpus_a_commit_advances_equals_a_build_from_nothing[...-switch-off]`, `test_a_commit_that_this_process_never_saw_is_not_served_stale[switch-off]` and `test_a_replay_with_the_worker_switch_off_never_reads_the_withheld_record`.
-
-## Evidence: advice after the commit (tasks 2.9 to 2.11)
-
-**Mechanism.** Behind the switch, the request worker opens a collector (`write_advice.py`) before it sends the leaf to the store thread. The store thread runs the leaf in a copy of the worker's context, so a commit there finds the collector. The commit (`semantic_writes.commit_existing`, the creation commit and `op_preserve`) registers its advice and leaves a slot in its result. The terminal's vocabulary advice and the resolver warm register the same way. After the leaf returns, the worker runs the advice in four steps:
-
-1. Writes of review state that need no snapshot, on the worker.
-2. The reads and release decisions, in a served snapshot bound as the writer, with the store-thread fallback of the filter.
-3. The writes that need the answer of step 2, on the worker.
-4. The due-state count, inside the snapshot that releases the reply.
-
-A batch scope and a Source capture keep their advice in the leaf, because their terminals depend on it.
-
-**Where the outcome record lives (2.10).** The idempotent outcome lives in the `IdempotencyStore` under the state directory, not in the collection store. The leaf stores the outcome with a mark that its advice is not attached. Before the reply leaves, the worker replaces that row with the outcome and its advice in one update by key (`_advance_completed_terminal`). No store-thread unit is needed. A crash between the two keeps the mark, so a replay answers `sync: unavailable` with the reason `advice_not_attached`.
-
-**Records routing (2.9).** Routing runs in the served snapshot, after the commit. It reads the saved page and decides release through the bound writer, as the store-thread path does. It reads the maintained claims projection (`routing_targets(projected=True)`), as the leaf did.
-
-**Advice that cannot run (2.10).** When neither a snapshot nor the store-thread fallback runs step 2, the reply and the stored outcome carry `sync: unavailable` with the reason, and a replay returns it. Step 1 still runs: `promotions.record_page_write`, the capture-sweep ledger record, and the vocabulary notice with its `take_advisory`. The due-state delta still runs in step 3.
-
-**Degraded path, accepted: two writes need the answer of step 2.** The observation delta takes the routing answer as input. Without it, a delta would either remove the page's observation or record a guess. The worker therefore skips it only when step 2 did not run. The entry heals at the page's next save or at `due_state.reconcile`. The carrier notice is reserved only when the carrier read ran. Without that read there is no notice to reserve.
-
-**Due-state count (2.10).** The delta runs on the worker, outside the snapshot. The count (`affected_block_for_write`) runs in the snapshot that releases the reply, inside its `due_state_advisory` boundary, under the caller's principal. It counts only the saved page's items (`affected_paths`), so a page hidden from the caller cannot enter it.
-
-**Relation context (2.10).** The leaf keeps `_relation_advisory_context`, the vault and the relation registry hash of the committed state, on both paths. The terminal builds the `relation_advisory` block from it when the worker projects the reply, inside the reply's snapshot.
-
-**The vocabulary carrier (2.11).** The carrier probes each hold once with no wait, and never waits. The tag notice keeps the shared optional deadline of `after_commit`.
-
-**The resolver warm (2.11).** The warm runs on the worker after the commit. Only an edit of an existing page warms. In store mode no watcher seeds the freshness registry, so the preflight records no freshness and the warm does not run, before or after this change. The test holds the freshness steady to prove where the warm runs when it does.
-
-**A cut reply with a result reference (2.8): not testable in store mode.** A store-mode page save commits through `vault_store.batch.commit_batch`. It returns before the fast-acknowledgement seam (`prepare_active_derived_batch` in `vault.py`), so no store-mode save issues a result reference. A cut store-mode reply therefore never carries one.
-
-**Cost of the new path, per save that defers advice.**
-
-- One more served snapshot open, or one store-thread turn when none opens.
-- One walk of the leaf result to fill the slots, bounded by the size of the result.
-- One update by key of the outcome row.
-- The reads are the queries that the leaf ran before, moved off the store thread. No per-item query is added.
-
-**Tests** (`tests/test_vault_store_served.py`):
-
-- `test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives`, for the owner and a restricted caller;
-- `test_a_worker_evidence_save_routes_after_the_commit_in_the_writers_snapshot`, for the routing of an Evidence save;
-- `test_a_worker_save_whose_advice_cannot_run_says_so_and_keeps_its_review_state`;
-- `test_a_worker_save_reserves_its_carrier_notice_while_the_store_thread_is_busy`;
-- `test_a_worker_edit_warms_the_resolver_off_the_store_thread`;
-- `test_a_served_save_queues_its_filter_when_the_writer_cannot_lend_a_snapshot`, for the reply and the advice in each of the four cases.
+Tests on the off arm: `test_the_corpus_a_commit_advances_equals_a_build_from_nothing[...-switch-off]`, `test_a_commit_that_this_process_never_saw_is_not_served_stale[switch-off]`, `test_a_served_save_marks_where_its_leaf_returned[switch-off]` and `test_a_refusal_whose_filter_fails_answers_as_the_store_thread_path_does`, which compares the two arms.
 
 ## Known gaps
 
 **A restore of the same store under a running process.** A copy of the store file restored from a backup keeps the store's `store_id` and `instance_id`, and so its lineage. Its audit log ends before the point of a corpus that a running process holds. Until the log passes that point, the advance finds the point past the log's end and the builder rebuilds. But commits that no hook or reader of the process sees, such as those of another writer, can carry the restored log past that point first. The process then reads only the rows after its point, and keeps the pages that the restore took back. This needs a file-level restore under a running service and such commits, so the risk is narrow. A check of the row at C, one seek on the key, would close it. Not fixed here.
 
 **Old debt, not fixed here.** After a derivation slice is cut, the store thread serves its queued requests before the next slice (`_derive_owed` in `collection_store/runtime.py`). A whole-leaf save served then can read `graph_unit_links` that lag the current commit. S1 does not change this. The pin rule of S2 avoids it for a split save.
-
-**Found while proving 2.10, not fixed here.** A restricted writer's save on a store vault fails with `COLLECTION_NOT_FOUND` once a summary collection hidden from that writer exists. It fails with the switch off as well. The connector boundary's membership check (`_membership_sets`) asks `projection_subjects` about the summary page. `summary_release` then refuses instead of answering "not admitted", and the refusal is not one that the check absorbs. The tests of 2.10 hide an items collection instead.
 
 ## Open questions
 
@@ -477,6 +429,6 @@ A batch scope and a Source capture keep their advice in the leaf, because their 
 **Open for evidence, not for the operator:**
 
 - Answered for the corpus context: the audit-log key is sound (task 2.1, "Evidence: the soundness check"). Open: the inputs of the contract verdict, which S2's stamp needs (tasks 2.1 and 3.6).
-- Answered: where the outcome record lives, and that the advice attach needs no store-thread unit (task 2.10, "Evidence: advice after the commit"). The commit unit of S2 also needs it (task 3.5).
+- Where the outcome record lives, and whether the advice attach is one short store-thread unit (task 2.10). The commit unit of S2 also needs it (task 3.5).
 - Why the `config_changed` and `registry_not_live` corpus-cache misses that the diagnosis saw fire. The labels are fixed on the S1 arm; the cause is not found (task 2.12).
 - Whether S2 runs, by the rule in D7 (task 2.15).

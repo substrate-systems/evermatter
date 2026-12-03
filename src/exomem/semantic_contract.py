@@ -38,6 +38,7 @@ from . import (
     memory_schema,
     metrics,
     note_types,
+    page_fields,
     relation_endpoints,
     relation_registry,
     request_budget,
@@ -4095,6 +4096,8 @@ def publish_store_corpus(vault_root: Path, *, wait: bool = False) -> bool:
     if not owns_flight:
         if not wait:
             return False
+        # Only a warm waits here (`warm_corpus_context` at startup, at standby promotion or on the
+        # link-index thread), never a request, so it joins the build's whole lifetime.
         with foreground_priority.awaiting_bulk():
             flight.done.wait()
         return _store_resident_entry(root, key, registry, language) is not None
@@ -4811,7 +4814,11 @@ def warm_corpus_context(vault_root: Path) -> None:
     root = Path(vault_root)
     from .collection_store import runtime
 
-    if runtime.worker_writes_enabled() and _store_census_owns(root) is not None:
+    if (
+        runtime.worker_writes_enabled()
+        and corpus_context_cache_enabled()
+        and _store_census_owns(root) is not None
+    ):
         if publish_store_corpus(root, wait=True):
             return
         raise _store_corpus_warming(root)
@@ -5142,7 +5149,12 @@ def _build_corpus_context_with_census(
     language = language_registry or semantic_language_registry.core_registry()
     from .collection_store import runtime
 
-    forbid_store_build = runtime.worker_writes_enabled() and runtime.on_store_thread(root)
+    # With the cache off nothing is ever resident and no builder runs, so the build stays here.
+    forbid_store_build = (
+        runtime.worker_writes_enabled()
+        and corpus_context_cache_enabled()
+        and runtime.on_store_thread(root)
+    )
 
     census: tuple | None = None
     cache_key: tuple[str, str] | None = None
@@ -7632,7 +7644,7 @@ def _disposition_finding(
             ("Add a qualifying typed relation. " + relation_review_stable_id_remediation())
             if existing and page.identity_kind == "path"
             else (
-                f"Link a related page (even with {relation_registry.link_relation_key()}), or "
+                "Link a related page with a typed relation or a prose link in the body, or "
                 "re-issue the same "
                 f"{'edit' if existing else 'creation'} with "
                 f"{decision_arguments}."
@@ -7659,7 +7671,7 @@ _RELATION_QUALITY_ADVISORIES = MappingProxyType({
         "no qualifying specific relation names the relationship",
         "Optional. Review the source and registered vocabulary with "
         "`{inspect}`. Author a specific relation "
-        "only when supported; a plain link or no edge remains valid. "
+        "only when supported; a prose link or no edge remains valid. "
         "Never author an edge merely to clear this warning.",
     ),
     "RELATION_AUTHORED_ALL_GENERIC": (
@@ -7667,8 +7679,8 @@ _RELATION_QUALITY_ADVISORIES = MappingProxyType({
         "generic associations; incoming specific relations may still qualify",
         "Optional. Review the source and registered vocabulary with "
         "`{inspect}`. Use governed authorship "
-        "for a supported specific relation; where none fits, propose a relation, write a "
-        "plain link or leave no edge, because a write cannot add a generic relation. "
+        "for a supported specific relation; where none fits, propose a relation, keep the "
+        "link in prose or leave no edge, because a write cannot add a generic relation. "
         "Never author an edge merely to clear this warning.",
     ),
 })
@@ -7811,7 +7823,8 @@ def _self_mark_findings(
     refuses only the write that sets the mark: a mark that two pages already carry is reported by the
     `owner_page` state, and it blocks no unrelated edit of either page.
     """
-    from . import page_fields
+    if page_fields.SHIPPED_IDENTITY_FIELDS.isdisjoint(page.frontmatter):
+        return []
 
     findings: list[ContractFinding] = []
     for name in sorted(page_fields.identity_fields(corpus.vault_root)):

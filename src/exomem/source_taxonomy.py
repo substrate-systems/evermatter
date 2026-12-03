@@ -101,7 +101,6 @@ SOURCES_ROOT = "Sources"
 #: may claim the folder, because recent-context detection of a recap is a pure
 #: path test (`working_set._recent_reason_for`) that must never need a read.
 EPISODE_KIND = "episode"
-EPISODE_PATH_LABEL = "Episodes"
 
 _REGISTRY_FILENAME = "source-taxonomy.yaml"
 _KIND_SECTION = "source_kinds"
@@ -187,6 +186,12 @@ class Definition:
     replaced_by: str | None = None
     builtin: bool = False
     requires_url: bool = False
+    #: Pack-only (kinds): only the server files this kind, so its `path_label` folder is its alone
+    #: and no capture, move or reclassification enters or leaves it.
+    reserved_path: bool = False
+    #: Pack-only (kinds): pages of this kind are the agent's own working record, not captured
+    #: material.
+    working_context: bool = False
     #: Sensitivity class keys (kinds only) that a Source or Evidence capture of this kind takes when
     #: it declares none. A vault declares them; the shipped kinds declare none. A capture applies
     #: only the keys that the `sensitivity-classes` registry holds, and skips the rest.
@@ -239,10 +244,16 @@ class Resolution:
     selected_spec: vocabulary_registry.RegistrySpec | None = field(
         default=None, compare=False, repr=False
     )
+    #: The deprecated key a writer skipped to reach this resolution, for the finding it reports.
+    deprecated_from: str | None = field(default=None, compare=False)
 
     @property
     def requires_url(self) -> bool:
         return bool(self.definition and self.definition.requires_url)
+
+    @property
+    def reserved_path(self) -> bool:
+        return bool(self.definition and self.definition.reserved_path)
 
     @property
     def sensitivity(self) -> tuple[str, ...]:
@@ -282,6 +293,8 @@ def _pack_definitions(name: str) -> tuple[Definition, ...]:
             status=entry.status,
             builtin=True,
             requires_url=bool(entry.attributes.get("requires_url", False)),
+            reserved_path=bool(entry.attributes.get("reserved_path", False)),
+            working_context=bool(entry.attributes.get("working_context", False)),
             parent=entry.parent,
         )
         for entry in vocabulary_registry.pack_entries(name)
@@ -296,6 +309,27 @@ def builtin_kinds() -> Mapping[str, Definition]:
 @lru_cache(maxsize=1)
 def builtin_domains() -> Mapping[str, Definition]:
     return MappingProxyType({item.key: item for item in _pack_definitions("domains.yaml")})
+
+
+def reserved_path_kinds() -> frozenset[str]:
+    """The keys of the shipped kinds with `reserved_path`: only the server files them."""
+    return frozenset(item.key for item in builtin_kinds().values() if item.reserved_path)
+
+
+def reserved_path_labels() -> frozenset[str]:
+    """The casefolded `Sources/` folder names that shipped kinds with `reserved_path` own."""
+    return frozenset(
+        item.path_label.casefold() for item in builtin_kinds().values() if item.reserved_path
+    )
+
+
+def working_context_path_labels() -> frozenset[str]:
+    """The `Sources/` folder names of the shipped kinds whose pages are working context."""
+    return frozenset(item.path_label for item in builtin_kinds().values() if item.working_context)
+
+
+#: The folder of the kind a conversation recap is filed under (`EPISODE_KIND`), from its pack entry.
+EPISODE_PATH_LABEL = builtin_kinds()[EPISODE_KIND].path_label
 
 
 def _alias_table(definitions: Iterable[Definition]) -> dict[str, str]:
@@ -458,6 +492,46 @@ class SourceTaxonomy:
                     selected_spec=self.selected_spec,
                 )
         return resolution
+
+    def resolve_kind_for_write(self, raw: object) -> Resolution:
+        """`resolve_kind` for a writer: it never files a source under a deprecated kind."""
+        return self._for_write(self.resolve_kind(raw), self.kinds, self.kind_aliases)
+
+    def resolve_domain_for_write(self, raw: object) -> Resolution:
+        """`resolve_domain` for a writer: it never files a source under a deprecated domain."""
+        return self._for_write(self.resolve_domain(raw), self.domains, self.domain_aliases)
+
+    def _for_write(
+        self,
+        resolution: Resolution,
+        definitions: Mapping[str, Definition],
+        aliases: Mapping[str, str],
+    ) -> Resolution:
+        """A writer takes a deprecated key's active replacement, or records the value as
+        unregistered when the key has none. Readers keep resolving the deprecated key, because
+        pages still carry it.
+
+        An unregistered value keeps the key's stored label, folder and attributes, so a new
+        capture lands beside the pages that already carry the key.
+        """
+        if resolution.status != "deprecated":
+            return resolution
+        seen = {resolution.key}
+        current = resolution
+        while current.status == "deprecated":
+            target = current.replaced_by
+            if target is not None:
+                target = aliases.get(target, target)
+            if target is None or target in seen or target not in definitions:
+                return replace(
+                    resolution,
+                    status="unregistered",
+                    replaced_by=None,
+                    deprecated_from=resolution.key,
+                )
+            seen.add(target)
+            current = self._resolve(resolution.axis, target, definitions, aliases)
+        return replace(current, raw=resolution.raw, deprecated_from=resolution.key)
 
     def domain_ancestors(self, key: str) -> tuple[str, ...]:
         """The domains above `key`, nearest first. The one resolver for a domain's parent chain.
@@ -727,13 +801,23 @@ def _definition_from_entry(
         path_label = existing.path_label
     else:
         path_label = derive_path_label(key)
-    if axis == "source_kind" and (key == EPISODE_KIND) != (
-        path_label.casefold() == EPISODE_PATH_LABEL.casefold()
-    ):
-        raise TaxonomyError(
-            f"{axis} {key!r} cannot use path_label {path_label!r}: "
-            f"Sources/{EPISODE_PATH_LABEL}/ is reserved for the {EPISODE_KIND!r} kind"
+    if axis == "source_kind":
+        reserved_owner = next(
+            (
+                item.key
+                for item in builtin_kinds().values()
+                if item.reserved_path and item.path_label.casefold() == path_label.casefold()
+            ),
+            None,
         )
+        shipped = builtin_kinds().get(key)
+        shipped_reserved = bool(shipped and shipped.reserved_path)
+        if reserved_owner != key and (reserved_owner is not None or shipped_reserved):
+            owner = builtin_kinds()[reserved_owner or key]
+            raise TaxonomyError(
+                f"{axis} {key!r} cannot use path_label {path_label!r}: "
+                f"Sources/{owner.path_label}/ is reserved for the {owner.key!r} kind"
+            )
     status = str(entry.get("status") or "active").strip().casefold()
     if status not in _STATUSES:
         findings.append(f"{axis} {key!r} has unknown status {status!r}; using active")
@@ -774,6 +858,8 @@ def _definition_from_entry(
         else (existing.replaced_by if existing else None),
         builtin=bool(existing.builtin) if existing else False,
         requires_url=bool(requires_url),
+        reserved_path=bool(existing.reserved_path) if existing else False,
+        working_context=bool(existing.working_context) if existing else False,
         sensitivity=sensitivity,
         parent=parent,
     )
@@ -879,6 +965,27 @@ class TaxonomyPlan:
         from .vocabulary import contract as vocabulary_contract
 
         return vocabulary_contract.first_use_lines(self.added(), self.version)
+
+    def record_promotions(self, root: Path) -> None:
+        """Record the keys this plan registered, as a registry save does. Call it once the
+        plan's writes have committed."""
+        if not self.writes or self.version is None or self.selected_spec is None:
+            return
+        from . import promotions
+
+        rendered = self.writes[0].content
+        for axis in dict.fromkeys(item.axis for item in self.introductions):
+            spec = _spec_for_axis(axis)
+            # The two axes share one file; the selected binding decides where it lives.
+            spec = replace(
+                spec,
+                instance_id=self.selected_spec.instance_id,
+                binding_revision=self.selected_spec.binding_revision,
+                overlay=self.selected_spec.overlay,
+                stem=self.selected_spec.stem,
+            )
+            added = tuple(item.key for item in self.introductions if item.axis == axis)
+            promotions.record_registry(root, spec, added, rendered, version=self.version)
 
 
 _BOOTSTRAP_HEADER = f"""\
@@ -1179,6 +1286,10 @@ class _Adapter:
             attributes: dict[str, Any] = {"path_label": definition.path_label}
             if definition.requires_url:
                 attributes["requires_url"] = True
+            if definition.reserved_path:
+                attributes["reserved_path"] = True
+            if definition.working_context:
+                attributes["working_context"] = True
             if definition.sensitivity:
                 attributes["sensitivity"] = list(definition.sensitivity)
             out[key] = vocabulary_registry.Entry(
@@ -1289,6 +1400,23 @@ def _domain_removal_usage(vault_root: Path, snapshot: vocabulary_registry.Snapsh
 _LABEL_FIELDS = frozenset(
     {"label", "description", "aliases", "status", "replaced_by", "attributes"}
 )
+
+def deprecation_warning(resolution: Resolution) -> str:
+    """The finding a writer reports when it skipped a deprecated key.
+
+    The skipped key is `Resolution.deprecated_from`.
+    """
+    axis = resolution.axis.upper()
+    if resolution.status == "unregistered":
+        return (
+            f"DEPRECATED_{axis}: {resolution.deprecated_from!r} is deprecated and has no "
+            "replacement; recorded as an unregistered value."
+        )
+    return (
+        f"DEPRECATED_{axis}: {resolution.deprecated_from!r} is deprecated; "
+        f"recorded as {resolution.key!r}."
+    )
+
 
 def _spec_for_axis(axis: str) -> vocabulary_registry.RegistrySpec:
     return KIND_SPEC if axis == "source_kind" else DOMAIN_SPEC
