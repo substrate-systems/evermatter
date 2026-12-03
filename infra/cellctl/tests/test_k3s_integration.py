@@ -4635,6 +4635,7 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         ResourceSettings,
         render_backup_job,
         render_catalogue_build_job,
+        render_clone_restore_job,
         render_export_job,
         render_import_job,
         render_namespace,
@@ -4658,6 +4659,8 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
         "--set-string", "operatorDeploy.minimumRelease=1.2.3",
         "--set", "cellOperations.enforcePodTemplates=true",
+        "--set", "cellStorage.local.enabled=true",
+        "--set", "cellStorage.local.reservations=false",
         "--set-json", f"cellOperations.proofPublicKeys={json.dumps([proof_key])}",
         "--set-json", f"cellOperations.grantPublicKeys={json.dumps([grant_key])}",
         "--set", "cellctl.cataloguePrewarm=true",
@@ -4694,6 +4697,8 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
                                backup_endpoint=endpoint, backup_bucket=bucket)
     restore = render_restore_job(spec, bucket_name=bucket, endpoint=endpoint, snapshot_id="a" * 64,
                                  backup_endpoint=endpoint, backup_bucket=bucket)
+    clone = hold_job_name("cell-clone", now.isoformat())
+    clone_restore = render_clone_restore_job(spec, snapshot_claim=clone, backup_endpoint=endpoint, backup_bucket=bucket)
     verification = dict(attempt_id="example", part=1, total=4, download_kib_per_second=100,
                         deadline_seconds=60, start_before=int(now.timestamp()) + 600, statefulset_uid="test-statefulset")
     import_item = ImportRow(str(uuid.uuid4()), cell_id, "adopt", 23, 1, "uploaded", now,
@@ -4701,7 +4706,7 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     export_item = ExportRow(str(uuid.uuid4()), cell_id, "requested", now,
                             archive_bytes=64, archive_sha256="a" * 64, archive_version_id="example-version")
     operations = [render_statefulset(spec), render_prepare_job(spec, node=k3s.name, image=image),
-                  render_catalogue_build_job(spec, deadline_seconds=60, node=k3s.name), backup, restore,
+                  render_catalogue_build_job(spec, deadline_seconds=60, node=k3s.name), backup, restore, clone_restore,
                   render_restic_verify_job(spec, bucket_name=bucket, endpoint=endpoint, **verification),
                   render_restic_verify_job(replace(spec, b2_key_id="older-key"), bucket_name="older-backups",
                                            endpoint="https://older-backup.example", **verification)]
@@ -4710,7 +4715,17 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     operations.extend(render_export_job(spec, export_item, phase, deadline_seconds=60, size=export_size(GIB),
                                         part_urls=["https://backup.example/export"])
                       for phase in (PAUSE, PACK, UPLOAD, VERIFY))
-    _wait_for_policies_to_type_check(k3s.name, "exomem-cellctl-scope", "exomem-cellctl-isolation")
+
+    def policy_settled():
+        policy = json.loads(_kubectl(k3s.name, ["get", "validatingadmissionpolicy",
+                                              "exomem-cellctl-scope", "-o=json"]).stdout)
+        status = policy.get("status", {})
+        if status.get("observedGeneration") != policy["metadata"]["generation"] or "typeChecking" not in status:
+            return False
+        assert not status.get("typeChecking", {}).get("expressionWarnings"), status
+        return dry_run(backup).returncode == 0
+
+    _wait_for(policy_settled, timeout=60, description="admission to accept the current closed backup template")
     for operation in operations:
         result = dry_run(operation)
         assert result.returncode == 0, (operation["metadata"]["name"], result.stderr)
@@ -4721,7 +4736,11 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         (lambda pod, c: c["securityContext"].update(readOnlyRootFilesystem=False), "runtime identity and security contexts"),
         (lambda pod, c: pod.update(dnsPolicy="Default"), "expected containers, cluster DNS"),
         (lambda pod, c: c["env"].append({"name": "UNDECLARED_SETTING", "value": "1"}), "declared environment"),
-        (lambda pod, c: pod["volumes"][0]["persistentVolumeClaim"].update(claimName="another-claim"), "own cell storage"),
+        (lambda pod, c: next(e for e in c["env"] if e["name"] == "RESTIC_REPOSITORY").update(
+            value=f"s3:https://older-backup.example/older-backups/cells/{cell_id}"),
+         "corresponding credentials"),
+        (lambda pod, c: next(v for v in pod["volumes"] if v["name"] == "data")["persistentVolumeClaim"].update(
+            claimName="another-claim"), "own cell storage"),
         (lambda pod, c: c["command"].append("--undeclared-option"), "declared arguments"),
     ):
         modified = copy.deepcopy(backup)

@@ -1058,9 +1058,11 @@ spec:
     # The locked and the older backup store remain during the per-cell migration. Both bind the namespace's cell ID.
     - name: backupRepositories
       expression: >-
-        [{{ printf "s3:%s/%s/cells/" .Values.cellData.endpoint .Values.cellData.backupBucketName | toJson }},
-         {{ printf "s3:%s/%s/cells/" .Values.cellctl.b2Endpoint .Values.cellctl.b2BucketName | toJson }}]
-          .map(prefix, prefix + variables.namespaceName.substring(9))
+        {'cell-object-store-key': {{ printf "s3:%s/%s/cells/" .Values.cellData.endpoint .Values.cellData.backupBucketName | toJson }},
+         'cell-credentials': {{ printf "s3:%s/%s/cells/" .Values.cellctl.b2Endpoint .Values.cellctl.b2BucketName | toJson }}}
+    - name: backupCredentialSecret
+      expression: >-
+        variables.servingContainer.env.filter(e, e.name == 'AWS_ACCESS_KEY_ID')[0].valueFrom.secretKeyRef.name
     - name: backupAnchors
       expression: >-
         {'EXOMEM_CLOUD_BACKUP_ENDPOINT': {{ .Values.cellData.endpoint | toJson }},
@@ -1417,12 +1419,13 @@ spec:
     - expression: >-
         !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
         !(variables.servingContainer.name in ['backup', 'restore', 'restic-verify']) ||
-        (variables.servingContainer.env.exists(e, e.name == 'RESTIC_REPOSITORY') &&
-        variables.servingContainer.env.all(e, e.name != 'RESTIC_REPOSITORY' ||
-          (!has(e.valueFrom) && (e.?value.orValue('') in variables.backupRepositories ||
-            (variables.servingContainer.name == 'restore' && '--from-clone' in variables.servingContainer.command &&
-              e.?value.orValue('') == '')))))
-      message: A cell backup, restore or verification may use only the configured repository of its own cell.
+        (variables.backupCredentialSecret in variables.backupRepositories &&
+          variables.servingContainer.env.all(e,
+            (e.name != 'AWS_SECRET_ACCESS_KEY' || e.valueFrom.secretKeyRef.name == variables.backupCredentialSecret) &&
+            (e.name != 'RESTIC_REPOSITORY' || (!has(e.valueFrom) &&
+              (variables.cloneRestore ? e.?value.orValue('') == '' :
+                e.value == variables.backupRepositories[variables.backupCredentialSecret] + variables.namespaceName.substring(9))))))
+      message: A cell backup, restore or verification must pair its own configured repository with the corresponding credentials.
     - expression: >-
         !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
         !(variables.servingContainer.name in ['backup', 'restore']) ||
@@ -1435,7 +1438,8 @@ spec:
         !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
         !(variables.servingContainer.name in ['backup', 'restore', 'restic-verify']) ||
         (variables.resticEnvironment.all(name, variables.servingContainer.env.exists(e, e.name == name)) &&
-          variables.servingContainer.env.size() <= variables.resticEnvironment.size() + variables.collectorEnvironment.size() &&
+          variables.servingContainer.env.size() == variables.resticEnvironment.size() +
+            (variables.usesBackupCollector ? variables.collectorEnvironment.size() : 0) &&
           (!variables.usesBackupCollector || variables.collectorEnvironment.all(name,
             variables.servingContainer.env.exists(e, e.name == name))) &&
           variables.servingContainer.env.all(e,
