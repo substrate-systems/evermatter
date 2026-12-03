@@ -259,10 +259,10 @@ exits 1.
    --offline` into a throwaway venv under the run's scratch directory, which the script then
    deletes. The venv needs disk for the launcher's packages. A failure here means the
    rollback would not work, so the run does not stop the unit.
-7. The vault backup is configured and a new backup run completes with no findings. The script
-   exports `EXOMEM_VAULT_PATH`, `EXOMEM_STATE_ROOT` and `EXOMEM_VAULT_BACKUP_CONFIG` from
-   `service.env` for it, under any of their names, and runs it with the active worker's
-   interpreter.
+7. A new vault backup completes with no findings. The script uses the active worker's
+   interpreter and reads `EXOMEM_VAULT_PATH` and `EXOMEM_STATE_ROOT` from `service.env`.
+   It also reads `EXOMEM_VAULT_BACKUP_CONFIG` there and falls back to the invoking
+   environment when the service setting is empty. The usual setting aliases apply.
 8. The quiet check: consecutive status reads over a bounded window show no active and no
    queued request. A request in flight keeps the window busy and the run stops.
 
@@ -914,6 +914,9 @@ recorded from the readiness contract's own fixed vocabulary and are
 observations only: no budget, wait or outcome depends on them. A failure before
 the old worker stopped carries neither, because there was no replacement to
 measure.
+
+If the handoff fails while stopping the worker or later, the handoff and
+pending transition record the failed step and exception class.
 
 `replacement_waiting` is a separate field from `handoff.waiting`, which keeps
 its own meaning: the component a *standby* was warming when it was discarded.

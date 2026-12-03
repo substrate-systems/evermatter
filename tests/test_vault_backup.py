@@ -24,6 +24,7 @@ import pytest
 from filelock import FileLock
 
 from exomem import (
+    backup_repository,
     preserve,
     private_state,
     reserved_paths,
@@ -330,6 +331,47 @@ def test_an_unusable_entry_is_reported_with_the_field_and_never_run(
     assert shown["state"] == "invalid_config" and shown["field"] == field
     with pytest.raises(vault_backup.ConfigError):
         vault_backup.run_now(vault)
+
+
+@pytest.mark.parametrize("prefix", ["", "local:"])
+def test_a_relative_repository_inside_the_vault_is_refused(vault: Path, configured, monkeypatch, prefix: str) -> None:
+    monkeypatch.chdir(vault.parent)
+    configured(repository=f"{prefix}{vault.name}/repository")
+
+    shown = vault_backup.status(vault)
+
+    assert (shown["state"], shown["field"]) == ("invalid_config", "repository")
+
+
+def test_local_backup_checks_the_clean_path_before_resolving_symlinks(vault: Path, configured, monkeypatch) -> None:
+    outside = vault.parent / "outside" / "child"
+    outside.mkdir(parents=True)
+    try:
+        (vault / "linked").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("directory symlinks are unavailable")
+    monkeypatch.chdir(vault.parent)
+    configured(repository=f"{vault.name}/linked/../repository")
+
+    shown = vault_backup.status(vault)
+
+    assert (shown["state"], shown["field"]) == ("invalid_config", "repository")
+
+
+def test_a_local_repository_can_name_the_external_working_directory(vault: Path, configured, monkeypatch) -> None:
+    monkeypatch.chdir(vault.parent)
+    configured(repository="local:")
+
+    assert vault_backup.status(vault)["state"] == "configured"
+
+
+def test_backup_settings_cannot_be_staged_inside_the_vault(vault: Path, configured) -> None:
+    configured()
+    source = Path(os.environ[vault_backup.CONFIG_ENV])
+    stage = vault / "checked-backup.json"
+
+    assert backup_repository.stage_config(source, vault, stage) == 1
+    assert not stage.exists()
 
 
 def test_a_second_flight_is_refused_while_one_runs(vault: Path, configured) -> None:
