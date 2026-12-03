@@ -5274,7 +5274,7 @@ def test_a_query_that_projects_links_answers_beside_a_held_store_thread(service,
             holder.result(timeout=5)
 
 
-def test_a_projected_link_page_fits_the_records_load_target(service):
+def test_one_linked_row_among_many_is_served_from_the_snapshot_with_its_links(service):
     """The ordinary snapshot can select one linked row without counting every row twice."""
     from test_query_engine_analytics import seed
     from test_records_reads_last_commit import with_spans
