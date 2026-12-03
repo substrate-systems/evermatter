@@ -1588,9 +1588,11 @@ def test_naming_the_compact_kind_with_a_date_on_a_rich_unit_does_not_offer_to_co
 def test_a_revisit_date_add_with_relations_is_offered_only_the_rich_kind(
     tmp_path: Path,
 ) -> None:
-    """A compact unit's own revisit date condemns the save whatever its relations do, so it is refused first,
-    with the only exit that clears both: a rich kind. Advice to drop the date would lead straight into the
-    relations refusal for a relation that cannot move to a page field.
+    """A compact unit's own revisit date condemns the save whatever its relations do.
+
+    It is refused first, with the only exit that clears both refusals: a rich kind. Advice to drop
+    the date would lead straight into the relations refusal for a relation that cannot move to a
+    page field.
     """
     _write_source_page(tmp_path)
     page = _write_page(tmp_path)

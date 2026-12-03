@@ -641,8 +641,8 @@ def observe_memory(
             )
             if (sent_metadata and selected_kind in compact_kinds
                     and (base_unit is None or base_unit.form != "rich")):
-                # The call's own metadata condemns a compact unit whatever its relations do, so it is
-                # refused before the lift, as the busy reply refuses it from the arguments alone.
+                # The call's own metadata condemns a compact unit whatever its relations do, so it
+                # is refused before the lift, as the busy reply refuses it from the arguments alone.
                 raise _compact_metadata_refusal(
                     passed=sent_metadata,
                     kinds=_rich_kind_remediation(
@@ -2295,8 +2295,9 @@ def refusal_before_page(
     the arguments, so the caller refuses before it looks the page up. Only an add qualifies: an
     update keeps the unit's own kind and form, which only the page knows. Every refusal that
     `observe_memory` decides from the arguments before this one (category, tags, context, relations,
-    dates and date order) is left to it, so it still wins. A call that passes relations is left to
-    the page, which decides whether they refuse first. A refusal decided by the page (a missing
+    dates and date order) is left to it, so it still wins. A call that also passes relations gets
+    this refusal too, with only the rich-kind exit, because the metadata condemns the compact unit
+    whatever its relations do. A refusal decided by the page (a missing
     path, an unknown reference, a stale hash, the page's verdict vocabulary, relations the page
     cannot lift) comes after this one.
 
