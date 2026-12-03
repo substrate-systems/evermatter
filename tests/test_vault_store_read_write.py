@@ -498,10 +498,11 @@ def test_a_page_committed_but_not_yet_projected_is_listed_among_its_folders_chil
     assert listed["Gamma.md"] is False
 
 
-def test_a_folders_children_are_its_direct_pages_and_folders_each_listed_once(stored, writer):
+def test_a_folders_children_are_its_direct_pages_and_folders_each_listed_once(stored, writer, monkeypatch):
     """A listing that shows a deep page as a child, repeats a folder once per page below it, or
     skips the sibling that sorts right after the folder."""
-    pages = ("Deep/One.md", "Deep/Two.md", "Deep0.md", "Deep.md")
+    monkeypatch.setattr(read, "KEYS_PER_QUERY", 2)
+    pages = ("Deep/One.md", "Deep/Two.md", "Deep/Three.md", "Deep0.md", "Deep.md")
     write.commit(
         writer,
         write.StoreChange(

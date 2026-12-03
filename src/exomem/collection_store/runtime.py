@@ -2900,11 +2900,11 @@ class StoreServer:
                     unit_anchors.persist(self._anchor_inbox, writer)
             if self._anchor_check is not None and self._anchor_check[1].done():
                 request, check = self._anchor_check
-                checked, authority = check.result()
+                checked, prepared = check.result()
                 if time.monotonic() - checked > self.manager._mutation_timeout_seconds:
-                    authority = unit_anchors.Outcome.RETRY
+                    prepared = unit_anchors.Outcome.RETRY
                 with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
-                    landed = unit_anchors.run(writer, request, authority)
+                    landed = unit_anchors.run(writer, request, prepared)
                 if landed:
                     self._anchor_batch = deque(item for item in self._anchor_batch if item.unit_ref not in landed)
                 self._anchor_check = None
@@ -2935,7 +2935,7 @@ class StoreServer:
             return IMPORT_RETRY_SECONDS
 
     def _start_anchor_check(self, request):
-        """Use one verifier without retaining any store checkout or vault boundary."""
+        """Prepare one anchor without retaining a writer checkout or vault boundary."""
         from ..vault_store import unit_anchors
 
         result = Future()
@@ -2943,10 +2943,20 @@ class StoreServer:
         def verify():
             try:
                 authority = unit_anchors.origin_authority(request)
+                checked = time.monotonic()
+                prepared = authority
+                if not isinstance(authority, unit_anchors.Outcome):
+                    prepared = unit_anchors.prepare(self.root, request, authority, time.time())
+                    if time.monotonic() - checked > self.manager._mutation_timeout_seconds:
+                        current = unit_anchors.origin_authority(request)
+                        checked = time.monotonic()
+                        if current != authority:
+                            prepared = current if isinstance(current, unit_anchors.Outcome) else unit_anchors.Outcome.RETRY
             except Exception:  # noqa: BLE001 - loss of the authority service is retryable
-                logger.debug("unit anchor authority could not be checked", exc_info=True)
-                authority = unit_anchors.Outcome.RETRY
-            result.set_result((time.monotonic(), authority))
+                logger.debug("unit anchor could not be prepared", exc_info=True)
+                checked = time.monotonic()
+                prepared = unit_anchors.Outcome.RETRY
+            result.set_result((checked, prepared))
             self._anchor_wake.set()
             _wake_anchor_tick(self)
 
