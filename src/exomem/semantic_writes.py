@@ -2612,157 +2612,6 @@ def _reevaluate_existing(
     return result, grandfathered
 
 
-@dataclass(frozen=True, slots=True)
-class _StoredHistoryRequest:
-    root: Path
-    primary: ExistingPreflight
-    key: _StoredHistoryKey
-
-    @classmethod
-    def of(cls, root: Path, primary: ExistingPreflight) -> _StoredHistoryRequest:
-        """Key the census by what it reads.
-
-        That is the stored page, its identity's directory and the admission metadata. A rerun of
-        the same edit can stamp a new `updated:` time, which changes none of them, so the rerun
-        reuses the census. Publication rechecks the history itself.
-        """
-        from . import vocabulary_auxiliaries
-
-        subjects = vocabulary_auxiliaries.admission_subjects(
-            root, primary_path=primary.path, current_source=primary.before_source,
-            proposed_source=primary.after_source, require_identity=True,
-        )
-        key = (root, primary.path, primary.before_hash, primary.after.identity, subjects)
-        return cls(root, primary, key)
-
-    def collect(self) -> relation_review._StoredLifecycleScan | None:
-        from . import vocabulary_auxiliaries
-
-        preflight = self.primary
-        admission = vocabulary_auxiliaries.lifecycle_admission(
-            self.root, primary_path=preflight.path, current_source=preflight.before_source,
-            proposed_source=preflight.after_source, primary_guard=preflight.primary_guard,
-        )
-        slot = relation_review.lifecycle_prepared_path(self.root, preflight.after.identity)
-        return relation_review._scan_stored_lifecycle(
-            self.root, slot.parent.relative_to(self.root).as_posix(), admission, join_request=False,
-        )
-
-
-class _PrepareStoredHistory(BaseException):
-    """One accepted edit yields before publication so a worker can read its admitted history."""
-
-    def __init__(self, request: _StoredHistoryRequest) -> None:
-        self.request = request
-
-
-_StoredHistoryKey = tuple[Path, str, str, str, tuple[Any, ...]]
-_StoredHistoryNames = tuple[tuple[str, ...], vault.DirectoryCensusGuard]
-_STORED_HISTORY: contextvars.ContextVar[dict[_StoredHistoryKey, relation_review._StoredLifecycleScan | None] | None] = (
-    contextvars.ContextVar("semantic_stored_history", default=None)
-)
-
-
-def run_staged_lifecycle_leaf(server, work: Callable[[], Any]) -> Any:
-    """Run the existing leaf on the writer and collect any requested census beside it."""
-    from . import request_budget
-    from .collection_store.source_dependencies import store_unit
-    from .writer_lease import active_mutation_committed
-
-    history: dict[_StoredHistoryKey, relation_review._StoredLifecycleScan | None] = {}
-    token = _STORED_HISTORY.set(history)
-    try:
-        for preparation in range(3):
-            try:
-                return store_unit(server, work)
-            except _PrepareStoredHistory as needed:
-                # Only a prepublication yield may run a second unit of the same accepted edit.
-                if active_mutation_committed() or preparation == 2:
-                    raise SemanticWriteError("STALE_SEMANTIC_WRITE", "lifecycle history changed; retry the edit") from None
-                try:
-                    with call_spans.span("semantic.lifecycle_census"), relation_review.stored_history_allowance():
-                        history[needed.request.key] = needed.request.collect()
-                except request_budget.ReadBudgetExhausted:
-                    raise SemanticWriteError(
-                        "STALE_SEMANTIC_WRITE", "lifecycle history could not be checked in time; retry the edit"
-                    ) from None
-    finally:
-        _STORED_HISTORY.reset(token)
-
-
-def _stable_lifecycle_edit(preflight: ExistingPreflight) -> bool:
-    return (
-        preflight.applicability == "full"
-        and preflight.after.identity_kind == "exomem_id"
-        and preflight.after.review_fingerprint is not None
-        and preflight.after_corpus.identity_census.paths_by_identity.get(preflight.after.identity) == (preflight.path,)
-        # A relationship-only transaction carries its own history.
-        and not (preflight.relationship_plan is not None and preflight.before_hash == preflight.after.source_hash
-                 and preflight.requested_decision is None)
-    )
-
-
-def _recount_stored_history(request: _StoredHistoryRequest) -> relation_review._StoredLifecycleScan:
-    from . import request_budget
-
-    try:
-        with (
-            call_spans.span("semantic.lifecycle_recount"),
-            relation_review.stored_history_allowance(),
-        ):
-            stored = request.collect()
-    except request_budget.ReadBudgetExhausted:
-        raise SemanticWriteError(
-            "STALE_SEMANTIC_WRITE",
-            "lifecycle history could not be checked in time; retry the edit",
-        ) from None
-    if stored is None:
-        raise _PrepareStoredHistory(request)
-    return stored
-
-
-def _stage_stored_lifecycle_history(
-    root: Path, preflight: ExistingPreflight,
-) -> tuple[_StoredHistoryKey, _StoredHistoryNames] | None:
-    from . import state_paths, vocabulary_auxiliaries
-    from .governance import policy
-
-    history = _STORED_HISTORY.get()
-    if history is None or preflight.committed_replay or not _stable_lifecycle_edit(preflight):
-        return None
-    slot = relation_review.lifecycle_prepared_path(root, preflight.after.identity).relative_to(root).as_posix()
-    if not read.serves(root, slot):
-        return None
-    if not relation_review.holds_stored_history(root, slot.rpartition("/")[0]):
-        # No history yet: the commit counts the empty directory on the writer.
-        return None
-    request = _StoredHistoryRequest.of(root, preflight)
-    if request.key not in history:
-        raise _PrepareStoredHistory(request)
-    stored = history[request.key]
-    if stored is None:
-        raise _PrepareStoredHistory(request)
-    admission = vocabulary_auxiliaries.lifecycle_admission(
-        root, primary_path=preflight.path, current_source=preflight.before_source,
-        proposed_source=preflight.after_source, primary_guard=preflight.primary_guard,
-    )
-    try:
-        with state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot():
-            relation_review._recheck_stored_lifecycle_census(
-                root, stored.guard, admission.prepare(), permit_recount=False,
-            )
-    except vault.PathGuardError:
-        # The directory itself changed since its census. Count it again here, within the census
-        # allowance, so a busy vault never sends the same edit back for a third run.
-        with state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot():
-            stored = _recount_stored_history(request)
-        history[request.key] = stored
-    try:
-        return request.key, stored.require_names()
-    except relation_review.RelationReviewError as error:
-        raise SemanticWriteError(error.code, error.reason) from error
-
-
 def _commit_existing_locked(
     root: Path,
     *,
@@ -2774,7 +2623,6 @@ def _commit_existing_locked(
     index_reports: list[Any] | None = None,
     source_guards: tuple[vault.PathGuard, ...] = (),
     closure_plan: source_closure.SourceClosurePlan | None = None,
-    staged_lifecycle: tuple[_StoredHistoryKey, _StoredHistoryNames] | None = None,
 ) -> ExistingCommit:
     """Plan lifecycle state and commit while the semantic namespace is held.
 
@@ -2875,13 +2723,23 @@ def _commit_existing_locked(
     lifecycle_writes: tuple[vault.PlannedWrite, ...] = ()
     required_guards: tuple[vault.PathGuard | vault.DirectoryCensusGuard, ...] = ()
     lifecycle_state: str | None = None
-    if _stable_lifecycle_edit(preflight):
+    # The relationship transaction carries its own history. A primary lifecycle
+    # receipt cannot distinguish a before and after with the same page hash.
+    relationship_only = (
+        preflight.relationship_plan is not None
+        and preflight.before_hash == preflight.after.source_hash
+        and preflight.requested_decision is None
+    )
+    stable_active = (
+        not relationship_only
+        and preflight.applicability == "full"
+        and preflight.after.identity_kind == "exomem_id"
+        and preflight.after.review_fingerprint is not None
+        and preflight.after_corpus.identity_census.paths_by_identity.get(preflight.after.identity)
+        == (preflight.path,)
+    )
+    if stable_active:
         try:
-            stored_history = None
-            if staged_lifecycle is not None:
-                expected, stored_history = staged_lifecycle
-                if _StoredHistoryRequest.of(root, preflight).key != expected:
-                    raise SemanticWriteError("STALE_SEMANTIC_WRITE", "lifecycle history changed; retry the edit")
             # An edit that kept a reviewed-none decision in force records which
             # lifecycle decision it was, so the next edit finds it again. A
             # decision that lives in the creation receipt needs no pointer.
@@ -2914,7 +2772,6 @@ def _commit_existing_locked(
                 prepared=prepared,
                 current=current,
                 admission=admission,
-                stored_history=stored_history,
             )
         except relation_review.RelationReviewError as error:
             raise SemanticWriteError(error.code, error.reason) from error
@@ -2997,9 +2854,7 @@ def _commit_existing_locked(
                 if not check_path(slot):
                     raise ValueError("WRITE_REFUSED: target is unavailable")
                 for guard in required_guards:
-                    relation_review._recheck_stored_lifecycle_census(
-                        root, guard, check_path, permit_recount=staged_lifecycle is None,
-                    )
+                    relation_review._recheck_stored_lifecycle_census(root, guard, check_path)
             if publication_entered and preflight.primary_guard.leaf_policy != "store":
                 # Files publish before this call; the store publishes every after-image atomically later.
                 source, _ = vault.read_guarded_text(root, root / preflight.path)
@@ -3563,11 +3418,6 @@ def commit_existing(
     returned payload changes.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
-    staged_lifecycle = None
-    if not preflight.contract_result.should_block:
-        # An edit that must read its history away from the writer yields here, before the commit
-        # metric opens, so the yield records no failed commit.
-        staged_lifecycle = _stage_stored_lifecycle_history(Path(vault_root), preflight)
     with _write_metric("exomem_write_commit_ms", str(preflight.operation)):
         committed = _commit_existing(
             vault_root,
@@ -3577,7 +3427,6 @@ def commit_existing(
             history_reason=history_reason,
             timings=timings,
             status_basis=status_basis,
-            staged_lifecycle=staged_lifecycle,
         )
     if not preflight.committed_replay:
         promotions.record_page_write(
@@ -3636,7 +3485,6 @@ def _commit_existing(
     derived_auxiliary_writes: tuple[tuple[str, vault.PlannedWrite], ...] = (),
     timings: MutationTimings | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
-    staged_lifecycle: tuple[_StoredHistoryKey, _StoredHistoryNames] | None = None,
 ) -> ExistingCommit:
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     root = Path(vault_root)
@@ -3831,7 +3679,6 @@ def _commit_existing(
                         index_reports=index_reports,
                         source_guards=closure_plan.required_guards,
                         closure_plan=closure_plan,
-                        staged_lifecycle=staged_lifecycle,
                     )
             # The fan-out ran as the creation lock was released.
             if committed.index_report is None and index_reports:
@@ -5007,7 +4854,7 @@ def plan_anchor_lifecycle(
             check_path = admission.prepare()
             if not all(check_path(path) for path in checked_paths):
                 raise ValueError("WRITE_REFUSED: target is unavailable")
-            relation_review._recheck_stored_lifecycle_census(root, identity_guard, check_path, permit_recount=False)
+            relation_review._recheck_stored_lifecycle_census(root, identity_guard, check_path)
 
     try:
         prior, slot_guard = relation_review._load_lifecycle_prepared_bound(root, identity, admission=admission)

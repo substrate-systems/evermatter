@@ -12,7 +12,7 @@ import stat
 import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any, Literal
@@ -49,8 +49,7 @@ _MAX_RAW_TARGET = 1_024
 MAX_DRAFT_TOKEN_ENCODED_BYTES = 16_384
 _LIFECYCLE_SCHEMA_VERSION = 1
 _LIFECYCLE_CONTRACT_VERSION = 1
-_LIFECYCLE_DECISION_FILENAME = re.compile(r"[0-9a-f]{64}\.json")
-# Detached preparation never keeps a worker or its WAL snapshot through an unbounded history walk.
+# A history census never keeps the writer, a worker or its WAL snapshot through an unbounded walk.
 _LIFECYCLE_CENSUS_SECONDS = 2.0
 _LIFECYCLE_MAX_DECISIONS = 256
 _LIFECYCLE_MAX_RESIDUE = 3
@@ -1170,7 +1169,9 @@ def _lifecycle_slot_names(
         if _LIFECYCLE_ATOMIC_RESIDUE.fullmatch(name):
             residue += 1
             continue
-        canonical = name == "prepared.json" or bool(_LIFECYCLE_DECISION_FILENAME.fullmatch(name))
+        canonical = name == "prepared.json" or bool(
+            re.fullmatch(r"[0-9a-f]{64}\.json", name)
+        )
         if not canonical:
             raise RelationReviewError(
                 "RELATION_REVIEW_ALIAS",
@@ -1234,76 +1235,6 @@ def _stored_slot_names(
 @dataclass(frozen=True, slots=True)
 class _StoredLifecycleCensus(vault.DirectoryCensusGuard):
     admitted_names: tuple[str, ...] = ()
-    audit: _LifecycleAudit | None = field(default=None, compare=False)
-
-
-@dataclass(frozen=True, slots=True)
-class _LifecycleAudit:
-    lineage: tuple[str, str]
-    revision: int
-    admission: tuple[str, str, frozenset[str]]
-
-    @classmethod
-    def capture(cls, view, admission) -> _LifecycleAudit | None:
-        from .collection_store.views import store_identity
-        from .vocabulary_auxiliaries import PreparedAdmission
-
-        if not isinstance(admission, PreparedAdmission):
-            return None
-        identity = store_identity(view.connection)
-        if not identity.get("store_id") or not identity.get("instance_id"):
-            return None
-        row = view.connection.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()
-        if row is None:
-            return None
-        return cls((identity["store_id"], identity["instance_id"]), row[0], admission.basis)
-
-    def proves_names(self, view, relative: str, admission) -> bool:
-        """Whether no admitted entry of this directory changed since the census.
-
-        Every commit takes the next store revision, and the audit trail is indexed by path and
-        revision, so the proof reads only this directory's rows, and commits elsewhere never
-        invalidate it. Each side of a move has its own row.
-        """
-        from .vault_store.read import AFTER
-
-        current = self.capture(view, admission)
-        if current is None or current.lineage != self.lineage:
-            return False
-        if current.admission != self.admission:
-            return False
-        if current.revision == self.revision:
-            return True
-        conn = view.connection
-        # A migration or rollback does not name every changed path.
-        if conn.execute(
-            "SELECT 1 FROM store_audit WHERE path IS NULL AND revision > ? LIMIT 1",
-            (self.revision,),
-        ).fetchone():
-            return False
-        prefix = f"{relative}/"
-        slot = f"{prefix}prepared.json"
-        # Every edit rewrites the slot, so its rows are sought apart from the decisions' range.
-        for (path,) in conn.execute(
-            "SELECT path FROM store_audit WHERE path = ? AND revision > ? "
-            "UNION ALL SELECT path FROM store_audit WHERE path >= ? AND path < ? AND revision > ? "
-            "UNION ALL SELECT path FROM store_audit WHERE path > ? AND path < ? AND revision > ?",
-            (slot, self.revision, prefix, slot, self.revision, slot, prefix + AFTER, self.revision),
-        ):
-            if admission(prefix + path.removeprefix(prefix).partition("/")[0]):
-                return False
-        return True
-
-
-@dataclass(frozen=True, slots=True)
-class _StoredLifecycleScan:
-    result: tuple[str, ...] | RelationReviewError
-    guard: _StoredLifecycleCensus
-
-    def require_names(self) -> tuple[tuple[str, ...], _StoredLifecycleCensus]:
-        if isinstance(self.result, RelationReviewError):
-            raise self.result
-        return self.result, self.guard
 
 
 def _stored_lifecycle_census(
@@ -1314,63 +1245,41 @@ def _stored_lifecycle_census(
 
     The review folder is store-owned, so its files only project the store and trail a commit: a slot
     that a write just committed is listed at once, and one that was only deleted from the store is not.
+    A write runs this census on the writer, so it is timed and kept within its allowance; past the
+    allowance the write refuses, and its retry counts again.
     """
-    scanned = _scan_stored_lifecycle(root, relative, admission, join_request=join_request)
-    return scanned.require_names() if scanned is not None else None
-
-
-def _scan_stored_lifecycle(
-    root: Path, relative: str, admission: Callable[[str], bool] | None, *, join_request: bool,
-) -> _StoredLifecycleScan | None:
-    """Keep the same admission witness for a scanned refusal and for a list of admitted names."""
+    from . import request_budget
     from .vault_store import read
     from .vocabulary_auxiliaries import PrimaryAdmission
 
     if not read.serves(root, f"{relative}/prepared.json"):
         return None
-    with read.snapshot(root, join_request=join_request) as view:
-        if isinstance(admission, PrimaryAdmission):
-            with read.pinned(root, view):
-                admission = admission.prepare()
-        audit = _LifecycleAudit.capture(view, admission)
-        admitted = ()
-        try:
-            result, admitted = _stored_slot_names(view, relative, admission)
-        except RelationReviewError as error:
-            result = error.with_traceback(None)
+    try:
+        with (
+            call_spans.span("relation_review.lifecycle_census"),
+            stored_history_allowance(),
+            read.snapshot(root, join_request=join_request) as view,
+        ):
+            if isinstance(admission, PrimaryAdmission):
+                with read.pinned(root, view):
+                    admission = admission.prepare()
+            names, admitted = _stored_slot_names(view, relative, admission)
+    except request_budget.ReadBudgetExhausted:
+        raise RelationReviewError(
+            "STALE_SEMANTIC_WRITE",
+            "lifecycle history could not be checked in time; retry the write",
+        ) from None
     census = _StoredLifecycleCensus.of_stored(
         relative, held=bool(admitted), max_entries=_LIFECYCLE_MAX_DIRECTORY_ENTRIES
     )
-    return _StoredLifecycleScan(
-        result, replace(census, admitted_names=admitted, audit=audit)
-    )
-
-
-def holds_stored_history(root: Path, relative: str) -> bool:
-    """Whether the store holds any entry, admitted or not, under this lifecycle directory.
-
-    One bounded key read: a page with no history needs no census away from the writer.
-    """
-    from .vault_store import read
-
-    with read.snapshot(root, join_request=False) as view:
-        return next(view.children(relative), None) is not None
+    return names, replace(census, admitted_names=admitted)
 
 
 def _recheck_stored_lifecycle_census(
     root: Path, census: vault.PathGuard | vault.DirectoryCensusGuard, admission: Callable[[str], bool],
-    *, permit_recount: bool = True,
 ) -> None:
     if not isinstance(census, _StoredLifecycleCensus):
         return
-    from .vault_store import read
-
-    if census.audit is not None and read.serves(root, f"{census.target}/prepared.json"):
-        with read.snapshot(root, join_request=False) as view:
-            if census.audit.proves_names(view, census.target, admission):
-                return
-    if not permit_recount:
-        raise vault.PathGuardError("PATH_GUARD_CHANGED", "lifecycle directory census changed")
     try:
         refreshed = _stored_lifecycle_census(root, census.target, admission, join_request=False)
     except RelationReviewError as error:
@@ -2726,7 +2635,8 @@ def _plan_lifecycle_decision_install(
     if count >= _LIFECYCLE_MAX_DECISIONS:
         raise RelationReviewError(
             "RELATION_REVIEW_HISTORY_LIMIT",
-            "lifecycle review history has reached its storage limit; clean it up through governed review tooling",
+            "lifecycle review history already contains 256 decisions; clean it up "
+            "through governed review tooling",
         )
     decision_path = lifecycle_decision_path(
         root, decision.page_identity, decision.after_fingerprint
@@ -2947,7 +2857,6 @@ def plan_lifecycle_transition(
     current: LifecyclePrimaryBinding,
     trashed_committed: LifecycleTrashProof | None = None,
     admission: Callable[[str], bool] | None = None,
-    stored_history: tuple[tuple[str, ...], vault.DirectoryCensusGuard] | None = None,
 ) -> LifecycleTransitionPlan:
     """Plan decision/slot writes without mutating lifecycle or primary state."""
     _validate_lifecycle_prepared(prepared)
@@ -2965,15 +2874,10 @@ def plan_lifecycle_transition(
     _require_artifact_admission(admission, prepared.reference)
     if decision is not None:
         _require_artifact_admission(admission, decision.reference)
-    read_guards: list[vault.PathGuard | vault.DirectoryCensusGuard] = []
-    if stored_history is None:
-        _, names, identity_guard = _inspect_lifecycle_identity(root, prepared.page_identity, admission=admission)
-    else:
-        names, identity_guard = stored_history
-        expected = _lifecycle_reference(prepared.page_identity, "").removesuffix("/")
-        if not isinstance(identity_guard, _StoredLifecycleCensus) or identity_guard.target != expected:
-            raise RelationReviewError("RELATION_REVIEW_SWAPPED", "review directory changed during access")
-    read_guards.append(identity_guard)
+    _, names, identity_guard = _inspect_lifecycle_identity(root, prepared.page_identity, admission=admission)
+    read_guards: list[vault.PathGuard | vault.DirectoryCensusGuard] = [
+        identity_guard
+    ]
     existing_prepared, prepared_guard = _load_lifecycle_prepared_bound(
         root, prepared.page_identity, admission=admission,
     )

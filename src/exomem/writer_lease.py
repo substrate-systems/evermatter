@@ -153,30 +153,6 @@ _NARROW_BOUNDARY_COMMANDS = frozenset(
         UPLOAD_MANIFEST,
     }
 )
-
-
-def _restores_unit_reference(command: Any, arguments: Mapping[str, Any]) -> bool:
-    # Retire has its own relationship and review-state writes. Restore and attach each commit one page.
-    return (command.name == "maintain_memory" and arguments.get("mode") == "unit-reference-resolve"
-            and arguments.get("choice") in ("restore", "attach"))
-
-
-def _needs_lifecycle_history_request(command: Any, arguments: Mapping[str, Any], vault_root: Path) -> bool:
-    # Each of these write doors visits commit_existing for its one lifecycle transition.
-    operation = arguments.get("operation")
-    staged = command.name in ("edit_memory", "observe_memory") or _restores_unit_reference(command, arguments) or (
-        command.name == "manage_memory_file" and (
-            operation == "append" or operation == "create" and arguments.get("overwrite") is True
-            and not arguments.get("validate_only")
-        )
-    )
-    if not staged or os.environ.get("EXOMEM_WIDE_MUTATION_BOUNDARY"):
-        return False
-    from .vault_store import mode
-
-    return mode.store_mode_active(vault_root)
-
-
 _EXPLICIT_RETRY_TTL_SECONDS = 24 * 60 * 60.0
 _IDEMPOTENCY_WAIT_SECONDS = 5.0
 _IDEMPOTENCY_POLL_INTERVAL_SECONDS = 0.025
@@ -7017,15 +6993,7 @@ class LeaseManager:
                     receipt_id=receipt,
                     principal=effective_principal(),
                 ) as gate_context:
-                    from .collection_store.source_dependencies import request_server
-
-                    server = request_server()
-                    if server is None or not _needs_lifecycle_history_request(command, kwargs, server.root):
-                        leaf_result = command.leaf(*injected, **kwargs)
-                    else:
-                        from .semantic_writes import run_staged_lifecycle_leaf
-
-                        leaf_result = run_staged_lifecycle_leaf(server, lambda: command.leaf(*injected, **kwargs))
+                    leaf_result = command.leaf(*injected, **kwargs)
                     if vocabulary_binding is not None and not _ACTIVE_MUTATION_COMMITTED.get():
                         from . import vocabulary_application
 
@@ -7750,7 +7718,6 @@ class LeaseManager:
         narrow_boundary = (
             narrow_media_commit
             or narrow_tier2_file_commit
-            or (_restores_unit_reference(command, kwargs) and not os.environ.get("EXOMEM_WIDE_MUTATION_BOUNDARY"))
             or narrow_source_artifact_commit
             or narrow_relation_registry_commit
             or narrow_tag_variant_commit
@@ -8489,9 +8456,7 @@ class LeaseManager:
             try:
                 if server is None:
                     return run()
-                staged_history = _needs_lifecycle_history_request(command, kwargs, server.root)
-                call = (partial(server.call_record_request, wait_for_slot=True) if staged_history
-                        else server.call_record_request if needs_acquisition_request(command.name, kwargs)
+                call = (server.call_record_request if needs_acquisition_request(command.name, kwargs)
                         else partial(server.call, read_only=False))
                 return call(
                     run,
@@ -9821,11 +9786,9 @@ def _collection_store_thread(func):
                         return server.read_beside(lambda: func(command, *injected, **kwargs), initial=routing.proof,
                                                   collection=kwargs.get("collection"), records_query=records_query)
                 if server is not None:
-                    staged_history = not read_only and _needs_lifecycle_history_request(command, kwargs, server.root)
-                    if not read_only and (needs_acquisition_request(command.name, kwargs) or staged_history):
+                    if needs_acquisition_request(command.name, kwargs):
                         return server.call_record_request(
                             lambda: func(command, *injected, **kwargs),
-                            wait_for_slot=staged_history,
                             on_refusal=partial(_record_store_queue_refusal, command, kwargs, server.root),
                         )
                     return server.call(

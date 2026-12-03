@@ -1531,7 +1531,6 @@ class _Call:
         self.site = site
         self.take_before = take_before
         self.client = None
-        self.lifecycle_preparation = False
         self.thread = threading.get_ident()  # the caller, which keeps any boundary it holds while it waits here
         self.taken = False
         self.done = threading.Event()
@@ -1622,14 +1621,13 @@ class StoreServer:
         self._requests = deque()
         self._record_requests = set()
         self._record_workers = set()
-        self._lifecycle_waiters = deque()
         self._closed = False
         self._condition = threading.Condition()
         self.thread = threading.Thread(target=self._run, name="exomem-collection-store", daemon=True)
         self.thread.start()
 
     def call(self, work, *, wake_maintenance=True, read_only=False, extend=None, on_refusal=None, initial=None,
-             _execution="store", _wait_for_slot=False):
+             _execution="store"):
         """Run ``work`` on the store thread and return its result or raise its error.
 
         ``read_only`` says the work changes nothing, so it runs under one view of path
@@ -1654,16 +1652,15 @@ class StoreServer:
                 return self._call(
                     work, wake_maintenance=wake_maintenance, read_only=read_only,
                     extend=extend, on_refusal=on_refusal, initial=initial, execution=_execution, site=site,
-                    wait_for_slot=_wait_for_slot,
                 )
             except BaseException:
                 fields["refused"] = 1
                 raise
 
-    def call_record_request(self, work, *, wake_maintenance=True, extend=None, on_refusal=None, wait_for_slot=False):
+    def call_record_request(self, work, *, wake_maintenance=True, extend=None, on_refusal=None):
         """Accept one bounded acquisition envelope; its short SQL units still use ordinary store calls."""
         return self.call(work, wake_maintenance=wake_maintenance, extend=extend, on_refusal=on_refusal,
-                         _execution="record", _wait_for_slot=wait_for_slot)
+                         _execution="record")
 
     def call_store_unit(self, work, *, wake_maintenance=True):
         """Return one unit's result, failure and commit observation after checkout cleanup finishes."""
@@ -1703,10 +1700,7 @@ class StoreServer:
         if checkpoint is not None:
             checkpoint()
 
-    def _call(
-        self, work, *, wake_maintenance, read_only, extend, on_refusal, initial,
-        execution="store", site=None, wait_for_slot=False,
-    ):
+    def _call(self, work, *, wake_maintenance, read_only, extend, on_refusal, initial, execution="store", site=None):
         from .. import write_intake
         from ..cli_ops import OpError
 
@@ -1744,57 +1738,14 @@ class StoreServer:
 
             who = effective_principal()
             request.client = (who.issuer_family, who.audience_id, who.client_binding)
-            request.lifecycle_preparation = wait_for_slot
             maximum = max(1, runtime_resources.resolve_policy().sync_workers // 2)
-        busy = ("lifecycle history preparation is busy; retry this request shortly" if wait_for_slot
-                else "original input acquisition is busy; retry this request shortly")
-
-        def same_share():
-            # Original acquisition and lifecycle checks use separate shares of the request worker limit.
-            return [entry for entry in self._record_requests
-                    if entry.lifecycle_preparation == request.lifecycle_preparation]
-
-        def preparation_slots_full():
-            active = same_share()
-            return len(active) >= maximum or any(entry.client == request.client for entry in active)
-
-        def older_waiter_goes_first():
-            # Arrival order holds; an older waiter is passed only while its own client's request holds a slot.
-            active = {entry.client for entry in same_share()}
-            for waiter in self._lifecycle_waiters:
-                if waiter is request:
-                    return False
-                if waiter.client == request.client or waiter.client not in active:
-                    return True
-            return False
-
-        waiting = foreground_priority.awaiting_bulk() if wait_for_slot else nullcontext()
-        with waiting, self._condition:
-            if wait_for_slot:
-                # Lifecycle history uses the preparation cap but keeps the ordinary write's acceptance wait.
-                # Wait before enqueueing so the first edit's short writer units can still be taken.
-                self._lifecycle_waiters.append(request)
-                try:
-                    while not self._closed and (older_waiter_goes_first() or preparation_slots_full()):
-                        now = time.monotonic()
-                        left = deadline - now
-                        if left <= 0:
-                            intake_expired = take_before is not None and now >= take_before
-                            later = extend(completion_deadline) if extend is not None and not intake_expired else None
-                            if later is None or later <= deadline:
-                                refusal = self._busy_refusal(busy)
-                                break
-                            deadline = min(later, take_before) if take_before is not None else later
-                        else:
-                            self._condition.wait(left)
-                finally:
-                    self._lifecycle_waiters.remove(request)
-                    self._condition.notify_all()
+        with self._condition:
             if take_before is not None and time.monotonic() >= take_before:
                 refusal = self._busy_refusal("the collection store did not take this request within the intake wait")
-            elif record_request and preparation_slots_full():
+            elif record_request and (len(self._record_requests) >= maximum
+                    or any(active.client == request.client for active in self._record_requests)):
                 # One client cannot occupy every acquisition worker; plain reads and writes bypass this pool.
-                refusal = self._busy_refusal(busy)
+                refusal = self._busy_refusal("original input acquisition is busy; retry this request shortly")
             if not self._closed:
                 if refusal is None:
                     if record_request:
@@ -1821,7 +1772,6 @@ class StoreServer:
                         if request in self._requests:
                             self._requests.remove(request)
                             self._record_requests.discard(request)
-                            self._condition.notify_all()
                         raise
                     if later is not None and later > deadline:
                         deadline = min(later, take_before) if take_before is not None else later
@@ -1830,7 +1780,6 @@ class StoreServer:
                     if request in self._requests:
                         self._requests.remove(request)
                         self._record_requests.discard(request)
-                        self._condition.notify_all()
                     # Built here, where the queue is stable; journaled below, off the lock the store thread takes.
                     wait_name = "intake wait" if intake_expired else "mutation timeout"
                     refusal = self._busy_refusal(f"the collection store did not take this request within the {wait_name}")
