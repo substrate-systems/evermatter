@@ -266,6 +266,9 @@ def launcher_or_active(which, args):
             return 0 if serving(state) and not CONFIG.get("loaded_stop_binding_changed") else 2
         if action == "verify-unit-runtime":
             return 0
+        if action == "verify-unit-binding":
+            trace("verify managed vault binding")
+            return 2 if CONFIG.get("loaded_environment_changed") else 0
         if action == "prepare-unit":
             _, unit, binding, fd, _, group, _ = values
             os.fstat(int(fd))
@@ -1402,6 +1405,19 @@ def test_a_rejected_systemd_transaction_withdraws_its_protected_stop(tmp_path: P
     assert not world.lines("systemctl --user kill")
     assert not (world.runtime / "stop-intent.json").exists()
     assert world.receipt() is None
+
+
+def test_a_different_loaded_vault_refuses_backup_and_stop(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(protected_stop=True, loaded_environment_changed=True)
+
+    refused = world.run("--refresh-launcher")
+
+    assert refused.returncode != 0 and "backup could not be bound" in refused.stderr
+    assert world.lines("verify managed vault binding")
+    assert not world.lines("backup run") and not world.lines("protected stop dispatch")
+    assert not world.stopped() and world.receipt() is None
 
 
 def test_a_resume_with_no_recorded_stop_is_refused(tmp_path: Path) -> None:

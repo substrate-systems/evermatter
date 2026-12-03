@@ -100,6 +100,18 @@ The managed operator SHALL verify support before a protected stop. A handoff or 
 - **THEN** the worker defers that work, including a lexical flight that could escalate
 - **AND** the reservation covers signal dispatch through proof of exit
 
+#### Scenario: A file-mode worker can lose its final repair write
+
+- **WHEN** the stop operator is about to dispatch a protected stop for a file-mode worker
+- **THEN** the operator first persists a repair fallback that the replacement can read
+- **AND** only the exact outgoing worker can reduce it after proving that its request and repair producers stopped
+- **AND** a failure to persist the fallback leaves the worker serving
+
+#### Scenario: A loaded unit uses a different vault
+
+- **WHEN** the effective unit setting or running worker disagrees with the backup's vault or state root
+- **THEN** the launcher refuses both backup and stop for that binding
+
 #### Scenario: The upgrade ends while stopping
 
 - **WHEN** the upgrade cancels before it can dispatch a stop, or recovery proves that dispatch was never possible

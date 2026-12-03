@@ -150,7 +150,9 @@ class LocalRuntimeActivation:
         self._timer: threading.Timer | None = None
         self._thread: threading.Thread | None = None
         self.media_worker: Any | None = None
+        self._media_worker_absence_proven = True
         self.file_watcher: Any | None = None
+        self._retired_file_watcher_stopped = True
         self.vault_projector: Any | None = None
         self.derived_drain: Any | None = None
         self.write_intake: Any | None = None
@@ -449,11 +451,13 @@ class LocalRuntimeActivation:
         lexstore.forget_adopted_catalog(self.vault_root)
         freshness.invalidate(self.vault_root)
         readiness.unmanage_runtime()
+        if watcher is not None:
+            self._retired_file_watcher_stopped = False
         self.file_watcher = None
         stop = getattr(watcher, "stop", None)
         if callable(stop):
             try:
-                stop()
+                self._retired_file_watcher_stopped = stop() is True
             except Exception:  # noqa: BLE001 - fallback is already authoritative
                 log.warning(
                     "file watcher shutdown after recall downgrade failed",
@@ -481,8 +485,8 @@ class LocalRuntimeActivation:
             missing = "retrieval_catalog" if not catalog_ready else "semantic_corpus"
             readiness.wait(missing, timeout=0.1)
 
-    def _stop_background_workers(self) -> None:
-        """Stop workers already owned by this activation during shutdown."""
+    def _stop_background_workers(self) -> bool:
+        """Stop owned workers and report whether timed joins left a repair producer alive."""
         from . import import_filing, lexstore, maintenance_jobs, working_set_runtime, write_intake
 
         # First, so no queued save starts a replay while the workers below stop; a replay in
@@ -493,7 +497,7 @@ class LocalRuntimeActivation:
         import_filing.stop(self.vault_root)
         working_set_runtime.stop_builds(self.vault_root)
         # Jobs commit in chunks, so each stops at its next checkpoint and a restart can plan the rest again.
-        maintenance_jobs.stop_all(self.vault_root)
+        producers_stopped = maintenance_jobs.stop_all(self.vault_root) is True
         with self._lock:
             # The retry lock prevents any later repair scheduling after stop.
             self._catalogue_stop.set()
@@ -522,16 +526,22 @@ class LocalRuntimeActivation:
             from . import face_scan
 
             face_scan.stop_backfill(self.vault_root, timeout=5)
+        watcher = self.file_watcher
+        if watcher is None and not self._retired_file_watcher_stopped:
+            producers_stopped = False
+        if self.media_worker is None and not self._media_worker_absence_proven:
+            producers_stopped = False
         semantic_failure = None
         for label, worker in (
             ("semantic drain", self.semantic_drain),
             ("derived drain", self.derived_drain),
             ("media", self.media_worker),
-            ("file watcher", self.file_watcher),
+            ("file watcher", watcher),
             ("vault projector", self.vault_projector),
         ):
             stop = getattr(worker, "stop", None)
             if not callable(stop):
+                producers_stopped = producers_stopped and worker is None
                 continue
             try:
                 if worker is self.vault_projector:
@@ -540,8 +550,11 @@ class LocalRuntimeActivation:
                     # Last of the writers to stop, it first works through the queue, bounded.
                     stop(drain=projector.DRAIN_ON_STOP_SECONDS)
                 else:
-                    stop()
+                    result = stop()
+                    if label in {"media", "file watcher"} and result is not True:
+                        producers_stopped = False
             except Exception as error:  # noqa: BLE001 - shutdown still has to join activation
+                producers_stopped = False
                 if label == "semantic drain":
                     semantic_failure = error
                 log.warning("%s runtime shutdown failed", label, exc_info=True)
@@ -553,6 +566,7 @@ class LocalRuntimeActivation:
             try:
                 _stop_dreamer()
             except Exception:  # noqa: BLE001 - shutdown still has to join activation
+                producers_stopped = False
                 log.warning("dreamer runtime shutdown failed", exc_info=True)
         self._vocabulary_stop.set()
         self._join_vocabulary_recovery()
@@ -566,6 +580,11 @@ class LocalRuntimeActivation:
             raise RuntimeError("import filer is still running during shutdown")
         if semantic_failure is not None:
             raise RuntimeError("semantic drain is still running during shutdown") from semantic_failure
+        return producers_stopped and all(
+            worker is None or (isinstance(worker, threading.Thread) and not worker.is_alive())
+            for worker in (self.original_fixity, self.media_replicas, self.review_pass,
+                           self.vault_backup, self.vocabulary_recovery, self.dreamer)
+        )
 
     def _join_vocabulary_recovery(self) -> None:
         """Join the recovery watcher, bounded; it exits within one poll."""
@@ -587,6 +606,7 @@ class LocalRuntimeActivation:
             )
 
     def _start_media_worker(self, vault_root: Path) -> None:
+        self._media_worker_absence_proven = bool(os.environ.get(media_engines.RUNTIME_DISABLE_ENV))
         self.media_worker = _start_media_worker(vault_root)
         if self.media_worker is not None:
             from . import face_scan
@@ -817,9 +837,10 @@ class LocalRuntimeActivation:
     def _start_file_watcher(self, vault_root: Path) -> None:
         watcher = self.file_watcher
         if watcher is None:
+            self._retired_file_watcher_stopped = bool(os.environ.get("EXOMEM_DISABLE_FILE_WATCHER"))
             self.file_watcher = _start_file_watcher(vault_root)
         elif not watcher.start():
-            watcher.stop()
+            self._retired_file_watcher_stopped = watcher.stop() is True
             self.file_watcher = None
 
     def _start_vault_projector(self, vault_root: Path) -> None:
@@ -874,7 +895,7 @@ class LocalRuntimeActivation:
             # The shutdown's stop, as the watcher's own recovery handles it.
             log.info("startup graph recovery cancelled")
 
-    async def _finish_shutdown(self) -> None:
+    async def _finish_shutdown(self, *, server: Any = None) -> None:
         """Finish the tracked shutdown before process teardown."""
         with self._lock:
             self._shutdown.set()
@@ -901,8 +922,9 @@ class LocalRuntimeActivation:
         await anyio.to_thread.run_sync(self._join_native_workers)
         # Recheck the stopped owners after the final join: a timed stop
         # that subsequently finished is no longer a shutdown failure.
+        producers_stopped = False
         try:
-            await anyio.to_thread.run_sync(self._stop_background_workers)
+            producers_stopped = await anyio.to_thread.run_sync(self._stop_background_workers)
         except RuntimeError as error:
             shutdown_error = error
         else:
@@ -920,7 +942,7 @@ class LocalRuntimeActivation:
             )
             if not drained:
                 shutdown_error = RuntimeError("graph rebuilds are still running during shutdown")
-        from . import service_standby, writer_lease
+        from . import managed_stop, service_standby, writer_lease
 
         if not self._deferred and shutdown_error is None:
             # Only after every worker that writes has stopped, so the final flush cannot move the head.
@@ -928,6 +950,7 @@ class LocalRuntimeActivation:
             try:
                 await anyio.to_thread.run_sync(writer_lease.stop_server_lifecycle)
             except Exception:  # noqa: BLE001 - an unreleased lease expires on its TTL; the rest of shutdown goes on
+                producers_stopped = False
                 log.warning("writer lease handback at stop failed", exc_info=True)
         # A discarded standby must not leave the catalogue it built
         # behind; a no-op for any worker that is not an unpromoted one.
@@ -936,6 +959,23 @@ class LocalRuntimeActivation:
         await anyio.to_thread.run_sync(service_standby.discard)
         if shutdown_error is not None:
             raise shutdown_error
+        if not self._deferred and producers_stopped and managed_stop.worker_directory() is not None:
+            from . import file_watcher, find, foreground_activity, lexstore, upload_sessions
+
+            recovery = self.catalogue_recovery
+            if recovery is not None:
+                await anyio.to_thread.run_sync(lambda: recovery.join(timeout=CATALOGUE_RECOVERY_FIRST_BACKOFF_SECONDS))
+                if recovery.is_alive():
+                    return
+            if (
+                getattr(server, "_closing_app_lifespan", None) is False
+                and not foreground_priority.in_flight()
+                and not foreground_activity.foreground_active(self.vault_root)
+                and upload_sessions.publications_idle()
+                and file_watcher.self_write_publications_idle()
+                and find.await_recall_resolver_warm(timeout=0)
+            ):
+                await anyio.to_thread.run_sync(lexstore.settle_pending_managed_repair, self.vault_root)
 
     def lifespan(self):
         """Arm a fallback for clients that never call the liveness endpoint."""
@@ -956,7 +996,7 @@ class LocalRuntimeActivation:
             finally:
                 with anyio.CancelScope(shield=True):
                     # Retain cleanup through repeated parent cancellation until owned workers finish.
-                    cleanup = asyncio.create_task(self._finish_shutdown())
+                    cleanup = asyncio.create_task(self._finish_shutdown(server=_server))
                     cancellation = None
                     while True:
                         try:

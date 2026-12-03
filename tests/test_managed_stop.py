@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import time
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -98,6 +100,108 @@ def test_an_abandoned_prepared_intent_cannot_stop_work(tmp_path: Path) -> None:
     permit.close()
 
 
+def test_a_file_mode_stop_cannot_dispatch_until_its_repair_fallback_is_durable(tmp_path, monkeypatch):
+    vault = tmp_path / "vault"
+    record = managed_stop.lexical_repair_record(tmp_path, vault)
+    worker = managed_stop.register_worker(
+        tmp_path / managed_stop.WORKER_SOCKET_NAME, repair_key=managed_stop._lexical_repair_key(vault),
+    )
+    reservation = managed_stop.reserve_stop(tmp_path, worker)
+    assert reservation is not None
+    publish = managed_stop.write_record
+
+    def failed_fallback(path, value):
+        if path == record:
+            raise OSError("the fallback could not be flushed")
+        publish(path, value)
+
+    try:
+        with monkeypatch.context() as fault:
+            fault.setattr(managed_stop, "write_record", failed_fallback)
+            with pytest.raises(OSError, match="fallback could not be flushed"):
+                reservation.arm_dispatch()
+        assert managed_stop.read_intent(tmp_path).phase == managed_stop.StopPhase.PREPARED
+        reservation.arm_dispatch()
+        assert managed_stop.read_intent(tmp_path).phase == managed_stop.StopPhase.DISPATCH_POSSIBLE
+        fallback = managed_stop.read_record(record)
+        assert fallback["lag_only"] is False
+        assert fallback["stop_attempt"] == reservation.intent.attempt
+        managed_stop.write_intent(tmp_path, replace(reservation.intent, phase=managed_stop.StopPhase.PREPARED))
+        reservation.clear()
+        assert not record.exists()
+    finally:
+        reservation.close()
+
+
+@pytest.mark.parametrize("drained", [False, True])
+def test_stop_repair_respects_proved_drain_and_preserves_a_previous_lag(tmp_path, monkeypatch, drained):
+    vault = tmp_path / "vault"
+    record = managed_stop.lexical_repair_record(tmp_path, vault)
+    managed_stop.write_record(record, {"lag_only": True, "owner": None})
+    worker = managed_stop.register_worker(
+        tmp_path / managed_stop.WORKER_SOCKET_NAME, repair_key=managed_stop._lexical_repair_key(vault),
+    )
+    reservation = managed_stop.reserve_stop(tmp_path, worker)
+    assert reservation is not None
+    monkeypatch.setattr(managed_stop, "_worker_reservation", managed_stop.WorkerReservation(
+        tmp_path, worker, reservation.intent.boot, reservation.intent.control_group,
+    ))
+    try:
+        managed_stop._arm_stop(tmp_path, reservation.intent, requests_drained=drained)
+        managed_stop.settle_stop_repair(vault, lag_only=None)
+        assert managed_stop.read_record(record)["lag_only"] is drained
+    finally:
+        reservation.close()
+
+
+def test_bound_sigterm_drains_the_supervisor_before_it_stops_its_worker(tmp_path):
+    child = """
+import asyncio, sys
+from pathlib import Path
+from types import SimpleNamespace
+from exomem import managed_stop, service_manager
+from exomem.service_ingress import ServiceIngress
+
+root = Path(sys.argv[1])
+worker = managed_stop.register_worker(root / managed_stop.WORKER_SOCKET_NAME, repair_key="")
+managed_stop.write_intent(root, managed_stop.StopIntent(
+    "attempt", managed_stop.StopPhase.DISPATCH_POSSIBLE, managed_stop.boot_identity(),
+    managed_stop.control_group(worker.pid), worker, "example", "binding", 10,
+))
+
+async def start():
+    print("accepting", flush=True)
+
+async def stop(timeout):
+    assert managed_stop.read_intent(root).requests_drained
+    (root / "drained-before-stop").touch()
+
+supervisor = SimpleNamespace(
+    records=SimpleNamespace(directory=root), runtime=SimpleNamespace(pid=worker.pid, stop=stop),
+    ingress=ServiceIngress(), start=start, phase="ready", transition_task=None, local_port=None,
+)
+asyncio.run(service_manager.serve(supervisor, host="127.0.0.1", port=0))
+"""
+    environment = dict(os.environ, PYTHONPATH=str(Path(managed_stop.__file__).resolve().parents[1]))
+    with subprocess.Popen(
+        [sys.executable, "-c", child, "."], cwd=tmp_path, env=environment,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    ) as supervisor:
+        try:
+            import select
+
+            assert select.select([supervisor.stdout], [], [], 15)[0]
+            ready = supervisor.stdout.readline().strip()
+            assert ready == "accepting", supervisor.stderr.read() if not ready else ready
+            supervisor.send_signal(signal.SIGTERM)
+            _, errors = supervisor.communicate(timeout=15)
+            assert supervisor.returncode == 0, errors
+            assert (tmp_path / "drained-before-stop").is_file()
+        finally:
+            if supervisor.poll() is None:
+                supervisor.kill()
+
+
 def test_a_missing_dispatch_client_prevents_installing_the_stop_helper(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(managed_stop.shutil, "which", lambda name: None)
     unit_file = tmp_path / "example.service"
@@ -110,6 +214,53 @@ def test_a_missing_dispatch_client_prevents_installing_the_stop_helper(tmp_path:
 
     assert not list(managed.iterdir())
     assert not unit_file.with_name("example.service.d").exists()
+
+
+@pytest.mark.skipif(
+    os.environ.get("EXOMEM_RUN_MANAGED_SYSTEMD_TESTS") != "1",
+    reason="Explicit isolated systemd user-unit integration run",
+)
+def test_loaded_environment_file_controls_the_vault_proof(tmp_path):
+    unit = f"exomem-binding-proof-{uuid.uuid4().hex[:12]}.service"
+    unit_home = Path(os.environ["XDG_RUNTIME_DIR"]) / "systemd" / "user"
+    unit_home.mkdir(parents=True, exist_ok=True)
+    unit_file = unit_home / unit
+    conf = unit_file.with_name(f"{unit}.d") / "50-replacement.conf"
+    binding = tmp_path / "worker.env"
+    other_binding = tmp_path / "alternate.env"
+    vault, state, runtime = (tmp_path / name for name in ("vault", "state", "managed"))
+    python = Path(sys.executable)
+    binding.write_text(f"EXOMEM_VAULT_PATH={vault}\nEXOMEM_STATE_ROOT={state}\n")
+    other_binding.write_text(f"EXOMEM_VAULT_PATH={tmp_path / 'other'}\nEXOMEM_STATE_ROOT={state}\n")
+    unit_file.write_text(
+        f"[Service]\nEnvironment=EXOMEM_VAULT_PATH={tmp_path / 'inline'}\n"
+        f"EnvironmentFile={binding}\n"
+        f'ExecStart="{python}" -m exomem.service_manager serve --runtime-dir "{runtime}"\n'
+    )
+
+    def reload_units():
+        subprocess.run(["systemctl", "--user", "daemon-reload"], check=True, timeout=10)
+
+    try:
+        reload_units()
+        managed_stop.verify_unit_binding(runtime, unit, unit_file, python, binding, vault, state)
+        binding.write_text(f"EXOMEM_VAULT_PATH={vault} # another path\nEXOMEM_STATE_ROOT={state}\n")
+        with pytest.raises(ValueError, match="literal placement values"):
+            managed_stop.verify_unit_binding(runtime, unit, unit_file, python, binding, vault, state)
+        binding.write_text(f"OTHER=continued\\\nEXOMEM_VAULT_PATH={vault}\nEXOMEM_STATE_ROOT={state}\n")
+        with pytest.raises(ValueError, match="literal placement values"):
+            managed_stop.verify_unit_binding(runtime, unit, unit_file, python, binding, vault, state)
+        conf.parent.mkdir()
+        conf.write_text(f"[Service]\nEnvironmentFile=\nEnvironmentFile={other_binding}\n")
+        reload_units()
+        with pytest.raises(ValueError, match="different environment file"):
+            managed_stop.verify_unit_binding(runtime, unit, unit_file, python, binding, vault, state)
+    finally:
+        conf.unlink(missing_ok=True)
+        if conf.parent.exists():
+            conf.parent.rmdir()
+        unit_file.unlink(missing_ok=True)
+        reload_units()
 
 
 @pytest.mark.skipif(
@@ -132,7 +283,7 @@ def test_systemd_keeps_the_supervisors_grace(tmp_path: Path, capsys, wait_for_st
         "root, source = map(Path, sys.argv[1:])\n"
         "sys.path.insert(0, str(source))\n"
         "from exomem import managed_stop\n"
-        "identity = managed_stop.register_worker(root / 'managed' / managed_stop.WORKER_SOCKET_NAME)\n"
+        "identity = managed_stop.register_worker(root / 'managed' / managed_stop.WORKER_SOCKET_NAME, repair_key='')\n"
         "(root / 'worker-pid').write_text(str(identity.pid))\n"
         "while not (root / 'request').exists(): time.sleep(0.02)\n"
         "(root / 'in-flight').touch()\n"

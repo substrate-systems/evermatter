@@ -3169,7 +3169,7 @@ def _pending_repair_lag(vault_key: Path) -> bool | None:
 
 
 def preserve_pending_managed_repair(vault_root: Path) -> None:
-    """Leave a recovery obligation after the serving producers have stopped."""
+    """Preserve queued work on an ordinary stop under the shared permit."""
     from . import managed_stop
 
     if managed_stop.worker_directory() is None:
@@ -3177,8 +3177,38 @@ def preserve_pending_managed_repair(vault_root: Path) -> None:
     key = vault_root.resolve()
     with _REPAIRS_LOCK:
         lag = _pending_repair_lag(key)
-    if lag is not None:
-        _record_managed_repair(key, lag_only=lag)
+    if lag is None:
+        return
+    try:
+        permit = managed_stop.claim_work()
+    except (OSError, ValueError):
+        log.warning("could not claim the managed repair record at shutdown", exc_info=True)
+        return
+    if permit is not None and permit.descriptor is not None:
+        try:
+            _record_managed_repair(key, lag_only=lag)
+        finally:
+            permit.close()
+
+
+def settle_pending_managed_repair(vault_root: Path) -> None:
+    """Settle the stop's repair fallback after the serving producers have stopped."""
+    from . import managed_stop
+
+    if managed_stop.worker_directory() is None or _file_repair_is_moot(vault_root):
+        return
+    key = vault_root.resolve()
+    with _REPAIRS_LOCK:
+        if (
+            key in _REPAIRS_IN_FLIGHT or key in _FULL_REBUILDS_IN_FLIGHT
+            or key in _FULL_REBUILD_REOBSERVED or key in _PUBLISHED_HANDOFF_PENDING
+        ):
+            return
+        lag = _pending_repair_lag(key)
+    try:
+        managed_stop.settle_stop_repair(key, lag_only=lag)
+    except (OSError, ValueError):
+        log.warning("could not settle the managed stop repair fallback", exc_info=True)
 
 
 def _managed_repair_record(vault_key: Path) -> Path | None:
@@ -3187,8 +3217,7 @@ def _managed_repair_record(vault_key: Path) -> Path | None:
     directory = managed_stop.worker_directory()
     if directory is None:
         return None
-    key = hashlib.sha256(os.fsencode(vault_key)).hexdigest()
-    return directory / f"lexical-stop-repair-{key}.json"
+    return managed_stop.lexical_repair_record(directory, vault_key)
 
 
 def _record_managed_repair(
@@ -3617,10 +3646,7 @@ def _schedule_repair(
             return False
     permit = managed_stop.claim_work()
     if permit is None:
-        with _REPAIRS_LOCK:
-            lag = _pending_repair_lag(key)
-        if lag is not None:
-            _record_managed_repair(key, lag_only=lag)
+        # The stop operator owns the durable fallback under its exclusive reservation.
         return pending_only
     with _REPAIRS_LOCK:
         if key in _REPAIRS_IN_FLIGHT or (

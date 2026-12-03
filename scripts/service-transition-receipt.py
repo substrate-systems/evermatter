@@ -8,9 +8,11 @@ import ctypes
 import json
 import os
 import re
+import runpy
 import secrets
 import sys
 import uuid
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -222,7 +224,8 @@ def _read(expected: dict[str, Any]) -> dict[str, Any]:
         "captured_pids",
         "observed_pids",
     }
-    if set(payload) - {"stop_attempt", "captured_boot"} != required or payload.get("schema_version") != _SCHEMA_VERSION:
+    optional = {"stop_attempt", "captured_boot", "observed_processes"}
+    if set(payload) - optional != required or payload.get("schema_version") != _SCHEMA_VERSION:
         raise ReceiptError("transition receipt schema is invalid")
     if "stop_attempt" in payload:
         _stop_attempt(payload["stop_attempt"])
@@ -248,6 +251,18 @@ def _read(expected: dict[str, Any]) -> dict[str, Any]:
             or values != sorted(set(values))
         ):
             raise ReceiptError(f"transition receipt {field} is invalid")
+    if "observed_processes" in payload:
+        observations = payload["observed_processes"]
+        observed = {str(pid) for pid in payload["observed_pids"] if type(pid) is int}
+        if "stop_attempt" not in payload or not isinstance(observations, dict) or observations.keys() - observed:
+            raise ReceiptError("transition receipt observed processes are invalid")
+        for identity in observations.values():
+            if not isinstance(identity, dict) or identity.keys() != {"boot", "started"}:
+                raise ReceiptError("transition receipt observed process identity is invalid")
+            _boot_id(identity["boot"])
+            started = identity["started"]
+            if started is not None and (type(started) is not int or started < 0):
+                raise ReceiptError("transition receipt observed process start time is invalid")
     captured = sorted({worker_pid, *payload["listener_pids"]})
     if payload["captured_pids"] != captured:
         raise ReceiptError("transition receipt captured pid proof is invalid")
@@ -261,17 +276,55 @@ def _read(expected: dict[str, Any]) -> dict[str, Any]:
         vault_resolved, Path(payload["state_root"])
     ):
         raise ReceiptError("transition receipt placement is not outside the vault")
-    captured_pids = payload["captured_pids"]
-    if payload.get("captured_boot") and payload["phase"] != "captured":
-        try:
-            current_boot = _boot_id(Path("/proc/sys/kernel/random/boot_id").read_text().strip())
-        except (OSError, ReceiptError):
-            pass
-        else:
-            if current_boot != payload["captured_boot"]:
-                captured_pids = []
-    payload["proof_pids"] = sorted({*captured_pids, *payload["observed_pids"]})
     return payload
+
+
+def _current_boot() -> str | None:
+    if sys.platform == "linux":
+        try:
+            return _boot_id(Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip())
+        except (OSError, ValueError, ReceiptError):
+            pass
+    return None
+
+
+def _process_starts(pids: Collection[int]) -> dict[int, int]:
+    if not pids:
+        return {}
+    # Read the checkout's parser even if the installed launcher predates it.
+    helper = Path(__file__).resolve().parents[1] / "src" / "exomem" / "managed_stop.py"
+    try:
+        process_start = runpy.run_path(str(helper))["process_start"]
+    except (OSError, ImportError):
+        return {}
+    starts = {}
+    for pid in pids:
+        try:
+            starts[pid] = process_start(pid)
+        except (OSError, ValueError):
+            pass
+    return starts
+
+
+def _proof_pids(payload: dict[str, Any]) -> list[int]:
+    captured = payload["captured_pids"]
+    observed = set(payload["observed_pids"])
+    observed_processes = payload.get("observed_processes", {})
+    boot = _current_boot() if payload.get("captured_boot") or observed_processes else None
+    if boot is not None:
+        if payload.get("captured_boot") and payload["captured_boot"] != boot and payload["phase"] != "captured":
+            captured = []
+        same_boot_starts = {}
+        for key, identity in observed_processes.items():
+            pid = int(key)
+            if identity["boot"] != boot:
+                observed.discard(pid)
+            elif identity["started"] is not None:
+                same_boot_starts[pid] = identity["started"]
+        for pid, started in _process_starts(same_boot_starts).items():
+            if started != same_boot_starts[pid]:
+                observed.discard(pid)
+    return sorted({*captured, *observed})
 
 
 def _stop_attempt(value: Any) -> str:
@@ -363,6 +416,8 @@ def _run(args: argparse.Namespace) -> None:
 
     payload = _read(expected)
     if args.action == "verify":
+        if args.field == "proof_pids" or args.json:
+            payload["proof_pids"] = _proof_pids(payload)
         if args.field:
             value = payload.get(args.field, "")
             if isinstance(value, list):
@@ -377,12 +432,25 @@ def _run(args: argparse.Namespace) -> None:
         observed = {
             _validate_pid(value, "observed pid") for value in args.observed_pid
         }
-        payload.pop("proof_pids", None)
         payload["phase"] = args.phase
         payload["observed_pids"] = sorted({*payload["observed_pids"], *observed})
+        if observed and "stop_attempt" in payload:
+            boot = _current_boot()
+            identities = payload.get("observed_processes", {})
+            if boot is None:
+                # An unverified new observation cannot inherit an old identity.
+                for pid in observed:
+                    identities.pop(str(pid), None)
+            else:
+                starts = _process_starts(observed)
+                for pid in observed:
+                    identities[str(pid)] = {"boot": boot, "started": starts.get(pid)}
+            if identities:
+                payload["observed_processes"] = identities
+            else:
+                payload.pop("observed_processes", None)
         _replace(path, payload)
         return
-    payload.pop("proof_pids", None)
     path.unlink()
     _flush_directory(path.parent)
 

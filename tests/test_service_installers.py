@@ -1346,15 +1346,13 @@ def test_failed_seamless_bootstrap_resumes_only_with_stopped_receipt(tmp_path: P
     runtime = service_root / "managed"
     runtime.mkdir(mode=0o700, exist_ok=True)
     active = runtime / "active.json"
-    active.write_text(
-        json.dumps({
-            "python": str(service_root / ".venv" / "bin" / "python"),
-            "version": "9.9.9",
-            "state_descriptors": [],
-            "stop_reservation_protocol": 1,
-        }),
-        encoding="utf-8",
-    )
+    serving = {
+        "python": str(service_root / ".venv" / "bin" / "python"),
+        "version": "9.9.9",
+        "state_descriptors": [],
+        "stop_reservation_protocol": 1,
+    }
+    active.write_text(json.dumps(serving), encoding="utf-8")
     active.chmod(0o600)
 
     trace = Path(env["TRACE_FILE"])
@@ -1406,10 +1404,7 @@ def test_failed_seamless_bootstrap_resumes_only_with_stopped_receipt(tmp_path: P
     )
     assert misbound.returncode != 0
     assert "uv pip install" not in trace.read_text(encoding="utf-8")
-    active.write_text(
-        json.dumps({"python": str(service_root / ".venv" / "bin" / "python"), "version": "9.9.9"}),
-        encoding="utf-8",
-    )
+    active.write_text(json.dumps(serving), encoding="utf-8")
 
     active.chmod(0o644)
     trace.write_text("", encoding="utf-8")

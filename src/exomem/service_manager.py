@@ -15,6 +15,7 @@ import signal
 import sqlite3
 import stat
 import tempfile
+import threading
 import time
 import uuid
 from collections import deque
@@ -2751,6 +2752,33 @@ async def serve(
         def capture_signals(self):  # type: ignore[override]
             yield
 
+    class _ManagedServer(uvicorn.Server):
+        @contextlib.contextmanager
+        def capture_signals(self):  # type: ignore[override]
+            if threading.current_thread() is not threading.main_thread():
+                yield
+                return
+            previous = signal.getsignal(signal.SIGTERM)
+
+            def replay_term(signum, _frame):
+                try:
+                    protected = managed_stop.stopping_unit_intent(
+                        supervisor.records.directory, supervisor.runtime.pid,
+                    )
+                except (OSError, ValueError):
+                    protected = None
+                if protected is None:
+                    signal.signal(signal.SIGTERM, previous)
+                    signal.raise_signal(signum)
+
+            # Uvicorn replays SIGTERM after draining. The bound stop needs the supervisor's teardown too.
+            signal.signal(signal.SIGTERM, replay_term)
+            try:
+                with super().capture_signals():
+                    yield
+            finally:
+                signal.signal(signal.SIGTERM, previous)
+
     local_server = (
         _LocalServer(
             uvicorn.Config(
@@ -2765,7 +2793,7 @@ async def serve(
     )
 
     async with await control_server(supervisor.records.directory / "control.sock", supervisor):
-        server = uvicorn.Server(
+        server = _ManagedServer(
             uvicorn.Config(
                 supervisor.ingress,
                 host=host,
@@ -2834,6 +2862,11 @@ async def serve(
                 await asyncio.wait_for(supervisor.ingress.aclose(), 10)
             except TimeoutError:
                 pass
+            else:
+                try:
+                    managed_stop.confirm_unit_requests_drained(supervisor.records.directory, supervisor.runtime.pid)
+                except (OSError, ValueError):
+                    log.warning("could not prove request drain for the managed stop", exc_info=True)
             discard = getattr(supervisor.runtime, "discard_standby", None)
             if discard is not None:
                 try:
@@ -2900,12 +2933,12 @@ def main(argv: list[str] | None = None) -> int:
         preload_local_dotenv_policy()
         bootstrap()
         configure_gil_switch_interval()
-        from . import logging_config, server, thread_dump
+        from . import logging_config, server, thread_dump, vault
 
         # `kill -USR1 <worker pid>` writes a per-thread CPU and stack dump to the log directory.
         thread_dump.install(logging_config.resolve_log_dir())
         private_directory(args.socket.parent)
-        managed_stop.configure_worker(args.socket)
+        managed_stop.configure_worker(args.socket, vault.resolve_vault())
         server.run(
             transport="streamable-http",
             host=args.host,

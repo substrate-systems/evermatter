@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import runpy
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "scripts" / "service-transition-receipt.py"
@@ -88,6 +91,49 @@ def test_receipt_create_verify_phase_and_clear_are_durable_and_exact(
 
 def stat_mode(path: Path) -> int:
     return os.stat(path).st_mode
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="process generation and boot ID come from Linux procfs")
+def test_prior_boot_observation_does_not_block_recovery_on_a_reused_pid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main = runpy.run_path(str(TOOL))["main"]
+    boot = "12345678-0000-0000-0000-000000000001"
+    read_text = Path.read_text
+
+    def read_boot(path: Path, *args, **kwargs) -> str:
+        if path == Path("/proc/sys/kernel/random/boot_id"):
+            return boot
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_boot)
+
+    def invoke(action: str, *args: str) -> None:
+        monkeypatch.setattr(sys, "argv", [str(TOOL), action, *_base_args(tmp_path), *args])
+        assert main() == 0
+
+    pid = os.getpid()
+    invoke(
+        "create", "--port", "8765", "--worker-pid", str(pid + 1),
+        "--stop-attempt", "a" * 32, "--captured-boot", boot,
+    )
+    invoke("phase", "--phase", "starting", "--observed-pid", str(pid))
+    invoke("phase", "--phase", "failed")
+    invoke("verify", "--json")
+    before_reboot = json.loads(capsys.readouterr().out)
+    assert pid in before_reboot["proof_pids"]
+    assert before_reboot["observed_processes"][str(pid)]["started"] is not None
+
+    boot = "12345678-0000-0000-0000-000000000002"
+    invoke("verify", "--json")
+    after_reboot = json.loads(capsys.readouterr().out)
+    assert after_reboot["observed_pids"] == [pid]
+    assert after_reboot["proof_pids"] == []
+
+    invoke("phase", "--phase", "starting", "--observed-pid", str(pid))
+    invoke("phase", "--phase", "failed")
+    invoke("verify", "--json")
+    assert json.loads(capsys.readouterr().out)["proof_pids"] == [pid]
 
 
 def test_receipt_missing_corrupt_or_mismatched_fails_closed(tmp_path: Path) -> None:
