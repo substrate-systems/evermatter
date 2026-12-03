@@ -55,7 +55,9 @@ int64 keeps Helm from printing a large JSON number as 1.073741824e+09.
 {{- $grantKeys := .Values.cellOperations.grantPublicKeys }}
 {{- $closedWorkload := .Values.cellOperations.enforcePodTemplates }}
 {{- $allowImportRegistration := .Values.cellOperations.allowProtectedImportRegistration }}
-{{- $importRegistrationUrl := printf "https://exomem-protected-executor.%s.svc:8770/internal/v1/import-recipient/register" .Values.cellctl.namespace }}
+{{- $importExecutorName := "exomem-protected-executor" }}
+{{- $importExecutorPort := 8770 }}
+{{- $importRegistrationUrl := printf "https://%s.%s.svc:%d/internal/v1/import-recipient/register" $importExecutorName .Values.cellctl.namespace $importExecutorPort }}
 {{- if and $allowImportRegistration (not $closedWorkload) }}
 {{- fail "cellOperations.allowProtectedImportRegistration requires closed pod templates" }}
 {{- end }}
@@ -928,13 +930,15 @@ spec:
       expression: >-
         request.operation != 'DELETE' && request.?subResource.orValue('') == '' &&
           request.resource.resource in ['statefulsets', 'jobs']
-    - name: importRegistration
+    - name: importRegistrationNamespace
       expression: >-
         {{ if $allowImportRegistration -}}
-        request.resource.resource == 'statefulsets' &&
-          namespaceObject != null &&
+        namespaceObject != null &&
           namespaceObject.metadata.?labels.orValue({})[?'exomem.io/import-registration'].orValue('') == 'true'
         {{- else }}false{{ end }}
+    - name: importRegistration
+      expression: >-
+        request.resource.resource == 'statefulsets' && variables.importRegistrationNamespace
     {{- if $allowImportRegistration }}
     - name: validImportProjection
       expression: >-
@@ -1881,14 +1885,27 @@ spec:
           variables.target.spec.hard['persistentvolumeclaims'] in ['1', '2'{{ if $local }}, '3'{{ end }}] &&
           variables.target.spec.hard['pods'] in ['2', '4'{{ if $local }}, '5'{{ end }}{{ if .Values.cellctl.cataloguePrewarm }}, '{{ if $local }}6{{ else }}5{{ end }}'{{ end }}])
       message: cellctl may write only the ResourceQuota cell-quota, with at most {{ if $local }}three PVCs and {{ if .Values.cellctl.cataloguePrewarm }}six{{ else }}five{{ end }} pods{{ else }}two PVCs and {{ if .Values.cellctl.cataloguePrewarm }}five{{ else }}four{{ end }} pods{{ end }}.
-    # 10. NetworkPolicies are exactly the three cellctl renders (D5, D11),
-    # each pinned to its rendered shape, so a policy can never open egress
-    # or ingress. The cell id in runtime-ingress's selector is the one the
-    # namespace name carries.
+    # 10. Cell policies pin ingress and egress to their rendered peer and port.
+    # Each serving selector carries the same cell ID as the namespace.
     - expression: >-
         request.resource.resource != 'networkpolicies' || request.operation == 'DELETE' ||
-        variables.target.metadata.name in ['default-deny', 'runtime-ingress', 'job-egress']
-      message: cellctl may write only the NetworkPolicies default-deny, runtime-ingress and job-egress.
+        variables.target.metadata.name in ['default-deny', 'runtime-ingress', 'job-egress'{{ if $allowImportRegistration }}, 'import-registration'{{ end }}]
+      message: cellctl may write only the NetworkPolicies defined by the platform.
+    {{- if $allowImportRegistration }}
+    - expression: >-
+        request.resource.resource != 'networkpolicies' || request.operation == 'DELETE' ||
+        variables.target.metadata.name != 'import-registration' ||
+        (variables.importRegistrationNamespace &&
+          variables.np.policyTypes == ['Egress'] &&
+          variables.np.podSelector.matchLabels ==
+            {'app.kubernetes.io/name': 'exomem-cell', 'exomem.io/cell': variables.namespaceName.substring(9)} &&
+          variables.np.podSelector.?matchExpressions.orValue([]) ==
+            [{'key': 'exomem.io/cell-job', 'operator': 'DoesNotExist'}] &&
+          !has(variables.np.ingress) && size(variables.np.egress) == 2 &&
+          {{ include "exomem.cellctl.egressRule" (dict "index" 0 "namespace" .Values.cellctl.namespace "pod" $importExecutorName "port" $importExecutorPort) }} &&
+          {{ include "exomem.cellctl.dnsEgressRule" (dict "index" 1) }})
+      message: A protected cell's import registration policy may connect only its own serving Pod to the executor and cluster DNS.
+    {{- end }}
     - expression: >-
         request.resource.resource != 'networkpolicies' || request.operation == 'DELETE' ||
         variables.target.metadata.name != 'default-deny' ||
@@ -2011,14 +2028,7 @@ spec:
           variables.np.egress[0].ports[0].protocol == 'TCP' &&
           variables.np.egress[0].ports[0].port == 443 &&
           !has(variables.np.egress[0].ports[0].endPort) &&
-          size(variables.np.egress[1].to) == 1 &&
-          !has(variables.np.egress[1].to[0].ipBlock) &&
-          variables.np.egress[1].to[0].namespaceSelector.matchLabels == {'kubernetes.io/metadata.name': 'kube-system'} &&
-          !has(variables.np.egress[1].to[0].namespaceSelector.matchExpressions) &&
-          variables.np.egress[1].to[0].podSelector.matchLabels == {'k8s-app': 'kube-dns'} &&
-          !has(variables.np.egress[1].to[0].podSelector.matchExpressions) &&
-          size(variables.np.egress[1].ports) == 2 &&
-          variables.np.egress[1].ports.all(p, p.protocol in ['UDP', 'TCP'] && p.port == 53 && !has(p.endPort)))
+          {{ include "exomem.cellctl.dnsEgressRule" (dict "index" 1) }})
       message: cellctl may write job-egress only as egress for every Job but the export pause and pack and the pull-only prepare Job to TCP 443 outside the excepted ranges, plus kube-dns{{ if .Values.mediaEdge.enabled }} and the media edge on TCP 8769{{ end }}.
     {{- if $relocation }}
     # 11. move-cloud-cells-to-local-storage D4: cellctl's one PV write sets a

@@ -4697,13 +4697,14 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
                                 import_registration_url=registration_url)
     registration_namespace = render_namespace(registration_spec)
     registration_namespace["metadata"]["labels"]["exomem.io/import-registration"] = "true"
+    *registration_baseline, registration_egress = render_network_policies(registration_spec)
     _apply_server_side(k3s.name, [
         render_namespace(spec), render_namespace(ordinary_spec), registration_namespace,
         {"apiVersion": "v1", "kind": "ServiceAccount",
          "metadata": {"name": "exomem-import-serving", "namespace": registration_spec.namespace},
          "automountServiceAccountToken": False},
         *render_network_policies(spec), *render_network_policies(ordinary_spec),
-        *render_network_policies(registration_spec),
+        *registration_baseline,
     ])
     controller = "--as=system:serviceaccount:exomem-cloud:cellctl"
 
@@ -4724,7 +4725,7 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     export_item = ExportRow(str(uuid.uuid4()), cell_id, "requested", now,
                             archive_bytes=64, archive_sha256="a" * 64, archive_version_id="example-version")
     registration_workload = render_statefulset(registration_spec)
-    operations = [render_statefulset(spec), render_statefulset(ordinary_spec), registration_workload,
+    operations = [render_statefulset(spec), render_statefulset(ordinary_spec), registration_workload, registration_egress,
                   render_prepare_job(spec, node=k3s.name, image=image),
                   render_catalogue_build_job(spec, deadline_seconds=60, node=k3s.name), backup, restore, clone_restore,
                   render_restic_verify_job(spec, bucket_name=bucket, endpoint=endpoint, **verification),
@@ -4796,6 +4797,16 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         result = _kubectl(k3s.name, ["auth", "can-i", "create", "serviceaccounts", "--subresource=token",
                                     "--namespace", registration_spec.namespace, identity], check=False)
         assert result.stdout.strip() == "no", (result.stdout, result.stderr)
+
+    for edit in (
+        lambda policy: policy["podSelector"].pop("matchExpressions"),
+        lambda policy: policy["egress"][0]["to"][0]["podSelector"]["matchLabels"].update(
+            {"app.kubernetes.io/name": "another-service"}),
+    ):
+        changed_egress = copy.deepcopy(registration_egress)
+        edit(changed_egress["spec"])
+        result = dry_run(changed_egress)
+        assert result.returncode != 0 and "only its own serving Pod" in result.stderr, result.stderr
 
     protected = render_import_job(
         spec, replace(import_item, operation_grant="fixture-grant"), "import",

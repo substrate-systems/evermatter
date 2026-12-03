@@ -66,6 +66,8 @@ logger = logging.getLogger("cellctl")
 RENDER_VERSION = 3
 
 GATEWAY_NAMESPACE = "exomem-cloud"
+IMPORT_EXECUTOR_NAME = "exomem-protected-executor"
+IMPORT_EXECUTOR_PORT = 8770
 GATEWAY_POD_LABEL = "app.kubernetes.io/name"
 GATEWAY_POD_LABEL_VALUE = "exomem-cloud-gateway"
 CELL_PORT = 8765
@@ -668,6 +670,13 @@ def render_network_policies(spec: CellManifestSpec) -> list[dict]:
     # metadata-service targets. The local rehearsal overrides the value so
     # its in-cluster S3 double stays reachable.
     egress_443_to: list[dict] = [{"ipBlock": {"cidr": "0.0.0.0/0", "except": list(spec.job_egress_except)}}]
+    dns_egress = {
+        "to": [{
+            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+            "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
+        }],
+        "ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}],
+    }
     job_egress = {
         "apiVersion": "networking.k8s.io/v1",
         "kind": "NetworkPolicy",
@@ -687,20 +696,7 @@ def render_network_policies(spec: CellManifestSpec) -> list[dict]:
             "policyTypes": ["Egress"],
             "egress": [
                 {"to": egress_443_to, "ports": [{"protocol": "TCP", "port": 443}]},
-                {
-                    "to": [
-                        {
-                            "namespaceSelector": {
-                                "matchLabels": {"kubernetes.io/metadata.name": "kube-system"}
-                            },
-                            "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
-                        }
-                    ],
-                    "ports": [
-                        {"protocol": "UDP", "port": 53},
-                        {"protocol": "TCP", "port": 53},
-                    ],
-                },
+                dns_egress,
             ],
         },
     }
@@ -714,7 +710,28 @@ def render_network_policies(spec: CellManifestSpec) -> list[dict]:
             }],
             "ports": [{"protocol": "TCP", "port": MEDIA_EDGE_PORT}],
         })
-    return [default_deny, runtime_ingress, job_egress]
+    policies = [default_deny, runtime_ingress, job_egress]
+    if spec.import_registration_url:
+        policies.append({
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {"name": "import-registration", "namespace": spec.namespace, "labels": _labels(spec)},
+            "spec": {
+                "podSelector": {
+                    "matchLabels": _selector_labels(spec),
+                    "matchExpressions": [{"key": JOB_KIND_LABEL, "operator": "DoesNotExist"}],
+                },
+                "policyTypes": ["Egress"],
+                "egress": [
+                    {"to": [{
+                        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": GATEWAY_NAMESPACE}},
+                        "podSelector": {"matchLabels": {GATEWAY_POD_LABEL: IMPORT_EXECUTOR_NAME}},
+                    }], "ports": [{"protocol": "TCP", "port": IMPORT_EXECUTOR_PORT}]},
+                    dns_egress,
+                ],
+            },
+        })
+    return policies
 
 
 def _b64(value: str) -> str:
