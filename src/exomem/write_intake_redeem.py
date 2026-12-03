@@ -285,11 +285,15 @@ def _take(
             if row["state"] == write_intake_kept.REDEEMING:
                 raise _busy("Not sent: this kept save is being sent already.")
             if row["unresolved"]:
+                help_text = (
+                    "Check whether the save is there. The owner settles this entry in review; "
+                    "do not send the save again until then."
+                    if write_intake_kept.person_parts_on() else write_intake_kept.cloud_unknown_help(listed=True)
+                )
                 raise OpError(
                     "KEPT_SAVE_NEEDS_OWNER",
                     "Not sent: nobody knows whether this save landed, so it is not sent again.",
-                    "Check whether the save is there. The owner settles this entry in review; "
-                    "do not send the save again until then.",
+                    help_text,
                     details={"committed": False, "ref": ref},
                 )
             if (

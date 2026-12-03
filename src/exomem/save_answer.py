@@ -1,6 +1,6 @@
 """The synchronous save answer: one budget bounds an interactive covered save, and a busy store ends it with the input kept.
 
-While `EXOMEM_SYNCHRONOUS_SAVE_ANSWER` is on, a covered save answers within the budget W from entry (applied, refused
+On a Cloud cell or while `EXOMEM_SYNCHRONOUS_SAVE_ANSWER` is on, a covered save answers within the budget W from entry (applied, refused
 or busy) instead of queueing. The call's one deadline bounds its contention wait, its place in the capture line, the
 store's take of its request and the first take of the boundary. A request the store took is waited for up to the
 ceiling C. A save that cannot commit by W answers busy: `COLLECTION_STORE_BUSY`, with nothing queued, so nothing can
@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import mutation_lock
+from . import cloud_cell, mutation_lock
 from .cli_ops import OpError
 
 SWITCH = "EXOMEM_SYNCHRONOUS_SAVE_ANSWER"
@@ -41,7 +41,9 @@ _BUSY_SOURCES = frozenset({"MUTATION_BUSY", "MUTATION_WARMING", BUSY_CODE})  # n
 
 
 def enabled() -> bool:
-    """Whether covered saves answer within the budget instead of queueing. Off by default."""
+    """Cloud uses the answer budget. Personal installs opt in with the switch."""
+    if cloud_cell.cloud_mode_enabled():
+        return True
     return os.environ.get(SWITCH, "").strip().lower() in {"1", "true", "on", "yes"}  # nosemgrep: ep-word-membership -- the env switch's closed on spellings.
 
 

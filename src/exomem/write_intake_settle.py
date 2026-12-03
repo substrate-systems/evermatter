@@ -45,27 +45,36 @@ _VERSION_COLUMNS = (
 
 def input_not_kept(targeted: bool) -> str:
     """What a row without arguments says once it is settled as not landed, and on each redeem."""
+    from . import write_intake_kept
+
     if targeted:
         return "Input not kept. Send the save again once; this entry closes when it lands."
+    if not write_intake_kept.person_parts_on():
+        return "Input not kept. Send the save again once. This entry stays listed."
     return "Input not kept. Send the save again once; this entry stays until the owner removes it."
+
+
+def require_confirmation_available(ref: str | None = None) -> None:
+    """Keep every decision path disabled while Cloud lacks a gateway confirmation assertion."""
+    from . import write_intake_kept
+
+    if not write_intake_kept.person_parts_on():
+        raise OpError(
+            "KEPT_DECISION_UNAVAILABLE",
+            "This memory cannot settle or dismiss a save yet.",
+            "Nothing more is needed from you.",
+            details={"committed": False, **({"ref": ref} if ref else {})},
+        )
 
 
 def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -> dict[str, Any]:
     """Record a decision on the kept row `ref` for the person to confirm; change nothing else."""
-    from . import cloud_cell, write_intake, write_intake_redeem
+    from . import write_intake, write_intake_redeem
     from .governance.principal import current_principal
 
     intake_id = _intake_id(ref)
     _check_arguments(decision, outcome, why)
-    if cloud_cell.cloud_mode_enabled():
-        # Decision 19: a Cloud cell has no confirmation surface until the gateway sets its
-        # assertion.
-        raise OpError(
-            "KEPT_DECISION_UNAVAILABLE",
-            "Not prepared: this memory cannot settle or dismiss a save yet.",
-            "Nothing more is needed from you; the entry stays listed.",
-            details={"ref": write_intake.ref_for(intake_id), "committed": False},
-        )
+    require_confirmation_available(write_intake.ref_for(intake_id))
     caller = write_intake_redeem.access(current_principal())
     base = _service_base()
     try:
@@ -120,6 +129,7 @@ def confirm(vault_root: Path, link: str) -> dict[str, Any]:
     """
     from . import write_intake
 
+    require_confirmation_available()
     kept_inputs, pins = False, ()
     try:
         with write_intake._write(Path(vault_root)) as conn:  # noqa: SLF001
@@ -209,6 +219,7 @@ def settle(vault_root: Path, ref: Any, outcome: Any) -> dict[str, Any]:
     from . import write_intake
 
     intake_id = _intake_id(ref)
+    require_confirmation_available(write_intake.ref_for(intake_id))
     if outcome not in (LANDED, NOT_LANDED):
         raise OpError(
             "INVALID_ARGUMENT",

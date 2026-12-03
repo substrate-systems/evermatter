@@ -722,6 +722,14 @@ def person_parts_on() -> bool:
     return _personal()
 
 
+def cloud_unknown_help(*, listed: bool, title: str = "the save") -> str:
+    """The one landing check an agent can make while Cloud decisions are unavailable."""
+    help_text = f"Check once whether {title} landed and tell the person what you found."
+    if listed:
+        return f"{help_text} Nothing more is needed from you. It stays listed as not confirmed."
+    return f"{help_text} Nothing more is needed from you."
+
+
 def keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any],
               error: BaseException) -> BaseException:
     """Keep one refused covered save's input, mark its refusal with what was kept, return it.
@@ -1178,6 +1186,8 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
         ref = write_intake.ref_for(keeping.intake_id)
         error.kept = {"ref": ref}  # type: ignore[attr-defined]
         found = f"{unconfirmed} appears to be there." if inferred else f"Check whether {unconfirmed} is there."
+        if not person_parts_on():
+            found = cloud_unknown_help(listed=not inferred, title=unconfirmed)
         error.kept_diagnostics = {  # type: ignore[attr-defined]
             "kept_state": "applied" if inferred else "outcome_unknown", "attempts": keeping.attempts,
         }
@@ -1201,6 +1211,8 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
         return
     # An unconfirmed save may have landed, so a resend there waits for the agent's own check.
     resend = f"Check whether {unconfirmed} is there before you send it again." if unconfirmed is not None else _RESEND
+    if unconfirmed is not None and not person_parts_on():
+        resend = cloud_unknown_help(listed=False, title=unconfirmed)
     if keeping.not_kept == "unavailable":
         error.kept = "unavailable"  # type: ignore[attr-defined]
         error.kept_fate = f"{_UNAVAILABLE} {resend}"  # type: ignore[attr-defined]

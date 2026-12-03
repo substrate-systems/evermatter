@@ -111,8 +111,9 @@ def test_a_covered_save_that_cannot_start_inside_the_budget_answers_busy_keeps_i
 def test_a_cloud_cell_answers_busy_within_the_budget_with_its_input_kept_and_no_receipt(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Spec: a Cloud cell gets the same budget and busy refusal; its notice waits for the Cloud switch."""
+    """The cell must use the budget without the personal opt-in and keep the busy input."""
     monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.delenv("EXOMEM_SYNCHRONOUS_SAVE_ANSWER")
     _writer, holder = managers
     kwargs = _remember_kwargs(vault, 64)
     with _Hold(holder, vault):

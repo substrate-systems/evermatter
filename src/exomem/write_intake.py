@@ -1441,9 +1441,15 @@ def _progress(row: sqlite3.Row) -> dict[str, Any] | None:
 
 
 def _unproved_replay_effect() -> OpError:
+    from . import write_intake_kept
+
+    help_text = (
+        "Check the original effect before submitting a new save."
+        if write_intake_kept.person_parts_on() else write_intake_kept.cloud_unknown_help(listed=False)
+    )
     return OpError(
         write_intake_access.UNKNOWN_EFFECT, "the service could not prove the queued save's commit outcome",
-        "Check the original effect before submitting a new save.",
+        help_text,
         details={"status": "uncertain", "committed": None},
     )
 
@@ -3444,7 +3450,7 @@ def _listed_tool(command: str) -> str:
 
 
 def _unsettled_sentence(names: list[str], own: int, own_failed: int, others: int, unmatched: int,
-                        kept_names: Sequence[str] = (), kept: int = 0) -> str:
+                        kept_names: Sequence[str] = (), kept: int = 0, *, cloud: bool = False) -> str:
     sentences = []
     if own:
         from . import capabilities
@@ -3453,12 +3459,15 @@ def _unsettled_sentence(names: list[str], own: int, own_failed: int, others: int
         listed = f": {', '.join(names)}" if names else ""
         if names and own > len(names):
             listed += f" and {own - len(names)} more"
-        route = capabilities.active_call_text("review_memory", {"mode": MODE})
-        sentences.append(
-            f"{own} {_plural(own, 'save', 'saves')} from earlier {_plural(own, 'is', 'are')} not confirmed{listed}. "
-            f"Check {_plural(own, 'it', 'them')} with {route} before you tell the user "
-            f"{_plural(own, 'it is', 'they are')} saved."
-        )
+        if cloud:
+            sentences.append(f"{own} earlier {_plural(own, 'save needs', 'saves need')} attention{listed}.")
+        else:
+            route = capabilities.active_call_text("review_memory", {"mode": MODE})
+            sentences.append(
+                f"{own} {_plural(own, 'save', 'saves')} from earlier {_plural(own, 'is', 'are')} not confirmed{listed}. "
+                f"Check {_plural(own, 'it', 'them')} with {route} before you tell the user "
+                f"{_plural(own, 'it is', 'they are')} saved."
+            )
     if kept:
         listed = ", ".join(kept_names)
         if kept > len(kept_names):
@@ -3466,20 +3475,22 @@ def _unsettled_sentence(names: list[str], own: int, own_failed: int, others: int
         each = _plural(kept, "it", "each one")
         sentences.append(f"Not saved earlier: {listed}. The input is kept: fix what the refusal "
                          f"named, then redeem {each} with the call in its entry.")
-    if own_failed:
+    if own_failed and not cloud:
         sentences.append("The owner clears a failed save with `evermatter intake dismiss <ref>` on the machine "
                          "that hosts the vault. It can only be cleared there.")
     if others:
-        sentences.append(
-            f"{others} {_plural(others, 'save', 'saves')} from another login failed. Check "
-            f"{_plural(others, 'it', 'them')} with `evermatter intake list` where Evermatter runs."
-        )
+        line = f"{others} {_plural(others, 'save', 'saves')} from another login failed."
+        if not cloud:
+            line += f" Check {_plural(others, 'it', 'them')} with `evermatter intake list` where Evermatter runs."
+        sentences.append(line)
     if unmatched:
-        sentences.append(
+        line = (
             f"{unmatched} failed {_plural(unmatched, 'save', 'saves')} from an older sign-in "
-            f"{_plural(unmatched, 'is', 'are')} not matched to a login yet. Check "
-            f"{_plural(unmatched, 'it', 'them')} with `evermatter intake list` where Evermatter runs."
+            f"{_plural(unmatched, 'is', 'are')} not matched to a login yet."
         )
+        if not cloud:
+            line += f" Check {_plural(unmatched, 'it', 'them')} with `evermatter intake list` where Evermatter runs."
+        sentences.append(line)
     return " ".join(sentences)
 
 
@@ -3501,6 +3512,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     from .governance.principal import effective_principal
 
     details = _stored_details_admitted(vault_root, effective_principal())
+    cloud = cloud_cell.cloud_mode_enabled()
     queued_before = time.time() - intake_wait_seconds()
     told_before = time.time() - GRACE_SECONDS
     try:
@@ -3524,10 +3536,11 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             # row keeps its digest with its arguments, so the block reads no stored arguments. A
             # store from the previous release has no kept columns until a save writes to it.
             kept_columns = ("intake.argument_digest IS NOT NULL AS holds, "
-                            "intake.target_item IS NOT NULL AS targeted, "
-                            if write_intake_kept.ready(conn) else "0 AS holds, 0 AS targeted, ")
+                            "intake.target_item IS NOT NULL AS targeted, intake.kept_custody AS custody, "
+                            if write_intake_kept.ready(conn) else "0 AS holds, 0 AS targeted, 0 AS custody, ")
             columns = ("intake.id, intake.command, scope_row.state, scope_row.seq, "
-                       f"intake.error_code, {kept_columns}"
+                       f"intake.error_code, {kept_columns} intake.commit_reached, "
+                       f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved, "
                        f"{'title_row.title' if titled else 'NULL'} AS title")
             titles = " LEFT JOIN intake_titles AS title_row ON title_row.seq = scope_row.seq" if titled else ""
             failed_rows, queued_rows, kept_rows = [], [], []
@@ -3613,7 +3626,15 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             save["redeem"] = redeem_call(save["ref"], row["redeem_fill"])
             if row["redeem_fill"]:
                 save["fill"] = fill_sentence(row["redeem_fill"])
-        elif row["error_code"] == NOT_LANDED_CODE:
+        elif cloud and row["unresolved"]:
+            save["committed"] = None
+            save["next_step"] = write_intake_kept.cloud_unknown_help(listed=True)
+        elif row["error_code"] == NOT_LANDED_CODE or (
+            cloud and row["state"] == FAILED and row["custody"] and not row["commit_reached"]
+            and row["error_code"] != write_intake_access.CONFIRMED_CLEANUP
+        ):
+            if cloud:
+                save["committed"] = False
             if row["holds"]:
                 save["redeem"] = redeem_call(save["ref"])
             else:
@@ -3625,7 +3646,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
         "summary": _unsettled_sentence(
             [names[save["ref"]] for save in saves if save["state"] != KEPT], own, own_failed,
             others, older_unresolved,
-            [names[save["ref"]] for save in saves if save["state"] == KEPT], own_kept,
+            [names[save["ref"]] for save in saves if save["state"] == KEPT], own_kept, cloud=cloud,
         ),
         "saves": saves,
         "queued": own_queued,
@@ -3640,7 +3661,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     if older_unresolved:
         block["unmatched_failed"] = older_unresolved
     # An older own failure is counted but not named; the owner's local list names it.
-    if others or older_unresolved or older_own:
+    if not cloud and (others or older_unresolved or older_own):
         block["next_step"] = "evermatter intake list"
     return block
 
@@ -4378,10 +4399,15 @@ def read(
         ):
             summary = (f"Partly saved: {progress[0]} of {progress[1]} files are stored. "
                        "The service could not confirm the rest. Check them before sending them again.")
-        elif view["state"] == FAILED and view.get("error", {}).get("code") == "MUTATION_OUTCOME_UNKNOWN":
-            summary = "The commit is unconfirmed. The save may have landed."
-            summary += (" Check the page before sending it again; its arguments are below." if details
-                        else " Check the page before sending it again.")
+        elif view["state"] == FAILED and view.get("error", {}).get("code") == write_intake_access.UNKNOWN_EFFECT:
+            if cloud_cell.cloud_mode_enabled():
+                from .write_intake_kept import cloud_unknown_help
+
+                summary = f"The commit is unconfirmed. {cloud_unknown_help(listed=True)}"
+            else:
+                summary = "The commit is unconfirmed. The save may have landed."
+                summary += (" Check the page before sending it again; its arguments are below." if details
+                            else " Check the page before sending it again.")
         elif view["state"] == FAILED and row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
             summary = "Saved: the queued save was applied. Its follow-up failed."
         elif view["state"] == FAILED and row["error_code"] == INCOMPLETE_SAVE and progress is None and details:
@@ -4484,7 +4510,9 @@ def dismiss(vault_root: Path, intake_id: str, *, effect_checked: bool = False) -
     """
     from . import write_intake_pins
     from .write_intake_kept import KEPT
+    from .write_intake_settle import require_confirmation_available
 
+    require_confirmation_available()
     named = context_refs.parse_ref(intake_id, NAMESPACE)
     intake_id = intake_id if named is None else named
     try:

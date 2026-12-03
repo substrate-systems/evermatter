@@ -228,12 +228,11 @@ def _counter(vault_root: Path) -> _Counter:
 def save_notice(vault_root: Path, who: Any) -> str | None:
     """The notice for caller `who` of the serving process, or None when it hears nothing.
 
-    A delegated session, a stdio server, the CLI and a Cloud cell get none: only a process that
-    runs the intake drainer serves the notice, and the Cloud switch (task 6.6) is not built yet.
+    The notice requires a drainer, a direct owner and a way for the person to review a save.
     """
-    from . import cloud_cell, write_intake
+    from . import write_intake, write_intake_kept
 
-    if write_intake.drainer_for(vault_root) is None or cloud_cell.cloud_mode_enabled():
+    if write_intake.drainer_for(vault_root) is None or not write_intake_kept.person_parts_on():
         return None
     scopes = write_intake._unsettled_scopes(who)  # noqa: SLF001
     if not scopes:

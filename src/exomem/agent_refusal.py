@@ -349,6 +349,7 @@ def reply(
     producer_message = None
     producer_remediation = None
     wait_seconds = None
+    cloud_unknown = False
     if code in _COMPOSED_REFUSALS:
         producer_message = message
         producer_remediation = fix or None
@@ -363,6 +364,15 @@ def reply(
             fate = _NOTHING_READ
         if default_after is not None:
             wait_seconds = _after_seconds(refusal) or default_after
+    if code == "MUTATION_OUTCOME_UNKNOWN":
+        from . import write_intake_kept
+
+        cloud_unknown = not write_intake_kept.person_parts_on()
+        if cloud_unknown:
+            producer_remediation = None
+            patch, call = None, None
+            if not refusal.get("fate"):
+                fix = write_intake_kept.cloud_unknown_help(listed=False)
     retry = (
         _retry_call(command, called, patch=patch, call=call)
         if patch is not None or call is not None
@@ -377,8 +387,8 @@ def reply(
             retry = {"tool": tool, "arguments": _without_nulls(spelled)}
         except ValueError:
             retry = None
-    after = _after_seconds(refusal) or wait_seconds
-    if retry is None and (
+    after = None if cloud_unknown else _after_seconds(refusal) or wait_seconds
+    if retry is None and not cloud_unknown and (
         refusal.get("status") == "retryable" or refusal.get("retryable") is True or after is not None
     ):
         # A refusal that advises a wait (`retry_after_ms`) is retryable by definition: warming
