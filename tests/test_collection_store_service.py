@@ -3060,6 +3060,67 @@ def test_a_sourced_append_commits_while_a_records_query_keeps_its_snapshot(origi
     assert after["snapshot"] != expected["snapshot"]
 
 
+def test_a_sourced_append_commits_while_reads_of_two_clients_hold_their_snapshots(
+        original_service, monkeypatch):
+    """A sourced append refuses while any checkout borrows the store (design D12). A store read on
+    the snapshot route borrows none, so the append commits while a Records query and an inventory
+    each hold their snapshot, and both reads still answer."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from test_records_reads_last_commit import a_client, read_as
+
+    from exomem import provenance
+    from exomem.query_engine.runtime import ReadSession
+
+    service, reference, _, payload, _ = original_service
+    root = service.root
+    original = {"representation": "original", "reference": reference,
+                "version": hashlib.sha256(payload).hexdigest(), "size": len(payload)}
+    body = provenance.encode_origin({"inputs": {"original": original}, "assessments": [],
+                                     "bindings": []}) + "\nRetain the observation.\n"
+    query = dict(action="query", collection=CID, limit=10, columns=["title"])
+    reads = [(a_client("mcp")[0], query), (a_client("rest")[0], dict(action="inspect"))]
+    reader_thread, holding, release = threading.local(), [], threading.Event()
+    pin, admit = connection.pin_commit, ReadSession.admit
+
+    def hold():
+        # Once per read: the Records query holds its query session, the inventory its pinned reader.
+        if getattr(reader_thread, "holds", False):
+            reader_thread.holds = False
+            holding.append(threading.get_ident())
+            assert release.wait(10)
+
+    def held_at_its_pin(reader):
+        commit = pin(reader)
+        hold()
+        return commit
+
+    def held_at_selection(session, *args, **kwargs):
+        hold()
+        return admit(session, *args, **kwargs)
+
+    def read(who, arguments):
+        reader_thread.holds = True
+        return read_as(root, who, arguments)
+
+    monkeypatch.setattr(connection, "pin_commit", held_at_its_pin)
+    monkeypatch.setattr(ReadSession, "admit", held_at_selection)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = [pool.submit(read, who, arguments) for who, arguments in reads]
+        try:
+            _until(lambda: len(holding) == 2 or any(reply.done() for reply in replies))
+            assert len(holding) == 2, "a read answered before it held its snapshot"
+            append = call(root, "record_memory", action="append", collection=CID,
+                          item={"title": "Later row"}, item_key=LATER, body=body,
+                          why="record the later row")
+            assert not any(reply.done() for reply in replies), "a read ended before the append"
+        finally:
+            release.set()
+        rows, inventory = (reply.result(timeout=10) for reply in replies)
+    assert append["outcome"] == "committed"
+    assert "rows" in rows and CID in {row["collection_id"] for row in inventory["collections"]}
+
+
 def test_a_file_collection_title_answers_while_the_store_thread_is_held(service, monkeypatch):
     """Defect: a title queued on the store thread to learn which collection it names, so a file
     collection's title waited out whatever held that thread, which the same collection's path never does."""

@@ -315,7 +315,10 @@ def test_a_query_of_a_collection_migrated_from_files_answers_the_same_on_both_ro
     """Defect: a collection that the store holds whole, not as a summary, left the snapshot route
     for the store thread, so a held store thread refused the owner's query of it as
     `COLLECTION_STORE_BUSY`. Such a query reads by the ordinary release path on the read's own
-    snapshot (design D5)."""
+    snapshot (design D5), and its whole read spends the Records row-visit allowance there (D11)."""
+    from exomem.cli_ops import OpError
+    from exomem.query_engine import runtime as query_runtime
+
     root = legacy_vault(env)
     service = migrated(root, capsys)
     try:
@@ -331,11 +334,18 @@ def test_a_query_of_a_collection_migrated_from_files_answers_the_same_on_both_ro
             short.setattr(service.manager, "_mutation_timeout_seconds", 0.25)
             with store_thread_held(server):
                 beside, beside_route, exits, inside = read_on(server, monkeypatch, "snapshot", read)
-        _, snapshot_disclosures = disclosure_outcomes(root, after_queue)
+                _, snapshot_disclosures = disclosure_outcomes(root, after_queue)
+                # Fewer visits than the collection's rows: only the snapshot route can answer the
+                # cost refusal while the store thread is held; the queue would answer busy.
+                fewer = len(queued["rows"]) - 1
+                short.setitem(query_runtime.PROFILES["records"], "max_row_visits", fewer)
+                with pytest.raises(OpError) as stopped:
+                    read()
         assert queue_route == "queue"
         assert (beside_route, exits, inside) == ("snapshot", [], ["whole_collection_read"])
         assert queued["rows"] and normalised(beside) == normalised(queued)
         assert snapshot_disclosures == queue_disclosures
+        assert stopped.value.code == "QUERY_COST_LIMIT"
     finally:
         service.stop()
 
