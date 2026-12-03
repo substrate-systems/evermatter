@@ -21,7 +21,7 @@
 - [ ] 3.4 Accept a valid gateway proof without the bearer on `/mcp`, `/upload` and `/download`, and bind the owner from the proof (D1 migration step 1). Let the cell start without the token, and let every reader of the cell's own ID, capture's scope included, take it from `EXOMEM_CLOUD_CELL_ID`. Evidence: a rehearsal cell serves a request with only a proof, and refuses a request with neither credential.
 - [ ] 3.5 Substrate (separate repository) and `cellctl`: add operator confirmation of the exact source and destination for manual restores. Verify the independent evidence for automatic rollback and move. Add and relay a signed grant for the exact attempt and mounted storage. Prove both restore forms handle retry and refuse changed storage, expired grants and writes after the cell resumes before task 5.1 enforces restores.
   - Operator preparation: verify the snapshot and bound target, confirm the preview in Substrate and retire expired previews.
-  - Execution: prove per-Pod exclusivity on the pinned storage classes. Enrol a disposable cell under the D3 policy and prove the fence through mount, cleanup and etcd recovery.
+  - Execution: prove per-Pod exclusivity and bind actual mount and unmount evidence to the worker for each supported runtime and storage class. Enrol a disposable cell under D3 and prove the fence through mount, cleanup and etcd recovery.
   - Authority: issue and consume the grant for the mounted Pod. Exercise restic and clone recovery, manual undo, failed upgrade rollback, node loss and planned moves.
   - Compatibility: prove the enforcing restore-worker image against the supported serving rollback images. Retain report mode for catalogue-prewarm cells until their serving workflow can share the fence.
 
@@ -32,7 +32,7 @@
 - [ ] 4.2a Qualify signed cell images before rollout. Prove that the publisher can append eligible images but cannot alter existing entries or the floor. Verify ordinary and scratch admission with the registry unavailable and run the fleet-sized admission measurement. Prove that a pending unqualified release keeps serving and that a floor raise protects in-flight recovery.
 - [ ] 4.3 Encrypt owner exports to the grant's recipient, and authenticate each import recipient reply against the verified serving Pod registration and lookup challenge. Substrate (separate repository): the browser-side key pair, verified decryption and recipients in the grants. Confirm fresh export with a new key after loss. Prove verified CLI, stopped-cell exports, serving key rotation and refusal of unsigned or unrelated import recipient replies.
   - Publication: prove the protected source and staging binding, authenticated phase identities and exact provider version. Exercise a stopped cell, changed storage, late evidence after replacement, and bounded verification of a large archive. Verify Home and CLI accept only the version that matches the authenticated receipt.
-  - Imports: prove the exact gateway proof through the Cloud edge and the worker's recipient check. Exercise the prepare-to-resume wait, stale storage, cancellation, retry, an older owner API replica and refusal of legacy grants and recipient writes after enrolment.
+  - Imports: prove the exact gateway proof through the Cloud edge and the worker's recipient check. Qualify serving mount evidence on the runtime and storage class before enrolment. Exercise the prepare-to-resume wait, stale storage, cancellation, retry, an older owner API replica and refusal of legacy grants and recipient writes after enrolment.
 
 ## 5. Enforcement
 
