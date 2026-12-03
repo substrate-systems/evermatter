@@ -843,6 +843,10 @@ def dispatch(
         return False, None
     writer._require_operation_context()
     writer._facade_profile = profile
+    if action == "query" and profile == "planning" and args.get("bounded") is True:
+        from . import planning_page
+
+        return True, planning_page.read(writer, args)
     if action == "validate":
         if args.get("collection") is None:
             _validate_create(writer, profile, args)

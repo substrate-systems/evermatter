@@ -56,11 +56,24 @@ one.
 
 **Planning recall or change.**
 
+When a request depends on a dated plan, read the current items before answering. Use the collection named in the
+request or held item. If several collections could answer and the request selects none, ask which one to use.
+Inspect the manifest when you need its scheduling field. Use the person's explicit date or resolve it from their
+local date and timezone. Ask when the date or scheduling field is unclear.
+
+Call `query_plan_items(collection=..., limit=..., current={"date_column": ..., "date_from": ..., "date_to": ...})`.
+Supply absolute dates. Recheck a known item with its collection reference and `current={"plan_id": ...}`.
+Base the first answer on the current item's values and body. Preserve the order and uncertainty in the body.
+A date alone gives a day. Leave details from older notes out of the answer unless the person asks about changes.
+State the collection scope. Treat a partial, unavailable or timed-out result as incomplete.
+
+For general browsing or an authorised edit, use the ordinary query.
+
 1. Call `query_plan_items()` to list the admitted collections.
 2. Copy the chosen `manifest_path` into `collection`. If collection titles repeat, use their separate manifest
    paths.
 3. Inspect that collection with `inspect_memory(operation="plans.inspect", arguments={"collection": ...})`, and
-   run a bounded `query_plan_items(collection=..., filters=..., limit=...)` for the requested items.
+   run `query_plan_items(collection=..., filters=..., limit=...)` for the requested items.
 4. For recall, return the matching items. For an authorized change, identify exactly one item, then pass that
    row's `id` as `plan_item` to `edit_plan_item`. The `id` is a returned identity and version, not a filename or
    a value to invent.

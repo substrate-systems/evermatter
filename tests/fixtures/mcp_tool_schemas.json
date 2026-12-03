@@ -1012,12 +1012,12 @@
     }
   },
   "query_plan_items": {
-    "description": "Read the person's plans: tasks, goals and intentions. Without collection, list the plans; with one, filter its items.",
+    "description": "Read current plans before answering. If no single collection is clear, ask which to use.",
     "inputSchema": {
       "properties": {
         "collection": {
           "type": "string",
-          "description": "Omit to list plan collections."
+          "description": "Admitted collection ref. Omit to list."
         },
         "filters": {
           "items": {
@@ -1073,9 +1073,47 @@
           "type": "string",
           "description": "Continuation token."
         },
+        "current": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "date_column": {
+                  "description": "Declared scheduling field.",
+                  "type": "string"
+                },
+                "date_from": {
+                  "type": "string"
+                },
+                "date_to": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "date_column",
+                "date_from",
+                "date_to"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "plan_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "plan_id"
+              ],
+              "type": "object"
+            }
+          ],
+          "description": "Give local YYYY-MM-DD bounds or a stable plan_id. Report incomplete reads. Leave out superseded details unless asked."
+        },
         "options": {
           "type": "object",
-          "description": "Rare settings: lifecycle, hierarchy_mode, aggregate, view, output_format."
+          "description": "Ordinary queries only."
         }
       },
       "type": "object"

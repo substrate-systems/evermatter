@@ -6,6 +6,7 @@ import datetime as dt
 import json
 import struct
 from collections.abc import Mapping
+from contextlib import closing
 from io import BytesIO
 
 from ..query_engine.scalars import ScalarValueError
@@ -448,26 +449,49 @@ def selected_current_values(connection, layout: NativeLayout, row_id: int, selec
         result = decode(physical)
         if result is not None:
             return result
+    with closing(selected_page_values(connection, layout, [row_id], selection, max_bytes=max_bytes,
+                                     check=check, database=database)) as rows:
+        return next(rows)[1]
+
+
+def selected_page_values(connection, layout: NativeLayout, row_ids, selection, *, max_bytes: int, check,
+                         database: str = "main"):
+    """Read the selected physical cells of a fixed page in one statement."""
     selected = [(ordinal, name) for ordinal, name in enumerate(layout.fields) if name in selection]
     masks = tuple(sorted({ordinal // MASK_BITS for ordinal, _ in selected}))
     columns = ["t.values_bytes", *(f"t.m{ordinal}" for ordinal in masks)]
     for ordinal, _ in selected:
         # Closed SQLite storage types discriminate scalar cells from streamed containers.
         cell = "NULL" if layout.codecs[ordinal] is Codec.JSON else (
-            f"CASE WHEN typeof(t.v{ordinal})='blob' THEN NULL ELSE t.v{ordinal} END")
+            f"CASE WHEN typeof(t.v{ordinal})<>'blob' "
+            f"AND length(CAST(t.v{ordinal} AS BLOB))<={int(max_bytes)} THEN t.v{ordinal} END")
         columns.extend((cell, f"typeof(t.v{ordinal})"))
     residual = {name: tree for name, tree in selection.items() if name not in layout.fields}
     if residual:
         columns.append("typeof(t.r)")
+    metadata = snapshot_fields(connection, layout.collection_id, layout.generation,
+                               (ordinal for ordinal, _ in selected), database=database)
     check()
-    row = connection.execute(
-        f"SELECT i.row_version,t.row_version{',' if columns else ''}{','.join(columns)} "
-        f"FROM {layout.items} i LEFT JOIN {layout.current_relation} t ON t.row_id=i.row_id "
-        "WHERE i.row_id=? AND i.collection_id=?", (row_id, layout.collection_id),
-    ).fetchone()
-    check()
-    if row is None or row[0] != row[1]:
-        raise TypedStorageError("native current row is missing or stale")
+    with closing(connection.execute(
+        f"SELECT i.row_id,i.row_version,t.row_version,{','.join(columns)} "
+        f"FROM json_each(?) p CROSS JOIN {layout.items} i LEFT JOIN {layout.current_relation} t ON t.row_id=i.row_id "
+        "WHERE i.row_id=p.value AND i.collection_id=? ORDER BY p.key", (json.dumps(row_ids), layout.collection_id),
+    )) as cursor:
+        found = 0
+        for row_id, *row in cursor:
+            check()
+            if row[0] != row[1]:
+                raise TypedStorageError("native current row is stale")
+            found += 1
+            yield row_id, _decode_selected_current(connection, layout, row_id, selection, row,
+                                                    selected, masks, residual, metadata,
+                                                    max_bytes=max_bytes, check=check, database=database)
+        if found != len(row_ids):
+            raise TypedStorageError("native current row is missing")
+
+
+def _decode_selected_current(connection, layout, row_id, selection, row, selected, masks, residual, metadata,
+                             *, max_bytes, check, database):
     extent = row[2]
     if type(extent) is not int or extent < 2:
         raise TypedStorageError("native row requires its measured values extent")
@@ -483,8 +507,11 @@ def selected_current_values(connection, layout: NativeLayout, row_id: int, selec
             if kind != "null":
                 raise TypedStorageError("missing native field has a payload")
             continue
-        metadata = FieldMetadata(connection, layout.collection_id, layout.generation, ordinal, database)
         codec = layout.codecs[ordinal]
+        if cell is None and kind == "text" and codec is not Codec.JSON:
+            from ..query_engine.runtime import QueryError
+
+            raise QueryError("QUERY_RESULT_TOO_LARGE")
         if kind == "blob":
             table = layout.current_table.rsplit(".", 1)[-1].strip('"')
             with connection.blobopen(table, f"v{ordinal}", row_id, readonly=True, name=database) as blob:
@@ -500,14 +527,14 @@ def selected_current_values(connection, layout: NativeLayout, row_id: int, selec
                                               extent=extent, max_bytes=scalar_budget, check=check,
                                               prefix=len(ESCAPE_PREFIX), database=database)
             else:
-                value = selected_cell(codec, cell, metadata, selection[name], max_bytes=scalar_budget, check=check)
+                value = selected_cell(codec, cell, metadata[ordinal], selection[name], max_bytes=scalar_budget, check=check)
         elif codec is Codec.JSON and kind != "null":
             if kind != "text":
                 raise TypedStorageError("native JSON must be text")
             value = _stream_selected_json(connection, layout, row_id, f"v{ordinal}", selection[name],
                                           extent=extent, max_bytes=scalar_budget, check=check, database=database)
         else:
-            value = selected_cell(codec, cell, metadata, selection[name], max_bytes=scalar_budget, check=check)
+            value = selected_cell(codec, cell, metadata[ordinal], selection[name], max_bytes=scalar_budget, check=check)
         remaining = _add_value(result, name, value, remaining)
     if residual:
         extra = selected_residual_values(connection, layout, row_id, residual, kind=row[-1],
