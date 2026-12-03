@@ -154,9 +154,11 @@ def test_stop_repair_respects_proved_drain_and_preserves_a_previous_lag(tmp_path
         reservation.close()
 
 
-def test_bound_sigterm_drains_the_supervisor_before_it_stops_its_worker(tmp_path):
+@pytest.mark.parametrize("replaced", [False, True])
+def test_bound_sigterm_drains_the_supervisor_before_it_stops_its_worker(tmp_path, replaced):
     child = """
 import asyncio, sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from exomem import managed_stop, service_manager
@@ -164,16 +166,18 @@ from exomem.service_ingress import ServiceIngress
 
 root = Path(sys.argv[1])
 worker = managed_stop.register_worker(root / managed_stop.WORKER_SOCKET_NAME, repair_key="")
+replaced = sys.argv[2] == "replacement"
+original = replace(worker, started=worker.started - 1) if replaced else worker
 managed_stop.write_intent(root, managed_stop.StopIntent(
     "attempt", managed_stop.StopPhase.DISPATCH_POSSIBLE, managed_stop.boot_identity(),
-    managed_stop.control_group(worker.pid), worker, "example", "binding", 10,
+    managed_stop.control_group(worker.pid), original, "example", "binding", 10,
 ))
 
 async def start():
     print("accepting", flush=True)
 
 async def stop(timeout):
-    assert managed_stop.read_intent(root).requests_drained
+    assert managed_stop.read_intent(root).requests_drained is not replaced
     (root / "drained-before-stop").touch()
 
 supervisor = SimpleNamespace(
@@ -184,7 +188,7 @@ asyncio.run(service_manager.serve(supervisor, host="127.0.0.1", port=0))
 """
     environment = dict(os.environ, PYTHONPATH=str(Path(managed_stop.__file__).resolve().parents[1]))
     with subprocess.Popen(
-        [sys.executable, "-c", child, "."], cwd=tmp_path, env=environment,
+        [sys.executable, "-c", child, ".", "replacement" if replaced else "original"], cwd=tmp_path, env=environment,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     ) as supervisor:
         try:
@@ -216,6 +220,41 @@ def test_a_missing_dispatch_client_prevents_installing_the_stop_helper(tmp_path:
     assert not unit_file.with_name("example.service.d").exists()
 
 
+def test_resume_cannot_send_a_new_stop_if_the_installed_helper_disappears(tmp_path, monkeypatch):
+    worker = managed_stop.register_worker(tmp_path / managed_stop.WORKER_SOCKET_NAME)
+    intent = managed_stop.StopIntent(
+        "attempt", managed_stop.StopPhase.DISPATCH_POSSIBLE, managed_stop.boot_identity(),
+        managed_stop.control_group(worker.pid), worker, "example", "binding", 0,
+    )
+    calls = []
+    monkeypatch.setattr(managed_stop, "_systemd_unit", lambda *_args: "loaded")
+    monkeypatch.setattr(managed_stop, "_unit_property", lambda *_args: 1_000_000)
+    monkeypatch.setattr(managed_stop, "_unit_stop_state", lambda *_args: (False, False))
+    monkeypatch.setattr(managed_stop, "_request_unit_stop", lambda *_args: calls.append("stop"))
+    with pytest.raises(FileNotFoundError):
+        managed_stop.dispatch_unit_stop(tmp_path, intent, resume=True)
+    assert not calls
+
+
+def test_stopped_binding_applies_manager_settings_before_the_unit_file(tmp_path, monkeypatch):
+    binding = tmp_path / "worker.env"
+    vault, state = tmp_path / "vault", tmp_path / "state"
+    binding.write_text(f"EVERMATTER_VAULT_PATH={vault}\nEXOMEM_STATE_ROOT={state}\n")
+    values = {
+        "EnvironmentFiles": [[str(binding), False]], "Environment": [], "UnsetEnvironment": [],
+        "MainPID": 0, "Job": [0, "/"], "ActiveState": "inactive", "WorkingDirectory": str(tmp_path),
+    }
+    monkeypatch.setattr(managed_stop, "verify_unit_runtime", lambda *_args, **_kwargs: "loaded")
+    monkeypatch.setattr(managed_stop, "_unit_property", lambda _unit, _interface, prop: values[prop])
+    monkeypatch.setattr(managed_stop, "_busctl", lambda *_args: [f"EXOMEM_VAULT_PATH={tmp_path / 'old'}"])
+
+    args = (tmp_path, "service", tmp_path / "service.unit", Path(sys.executable), binding, vault, state)
+    with pytest.raises(ValueError, match="different values"):
+        managed_stop.verify_unit_binding(*args)
+    binding.write_text(f"EXOMEM_VAULT_PATH={vault}\nEXOMEM_STATE_ROOT={state}\n")
+    managed_stop.verify_unit_binding(*args)
+
+
 @pytest.mark.skipif(
     os.environ.get("EXOMEM_RUN_MANAGED_SYSTEMD_TESTS") != "1",
     reason="Explicit isolated systemd user-unit integration run",
@@ -227,15 +266,19 @@ def test_loaded_environment_file_controls_the_vault_proof(tmp_path):
     unit_file = unit_home / unit
     conf = unit_file.with_name(f"{unit}.d") / "50-replacement.conf"
     binding = tmp_path / "worker.env"
-    other_binding = tmp_path / "alternate.env"
+    other_binding = tmp_path / "alternate source.env"
     vault, state, runtime = (tmp_path / name for name in ("vault", "state", "managed"))
     python = Path(sys.executable)
-    binding.write_text(f"EXOMEM_VAULT_PATH={vault}\nEXOMEM_STATE_ROOT={state}\n")
+    other_value = r'{"path":"relative\\name"}'.replace("\\", "\\\\").replace('"', '\\"') + "\nsecond line"
+    binding.write_text(
+        f'OTHER="{other_value}"\nEXOMEM_VAULT_PATH="{vault}"\nEXOMEM_STATE_ROOT="{state}"\n'
+    )
     other_binding.write_text(f"EXOMEM_VAULT_PATH={tmp_path / 'other'}\nEXOMEM_STATE_ROOT={state}\n")
     unit_file.write_text(
         f"[Service]\nEnvironment=EXOMEM_VAULT_PATH={tmp_path / 'inline'}\n"
         f"EnvironmentFile={binding}\n"
-        f'ExecStart="{python}" -m exomem.service_manager serve --runtime-dir "{runtime}"\n'
+        f"WorkingDirectory={tmp_path}\n"
+        f'ExecStart="{python}" -m exomem.service_manager serve --runtime-dir "{runtime}" --port 8765\n'
     )
 
     def reload_units():
@@ -243,7 +286,9 @@ def test_loaded_environment_file_controls_the_vault_proof(tmp_path):
 
     try:
         reload_units()
-        managed_stop.verify_unit_binding(runtime, unit, unit_file, python, binding, vault, state)
+        managed_stop.verify_unit_binding(runtime, unit, unit_file, python, binding, vault, state, port=8765)
+        with pytest.raises(ValueError, match="different listener port"):
+            managed_stop.verify_unit_binding(runtime, unit, unit_file, python, binding, vault, state, port=8766)
         binding.write_text(f"EXOMEM_VAULT_PATH={vault} # another path\nEXOMEM_STATE_ROOT={state}\n")
         with pytest.raises(ValueError, match="literal placement values"):
             managed_stop.verify_unit_binding(runtime, unit, unit_file, python, binding, vault, state)
@@ -251,6 +296,14 @@ def test_loaded_environment_file_controls_the_vault_proof(tmp_path):
         with pytest.raises(ValueError, match="literal placement values"):
             managed_stop.verify_unit_binding(runtime, unit, unit_file, python, binding, vault, state)
         conf.parent.mkdir()
+        conf.write_text(f"[Service]\nEnvironmentFile={other_binding}\n")
+        other_binding.write_text(f'OTHER="{other_value}"\n')
+        binding.write_text(f"EXOMEM_VAULT_PATH={vault}\nEXOMEM_STATE_ROOT={state}\n")
+        reload_units()
+        managed_stop.verify_unit_binding(runtime, unit, unit_file, python, binding, vault, state)
+        other_binding.write_text(f"OTHER=note\u2028EXOMEM_VAULT_PATH={tmp_path / 'other'}\n")
+        with pytest.raises(ValueError, match="supervisor would launch"):
+            managed_stop.verify_unit_binding(runtime, unit, unit_file, python, binding, vault, state)
         conf.write_text(f"[Service]\nEnvironmentFile=\nEnvironmentFile={other_binding}\n")
         reload_units()
         with pytest.raises(ValueError, match="different environment file"):

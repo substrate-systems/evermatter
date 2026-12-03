@@ -20,6 +20,30 @@ from exomem.collection_store.connection import CollectionStoreError
 from exomem.governance import projection_runtime
 
 
+def test_managed_start_keeps_launch_placement_and_reads_other_dotenv_settings(tmp_path, monkeypatch):
+    from exomem import env_compat, managed_stop
+
+    intended, elsewhere = tmp_path / "intended", tmp_path / "elsewhere"
+    dotenv = tmp_path / ".env"
+    dotenv.write_text(f"EXOMEM_VAULT_PATH={elsewhere}\nOTHER_SETTING=loaded\n")
+    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(intended))
+    monkeypatch.setattr(server_runtime, "resolve_vault", lambda: Path(os.environ["EXOMEM_VAULT_PATH"]))
+    monkeypatch.setattr(server_runtime, "working_directory_dotenv", lambda: dotenv)
+
+    class Registered(Exception):
+        pass
+
+    def register(_socket, vault, *, placement):
+        assert vault == intended.resolve() and os.environ["EXOMEM_VAULT_PATH"] == str(vault)
+        assert os.environ["OTHER_SETTING"] == "loaded"
+        assert placement == managed_stop.worker_placement(vault, Path(os.environ["EXOMEM_STATE_ROOT"]))
+        raise Registered
+
+    monkeypatch.setattr(managed_stop, "configure_worker", register)
+    with pytest.raises(Registered):
+        server_runtime.initialize_runtime(load_dotenv_func=env_compat.load_dotenv, managed_socket=tmp_path / "worker.sock")
+
+
 @pytest.mark.parametrize("cancel_shutdown", [False, True], ids=["normal", "cancel_shutdown"])
 def test_owned_model_callbacks_finish_before_a_clean_subprocess_exit(tmp_path, cancel_shutdown):
     """Daemon inference callbacks must finish before lifecycle exit can tear Python down."""

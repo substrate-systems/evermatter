@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 from io import StringIO
 from pathlib import Path
@@ -87,7 +87,8 @@ class WorkerIdentity:
     pid: int
     started: int
     lock: LockIdentity
-    repair_key: str | None = None
+    repair_key: str | None = field(default=None, compare=False)
+    placement: str | None = field(default=None, compare=False)
 
 
 class StopPhase(StrEnum):
@@ -108,6 +109,7 @@ class StopIntent:
     binding: str | None
     grace: int | None = None
     requests_drained: bool = False
+    helper_sha256: str | None = None
 
     def applies(self, worker: WorkerIdentity, boot: str, control_group: str) -> bool:
         if self.boot != boot or self.control_group != control_group:
@@ -125,17 +127,24 @@ def _lock_field(value: Any) -> LockIdentity:
     return value[0], value[1]
 
 
-def _repair_key_field(record: dict[str, Any]) -> str | None:
-    key = record.get("repair_key")
-    if key is not None and (not isinstance(key, str) or (key and (
-        len(key) != 64 or any(character not in "0123456789abcdef" for character in key)
-    ))):
-        raise ValueError("invalid managed lexical repair key")
-    return key
+def _worker_identity(record: dict[str, Any], pid: int, started: int) -> WorkerIdentity:
+    repair_key, placement = record.get("repair_key"), record.get("placement")
+    for digest in (None if repair_key == "" else repair_key, placement):
+        if digest is not None and not _sha256_field(digest):
+            raise ValueError("invalid managed worker placement")
+    return WorkerIdentity(pid, started, _lock_field(record.get("lock")), repair_key, placement)
+
+
+def _sha256_field(value: Any) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(char in "0123456789abcdef" for char in value)
 
 
 def _lexical_repair_key(vault_root: Path) -> str:
     return hashlib.sha256(os.fsencode(vault_root.resolve())).hexdigest()
+
+
+def worker_placement(vault: Path, state_root: Path) -> str:
+    return hashlib.sha256(json.dumps([str(vault.resolve()), str(state_root.resolve())]).encode()).hexdigest()
 
 
 def _lexical_record(directory: Path, key: str) -> Path:
@@ -158,6 +167,7 @@ def read_intent(directory: Path) -> StopIntent | None:
         unit, binding = record.get("unit"), record.get("binding")
         grace = record.get("grace")
         requests_drained = record.get("requests_drained", False)
+        helper_sha256 = record.get("helper_sha256")
         if (
             not all(isinstance(part, str) and part for part in (attempt, boot, group))
             or not isinstance(worker, dict)
@@ -170,6 +180,7 @@ def read_intent(directory: Path) -> StopIntent | None:
             or (grace is not None and (type(grace) is not int or grace < 0))
             or (unit is None) != (grace is None)
             or type(requests_drained) is not bool
+            or (helper_sha256 is not None and (unit is None or not _sha256_field(helper_sha256)))
         ):
             raise ValueError("invalid managed stop reservation")
         return StopIntent(
@@ -177,11 +188,12 @@ def read_intent(directory: Path) -> StopIntent | None:
             StopPhase(record["phase"]),
             boot,
             group,
-            WorkerIdentity(worker["pid"], worker["started"], _lock_field(worker["lock"]), _repair_key_field(worker)),
+            _worker_identity(worker, worker["pid"], worker["started"]),
             unit,
             binding,
             grace,
             requests_drained,
+            helper_sha256,
         )
     except (KeyError, TypeError) as error:
         raise ValueError("invalid managed stop reservation") from error
@@ -235,7 +247,15 @@ def _prepare_stop(
     group = control_group(worker.pid)
     if process_start(worker.pid) != worker.started:
         raise ValueError("the serving worker changed before stop reservation")
-    intent = StopIntent(uuid.uuid4().hex, StopPhase.PREPARED, boot_identity(), group, worker, unit, binding, grace)
+    helper_sha256 = None
+    if unit is not None:
+        helper_sha256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        if _installed_helper_digest(directory) != helper_sha256:
+            raise ValueError("the installed stop helper differs from the verified launcher helper")
+    intent = StopIntent(
+        uuid.uuid4().hex, StopPhase.PREPARED, boot_identity(), group, worker, unit, binding, grace,
+        helper_sha256=helper_sha256,
+    )
     write_intent(directory, intent)
     return intent
 
@@ -248,11 +268,7 @@ def _arm_stop(directory: Path, intent: StopIntent, *, requests_drained: bool = F
         raise ValueError("the serving worker changed before stop dispatch")
     key = worker.repair_key
     if key is None:
-        # Older protocol-1 workers supplied no mode proof, so give them the file-mode fallback.
-        path = _process_placement(worker.pid).get("EXOMEM_VAULT_PATH")
-        if not path or not Path(path).is_absolute():
-            raise ValueError("cannot identify the serving vault before stop dispatch")
-        key = _lexical_repair_key(Path(path))
+        raise ValueError("the serving worker does not prove its repair mode")
     if key:
         record = _lexical_record(directory, key)
         previous = read_record(record)
@@ -284,7 +300,8 @@ def stopping_unit_intent(directory: Path, worker_pid: int) -> StopIntent | None:
     if (
         intent is None or intent.unit is None or intent.phase != StopPhase.DISPATCH_POSSIBLE
         or intent.boot != boot_identity() or intent.control_group != control_group(os.getpid())
-        or worker_pid != intent.worker.pid or serving_worker(directory, worker_pid) != intent.worker
+        or worker_pid <= 0 or control_group(worker_pid) != intent.control_group
+        or serving_worker(directory, worker_pid) is None
     ):
         return None
     return intent
@@ -293,7 +310,7 @@ def stopping_unit_intent(directory: Path, worker_pid: int) -> StopIntent | None:
 def confirm_unit_requests_drained(directory: Path, worker_pid: int) -> None:
     """The serving supervisor has closed and joined its ingress before stopping its worker."""
     intent = stopping_unit_intent(directory, worker_pid)
-    if intent is None:
+    if intent is None or serving_worker(directory, worker_pid) != intent.worker:
         return
     # The unit stop coordinator can only clear after this supervisor has exited.
     write_intent(directory, replace(intent, requests_drained=True))
@@ -389,12 +406,12 @@ def control_group(pid: int) -> str:
     raise ValueError("could not read the managed control group")
 
 
-def configure_worker(socket: Path, vault_root: Path) -> None:
+def configure_worker(socket: Path, vault_root: Path, *, placement: str) -> None:
     from .find_corpus import store_serves
 
     global _worker_reservation
     repair_key = "" if store_serves(vault_root) else _lexical_repair_key(vault_root)
-    identity = register_worker(socket, repair_key=repair_key)
+    identity = register_worker(socket, repair_key=repair_key, placement=placement)
     _worker_reservation = WorkerReservation(socket.parent, identity, boot_identity(), control_group(identity.pid))
 
 
@@ -454,15 +471,18 @@ def _worker_record(socket: Path) -> Path:
     return socket.with_name(f"{socket.name}.stop.json")
 
 
-def register_worker(socket: Path, *, repair_key: str | None = None) -> WorkerIdentity:
+def register_worker(
+    socket: Path, *, repair_key: str | None = None, placement: str | None = None,
+) -> WorkerIdentity:
     pid = os.getpid()
-    identity = WorkerIdentity(pid, process_start(pid), prepare_lock(socket.parent), repair_key)
+    identity = WorkerIdentity(pid, process_start(pid), prepare_lock(socket.parent), repair_key, placement)
     write_record(_worker_record(socket), {
         "protocol": PROTOCOL,
         "pid": identity.pid,
         "started": identity.started,
         "lock": identity.lock,
         "repair_key": identity.repair_key,
+        "placement": identity.placement,
     })
     return identity
 
@@ -476,10 +496,10 @@ def serving_worker(directory: Path, pid: int) -> WorkerIdentity | None:
             continue
         if record.get("protocol") != PROTOCOL:
             raise ValueError("could not verify the serving worker's stop reservation")
-        lock = _lock_field(record.get("lock"))
+        identity = _worker_identity(record, pid, started)
         if process_start(pid) != started:
             raise ValueError("the serving worker changed during stop verification")
-        return WorkerIdentity(pid, started, lock, _repair_key_field(record))
+        return identity
     return None
 
 
@@ -645,6 +665,13 @@ def _unit_property(unit_path: str, interface: str, property_name: str) -> Any:
     return _busctl("get-property", _SYSTEMD, unit_path, f"{_SYSTEMD}.{interface}", property_name)
 
 
+def unit_environment_files(unit_path: str) -> list[tuple[Path, bool]]:
+    files = [(Path(name), optional) for name, optional in _unit_property(unit_path, "Service", "EnvironmentFiles")]
+    if any(not path.is_absolute() for path, _ in files):
+        raise ValueError("the loaded environment files need absolute paths")
+    return files
+
+
 def _unit_name(unit: str) -> str:
     return unit if unit.endswith(".service") else f"{unit}.service"
 
@@ -688,7 +715,7 @@ def _unit_stop_state(unit_path: str) -> tuple[bool, bool]:
     return bool(job), state in {"inactive", "failed"}
 
 
-def dispatch_unit_stop(intent: StopIntent, *, resume: bool) -> bool:
+def dispatch_unit_stop(directory: Path, intent: StopIntent, *, resume: bool) -> bool:
     """Submit one protected stop and wait for systemd to settle it."""
     if intent.unit is None or intent.phase != StopPhase.DISPATCH_POSSIBLE or intent.boot != boot_identity():
         raise ValueError("the stop is not armed for this boot and unit")
@@ -703,8 +730,12 @@ def dispatch_unit_stop(intent: StopIntent, *, resume: bool) -> bool:
         queued, stopped = _unit_stop_state(unit_path)
         if stopped and not queued:
             return True
-    if not queued and not _request_unit_stop(unit):
-        return False
+    if not queued:
+        expected = intent.helper_sha256 or hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        if _installed_helper_digest(directory) != expected:
+            raise ValueError("the installed stop helper changed before dispatch")
+        if not _request_unit_stop(unit):
+            return False
     while time.monotonic() < deadline:
         queued, stopped = _unit_stop_state(_systemd_unit(unit))
         if not queued:
@@ -715,7 +746,18 @@ def dispatch_unit_stop(intent: StopIntent, *, resume: bool) -> bool:
     raise ValueError("systemd has not settled the protected stop within the wait budget")
 
 
-def verify_unit_runtime(directory: Path, unit: str, unit_file: Path, python: Path) -> str:
+def _unit_option(arguments: list[str], name: str) -> str:
+    values = []
+    for index, argument in enumerate(arguments[:-1]):
+        if argument == name:
+            values.append(arguments[index + 1])
+    values.extend(argument.partition("=")[2] for argument in arguments if argument.startswith(f"{name}="))
+    if len(values) != 1 or not values[0] or arguments[-1] == name:
+        raise ValueError(f"the loaded unit has no unique {name} value")
+    return values[0]
+
+
+def verify_unit_runtime(directory: Path, unit: str, unit_file: Path, python: Path, *, port: int | None = None) -> str:
     unit_path = _systemd_unit(_unit_name(unit))
     fragment = _unit_property(unit_path, "Unit", "FragmentPath")
     commands = _unit_property(unit_path, "Service", "ExecStart")
@@ -724,14 +766,11 @@ def verify_unit_runtime(directory: Path, unit: str, unit_file: Path, python: Pat
     executable, arguments = commands[0][:2]
     if executable != str(python) or arguments[1:4] != ["-m", "exomem.service_manager", "serve"]:
         raise ValueError("the loaded unit does not use the installed launcher")
-    if arguments.count("--runtime-dir") != 1:
-        raise ValueError("the loaded unit has no unique managed runtime")
-    index = arguments.index("--runtime-dir") + 1
-    if index == len(arguments):
-        raise ValueError("the loaded unit has an empty managed runtime")
-    runtime = Path(arguments[index])
+    runtime = Path(_unit_option(arguments, "--runtime-dir"))
     if not runtime.is_absolute() or runtime.resolve() != directory.resolve():
         raise ValueError("the loaded unit uses a different managed runtime")
+    if port is not None and int(_unit_option(arguments, "--port")) != port:
+        raise ValueError("the loaded unit uses a different listener port")
     return unit_path
 
 
@@ -744,28 +783,25 @@ def _placement_names() -> set[str]:
     return {name for key in _PLACEMENTS for name in names_for(key)}
 
 
-def _process_placement(pid: int) -> dict[str, str]:
-    from exomem.env_compat import canonical_settings
-
-    aliases = _placement_names()
-    values = {}
-    for field in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"):
-        name, separator, value = field.partition(b"=")
-        if separator and os.fsdecode(name) in aliases:
-            values[os.fsdecode(name)] = os.fsdecode(value)
-    return canonical_settings(values, source="the loaded service process")
-
-
-def _file_placement(binding: Path, aliases: set[str]) -> dict[str, str]:
+def _file_placement(text: str, aliases: set[str]) -> dict[str, str]:
     from dotenv import dotenv_values
 
-    text = binding.read_bytes().decode("utf-8").replace("\r\n", "\n")
     if any(character in text for character in ("\r", "\0", "\ufeff")):
         raise ValueError("the managed binding needs literal placement values")
-    literal = {}
+
+    def quoted(value: str) -> str:
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    # The installer renders every value as a double-quoted assignment, including multiline options.
+    generated = dotenv_values(stream=StringIO(text), interpolate=False)
+    if all(value is not None and name.isascii() and name.isidentifier() for name, value in generated.items()):
+        if text == "".join(f"{name}={quoted(value)}\n" for name, value in generated.items()):
+            return {name: value for name, value in generated.items() if name in aliases}
+
+    placements = {}
     for line in text.split("\n"):
         entry = line.strip(" \t")
-        if line.endswith("\\"):
+        if entry.endswith("\\"):
             raise ValueError("the managed binding needs literal placement values")
         if not entry or entry.startswith(("#", ";")):
             continue
@@ -775,51 +811,79 @@ def _file_placement(binding: Path, aliases: set[str]) -> dict[str, str]:
             continue
         value = value.strip(" \t")
         quote = value[:1]
+        parsed = dotenv_values(stream=StringIO(entry), interpolate=False)
+        decoded = parsed.get(name)
         if quote in ('"', "'"):
-            if len(value) < 2 or value[-1] != quote or quote in value[1:-1]:
+            if len(value) < 2 or value[-1] != quote or decoded is None:
                 raise ValueError("the managed binding needs literal placement values")
-            value = value[1:-1]
-        if (quote == '"' or name in aliases and quote != "'") and "\\" in value:
+            if quote == "'" and quote in value[1:-1]:
+                raise ValueError("the managed binding needs literal placement values")
+        if name not in aliases and not (parsed.keys() & aliases):
+            continue
+        if decoded is None:
             raise ValueError("the managed binding needs literal placement values")
-        if name in aliases:
-            literal[name] = value
+        if quote == '"':
+            # The installer escapes only backslashes and double quotes. Other dotenv escapes can differ.
+            rendered = quoted(decoded)
+        elif quote == "'":
+            rendered = "'" + decoded + "'"
+        else:
+            if "\\" in value:
+                raise ValueError("the managed binding needs literal placement values")
+            rendered = decoded
+        if value != rendered:  # In particular, systemd keeps an inline comment on an unquoted value.
+            raise ValueError("the managed binding needs literal placement values")
+        placements[name] = decoded
+    return placements
 
-    parsed = {name: value for name, value in dotenv_values(stream=StringIO(text), interpolate=False).items()
-              if name in aliases and value is not None}
-    # Accept only shared single-line syntax. For example systemd keeps an inline comment in an unquoted value.
-    if literal != parsed:
-        raise ValueError("the managed binding needs literal placement values")
-    return literal
+
+def _matches_placement(actual: dict[str, str], expected: dict[str, Path]) -> bool:
+    return all(Path(actual.get(key, "")).is_absolute() and Path(actual[key]).resolve() == path
+               for key, path in expected.items())
 
 
 def verify_unit_binding(
     directory: Path, unit: str, unit_file: Path, python: Path, binding: Path, vault: Path, state_root: Path,
-    *, main_pid: int = 0, worker_pid: int = 0,
+    *, main_pid: int = 0, worker_pid: int = 0, port: int | None = None,
 ) -> None:
     """Prove that the backup, loaded unit and any current workers use the same vault."""
-    from exomem.env_compat import canonical_settings
+    from exomem.env_compat import canonical_settings, refuse_placement_conflicts_across
+    from exomem.service_manager import WorkerRuntime
 
-    unit_path = verify_unit_runtime(directory, unit, unit_file, python)
-    files = _unit_property(unit_path, "Service", "EnvironmentFiles")
-    if len(files) != 1 or not binding.is_file() or Path(files[0][0]).resolve() != binding.resolve():
+    unit_path = verify_unit_runtime(directory, unit, unit_file, python, port=port)
+    files = unit_environment_files(unit_path)
+    if not binding.is_file() or binding.resolve() not in {path.resolve() for path, _ in files}:
         raise ValueError("the loaded unit uses a different environment file")
     aliases = _placement_names()
     expected = dict(zip(_PLACEMENTS, (vault.resolve(), state_root.resolve()), strict=True))
     effective = {}
-    for entry in _unit_property(unit_path, "Service", "Environment"):
-        name, separator, value = entry.partition("=")
-        if separator and name in aliases:
-            effective[name] = value
+    child_files = []
+    inherited = _busctl("get-property", _SYSTEMD, "/org/freedesktop/systemd1", f"{_SYSTEMD}.Manager", "Environment")
+    for assignments in (inherited, _unit_property(unit_path, "Service", "Environment")):
+        for entry in assignments:
+            name, separator, value = entry.partition("=")
+            if separator and name in aliases:
+                effective[name] = value
     # systemd applies its environment file after inline settings and removes unsets last.
-    effective.update(_file_placement(binding, aliases))
+    for path, optional in files:
+        if not optional or path.is_file():
+            text = path.read_bytes().decode("utf-8").replace("\r\n", "\n")
+            effective.update(_file_placement(text, aliases))
+            parsed = WorkerRuntime._parse_environment(text)
+            child_files.append({name: value for name, value in parsed.items() if name in aliases})
     for entry in _unit_property(unit_path, "Service", "UnsetEnvironment"):
         name, separator, value = entry.partition("=")
         if name in effective and (not separator or value == effective[name]):
             del effective[name]
     loaded = canonical_settings(effective, source="the loaded unit environment")
-    if any(not Path(loaded.get(key, "")).is_absolute() or Path(loaded[key]).resolve() != path
-           for key, path in expected.items()):
+    if not _matches_placement(loaded, expected):
         raise ValueError("the loaded unit uses a different vault or state root")
+    refuse_placement_conflicts_across([effective, *child_files], source="the loaded unit and worker environment")
+    child = dict(loaded)
+    for assignments in child_files:
+        child.update(canonical_settings(assignments, source="the worker environment file"))
+    if not _matches_placement(child, expected):
+        raise ValueError("the supervisor would launch the worker with a different vault or state root")
     if main_pid != _unit_property(unit_path, "Service", "MainPID"):
         raise ValueError("the unit's main process changed before its binding was verified")
     if not main_pid:
@@ -830,20 +894,36 @@ def verify_unit_binding(
     if not worker_pid or worker_pid == main_pid:
         raise ValueError("the loaded supervisor did not identify its running worker")
     group = _unit_property(unit_path, "Service", "ControlGroup")
-    for pid in (main_pid, worker_pid):
-        if not group or control_group(pid) != group:
-            raise ValueError("the running process is outside the loaded unit's control group")
-        started = process_start(pid)
-        actual = _process_placement(pid)
-        if started != process_start(pid) or any(
-            not Path(actual.get(key, "")).is_absolute() or Path(actual[key]).resolve() != path
-            for key, path in expected.items()
-        ):
-            raise ValueError("the running process uses a different vault or state root")
+    if not group or control_group(main_pid) != group or control_group(worker_pid) != group:
+        raise ValueError("the running process is outside the loaded unit's control group")
+    worker = serving_worker(directory, worker_pid)
+    if worker is None or worker.placement is None:
+        raise ValueError(
+            "the worker does not prove its running binding; stage a compatible worker, or use offline "
+            "launcher maintenance when the supervisor requires it"
+        )
+    if worker.placement != worker_placement(vault, state_root):
+        raise ValueError("the running worker uses a different vault or state root")
+    if main_pid != _unit_property(unit_path, "Service", "MainPID"):
+        raise ValueError("the supervisor changed during the worker binding check")
 
 
 def _helper_arguments(directory: Path, unit: str, python: Path) -> list[str]:
     return [str(python), "-I", str(directory / "stop-reservation-helper.py"), "grace", str(directory), unit]
+
+
+def _installed_helper_digest(directory: Path) -> str:
+    helper = directory / "stop-reservation-helper.py"
+    descriptor = os.open(helper, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("the installed stop helper must be a private regular file")
+        limit = 1_048_576
+        contents = source.read(limit + 1)
+        if len(contents) > limit:
+            raise ValueError("the installed stop helper is too large")
+        return hashlib.sha256(contents).hexdigest()
 
 
 def verify_unit_stop(directory: Path, unit: str, unit_file: Path, python: Path, *, prior_boot: bool = False) -> None:
@@ -1008,6 +1088,7 @@ def main(argv: list[str]) -> int:
             bridge.add_argument("state_root", type=Path)
             bridge.add_argument("--main-pid", type=int, default=0)
             bridge.add_argument("--worker-pid", type=int, default=0)
+            bridge.add_argument("--port", type=int, required=True)
     for name in ("status", "prepare-unit", "arm-unit", "dispatch-unit", "clear-unit", "grace"):
         command = commands.add_parser(name)
         command.add_argument("directory", type=Path)
@@ -1068,7 +1149,7 @@ def main(argv: list[str]) -> int:
         if args.command == "verify-unit-binding":
             verify_unit_binding(
                 args.directory, args.unit, args.unit_file, args.python, args.binding, args.vault, args.state_root,
-                main_pid=args.main_pid, worker_pid=args.worker_pid,
+                main_pid=args.main_pid, worker_pid=args.worker_pid, port=args.port,
             )
             return 0
         if args.command == "install-helper":
@@ -1095,7 +1176,7 @@ def main(argv: list[str]) -> int:
                 raise ValueError("a prior boot's stop cannot dispatch")
             _arm_stop(args.directory, intent)
         elif args.command == "dispatch-unit":
-            if dispatch_unit_stop(intent, resume=args.resume):
+            if dispatch_unit_stop(args.directory, intent, resume=args.resume):
                 return 0
             if not args.resume:
                 # The manager confirmed that this first dispatch queued nothing.

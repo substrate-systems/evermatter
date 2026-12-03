@@ -1261,7 +1261,7 @@ def test_fresh_upgrade_can_withdraw_its_orphaned_prepared_intent(tmp_path, monke
     async def scenario():
         manager, ingress, runtime, target = _supervisor(tmp_path)
         directory = manager.records.directory
-        worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME)
+        worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME, repair_key="")
         runtime.pid = worker.pid
         target["stop_reservation_protocol"] = stop.PROTOCOL
         manager.records.accept(target)
@@ -1291,7 +1291,7 @@ def test_resume_retries_an_interrupted_pre_dispatch_withdrawal(tmp_path, monkeyp
     async def scenario():
         manager, ingress, runtime, target = _supervisor(tmp_path)
         directory = manager.records.directory
-        worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME)
+        worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME, repair_key="")
         runtime.pid = worker.pid
         target["stop_reservation_protocol"] = stop.PROTOCOL
         manager.records.accept(target)
@@ -1330,7 +1330,8 @@ def test_legacy_target_can_only_leave_the_file_catalogue_retired(tmp_path, uses_
     async def scenario():
         manager, ingress, runtime, target = _supervisor(tmp_path)
         directory = manager.records.directory
-        worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME)
+        repair_key = "" if uses_store else stop._lexical_repair_key(tmp_path)
+        worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME, repair_key=repair_key)
         runtime.pid = worker.pid
         runtime.uses_store_catalogue = lambda: uses_store
         manager.records.accept({**target, "stop_reservation_protocol": stop.PROTOCOL})
@@ -1353,7 +1354,7 @@ def test_managed_stop_blocks_late_work_before_detaching_streams(tmp_path, monkey
     async def scenario():
         manager, ingress, runtime, target = _supervisor(tmp_path)
         directory = manager.records.directory
-        worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME)
+        worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME, repair_key="")
         runtime.pid = worker.pid
         target["stop_reservation_protocol"] = stop.PROTOCOL
         manager.records.accept(target)
@@ -2450,8 +2451,6 @@ def test_systemd_identity_reports_every_environment_file(tmp_path):
     cgroup.mkdir(parents=True)
     (cgroup / "cgroup.procs").write_text(f"{os.getpid()}\n")
     os.environ["INVOCATION_ID"] = "a" * 32
-    # `systemctl show` prints EnvironmentFiles= once per file; reading only the last line left the
-    # worker without the first file, so an edit there never reached a worker until a full restart.
     properties = module.show_properties(
         f"MainPID={os.getpid()}\n"
         "ControlGroup=/user.slice/sample.service\n"
@@ -2459,18 +2458,17 @@ def test_systemd_identity_reports_every_environment_file(tmp_path):
         "KillMode=control-group\n"
         "SendSIGKILL=yes\n"
         "TimeoutStopUSec=30s\n"
-        f"EnvironmentFiles={tmp_path}/one.env (ignore_errors=no)\n"
-        f"EnvironmentFiles={tmp_path}/two.env (ignore_errors=yes)\n"
     )
     identity = module.verify_systemd_identity(
         "sample.service",
         properties=properties,
+        environment_files=[(tmp_path / "one.env", False), (tmp_path / "site config.env", True)],
         proc_root=proc,
         cgroup_root=tmp_path / "cgroup",
     )
     assert identity["environment_files"] == [
         str(tmp_path / "one.env"),
-        str(tmp_path / "two.env"),
+        str(tmp_path / "site config.env"),
     ]
     assert identity["environment_file"] == str(tmp_path / "one.env")
 

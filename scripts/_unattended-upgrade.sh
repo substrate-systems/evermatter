@@ -97,7 +97,7 @@ unattended_refuse_after_stop() {
         record="$(exomem_verify_transition_receipt "$VENV_PYTHON" "$receipt" "$SERVICE_ID" "$binding" \
             "$state_root" "$vault" "$port" 2>/dev/null)" || return 0
         read -r phase captured_boot < <(json_get "$record" 'print(s["phase"], s.get("captured_boot", ""))')
-        if [[ "$phase" == superseded ]] || { [[ "$phase" == stopped ]] && unattended_is_previous_boot "$captured_boot"; }; then
+        if [[ "$phase" == superseded ]] || { unattended_post_stop_phase "$phase" && unattended_is_previous_boot "$captured_boot"; }; then
             die "finish recovering the previous stop with: $(unattended_resume_command)"
         fi
         return 0
@@ -245,6 +245,10 @@ unattended_die() {
 
 unattended_readiness() {
     curl -sS --max-time 10 "http://127.0.0.1:$PORT/health/ready" 2>/dev/null
+}
+
+unattended_mcp_status() {
+    curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:$PORT/mcp" 2>/dev/null
 }
 
 # The seconds a cold worker may warm: the window the supervisor itself gives a cold start, from its own rule
@@ -517,7 +521,7 @@ unattended_start_and_verify() {
             "the started launcher and worker do not match the recorded vault and state root"
     [[ -n "$(unattended_readiness || true)" ]] \
         || unattended_die stopped "" "/health/ready on port $PORT did not answer after the start"
-    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:$PORT/mcp" 2>/dev/null || true)"
+    code="$(unattended_mcp_status || true)"
     [[ "$code" == "401" ]] \
         || unattended_die stopped "" "unauthenticated /mcp on port $PORT answered '$code', not 401"
     exomem_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
@@ -535,7 +539,7 @@ unattended_verify_unit_binding() {
         worker_pid="$(json_get "$status" 'print(s.get("worker_pid") or "")')" || return 1
     fi
     unattended_stop_tool verify-unit-binding "$RUNTIME_DIR" "$SERVICE_ID" "$UNIT_FILE" "$VENV_PYTHON" \
-        "$BINDING_PATH" "$VAULT" "$MANAGED_STATE_ROOT" --main-pid "$main_pid" --worker-pid "${worker_pid:-0}"
+        "$BINDING_PATH" "$VAULT" "$MANAGED_STATE_ROOT" --main-pid "$main_pid" --worker-pid "${worker_pid:-0}" --port "$PORT"
 }
 
 unattended_lock_operator() {
@@ -665,17 +669,63 @@ unattended_is_previous_boot() {
     [[ -n "$current_boot" && "$recorded_boot" != "$current_boot" ]]
 }
 
+unattended_post_stop_phase() {
+    # These are the unattended launcher's post-stop receipt phases, shared with the receipt schema.
+    case "$1" in
+        stopped|installed|starting|started|accepted|failed) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+unattended_finish_installed_refresh() {
+    exomem_clear_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+        "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" || return 1
+    UNATT_RECEIPT_OPEN=0
+    UNATT_UNIT_STATE="serving"
+    rm -f -- "$ROLLBACK_SET" || return 1
+    UNATT_REFRESHED=1
+    unattended_unlock_operator
+    echo "Launcher refreshed to $SERVING_VERSION and verified."
+}
+
 unattended_supersede_ready_replacement() {
-    local current replacement supervisor
+    local phase="$1" current replacement supervisor receipt_port health ready
     current="$(managed_status 2>/dev/null || true)"
     replacement="$(json_get "$current" 'print(s.get("worker_pid") or "") if s.get("phase") == "ready" and s.get("pending") is None else None' 2>/dev/null || true)"
-    [[ "$replacement" =~ ^[1-9][0-9]*$ ]] || return 2
-    unattended_stop_tool verify-unit-replacement "$RUNTIME_DIR" "$SERVICE_ID" "$UNIT_FILE" "$VENV_PYTHON" "$replacement" \
-        || return 1
+    if ! [[ "$replacement" =~ ^[1-9][0-9]*$ ]]; then
+        exomem_service_is_stopped "$SERVICE_ID" && return 2
+        return 1
+    fi
+    receipt_port="$(exomem_transition_receipt_field "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
+        "$BINDING_PATH" "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" port)" || return 1
+    [[ "$receipt_port" == "$PORT" ]] || return 1
+    [[ -x "$ACTIVE_PYTHON" ]] || return 1
+    json_get "$current" '
+active = s.get("active") or {}
+same = active.get("python") == sys.argv[1] and active.get("version") == sys.argv[2]
+sys.exit(0 if same and s.get("launcher_python") == sys.argv[3] else 1)' \
+        "$ACTIVE_PYTHON" "$SERVING_VERSION" "$VENV_PYTHON" || return 1
+    if [[ "$phase" == installed ]]; then
+        [[ "$(exomem_installed_version "$VENV_PYTHON")" == "$SERVING_VERSION" ]] || return 1
+    fi
     supervisor="$(exomem_service_worker_pid "$SERVICE_ID")" || return 1
     [[ "$supervisor" =~ ^[1-9][0-9]*$ ]] || return 1
     unattended_verify_unit_binding "$supervisor" "$current" || return 1
     exomem_assert_listener_owned_by_worker "$PORT" "$supervisor" 1 || return 1
+    health="$(curl -fsS --max-time 10 "http://127.0.0.1:$PORT/health" 2>/dev/null)" || return 1
+    [[ "$(json_get "$health" 'print(s.get("version") or "")')" == "$SERVING_VERSION" ]] || return 1
+    ready="$(unattended_readiness)" || return 1
+    [[ "$(json_get "$ready" 'print(s.get("status") or "")')" == ready ]] || return 1
+    [[ "$(unattended_mcp_status)" == 401 ]] || return 1
+    unattended_stop_tool verify-unit-replacement "$RUNTIME_DIR" "$SERVICE_ID" "$UNIT_FILE" "$VENV_PYTHON" "$replacement" \
+        || return 1
+    [[ "$(exomem_service_worker_pid "$SERVICE_ID")" == "$supervisor" ]] || return 1
+    # Starting, started, and accepted also cover rollback. Failed has lost the earlier phase.
+    # Installed alone records a successful forward install that can continue through warm and staging.
+    if [[ "$phase" == installed ]]; then
+        unattended_finish_installed_refresh
+        return
+    fi
     exomem_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" superseded || return 1
     unattended_finish_superseded_stop
@@ -713,7 +763,7 @@ unattended_resume_unit_stop() {
             return
         fi
         [[ "$receipt_phase" == captured || "$receipt_phase" == stopped ]] || return 1
-        unattended_supersede_ready_replacement || retired=$?
+        unattended_supersede_ready_replacement "$receipt_phase" || retired=$?
         [[ "$retired" == 0 ]] && return 0
         [[ "$retired" == 2 ]] || return 1
         unattended_stop_tool verify-unit-stop "$RUNTIME_DIR" "$SERVICE_ID" "$UNIT_FILE" "$VENV_PYTHON" --prior-boot \
@@ -838,11 +888,11 @@ sys.exit(0 if ready and same else 1)' "$ACTIVE_PYTHON" "$SERVING_VERSION" \
                     "the retired stop receipt could not be cleared"
                 return 0
             fi
-            if [[ "$receipt_phase" == stopped ]]; then
+            if unattended_post_stop_phase "$receipt_phase"; then
                 captured_boot="$(exomem_transition_receipt_field "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
                     "$BINDING_PATH" "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" captured_boot)" || return 1
                 if unattended_is_previous_boot "$captured_boot"; then
-                    unattended_supersede_ready_replacement || retired=$?
+                    unattended_supersede_ready_replacement "$receipt_phase" || retired=$?
                     [[ "$retired" == 0 ]] && return 0
                     [[ "$retired" == 2 ]] || unattended_die unknown "retry: $(unattended_resume_command)" \
                         "the replacement worker could not be verified"
@@ -904,13 +954,7 @@ sys.exit(0 if ready and same else 1)' "$ACTIVE_PYTHON" "$SERVING_VERSION" \
     fi
     exomem_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" accepted
-    exomem_clear_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
-        "$MANAGED_STATE_ROOT" "$VAULT" "$PORT"
-    UNATT_RECEIPT_OPEN=0
-    rm -f -- "$ROLLBACK_SET"
-    UNATT_REFRESHED=1
-    unattended_unlock_operator
-    echo "Launcher refreshed to $SERVING_VERSION and verified."
+    unattended_finish_installed_refresh
 }
 
 # Everything an unattended run does before it stages the target: read the triggers, prove the
@@ -964,13 +1008,15 @@ unattended_run() {
     WARM_BUDGET="$(unattended_cold_start_window)" \
         || unattended_die unchanged "check EXOMEM_COLD_START_SECONDS in the service environment" \
             "the cold-start window could not be read"
-    local extras
+    local extras active_record
     extras="$(exomem_profile_extras "$VENV_PYTHON" "$PROFILE")" \
         || unattended_die unchanged "pass a profile the launcher's operator knows" "the profile '$PROFILE' has no extras table entry"
 
     if [[ "$RESUME_STOPPED_TRANSITION" == 1 ]]; then
-        # The unit is stopped, so no status can be read: the record of the serving release is the file.
-        SERVING_VERSION="$(json_get "$(cat "$RUNTIME_DIR/active.json" 2>/dev/null || echo '{}')" 'print(s.get("version") or "")')" || SERVING_VERSION=""
+        # The unit may still be stopped. Read the serving release from its last accepted record.
+        active_record="$(cat "$RUNTIME_DIR/active.json" 2>/dev/null || echo '{}')"
+        SERVING_VERSION="$(json_get "$active_record" 'print(s.get("version") or "")')" || SERVING_VERSION=""
+        ACTIVE_PYTHON="$(json_get "$active_record" 'print(s.get("python") or "")')" || ACTIVE_PYTHON=""
         [[ -n "$SERVING_VERSION" ]] || unattended_die stopped "" "the serving release is not recorded in $RUNTIME_DIR/active.json"
         UNATT_TRIGGERS="resume"
         LAUNCHER_REQUIREMENT="exomem${extras:+[$extras]}==$SERVING_VERSION"

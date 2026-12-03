@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import errno
 import logging
-import os
 import sqlite3
 import threading
 import time
@@ -55,7 +54,9 @@ def test_catalogue_reproves_a_targeted_repair_deferred_by_a_managed_stop(
     store, changed, _ = live_catalogue
     runtime = tmp_path.with_name(f"{tmp_path.name}-managed")
     runtime.mkdir(mode=0o700)
-    worker = managed_stop.register_worker(runtime / managed_stop.WORKER_SOCKET_NAME)
+    worker = managed_stop.register_worker(
+        runtime / managed_stop.WORKER_SOCKET_NAME, repair_key=managed_stop._lexical_repair_key(tmp_path),
+    )
     monkeypatch.setattr(managed_stop, "_worker_reservation", managed_stop.WorkerReservation(
         runtime, worker, managed_stop.boot_identity(), managed_stop.control_group(worker.pid),
     ))
@@ -64,24 +65,28 @@ def test_catalogue_reproves_a_targeted_repair_deferred_by_a_managed_stop(
 
     changed.write_text("# After\n\naftermanagedstop\n", encoding="utf-8")
     freshness.on_files_changed(tmp_path, changed=[changed])
-    stop = managed_stop.try_lock(runtime, worker.lock, exclusive=True)
+    stop = managed_stop.reserve_stop(runtime, worker)
     assert stop is not None
     try:
+        stop.arm_dispatch()
         lexstore.request_repair(tmp_path, deferred_paths=[changed])
         key = tmp_path.resolve()
         record = lexstore._managed_repair_record(key)
-        assert not record.exists()
+        assert managed_stop.read_record(record)["lag_only"] is False
         if recovery_ticks:
             assert lexstore.retry_pending_repair(key)
         else:
             lexstore.preserve_pending_managed_repair(key)
-        assert record.is_file()
+        assert managed_stop.read_record(record)["lag_only"] is False
         assert lexstore.repair_progress(tmp_path) is None
+        lexstore.settle_pending_managed_repair(key)
+        assert managed_stop.read_record(record)["lag_only"] is True
         with lexstore._REPAIRS_LOCK:
             assert key not in lexstore._REPAIRS_IN_FLIGHT
             lexstore._DEFERRED_UPSERTS.pop(key)
+        stop.clear()
     finally:
-        os.close(stop)
+        stop.close()
 
     lexstore.restore_managed_stop_repair(key)
     assert lexstore.retry_pending_repair(key)
@@ -1506,6 +1511,69 @@ def test_a_targeted_retry_that_does_not_land_still_rebuilds(
 
     assert store.retried == [[page]]
     assert store.rebuilds == 1
+
+
+def test_managed_repair_retries_a_full_escalation_when_its_record_write_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from exomem import managed_stop
+
+    runtime = tmp_path / "managed"
+    runtime.mkdir(mode=0o700)
+    worker = managed_stop.register_worker(runtime / managed_stop.WORKER_SOCKET_NAME)
+    monkeypatch.setattr(managed_stop, "_worker_reservation", managed_stop.WorkerReservation(
+        runtime, worker, managed_stop.boot_identity(), managed_stop.control_group(worker.pid),
+    ))
+    key = tmp_path.resolve()
+    record = managed_stop.lexical_repair_record(runtime, key)
+    page = tmp_path / "Knowledge Base" / "one.md"
+    store = _FakeStore(retry_applies=False)
+    _install(monkeypatch, store)
+    rebuild_records = []
+    rebuild_atomic = store.rebuild_atomic
+
+    def rebuild():
+        rebuild_records.append(managed_stop.read_record(record))
+        return rebuild_atomic()
+
+    monkeypatch.setattr(store, "rebuild_atomic", rebuild)
+    threads = []
+    start_thread = managed_stop.WorkPermit.start_thread
+
+    def capture_thread(permit, target, *, name):
+        thread = start_thread(permit, target, name=name)
+        threads.append(thread)
+        return thread
+
+    monkeypatch.setattr(managed_stop.WorkPermit, "start_thread", capture_thread)
+    write_record = managed_stop.write_record
+
+    def fail_full_write(path, value):
+        if path == record and value["lag_only"] is False:
+            raise OSError(errno.ENOSPC, "repair record write failed")
+        write_record(path, value)
+
+    lexstore.request_repair(tmp_path, deferred_paths=[page])
+    with monkeypatch.context() as patch:
+        patch.setattr(managed_stop, "write_record", fail_full_write)
+        assert lexstore.retry_pending_repair(key)
+        threads[-1].join(20)
+        assert not threads[-1].is_alive()
+
+    assert store.retried == [[page]]
+    assert rebuild_records == []
+    assert managed_stop.read_record(record)["lag_only"] is True
+    assert not lexstore.full_rebuild_in_flight(key)
+    progress = lexstore.repair_progress(key)
+    assert progress["phase"] == "idle"
+    assert progress["last_result"] == "error"
+
+    assert lexstore.retry_pending_repair(key)
+    threads[-1].join(20)
+    assert not threads[-1].is_alive()
+    assert store.retried == [[page]]
+    assert [saved["lag_only"] for saved in rebuild_records] == [False]
+    assert not record.exists()
 
 
 def test_targeted_rows_without_current_admission_preserve_full_repair_demand(

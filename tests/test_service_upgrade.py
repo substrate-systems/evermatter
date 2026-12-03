@@ -116,6 +116,7 @@ def _control(
     active_python: str | None = None,
     upgrade_blocker: str | None = None,
     stop_reservation_protocol: int | None = 1,
+    async_upgrade: bool = False,
 ) -> tuple[list[dict], threading.Thread]:
     runtime = tmp_path / "managed"
     runtime.mkdir(mode=0o700)
@@ -128,6 +129,7 @@ def _control(
     ready = threading.Event()
 
     def serve() -> None:
+        completed_upgrade = None
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind(str(runtime / "control.sock"))
             listener.listen(4)
@@ -145,8 +147,20 @@ def _control(
                     if request["command"] == "upgrade":
                         if set(request["target"]) - {"python", "version", "state_descriptors"}:
                             response = {"ok": False, "error": "target carries fields the managed protocol does not define"}
+                        elif async_upgrade:
+                            transition = "test-transition"
+                            active = {**request["target"], "stop_reservation_protocol": stop_reservation_protocol}
+                            completed_upgrade = {
+                                "ok": True,
+                                "phase": "ready",
+                                "active": active,
+                                "last_transition": {"transition": transition, "ok": True, "active": active},
+                            }
+                            response = {"ok": True, "accepted": True, "transition": transition}
                         else:
                             response = {"ok": True, "phase": "ready", "active": request["target"]}
+                    elif completed_upgrade is not None:
+                        response = completed_upgrade
                     else:
                         response = {
                             "ok": True,
@@ -193,7 +207,7 @@ def test_legacy_supervisor_requires_refresh_for_a_worker_that_reserves_stops(tmp
 
 
 def test_upgrade_stages_immutable_release_before_sending_target(tmp_path: Path) -> None:
-    requests, thread = _control(tmp_path)
+    requests, thread = _control(tmp_path, count=3, async_upgrade=True)
     fake_uv = tmp_path / "uv"
     trace = tmp_path / "uv.trace"
     fake_uv.write_text(
@@ -217,13 +231,14 @@ def test_upgrade_stages_immutable_release_before_sending_target(tmp_path: Path) 
     )
     thread.join(3)
     assert result.returncode == 0, result.stderr
-    assert [item["command"] for item in requests] == ["status", "upgrade"]
+    assert [item["command"] for item in requests] == ["status", "upgrade", "status"]
     target = requests[1]["target"]
     assert target["python"].startswith(str(tmp_path / "releases"))
     assert target["version"] == "0.2.0"
     # The staged target carries its state-migration declaration, so the
     # supervisor can skip the offline migrator when nothing changed.
     assert target["state_descriptors"] == ["claims-store"]
+    assert json.loads(result.stdout)["active"] == {**target, "stop_reservation_protocol": 1}
     assert "pip install" in trace.read_text(encoding="utf-8")
     assert str(tmp_path / "launcher") not in trace.read_text(encoding="utf-8").splitlines()[-1]
 

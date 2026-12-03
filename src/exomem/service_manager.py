@@ -1337,9 +1337,10 @@ def verify_systemd_identity(
     unit: str,
     *,
     properties: dict[str, str] | None = None,
+    environment_files: list[tuple[Path, bool]] | None = None,
     proc_root: Path = Path("/proc"),
     cgroup_root: Path = Path("/sys/fs/cgroup"),
-) -> dict[str, str]:
+) -> dict[str, Any]:
     """Require systemd's cleanup boundary and an empty prior invocation."""
     import re
     import subprocess
@@ -1353,8 +1354,7 @@ def verify_systemd_identity(
                 "--user",
                 "show",
                 unit,
-                "--property=MainPID,ControlGroup,InvocationID,KillMode,SendSIGKILL,"
-                "TimeoutStopUSec,EnvironmentFiles",
+                "--property=MainPID,ControlGroup,InvocationID,KillMode,SendSIGKILL,TimeoutStopUSec",
             ],
             capture_output=True,
             text=True,
@@ -1364,6 +1364,7 @@ def verify_systemd_identity(
             check=True,
         )
         properties = show_properties(result.stdout)
+        environment_files = managed_stop.unit_environment_files(managed_stop._systemd_unit(unit))
     if properties.get("MainPID") != str(os.getpid()):
         raise RuntimeError("managed serve must be the selected systemd unit MainPID")
     if (
@@ -1396,17 +1397,7 @@ def verify_systemd_identity(
         "cgroup": group,
         "boot": (proc_root / "sys/kernel/random/boot_id").read_text().strip(),
     }
-    # systemd renders this as `path (ignore_errors=...)` per file, and a unit may
-    # declare several. Match every entry rather than anchoring on one, or two
-    # files collapse into a single unusable path. Only paths are retained; the
-    # files' values never enter this process.
-    rendered = [
-        path.lstrip("-")
-        for path in re.findall(
-            r"(\S+)\s*\(ignore_errors=[^)]*\)", properties.get("EnvironmentFiles", "")
-        )
-    ]
-    files = [path for path in rendered if path and Path(path).is_absolute()]
+    files = [str(path) for path, _ in environment_files or ()]
     if files:
         identity["environment_files"] = files
         # Retained for the single-file case every managed unit renders today.
@@ -2933,12 +2924,11 @@ def main(argv: list[str] | None = None) -> int:
         preload_local_dotenv_policy()
         bootstrap()
         configure_gil_switch_interval()
-        from . import logging_config, server, thread_dump, vault
+        from . import logging_config, server, thread_dump
 
         # `kill -USR1 <worker pid>` writes a per-thread CPU and stack dump to the log directory.
         thread_dump.install(logging_config.resolve_log_dir())
         private_directory(args.socket.parent)
-        managed_stop.configure_worker(args.socket, vault.resolve_vault())
         server.run(
             transport="streamable-http",
             host=args.host,

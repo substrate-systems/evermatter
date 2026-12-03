@@ -554,6 +554,16 @@ def _transition_budget() -> float:
     return warm + warm + cold_start_window() + 120.0
 
 
+def _serves_target(status: dict[str, Any], target: dict[str, Any]) -> bool:
+    """Match the staged fields in the supervisor's enriched active record."""
+    active = status.get("active")
+    return (
+        status.get("phase") == "ready"
+        and isinstance(active, dict)
+        and all(key in active and active[key] == value for key, value in target.items())
+    )
+
+
 def _wait_for_target(
     runtime_dir: Path,
     target: dict[str, Any],
@@ -581,13 +591,13 @@ def _wait_for_target(
                 raise RuntimeError(
                     str(recorded.get("error", "managed upgrade failed; inspect --status"))
                 )
-            if result.get("phase") == "ready" and result.get("active") == target:
+            if _serves_target(result, target):
                 return result
         elif result.get("phase") not in {"upgrading", "unavailable"} and not transition:
             break
         time.sleep(interval)
         result = control(runtime_dir, {"command": "status"})
-    if result.get("phase") != "ready" or result.get("active") != target:
+    if not _serves_target(result, target):
         raise RuntimeError("managed upgrade did not reach the staged release; inspect --status")
     return result
 

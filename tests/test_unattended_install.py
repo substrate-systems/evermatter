@@ -166,6 +166,9 @@ def curl(args):
     if url.endswith("/mcp"):
         sys.stdout.write(str(CONFIG.get("mcp_code", "401")))
         return 0
+    if url.endswith("/health"):
+        print(json.dumps({"version": CONFIG["active_version"]}))
+        return 0
     ready = CONFIG["ready"]
     if isinstance(ready, list):
         ready = ready[min(state["ready_calls"], len(ready) - 1)]
@@ -240,6 +243,10 @@ def systemd_run(args):
 
 def launcher_or_active(which, args):
     state = load()
+    if args[1:2] == ["phase"] and args[0].endswith("service-transition-receipt.py"):
+        if args[args.index("--phase") + 1] == CONFIG.get("kill_before_receipt_phase"):
+            os.kill(os.getppid(), signal.SIGKILL)
+            return 1
     if args[:1] == ["-I"] and args[1].endswith("managed_stop.py"):
         action, *values = args[2:]
         if action == "assert-cgroup-empty":
@@ -498,6 +505,7 @@ def _world(tmp_path: Path, *, backup_configured: bool = True, **options: object)
         "phase": "ready",
         "pending": None,
         "worker_pid": 501,
+        "launcher_python": str(launcher),
         "transition": None,
         "active": {"python": str(active), "version": SERVING_VERSION},
         "upgrade_blocker": "the supervisor runs an older release than the vault's state",
@@ -512,6 +520,7 @@ def _world(tmp_path: Path, *, backup_configured: bool = True, **options: object)
         "active_version": SERVING_VERSION,
         "status": status,
         "ready": {
+            "status": "ready",
             "retrieval": {"state": "ready", "repair": {"phase": "idle"}},
             "matrix_warm": {"state": "finished"},
         },
@@ -1341,23 +1350,27 @@ def test_a_reboot_after_dispatch_recovers_the_stop_even_if_the_pid_was_reused(tm
     assert len(world.lines("protected stop dispatch")) == 1
 
 
-@pytest.mark.parametrize("interruption", ["dispatch", "proved_stop", "retirement"])
+@pytest.mark.parametrize("interruption", ["dispatch", "proved_stop", "starting", "retirement"])
 def test_reboot_retires_the_stop_while_the_replacement_keeps_serving(tmp_path, interruption, monkeypatch):
     require_posix_executable_scripts()
     world = _world(tmp_path)
     world.set(
         protected_stop=True,
-        kill_after_protected_dispatch=interruption != "proved_stop",
+        kill_after_protected_dispatch=interruption in {"dispatch", "retirement"},
         kill_after_clearing_stop_intent=interruption == "proved_stop",
+        kill_before_receipt_phase="started" if interruption == "starting" else None,
+        install_fails=interruption == "starting",
     )
     assert world.run("--refresh-launcher").returncode != 0
     install_calls = world.lines("uv pip install")
+    starts = world.state()["starts"]
     intent_path, receipt = _record_reboot(world)
     supervisor = receipt["worker_pid"] + 20
     world.update_state(service={"state": "active", "pid": supervisor, "alive": True})
     world.set(
         kill_after_protected_dispatch=False,
         kill_after_clearing_stop_intent=interruption == "retirement",
+        kill_before_receipt_phase=None,
         status={**world.config["status"], "worker_pid": supervisor + 1},
     )
 
@@ -1368,6 +1381,9 @@ def test_reboot_retires_the_stop_while_the_replacement_keeps_serving(tmp_path, i
         assert not intent_path.exists() and receipt["phase"] == "stopped"
         refused = world.run("--unattended")
         assert refused.returncode != 0 and RESUME_COMMAND in refused.stderr
+    if interruption == "starting":
+        assert not intent_path.exists() and receipt["phase"] == "starting"
+        assert world.state()["launcher_version"] == LAUNCHER_VERSION
     resumed = world.run(*resume)
     if interruption == "retirement":
         assert resumed.returncode != 0
@@ -1386,8 +1402,47 @@ def test_reboot_retires_the_stop_while_the_replacement_keeps_serving(tmp_path, i
     assert not intent_path.exists() and world.receipt() is None
     assert world.report()["step"] == "maintenance:stop_superseded"
     assert len(world.lines("protected stop dispatch")) == 1
-    assert world.lines("uv pip install") == install_calls and world.state()["starts"] == 0
+    assert world.lines("uv pip install") == install_calls and world.state()["starts"] == starts
     assert "Staging a managed release" not in resumed.stdout
+
+
+def test_reboot_resumes_the_installed_refresh_without_reinstalling_the_live_replacement(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(protected_stop=True, kill_before_receipt_phase="starting")
+
+    assert world.run("--refresh-launcher").returncode != 0
+    assert world.stopped() and world.receipt()["phase"] == "installed"
+    intent_path, receipt = _record_reboot(world)
+    assert not intent_path.exists()
+    supervisor = receipt["worker_pid"] + 20
+    world.update_state(service={"state": "active", "pid": supervisor, "alive": True}, launcher_version=LAUNCHER_VERSION)
+    world.set(
+        kill_before_receipt_phase=None,
+        status={**world.config["status"], "worker_pid": supervisor + 1},
+    )
+    install_calls = world.lines("uv pip install")
+    resume = ("--refresh-launcher", "--resume-stopped-transition", "--package-version", "0.219.0")
+
+    fresh = world.run("--unattended")
+    assert fresh.returncode != 0 and RESUME_COMMAND in fresh.stderr
+    refused = world.run(*resume)
+    assert refused.returncode != 0 and "replacement worker could not be verified" in refused.stderr
+    assert world.receipt() == receipt and world.lines("managed operator") == []
+
+    world.update_state(launcher_version=SERVING_VERSION, ready_calls=0)
+    ready = world.config["ready"]
+    world.set(ready=[ready, {**ready, "matrix_warm": {"state": "running"}}, ready])
+    resumed = world.run(*resume)
+
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert world.receipt() is None and world.report()["refreshed"] is True
+    assert world.state()["ready_calls"] >= 3 and world.report()["warm_state"] == "finished"
+    assert world.state()["service"]["pid"] == supervisor and world.state()["starts"] == 0
+    assert len(world.lines("protected stop dispatch")) == 1 and world.lines("systemctl --user stop") == []
+    assert world.lines("uv pip install") == install_calls
+    (stage,) = world.lines("managed operator")
+    assert "--package-version 0.219.0" in stage
 
 
 def test_a_rejected_systemd_transaction_withdraws_its_protected_stop(tmp_path: Path) -> None:

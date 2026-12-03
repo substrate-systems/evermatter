@@ -3772,8 +3772,9 @@ def _schedule_repair(
                         outcome = catch_up_result
                         if not paths:
                             continue
-                pass_kind = "full" if rebuild else "targeted"
-                _log_repair_started(pass_kind, len(paths), causes)
+                if not rebuild:
+                    pass_kind = "targeted"
+                    _log_repair_started(pass_kind, len(paths), causes)
                 targeted_started = pass_started = time.monotonic()
                 try:
                     # One pass reuses placement for its pages; it starts no task.
@@ -3783,7 +3784,7 @@ def _schedule_repair(
                     if not isinstance(error, _SourceMoved) and not _is_repair_contention(error):
                         raise
                     _log_repair_finished(
-                        pass_kind,
+                        "targeted",
                         "source_changed" if isinstance(error, _SourceMoved) else "error",
                         RepairStage.TARGETED,
                         pass_started,
@@ -3811,11 +3812,11 @@ def _schedule_repair(
                         (time.monotonic() - targeted_started) * 1000.0,
                     )
                 if full_pass:
-                    with _REPAIRS_LOCK:
-                        if full_passes >= _MAX_FULL_REBUILDS_PER_FLIGHT:
-                            # A targeted retry after this worker's full pass just
-                            # proved that another full repair is necessary. Keep
-                            # both claims for the next bounded flight.
+                    if full_passes >= _MAX_FULL_REBUILDS_PER_FLIGHT:
+                        # A targeted retry after this worker's full pass just
+                        # proved that another full repair is necessary. Keep
+                        # both claims for the next bounded flight.
+                        with _REPAIRS_LOCK:
                             _request_full_rebuild(key, cause=RepairCause.TARGETED_ESCALATED)
                             if paths:
                                 _DEFERRED_UPSERTS.setdefault(key, set()).update(paths)
@@ -3824,8 +3825,12 @@ def _schedule_repair(
                             _set_repair_progress(
                                 key, "idle", result=flight_result("delta_unavailable")
                             )
-                            return
-                        full_passes += 1
+                        return
+                    # A lost flight must leave enough evidence to recover a whole rebuild.
+                    if owner is not None and not _record_managed_repair(key, lag_only=False, owner=owner):
+                        raise RuntimeError("could not make the full lexical repair record durable")
+                    full_passes += 1
+                    with _REPAIRS_LOCK:
                         # A failed targeted retry escalates to the same full pass
                         # a queued request asked for. Consume that level here so
                         # it cannot become a redundant pass immediately after.
@@ -3838,12 +3843,9 @@ def _schedule_repair(
                         _FULL_REBUILD_REOBSERVED.pop(key, None)
                         _FULL_REBUILDS_IN_FLIGHT.add(key)
                         _set_repair_progress(key, "building")
-                    if owner is not None and not lag_only:
-                        _record_managed_repair(key, lag_only=False, owner=owner)
-                    if pass_kind is None:
-                        pass_kind = "full"
-                        _log_repair_started(pass_kind, len(paths), causes)
-                        pass_started = time.monotonic()
+                    pass_kind = "full"
+                    _log_repair_started(pass_kind, len(paths), causes)
+                    pass_started = time.monotonic()
                     with state_paths.resolution_scope():  # as above: one pass, no task
                         repaired = store.rebuild_atomic()
                     # Telemetry is observational, never part of the scheduler's
@@ -3986,7 +3988,7 @@ def _schedule_repair(
                 # Put back what this pass consumed and could not finish. Repair
                 # stays best-effort; the runtime recovery owner or a later
                 # caller can retry the preserved claim in a fresh flight.
-                if rebuild:
+                if rebuild or full_pass:
                     _request_full_rebuild(key, cause=RepairCause.PASS_FAILED)
                 if paths:
                     _DEFERRED_UPSERTS.setdefault(key, set()).update(paths)

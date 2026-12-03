@@ -107,10 +107,11 @@ The managed operator SHALL verify support before a protected stop. A handoff or 
 - **AND** only the exact outgoing worker can reduce it after proving that its request and repair producers stopped
 - **AND** a failure to persist the fallback leaves the worker serving
 
-#### Scenario: A loaded unit uses a different vault
+#### Scenario: The launcher cannot prove the serving vault
 
-- **WHEN** the effective unit setting or running worker disagrees with the backup's vault or state root
+- **WHEN** the effective unit setting or running worker disagrees with the backup's vault or state root, or the running worker has no placement proof
 - **THEN** the launcher refuses both backup and stop for that binding
+- **AND** an earlier worker without placement proof keeps serving. The operator uses the ordinary handoff where supported, or offline launcher maintenance when the supervisor reports an upgrade blocker
 
 #### Scenario: The upgrade ends while stopping
 
