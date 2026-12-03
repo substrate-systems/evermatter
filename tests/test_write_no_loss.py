@@ -259,7 +259,7 @@ def test_a_plan_item_its_tool_refuses_replies_not_saved_and_keeps_the_call_as_se
     error = _mcp_call(_mcp(monkeypatch), "add_plan_item", sent)["error"]
 
     ref = error["kept"]["ref"]
-    assert error["message"].startswith("Not saved: add_plan_item: item ")
+    assert error["message"].startswith("Not saved: add_plan_item: `item`: ")
     assert error["message"].endswith(f"Your input is kept as {ref}.")
     assert error["kept"]["redeem"] == {
         "tool": "manage_memory", "arguments": {"operation": "review.redeem_save", "arguments": {"ref": ref}},
