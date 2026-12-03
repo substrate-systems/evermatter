@@ -11,17 +11,19 @@ import sqlite3
 import time
 import zipfile
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import pytest
+from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item, setup_ledger_collection
 from test_write_intake import _Hold, _send
 from test_write_intake import (
     _short_intake_wait as _short_intake_wait,  # noqa: F401 - the autouse fixture
 )
 from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
-from test_write_no_loss import _command
+from test_write_intake_redeem import _redeem
+from test_write_no_loss import _command, _mcp, _mcp_call
 
 from exomem import (
     agent_refusal,
@@ -290,9 +292,9 @@ def test_a_kept_zip_sent_as_members_is_redeemed_as_members(
     assert _pinned_files(vault) == []
 
 
-@pytest.mark.parametrize("pins_available", [True, False])
+@pytest.mark.parametrize(("form", "pins_available"), [("leaf", True), ("wire", True), ("leaf", False)])
 def test_a_capture_busy_after_some_files_reports_the_landed_files_and_the_rest(
-    vault: Path, managers, monkeypatch, pins_available
+    vault: Path, managers, monkeypatch, form, pins_available
 ) -> None:
     """Defect: a busy capture that stored some files kept nothing, and a resend of their spent
     handles failed; the reply also said nothing of the files that were saved."""
@@ -317,11 +319,18 @@ def test_a_capture_busy_after_some_files_reports_the_landed_files_and_the_rest(
                 vault, io.BytesIO(_PHOTO + bytes([number])), lane="evidence",
                 filename=f"card-{number}.png", content_type="image/png", max_bytes=1024 * 1024,
             )["file"])
-        sent = {"scope": "Clinic", "category": "Appointments", "files": files}
+        transcriptions = [{"file_id": file["file_id"], "text": f"Card {number}"}
+                          for number, file in enumerate(files)]
+        sent = {"scope": "Clinic", "category": "Appointments", "files": files,
+                "transcriptions": transcriptions}
+        wire = {key: value for key, value in sent.items() if key != "transcriptions"}
+        wire["options"] = {"transcriptions": transcriptions}
+        stored_form = (write_intake_kept.wire_call("save_evidence", "preserve_artifacts", wire)
+                       if form == "wire" else nullcontext())
         with monkeypatch.context() as pin_store:
             if not pins_available:
                 pin_store.setattr(write_intake_pins, "_place", unavailable)
-            with pytest.raises(OpError) as busy:
+            with stored_form, pytest.raises(OpError) as busy:
                 _send(_command("preserve_artifacts"), vault, sent, principal=_OWNER)
     reply = agent_refusal.reply(
         cli_ops.public_refusal(busy.value), busy.value, command="preserve_artifacts", called=sent,
@@ -336,12 +345,17 @@ def test_a_capture_busy_after_some_files_reports_the_landed_files_and_the_rest(
         assert busy.value.kept == "unavailable"
         assert "The other files were not kept. Send only those files again." in reply["message"]
         with _local_session("session-a"):
-            saved = _send(_command("preserve_artifacts"), vault, {**sent, "files": [files[2]]}, principal=_OWNER)
+            saved = _send(_command("preserve_artifacts"), vault, {
+                **sent, "files": [files[2]], "transcriptions": [transcriptions[2]],
+            }, principal=_OWNER)
         assert (vault / saved["files"][0]["stored_path"]).read_bytes() == _PHOTO + bytes([2])
         return
 
     ref = busy.value.kept["ref"]
     assert f"The other files are kept as {ref}." in reply["message"]
+    retained = json.loads(_kept_row(vault, ref)["arguments"])
+    transcription_fields = retained["options"] if form == "wire" else retained
+    assert transcription_fields["transcriptions"] == [transcriptions[2]]
     redeem = {"ref": ref, "action": "redeem-save"}
     saved = _send(_command("triage_memory"), vault, redeem, principal=_OWNER)
 
@@ -355,6 +369,45 @@ def test_a_capture_busy_after_some_files_reports_the_landed_files_and_the_rest(
 def _after_the_grace(monkeypatch) -> None:
     later = time.time() + write_intake_kept.GRACE_SECONDS + 1
     monkeypatch.setattr(write_intake_kept, "_now", lambda: later)
+
+
+def test_link_expiry_preserves_data_fields_in_a_kept_record(vault: Path, monkeypatch) -> None:
+    """Records can store a field called download_url without giving it attachment expiry."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    details = {"download_url": "https://links.invalid/reference", "file_id": "catalogue-entry"}
+    sent = {"collection": LEDGER_COLLECTION_PATH, "item": ledger_item(details=details),
+            "why": "Record this edition", "options": {"colour": "green"}}
+    ref = _mcp_call(mcp, "add_record", sent)["error"]["kept"]["ref"]
+
+    _after_the_grace(monkeypatch)
+    write_intake_sweep.sweep(vault)
+
+    assert json.loads(_kept_row(vault, ref)["arguments"])["item"]["details"] == details
+    result = _mcp_call(mcp, "manage_memory", _redeem(ref, {"options": None}))
+    assert result["redeemed"]["state"] == "applied"
+    rows = _mcp_call(mcp, "query_records", {"collection": LEDGER_COLLECTION_PATH})["rows"]
+    assert rows[0]["details"] == details
+
+
+def test_a_wire_attachment_expires_without_changing_the_other_wire_options(vault: Path, monkeypatch) -> None:
+    """An early typed refusal can retain options that happen to look like file handles."""
+    mcp = _mcp(monkeypatch)
+    link = {"file_id": "attachment", "file_name": "reference.txt",
+            "download_url": "https://files.invalid/original.txt"}
+    options = {"extra": {"file_id": "option", "download_url": "https://links.invalid/reference"}}
+    with_refusal = _mcp_call(mcp, "save_source", {
+        "title": "Field transcript", "source_kind": "session", "content": 17,
+        "files": [link], "options": options,
+    })
+    ref = with_refusal["error"]["kept"]["ref"]
+
+    _after_the_grace(monkeypatch)
+    write_intake_sweep.sweep(vault)
+
+    retained = json.loads(_kept_row(vault, ref)["arguments"])
+    assert retained["files"] == [{"file_id": "attachment", "file_name": "reference.txt"}]
+    assert retained["options"] == options
 
 
 def test_a_kept_link_never_fetched_goes_at_the_grace_end_and_its_redeem_asks_for_the_file(

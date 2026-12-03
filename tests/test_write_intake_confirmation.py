@@ -13,10 +13,14 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 from test_session_oauth import _proxy
+from test_write_intake import _send
+from test_write_intake_files import _OWNER, _after_the_grace
 from test_write_intake_redeem import _kept_remember
 from test_write_intake_settle import _prepare, _row, _unknown_remember
+from test_write_no_loss import _command
 
-from exomem import write_intake, write_intake_settle
+from exomem import write_intake, write_intake_settle, write_intake_sweep
+from exomem.cli_ops import OpError
 
 BASE_URL = "https://memory.example"
 CONFIRM_PATH = write_intake_settle.CONFIRM_PATH
@@ -186,3 +190,48 @@ def test_a_prepared_decision_that_changes_after_preview_cannot_be_confirmed(vaul
 
     assert refusal.status_code >= 400
     assert _row(vault)[2] == 1
+
+
+def test_expiry_invalidates_a_confirmation_for_the_old_file_arguments(vault, browser, monkeypatch):
+    """A signed-in form can settle only the input the owner previewed."""
+    link = {"file_id": "attachment", "file_name": "reference.txt",
+            "download_url": "https://files.invalid/original.txt"}
+    with pytest.raises(OpError, match="INVALID_PRESERVE") as refused:
+        _send(_command("preserve_artifacts"), vault, {
+            "scope": "Field", "category": "Reference", "files": [link], "archive": "tar",
+        }, principal=_OWNER)
+    ref = refused.value.kept["ref"]
+    prepared = _prepare(vault, ref, "dismiss")
+    form = _Form()
+    preview = _preview(browser, _begin(browser, prepared))
+    assert preview.status_code == 200
+    assert "https://files.invalid/original.txt" in preview.text
+    form.feed(preview.text)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        (digest,) = conn.execute("SELECT argument_digest FROM intake").fetchone()
+
+    _after_the_grace(monkeypatch)
+    write_intake_sweep.sweep(vault)
+
+    assert browser.post(CONFIRM_PATH, data=form.fields).status_code >= 400
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        stored, current_digest = conn.execute("SELECT arguments, argument_digest FROM intake").fetchone()
+    assert current_digest == digest
+    assert "download_url" not in json.loads(stored)["files"][0]
+    fresh = _prepare(vault, ref, "dismiss", why="Remove the save after its attachment expired")
+    assert _preview(browser, _begin(browser, fresh)).status_code == 200
+
+
+def test_a_stale_expiry_marker_without_a_file_link_leaves_confirmation_valid(vault, browser):
+    """Some older rows could carry a link timer for ordinary input."""
+    ref = _kept_remember(vault, 87)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute("UPDATE intake SET links_until = 1")
+    prepared = _prepare(vault, ref, "dismiss")
+    form = _Form()
+    form.feed(_preview(browser, _begin(browser, prepared)).text)
+
+    write_intake_sweep.sweep(vault)
+
+    assert browser.post(CONFIRM_PATH, data=form.fields).status_code == 200
+    assert _row(vault) is None

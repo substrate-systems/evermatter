@@ -47,6 +47,8 @@ _ID = re.compile(r"[0-9a-f]{32}")
 #: The file handle field that names where a file's bytes come from (the file handle protocol of
 #: `client_artifacts`), so a stored call's handles are found in either argument form.
 _REFERENCE = "download_url"
+_FILE_ID = "file_id"
+_FILE_PARAMETERS = "openai/fileParams"
 _CHUNK = 1024 * 1024
 
 
@@ -167,7 +169,46 @@ def stored() -> list[Stored]:
     return [] if held is None else held.stored()
 
 
-def identity(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
+@dataclass(frozen=True, slots=True)
+class FileParameters:
+    """A stored form's declared handle lists and the path of its transcriptions."""
+
+    handles: tuple[str, ...]
+    transcriptions: tuple[str, ...] = ()
+
+
+def parameters(command: str, form: str, tool: str | None) -> FileParameters:
+    """Read the file declarations from the same command or tool that received the call."""
+    from . import commands
+    from .command_surface import resolve_command
+
+    leaf = resolve_command(command, commands.PRODUCT_COMMANDS)
+    if leaf is None:
+        return FileParameters(())
+    transcriptions = ("transcriptions",) if any(param.name == "transcriptions" for param in leaf.params) else ()
+    if form == "leaf":
+        return FileParameters(leaf.mcp_meta.get(_FILE_PARAMETERS, ()), transcriptions)
+
+    from .public_tools import TOOLS
+
+    wire = TOOLS.get(tool or "")
+    if wire is None:
+        return FileParameters(())
+    handles = wire.meta.get(_FILE_PARAMETERS, ())
+    names = tuple(name for name in handles if isinstance(name, str)) if isinstance(handles, (tuple, list)) else ()
+    if transcriptions and "transcriptions" not in wire.model.model_fields:
+        bag = next((route.bag for route in wire.routes if route.command == leaf.name), None)
+        transcriptions = (bag, "transcriptions") if bag else ()
+    return FileParameters(names, transcriptions)
+
+
+def _file_lists(arguments: Mapping[str, Any], declared: FileParameters) -> Iterator[tuple[str, list[Any]]]:
+    for name in declared.handles:
+        if isinstance(files := arguments.get(name), list):
+            yield name, files
+
+
+def identity(arguments: Mapping[str, Any], declared: FileParameters) -> dict[str, Any] | None:
     """`arguments` with each staged file named by its bytes; None when they name no staged file.
 
     A retry sends a new link or the same handle for the same bytes, so the bytes identify the file.
@@ -178,7 +219,7 @@ def identity(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
     contents: dict[str, list[str]] = {}
     for file in (*held.files(), *held.stored()):
         contents.setdefault(file.reference, []).append("sha256:" + file.sha256)
-    named, used = _replaced(arguments, contents)
+    named, used = _replaced(arguments, contents, declared)
     return named if used else None
 
 
@@ -215,13 +256,13 @@ class Pinning:
         return [{"state": "pinned", "pin": pin.id, "size": pin.file.size} for pin in self.pins]
 
 
-def plan(arguments: Mapping[str, Any], files: Sequence[Waiting]) -> Pinning | None:
+def plan(arguments: Mapping[str, Any], files: Sequence[Waiting], declared: FileParameters) -> Pinning | None:
     """The pins of `files` that `arguments` name; None when it names none of them."""
     pins = [Pin(secrets.token_hex(16), file) for file in files]
     handles: dict[str, list[str]] = {}
     for pin in pins:
         handles.setdefault(pin.file.reference, []).append(SCHEME + pin.id)
-    stored, named = _replaced(arguments, handles)
+    stored, named = _replaced(arguments, handles, declared)
     if not named:
         return None
     taken = tuple(pin for pin in pins if SCHEME + pin.id in named)
@@ -242,74 +283,71 @@ def holding(pinning: Pinning) -> Iterator[bool]:
                 _release(file)
 
 
-def _replaced(value: Any, references: Mapping[str, list[str]]) -> tuple[Any, set[str]]:
-    """`value` with each file handle whose reference is in `references` renamed, in order."""
+def _replaced(arguments: Mapping[str, Any], references: Mapping[str, list[str]],
+              declared: FileParameters) -> tuple[dict[str, Any], set[str]]:
+    """Rename only declared handles, in their original order."""
+    written = dict(arguments)
     left = {reference: list(names) for reference, names in references.items()}
     used: set[str] = set()
-
-    def walk(item: Any) -> Any:
-        if isinstance(item, Mapping):
-            out = {key: walk(child) for key, child in item.items()}
-            reference = item.get(_REFERENCE)
+    for name, items in _file_lists(arguments, declared):
+        edited = []
+        for item in items:
+            reference = item.get(_REFERENCE) if isinstance(item, Mapping) else None
             if isinstance(reference, str) and left.get(reference):
-                out[_REFERENCE] = left[reference].pop(0)
-                used.add(out[_REFERENCE])
-            return out
-        if isinstance(item, list):
-            return [walk(child) for child in item]
-        return item
-
-    return walk(value), used
-
-
-#: The file handle field that a capture's other per-file arguments (its transcriptions) name a file
-#: by, from the same file handle protocol.
-_FILE_ID = "file_id"
+                renamed = left[reference].pop(0)
+                edited.append({**item, _REFERENCE: renamed})
+                used.add(renamed)
+            else:
+                edited.append(item)
+        written[name] = edited
+    return written, used
 
 
 def without_stored(
-    arguments: Mapping[str, Any], files: Sequence[Stored]
+    arguments: Mapping[str, Any], files: Sequence[Stored], declared: FileParameters,
 ) -> tuple[dict[str, Any], int]:
     """`arguments` without the stored `files`, and how many files the call named in all.
 
     A per-file argument that names a dropped file by its `file_id` goes with it: the call refuses
     one that names no file it sends.
     """
+    written = dict(arguments)
     left: dict[str, int] = {}
     for file in files:
         left[file.reference] = left.get(file.reference, 0) + 1
     dropped: set[str] = set()
     total = 0
 
-    def handles(item: Any) -> Any:
-        nonlocal total
-        if isinstance(item, Mapping):
-            total += isinstance(item.get(_REFERENCE), str)
-            return {key: handles(child) for key, child in item.items()}
-        if isinstance(item, list):
-            kept = []
-            for child in item:
-                reference = child.get(_REFERENCE) if isinstance(child, Mapping) else None
-                if isinstance(reference, str) and left.get(reference):
+    for name, items in _file_lists(arguments, declared):
+        kept = []
+        for item in items:
+            reference = item.get(_REFERENCE) if isinstance(item, Mapping) else None
+            if isinstance(reference, str):
+                total += 1
+                if left.get(reference):
                     left[reference] -= 1
-                    total += 1
-                    if isinstance(child.get(_FILE_ID), str):
-                        dropped.add(child[_FILE_ID])
+                    if isinstance(label := item.get(_FILE_ID), str):
+                        dropped.add(label.strip())
                     continue
-                kept.append(handles(child))
-            return kept
-        return item
+            kept.append(item)
+        written[name] = kept
 
-    def named(item: Any) -> Any:
-        if isinstance(item, Mapping):
-            return {key: named(child) for key, child in item.items()}
-        if isinstance(item, list):
-            return [named(child) for child in item
-                    if not (isinstance(child, Mapping) and _REFERENCE not in child
-                            and child.get(_FILE_ID) in dropped)]
-        return item
-
-    return named(handles(arguments)), total
+    if dropped and declared.transcriptions:
+        bag = declared.transcriptions[0] if len(declared.transcriptions) == 2 else None
+        enclosing = written.get(bag) if bag else written
+        name = declared.transcriptions[-1]
+        if isinstance(enclosing, Mapping) and isinstance(items := enclosing.get(name), list):
+            transcriptions = [
+                item for item in items if not (
+                    isinstance(item, Mapping) and isinstance(label := item.get(_FILE_ID), str)
+                    and label.strip() in dropped
+                )
+            ]
+            if bag:
+                written[bag] = {**enclosing, name: transcriptions}
+            else:
+                written[name] = transcriptions
+    return written, total
 
 
 def _store(vault_root: Path) -> Path:
@@ -579,59 +617,48 @@ def _fetched_link(value: Any) -> bool:
     return isinstance(value, str) and not is_held_reference(value) and not is_handle(value)
 
 
-def names_link(arguments: Any) -> bool:
+def names_link(arguments: Mapping[str, Any], declared: FileParameters) -> bool:
     """Whether a kept row's stored call names a file by a link that it would fetch.
 
     A staged file is pinned by then, so such a link's bytes were never staged.
     """
-    if isinstance(arguments, Mapping):
-        return _fetched_link(arguments.get(_REFERENCE)) or any(
-            names_link(value) for value in arguments.values())
-    if isinstance(arguments, list):
-        return any(names_link(value) for value in arguments)
-    return False
+    return any(isinstance(item, Mapping) and _fetched_link(item.get(_REFERENCE))
+               for _, items in _file_lists(arguments, declared) for item in items)
 
 
-def without_links(arguments: Any) -> tuple[Any, list[dict[str, Any]]]:
+def without_links(arguments: Mapping[str, Any], declared: FileParameters) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """`arguments` with each fetched link removed from its file, and each such file's state."""
+    written = dict(arguments)
     dropped: list[dict[str, Any]] = []
-
-    def walk(value: Any) -> Any:
-        if isinstance(value, Mapping):
-            if _fetched_link(value.get(_REFERENCE)):
+    for name, items in _file_lists(arguments, declared):
+        edited = []
+        for item in items:
+            if isinstance(item, Mapping) and _fetched_link(item.get(_REFERENCE)):
                 dropped.append({"state": LINK_DROPPED, **{
-                    key: value[key] for key in (_FILE_ID, "file_name") if key in value}})
-                return {key: child for key, child in value.items() if key != _REFERENCE}
-            return {key: walk(child) for key, child in value.items()}
-        if isinstance(value, list):
-            return [walk(child) for child in value]
-        return value
-
-    return walk(arguments), dropped
+                    key: item[key] for key in (_FILE_ID, "file_name") if key in item}})
+                edited.append({key: value for key, value in item.items() if key != _REFERENCE})
+            else:
+                edited.append(item)
+        written[name] = edited
+    return written, dropped
 
 
-def unattached(arguments: Any, file_states: str | None) -> tuple[list[str], list[Any]]:
+def unattached(
+    arguments: Mapping[str, Any], file_states: str | None, declared: FileParameters,
+) -> tuple[list[str], list[Any]]:
     """The files whose link the row dropped and that `arguments` still send without one, by name,
     and every file handle that `arguments` send, as a redeem's `overrides` would repeat them."""
     dropped = {str(state.get(_FILE_ID)): state for state in states(file_states)
                if state.get("state") == LINK_DROPPED}
+    if not dropped:
+        return [], []
     missing: list[str] = []
     handles: list[Any] = []
-
-    def walk(value: Any) -> None:
-        if isinstance(value, Mapping):
-            if _FILE_ID in value:
-                handles.append(value)
-            state = dropped.get(str(value.get(_FILE_ID)))
-            if state is not None and _REFERENCE not in value:
-                missing.append(str(state.get("file_name") or value.get(_FILE_ID)))
-                return
-            for child in value.values():
-                walk(child)
-        elif isinstance(value, list):
-            for child in value:
-                walk(child)
-
-    if dropped:
-        walk(arguments)
+    for _, items in _file_lists(arguments, declared):
+        for item in items:
+            if isinstance(item, Mapping) and _FILE_ID in item:
+                handles.append(item)
+                state = dropped.get(str(item[_FILE_ID]))
+                if state is not None and _REFERENCE not in item:
+                    missing.append(str(state.get("file_name") or item[_FILE_ID]))
     return missing, handles

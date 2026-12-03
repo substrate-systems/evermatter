@@ -425,11 +425,12 @@ def keep_with_files(vault_root: Path, attempt: Attempt, *,
     """
     from . import write_intake, write_intake_pins
 
-    identity = write_intake_pins.identity(sent if sent is not None else attempt.arguments)
+    declared = write_intake_pins.parameters(attempt.command, attempt.form, (attempt.surface or {}).get("tool"))
+    identity = write_intake_pins.identity(sent if sent is not None else attempt.arguments, declared)
     # An applied row keeps no files: nothing would ever release them.
     keeps = attempt.keeps_input and attempt.state != write_intake.APPLIED
     files = write_intake_pins.waiting() if keeps else []
-    pinning = write_intake_pins.plan(attempt.arguments, files) if files else None
+    pinning = write_intake_pins.plan(attempt.arguments, files, declared) if files else None
     states = [{"state": "stored", **receipt} for receipt in saved]
     if pinning is None:
         return keep(vault_root, replace(attempt, identity=identity, files=states))
@@ -547,7 +548,8 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
         pins = encoded is not None and bool(attempt.files)
         if pins and pinning is not None:
             write_intake_pins.place(vault_root, intake_id, attempt.scope, pinning, deadline=deadline)
-        names_link = encoded is not None and write_intake_pins.names_link(attempt.arguments)
+        declared = write_intake_pins.parameters(attempt.command, attempt.form, (attempt.surface or {}).get("tool"))
+        names_link = encoded is not None and write_intake_pins.names_link(attempt.arguments, declared)
         collection, item = (tuple(attempt.target) + (None, None))[:2]
         write_intake._add_declaration_marker(conn)  # noqa: SLF001 - one seek; an upgraded store lacks the column
         seq = conn.execute(
@@ -598,7 +600,8 @@ def drop_links(vault_root: Path, *, limit: int) -> int:
     try:
         with _transaction(vault_root, deadline) as conn:
             rows = conn.execute(
-                "SELECT id, state, arguments, file_states FROM intake INDEXED BY intake_kept_links "
+                "SELECT id, state, command, argument_form, surface, arguments, file_states "
+                "FROM intake INDEXED BY intake_kept_links "
                 "WHERE links_until IS NOT NULL AND links_until <= ? AND state != ? "
                 "ORDER BY links_until LIMIT ?",
                 (_now(), REDEEMING, limit),
@@ -606,15 +609,23 @@ def drop_links(vault_root: Path, *, limit: int) -> int:
             updates = []
             for row in rows:
                 arguments = row["arguments"]
+                file_states = row["file_states"]
                 if arguments is None or row["state"] not in (KEPT, write_intake.FAILED):
-                    updates.append((arguments, row["file_states"], row["id"]))
+                    updates.append((arguments, file_states, False, row["id"]))
                     continue
-                kept, dropped = write_intake_pins.without_links(json.loads(arguments))
-                states = [*write_intake_pins.states(row["file_states"]), *dropped]
-                encode = write_intake._json  # noqa: SLF001
-                updates.append((encode(kept), encode(states), row["id"]))
+                surface = json.loads(row["surface"]) if row["surface"] else {}
+                declared = write_intake_pins.parameters(
+                    row["command"], row["argument_form"] or "leaf", surface.get("tool"),
+                )
+                kept, dropped = write_intake_pins.without_links(json.loads(arguments), declared)
+                if dropped:
+                    encode = write_intake._json  # noqa: SLF001
+                    arguments = encode(kept)
+                    file_states = encode([*write_intake_pins.states(file_states), *dropped])
+                updates.append((arguments, file_states, bool(dropped), row["id"]))
             conn.executemany(
-                "UPDATE intake SET arguments = ?, file_states = ?, links_until = NULL WHERE id = ?",
+                "UPDATE intake SET arguments = ?, file_states = ?, links_until = NULL, "
+                "prepared_decision = CASE WHEN ? THEN NULL ELSE prepared_decision END WHERE id = ?",
                 updates,
             )
             return len(updates)
@@ -1016,7 +1027,8 @@ def _keep_partial(vault_root: Any, command: Any, leaf: Mapping[str, Any],
     captured = capture(vault_root, command, leaf)
     if captured is None or write_intake.refuses_login(error):
         return None
-    rest, total = write_intake_pins.without_stored(captured.arguments, stored)
+    declared = write_intake_pins.parameters(captured.command, captured.form, captured.tool)
+    rest, total = write_intake_pins.without_stored(captured.arguments, stored, declared)
     if total <= len(stored):
         return None  # every file is stored: nothing is left to send
     attempt = replace(captured.attempted(cli_ops.public_refusal(error) or {}), arguments=rest)
@@ -1076,7 +1088,8 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
     if captured is None:
         return
     # A kept file save is found by its files' bytes, which a retry sends again under new handles.
-    argument_digest = digest(write_intake_pins.identity(captured.arguments) or captured.arguments)
+    declared = write_intake_pins.parameters(captured.command, captured.form, captured.tool)
+    argument_digest = digest(write_intake_pins.identity(captured.arguments, declared) or captured.arguments)
     where = ("scope = ? AND command = ? AND argument_digest = ? AND state = ? AND superseded_at IS NULL "
              "AND kept_custody = 1")
     values = (captured.scope, captured.command, argument_digest, KEPT)

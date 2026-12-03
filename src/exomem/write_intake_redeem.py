@@ -384,7 +384,8 @@ def _merged_call(
 
     surface_commands = commands.product_commands_for("mcp")
     merged = merge(row.arguments, overrides)
-    missing, handles = write_intake_pins.unattached(merged, row.file_states)
+    declared = write_intake_pins.parameters(row.command, row.form, row.tool)
+    missing, handles = write_intake_pins.unattached(merged, row.file_states, declared)
     if missing:
         # The row dropped a link that it never staged, at its grace end (`drop_links`).
         raise OpError(
