@@ -25,6 +25,7 @@ from test_collection_row_references import path as collection_path
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, build_indexes, migrate_apply, rollback_apply
 from test_vault_store_migration import vault  # noqa: F401  (the fixture that `stored` builds on)
+from test_vault_store_served import worker_writes
 from test_vault_store_write_cost import create, edit, grow
 
 from exomem import (
@@ -38,7 +39,7 @@ from exomem import (
     semantic_language_registry,
 )
 from exomem import vault as vault_module
-from exomem.collection_store import connection, runtime
+from exomem.collection_store import connection
 from exomem.governance.principal import owner_principal, request_scope
 from exomem.vault_store import (
     derivation,
@@ -59,13 +60,6 @@ def keep_file(root, rel, text="# A file the store does not own\n"):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return path
-
-
-def worker_writes(monkeypatch, enabled=True):
-    """Run the rest of the test as a process on one arm of the S1 switch, which a service pins at
-    its start (``runtime.worker_writes_enabled``). A process that starts holds no corpus."""
-    monkeypatch.setattr(runtime, "_WORKER_WRITES", enabled)
-    semantic_contract.reset_corpus_context_cache()
 
 
 def audit_point(root):

@@ -38,7 +38,6 @@ from test_vault_store_derivation_queue import HOLD_GROWTH_LIMIT_MS, SLOW_DERIVAT
 from test_vault_store_governed_writers import tombstones
 from test_vault_store_media import PICTURE, PICTURE_BYTES
 from test_vault_store_migration import ALPHA, BETA, DIAGRAM, DIAGRAM_BYTES, vault  # noqa: F401
-from test_vault_store_resident_corpus import worker_writes
 from test_vault_store_write_path import bm25_paths, store_rows
 
 from exomem import (
@@ -61,6 +60,7 @@ from exomem import (
     reserved_paths,
     scene_frames,
     schema,
+    semantic_contract,
     server_runtime,
     service_standby,
     warmup,
@@ -82,6 +82,13 @@ selected_store = media_store_suite.selected_store
 
 SCHEMA = "Knowledge Base/_Schema"
 NOTES = "Knowledge Base/Notes"
+
+
+def worker_writes(monkeypatch, enabled=True):
+    """Run the rest of the test as a process on one arm of the S1 switch, which a service pins at
+    its start (``runtime.worker_writes_enabled``). A process that starts holds no corpus."""
+    monkeypatch.setattr(runtime, "_WORKER_WRITES", enabled)
+    semantic_contract.reset_corpus_context_cache()
 
 
 @pytest.fixture
