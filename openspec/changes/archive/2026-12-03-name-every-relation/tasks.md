@@ -22,4 +22,4 @@
 
 - [x] 4.1 Measure the rate of plain links and weak relations that new writes would add on a copy of a vault, so the refusal rate is known before release.
 - [x] 4.2 After tasks 1 to 3, run the real-model cases in the design on subscription lanes, including the cases where the right answer is no edge.
-- [ ] 4.3 Run the strict OpenSpec gate before and after the work, review, merge, release, and archive this change after `type-relations-between-entities` is archived, because several deltas here modify requirements that change adds.
+- [x] 4.3 Run the strict OpenSpec gate before and after the work, review, merge, release, and archive this change after `type-relations-between-entities` is archived, because several deltas here modify requirements that change adds.
