@@ -652,10 +652,14 @@ def register_rest_facade(
                         records_release = None
                         if _cmd.name == "record_memory" and kwargs.get("action") == "query":
                             records_release = authorization_request.RecordsRelease(
-                                asyncio.get_running_loop(), lambda: auth_sessions.origin_session_active(bound_principal),
                                 lambda: boundary_view(bound_principal), boundary_before,
                             )
-                        with authorization_request.records_release_scope(records_release) if records_release else nullcontext():
+                        origin = authorization_request.WireOrigin(
+                            asyncio.get_running_loop(), lambda: auth_sessions.origin_session_active(bound_principal),
+                        )
+                        with (authorization_request.wire_origin_scope(origin),
+                              authorization_request.records_release_scope(records_release)
+                              if records_release else nullcontext()):
                             result = await run_in_threadpool(invoke_bound, bound_principal, kwargs)
                         if write_intake.drainer_for(vault_root) is not None:
                             from . import write_intake_notice

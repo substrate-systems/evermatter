@@ -85,6 +85,19 @@ def selected_collection_id(vault_root: Path, selector: str | None) -> str | None
         return None
 
 
+class TitleAmbiguity(OpError):
+    """The resolver's candidate reply, optionally released by a snapshot preflight."""
+
+    released = False
+
+    def __init__(self, selector: str, candidates: Sequence[str]) -> None:
+        super().__init__(
+            "AMBIGUOUS_COLLECTION",
+            f"{len(candidates)} collections are titled {selector!r}; name one by its manifest path.",
+            details={"candidates": list(candidates)},
+        )
+
+
 def resolve_collection(
     vault_root: Path, selector: str | None, *, profile: str, unserved: Callable[[], str | None] | None = None,
     certain: bool = False,
@@ -107,12 +120,7 @@ def resolve_collection(
     matches = sorted(path for title, path in titles if vault.title_key(title) == key)
     if len(matches) > 1:
         # The refusal names these manifests, so each is recorded as released, as the inventory records it.
-        candidates = list(record_governance.released_manifest_paths(vault_root, matches))
-        raise OpError(
-            "AMBIGUOUS_COLLECTION",
-            f"{len(candidates)} collections are titled {selector!r}; name one by its manifest path.",
-            details={"candidates": candidates},
-        )
+        raise TitleAmbiguity(selector, record_governance.released_manifest_paths(vault_root, matches))
     if unread and unserved is not None and (certain or not matches):
         return unserved()
     return matches[0] if matches else selector

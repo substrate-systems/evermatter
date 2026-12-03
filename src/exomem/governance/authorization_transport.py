@@ -50,10 +50,12 @@ from .authorization_request import (
     AuthorizationContextUnavailable,
     AuthorizationRouteUnclassified,
     RecordsRelease,
+    WireOrigin,
     credential_rule,
     enforce_credential_rule,
     records_release_scope,
     verify_authorization_context,
+    wire_origin_scope,
 )
 from .credential_carrier import CredentialCarrier
 
@@ -894,12 +896,10 @@ class AuthorizationSessionMiddleware(Middleware):
                 name = context.message.name
                 if (name == "query_records" and arguments.get("collection") is not None
                         or name == "record_memory" and arguments.get("action") == "query"):
-                    records_release = RecordsRelease(
-                        asyncio.get_running_loop(), lambda: auth_sessions.origin_session_active(bound),
-                        boundary_view, boundary_before,
-                    )
+                    records_release = RecordsRelease(boundary_view, boundary_before)
                     scopes.enter_context(records_release_scope(records_release))
-                with principal_module.request_scope(bound):
+                origin = WireOrigin(asyncio.get_running_loop(), lambda: auth_sessions.origin_session_active(bound))
+                with principal_module.request_scope(bound), wire_origin_scope(origin):
                     result = await call_next(context.copy(message=sanitized_message))
                 post_started = time.perf_counter()
                 phase = "post"

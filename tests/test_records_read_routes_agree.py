@@ -1,0 +1,365 @@
+"""A read answers the same on the snapshot route as on the store thread's queue, shape by shape.
+
+OpenSpec serve-records-reads-from-the-last-commit, design D3. Each case runs one read on the queue
+route and on the snapshot route at one commit and compares the normalised replies. `ROUTE` declares
+which route a case takes today and the exit that keeps it off the snapshot route; a stage that moves
+a shape flips its row, and a stage that forgets one fails here. Invented names only.
+
+The curation preview, the curation status and the episode coverage run on a migrated vault, where a curation run
+holds a Records step. A work item names no run, so no store serves it. Three exits inside a query have no case:
+`uniform_release_unproved` needs a release policy that differs by row, and a non-empty policy leaves the snapshot
+route first (`release_policy`). `whole_collection_read` and `link_index_borrow` need a collection that is not a
+summary, and the route leaves first for it (`collection_not_served`). Task 2.4 of the change says so.
+"""
+
+from __future__ import annotations
+
+import json
+from contextlib import ExitStack, nullcontext
+from dataclasses import dataclass
+
+import pytest
+from test_collection_store_file_writers import (
+    container_of,
+    episode,
+    leaf_into_work,
+    maintain,
+    migrated,
+    prepare_and_route,
+    record_an_episode,
+)
+from test_collection_store_migration import env as env  # noqa: F401  (the pytest fixture)
+from test_collection_store_migration import legacy_vault
+from test_collection_store_service import CID, call, runtime
+from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
+from test_collection_store_summary import sqlite_text
+from test_collection_store_writer import manifest_path, manifest_text
+from test_records_reads_last_commit import (
+    a_client,
+    hold_a_candidate,
+    store_read_slots_held,
+    store_thread_held,
+    with_spans,
+)
+
+from exomem import context_refs, episode_workflow, memory_refs
+from exomem.governance import receipts
+
+
+@dataclass(frozen=True)
+class Shape:
+    name: str
+    tool: str
+    arguments: dict
+    #: The exit reason that keeps this shape on the queue today, or None when the snapshot route serves it.
+    exit: str | None
+    #: What a stage that moves the shape runs first, such as holding a candidate.
+    setup: object = None
+    #: The label of the ordinary path that the read takes on its own snapshot, instead of leaving it.
+    inside: str | None = None
+
+
+PLAN = "Release Plan"
+PLAN_ID = "77777777-7777-4777-8777-777777777777"
+
+
+def a_plan_with_an_item(root):
+    """A Planning collection with one committed outcome, made through the owner's own write."""
+    text = sqlite_text(manifest_text("planning").replace(CID, PLAN_ID).replace("title: Work", f"title: {PLAN}"))
+    call(root, "plan_memory", action="create", manifest_path=manifest_path("planning").replace("Work", "Release"),
+         manifest_text=text, why="plan the releases")
+    call(root, "plan_memory", action="add", collection=PLAN, why="plan it", item={
+        "title": "Ship the release", "kind": "outcome", "status": "active", "commitment": "committed",
+        "horizon": "week"})
+
+
+LINKED = "88888888-8888-4888-8888-888888888888"
+
+
+def a_collection_with_a_link(root, *, reference=None):
+    """A Records collection whose rows declare a link field, with one committed row that holds a link."""
+    text = sqlite_text(manifest_text().replace(CID, LINKED).replace("title: Work", "title: Linked").replace(
+        "    count: {type: integer}\n", "    related: {type: array, items: {type: link}}\n"))
+    call(root, "record_memory", action="create", manifest_path=manifest_path().replace("Work", "Linked"),
+         manifest_text=text, why="rows with links")
+    if reference is None:
+        reference = memory_refs.memory_ref(memory_refs.new_id())
+    call(root, "record_memory", action="append", collection=LINKED, why="a row with a link", item={
+        "title": "Lead", "related": [reference]})
+
+
+QUERY = dict(action="query", collection=CID, columns=["title"], limit=10)
+SHAPES = [
+    Shape("filtered page", "record_memory",
+          {**QUERY, "filters": [{"column": "title", "op": "eq", "value": "Canonical"}]}, exit=None),
+    Shape("held candidate", "record_memory", QUERY, exit=None, setup=hold_a_candidate),
+    Shape("system fields inside the query", "record_memory",
+          {**QUERY, "filters": [{"column": "item_version", "op": "gte", "value": 1}]}, exit=None,
+          inside="system_fields"),
+    Shape("projected links", "record_memory", {"action": "query", "collection": LINKED, "columns": ["related"]},
+          exit=None, setup=a_collection_with_a_link, inside="projected_links"),
+    Shape("every column of a linked row", "record_memory", {"action": "query", "collection": LINKED}, exit=None,
+          setup=a_collection_with_a_link, inside="projected_links"),
+    Shape("inventory", "record_memory", {"action": "inspect"}, exit=None),
+    Shape("describe", "record_memory", {"action": "describe"}, exit=None),
+    Shape("inspect", "record_memory", {"action": "inspect", "collection": CID}, exit=None),
+    Shape("title lookup", "record_memory", {"action": "find_title", "title": "Canonical"}, exit=None),
+    Shape("plan-progress review", "review_memory", {"mode": "plan-progress"}, exit=None),
+    Shape("Planning items", "plan_memory", {"action": "query", "collection": PLAN}, exit=None,
+          setup=a_plan_with_an_item),
+    Shape("Planning inspect", "plan_memory", {"action": "inspect", "collection": PLAN}, exit=None,
+          setup=a_plan_with_an_item),
+]
+
+
+#: What differs between two runs of one read: its diagnostics (timings and ids) and its clock reading.
+VOLATILE = frozenset({"diagnostics", "generated_at"})
+
+
+def normalised(reply):
+    """The reply without what differs between two runs of one read, a rendered JSON text read as the data it holds."""
+    if isinstance(reply, dict):
+        return {key: normalised(value) for key, value in reply.items() if key not in VOLATILE}
+    if isinstance(reply, list):
+        return [normalised(item) for item in reply]
+    if isinstance(reply, str) and reply.startswith(("{", "[")):
+        try:
+            return normalised(json.loads(reply))
+        except ValueError:
+            return reply
+    return reply
+
+
+def run(root, server, monkeypatch, shape, route):
+    """Run one shape on the named route and report the route that answered it, read from its spans."""
+    return read_on(server, monkeypatch, route, lambda: call(root, shape.tool, **shape.arguments))
+
+
+def read_on(server, monkeypatch, route, read):
+    """Run ``read`` on the named route and report the route that answered it, read from its spans."""
+    with monkeypatch.context() as forced:
+        if route == "queue":
+            forced.setattr(server, "read_beside", lambda work, *, initial=None, **_: server.call(
+                work, wake_maintenance=False, read_only=True, initial=initial))
+        reply, spans = with_spans(read)
+    names = {span["name"].split("@", 1)[0]: span for span in spans}
+    beside = names.get("store.read_beside")
+    answered = "snapshot" if beside is not None and beside["fields"]["served"] else "queue"
+    exits = sorted(name.removeprefix("store.read_exit.") for name in names if name.startswith("store.read_exit."))
+    inside = sorted(name.removeprefix("store.read_inside.") for name in names if name.startswith("store.read_inside."))
+    return reply, answered, exits, inside
+
+
+def disclosure_outcomes(root, after):
+    """Compare the durable disclosures, leaving out their envelope IDs and timestamps."""
+    events = receipts.event_records(root)
+    return len(events), [
+        event["outcomes"] for event in events[after:] if event["event_type"] == "disclosure"
+    ]
+
+
+@pytest.mark.parametrize("shape", SHAPES, ids=lambda shape: shape.name)
+def test_a_read_answers_the_same_on_both_routes(service, monkeypatch, shape):
+    root, server = service.root, runtime._server(service.root)
+    if shape.setup is not None:
+        shape.setup(root)
+    start, _ = disclosure_outcomes(root, 0)
+    queued, queue_route, _, _ = run(root, server, monkeypatch, shape, "queue")
+    after_queue, queue_disclosures = disclosure_outcomes(root, start)
+    beside, beside_route, exits, inside = run(root, server, monkeypatch, shape, "snapshot")
+    _, snapshot_disclosures = disclosure_outcomes(root, after_queue)
+
+    assert queue_route == "queue"
+    assert normalised(beside) == normalised(queued)
+    assert snapshot_disclosures == queue_disclosures
+    assert beside_route == ("queue" if shape.exit else "snapshot"), f"{shape.name} moved: flip its exit to None"
+    assert exits == ([shape.exit] if shape.exit else []), "the read names the exit that keeps it on the queue"
+    assert inside == ([shape.inside] if shape.inside else []), "the read names the ordinary path it took beside the store"
+
+
+@pytest.mark.parametrize("files_present", [False, True], ids=["metadata-only", "files-present"])
+def test_inventory_reaches_a_tracker_after_retained_projection_paths(service, monkeypatch, files_present):
+    from exomem.collection_store.preview import bound_writer
+    from exomem.query_engine import runtime as query_runtime
+
+    root = service.root
+    server = runtime._server(root)
+    legacy = "Knowledge Base/Records/Legacy Log.md"
+    tracker = "---\ntype: tracker\n---\n\n| Date | Entry |\n|---|---|\n"
+    (root / legacy).write_text(tracker)
+    row_limit = 32
+    projected = [f"Knowledge Base/Records/Archive/Export {number}.md" for number in range(row_limit + 1)]
+    if files_present:
+        (root / projected[0]).parent.mkdir(exist_ok=True)
+        for path in projected:
+            (root / path).write_text(tracker)
+
+    def retain_projection_metadata():
+        with service.manager.mutation_guard(root), bound_writer(root).handle.transaction() as tx:
+            tx.executemany(
+                "INSERT INTO projection_state(path, kind, state) VALUES (?, 'history', 'current')",
+                ((path,) for path in projected),
+            )
+
+    server.call(retain_projection_metadata, wake_maintenance=False)
+    monkeypatch.setitem(query_runtime.PROFILES["records"], "max_row_visits", row_limit)
+    reply, route, _, _ = read_on(server, monkeypatch, "snapshot", lambda: call(root, "record_memory", action="inspect"))
+
+    assert route == "snapshot"
+    assert {row["path"] for row in reply["legacy_trackers"]} == {legacy}
+    assert not reply["truncated"]["legacy_trackers"]
+
+
+def change_before_disclosure(monkeypatch, change):
+    from exomem.governance import egress
+
+    emit = egress.emit_boundary_receipt
+    attempts = []
+
+    def emit_after_change(collector, **kwargs):
+        if kwargs.get("admit") is not None:
+            attempts.append(1)
+            if len(attempts) == 1:
+                change()
+        return emit(collector, **kwargs)
+
+    monkeypatch.setattr(egress, "emit_boundary_receipt", emit_after_change)
+    return attempts
+
+
+def test_inventory_rechecks_view_ownership_at_release(service, monkeypatch):
+    from exomem.collection_store.preview import bound_writer
+
+    root = service.root
+    server = runtime._server(root)
+    path = "Knowledge Base/Records/Legacy Log.md"
+    (root / path).write_text("---\ntype: tracker\n---\n\n| Date | Entry |\n|---|---|\n")
+    assert {row["path"] for row in call(root, "record_memory", action="inspect")["legacy_trackers"]} == {path}
+
+    def claim_tracker():
+        with service.manager.mutation_guard(root), bound_writer(root).handle.transaction() as tx:
+            tx.execute("INSERT INTO projection_state(path, kind, state) VALUES (?, 'history', 'current')", (path,))
+
+    attempts = change_before_disclosure(monkeypatch, lambda: server.call(claim_tracker, wake_maintenance=False))
+    reply = call(root, "record_memory", action="inspect")
+
+    assert len(attempts) == 2
+    assert reply["legacy_trackers"] == []
+
+
+def test_a_projected_link_rechecks_its_target_holds_at_release(service, monkeypatch):
+    from exomem.collection_store.preview import bound_writer
+
+    root = service.root
+    server = runtime._server(root)
+    a_collection_with_a_link(root, reference=context_refs.vault_ref(manifest_path()))
+    hold_a_candidate(root)
+
+    def change_target_hold():
+        with service.manager.mutation_guard(root), bound_writer(root).handle.transaction() as tx:
+            changed = tx.execute("UPDATE held_candidates SET updated_at=? WHERE collection_id=?",
+                                 ("2026-01-01T00:00:00Z", CID))
+            assert changed.rowcount == 1
+
+    attempts = change_before_disclosure(monkeypatch, lambda: server.call(change_target_hold, wake_maintenance=False))
+    reply = call(root, "record_memory", action="query", collection=LINKED, columns=["related"])
+
+    assert len(attempts) == 2
+    assert reply["rows"][0]["related"]
+    assert not reply.get("links_without_page")
+
+
+def test_a_curation_preview_status_and_episode_coverage_answer_the_same_on_both_routes(env, capsys, monkeypatch):  # noqa: F811
+    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
+    root = legacy_vault(env)
+    service = migrated(root, capsys)
+    try:
+        record_an_episode(root)
+        run_id, *_ = prepare_and_route(root, leaf_into_work(container_of(root)))
+        server = runtime._server(root)
+        reads = {
+            "preview": lambda: maintain(root, curation_action="preview", run_id=run_id),
+            "status": lambda: maintain(root, curation_action="status", run_id=run_id),
+            "episode coverage": lambda: episode(root, action="coverage"),
+        }
+        for name, read in reads.items():
+            start, _ = disclosure_outcomes(root, 0)
+            queued, queue_route, _, _ = read_on(server, monkeypatch, "queue", read)
+            after_queue, queue_disclosures = disclosure_outcomes(root, start)
+            hold = store_thread_held(server, under_boundary=True) if name == "preview" else nullcontext()
+            with hold:
+                beside, beside_route, exits, inside = read_on(server, monkeypatch, "snapshot", read)
+            _, snapshot_disclosures = disclosure_outcomes(root, after_queue)
+            assert queue_route == "queue", name
+            assert beside_route == "snapshot" and exits == [] and inside == [], f"{name} left the snapshot route: {exits}"
+            assert normalised(beside) == normalised(queued), name
+            assert snapshot_disclosures == queue_disclosures, name
+    finally:
+        service.stop()
+
+
+def fill_the_gate_but_one_slot(root, held):
+    """Hold every slot of the store's reader gate except one, as other reads in flight do. Returns the gate."""
+    from exomem.collection_store import connection, reader_gate
+
+    gate = reader_gate.gate_for(connection.store_path(root))
+    keys = [a_client(f"holder-{number}")[1] for number in range(gate.slots - 1)]
+    held.enter_context(store_read_slots_held(root, keys))
+    for _ in range(gate.reserve):
+        held.enter_context(gate.take_reserve())
+    return gate
+
+
+@pytest.mark.parametrize("arguments, setup", [
+    pytest.param({"action": "find_title", "title": "Canonical"}, None, id="title lookup"),
+    pytest.param({"action": "query", "collection": LINKED, "columns": ["related"]}, a_collection_with_a_link,
+                 id="link projection"),
+])
+def test_a_read_that_opens_a_session_inside_answers_when_its_slot_is_the_last_one(service, arguments, setup):
+    root = service.root
+    if setup is not None:
+        setup(root)
+    with ExitStack() as held:
+        gate = fill_the_gate_but_one_slot(root, held)
+        open_before = gate.open_slots()
+        # A refused nested reader raises, or marks a lookup unavailable with `QUERY_BUSY`; this collection is not set up
+        # for the lookup, and that answer shows that its session opened.
+        reply = call(root, "record_memory", **arguments)
+        assert reply.get("diagnostics", {}).get("code") != "QUERY_BUSY"
+        assert gate.open_slots() == open_before, "the read left its slot taken"
+
+
+def test_the_same_title_lookup_is_refused_when_its_nested_reader_cannot_reuse_the_slot(service, monkeypatch):
+    from exomem.collection_store import reader_gate
+
+    monkeypatch.setattr(reader_gate, "current", lambda: None)
+    with ExitStack() as held:
+        fill_the_gate_but_one_slot(service.root, held)
+        reply = call(service.root, "record_memory", action="find_title", title="Canonical")
+    # The lookup reports the refusal of its own reader as an unavailable check, never as a miss.
+    assert reply["coverage"] == "unavailable" and reply["diagnostics"]["code"] == "QUERY_BUSY"
+
+
+def test_a_planning_query_answers_under_the_row_visit_allowance_of_a_records_query(service, monkeypatch):
+    """A Planning query reads its rows beside the store thread, so it spends the Records allowance as a Records query does."""
+    from exomem.cli_ops import OpError
+    from exomem.query_engine import runtime as query_runtime
+
+    root = service.root
+    a_plan_with_an_item(root)
+    call(root, "plan_memory", action="add", collection=PLAN, why="plan it", item={
+        "title": "Announce the release", "kind": "outcome", "status": "active", "commitment": "committed",
+        "horizon": "week"})
+    call(root, "record_memory", action="append", collection=CID, why="a second row", item={"title": "Second", "count": 2})
+    records_query = dict(action="query", collection=CID, columns=["title"])
+    plan_query = dict(action="query", collection=PLAN)
+    assert len(call(root, "record_memory", **records_query)["rows"]) == 2
+    assert len(call(root, "plan_memory", **plan_query)["rows"]) == 2
+
+    with monkeypatch.context() as tight:
+        tight.setitem(query_runtime.PROFILES["records"], "max_row_visits", 1)
+        with pytest.raises(OpError) as records:
+            call(root, "record_memory", **records_query)
+        with pytest.raises(OpError) as plans:
+            call(root, "plan_memory", **plan_query)
+    assert records.value.code == plans.value.code == "QUERY_COST_LIMIT"

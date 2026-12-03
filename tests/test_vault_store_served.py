@@ -21,6 +21,7 @@ import statistics
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -153,6 +154,23 @@ def commit(root, **change):
             writer, write.StoreChange(write.Origin.GOVERNED, "served test", **change)
         )
     )
+
+
+def test_a_collection_snapshot_and_its_page_reads_share_the_same_commit(stored, service):
+    server = runtime._server(stored)
+    earlier = b"# Earlier page\n"
+    later = b"# Later page\n"
+    commit(stored, puts=(write.PagePut(ALPHA, earlier),))
+
+    def read_page_after_commit():
+        commit(stored, puts=(write.PagePut(ALPHA, later),))
+        with read.request_snapshot(stored, catch_up=True), read.snapshot(stored) as view:
+            return view.page(ALPHA).body
+
+    with request_scope(owner_principal(surface="mcp")):
+        assert server.read_beside(read_page_after_commit, initial=None, borrow=False, progress=False) == earlier
+    with read.snapshot(stored) as latest:
+        assert latest.page(ALPHA).body == later
 
 
 def test_store_occupancy_times_served_work_from_the_take(stored, service, caplog):  # noqa: F811
@@ -1171,9 +1189,9 @@ def test_a_search_right_after_a_save_finds_the_page_and_the_graph_its_link(
     reader_waits = threading.Event()
     real_caught_up = derivation.caught_up
 
-    def caught_up(still_held_back, seconds):
+    def caught_up(still_held_back, seconds, *, may_progress):
         reader_waits.set()
-        return real_caught_up(still_held_back, seconds)
+        return real_caught_up(still_held_back, seconds, may_progress=may_progress)
 
     monkeypatch.setattr(derivation, "caught_up", caught_up)
     real = derive.derive_paths
@@ -1223,6 +1241,79 @@ def test_a_search_that_outwaits_its_bound_says_the_rows_lag_and_a_lookup_refuses
     assert by_reference["path"] == saved["path"]
     assert read.DERIVED_BEHIND in str(refused.value), refused.value
     assert read.page_exists(stored, archived)
+
+
+def test_a_read_beside_a_unit_on_the_store_thread_answers_at_once_and_says_the_rows_lag(
+    stored, service, monkeypatch
+):
+    """Only the store thread derives, at the start of a turn, so a reader that waited for rows while it ran a unit
+    would wait for nothing: its search says the rows lag, and a lookup that finds nothing refuses retryably."""
+    monkeypatch.setattr(derivation, "READ_WAIT_SECONDS", 10.0)  # a wait that began would outlast the assertion
+    archived = f"{NOTES}/Archive/Alpha.md"
+    server = runtime._SERVERS[stored.resolve()]
+    entered, release = threading.Event(), threading.Event()
+
+    def occupy():
+        entered.set()
+        release.wait(30)
+
+    with monkeypatch.context() as stalled:
+        stalled.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
+        saved = call(stored, "remember", **QUOKKA, response_detail="full")["diagnostics"]["leaf_result"]
+        call(stored, "manage_memory_file", operation="move", old_path=ALPHA, new_path=archived)
+        unit = threading.Thread(
+            target=lambda: server.call_store_unit(occupy, wake_maintenance=False))
+        unit.start()
+        try:
+            assert entered.wait(5)
+            started = time.monotonic()
+            found = call(stored, "ask_memory", query="quokka population", explain=True)
+            with pytest.raises(Exception) as refused:  # noqa: PT011 - the dispatcher's error type varies
+                call(stored, "read_memory", path=ALPHA)
+            elapsed = time.monotonic() - started
+        finally:
+            release.set()
+            unit.join(10)
+    derived(stored)
+
+    assert elapsed < 5, "a read waited for rows that only the occupied store thread could derive"
+    assert saved["path"] not in [hit["path"] for hit in found["hits"]]
+    assert "not yet in the search" in found["notice"]
+    assert read.DERIVED_BEHIND in str(refused.value), refused.value
+
+
+def test_a_search_right_after_a_save_finds_the_page_once_another_request_ends(
+    stored, service, monkeypatch
+):
+    """Defect: a search right after a save answered at once without the saved page while another
+    request held the store thread, though the thread derives the page as soon as that request
+    ends. The bounded wait for an acknowledged save's rows holds while a request runs (design
+    D10)."""
+    server = runtime._SERVERS[stored.resolve()]
+    entered, release = threading.Event(), threading.Event()
+
+    def occupy():
+        entered.set()
+        release.wait(30)
+
+    with monkeypatch.context() as stalled:
+        stalled.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
+        saved = call(stored, "remember", **QUOKKA, response_detail="full")
+        saved = saved["diagnostics"]["leaf_result"]
+        request = threading.Thread(target=lambda: server.call(occupy, wake_maintenance=False))
+        request.start()
+        assert entered.wait(5)
+    derivation.owe(stored.resolve())  # only the store thread's next turn derives the saved page
+    ending = threading.Timer(0.3, release.set)
+    ending.start()
+    try:
+        found = call(stored, "ask_memory", query="quokka population")
+    finally:
+        release.set()
+        ending.join()
+        request.join(10)
+
+    assert saved["path"] in [hit["path"] for hit in found["hits"]]
 
 
 @contextmanager
@@ -1275,8 +1366,27 @@ def test_a_read_by_reference_beside_a_backlog_past_the_cap_refuses_retryably(sto
     page = call(stored, "read_memory", path=saved["ref"])
 
     assert refused.value.code == read.DERIVED_BEHIND
+    assert "still being indexed" in str(refused.value)
+    assert "Nothing was saved" not in str(refused.value), "a read must not speak of a save"
     assert "Retry in a few seconds" in refused.value.remediation
     assert page["path"] == saved["path"]
+
+
+def test_a_review_by_reference_beside_a_backlog_past_the_cap_does_not_speak_of_a_save(
+    stored, service
+):
+    """A provenance review names its page by reference while more pages wait to derive than one
+    check reads. `review_memory` can also write, but this call only reads, so its refusal says what
+    it could not answer and nothing about a save."""
+    saved = call(stored, "remember", **QUOKKA, response_detail="full")["diagnostics"]["leaf_result"]
+    derived(stored)
+    with backlog_past_the_cap(stored):
+        with pytest.raises(OpError) as refused:
+            call(stored, "review_memory", mode="provenance", path=saved["ref"])
+
+    assert refused.value.code == read.DERIVED_BEHIND
+    assert "still being indexed" in str(refused.value)
+    assert "Nothing was saved" not in str(refused.value), "a read must not speak of a save"
 
 
 def test_a_read_with_links_beside_a_backlog_past_the_cap_returns_the_page_without_inbound_links(
@@ -1356,9 +1466,9 @@ def test_a_write_and_a_drain_never_wait_for_rows(stored, service, monkeypatch):
     waits = []
     real_caught_up = derivation.caught_up
 
-    def caught_up(still_held_back, seconds):
+    def caught_up(still_held_back, seconds, *, may_progress):
         waits.append(threading.current_thread().name)
-        return real_caught_up(still_held_back, seconds)
+        return real_caught_up(still_held_back, seconds, may_progress=may_progress)
 
     monkeypatch.setattr(derivation, "caught_up", caught_up)
     with monkeypatch.context() as patch:
@@ -1396,12 +1506,12 @@ def test_a_reader_holds_no_store_connection_while_it_waits_for_the_rows(
     held_while_waiting = []
     real_caught_up = derivation.caught_up
 
-    def caught_up(still_held_back, seconds):
+    def caught_up(still_held_back, seconds, *, may_progress):
         def look():
             held_while_waiting.append(open_readers.get(threading.get_ident(), 0))
             return still_held_back()
 
-        return real_caught_up(look, seconds)
+        return real_caught_up(look, seconds, may_progress=may_progress)
 
     monkeypatch.setattr(connection, "store_reader", store_reader)
     monkeypatch.setattr(derivation, "caught_up", caught_up)
@@ -1633,6 +1743,105 @@ def test_a_save_is_derived_before_the_next_queued_request_when_its_slice_was_sma
     print(json.dumps({"read_waited_s": round(waited, 3), "held_back": held_back}))
     assert not held_back
     assert waited < derivation.READ_WAIT_SECONDS / 2, waited
+
+
+def test_a_read_does_not_wait_for_rows_that_a_cut_slice_derives_only_after_the_queue(stored, service, monkeypatch):
+    """A slice that its deadline cut leaves the queued requests to be served before the next slice derives.
+    A read that began then waited its whole bound for rows that come only after the queue, and marked the lag anyway.
+
+    The test holds the queue's lock, with a request queued and a slice just cut, so the state that a read meets
+    between two turns holds still while the read looks at it. A tick that starts at that instant makes the thread
+    busy and the read answer at once, so each look is repeated until it shows what its state calls for."""
+    server = runtime._server(stored.resolve())
+    derived(stored)
+
+    def read_once():
+        began = time.monotonic()
+        with read.request_snapshot(stored, catch_up=True):
+            held_back = read._REQUEST.get().held_back
+        return time.monotonic() - began, held_back
+
+    with monkeypatch.context() as nothing_derives:
+        nothing_derives.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
+        commit_backlog(stored, monkeypatch, 1)  # one acknowledged save that nothing derives while the test looks
+        queued = object()
+        with server._condition:
+            server._requests.append(queued)
+            try:
+                for _look in range(5):
+                    server._slice_cut = False
+                    uncut_wait, uncut_held_back = read_once()
+                    if uncut_wait >= derivation.READ_WAIT_SECONDS * 0.9:
+                        break
+                for _look in range(5):
+                    server._slice_cut, server._slice_ended = True, time.monotonic()
+                    cut_wait, cut_held_back = read_once()
+                    if cut_wait < derivation.READ_WAIT_SECONDS / 2:
+                        break
+            finally:
+                server._requests.remove(queued)
+                server._slice_cut = False
+    derivation.owe(stored.resolve())
+    derived(stored)
+
+    print(json.dumps({"uncut_wait_s": round(uncut_wait, 3), "cut_wait_s": round(cut_wait, 3)}))
+    assert uncut_wait >= derivation.READ_WAIT_SECONDS * 0.9, "a thread that derives first is waited for its whole bound"
+    assert cut_wait < derivation.READ_WAIT_SECONDS / 2, "a read waited for rows that come after the queue"
+    assert uncut_held_back and cut_held_back, "a read that did not wait still marks the rows that lag"
+
+
+def test_a_read_already_waiting_for_rows_returns_when_the_cut_slice_yields(stored, service, monkeypatch):
+    from test_collection_store_s1_gate import _until
+
+    root = stored.resolve()
+    server = runtime._server(root)
+    derived(stored)
+    commit_backlog(stored, monkeypatch, 1)
+    deriving, waiting, cut, serving, release = (threading.Event() for _ in range(5))
+    drain, caught_up = derivation.drain, derivation.caught_up
+
+    def cut_slice(*args, **kwargs):
+        if cut.is_set():
+            return drain(*args, **kwargs)
+        deriving.set()
+        assert cut.wait(10)
+        return derivation.Drained(cut=True)
+
+    def watch_wait(still_held_back, seconds, **kwargs):
+        def look():
+            behind = still_held_back()
+            if behind:
+                waiting.set()
+            return behind
+
+        return caught_up(look, seconds, **kwargs)
+
+    def occupy():
+        serving.set()
+        assert release.wait(10)
+
+    def answer():
+        with read.request_snapshot(stored, catch_up=True):
+            return read._REQUEST.get().held_back
+
+    with monkeypatch.context() as nothing_derives, ThreadPoolExecutor(max_workers=2) as workers:
+        nothing_derives.setattr(derivation, "drain", cut_slice)
+        nothing_derives.setattr(derivation, "caught_up", watch_wait)
+        nothing_derives.setattr(derivation, "READ_WAIT_SECONDS", 6.0)
+        try:
+            derivation.owe(root)
+            assert deriving.wait(5)
+            holder = workers.submit(server.call_store_unit, occupy, wake_maintenance=False)
+            _until(server.has_queued_requests)
+            reading = workers.submit(answer)
+            assert waiting.wait(5)
+            cut.set()
+            assert serving.wait(5), "the cut slice must yield to the queued unit"
+            assert reading.result(timeout=2), "the reply must mark the rows still owed"
+            assert not holder.done(), "the read must answer while the queued unit still holds the store thread"
+        finally:
+            cut.set()
+            release.set()
 
 
 def test_a_governed_trash_and_its_recovery_settle_exactly_behind_a_derivation_backlog(
@@ -3092,3 +3301,171 @@ def test_a_restricted_save_succeeds_beside_a_summary_collection_it_cannot_see(
     assert read.owned_bytes(stored, reply["path"]) is not None
     assert "Fauna" not in json.dumps(reply) and hidden not in json.dumps(reply)
     assert error.value.code == "COLLECTION_NOT_FOUND"
+
+
+@pytest.fixture
+def restricted_summary(stored, tmp_path, monkeypatch):
+    from granted_writer import grant_writer
+    from test_collection_store_writer import CID, manifest_path, manifest_text
+
+    from exomem.collection_store import capability
+    from exomem.vocabulary import instances
+
+    hidden = "55555555-5555-4555-8555-555555555555"
+    manifest = manifest_path().replace("Work", "Fauna")
+    overview = f"{Path(manifest).parent.as_posix()}/Summary/_summary.md"
+    monkeypatch.setattr(
+        capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1},
+    )
+    # A summary's own path passes the connector floor, but the canonical manifest is withheld.
+    govern(stored, manifest)
+    principal = grant_writer(
+        stored, tmp_path, monkeypatch, protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+        writable_paths=["Notes/**"], capture_paths=["Knowledge Base/Notes"],
+        config_dir=tmp_path.parent,
+    )("external")
+    monkeypatch.setattr(instances, "configuration", lambda _root: None)
+    text = (
+        manifest_text().replace(CID, hidden).replace("title: Work", "title: Fauna")
+        .replace(
+            "strategy: markdown-items\n  source: Items\n", "strategy: sqlite\n  source: Summary\n",
+        )
+    )
+    with store_thread(stored):
+        call(stored, "record_memory", action="create", why="declare a census",
+             manifest_path=manifest, manifest_text=text)
+        call(stored, "record_memory", action="append", collection=hidden, why="complete a census",
+             item={"title": "Quokka census", "count": 1})
+        publish = projector.store_thread_runner(stored)
+        publish(lambda writer: writer.reconcile_views(pending_only=True))
+        assert read.page_exists(stored, overview)
+        yield principal, overview, hidden
+
+
+def test_restricted_history_drops_events_that_name_a_withheld_summary(
+    stored, restricted_summary, monkeypatch,
+):
+    from test_collection_store_writer import manifest_path
+
+    from exomem.collection_store import history, preview
+    from exomem.governance import connector_boundary
+
+    principal, _overview, hidden = restricted_summary
+    server = runtime._SERVERS[stored.resolve()]
+
+    def collect():
+        writer = preview.bound_writer(stored)
+        with writer.read_snapshot():
+            operation = writer._operation
+            manifest = operation.field_manifest(hidden)
+            return history.agent_history(writer, manifest), operation.allows_history_path(ALPHA)
+
+    with request_scope(principal):
+        events, note_allowed = server.call(collect, read_only=True, wake_maintenance=False)
+
+    assert events == {
+        "status": "history_incomplete", "complete": False, "truncated": False, "events": [],
+    }
+    assert note_allowed
+    folder = (Path(manifest_path()).parent / "Items").as_posix()
+    former_path = f"{folder}/Former item.md"
+
+    def owner_topology():
+        writer = preview.bound_writer(stored)
+        with writer.read_snapshot():
+            operation = writer._operation
+            return (
+                operation.allows_history_path(folder), operation.allows_history_path(former_path),
+                operation.allows_file(former_path),
+            )
+
+    with request_scope(owner_principal(surface="mcp")):
+        topology = server.call(owner_topology, read_only=True, wake_maintenance=False)
+        assert topology == (True, True, False)
+
+    permits = connector_boundary.permits
+    with monkeypatch.context() as connector:
+        connector.setattr(
+            connector_boundary, "permits",
+            lambda root, path, who, **kwargs: path != folder and permits(root, path, who, **kwargs),
+        )
+        with request_scope(owner_principal(surface="mcp")):
+            topology = server.call(owner_topology, read_only=True, wake_maintenance=False)
+            assert topology == (False, True, False)
+
+
+def test_restricted_summary_egress_withholds_the_owner_snapshot(stored, restricted_summary):
+    from exomem import get_page
+    from exomem.governance import egress
+
+    principal, overview, _hidden = restricted_summary
+    server = runtime._SERVERS[stored.resolve()]
+    summary = get_page.get_page(stored, path=overview)
+    note = get_page.get_page(stored, path=ALPHA)
+    assert "Fauna: summary" in summary.content
+
+    def release(page):
+        assert egress.content_permits(stored, page.path, principal, snapshot=page.content.encode())
+        return egress.annotate_page(
+            stored, page.as_dict(), snapshot_content=page.content, include_raw=True,
+        )
+
+    with request_scope(principal):
+        assert server.call(lambda: release(summary), read_only=True, wake_maintenance=False) is None
+        ordinary = server.call(lambda: release(note), read_only=True, wake_maintenance=False)
+
+    assert "The lighthouse keeper logs the tide" in ordinary["content"]
+
+
+def test_restricted_current_state_skips_a_withheld_profile(stored, restricted_summary):
+    from exomem import working_set_state
+
+    principal, overview, _hidden = restricted_summary
+    server = runtime._SERVERS[stored.resolve()]
+    # The summary has a metric and the ordinary profile has a title.
+    anchors = (
+        SimpleNamespace(kind="resource", path=overview),
+        SimpleNamespace(kind="resource", path=ALPHA),
+    )
+    with request_scope(principal):
+        entries = server.call(
+            lambda: working_set_state.current_state_for(
+                stored, anchors=anchors, state_fields=("metric", "title"),
+            ),
+            read_only=True, wake_maintenance=False,
+        )
+
+    assert [(entry["path"], entry["source"], entry["statement"]) for entry in entries] == [
+        (ALPHA, "profile", "title: Alpha"),
+    ]
+
+
+def test_restricted_record_delta_keeps_a_withheld_projection_join(stored, restricted_summary):
+    from test_collection_store_writer import CID
+
+    from exomem import due_state
+
+    principal, overview, _hidden = restricted_summary
+    # A stale saved join still names the projection. A separate join has a readable ordinary page.
+    family = "unreflected_outcomes"
+    visible = {"due_since": "2026-03-01", "component": {"joined": [[ALPHA, "note"]]}}
+    withheld = {"due_since": "2026-03-01", "component": {"joined": [[overview, "projection"]]}}
+    due_state.save(stored, {
+        "version": due_state.SCHEMA_VERSION,
+        "categories": {family: {ALPHA: {"open": [visible]}, BETA: {"open": [withheld]}}},
+    })
+
+    def update(writer):
+        with writer.read_snapshot():
+            manifest = writer._operation.field_manifest(CID)
+            due_state.apply_record_write_delta(
+                stored, manifest, path=f"{Path(manifest.path).parent.as_posix()}/Items/Current.md",
+                key="current", values={"title": "Current"},
+            )
+
+    with request_scope(principal):
+        projector.store_thread_runner(stored)(update)
+
+    assert due_state.load(stored)["categories"][family] == {
+        ALPHA: {"open": [visible]}, BETA: {"open": [withheld]},
+    }

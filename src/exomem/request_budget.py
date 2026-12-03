@@ -484,18 +484,23 @@ class ReadCheckpoint:
 
     def __init__(self, budget: RequestBudget, *, bound_disclosure: bool = False,
                  bound_store_reads: bool = False, store_sql_steps: int | None = None,
-                 wait_for_store_read_slot: bool = False,
+                 wait_for_store_read_slot: bool = False, wait_for_coordinator_slot: bool | None = None,
                  parent: ReadCheckpoint | None = None) -> None:
         self.budget = budget
         self.bound_disclosure = bound_disclosure
         self.bound_store_reads = bound_store_reads
         self.wait_for_store_read_slot = wait_for_store_read_slot
+        # Whether a coordinator sample waits, within the allowance, for the sole passive-read slot. It is separate
+        # from the final-release wait above, which marks one stage of a read; a read on its own thread waits at every stage.
+        self.wait_for_coordinator_slot = wait_for_store_read_slot if wait_for_coordinator_slot is None \
+            else wait_for_coordinator_slot
         self._store_sql_steps = store_sql_steps
         self._parent = parent
         if parent is not None:
             self.bound_disclosure |= parent.bound_disclosure
             self.bound_store_reads |= parent.bound_store_reads
             self.wait_for_store_read_slot |= parent.wait_for_store_read_slot
+            self.wait_for_coordinator_slot |= parent.wait_for_coordinator_slot
             self.waits_for_store_locks = parent.waits_for_store_locks
 
     def remaining(self) -> float:
