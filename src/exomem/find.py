@@ -5808,7 +5808,7 @@ def _group_request(
             occurred_at=getattr(hit, "occurred_at", None),
         )
         units[hit.unit_ref] = (unit, dimensions({"path": path}, view, own_kind=own_kind) & wanted)
-    definitions = language.label_definitions(semantic_labels.DIMENSIONS)
+    definitions = language.label_definitions(semantic_labels.DIMENSIONS, include_deprecated=True)
 
     def label(key: str) -> str:
         labels = definitions[key].labels
