@@ -430,6 +430,29 @@ def test_queued_disclosure_leaves_at_its_deadline_during_part_registration(vault
     assert receipts.event_records(vault) == expected
 
 
+def test_disclosure_deadline_applies_while_waiting_for_a_new_receipt_part(vault):
+    from exomem.writer_lease import active_manager
+
+    receipts.append_event(
+        vault, event_type="disclosure", payload={"outcomes": []}, timestamp="2000-01-01T00:00:00Z",
+    )
+    (part,) = receipts._events_root(vault).glob("*/2000-01.jsonl")
+
+    def append():
+        check = request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=1), bound_disclosure=True)
+        with request_budget.checking(check):
+            receipts.append_event(
+                vault, event_type="disclosure", payload={"outcomes": []}, timestamp="2000-02-01T00:00:00Z",
+            )
+
+    with ThreadPoolExecutor(max_workers=1) as worker, active_manager().reserved_identity_guard(
+        vault, domains=("governance-tree",), exclusive=False, advance_generation=False,
+    ):
+        with pytest.raises(request_budget.ReadBudgetExhausted):
+            worker.submit(append).result(timeout=_STUCK_SECONDS)
+    assert not part.with_name("2000-02.jsonl").exists()
+
+
 def test_a_consistent_copy_without_a_local_anchor_reads_as_unanchored_but_valid(
     vault: Path, tmp_path: Path, receipt_state_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

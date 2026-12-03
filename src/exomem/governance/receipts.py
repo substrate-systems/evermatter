@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import held_fs, memory_refs, mutation_lock, request_budget, reserved_paths
+from ..cli_ops import OpError
 from ..mutation_lock import (
     VaultMutationCoordinator,
     _open_secure_directory,
@@ -1512,13 +1513,15 @@ def _receipt_name_creation(vault_root: Path, path: Path, check: request_budget.R
     try:
         path.lstat()
     except FileNotFoundError:
-        with (
-            reserved_paths._owner_authority_scope("govern_memory"),
-            reserved_paths._identity_coordination_scope(
-                vault_root, descriptor_ids=("governance-tree",),
-                deadline=None if check is None else check.budget.deadline,
-            ),
-        ):
+        deadline = None if check is None else check.budget.deadline
+        with reserved_paths._owner_authority_scope("govern_memory"), ExitStack() as coordination:
+            try:
+                coordination.enter_context(reserved_paths._identity_coordination_scope(
+                    vault_root, descriptor_ids=("governance-tree",), deadline=deadline,
+                ))
+            except OpError as error:
+                store._stop_contended_read(error, deadline)
+                raise
             if check is not None:
                 check()
             try:

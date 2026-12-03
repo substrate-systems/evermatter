@@ -869,6 +869,30 @@ def test_a_watcher_notification_never_opens_an_unserved_store(tmp_path, monkeypa
     assert root.resolve() not in runtime._SERVERS and not root.exists()
 
 
+def test_foreign_view_fences_writes_while_pending_views_wait_for_catalogue_warm(served, monkeypatch):
+    from test_collection_store_s1_gate import refused
+
+    from exomem import reserved_paths, vault
+    from exomem.collection_store import runtime
+
+    root = served.root
+    relative, path = published_view(root, "Watched", count=1)
+    monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: 60.0)
+    pending = owner(root, "record_memory", action="append", collection=CID, item={"title": "Queued"},
+                    why="capture", response_detail="full")["diagnostics"]["operational"]["affected_paths"][0]
+    frontmatter, body, _ = vault.parse_frontmatter(path.read_text(), strict=True)
+    frontmatter["exomem_view"]["i"] = "00000000-0000-4000-8000-000000000001"
+    foreign = ("---\n" + vault.serialize_frontmatter(frontmatter) + "\n---\n" + body).encode()
+    path.write_bytes(foreign)
+    runtime.notify_view_change(root, relative)
+
+    until(lambda: store_rows(root, "SELECT held_bytes FROM held_candidates WHERE code='VIEW_FOREIGN'") == [(foreign,)])
+    refused(lambda: owner(root, "record_memory", action="append", collection=CID,
+                          item={"title": "Refused"}, why="capture"), "COLLECTION_STORE_DIVERGED")
+    assert store_rows(root, "SELECT state FROM projection_state WHERE path=?", (pending,)) == [("pending",)]
+    assert not (root / pending).exists()
+
+
 def test_view_notification_overflow_keeps_bounded_move_hints_and_requests_a_census(service):
     """Defect: a sync burst grows retained event metadata or loses its overflow recovery signal."""
     from exomem.collection_store import runtime

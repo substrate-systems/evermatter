@@ -1837,16 +1837,18 @@ moved. Freeze the candidate outside coordination and take the final sample
 before publishing it. The offline fallback keeps its existing coordination.
 
 After the outgoing worker exits and promotion rejects its carried inventory,
-pause the new worker's Markdown projection, collection views, and replica
-publication before the coalesced publishers start. End the pause when the
+pause the new worker's Markdown projection, bulk publication of collection views,
+and replica staging before the coalesced publishers start. End the pause when the
 worker installs a verified inventory whose initial sample followed the pause.
 A standby build from before promotion, a timed-out attempt, or a failed attempt
-leaves the pause in place. Synchronous admission, recovery, and orderly
-release keep their existing coordinated publication. Their identity changes
-invalidate any overlapping inventory sample. After admission, SQLite saves
-and reads remain available. Existing queues retain the projection work. The
-view scheduler keeps watcher hints and checks the pause again on its ordinary
-idle cadence.
+leaves the pause in place. Existing queues retain the deferred projection work.
+
+Collection edit-back processes watcher hints and runs the census during the
+pause. It holds a foreign view and fences collection writes through the existing
+reconciliation path. Synchronous admission, recovery, and orderly release keep
+their coordinated publication. Identity changes from those paths and edit-back
+invalidate any overlapping inventory sample. After admission, SQLite saves and
+reads remain available.
 Retry a busy sample as background work.
 
 Include every producer that changes private names in the generation proof. The

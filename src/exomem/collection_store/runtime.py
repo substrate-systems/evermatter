@@ -3260,13 +3260,8 @@ class StoreServer:
         tick (``_starved``) runs a single bounded window and publishes a single path, even beside
         a waiting request, so each pass still moves under continuous demand.
         """
-        from .. import reserved_paths
         from ..governance import policy
 
-        if wait := reserved_paths.identity_projection_wait(self.root):
-            retry = min(wait, IMPORT_IDLE_SECONDS)
-            self._view_retry_at = time.monotonic() + retry
-            return retry
         try:
             with state_paths.resolution_scope(), policy.request_policy_snapshot():
                 return self._views_work()
@@ -3275,6 +3270,7 @@ class StoreServer:
             raise
 
     def _views_work(self):
+        from .. import reserved_paths
         from ..governance import principal
         from . import capability, chain, edit_back
         from .preview import preview_store
@@ -3359,6 +3355,9 @@ class StoreServer:
             if views and self._view_retry_at <= time.monotonic() \
                     and any(not checked for checked in self._view_changes.values()):
                 wait = 0.0
+        if projection_wait := reserved_paths.identity_projection_wait(self.root):
+            self._views_owed |= owed
+            return min(wait, projection_wait, IMPORT_IDLE_SECONDS)
         try:
             from . import history
 

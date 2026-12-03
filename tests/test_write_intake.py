@@ -853,6 +853,34 @@ def test_a_replay_after_a_stop_that_followed_the_commit_writes_nothing_new(
     assert len(_pages_titled(vault, "Queued save 3")) == 1
 
 
+def test_a_file_edit_waits_for_the_managed_identity_catalogue(vault, managers, drainer, monkeypatch):
+    from exomem import readiness, reserved_paths
+
+    page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
+    old, new = "1%, 5%, 25%, 100%", "1%, 10%, 50%, 100%"
+    args = {
+        "path": page,
+        "why": "A source corrected the cohort steps.",
+        "operation": {"kind": "replace_string", "old_string": old, "new_string": new},
+    }
+    edit = _command("edit_memory")
+    reserved_paths.invalidate_identity_catalogue(vault)
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    monkeypatch.setattr(reserved_paths, "schedule_identity_catalogue_warm", lambda _vault: None)
+
+    queued = _send(edit, vault, args)
+    assert queued["state"] == "queued"
+    assert queued["queued_write"]["status"] == "accepted"
+    ref = queued["queued_write"]["ref"]
+    assert old in (vault / page).read_text(encoding="utf-8")
+    assert _send(edit, vault, args)["queued_write"]["ref"] == ref
+
+    reserved_paths._baseline_identity_catalogue(vault, background=True)
+    _wait_for_state(vault, ref, "applied")
+    updated = (vault / page).read_text(encoding="utf-8")
+    assert old not in updated and updated.count(new) == 1
+
+
 def test_a_queued_edit_whose_page_changed_fails_visibly_with_its_arguments(
     vault: Path, managers, drainer
 ) -> None:

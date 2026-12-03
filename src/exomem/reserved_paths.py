@@ -4456,8 +4456,7 @@ def _walk_resumable_identity_fallback(
         def checkpoint() -> None:
             nonlocal held_since
             foreground_priority.check_cancelled()
-            if (not foreground_priority.foreground_elsewhere()
-                    and time.monotonic() - held_since < _IDENTITY_FALLBACK_HOLD_SECONDS):
+            if time.monotonic() - held_since < _IDENTITY_FALLBACK_HOLD_SECONDS:
                 return
             proof.close()
             foreground_priority.yield_in_bulk()

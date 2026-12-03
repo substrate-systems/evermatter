@@ -963,6 +963,8 @@ def test_managed_fallback_yields_the_governance_domain_and_rechecks_its_generati
 
     def run_governance_owner():
         nonlocal requested
+        if not requested:
+            return
         assert not reserved_paths._identity_coordination_active(vault_root)
         with reserved_paths._owner_authority_scope("govern_memory"):
             with reserved_paths._identity_coordination_scope(vault_root, identity_may_change=publication_during_yield):
@@ -970,7 +972,7 @@ def test_managed_fallback_yields_the_governance_domain_and_rechecks_its_generati
                     private.with_name("new-policy.md").write_bytes(b"new policy")
         requested = False
 
-    monkeypatch.setattr(reserved_paths.foreground_priority, "foreground_elsewhere", lambda: requested)
+    monkeypatch.setattr(reserved_paths, "_IDENTITY_FALLBACK_HOLD_SECONDS", 0)
     monkeypatch.setattr(reserved_paths.foreground_priority, "yield_in_bulk", run_governance_owner)
     vault_key = reserved_paths._vault_identity_key(vault_root)
 

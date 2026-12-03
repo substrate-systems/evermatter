@@ -96,22 +96,6 @@ def _create(runtime):
                              manifest_text=manifest_text(), why="capture", scaffold=False)
 
 
-def test_queued_view_hint_waits_during_catalogue_warm_and_survives_it(runtime, monkeypatch):
-    server = store_runtime.StoreServer(runtime.root, runtime.manager)
-    monkeypatch.setitem(store_runtime._SERVERS, runtime.root, server)
-    monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: 60.0)
-    path = "Knowledge Base/Records/Example.md"
-    store_runtime.notify_view_change(runtime.root, path)
-    assert server._view_work_due(time.monotonic())
-
-    retry = server._views_tick()
-
-    assert retry > 0 and not server._view_work_due(time.monotonic())
-    monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: 0.0)
-    assert server._view_work_due(time.monotonic() + retry)
-    assert server.take_view_hints() == (((path, None, False),), False)
-
-
 @pytest.mark.parametrize("metadata_fault", [
     None, schema.META_LAST_PUBLISHED_REPLICA_SHA256, schema.META_REPLICA_DIVERGENCE,
 ], ids=["no-fault", "watch-fault", "publication-fault"])
