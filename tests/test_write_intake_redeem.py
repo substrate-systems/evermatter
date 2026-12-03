@@ -191,20 +191,48 @@ def test_a_record_key_redeem_only_applies_after_the_caller_supplies_the_recorded
 def test_a_redeem_on_another_record_runs_a_new_edit_and_leaves_the_original_kept(
     vault: Path, monkeypatch,
 ) -> None:
-    """Editing a second row must not close the kept edit for the first row."""
+    """A different-target edit owns the kept row until it finishes and leaves it redeemable."""
     setup_ledger_collection(vault)
     mcp = _mcp(monkeypatch)
     first = _add_ledger_row(mcp)
     second = _add_ledger_row(mcp, slug="another-note")
     ref = _keep_ledger_edit(mcp, first["id"])
 
-    saved = _mcp_call(mcp, "manage_memory", _redeem(ref, {"record": second["id"], "options": None}))
+    send = writer_lease.invoke_command
+    entered, release = threading.Event(), threading.Event()
+
+    def pause_dispatch(command, *args, **kwargs):
+        if command.name == "record_memory" and kwargs.get("item_id") == second["id"]:
+            entered.set()
+            assert release.wait(30)
+        return send(command, *args, **kwargs)
+
+    monkeypatch.setattr(writer_lease, "invoke_command", pause_dispatch)
+    switched = _redeem(ref, {"record": second["id"], "options": None})
+    original = _redeem(ref, {"options": None})
+    saved = {}
+    pending = threading.Thread(
+        target=lambda: saved.update(_mcp_call(mcp, "manage_memory", switched)), daemon=True,
+    )
+    pending.start()
+    try:
+        assert entered.wait(30)
+        busy = _mcp_call(mcp, "manage_memory", original)
+        assert busy["error"]["code"] == "MUTATION_BUSY"
+    finally:
+        release.set()
+        pending.join(30)
 
     assert saved["redeemed"] == {"ref": ref, "state": "kept"}
     rows = _ledger_rows(mcp)
     assert rows["quarterly-note"]["id"] == first["id"]
     assert rows["another-note"]["word_count"] == 60
     assert _rows(vault) == [("kept", 1, 1)]
+    replay = _mcp_call(mcp, "manage_memory", switched)
+    assert replay["redeemed"] == saved["redeemed"]
+    assert _ledger_rows(mcp)["another-note"]["id"] == rows["another-note"]["id"]
+    assert _mcp_call(mcp, "manage_memory", original)["redeemed"] == {"ref": ref, "state": "applied"}
+    assert _ledger_rows(mcp)["quarterly-note"]["word_count"] == 60
 
 
 def test_a_redeem_cannot_choose_another_record_when_the_kept_target_was_unreadable(

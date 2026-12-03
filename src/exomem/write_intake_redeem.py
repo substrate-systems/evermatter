@@ -3,8 +3,8 @@
 A kept row holds a covered save that did not land, as its caller spelled it. A redeem merges the
 corrections into that call, validates the result as a direct call is validated, and dispatches it
 once through `invoke_command` as the target command, under the caller's own authorization. The
-merged call never queues and keeps no row of its own: its outcome is written onto the kept row
-(OpenSpec keep-every-write-attempt, design decision 11).
+merged call never queues and keeps no row of its own. Only an outcome for the original target
+settles the kept row (OpenSpec keep-every-write-attempt, design decision 11).
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from threading import get_ident
 from typing import Any
 
 from . import write_intake_pins
@@ -27,6 +28,9 @@ ACTION = "redeem-save"
 BEFORE_CLAIM = "before_claim"
 #: The phase of a `redeeming` row whose merged call holds its claim, so it may have written.
 CLAIMED = "claimed"
+#: These phases retain the original state when a different target owns the dispatch.
+_OTHER_TARGET_KEPT = "other_target_kept"
+_OTHER_TARGET_FAILED = "other_target_failed"
 
 _BUSY_RETRY_MS = 1000
 
@@ -34,13 +38,16 @@ _BUSY_RETRY_MS = 1000
 _Ending = tuple[str, str | None, Mapping[str, Any] | None, Mapping[str, Any] | None]
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class Running:
     """The redeem that this call runs: its vault, its row and the claim its merged call takes."""
 
     vault_root: Path
     intake_id: str
     claim: str | None
+    caller_thread: int
+    phase: str = CLAIMED
+    detached: bool = False
 
 
 def merge(stored: Any, overrides: Any) -> Any:
@@ -73,7 +80,7 @@ def idempotency_key(ref: str, overrides: Mapping[str, Any] | None) -> str:
 def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     """Run the kept save that `ref` names once, with `overrides` merged in.
 
-    Its outcome ends its row.
+    Its outcome ends its row if it sends the original target.
     """
     from . import (
         commands,
@@ -142,10 +149,19 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         _end(vault_root, intake_id, claim, _returned(error))
         raise _kept(error, intake_id, taken) from None
     same_row = held is None or held.same_row
+    running = Running(Path(vault_root).resolve(), intake_id, claim, get_ident())
     if not same_row:
-        _release(vault_root, intake_id, claim, taken.state)
-    # Neither edit queues or keeps a new row. Only a same-row edit's claim can settle the old row.
-    running = Running(Path(vault_root), intake_id, claim if same_row else None)
+        # A replay of this key can only return a different target's outcome.
+        key = f"other-target:{key}"
+        other_claim = writer_lease.explicit_claim_key(Path(vault_root), key, principal_scope)
+        phase = _OTHER_TARGET_FAILED if taken.state == write_intake.FAILED else _OTHER_TARGET_KEPT
+        try:
+            _move_claim(running, other_claim, phase)
+        except OpError:
+            _release(vault_root, intake_id, claim, taken.state)
+            raise
+        running.claim = other_claim
+        running.phase = phase
     token = write_intake._REDEEM.set(running)  # noqa: SLF001
     try:
         # The merged call resolves this row's pinned files, and no others, past the scope check.
@@ -178,6 +194,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         raise
     finally:
         write_intake._REDEEM.reset(token)  # noqa: SLF001
+        if not same_row and not running.detached:
+            _release(vault_root, intake_id, running.claim, taken.state)
     if not same_row:
         if isinstance(result, Mapping):
             return {**result, "redeemed": {"ref": ref, "state": taken.state}}
@@ -509,21 +527,60 @@ def claimed(key: str) -> None:
     be written refuses the call before it writes anything: a redeem that dies after its claim
     expired must be known to have run, never sent again.
     """
-    from . import write_intake, write_intake_kept
+    from . import write_intake
 
     running = write_intake._REDEEM.get()  # noqa: SLF001
-    if not isinstance(running, Running) or running.claim != key:
-        return
+    if isinstance(running, Running) and running.claim == key:
+        _move_claim(running, key, running.phase)
+
+
+def _move_claim(running: Running, claim: str | None, phase: str) -> None:
+    """Set this redeem's dispatch claim and phase while it owns the row."""
+    from . import write_intake, write_intake_kept
+
     try:
         with write_intake._write(running.vault_root) as conn:  # noqa: SLF001
             moved = conn.execute(
-                "UPDATE intake SET owner_phase = ? WHERE id = ? AND state = ? AND redeem_key IS ?",
-                (CLAIMED, running.intake_id, write_intake_kept.REDEEMING, key),
+                "UPDATE intake SET redeem_key = ?, owner_phase = ? "
+                "WHERE id = ? AND state = ? AND redeem_key IS ?",
+                (claim, phase, running.intake_id, write_intake_kept.REDEEMING, running.claim),
             ).rowcount
     except Exception as error:  # noqa: BLE001 - refused before the leaf: nothing was written
         raise _busy("Not sent: Evermatter is busy.") from error
     if moved != 1:
         raise _busy("Not sent: this kept save changed while it was being sent.")
+
+
+def detach(vault_root: Path) -> Running | None:
+    """Give an accepted request the original row's hold if its caller stops waiting."""
+    from . import write_intake
+
+    running = write_intake._REDEEM.get()  # noqa: SLF001
+    if (
+        isinstance(running, Running)
+        and _other_target_state(running.phase) is not None
+        and running.caller_thread == get_ident()
+        and running.vault_root == vault_root
+        and not running.detached
+    ):
+        running.detached = True
+        return running
+    return None
+
+
+def release_detached(running: Running) -> None:
+    """Return the original row after the accepted request finishes."""
+    _release(running.vault_root, running.intake_id, running.claim, _other_target_state(running.phase))
+
+
+def _other_target_state(phase: str | None) -> str | None:
+    from . import write_intake, write_intake_kept
+
+    if phase == _OTHER_TARGET_KEPT:
+        return write_intake_kept.KEPT
+    if phase == _OTHER_TARGET_FAILED:
+        return write_intake.FAILED
+    return None
 
 
 def sweep_dead(vault_root: Path, manager: Any, limit: int) -> int:
@@ -536,6 +593,7 @@ def sweep_dead(vault_root: Path, manager: Any, limit: int) -> int:
     3. An open claim whose owner is gone: the retry path's transition first, then case 2.
     4. `claimed` and no claim: the claim expired, so nobody knows the outcome; the row waits for
        the owner and never returns to `kept`.
+    5. A different target: once the dispatch cannot still run, restore the original state.
     """
     from . import write_intake, write_intake_kept
 
@@ -564,7 +622,9 @@ def sweep_dead(vault_root: Path, manager: Any, limit: int) -> int:
             stands = manager.idempotency.dead_redeem_claim(claim, evidence)
         if stands == "open":
             continue  # its claim's owner may still run: the next pass reads it again
-        if stands == "missing" and phase == BEFORE_CLAIM:
+        if (state := _other_target_state(phase)) is not None:
+            _release(vault_root, intake_id, claim, state)
+        elif stands == "missing" and phase == BEFORE_CLAIM:
             _release(vault_root, intake_id, claim)
         elif stands == "applied":
             outcome = {"swept": True, "committed": True}

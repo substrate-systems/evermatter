@@ -1601,6 +1601,8 @@ class _Call:
         self.result = self.error = None
         #: The open receipt that settles this request after its caller left (`write_intake.OpenReceipt`).
         self.receipt = None
+        #: The kept row that this request releases after a different-target redeem's caller leaves.
+        self.redeem_owner = None
 
 
 class StoreServer:
@@ -1945,13 +1947,17 @@ class StoreServer:
             # store's condition, `done` and this mark cannot both be missed: a request that ended after the wait but
             # before this check is this caller's own outcome, and one that ends after the mark reaches the completion
             # hook, which settles the receipt, or keeps the input if there is none and the request is refused.
+            from .. import write_intake_redeem
+
             receipt = write_intake.receipt_before_abandon()
             with self._condition:
                 completed = request.done.is_set()
-                if not completed and receipt is not None:
-                    request.receipt = receipt
-                elif not completed and request.attempt is not None:
-                    request.attempt.abandoned = True
+                if not completed:
+                    request.redeem_owner = write_intake_redeem.detach(self.root)
+                    if receipt is not None:
+                        request.receipt = receipt
+                    elif request.attempt is not None:
+                        request.attempt.abandoned = True
             if completed and receipt is not None:
                 # The request ended while the receipt was written: this caller settles it with that outcome.
                 try:
@@ -2492,9 +2498,13 @@ class StoreServer:
 
     @staticmethod
     def _after_request(request):
-        """The completion hook: a request refused after its caller left keeps its input (once, with the claim site)."""
+        """Settle a request's receipt or custody after its caller left."""
         from ..writer_lease import keep_abandoned_request
 
+        if request.redeem_owner is not None:
+            from .. import write_intake_redeem
+
+            write_intake_redeem.release_detached(request.redeem_owner)
         if request.receipt is not None:
             # A late commit settles the receipt as applied. A late refusal that proves nothing committed keeps
             # nothing: the drainer's replay under the original identity runs the save again.
@@ -2515,6 +2525,7 @@ class StoreServer:
                 request.error = self.unserved()
                 request.done.set()
                 self._condition.notify_all()
+            self._after_request(request)
             return
 
         def unbound():
@@ -2550,6 +2561,7 @@ class StoreServer:
                 request.error = error
                 request.done.set()
                 self._condition.notify_all()
+            self._after_request(request)
 
     @contextmanager
     def _competing_maintenance(self, site):
