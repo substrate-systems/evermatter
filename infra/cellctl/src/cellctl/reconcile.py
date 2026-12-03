@@ -582,6 +582,7 @@ class ClusterConfig:
     # import and an export, for every cell. "" until Substrate signs them; the Jobs then log a missing grant.
     grant_public_key: str = ""
     grant_next_public_key: str = ""
+    enforce_pod_templates: bool = False
     dedicated_cell_ids: tuple[str, ...] = ()
     # cloud-multimodal-processing D7: engine name -> the cells it is switched on in.
     # A selection, not a chart-wide value, so an engine can canary in one cell.
@@ -3757,6 +3758,7 @@ async def _reconcile_row(
             object_store_bucket=cluster_config.cell_data_staging_bucket,
             grant_public_key=cluster_config.grant_public_key,
             grant_next_public_key=cluster_config.grant_next_public_key,
+            enforce_pod_templates=cluster_config.enforce_pod_templates,
             media_engines=cluster_config.media_engines_for_cell(row.cell_id),
             source_erasure_policy=cluster_config.source_erasure_policy_for_cell(row.cell_id),
             faces_hosted=cluster_config.faces_hosted_for_cell(row.cell_id),

@@ -60,6 +60,7 @@ int64 keeps Helm from printing a large JSON number as 1.073741824e+09.
 {{- /* The command prefixes are the fixed cell process wrapper. */ -}}
 {{- $cellScratchCommand := list "sh" "-c" `ulimit -c 0 && mkdir -p /data/scratch/tmp /data/scratch/cache /data/scratch/export && exec "$@"` "cell-process" }}
 {{- $cellDirectCommand := list "sh" "-c" `ulimit -c 0 && exec "$@"` "cell-process" }}
+{{- $resticVerifyCommand := list "sh" "-c" `ulimit -c 0 && [ "$(date -u +%s)" -lt "$1" ] && shift && exec "$@"` "cell-process" }}
 {{- if $closedWorkload }}
 {{- $_ := set $servingAnchors "EXOMEM_CLOUD_PROOF_PUBLIC_KEY" (first $proofKeys) }}
 {{- $_ := set $operationAnchors "EXOMEM_CLOUD_GRANT_PUBLIC_KEY" (first $grantKeys) }}
@@ -595,6 +596,10 @@ spec:
               value: {{ last $grantKeys | quote }}
             {{- end }}
             {{- end }}
+            {{- if $closedWorkload }}
+            - name: CELLCTL_ENFORCE_POD_TEMPLATES
+              value: "true"
+            {{- end }}
             {{- if .Values.cells.jobEgressExcept }}
             - name: CELLCTL_JOB_EGRESS_EXCEPT
               value: {{ join "," .Values.cells.jobEgressExcept | quote }}
@@ -920,6 +925,19 @@ spec:
     - name: servingContainer
       expression: >-
         variables.podSpec.containers[0]
+    - name: jobCommand
+      expression: >-
+        variables.servingContainer.?command.orValue([])
+    - name: resticVerificationSlice
+      expression: >-
+        variables.jobCommand[8].split('=')[1].split('/')
+    - name: collectorEnvironment
+      expression: >-
+        variables.servingContainer.name == 'backup' && {{ .Values.mediaEdge.enabled }} &&
+        variables.namespaceName.substring(9) in {{ .Values.mediaEdge.collectCells | toJson }}
+        ? {'EXOMEM_MEDIA_EDGE_URL': {{ .Values.mediaEdge.endpoint | toJson }},
+           'EXOMEM_MEDIA_EDGE_COLLECTOR_CREDENTIAL_FILE': '/run/exomem/media-collector/collector-credential'}
+        : {}
     # These are the credential field names consumed by the fixed cell and restic entry points.
     - name: cellBearerFields
       expression: >-
@@ -951,6 +969,11 @@ spec:
       expression: >-
         {'EXOMEM_CLOUD_BACKUP_ENDPOINT': {{ .Values.cellData.endpoint | toJson }},
          'EXOMEM_CLOUD_BACKUP_BUCKET': {{ .Values.cellData.backupBucketName | toJson }}}
+    # This is the environment of the fixed restic entry points. Other AWS and process settings are outside it.
+    - name: resticEnvironment
+      expression: >-
+        ['RESTIC_REPOSITORY', 'RESTIC_PASSWORD', 'RESTIC_CACHE_DIR', 'TMPDIR', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'] +
+        (variables.servingContainer.name == 'restic-verify' ? [] : ['EXOMEM_CLOUD_CELL_ID'] + variables.backupAnchors.map(name, name))
     {{- end }}
     # add-cloud-media-store D8: the media keys of the cell Secret, and the ones each pod
     # template may name. The runtime holds the store keys, the export's pack the two it reads
@@ -1045,6 +1068,17 @@ spec:
             ? has(variables.podSpec.initContainers) && variables.podSpec.initContainers.size() == 1
             : !has(variables.podSpec.initContainers)))
       message: A cell workload may use only its expected containers, cluster DNS, and no service-link environment.
+    # These role names belong to the controller's manifest contract. The same role drives network policy.
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (request.resource.resource == 'statefulsets'
+          ? !('exomem.io/cell-job' in variables.podLabels)
+          : variables.servingContainer.name in ['backup', 'restore', 'restic-verify', 'prepare',
+              'catalogue-build', 'import', 'export', 'export-pause', 'export-pack'] &&
+            'exomem.io/cell-job' in variables.labels && 'exomem.io/cell-job' in variables.podLabels &&
+            variables.labels['exomem.io/cell-job'] == variables.servingContainer.name &&
+            variables.podLabels['exomem.io/cell-job'] == variables.servingContainer.name)
+      message: A cell Job and its pod must name the same operation as their container.
     - expression: >-
         !variables.checksPodTemplate ||
         (variables.podSpec.containers +
@@ -1085,6 +1119,38 @@ spec:
             (variables.servingContainer.name != 'catalogue-build' ||
               variables.servingContainer.command == {{ concat $cellDirectCommand (list "python" "-m" "exomem.catalogue_prewarm" "--vault" "/data/vault") | toJson }}))
       message: A cell may run only the fixed startup, serving, preparation and catalogue commands.
+    # The backup CLI accepts a timestamp and the restore CLI accepts a full SHA-256 snapshot ID.
+    # The admission expressions check their format. The CLI parses and validates their values.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
+        variables.servingContainer.name != 'backup' ||
+        (variables.jobCommand.size() == 10 && variables.jobCommand[7] in ['daily', 'hourly', 'none'] &&
+          variables.jobCommand[9].matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$') &&
+          variables.jobCommand == {{ concat $cellDirectCommand (list "exomem" "cell-backup" "--retention") | toJson }} +
+            [variables.jobCommand[7], '--captured-at', variables.jobCommand[9]])
+      message: A backup Job must use the cell-backup command and its declared arguments.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
+        variables.servingContainer.name != 'restore' ||
+        (variables.jobCommand == {{ concat $cellDirectCommand (list "exomem" "cell-restore" "--from-clone") | toJson }} ||
+          (variables.jobCommand.size() == 8 && variables.jobCommand[7].matches('^[0-9a-f]{64}$') &&
+            variables.jobCommand == {{ concat $cellScratchCommand (list "exomem" "cell-restore" "--snapshot") | toJson }} +
+              [variables.jobCommand[7]]))
+      message: A restore Job must use the cell-restore command with a snapshot ID or its own clone.
+    # restic 0.19.1 limits a verification slice to 256 parts. The other variable arguments are positive integers.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
+        variables.servingContainer.name != 'restic-verify' ||
+        (variables.jobCommand.size() == 10 && variables.jobCommand[4].matches('^[1-9][0-9]{0,18}$') &&
+          variables.jobCommand[8].matches('^--read-data-subset=[1-9][0-9]{0,2}/[1-9][0-9]{0,2}$') &&
+          variables.jobCommand[9].matches('^--limit-download=[1-9][0-9]{0,18}$') &&
+          int(variables.resticVerificationSlice[0]) <= int(variables.resticVerificationSlice[1]) &&
+          int(variables.resticVerificationSlice[1]) <= 256 &&
+          variables.jobCommand == {{ $resticVerifyCommand | toJson }} +
+            [variables.jobCommand[4], 'restic', 'check', '--no-lock', variables.jobCommand[8], variables.jobCommand[9]] &&
+          variables.target.spec.activeDeadlineSeconds > 0 && variables.target.spec.activeDeadlineSeconds <= 300 &&
+          variables.podSpec.activeDeadlineSeconds == variables.target.spec.activeDeadlineSeconds)
+      message: A backup verification Job must use the fixed read-only check within its deadline and slice limits.
     # These are the cell's fixed proof and operation anchor environment names. Checking both presence and
     # exact value prevents a controller from substituting a key, reading one from its Secret, or omitting it.
     - expression: >-
@@ -1154,6 +1220,27 @@ spec:
         variables.servingContainer.env.all(e, !(e.name in variables.backupAnchors) ||
           (!has(e.valueFrom) && e.value == variables.backupAnchors[e.name])))
       message: A cell backup or restore must use the operator's locked-store coordinates for its destination check.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
+        !(variables.servingContainer.name in ['backup', 'restore', 'restic-verify']) ||
+        (variables.resticEnvironment.all(name, variables.servingContainer.env.exists(e, e.name == name)) &&
+          variables.servingContainer.env.size() <= variables.resticEnvironment.size() + variables.collectorEnvironment.size() &&
+          variables.servingContainer.env.all(e,
+            (e.name in variables.resticEnvironment || e.name in variables.collectorEnvironment) &&
+            (!(e.name in variables.collectorEnvironment) ||
+              (!has(e.valueFrom) && e.value == variables.collectorEnvironment[e.name])) &&
+            (e.name != 'RESTIC_CACHE_DIR' ||
+              e.value == (variables.servingContainer.name == 'restore' ? '/data/scratch/cache' : '/cache')) &&
+            (e.name != 'TMPDIR' || e.value == (variables.servingContainer.name == 'restore' ? '/data/scratch/tmp' : '/tmp'))))
+      message: A restic Job must use its declared environment and fixed scratch paths.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
+        variables.servingContainer.name != 'restic-verify' ||
+        (variables.podSpec.volumes.size() == 2 &&
+          variables.podSpec.volumes.all(v, v.name in ['cache', 'tmp'] && has(v.emptyDir)) &&
+          variables.servingContainer.volumeMounts.size() == 2 &&
+          variables.servingContainer.volumeMounts.all(m, m.name in ['cache', 'tmp'] && m.mountPath == '/' + m.name))
+      message: A backup verification Job may mount only its temporary directories.
     {{- end }}
     # 4b. ...and none of them may mount a credential through a volume
     # instead, which automountServiceAccountToken does not cover. Volume

@@ -1640,6 +1640,7 @@ def test_cellctl_receives_both_slots_of_each_operation_key() -> None:
     assert env["CELLCTL_PROOF_NEXT_PUBLIC_KEY"]["value"] == next_proof
     assert env["CELLCTL_GRANT_PUBLIC_KEY"]["value"] == grant
     assert env["CELLCTL_GRANT_NEXT_PUBLIC_KEY"]["value"] == next_grant
+    assert env["CELLCTL_ENFORCE_POD_TEMPLATES"]["value"] == "true"
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")

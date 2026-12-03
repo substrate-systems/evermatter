@@ -400,6 +400,7 @@ class CellManifestSpec:
     object_store_bucket: str = ""
     grant_public_key: str = ""
     grant_next_public_key: str = ""
+    enforce_pod_templates: bool = False
     # cloud-multimodal-processing D7: the media engines switched on in this cell,
     # comma-separated, or "" to leave the image's default (every engine off).
     media_engines: str = ""
@@ -1656,7 +1657,7 @@ def _render_backup_restore_job(
         spec, job_kind=kind, data_read_only=backup, repo=repo, claim_name=claim_name,
         tolerate_cordon=backup and spec.local_volume, snapshot_claim=snapshot_claim,
         command=_cell_command(["exomem", base, *arguments], scratch=not backup and snapshot_claim is None,
-                              fallback=" && ".join(legacy_commands)),
+                              fallback=None if spec.enforce_pod_templates else " && ".join(legacy_commands)),
     )
     env = pod["containers"][0]["env"]
     env.append({"name": "EXOMEM_CLOUD_CELL_ID", "value": spec.cell_id})
