@@ -518,10 +518,11 @@ def baseline_measurements(cell, summary, populations, contract, *, scripted_save
                 limitations.append("service spread unavailable")
             elif service_cv > bar["max_service_cv"]:
                 limitations.append("service spread requires recalculating the queue bar")
-        if (cell == "contended" and metric != "process_cpu_per_wall_second"
+        comparison = bar.get("equal_to_arm") or bar.get("max_from_arm")
+        # Paired counters see the same offered schedule even if the arms use different CPU.
+        if (cell == "contended" and not comparison and metric != "process_cpu_per_wall_second"
                 and summary["designed_interpreter_load"] is not True):
             limitations.append("the designed interpreter load is unverified")
-        comparison = bar.get("equal_to_arm") or bar.get("max_from_arm")
         baseline_value = baseline[metric]["value"] if comparison and baseline is not None else None
         if comparison and baseline is not None and baseline[metric]["verdict"] != "baseline":
             limitations.append("baseline measurement unavailable")
@@ -609,6 +610,7 @@ def half_report(root, cell, cases, conflicts, occupancy, contract, start_overlay
         )
     return {
         "pid": os.getpid(),
+        "worker_advice_instrumented": runtime.worker_writes_enabled() and hasattr(server, "read_write_advice"),
         "samples": rows, "wall_seconds": end - wall, "process_cpu_seconds": cpu_after - cpu_before,
         "scripted_saves": len(cases), "overlay_change": overlay,
         "configured_saves_per_second": rate, "configured_clients": clients,
@@ -650,6 +652,7 @@ def arm_report(cell, halves, contract, *, stage, vault_at_target, baseline=None)
     cpu_bar = reference["measurements"]["process_cpu_per_wall_second"]
     cut_replies = Counter(row["cut_reply"] for row in rows if row["cut_reply"] is not None)
     filter_fallback = Counter(reason for row in tool_rows for reason in row["filter_fallback"])
+    worker_advice_instrumented = all(half["worker_advice_instrumented"] for half in halves)
     advice_fallback = Counter(reason for row in tool_rows for reason in row["advice_fallback"])
     advice_marked = [row for row in tool_rows if row["terminal_outcome_known"] and not row["cut_reply"]]
     advice_unavailable = Counter(
@@ -729,13 +732,13 @@ def arm_report(cell, halves, contract, *, stage, vault_at_target, baseline=None)
             "filter_fallback_by_reason": {reason: count / len(tool_rows) for reason, count in filter_fallback.items()},
             "advice_fallback_by_reason": (
                 {reason: count / len(tool_rows) for reason, count in advice_fallback.items()}
-                if stage == "S1" else None
+                if worker_advice_instrumented and tool_rows else None
             ),
             "advice_unavailable_by_reason": (
                 {reason: count / len(advice_marked) for reason, count in advice_unavailable.items()}
-                if stage == "S1" and advice_marked else None
+                if worker_advice_instrumented and advice_marked else None
             ),
-            "advice_reply_unclassified": len(tool_rows) - len(advice_marked) if stage == "S1" else None,
+            "advice_reply_unclassified": len(tool_rows) - len(advice_marked) if worker_advice_instrumented else None,
             "cut_replies": sum(cut_replies.values()),
             "cut_replies_by_reason": {reason: count / len(tool_rows) for reason, count in cut_replies.items()},
             "whole_saves_by_reason": None,
@@ -834,6 +837,23 @@ def test_queue_wait_verdict_requires_the_designed_load_and_service_spread():
     assert verdict(bar["max_service_cv"], True) == "within bar"
     assert verdict(bar["max_service_cv"] + 1, True) == "partial"
     assert verdict(bar["max_service_cv"], False) == "partial"
+
+
+def test_publication_refusals_compare_complete_arms_outside_the_cpu_band():
+    contract = load_contract()
+    reference = contract.references["served-write-load"]
+    metric = "publication_refusals"
+    summary = dict.fromkeys(reference["measurements"]) | {
+        metric: 1, "wal_frame_limit": 1, "store_service_cv": None, "designed_interpreter_load": False,
+    }
+    options = {"scripted_saves": reference["saves_per_arm_min"], "vault_at_target": True}
+    baseline = baseline_measurements("contended", summary, {}, contract, **options)
+    assert baseline[metric]["verdict"] == "baseline"
+    for count, expected in ((1, "within bar"), (2, "outside bar")):
+        report = baseline_measurements(
+            "contended", summary | {metric: count}, {}, contract, stage="S1", baseline=baseline, **options,
+        )
+        assert report[metric]["verdict"] == expected
 
 
 def test_the_overlay_window_on_the_s1_arm_reads_against_its_own_limit():
