@@ -4153,9 +4153,10 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
     S1 arm only. Every window can read a later commit than the previous one. Rounds then re-read
     the pages that the audit log names since the last round's point, including pages the keyset
     scan missed or saw twice. The last round reads at most a page delta in one snapshot and
-    publishes at its point. A log that cannot name the pages, a store that changed lineage or
-    configuration, or ``_CORPUS_BUILD_ROUNDS`` rounds that never came within a page delta leave
-    the caller to start over at a later point.
+    publishes at its point. A file that the store does not own and that changed during the build
+    is left to the first reader's patch. A log that cannot name the pages, a store that changed
+    lineage or configuration, or ``_CORPUS_BUILD_ROUNDS`` rounds that never came within a page
+    delta leave the caller to start over at a later point.
     """
     from . import capture_inventory, state_migration
     from .collection_store import connection
@@ -4270,6 +4271,9 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
                     break
                 after = metas[-1].path
 
+            # The walk comes before every read of a file, so the census can only be older than
+            # the bytes read. A file changed after the walk fails each proof of the published
+            # entry, and the reader patches it as it patches any outside edit (task 2.5).
             disk = _disk_page_census(root)
             if disk is None:
                 return None
@@ -4282,7 +4286,8 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
                 if identity:
                     source = _identity_guarded_delta_source(root, rel)
                     if source is None:
-                        return None
+                        # Deleted since the walk: the census still names it, so no proof passes.
+                        continue
                 elif member:
                     if rel.startswith(kb_prefix):
                         unparsed[rel] = vault.WikilinkResolver.read_title(path)
@@ -4349,7 +4354,6 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
             inventory.type_dependency != capture_type_dependency
             or access.bounded_policy_state(root) != policy
             or not _registries_match_disk(root, relation_definitions, language)
-            or _disk_page_census(root) != disk
             or not mode.store_mode_active(root)
         ):
             return None

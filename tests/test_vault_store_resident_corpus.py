@@ -17,6 +17,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+import test_vault_store_held as held_suite
 import test_vault_store_read_write as read_write
 import test_vault_store_write_path as write_path
 from test_collection_link_values import ALPHA as TARGET_ID
@@ -43,9 +44,12 @@ from exomem.collection_store import connection
 from exomem.governance.principal import owner_principal, request_scope
 from exomem.vault_store import (
     derivation,
+    held,
+    importer,
     mode,
     projector,
     read,
+    relationships,
     resident_catalogue,
     write,
 )
@@ -222,13 +226,19 @@ def test_the_builder_publishes_when_a_scan_meets_more_changed_pages_than_one_del
     assert all(put.rel in build.context.pages for put in bulk)
 
 
-def drained_disk_resolver(root, writer):
-    """A resolver over what the disk holds once the projector has written every page the store holds."""
+def project_everything(root, writer):
+    """Let the projector write every page that the store holds, so that each file is current."""
     for _ in range(10):
         projector.Projector(root, run=lambda work: work(writer)).run_pass()
         with closing(connection.open_reader(connection.store_path(root))) as reader:
             if not reader.execute("SELECT path FROM store_projection_queue").fetchall():
                 break
+
+
+def drained_disk_resolver(root, writer):
+    """A resolver over what the disk holds once the projector has written every page the store
+    holds."""
+    project_everything(root, writer)
     entries = []
     for path in vault_module.walk_vault_md(root):
         entries.append((vault_module.relative_posix(path, root), vault_module.WikilinkResolver.read_title(path)))
@@ -286,6 +296,85 @@ def test_the_corpus_a_commit_advances_equals_a_build_from_nothing(
         scoped.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
         cold = semantic_contract._build_corpus_context_with_census(warm)[0]
     assert dict(structural.unparsed_titles) == dict(cold.unparsed_titles)
+
+
+def link_two_rules(root, writer):
+    """A relationship-only commit: it links two rules and changes no page's bytes."""
+    tide, lamp = f"{KB}/Notes/Tide rule.md", f"{KB}/Notes/Lamp rule.md"
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Record the rules.", puts=(
+        write.PagePut(tide, b"# Tide rule\n\n- [rule] Check the tide. ^tide\n"),
+        write.PagePut(lamp, b"# Lamp rule\n\n- [rule] Light the lamp. ^lamp\n"),
+    )))
+    project_everything(root, writer)
+    point, revision = audit_point(root), write_path.revision(root)
+    vault_module.batch_atomic_write((), vault_root=root, _relationship_change=relationships.Change(
+        actor="owner",
+        identities=(relationships.UnitIdentity("tide-id", tide, "tide"),
+                    relationships.UnitIdentity("lamp-id", lamp, "lamp")),
+        added=(relationships.Relationship("edge-id", "tide-id", "supports", "lamp-id"),),
+        reason="Link the two rules.",
+    ))
+    assert write_path.revision(root) > revision, "nothing committed, so this proved nothing"
+    assert audit_point(root) == point, "the commit changed a page, so it was not relationship-only"
+    return tide, "Tide rule"
+
+
+def refresh_a_new_file(root, writer):
+    """A refresh commit: a sweep finds a file that the store does not own and no event named."""
+    project_everything(root, writer)
+    keep_file(root, "Outside/Fresh.md", "# Fresh\n\nA page that someone added with no event.\n")
+    point = audit_point(root)
+    swept = importer.Importer(root, run=lambda work: work(writer)).sweep()
+    assert "Outside/Fresh.md" in swept.refreshed, "the sweep refreshed nothing"
+    assert audit_point(root) == point, "the sweep changed a page, so it was no refresh-only commit"
+    return "Outside/Fresh.md", "Fresh"
+
+
+def import_an_outside_edit(root, writer):
+    """An import: a person edits a stored page's file, and the importer commits the edit."""
+    project_everything(root, writer)
+    path = root / ALPHA
+    edited = path.read_bytes().replace(b"title: Alpha\n", b"title: Alpha as edited outside\n")
+    path.write_bytes(edited)
+    importer.Importer(root, run=lambda work: work(writer)).import_paths([ALPHA])
+    return ALPHA, "Alpha as edited outside"
+
+
+def keep_a_held_edit(root, writer):
+    """A held correction: Evermatter and a person both changed a page, and the owner keeps the
+    person's version."""
+    mine = b"---\ntitle: Alpha as the person kept it\ntype: note\n---\n# Alpha\n\nThe edit.\n"
+    held_suite.hold(root, writer, "edit", body=False, mine=mine)
+    held_suite.resolve(root, writer, held.KEEP_MINE)
+    return ALPHA, "Alpha as the person kept it"
+
+
+@pytest.mark.parametrize("commit", [
+    pytest.param(link_two_rules, id="relationship-only"),
+    pytest.param(refresh_a_new_file, id="refresh-only"),
+    pytest.param(import_an_outside_edit, id="import"),
+    pytest.param(keep_a_held_edit, id="held-correction"),
+])
+def test_the_corpus_after_each_other_kind_of_commit_equals_a_build_from_nothing(
+    warm, writer, monkeypatch, commit  # noqa: F811
+):
+    """Defect that this guards: a kind of commit that changes what the corpus reads, with no audit
+    row that names the change and no walk that finds it (task 2.1). The next reader would get the
+    corpus from before the commit. The S1 arm only: with the switch off the corpus keys on the
+    store revision, as before the change."""
+    worker_writes(monkeypatch)
+    semantic_contract.build_corpus_context(warm)
+    rel, title = commit(warm, writer)
+
+    resident, walks = resident_build(warm, monkeypatch)
+
+    assert walks == 0, "the next reader walked the vault, so this proved nothing about the key"
+    assert resident.pages[rel].title == title
+    assert resident.as_dict() == full_build(warm, monkeypatch).as_dict()
+    advanced, _structural = semantic_contract._CORPUS_CONTEXT_CACHE[
+        semantic_contract._corpus_cache_key(warm)
+    ]
+    assert advanced == semantic_contract._corpus_census(warm)
 
 
 def test_a_derivation_batch_leaves_the_resident_corpus_current(warm, writer, monkeypatch):  # noqa: F811
@@ -479,6 +568,47 @@ def test_a_reader_patches_an_outside_edit_to_a_file_the_store_does_not_own(warm,
 
     assert walks == 0, "the reader walked the vault and reconciled every stored page"
     assert resident.pages[page].title == "The renamed handbook"
+    assert resident.as_dict() == full_build(warm, monkeypatch).as_dict()
+
+
+@pytest.mark.parametrize("change", ["edit", "delete"])
+def test_the_builder_publishes_when_a_file_the_store_does_not_own_changes_during_its_build(
+    warm, monkeypatch, change  # noqa: F811
+):
+    """Defect that this guards: a builder that gives up its whole build when a file that the store
+    does not own changes after its walk. The drill's script edits such a file, so the builder might
+    never publish while every refused save wakes another build. The builder publishes, and the
+    next reader patches the file as it patches any outside edit. A deleted Knowledge Base file
+    takes the identity read's branch, an edited loose file the other."""
+    worker_writes(monkeypatch)
+    manual, view = "Reference/Manual.md", f"{KB}/Records/Work/view.md"
+    walk = semantic_contract._disk_page_census
+    changed = []
+
+    def walk_then_change(root):
+        walked = walk(root)
+        if not changed:
+            changed.append(change)
+            if change == "edit":
+                revised = "---\ntitle: The revised manual\n---\n# The revised manual\n"
+                keep_file(warm, manual, revised)
+            else:
+                (warm / view).unlink()
+        return walked
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(semantic_contract, "_disk_page_census", walk_then_change)
+        published = semantic_contract.publish_store_corpus(warm)
+    assert changed, "no file changed during the build, so this proved nothing"
+    assert published, "the builder gave up its build"
+
+    resident, walks = resident_build(warm, monkeypatch)
+
+    assert walks == 0, "the reader rebuilt the corpus instead of patching the file"
+    if change == "edit":
+        assert resident.pages[manual].title == "The revised manual"
+    else:
+        assert view not in resident.pages
     assert resident.as_dict() == full_build(warm, monkeypatch).as_dict()
 
 
