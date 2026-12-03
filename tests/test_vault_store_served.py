@@ -994,13 +994,42 @@ def test_a_save_on_the_s1_arm_with_the_corpus_cache_off_builds_as_before(stored,
     assert first["path"] and second["path"]
 
 
-def test_a_refusal_whose_filter_cannot_run_answers_a_retryable_busy(stored, monkeypatch):
-    """Defect that this guards: a save that did not commit, and whose refusal the worker could not
-    filter, answered a code with no retry status and no remediation, so a client could not tell
+def test_a_refusal_that_the_store_cannot_release_answers_a_retryable_busy(stored, monkeypatch):
+    """Defect that this guards: a save that did not commit, and whose refusal the store could not
+    release, answered a code with no retry status and no remediation, so a client could not tell
     that the same save is safe to send again."""
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    real_invoke = writer_lease.LeaseManager.invoke
+
+    def refuse(manager, command, injected, *args, **kwargs):
+        if command.name == "remember":
+            raise OpError("SAVE_REFUSED", "the private title is taken",
+                          details={"committed": False})
+        return real_invoke(manager, command, injected, *args, **kwargs)
+
+    def store_closed(_work):
+        raise runtime.TerminalReadUnavailable("store_closed")
+
+    monkeypatch.setattr(writer_lease.LeaseManager, "invoke", refuse)
+    with store_thread(stored):
+        monkeypatch.setattr(runtime._SERVERS[stored.resolve()], "read_write_terminal", store_closed)
+        with pytest.raises(OpError) as refused:
+            call(stored, "remember", **QUOKKA)
+
+    public = refused.value.as_public_dict()
+    assert refused.value.code == "COLLECTION_STORE_BUSY"
+    assert refused.value.details["status"] == "retryable"
+    assert refused.value.details["committed"] is False
+    assert refused.value.remediation
+    assert "private title" not in json.dumps(public, default=str)
+
+
+def test_a_refusal_whose_filter_fails_answers_as_the_store_thread_path_does(stored, monkeypatch):
+    """Defect that this guards: a filter fault, which fails every retry the same way, answered a
+    retryable busy on the S1 arm, so a client kept retrying a save that no retry could answer."""
     from exomem.governance import egress
 
-    worker_writes(monkeypatch)
     monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
     real_invoke = writer_lease.LeaseManager.invoke
 
@@ -1015,15 +1044,14 @@ def test_a_refusal_whose_filter_cannot_run_answers_a_retryable_busy(stored, monk
 
     monkeypatch.setattr(writer_lease.LeaseManager, "invoke", refuse)
     monkeypatch.setattr(egress, "postfilter_error", filter_fails)
-    with store_thread(stored), pytest.raises(OpError) as refused:
-        call(stored, "remember", **QUOKKA)
 
-    public = refused.value.as_public_dict()
-    assert refused.value.code == "COLLECTION_STORE_BUSY"
-    assert refused.value.details["status"] == "retryable"
-    assert refused.value.details["committed"] is False
-    assert refused.value.remediation
-    assert "private title" not in json.dumps(public, default=str)
+    def answer(enabled):
+        worker_writes(monkeypatch, enabled)
+        with store_thread(stored), pytest.raises(Exception) as failed:
+            call(stored, "remember", **QUOKKA)
+        return type(failed.value), getattr(failed.value, "code", None), str(failed.value)
+
+    assert answer(True) == answer(False)
 
 def test_a_keyed_store_records_replay_keeps_the_row_label_through_the_worker_filter(
     stored, monkeypatch

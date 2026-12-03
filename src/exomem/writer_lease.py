@@ -9822,7 +9822,7 @@ def _worker_write_reply(server: StoreServer, run, command_name, vault_root, kwar
                 reply["advisory_result_ref"] = advisory_ref
             return reply
         if committed is False:
-            # Nothing committed, so the same save is safe to send again.
+            # The store could not release the refusal and nothing committed: a retry is safe.
             refusal = store_connection.busy("the store could not release this write's refusal")
             refusal.details.update(details)
             raise refusal from None
@@ -9847,6 +9847,9 @@ def _worker_write_reply(server: StoreServer, run, command_name, vault_root, kwar
                 )
             )
         except (Exception, request_budget.ReadBudgetExhausted) as failure:  # noqa: BLE001 - never emit an unfiltered error
+            if committed is False and not isinstance(failure, TerminalReadUnavailable):
+                # A filter fault fails each retry the same way; answer as the store-thread path.
+                raise
             return withheld(failure, committed=committed)
         raise
     result = terminal.public if isinstance(terminal, _WorkerTerminal) else terminal
