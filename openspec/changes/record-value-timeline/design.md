@@ -13,7 +13,7 @@ Most stored rows are typed. In the schema-19 rehearsal on a production store cop
 
 The query engine already uses the name `as_of`: in a typed query it is the reference time for relative date filters. This change does not reuse that name.
 
-Store schema is at 20. A release refuses a store whose schema is newer than its own (`COLLECTION_STORE_SCHEMA_NEWER`), and the managed supervisor refuses such a target before it stops the serving worker.
+Store schema is at 21. A release refuses a store whose schema is newer than its own (`COLLECTION_STORE_SCHEMA_NEWER`), and the managed supervisor refuses such a target before it stops the serving worker.
 
 Design basis:
 
@@ -83,7 +83,7 @@ Options weighed:
 
 **Each timeline write is an ordinary update transaction with a new row version**, also when only past points change; the version's payload is then unchanged. This keeps the row's guards honest for concurrent writers, lets history find the write through its existing audit effect, and adds no audit effect kind. `row_history` today skips an update with an unchanged payload; it now keeps one that records a timeline fact.
 
-### D4. Timeline facts live in store schema 21 and inside the hash chain
+### D4. Timeline facts live in store schema 22 and inside the hash chain
 
 A stated effective time, a past point and a correction are authored history. They need durable storage in the write's own transaction and protection by the hash chain.
 
@@ -91,9 +91,9 @@ Options weighed:
 
 - **Keys in `txns.receipt_json`** (no schema change; record receipts accept extra keys, and the `automatic` flag set the precedent). Rejected: receipts carry no row values, and a past point is a value. A receipt is also outside the event hash, so a stated time could change undetected.
 - **A table that the writer creates at runtime**, as query projections do (no schema change). Rejected: an earlier release would open the store, ignore the facts and verify a chain whose hash covers them, and fail. If the hash does not cover them, authored history sits outside the chain.
-- **Store schema 21** (chosen).
+- **Store schema 22** (chosen).
 
-Migration 21 adds:
+Migration 22 adds:
 
 - `version_effective(row_id, row_version, effective_at)`: one row per version whose writer stated an effective time. Primary key `(row_id, row_version)`; foreign key to `version_identity`.
 - `timeline_points(row_id, field_path, txn_id, row_version, placement, effective_at, value_json, corrects_txn)`: one row per past point and per correction. `placement` is `current` or `past`. `value_json` holds a past point's value and is null for a current correction, whose value is the version's. `corrects_txn` names the transaction that recorded the replaced point. A correction's `effective_at` is the stated one or, when none is stated, the replaced point's. Primary key `(row_id, field_path, txn_id)`, with an index by `txn_id`.
@@ -104,9 +104,9 @@ Both authored tables are `STRICT` and append-only under the same triggers as `it
 
 When `timeline_version` is 1, the transaction's event material gains a `timeline` member: its stated facts, sorted by item key and field, with corrections named by transition id. `history.verify` rebuilds the member from the two tables. A changed, added or removed fact, or a changed marker, changes the hash. Widening the `event_version` check to a version 3 would need a rebuild of `txns`, the chain's main table, for no extra protection, so the marker column is preferred.
 
-**Numbering.** "Schema 21" here means the next store schema after `main` at merge time. Another open change that reshapes collections also adds a migration, and whichever merges second takes the following number. Shipping both in one release breaks rollback once instead of twice.
+**Numbering.** "Schema 22" here means the next store schema after `main` at merge time. Another open change that reshapes collections also adds a migration, and whichever merges second takes the following number. Shipping both in one release breaks rollback once instead of twice.
 
-**Rollback cost.** Every earlier release refuses a schema-21 store. Recovery is to roll forward, or to restore the backup taken before the upgrade, which loses later writes.
+**Rollback cost.** Every earlier release refuses a schema-22 store. Recovery is to roll forward, or to restore the backup taken before the upgrade, which loses later writes.
 
 ### D5. One `timeline` argument on `query_records`
 
@@ -144,28 +144,29 @@ Options weighed:
 Derived tables, both listed in `DERIVED_INDEX_TABLES`, so a snapshot or replica copies them empty:
 
 - `field_span_state(field_key INTEGER PRIMARY KEY, collection_id, field_path, encoding_hash, built_through, ready)`, unique on `(collection_id, field_path)`. `encoding_hash` covers the field's declared type and the scalar key format; a change resets the state to warming.
-- `field_spans(field_key, value_tag, value_key, start_at, start_seq, end_at, row_id)`, `STRICT, WITHOUT ROWID`. Primary key `(field_key, value_tag, value_key, start_at, start_seq, row_id)`, with indexes `(field_key, start_at, start_seq, row_id)` and `(row_id, field_key, start_at, start_seq)`. `value_tag` and `value_key` come from `query_engine.scalars.scalar_key`, so a timeline compares values exactly as a current filter does. `start_at` and `end_at` are UTC microseconds.
+- `field_spans(field_key, value_tag, value_key, start_at, start_seq, end_at, row_id)`, `STRICT, WITHOUT ROWID`. Primary key `(field_key, value_tag, value_key, start_at, start_seq, row_id)`, with indexes `(field_key, start_at, start_seq, row_id, end_at)` and `(row_id, field_key, start_at, start_seq)`. `end_at` in the first lets a window read decide overlap without a table seek. `value_tag` is the value's tag from `query_engine.scalars.scalar_key`, or 255 for a value that does not fit the declared type. `value_key` is the value's canonical JSON, so the key gives back the stored value exactly. `start_at` and `end_at` are UTC microseconds.
 
 How each read holds at 100,000 rows with 5 to 20 versions per row:
 
-- **A value predicate that the key order serves** (`eq`, `in`, ranges, `startswith`) with `at`, or with `from` and `to`: a range scan of the primary key over the matching values with `start_at` up to the window's end, checking `end_at`. The cost is the number of spans that ever held a matching value before the window ends. For a 40-value field that changes in half the versions, about 15,000 entries (estimate).
-- **Other predicates, or none, with `at` or a window:** one seek per selected row in the by-row index for the span alive in the window. That is at most 100,000 seeks. This is the path most at risk of the 1 s bound, and the benchmark measures it on its own.
+- **A value predicate** with `at`, or with `from` and `to`: the read lists the field's distinct values, one primary-key seek each, and decides each value once with `query_compat.match`, the code that decides the same predicate in `filters` on a current value. It then reads the primary key for each value that answers, with `start_at` up to the window's end, checking `end_at`. The cost is the number of distinct values plus the number of spans that ever held a matching value before the window ends. For a 40-value field that changes in half the versions, about 15,000 entries (estimate). A field of more than 256 distinct values lists the values of the window from one scan of the by-start index instead, and a predicate that more than 256 of them answer filters that scan.
+- **No predicate, with `at` or a window:** a range scan of the by-start index up to the window's end, with `end_at` read from the same index. The cost is the number of spans that started before the window ends. This is the path most at risk of the 1 s bound, and the benchmark measures it on its own.
 - **`changes`:** a range scan of the by-start index over the window, plus one by-row seek per returned span for the previous value.
-- **One row, or a small selection:** the direct path below.
+- **One row, or a small selection:** the index when it is ready, else the direct path below. A ready index reads a selection within the direct bound through the by-row index, one seek per row, so the cost is the selected rows' spans.
 
-**Direct path.** A selection whose rows hold at most the direct bound of versions, summed from their `row_version`, is answered from the versions and timeline facts. The same span function answers it, validates writes and builds the index. The initial bound is 20,000 versions; the benchmark sets the final value so that a direct answer on a typed collection fits 300 ms.
+**Direct path.** When the field has no ready index, a selection whose rows hold at most the direct bound of versions, summed from their `row_version`, is answered from the versions and timeline facts. The same span function answers it, validates writes and builds the index. A ready index answers every selection: writes keep it current, and its read costs less than folding versions near the bound. The bound is 2,500 versions. The benchmark's direct bound cases time the direct path at several selection sizes on both encodings, and the bound is set from them so a direct answer fits the timeline bound of the Records load target on either.
 
 **Demand and build.** When a selection exceeds the direct bound and the field has no ready index, the query asks the store service for that index and is refused `TIMELINE_WARMING` with `retry_after_ms` and progress. It never returns an empty or partial list. The store service keeps the requests in a bounded in-memory set. The serving store thread's derived pass, which already advances query projections, rollups and the reference index, writes the field's state row and builds it in batches that read versions set-based, one statement per payload layout. Each batch keeps its boundary hold within the import bound, p99 ≤ 0.5 s. A restart loses only an unseeded request, and the next large query asks again.
 
 **Maintenance.** A write to a row that changes an indexed field, or records a past point or correction for it, replaces that row's spans for that field in the same transaction: at most about 20 entries. Retraction removes the row's spans; re-admission rebuilds them. A revision that removes a field drops its index, and one that changes its type resets it.
 
-Storage for one indexed field at the load target is estimated at 70 to 110 MB (unverified). The benchmark records the measured size, and `inspect` lists each built index and its state.
+Storage for one indexed field at the load target is estimated at 70 to 110 MB (unverified), before the prior value and start that each entry and the by-start index also carry for merged hidden links, which add most to a link field's index (unverified). The benchmark records the measured size, and `inspect` lists each built index and its state.
 
 ### D8. Governance
 
 - `timeline.field` passes the caller's `FieldPlan` first. A withheld field is refused `QUERY_FIELD_UNKNOWN`, identical to an undeclared field. Only then is a declared but non-scalar field refused `TIMELINE_FIELD_NOT_SCALAR`.
 - Spans come only from rows that the caller's current query releases. A withheld row adds no span, count or continuation state. An owner skips the per-row check, as current queries do.
 - A span's transition id, `why` and sources go only to a caller who reads the whole row (`reads_whole_row`), because each can carry any field. A caller who reads the field gets its value, its effective times and its write time.
+- A link to a page the caller may not open reads as absent, in past and current spans alike. Back-to-back spans that the caller reads as absent are one span to that caller, with the first one's start, previous value and transition and the last one's end, so a change between hidden values leaves no trace. A merged span answers a window exactly when its whole run does, from the run's start to its end. Each read keeps one span per answering run: a continuing span gives way to the span before it when that span also answers, a continuing span that stays still needs its run to answer, and a change read never answers with a continuing span. The direct path merges a row's spans as it folds them. The index drops each continuing entry from its count and page. Each entry of a link field stores the value and start of the span before it, and the by-start index covers them, so every read decides each entry in place; only a continuing entry at the window's start seeks the by-row index, to learn whether its run ends there. In such a caller's window read, a span that began before the window sorts at the window's start, by row: the entry that answers for a merged span may start at a hidden change, and its own start would place the span by that change. The two groups page apart, spans that began before the window by row and the rest by start. The values that decide what reads as absent include each span that ends at the window's start, since a span that starts there continues it. Both paths return the same spans, totals and order. A link timeline lists the field's distinct values once, as a value predicate already does. Deciding which of them the caller reads as absent may check one page's access per value, so those decisions spend the Records CPU budget and refuse `QUERY_TIMEOUT`, with a remediation that narrows the read, past it.
 - Writes with `effective_at` or `corrects` keep the existing rule that only a caller who reads every field can write.
 
 ### D9. Scope
@@ -178,7 +179,7 @@ Storage for one indexed field at the load target is estimated at 70 to 110 MB (u
 ### D10. Delivery order
 
 1. History by natural key and by `item_id` (D6). It needs no schema change, so it can ship on its own.
-2. Schema 21, effective time, placements, corrections, timeline queries and the span index, in one batch.
+2. Schema 22, effective time, placements, corrections, timeline queries and the span index, in one batch.
 
 The benchmark cases come first, so the baseline runs on `main` before either delivery.
 
@@ -219,8 +220,8 @@ The benchmark cases come first, so the baseline runs on `main` before either del
 
 ## Risks / Trade-offs
 
-- **Every earlier release refuses a schema-21 store.** Back up the store with the current release before the upgrade. To go back, restore that backup, which loses later writes, or roll forward.
-- **The row path may miss 1 s at 100,000 rows.** A query with no key-order predicate costs one seek per selected row. The benchmark measures it alone. If it misses, the delivery stops and the operator chooses between a narrower contract and more index.
+- **Every earlier release refuses a schema-22 store.** Back up the store with the current release before the upgrade. To go back, restore that backup, which loses later writes, or roll forward.
+- **The window scan may miss 1 s at 100,000 rows.** A query with no key-order predicate reads every span that started before the window ends. The benchmark measures it alone. If it misses, the delivery stops and the operator chooses between a narrower contract and more index.
 - **Each indexed field costs storage and write work.** The estimate is 70 to 110 MB per field at the load target. Only queried fields pay. `inspect` lists them, and the benchmark records the size and the extra cost on edits and imports.
 - **The first large query on a field warms.** The agent retries after the hint. Small selections answer at once.
 - **Mixed precision can surprise.** A date that ties a timed change on the same day becomes current and orders after it. The reply names the placement and echoes the window, and `describe` teaches the rule.
@@ -233,7 +234,7 @@ The benchmark cases come first, so the baseline runs on `main` before either del
 
 1. Run the benchmark baseline on `main`.
 2. Deliver history by natural key.
-3. Rehearse migration 21 on a byte copy of a production store. Before and after, record the integrity check, `foreign_key_check`, chain verification from the first transaction, `txns` identical in its existing columns, row-identical `item_versions` and `audit_effects`, and per-collection current counts.
+3. Rehearse migration 22 on a byte copy of a production store. Before and after, record the integrity check, `foreign_key_check`, chain verification from the first transaction, `txns` identical in its existing columns, row-identical `item_versions` and `audit_effects`, and per-collection current counts.
 4. Back up the store with the running release, then install.
 5. On the live service, record a late move with a date on one row, correct it, and read the field's timeline by natural key. Verify the stored facts and the chain.
 

@@ -754,6 +754,8 @@ def query(
                 ],
                 "view": result.view,
                 "unresolved_links": list(result.unresolved_links) or None,
+                "links_without_page": (record_governance.links_without_page(result.links_without_page)
+                                       if result.links_without_page else None),
                 "hierarchy": hierarchy,
                 "agent_history": (
                     records.agent_audit_history(vault_root, manifest, authorize_path=adapter_authorize_path)
@@ -808,6 +810,8 @@ _QUERY_EGRESS_KEYS = frozenset(
         "agent_history",
         # The link fields whose values a query left out unchecked (`RecordQueryResult.unresolved_links`), else null.
         "unresolved_links",
+        # The saved link values the reply shows as text because they name no page, with a note, else null.
+        "links_without_page",
     }
 )
 _QUERY_DESCRIPTOR_KEYS = frozenset(
@@ -841,6 +845,15 @@ def _valid_query_payload(
     if unresolved is not None and (
         not isinstance(unresolved, list)
         or not set(unresolved) <= set(record_governance._link_fields(manifest, payload["query"]))
+    ):
+        return False
+    as_text = payload["links_without_page"]
+    if as_text is not None and (
+        not isinstance(as_text, Mapping)
+        or not isinstance(as_text.get("values"), list)
+        or not all(type(text) is str for text in as_text["values"])
+        or type(as_text.get("count")) is not int
+        or as_text["count"] < len(as_text["values"])
     ):
         return False
     if (

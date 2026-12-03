@@ -658,7 +658,7 @@ def generic_share_review(vault_root: Path) -> tuple[list[audit.AuditFinding], di
             "Review the recorded choices through "
             f"{capabilities.active_call_text('schema_memory', {'subject': 'relations', 'operation': 'census'})}. "
             "Use a specific relation when the evidence supports it; "
-            "otherwise propose a relation or write a plain link. This signal never blocks a write."
+            "otherwise propose a relation, or write a plain link where one is allowed (never between two entities). This signal never blocks a write."
         ),
         meta={
             "signal_version": hashlib.sha256(

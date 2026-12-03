@@ -21,12 +21,27 @@ from exomem.collection_store import (
     snapshot,
     source_dependencies,
     tables,
+    timeline,
+    timeline_index,
     typed_storage,
     views,
     writer,
 )
 from exomem.collection_store.writer import CollectionWriter
 from exomem.governance.principal import library_scope
+
+
+def before_timeline_facts(patch):
+    """Let the maintained writer seed a store from before schema 22, which has no timeline fact tables.
+
+    An edit reads its row's latest effective times from those tables. A store before them holds no stated
+    time, so every write it took is current, as the release that wrote it placed it. It has no span index
+    either, so a write keeps none current, a derived pass builds none and an inspection lists none.
+    """
+    patch.setattr(timeline, "latest_bounds", lambda conn, row_ids: {})
+    patch.setattr(timeline_index, "maintain", lambda conn, manifest, txn_id: None)
+    patch.setattr(timeline_index, "backfill", lambda conn, manifest, *, limit: False)
+    patch.setattr(timeline_index, "listing", lambda conn, collection_id, readable: [])
 
 
 def before_retractable_rows(patch):
@@ -78,6 +93,7 @@ def before_retractable_rows(patch):
 
         return filled
 
+    before_timeline_facts(patch)  # a store from before schema 19 is also from before schema 22
     patch.setattr(schema, "ensure_schema", seeding_schema)
     patch.setattr(connection.WriterConnection, "close", closing_store)
     patch.setattr(snapshot, "_backup_fill", copying(backup_fill))
@@ -87,8 +103,8 @@ def before_retractable_rows(patch):
 def before_source_dependencies(patch):
     """Make the maintained writer seed v1 events, as every release before schema 18 wrote them."""
     before_retractable_rows(patch)  # a store from before schema 18 is also from before schema 19
-    # A store before schema 18 has no event_version column and no version-Source association table.
-    columns = tuple(column.name for column in tables.txns.c if column.name != "event_version")
+    # A store before schema 18 has no event_version column, no version-Source association table and no timeline marker.
+    columns = tuple(column.name for column in tables.txns.c if column.name not in ("event_version", "timeline_version"))
     patch.setattr(tables, "INSERT_TXN", text(
         f"INSERT INTO txns({','.join(columns)}) VALUES({','.join(':' + name for name in columns)})"))
     current_txn = writer.CollectionWriter._txn
@@ -179,8 +195,9 @@ def test_schema10_upgrade_binds_exact_history_and_preserves_source_spine(histori
             if name == "version_identity":
                 assert [row[:6] for row in after] == rows
             elif name == "txns":
-                assert [row[:-1] for row in after] == rows
-                assert all(row[-1] == 1 for row in after)
+                # Migration 18 adds the event version, 1 for every earlier event; no earlier event has a timeline marker.
+                assert [row[:-2] for row in after] == rows
+                assert all(row[-2:] == (1, None) for row in after)
             else:
                 assert after == rows
         assert conn.execute("SELECT encoding,payload_generation FROM version_identity ORDER BY row_version").fetchall() == [

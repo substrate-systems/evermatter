@@ -1779,6 +1779,8 @@ NATIVE_RECORDS_KEY = "5a1f6c0e-3d2b-4b7a-9c18-2e4d7f6a8b90"
 STORAGE_IDENTITY = frozenset({
     "generated_at", "snapshot", "source_versions", "item_version", "rendered", "expected_container_hash",
     "projection",
+    # The store's per-field span indexes; file mode keeps no version spine to index.
+    "timeline_indexes",
     # A row's `id` ends with its item version, so it differs between the two modes as `item_version` does.
     "id",
 })

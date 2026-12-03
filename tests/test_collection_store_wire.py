@@ -42,6 +42,9 @@ def normalized(value):
                 del result["warnings"]
         if result.get("receipt_version") == 2 and result.get("operation") in {"revise", "rebaseline"}:
             mask(result, ("payload_hash",), "<hash>")
+        # The record-value-timeline spec rules this one: a store-backed write reports when its values took effect,
+        # and a file-canonical collection has no timeline.
+        result.pop("timeline", None)
     if result.get("kind") == "collection" and result.get("report_only") is True:
         mask(result, ("snapshot",), "<hash>")
         mask(result.get("lifecycle_guards", {}),
@@ -644,6 +647,7 @@ def test_inspect_shape_guards_and_store_only_projection(paired, profile):
     assert {d["code"] for d in stored["diagnostics"]} == {"PROJECTION_PENDING"}
     if profile == "records":
         assert stored.pop("projection") == {"pending_views": 3, "held_view_corrections": 0}
+        assert stored.pop("timeline_indexes") == []  # the store's span indexes; the file path has none
     else:
         assert set(stored) == set(inspections[0])
     stored["diagnostics"] = []
@@ -795,5 +799,6 @@ def test_records_nonempty_saved_views_match_definitions_and_mode_local_identity(
     assert inspections[1].pop("field_release_basis")["collection_id"] == CID
     for inspection in inspections:
         inspection.pop("projection", None)
+        inspection.pop("timeline_indexes", None)
         inspection["diagnostics"] = []
     same_wire(*inspections)

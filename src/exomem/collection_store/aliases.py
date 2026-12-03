@@ -65,6 +65,8 @@ def read(vault_root, path):
         "store_row": result.rows[0],
         # A link field the query could not check is named, so a link left out never reads as absent.
         **({"unresolved_links": list(result.unresolved_links)} if result.unresolved_links else {}),
+        **({"links_without_page": record_governance.links_without_page(result.links_without_page)}
+           if result.links_without_page else {}),
         **body,
         "collection": manifest.path,
         "collection_id": cid,

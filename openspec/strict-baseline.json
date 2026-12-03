@@ -531,6 +531,7 @@
     "too-long change/keep-derivation-out-of-media-holds/hosted-mutation-safety :: Media Work Uses Bounded Per-Artifact Commit Guards",
     "too-long change/keep-recall-available-during-pending-recovery/recall-read-path :: Optional reference projection preserves admitted material",
     "too-long change/keep-recall-available-during-pending-recovery/recall-read-path :: Published catalogue admission survives strict readiness demotion",
+    "too-long change/link-records-and-plans-to-pages/planning :: Bounded multi-horizon Planning query",
     "too-long change/lock-cloud-backups-against-deletion/cloud-platform-operations :: Cell backups survive a compromised credential",
     "too-long change/make-activation-conventions-vault-owned/activation-conventions :: A conventions edit rebuilds the sidecar",
     "too-long change/make-activation-conventions-vault-owned/activation-conventions :: Governed registry saves keep reversible history",

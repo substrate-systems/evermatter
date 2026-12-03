@@ -331,6 +331,8 @@ def apply_post_rrf_multipliers(
         )
     cutoff: list[float] = []  # min-heap of the best `top_n` adjusted scores
     adjusted: list[tuple[str, float]] = []
+    # A pass over a pool meets a few distinct types, and a type's factor depends on nothing else.
+    type_factors: dict[tuple[str | None, str | None], float] = {}
     for index, (path, score) in enumerate(fused):
         if bounded and len(cutoff) >= top_n:
             # Upper bound of `score * m` over m in [low, high]. Written as a max
@@ -348,12 +350,10 @@ def apply_post_rrf_multipliers(
             [] if evidence_out is not None else None
         )
         if prefer_compiled:
-            factor = page_type_factor(
-                getattr(page, "page_type", None),
-                getattr(page, "media_type", None),
-                config,
-                type_basis,
-            )
+            type_key = (getattr(page, "page_type", None), getattr(page, "media_type", None))
+            factor = type_factors.get(type_key)
+            if factor is None:
+                factor = type_factors[type_key] = page_type_factor(*type_key, config, type_basis)
             if chain is None:
                 score *= factor
             else:

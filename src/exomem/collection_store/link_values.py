@@ -65,14 +65,14 @@ class LinkValues:
         return found
 
     def notes(self) -> dict[str, Any]:
-        """What the write reply adds: ``warnings`` for values stored as written, ``unresolved_links`` for the field of
+        """What the write reply adds: ``warnings`` for values stored as written, ``links_without_page`` for the field of
         each value that names no page, and ``canonical_links`` for values stored as refs."""
         notes: dict[str, Any] = {}
         if self._warned:
             notes["warnings"] = self.warnings()
         if self._unresolved:
-            # A read does not show such a value until a page with that name exists, so a reply's lead says so.
-            notes["unresolved_links"] = self._unresolved[:_WARNED]
+            # Such a value is stored as text and links once a page with that name exists; a reply's lead says so.
+            notes["links_without_page"] = self._unresolved[:_WARNED]
         if self._changed:
             shown = [{"field": field, "supplied": supplied, "stored": stored}
                      for (field, supplied), stored in islice(self._changed.items(), _WARNED)]
@@ -106,7 +106,8 @@ class LinkValues:
                 authorize_path=self._operation.allows_file)
         projector = self._projector
         found = projector.resolve(raw)
-        # A read withholds a bare title, which only resolves written as a wikilink; a path or a URI needs no brackets.
+        # A read takes a bare value as a wikilink only when it holds no wikilink or path syntax. A write also tries
+        # one with an alias or a backslash, so `Alpha|x` stores Alpha's ref and drops the alias.
         if found.kind == "none" and "/" not in raw and "[[" not in raw:
             found = projector.resolve(f"[[{raw}]]")
         if found.kind == "ambiguous":

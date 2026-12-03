@@ -510,3 +510,107 @@ def test_warm_store_saves_share_the_disk_census_and_count_indexes_without_listin
         if save[name] > limit
     ]
     assert not excessive, f"(pages, save, count, observed, limit): {excessive}"
+
+
+def _commit_reviewed_draft(root, number, between, *, while_validating=lambda: None):
+    """Create a compiled page through a reviewed-none draft, with ``while_validating`` run after the
+    creation's pre-boundary validation has judged the page and before it stamps the verdict, and
+    ``between`` run after the validation and before the commit. Returns how many corpora the creation
+    built and whether its in-boundary attempt reused the validation (``reused``) or judged the page
+    again."""
+    from test_relation_review import _source
+
+    from exomem import metrics, relation_review
+
+    identity, path = f"00000000-0000-4000-8000-00000000010{number}", f"Knowledge Base/Notes/Insights/draft-{number}.md"
+    source = _source(identity, title=f"Draft {number}")
+    validation = relation_review.validate_creation_draft(
+        root, path=path, source=source, draft_id=identity, operation="create",
+    )
+    builds = []
+    build, prepare = semantic_contract.build_corpus_context_with_census, relation_review.prepare_commit_creation_draft
+
+    def counted(*args, **kwargs):
+        builds.append(1)
+        return build(*args, **kwargs)
+
+    def prepare_then_between(*args, **kwargs):
+        prepared = prepare(*args, **kwargs)
+        between()
+        return prepared
+
+    token = semantic_contract.corpus_validity_token
+
+    def token_after(*args, **kwargs):
+        while_validating()
+        return token(*args, **kwargs)
+
+    metrics.reset()
+    semantic_contract.build_corpus_context_with_census = counted
+    semantic_contract.corpus_validity_token = token_after
+    relation_review.prepare_commit_creation_draft = prepare_then_between
+    try:
+        relation_review.commit_creation_draft(
+            root, path=path, source=source, draft_id=identity, operation="create",
+            relation_disposition="reviewed_none", relation_review_hash=validation.draft_hash,
+            relation_review_reason="No matching relation in this draft",
+        )
+    finally:
+        semantic_contract.build_corpus_context_with_census = build
+        semantic_contract.corpus_validity_token = token
+        relation_review.prepare_commit_creation_draft = prepare
+    outcomes = {
+        dict(entry["labels"])["outcome"]
+        for entry in metrics.snapshot()["counters"]
+        if entry["name"] == "exomem_prevalidated_commit_total"
+    }
+    metrics.reset()
+    assert len(outcomes) == 1, outcomes
+    return len(builds), outcomes.pop()
+
+
+@pytest.mark.timeout(300)
+def test_a_store_creation_judges_its_page_again_only_when_the_store_or_its_policy_moved(
+    served, writer  # noqa: F811
+):
+    """Defect that this guards: the creation's re-attempt inside the boundary reuses its preflight verdict
+    only while the boundary's commit generation and a walk of the review files both stand, and in a store
+    that walk reads the files that project the stored reviews, which grow with every governed create. In
+    store mode the store's revision and its registry and policy identities decide it: a generation that
+    other writers moved (a projector pass, a view reconcile) leaves the verdict reusable, and a commit, or
+    a policy change, between the preflight and the commit judges the page again."""
+    from exomem import writer_lease
+
+    grow(writer, 1, 8, on_disk=served)
+    commits = []
+
+    def commit_other():
+        """Commit a page that differs from every earlier one, so each call moves the store."""
+        commits.append(1)
+        body = f"---\ntitle: Other\ntype: note\n---\n# Other\n\nEdit {len(commits)}.\n".encode()
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "other", puts=(write.PagePut("Knowledge Base/Notes/Other.md", body),),
+        ))
+
+    cases = (
+        ("nothing between", lambda: None, (1, "reused")),
+        (
+            "another writer's boundary exits",
+            lambda: writer_lease._bump_commit_generation(writer_lease.active_manager().config.state_dir, served),
+            (1, "reused"),
+        ),
+        ("another page is committed to the store", commit_other, (2, "revalidated")),
+        (
+            "the access policy is replaced",
+            lambda: (served / "Knowledge Base/_access.yaml").write_text("excluded:\n  - Archive\n"),
+            (2, "revalidated"),
+        ),
+    )
+    seen = {name: _commit_reviewed_draft(served, number, between) for number, (name, between, _) in enumerate(cases)}
+    expected = {name: answer for name, _, answer in cases}
+    # A commit that lands after the entry, while the verdict is built and before it is stamped, is the
+    # case that a census read at the stamp would miss: the stamp would stand on the later revision.
+    during = "another page is committed while the verdict is built"
+    seen[during] = _commit_reviewed_draft(served, len(cases), lambda: None, while_validating=commit_other)
+    expected[during] = (2, "revalidated")
+    assert seen == expected, "(corpus builds, outcome) for each event between the preflight and the commit"

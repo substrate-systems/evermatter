@@ -8,8 +8,8 @@ from its parent joins any two pages, so it is admissible for every pair.
 
 Admissible relations rank by four keys, so the same edge always gets the same menu:
 
-1. a relation whose own endpoints name both pages comes before one that needs a wildcard
-   or declares none;
+1. a relation whose own endpoints name both pages by type comes first, then one whose
+   endpoints admit them through `entity:*` or that inherits its parent's, then one with none;
 2. a relation the vault already authors between pages of the same note types comes first,
    most used first (`pair_usage`; a surface without a corpus passes no usage);
 3. an extension (the vault's own vocabulary) comes before a core relation;
@@ -19,7 +19,7 @@ Admissible relations rank by four keys, so the same edge always gets the same me
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any
 
 from . import relation_endpoints, relation_registry
@@ -27,8 +27,11 @@ from . import relation_endpoints, relation_registry
 #: The most options one refusal or generator carries.
 MAX_OPTIONS = 8
 
+#: Ranking tiers: a relation whose own endpoints name both pages by type, then one whose own
+#: endpoints admit them through `entity:*`, then one that declares no endpoints of its own.
 _NAMES_BOTH_PAGES = 0
-_OTHERWISE = 1
+_THROUGH_WILDCARD = 1
+_OTHERWISE = 2
 
 
 def ranked_options(
@@ -47,9 +50,63 @@ def ranked_options(
     use it) never fits a declared endpoint, so a relation with endpoints is left out.
     `accepts` lets a caller drop a relation its scope does not allow for the page; `usage`
     counts, by key, how often the vault authors each relation between pages like these.
+    An option carries `write` when the page must spell the relation another way, because a
+    saved alias of the vault takes the bare key.
     """
     usage = usage or {}
-    fits: list[tuple[int, int, int, int, relation_registry.RelationDefinition]] = []
+    fits = sorted(
+        (
+            # A fallback relation is the last option whatever its tier or usage, so a lazy writer
+            # meets the named relations first and finds it only on the full list.
+            registry.has(definition.key, "fallback"),
+            tier,
+            -usage.get(definition.key, 0),
+            rank,
+            order,
+            definition,
+        )
+        for tier, rank, order, definition in _admissible(registry, subject, target, types, accepts)
+    )
+    options: list[dict[str, Any]] = []
+    for *_, definition in fits[:limit]:
+        option = {
+            "key": definition.key,
+            "label": relation_registry.display_label(registry, definition.key),
+            "description": definition.description,
+            "parent": definition.parent,
+        }
+        if definition.core and registry.resolve(definition.key).canonical != definition.key:
+            option["write"] = f"{relation_registry.CORE_PREFIX}{definition.key}"
+        options.append(option)
+    return options
+
+
+def plain_link_allowed(
+    subject: relation_endpoints.PageKind | None,
+    target: relation_endpoints.PageKind | None,
+) -> bool:
+    """Whether the plain link is an answer for an edge between these two pages.
+
+    Between two entities a relation says how they relate, so the plain link is never the answer
+    there: the writer names a relation, proposes one, or leaves the edge out. Any other pair, and
+    an end whose kind is unknown, keeps it as the last resort.
+    """
+    return not (
+        subject is not None
+        and target is not None
+        and subject.role == relation_endpoints.ENTITY_ROLE
+        and target.role == relation_endpoints.ENTITY_ROLE
+    )
+
+
+def _admissible(
+    registry: relation_registry.RelationRegistry,
+    subject: relation_endpoints.PageKind | None,
+    target: relation_endpoints.PageKind | None,
+    types: Any,
+    accepts: Callable[[str], bool] | None,
+) -> Iterator[tuple[int, int, int, relation_registry.RelationDefinition]]:
+    """Each admissible relation with how firmly it names the pages, its tier and its registry order."""
     order = 0
     for rank, definitions in ((0, registry.extensions), (1, registry.core)):
         for definition in definitions.values():
@@ -66,19 +123,10 @@ def ranked_options(
                 specificity = _specificity(endpoints, definition.direction, subject, target, types)
                 if specificity is None:
                     continue
-                # Only endpoints the relation declares itself name the pages; a parent's do not.
-                tier = specificity if definition.endpoints is not None else _OTHERWISE
-            fits.append((tier, -usage.get(definition.key, 0), rank, order, definition))
-    fits.sort(key=lambda fit: fit[:4])
-    return [
-        {
-            "key": definition.key,
-            "label": relation_registry.display_label(registry, definition.key),
-            "description": definition.description,
-            "parent": definition.parent,
-        }
-        for *_, definition in fits[:limit]
-    ]
+                # Only endpoints the relation declares itself name the pages; a parent's admit
+                # them at most as firmly as a wildcard does.
+                tier = specificity if definition.endpoints is not None else _THROUGH_WILDCARD
+            yield tier, rank, order, definition
 
 
 def page_class(source_kind: str | None, page_type: str | None) -> tuple[str, str] | None:
@@ -152,5 +200,5 @@ def _specificity(
         ):
             return _NAMES_BOTH_PAGES
         if named(endpoints.subject, first) and named(endpoints.object, second):
-            specificity = _OTHERWISE
+            specificity = _THROUGH_WILDCARD
     return specificity

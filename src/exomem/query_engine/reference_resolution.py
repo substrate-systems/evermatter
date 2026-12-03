@@ -291,7 +291,8 @@ class BoundReference:
                 # The session's own authorization snapshot decides links, as it decides rows.
                 self._links = _LinkProjector.create(self.session._root, self.manifest, policy=operation.policy,
                                                     authorize_path=operation.allows_file,
-                                                    row_label=row_labeller(self.session))
+                                                    row_label=row_labeller(self.session),
+                                                    link_text=self.session.link_text)
             values = self._links(values)
         return values
 
@@ -364,6 +365,7 @@ class BoundInverse:
         self.session = session
         self._source = lookup
         self.declaration = declaration
+        self._links = None
 
     @property
     def collection_id(self) -> str:
@@ -411,9 +413,12 @@ class BoundInverse:
         values = self.session.lookup_values(self.collection_id, row_id, fields)
         schema = self.manifest.schema.fields
         if any(name in schema and _LinkProjector.carries_links(schema[name]) for name in values):
-            operation = self.session._authorization
-            links = _LinkProjector.create(self.session._root, self.manifest, policy=operation.policy,
-                                          authorize_path=operation.allows_file,
-                                          row_label=row_labeller(self.session))
-            values = links(values)
+            if self._links is None:
+                # One projector for every source row, as a forward reference keeps one for every target.
+                operation = self.session._authorization
+                self._links = _LinkProjector.create(self.session._root, self.manifest, policy=operation.policy,
+                                                    authorize_path=operation.allows_file,
+                                                    row_label=row_labeller(self.session),
+                                                    link_text=self.session.link_text)
+            values = self._links(values)
         return values

@@ -459,7 +459,8 @@ def test_canonical_vault_rel_returns_input_unchanged_when_resolution_relocates_i
     assert rel == "Knowledge Base/Notes/link.md"
 
 
-def test_canonical_vault_rel_returns_input_unchanged_for_a_symlink(tmp_path: Path) -> None:
+@pytest.mark.parametrize("use_resolved_root", [False, True], ids=["default", "batch"])
+def test_canonical_vault_rel_returns_input_unchanged_for_a_symlink(tmp_path: Path, use_resolved_root: bool) -> None:
     """The regression: a symlink must not be laundered into its target.
 
     A download route must answer 400/INVALID_PATH for
@@ -470,7 +471,8 @@ def test_canonical_vault_rel_returns_input_unchanged_for_a_symlink(tmp_path: Pat
         pytest.skip("this runner cannot create symlinks (Windows privilege)")
     _seed_symlinked_note(tmp_path, link="link.md", target="shared.md")
 
-    rel = vault.canonical_vault_rel(tmp_path, "Knowledge Base/Notes/link.md")
+    resolved_root = tmp_path.resolve() if use_resolved_root else None
+    rel = vault.canonical_vault_rel(tmp_path, "Knowledge Base/Notes/link.md", resolved_root=resolved_root)
 
     assert rel == "Knowledge Base/Notes/link.md"
 

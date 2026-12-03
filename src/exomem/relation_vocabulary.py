@@ -81,7 +81,11 @@ def resolve_relation(
             "extension_hash": registry.extension_hash,
         },
         "honest_outcomes": {
-            "plain_link": f"last resort when no specific or proposed relation fits: write `{registry.link_key}`",
+            "plain_link": (
+                "last resort when no specific or proposed relation fits: write "
+                f"`{registry.link_key}`; between two entities it is "
+                "refused"
+            ),
             "no_edge": "available when no durable relationship is established",
         },
         "selected_relation": None,

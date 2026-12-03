@@ -4489,6 +4489,7 @@ def prepare_commit_creation_draft(
     from .writer_lease import read_commit_generation
 
     entry_generation = read_commit_generation(root)
+    entry_identity = semantic_contract.entry_store_identity(root)
     try:
         relation_disposition = normalize_relation_disposition(relation_disposition)
         identity = _canonical_id(draft_id)
@@ -4592,6 +4593,7 @@ def prepare_commit_creation_draft(
                         if preliminary.before_corpus_census is not None
                         else semantic_contract.cached_corpus_census(root)
                     ),
+                    entry_store_identity=entry_identity,
                 )
                 if entry_generation is not None
                 else None

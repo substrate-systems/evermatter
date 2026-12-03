@@ -421,8 +421,8 @@ After setup, an idle drainer SHALL preserve vault identities and check for saves
 
 - **WHEN** a queued Records save is applied
 - **AND** its commit warns that a link value names no page the caller can read, so the value was stored as written
-- **THEN** its outcome lists the field of each such value in `unresolved_links`
-- **AND** the read of its `ref` leads with "Saved. <field> names no page yet, so reads will not show it until that page exists.", naming the first field in that list
+- **THEN** its outcome lists the field of each such value in `links_without_page`
+- **AND** the read of its `ref` leads with "Saved. <field> names no page yet, so it is stored as text and links once a page with that name exists.", naming the first field in that list
 
 #### Scenario: An unreadable store is not reported as empty
 

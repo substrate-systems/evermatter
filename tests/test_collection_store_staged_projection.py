@@ -3,14 +3,17 @@
 import pytest
 from test_collection_store_writer import CID, manifest_path, manifest_text
 from test_collection_store_writer import store as store
+from test_governance_egress import _external
 
 from exomem import record_governance
 from exomem.collection_store.preview import preview_store
 from exomem.governance.principal import owner_principal, request_scope
 
 
-def test_store_query_keeps_columns_established_by_excluded_rows(store):
-    """Selecting first would lose a column or order it before its first visible witness."""
+@pytest.mark.parametrize("restricted", [False, True])
+def test_store_query_keeps_columns_established_by_excluded_rows(store, restricted):
+    """Selecting first would lose a column or order it before its first visible witness. For a restricted
+    reader, a link that names no page witnesses nothing; the owner would read it as text, so it is left out."""
     text = manifest_text().replace(
         "    count: {type: integer}\n",
         "    count: {type: integer}\n"
@@ -22,14 +25,14 @@ def test_store_query_keeps_columns_established_by_excluded_rows(store):
     target.parent.mkdir(parents=True)
     target.write_text("# Visible\n")
     link = "[[Knowledge Base/Notes/visible]]"
-    store.append_record(CID, item={"title": "Excluded", "count": 0,
-                                  "one_link": "[[Knowledge Base/Notes/missing]]",
-                                  "two_link": link}, why="observe")
+    missing = {"one_link": "[[Knowledge Base/Notes/missing]]"} if restricted else {}
+    store.append_record(CID, item={"title": "Excluded", "count": 0, **missing, "two_link": link}, why="observe")
     store.append_record(CID, item={"title": "Returned", "count": 1,
                                   "one_link": link}, why="observe")
     store.reconcile_views()
 
-    with request_scope(owner_principal(surface="mcp")), preview_store(store.root, store.handle):
+    who = _external() if restricted else owner_principal(surface="mcp")
+    with request_scope(who), preview_store(store.root, store.handle):
         result = record_governance.query_collection(
             store.root, CID, filters=[{"column": "count", "op": "eq", "value": 1}], limit=1,
         )
@@ -40,12 +43,15 @@ def test_store_query_keeps_columns_established_by_excluded_rows(store):
     assert result.columns.index("two_link") < result.columns.index("one_link")
 
 
-@pytest.mark.parametrize("field_spec, value", [
-    ("{type: link}", "[[Knowledge Base/Notes/missing]]"),
-    ("{type: array, items: {type: string}}", []),
+@pytest.mark.parametrize("field_spec, value, who, matched", [
+    # The owner reads a link that names no page as its saved text, so a filter on that text matches;
+    # a restricted reader reads no such value, so the same filter matches nothing.
+    ("{type: link}", "[[Knowledge Base/Notes/missing]]", "owner", 1),
+    ("{type: link}", "[[Knowledge Base/Notes/missing]]", "external", 0),
+    ("{type: array, items: {type: string}}", [], "owner", 0),
 ])
-def test_store_query_filters_on_governed_values(store, field_spec, value):
-    """A raw predicate would count a withheld link or an array that projection removes."""
+def test_store_query_filters_on_governed_values(store, field_spec, value, who, matched):
+    """A raw predicate would disagree with the read: it would count an array that projection removes."""
     text = manifest_text().replace(
         "    count: {type: integer}\n", f"    count: {{type: integer}}\n    target: {field_spec}\n",
     )
@@ -53,12 +59,13 @@ def test_store_query_filters_on_governed_values(store, field_spec, value):
     store.append_record(CID, item={"title": "Example", "target": value}, why="observe")
     store.reconcile_views()
 
-    with request_scope(owner_principal(surface="mcp")), preview_store(store.root, store.handle):
+    reader = _external() if who == "external" else owner_principal(surface="mcp")
+    with request_scope(reader), preview_store(store.root, store.handle):
         result = record_governance.query_collection(
             store.root, CID, filters=[{"column": "target", "op": "eq", "value": value}],
         )
 
-    assert result.total_matched == 0 and result.returned == 0 and result.rows == []
+    assert result.total_matched == matched and result.returned == matched
 
 
 def test_optional_schema_collision_cannot_remove_synthesized_store_metadata(store):

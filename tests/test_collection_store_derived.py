@@ -682,6 +682,10 @@ def test_a_revision_13_store_upgrades_its_derived_collection_as_hashed_without_t
         for table, column in (("txns", "event_version"), ("audit_effects", "dependency_current_complete"),
                               ("audit_effects", "dependency_prior_complete"), ("held_candidates", "dependency_json")):
             raw.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+        # The timeline schema added its fact tables, the span index and the transaction marker.
+        for table in ("version_effective", "timeline_points", "field_span_state", "field_spans"):
+            raw.execute(f"DROP TABLE {table}")
+        raw.execute("ALTER TABLE txns DROP COLUMN timeline_version")
         raw.execute("UPDATE store_meta SET value='13' WHERE key=?", (schema.META_SCHEMA_VERSION,))
         raw.execute("UPDATE alembic_version SET version_num='13'")
 

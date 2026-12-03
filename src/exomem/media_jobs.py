@@ -770,6 +770,27 @@ def _hydration_policy_problem(vault_root: Path) -> str | None:
     return None if config is None else media_capacity.hydration_policy_problem(config)
 
 
+# The cache table's columns in their stored order. The ledger creates the table with them, an upgrade adds the
+# missing ones in this order, and a binding rebuild stages its twin with them, so every copy keeps one shape and a
+# rollback package's positional inserts still fit (count-media-allowance-from-bindings D6).
+MEDIA_CACHE_COLUMNS = (
+    ("binary_rel", "TEXT PRIMARY KEY"), ("reference", "TEXT NOT NULL"), ("sha256", "TEXT NOT NULL"),
+    ("identity", "TEXT NOT NULL"), ("last_read", "REAL NOT NULL"), ("size", "INTEGER"), ("owner_read", "REAL"),
+    ("evicted", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+
+def media_cache_columns() -> str:
+    """The column definitions of a table shaped as `media_cache`."""
+    return ", ".join(f"{name} {kind}" for name, kind in MEDIA_CACHE_COLUMNS)
+
+
+def index_media_cache(conn: sqlite3.Connection, *, table: str = "media_cache",
+                      index: str = "media_cache_candidates") -> None:
+    """Index a table shaped as `media_cache` for eviction's candidate scan."""
+    conn.execute(f"CREATE INDEX IF NOT EXISTS {index} ON {table}(evicted, size)")
+
+
 # Each ledger file whose full schema this process already set up: its file identity and SQLite schema cookie
 # right after. Request paths build a store per call, and every writable connection repeated the idempotent setup.
 # A later connection skips it while both still match: a replaced file has another identity, and any schema change,
@@ -794,40 +815,40 @@ class MediaJobStore:
                 raise OpError(STORE_BUSY_CODE, "the media ledger is busy",
                               details={"status": "retryable"}) from error
 
-    def _connect(self, *, readonly: bool = False) -> sqlite3.Connection:
+    def _connect(self, *, readonly: bool = False, timeout: float = 5.0) -> sqlite3.Connection:
         with reserved_paths._subsystem_authority_scope("media_jobs"):
             with reserved_paths._identity_coordination_scope(
                 self.vault_root,
                 descriptor_ids=("media-jobs-store",),
                 identity_may_change=not readonly,
             ):
-                return self._connect_owned(readonly=readonly)
+                return self._connect_owned(readonly=readonly, timeout=timeout)
 
-    def _connect_owned(self, *, readonly: bool = False) -> sqlite3.Connection:
+    def _connect_owned(self, *, readonly: bool, timeout: float) -> sqlite3.Connection:
         with reserved_paths._sqlite_owner_target_scope(
             self.vault_root,
             self.path,
             "media-jobs-store",
             create=not readonly,
         ) as retained_path:
-            return self._connect_retained(retained_path, readonly=readonly)
+            return self._connect_retained(retained_path, readonly=readonly, timeout=timeout)
 
     def _connect_retained(
         self,
         path: Path,
         *,
         readonly: bool,
+        timeout: float,
     ) -> sqlite3.Connection:
         if readonly:
             conn = _sqlite_connect_owned(
-                f"{path.as_uri()}?mode=ro", uri=True, timeout=5.0
+                f"{path.as_uri()}?mode=ro", uri=True, timeout=timeout
             )
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
-            conn = _sqlite_connect_owned(path, timeout=5.0)
+            conn = _sqlite_connect_owned(path, timeout=timeout)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute("PRAGMA busy_timeout=5000")
         if not readonly:
             try:
                 conn.execute("PRAGMA journal_mode=WAL")
@@ -912,9 +933,7 @@ class MediaJobStore:
                 # updated or deleted, and no row carries a time: only reachability decides a condemnation.
                 conn.execute("CREATE TABLE IF NOT EXISTS media_releases ("
                              "id INTEGER PRIMARY KEY AUTOINCREMENT, object TEXT NOT NULL)")
-                conn.execute("CREATE TABLE IF NOT EXISTS media_cache ("
-                             "binary_rel TEXT PRIMARY KEY, reference TEXT NOT NULL, "
-                             "sha256 TEXT NOT NULL, identity TEXT NOT NULL, last_read REAL NOT NULL)")
+                conn.execute(f"CREATE TABLE IF NOT EXISTS media_cache ({media_cache_columns()})")
                 conn.execute("CREATE TABLE IF NOT EXISTS media_access ("
                              "token TEXT PRIMARY KEY, binary_rel TEXT NOT NULL, pid INTEGER NOT NULL, "
                              "temporary_bytes INTEGER NOT NULL DEFAULT 0, hydrating INTEGER NOT NULL DEFAULT 0)")
@@ -1074,14 +1093,12 @@ class MediaJobStore:
         jobs = {str(row["name"]) for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
         if not (cache and access and jobs):
             return  # A ledger without these tables gets them from `_initialize`, which then runs this again.
-        if "size" not in cache:
-            conn.execute("ALTER TABLE media_cache ADD COLUMN size INTEGER")
-        if "owner_read" not in cache:
-            conn.execute("ALTER TABLE media_cache ADD COLUMN owner_read REAL")
-            conn.execute("UPDATE media_cache SET owner_read = last_read")
-        if "evicted" not in cache:
-            conn.execute("ALTER TABLE media_cache ADD COLUMN evicted INTEGER NOT NULL DEFAULT 0")
-        conn.execute("CREATE INDEX IF NOT EXISTS media_cache_candidates ON media_cache(evicted, size)")
+        for name, kind in MEDIA_CACHE_COLUMNS:
+            if name not in cache:
+                conn.execute(f"ALTER TABLE media_cache ADD COLUMN {name} {kind}")
+                if name == "owner_read":  # a row from before the column keeps its old read time (above)
+                    conn.execute("UPDATE media_cache SET owner_read = last_read")
+        index_media_cache(conn)
         # A reservation names its process by ID and start time, and its temporary file by name (D12, choice 3).
         if "pid_start" not in access:
             conn.execute("ALTER TABLE media_access ADD COLUMN pid_start TEXT")
@@ -1133,6 +1150,11 @@ class MediaJobStore:
             conn.execute("ALTER TABLE jobs ADD COLUMN do_offload INTEGER NOT NULL DEFAULT 0")
         if "offload_generation" not in columns:
             conn.execute("ALTER TABLE jobs ADD COLUMN offload_generation INTEGER NOT NULL DEFAULT 0")
+        # When offload first waited for the owner total to be counted, and how often since, so a restart keeps it.
+        if "offload_wait_since" not in columns:
+            conn.execute("ALTER TABLE jobs ADD COLUMN offload_wait_since REAL")
+        if "offload_waits" not in columns:
+            conn.execute("ALTER TABLE jobs ADD COLUMN offload_waits INTEGER NOT NULL DEFAULT 0")
 
     @staticmethod
     def _migrate_claim_revision(conn: sqlite3.Connection) -> None:

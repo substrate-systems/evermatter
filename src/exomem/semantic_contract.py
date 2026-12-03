@@ -3005,6 +3005,7 @@ def corpus_validity_token(
     corpus_census: tuple | None = None,
     status_dependencies: tuple[tuple[str, str], ...] | None = None,
     definitions: tuple[instances.PageDefinitions, ...] = (),
+    entry_store_identity: StoreIdentity | None = None,
 ) -> tuple | None:
     """Stable identity for narrow-boundary preflight reuse.
 
@@ -3021,6 +3022,11 @@ def corpus_validity_token(
     one ``build_corpus_context`` validated its cache with) instead of paying
     a second stat-walk — at thousands of pages the walk dominates write
     latency, and the CI write-latency gate holds preflight to one walk total.
+
+    ``entry_store_identity`` is the store's identity as ``entry_store_identity`` read it at the write's
+    entry, before the verdict read the corpus. A store-mode stamp stands on it and on no census, because a
+    census read after the verdict (a fresh walk, or one that another build left in the cache) can stand at
+    a later store revision than the verdict and would admit a verdict that a commit has outdated.
     """
     from .governance import egress
 
@@ -3041,7 +3047,8 @@ def corpus_validity_token(
     )
     if corpus is None:
         return None
-    review = _relation_review_census(root)
+    # A store-mode verdict stands on the store's state, not on a walk of the review files that project it.
+    review = entry_store_identity if entry_store_identity is not None else _relation_review_census(root)
     if review is None:
         return None
     return (corpus, review, status_dependencies, definitions)
@@ -3070,26 +3077,37 @@ def page_definitions_witnesses(*states: Any) -> tuple[instances.PageDefinitions,
 def validity_stamp_current(
     root: Path, stamp: tuple | None, *, commit_generation: int | None
 ) -> bool:
-    """O(sidecars) in-boundary admission check for a captured validity stamp.
+    """In-boundary admission check for a captured validity stamp.
 
-    ``stamp`` is ``(corpus_validity_token, entry_commit_generation)``. The
-    boundary commit-generation (bumped on every mutation-guard exit) proves
-    no governed writer committed since the generation was captured, and the
-    fresh review-artifact census covers the sidecar inputs. This replaces the
-    in-boundary corpus stat-walk, which at thousands of pages costs more than
-    the commit itself. External (non-governed) edits are outside this check —
-    the same protections the wide boundary relied on (path guards,
-    ``create_only``, target freshness) still apply at write time.
+    ``stamp`` is ``(corpus_validity_token, entry_commit_generation)``. In file
+    mode the boundary commit-generation (bumped on every mutation-guard exit)
+    proves no governed writer committed since the generation was captured, and
+    the fresh review-artifact census (O(sidecars)) covers the sidecar inputs.
+    In store mode the stamp holds the store's revision and its registry and
+    policy identities (``StoreIdentity``) as the write read them at its entry,
+    and one read of them (O(1)) proves that no commit, derivation or registry
+    pass has landed since the write began. This replaces the in-boundary corpus
+    stat-walk, whose cost grows with the vault's page count. External
+    (non-governed) edits are outside this check — the same protections the wide
+    boundary relied on (path guards, ``create_only``, target freshness) still
+    apply at write time.
     """
     from .governance import egress
 
     # As in `corpus_validity_token`: a restricted caller reuses nothing, and the owner's check walks no view.
-    if stamp is None or commit_generation is None or egress.caller_restricted(root):
+    if stamp is None or egress.caller_restricted(root):
         return False
     sc_token, captured_generation = stamp
-    if sc_token is None or len(sc_token) != 4 or captured_generation is None:
+    if sc_token is None or len(sc_token) != 4:
         return False
-    if commit_generation != captured_generation:
+    on_store = isinstance(sc_token[1], StoreIdentity)
+    # A store-mode stamp is admitted by the store alone (below), so a generation that other writers
+    # moved, or one that cannot be read, says nothing about it.
+    if not on_store and (
+        commit_generation is None
+        or captured_generation is None
+        or commit_generation != captured_generation
+    ):
         return False
     basis = lifecycle_statuses.Basis(root)
     if not all(basis.matches(dependency) for dependency in sc_token[2]):
@@ -3097,6 +3115,8 @@ def validity_stamp_current(
     # A hand edit of an overlay or binding moves no commit generation.
     if not all(witness.current(root) for witness in sc_token[3]):
         return False
+    if on_store:
+        return _store_identity_current(root, sc_token[1])
     fresh_review = _relation_review_census(root)
     return fresh_review is not None and fresh_review == sc_token[1]
 
@@ -3249,6 +3269,52 @@ def _config_kind(root: Path, extra: Path) -> str:
 
 def _stored_config_census(census: tuple) -> tuple:
     return tuple(entry for entry in census if not _is_page_entry(entry))
+
+
+@dataclass(frozen=True, slots=True)
+class StoreIdentity:
+    """The state of a store-mode vault that a verdict was judged against: the store's revision, its
+    recorded registry revisions, and the configuration inputs (the access policy and the overlay) as
+    ``_configuration_entries`` reads them. It stands in a validity stamp where file mode keeps a walk
+    of the review files."""
+
+    entries: tuple
+
+
+def entry_store_identity(root: Path) -> StoreIdentity | None:
+    """The identity of a store-mode vault as a write begins, or None for a vault in file mode.
+
+    Read at the write's entry, as the boundary's commit generation is, so that a commit landing while the
+    verdict is built moves the store past it and the stamp goes stale. An unreadable store reads as None,
+    which leaves the write the stamp that the commit generation guards.
+    """
+    from .collection_store import connection
+
+    if _store_census_owns(root) is None:
+        return None
+    try:
+        entries = _config_census(root)
+    except (connection.CollectionStoreError, OSError, ValueError):
+        return None
+    return None if entries is None else StoreIdentity(entries)
+
+
+def _store_identity_current(root: Path, identity: StoreIdentity) -> bool:
+    """Whether the store, read now, still stands where the identity says: the revision and the
+    registry and policy entries are equal. Any doubt (a store that is not active, an unreadable
+    input) is a stale stamp, and the verdict is judged again in full."""
+    from .collection_store import connection
+    from .vault_store import read
+
+    owned = _store_census_owns(root)
+    if owned is None:
+        return False
+    try:
+        # Not the request's own snapshot: that one stands at the preflight's revision.
+        with read.snapshot(root, join_request=False) as view:
+            return _configuration_entries(root, owned, view) == identity.entries
+    except (connection.CollectionStoreError, OSError, ValueError):
+        return False
 
 
 def _patch_markdown_census(
@@ -6644,6 +6710,12 @@ def entity_type_registry(vault_root: Path) -> Any:
         # Without the vault's entity types a vault-defined type reads as unregistered,
         # which the endpoint check treats as undecided, never as a mismatch.
         return entity_types.core_registry()
+
+
+def page_role(state: SemanticPageState) -> str | None:
+    """The note-type role of a page; None when its note type cannot say. Reads no entity types."""
+    note_type = _type_basis(state).resolve(normalized_compiled_type(state.page_type)).note_type
+    return note_type.role if note_type is not None else None
 
 
 def endpoint_page_kind(

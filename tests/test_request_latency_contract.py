@@ -119,11 +119,18 @@ def test_the_packaged_contract_keeps_owners_and_strict_comparisons() -> None:
     contract = load_contract()
     raw = json.loads(files("exomem").joinpath("request_latency_contract.json").read_text())
     assert contract.revision == raw["revision"]
-    assert contract.revision == "request-latency-v7"
+    assert contract.revision == "request-latency-v8"
     assert contract.bar("activation-live-warm").comparison == "<"
     assert contract.bar("governed-hybrid").threshold_ms == 200
     assert contract.bar("governed-keyword").threshold_ms == 100
     assert contract.references[contract.bar("governed-hybrid").reference]["pages_min"] == 6500
+    # The store change's decision of 2026-11-20: owner first request, caller view first and later, warm-up.
+    assert {bar.id: bar.threshold_ms for bar in contract.bars if bar.reference == "store-load-drill"} == {
+        "store-load-owner-first-read": 300,
+        "store-load-caller-first-read": 2000,
+        "store-load-caller-later-read": 1000,
+        "store-load-warm-up": 30000,
+    }
     # These are the protocol's five in-process whole-call bars.
     for bar_id in ("governed-hybrid", "governed-hybrid-p95-target", "governed-keyword",
                    "governed-keyword-p95-target", "governed-p50-target"):

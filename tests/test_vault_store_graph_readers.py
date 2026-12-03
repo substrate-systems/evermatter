@@ -61,6 +61,7 @@ from exomem import (
     semantic_index,
     semantic_units,
     warmup,
+    writer_lease,
 )
 from exomem import vault as vaults
 from exomem.cli_ops import OpError
@@ -1838,6 +1839,76 @@ def cpu_pressure():
 OWNERSHIP_RULE = "classify_by_rule"
 
 
+def drill_subprocess_env():
+    """The environment of a cold cell's new interpreter, which imports this module from the tests directory.
+
+    The test session turns warm-ups off for its own process; the new interpreter stands for a service
+    process, whose warm-up steps would each return at once under that switch.
+    """
+    path = os.pathsep.join(filter(None, [str(Path(__file__).parent), os.environ.get("PYTHONPATH")]))
+    return {**{key: value for key, value in os.environ.items() if key != "EXOMEM_DISABLE_WARMUP"}, "PYTHONPATH": path}
+
+
+def service_warm_up(root):
+    """The warm-up a store-mode service runs at its start: the background warm, then the request-path warm.
+
+    Returns the seconds it took and the seconds of each warm step. A step the service would run
+    that did not run makes a cold cell that does not describe a service, so each is checked here.
+    """
+    import logging
+    import time
+
+    from exomem import foreground_priority, readiness, runtime_resources, server_runtime, warmup
+
+    done = []
+
+    class Record(logging.Handler):
+        def emit(self, record):
+            done.append(record.getMessage())
+
+    began = time.perf_counter()
+    readiness.begin_warm()
+    try:
+        with foreground_priority.cancellable(None), runtime_resources.model_work("bulk", cancel_event=None):
+            steps = warmup.warm_all(root)
+    finally:
+        readiness.finish_warm()
+    # The request-path warm never raises and says only in its log whether it ran.
+    handler = Record(level=logging.INFO)
+    logger = logging.getLogger(server_runtime.__name__)
+    level = logger.level
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    try:
+        server_runtime._warm_request_path(root)  # noqa: SLF001 - the service's own warm, not exported
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(level)
+    assert any(message.startswith("request-path warm done") for message in done), done
+    assert "store_reads" in steps, ("the background warm skipped its store-read step", steps)
+    return time.perf_counter() - began, steps
+
+
+#: The entity that the drill's recall turn names, so the turn's own words reach a lead and the turn slice runs.
+KEEPER = "Knowledge Base/Entities/People/Lantern Keeper.md"
+KEEPER_PAGE = (
+    b"---\ntitle: Lantern Keeper\ntype: entity\nentity_type: person\nstatus: active\naliases: [keeper]\n---\n\n"
+    b"# Lantern Keeper\n\n## Summary\n\nTends the lantern at the lighthouse.\n"
+)
+RECALL_TURN = "What does the Lantern Keeper log about the lantern at the lighthouse?"
+
+
+def recall_context_packet(root):
+    """One recall_context turn that names an entity, through the dispatcher that holds its own pins and egress."""
+    command = next(command for command in commands.COMMANDS if command.name == "activate_context")
+    packet = writer_lease.invoke_command(command, root, turn=RECALL_TURN, max_chars=8000)
+    # An abstention is a fast answer that names nothing, so it must never read as a served turn.
+    assert not packet["abstained"], packet["next_action"]
+    # A turn that reaches no lead leaves the slice empty and times less than a real turn does.
+    assert packet["turn_slice"]["state"] == "ready", packet["turn_slice"]
+    return packet
+
+
 def admission_sample(root, caller, operation, anchor=CLAIM):
     """One graph-reader sample, including the scalar work hidden by an elapsed time.
 
@@ -1859,7 +1930,7 @@ def admission_sample(root, caller, operation, anchor=CLAIM):
                 "layer_folder_reads": 0, "descriptor_matches": 0, "subject_decodes": 0,
                 "membership_evaluations": 0, "publication_decisions": 0, "coordinator_status_calls": 0,
                 "name_candidate_lookups": 0, "held_page_reads": 0, "content_floor_checks": 0}
-    classified, held = set(), set()
+    classified, held, lanes = set(), set(), {}
 
     def counted(name, real):
         def call(*args, **kwargs):
@@ -1920,23 +1991,188 @@ def admission_sample(root, caller, operation, anchor=CLAIM):
         patch.setattr(egress, "content_permits", counted("content_floor_checks", egress.content_permits))
         with library_scope(), request_scope(EXTERNAL) if caller != "owner" else contextlib.nullcontext():
             started, cpu_started = time.perf_counter(), time.process_time()
-            # The pins that the tool dispatcher holds for a store read, and its ownership finish.
-            with read.request_snapshot(root), collection_ownership.read_scope(root) as owned:
-                if operation == "participants":
-                    with state_paths.resolution_scope():
-                        answer = epistemic_graph.EpistemicGraphIndex(root).relation_participants(
-                            [], anchor=anchor, keep=egress.edge_view(root, find.caller_admission(root)),
-                            resolver=lambda: find.recall_resolver_snapshot(root),
-                        )
-                    size = len(answer.paths)
-                else:
-                    size = len(GRAPH_CALLS["find relation_of"](root))
-                owned.finish()
+            if operation == "recall_context":
+                packet = recall_context_packet(root)
+                size = len(packet["map"]["items"])
+                # Task discovery is unavailable by design under a release policy, so the report names each lane's state.
+                lanes = {lane: packet[lane]["state"] for lane in ("map", "turn_slice", "task_context")}
+            else:
+                # The pins that the tool dispatcher holds for a store read, and its ownership finish.
+                with read.request_snapshot(root), collection_ownership.read_scope(root) as owned:
+                    if operation == "participants":
+                        with state_paths.resolution_scope():
+                            answer = epistemic_graph.EpistemicGraphIndex(root).relation_participants(
+                                [], anchor=anchor, keep=egress.edge_view(root, find.caller_admission(root)),
+                                resolver=lambda: find.recall_resolver_snapshot(root),
+                            )
+                        size = len(answer.paths)
+                    else:
+                        size = len(GRAPH_CALLS["find relation_of"](root))
+                    owned.finish()
             elapsed = (time.perf_counter() - started) * 1000
             cpu = (time.process_time() - cpu_started) * 1000
-    return {"ms": elapsed, "cpu_ms": cpu, "result_count": size, **counters,
+    return {"ms": elapsed, "cpu_ms": cpu, "result_count": size, **counters, **({"lanes": lanes} if lanes else {}),
             "distinct_classified": len(classified), "distinct_held_reads": len(held), "load": os.getloadavg() if hasattr(os, "getloadavg") else None,
             "cpu_pressure_avg10": cpu_pressure()}
+
+
+def declared_store_load_cells(contract):
+    """Every caller, operation and state a store-load bar declares, as the report's `caller/operation/state` names.
+
+    The bars and their reference are the one source of what the drill must judge.
+    """
+    scopes = contract.references["store-load-drill"]["cells"]
+    return [
+        f"{caller}/{operation}/{state}"
+        for bar in contract.bars if bar.reference == "store-load-drill"
+        for operation in bar.operations
+        for caller in scopes[bar.id]["callers"]
+        for state in scopes[bar.id]["states"]
+    ]
+
+
+def store_load_verdicts(report):
+    """Judge each cell of a drill report against the latency contract's bar for its caller and state.
+
+    The bar's reference lists the callers and states that it covers. A cell that no bar covers is
+    reported as unbudgeted, so it never reads as a pass. A cold service cell also judges its warm-up.
+    A caller's warm-up is one declared cell that each of its cold service cells measures, so the
+    worst of them stands: a slow warm-up behind one operation is never averaged away by the others.
+    """
+    import statistics
+    import time
+
+    from exomem import latency_watch
+    from exomem.request_latency_contract import load_contract
+
+    contract = load_contract()
+    scopes = contract.references["store-load-drill"]["cells"]
+    now = time.time()
+
+    def judge(tool, millis, caller, state):
+        covering = [
+            bar for bar in contract.bars
+            if bar.reference == "store-load-drill" and bar.covers(tool, False)
+            and caller in scopes[bar.id]["callers"] and state in scopes[bar.id]["states"]
+        ]
+        assert len(covering) <= 1, f"{caller}/{tool}/{state} has two bars: {[bar.id for bar in covering]}"
+        if not covering:
+            return {"bar": None, "verdict": "unbudgeted", "samples": len(millis),
+                    "p50_ms": statistics.median(millis), "ceiling_ms": None}
+        [bar] = covering
+        samples = [
+            latency_watch.make_sample(
+                at=now, tool=tool, client="drill", deep=False, total_ms=value, spans=None,
+                bar_id=bar.id, source="declared-series", trusted_tool=True,
+            )
+            for value in millis
+        ]
+        [row] = latency_watch.summarize(samples, now=now, contract=contract)
+        return {"bar": bar.id, "verdict": row["verdict"], "samples": row["samples"],
+                "p50_ms": row["p50_ms"], "ceiling_ms": row["ceiling_ms"]}
+
+    def worse(row, other):
+        return (row["verdict"] != "observed-within-bar", row["p50_ms"]) > (
+            other["verdict"] != "observed-within-bar", other["p50_ms"])
+
+    verdicts = {}
+    for cell, found in report["samples"].items():
+        caller, operation, state = cell.split("/")
+        verdicts[cell] = judge(operation, [sample["ms"] for sample in found], caller, state)
+        if state == "cold service":
+            warm_up = judge("warm_all", [sample["warm_up_seconds"] * 1000 for sample in found], caller, state)
+            name = f"{caller}/warm_all/{state}"
+            if name not in verdicts or worse(warm_up, verdicts[name]):
+                verdicts[name] = warm_up
+    return verdicts
+
+
+def assert_store_load_budgets(budgets):
+    """Fail unless the run reached the load target, judged every declared cell and kept each within its bar.
+
+    ``budgets`` is the report's `budgets`: its `target_reached` and the verdicts of its `cells`. A run that
+    measured only part of what the contract declares, or below the size it declares, must not pass for it.
+    """
+    from exomem.request_latency_contract import load_contract
+
+    verdicts = budgets["cells"]
+    judged = {name: row for name, row in verdicts.items() if row["bar"]}
+    unjudged = [name for name in declared_store_load_cells(load_contract()) if name not in judged]
+    assert not unjudged, f"cells that a bar declares were not judged: {unjudged}"
+    over = {name: row for name, row in judged.items() if row["verdict"] != "observed-within-bar"}
+    assert not over, f"cells outside their budget: {over}"
+    assert budgets["target_reached"], "the vault is below the load target, so these verdicts do not speak for it"
+
+
+def drill_series(milliseconds, count=3, warm_up_seconds=1.0):
+    """The samples of one drill cell: each read's milliseconds and the warm-up that preceded it."""
+    return [{"ms": milliseconds, "warm_up_seconds": warm_up_seconds} for _ in range(count)]
+
+
+def test_the_store_load_budgets_fail_a_slow_cell_and_never_pass_a_cell_without_a_bar():
+    """A drill that reports medians but judges none of them passes every run, so each verdict is pinned."""
+    from exomem.request_latency_contract import load_contract
+
+    contract = load_contract()
+    owner_first = contract.bar("store-load-owner-first-read").threshold_ms
+    caller_later = contract.bar("store-load-caller-later-read").threshold_ms
+    caller_first = contract.bar("store-load-caller-first-read").threshold_ms
+    warm_up = contract.bar("store-load-warm-up").threshold_ms / 1000
+
+    verdicts = store_load_verdicts({"samples": {
+        "owner/find/cold service": drill_series(owner_first),
+        "owner/participants/cold service": drill_series(owner_first + 1),
+        "owner/find/warm": drill_series(owner_first * 100),
+        "owner/recall_context/cold service": drill_series(owner_first * 100),
+        "few withheld/participants/warm": drill_series(caller_later + 1),
+        "few withheld/find/first after commit": drill_series(caller_later),
+        "homonym/participants/first after policy change": drill_series(caller_first),
+        "most withheld/find/warm": drill_series(caller_later, count=2),
+        # Two operations start a service that warms up slowly in the first and quickly in the second.
+        "few withheld/participants/cold service": drill_series(caller_first, warm_up_seconds=warm_up * 4),
+        "few withheld/find/cold service": drill_series(caller_first, warm_up_seconds=warm_up / 30),
+    }})
+
+    assert {name: row["verdict"] for name, row in verdicts.items() if row["bar"]} == {
+        "owner/find/cold service": "observed-within-bar",
+        "owner/participants/cold service": "failed",
+        "few withheld/participants/warm": "failed",
+        "few withheld/find/first after commit": "observed-within-bar",
+        "homonym/participants/first after policy change": "observed-within-bar",
+        "most withheld/find/warm": "insufficient",
+        "owner/warm_all/cold service": "observed-within-bar",
+        "few withheld/participants/cold service": "observed-within-bar",
+        "few withheld/find/cold service": "observed-within-bar",
+        "few withheld/warm_all/cold service": "failed",
+    }
+    # The decision sets no budget for an owner's later request, so it is reported and never judged.
+    assert verdicts["owner/find/warm"] == {
+        "bar": None, "verdict": "unbudgeted", "samples": 3, "p50_ms": owner_first * 100, "ceiling_ms": None,
+    }
+    # recall_context is judged by its own activation bars, not by the store-load read bars, so here it is only reported.
+    assert verdicts["owner/recall_context/cold service"]["verdict"] == "unbudgeted"
+
+
+def test_a_run_that_judged_less_than_the_contract_declares_fails_when_it_asserts():
+    """Defect: an asserting run that measured only some declared cells passed for all of them."""
+    from exomem.request_latency_contract import load_contract
+
+    contract = load_contract()
+    owner_first = contract.bar("store-load-owner-first-read").threshold_ms
+
+    partial = store_load_verdicts({"samples": {"owner/find/cold service": drill_series(owner_first)}})
+    assert partial["owner/find/cold service"]["verdict"] == "observed-within-bar"
+    with pytest.raises(AssertionError, match="were not judged"):
+        assert_store_load_budgets({"target_reached": True, "cells": partial})
+
+    # The control: every declared cell, each within its bar, passes. The warm-up cells come from the cold service cells.
+    every = {
+        cell: drill_series(1.0) for cell in declared_store_load_cells(contract) if "/warm_all/" not in cell
+    }
+    every_verdict = store_load_verdicts({"samples": every})
+    assert_store_load_budgets({"target_reached": True, "cells": every_verdict})
+    with pytest.raises(AssertionError, match="below the load target"):
+        assert_store_load_budgets({"target_reached": False, "cells": every_verdict})
 
 
 def fitted_slope(samples):
@@ -2340,14 +2576,83 @@ def test_store_hub_ranking_reads_yaml_only_for_selected_pages(stored, writer, ca
     assert larger["yaml_decodes"] <= sample["yaml_decodes"], (sample, larger)
 
 
+def test_a_stores_ordering_rows_equal_its_full_ranking_rows_field_for_field(stored, writer):  # noqa: F811
+    """Find orders its whole candidate pool from slim rows; each field they hold or decode on demand
+    must be the full ranking row's, including a status that is not a plain string."""
+    import dataclasses
+
+    from exomem import find_types
+
+    media = "Knowledge Base/media/lighthouse.mp4"
+    pages = {
+        f"{INSIGHTS}/Plain.md": "---\ntitle: Plain\ntype: insight\nupdated: 2026-03-04\nstatus: active\n---\n# Plain\n\nA lantern.\n",
+        f"{INSIGHTS}/Listed.md": "---\ntitle: Listed\ntype: insight\nstatus: [draft, review]\n---\n# Listed\n\nA lantern.\n",
+        f"{INSIGHTS}/Old.md": (
+            "---\ntitle: Old\ntype: insight\nstatus: superseded\nsuperseded_by: [Plain, Listed]\n---\n# Old\n\nA lantern.\n"
+        ),
+        f"{INSIGHTS}/Unicode.md": "---\ntitle: Ünï Ünicode\ntype: note\n---\n# Ünï\n\nThe [[Plain]] lantern, see [[Listed]].\n",
+        f"{media}.frames/scene.jpg.md": (
+            f"---\ntitle: Scene\ntype: source\nparent_media: {media}\nmedia_type: video\nframe_ts: 0.1\n"
+            f"evidence_file: {media}.frames/scene.jpg\nupdated: 2026-01-01\n---\n# Scene\n\nA frame.\n"
+        ),
+        f"{media}.md": "---\ntitle: Lighthouse video\ntype: source\nmedia_type: video\n---\n# Video\n\nA transcript.\n",
+    }
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "ordering", puts=tuple(write.PagePut(rel, body.encode()) for rel, body in pages.items()),
+    ))
+
+    def rankings(**kwargs):
+        with library_scope(), read.request_snapshot(stored):
+            result = lexstore.eligibility_metadata_result(
+                stored, set(pages), scope="vault", freshness=None, include_ranking=True, **kwargs,
+            )
+        assert result.readiness.complete
+        return result.value
+
+    full, ordering = rankings(), rankings(ordering_only=True)
+    assert set(ordering) == set(full) and set(pages) <= set(full)
+    for rel in full:
+        for field in dataclasses.fields(find_types.RankingPage):
+            expected, found = getattr(full[rel].ranking, field.name), getattr(ordering[rel].ranking, field.name)
+            if field.name == "frontmatter":
+                expected, found = dict(expected), dict(found)
+            assert found == expected, (rel, field.name)
+        assert full[rel].parent == ordering[rel].parent and full[rel].updated == ordering[rel].updated
+
+
+@pytest.mark.parametrize("damage", [
+    "'$.title', 5",
+    "'$.stem_set', 'not a list'",
+    "'$.outbound_targets', json('{}')",
+])
+def test_a_stored_ranking_row_with_a_mistyped_text_field_declines_a_slim_read_as_a_full_one(
+    stored, writer, damage  # noqa: F811
+):
+    """Defect: a slim row decodes its text on first read, so a mistyped text field raised mid-ranking
+    where the full read declines the catalogue read."""
+    rel = f"{INSIGHTS}/Plain.md"
+    write.commit(writer, put(rel, b"---\ntitle: Plain\ntype: insight\n---\n# Plain\n\nA lantern.\n"))
+    with writer.handle.transaction() as tx:
+        tx.execute(f"UPDATE pages SET ranking_json = json_set(ranking_json, {damage}) WHERE path = ?", (rel,))
+
+    for kwargs in ({}, {"ordering_only": True}):
+        with library_scope(), read.request_snapshot(stored):
+            result = lexstore.eligibility_metadata_result(
+                stored, {rel}, scope="vault", freshness=None, include_ranking=True, **kwargs,
+            )
+        assert (result.readiness.complete, result.value) == (False, None), kwargs
+
+
 @pytest.mark.skipif(not os.environ.get("EXOMEM_ADMISSION_DRILL_REPORT"), reason="Explicit load drill")
-@pytest.mark.timeout(1800)
+# A mark overrides `--timeout`, so the dispatched drill at the load target sets its own limit here.
+@pytest.mark.timeout(int(os.environ.get("EXOMEM_ADMISSION_DRILL_TIMEOUT_SECONDS", "1800")))
 def test_restricted_admission_drill(stored, writer):  # noqa: F811
     """Measure a realistic hub before and after commits and owner-pass revision bumps."""
     import statistics
     import subprocess
 
     from exomem.governance import membership
+    from exomem.request_latency_contract import load_contract
 
     links = int(os.environ.get("EXOMEM_ADMISSION_DRILL_LINKS", str(GENERATED)))
     # The degree sweep reads smaller hubs of the same corpus: the first `degree` pages also link to their anchor.
@@ -2355,6 +2660,7 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
     anchors = {degree: CLAIM if degree == links else f"{INSIGHTS}/Sweep {degree}.md" for degree in degrees}
     for rel in (CLAIM, EVIDENCE, RIVAL):
         write.commit(writer, put(rel, PAGES[rel].encode()))
+    write.commit(writer, put(KEEPER, KEEPER_PAGE))
     for degree, anchor in anchors.items():
         if anchor != CLAIM:
             write.commit(writer, put(anchor, f"---\ntitle: Sweep {degree}\ntype: insight\n---\n# Sweep\n".encode()))
@@ -2373,12 +2679,11 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
               "units_per_page": int(os.environ.get("EXOMEM_ADMISSION_DRILL_UNITS", "0")), "samples": {}}
     report_path = Path(os.environ["EXOMEM_ADMISSION_DRILL_REPORT"])
     repeats = int(os.environ.get("EXOMEM_ADMISSION_DRILL_REPEATS", "3"))
-    callers = os.environ.get("EXOMEM_ADMISSION_DRILL_CALLERS", "owner,few withheld,most withheld,homonym").split(",")
+    # The default callers and states are the ones a bar declares; a profile run names others, such as the cold process.
+    declared = [cell.split("/") for cell in declared_store_load_cells(load_contract())]
+    callers = os.environ.get("EXOMEM_ADMISSION_DRILL_CALLERS", ",".join(dict.fromkeys(caller for caller, _, _ in declared))).split(",")
     operations = os.environ.get("EXOMEM_ADMISSION_DRILL_OPERATIONS", "participants,find").split(",")
-    states = os.environ.get(
-        "EXOMEM_ADMISSION_DRILL_STATES",
-        "cold process,cold service,first after commit,first after policy change,registry pass,warm",
-    ).split(",")
+    states = os.environ.get("EXOMEM_ADMISSION_DRILL_STATES", ",".join(dict.fromkeys(state for _, _, state in declared))).split(",")
     for caller in callers:
         scope = stored / "Knowledge Base/_Governance/scopes/secret.yaml"
         selector = '["cohort-0"]' if caller != "most withheld" else (
@@ -2397,20 +2702,18 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                     admission_sample(stored, caller, operation)
                 for repeat in range(repeats):
                     if state in ("cold process", "cold service"):
-                        # A new process: nothing is memoised. A service has also run its store-read warm-up,
-                        # whose seconds the sample reports beside the read's own.
+                        # A new process: nothing is memoised. A service has also run the warm-up that its
+                        # start runs, whose seconds the sample reports beside the read's own.
                         result = subprocess.run([
                             sys.executable, "-c",
-                            "import json,sys,time; from pathlib import Path; "
-                            "from exomem import warmup; "
-                            "from test_vault_store_graph_readers import admission_sample; "
-                            "root=Path(sys.argv[1]); began=time.perf_counter(); "
-                            "sys.argv[4] == 'service' and warmup.warm_store_reads(root); "
-                            "warmed=time.perf_counter()-began; "
+                            "import json,sys; from pathlib import Path; "
+                            "from test_vault_store_graph_readers import admission_sample, service_warm_up; "
+                            "root=Path(sys.argv[1]); "
+                            "warmed,steps=service_warm_up(root) if sys.argv[4] == 'service' else (0.0,{}); "
                             "print(json.dumps({**admission_sample(root,sys.argv[2],sys.argv[3]),"
-                            "'warm_up_seconds':warmed}))",
+                            "'warm_up_seconds':warmed,'warm_up_steps':steps}))",
                             str(stored), caller, operation, state.split()[1],
-                        ], check=True, capture_output=True, text=True, timeout=1800)
+                        ], check=True, capture_output=True, text=True, timeout=1800, env=drill_subprocess_env())
                         samples.append(json.loads(result.stdout.splitlines()[-1]))
                         continue
                     if state == "first after commit":
@@ -2491,9 +2794,8 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
             if state in ("cold process", "cold service"):
                 script = (
                     "import cProfile,json,pstats,sys; from pathlib import Path; "
-                    "from exomem import warmup; "
-                    "from test_vault_store_graph_readers import admission_sample; "
-                    "sys.argv[5] == 'service' and warmup.warm_store_reads(Path(sys.argv[1])); "
+                    "from test_vault_store_graph_readers import admission_sample, service_warm_up; "
+                    "sys.argv[5] == 'service' and service_warm_up(Path(sys.argv[1])); "
                     "p=cProfile.Profile(); p.enable(); "
                     "sample=admission_sample(Path(sys.argv[1]),sys.argv[2],sys.argv[3]); "
                     "p.disable(); p.dump_stats(sys.argv[4]+'.pstats'); "
@@ -2503,7 +2805,7 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                 )
                 profiled = subprocess.run(
                     [sys.executable, "-c", script, str(stored), caller, operation, target, state.split()[1]],
-                    check=True, capture_output=True, text=True, timeout=1800,
+                    check=True, capture_output=True, text=True, timeout=1800, env=drill_subprocess_env(),
                 )
                 sample = json.loads(profiled.stdout.splitlines()[-1])
             else:
@@ -2522,3 +2824,16 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                     pstats.Stats(profiler, stream=output).sort_stats("cumulative").print_stats(65)
             report["profiles"][cell] = {"path": target, "sample": sample}
     report_path.write_text(json.dumps(report, indent=2))
+    load_target = load_contract().references["store-load-drill"]
+    verdicts = store_load_verdicts(report)
+    report["budgets"] = {
+        "target_reached": GENERATED >= load_target["pages_min"] and links >= load_target["hub_links_min"],
+        "cells": verdicts,
+    }
+    report_path.write_text(json.dumps(report, indent=2))
+    for name, row in verdicts.items():
+        print(f"{row['verdict']}: {name} median {row['p50_ms']:.0f} ms of {row['samples']} against {row['ceiling_ms']}")
+    print(f"target_reached: {report['budgets']['target_reached']}")
+    # The workflow sets this; a local profile run reads the verdicts from the report instead.
+    if os.environ.get("EXOMEM_ADMISSION_DRILL_ASSERT_BUDGETS"):
+        assert_store_load_budgets(report["budgets"])

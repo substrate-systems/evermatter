@@ -1945,6 +1945,30 @@ def test_optional_delegated_authority_keeps_records_on_ordinary_dispatch(service
             query()
 
 
+def test_a_filtered_timeline_waits_for_a_busy_store_rather_than_being_refused(service):
+    """A timeline result carries no row-list release proof, so a detached read of one could only be refused busy."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    root, server = service.root, runtime._server(service.root)
+    assert call(root, "record_memory", action="append", collection=CID, item={"title": "Lamp"},
+                why="timeline fixture")["outcome"] == "committed"
+    occupied, release = threading.Event(), threading.Event()
+
+    def occupy():
+        occupied.set()
+        assert release.wait(5)
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        holder = worker.submit(server.call, occupy, wake_maintenance=False)
+        assert occupied.wait(5)
+        threading.Timer(0.5, release.set).start()
+        reply = call(root, "record_memory", action="query", collection=CID, timeline={"field": "title"},
+                     filters=[{"column": "title", "op": "eq", "value": "Lamp"}])
+        holder.result(5)
+
+    assert [span["value"] for span in reply["spans"]] == ["Lamp"]
+
+
 @pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
     "    count: {type: integer}\n", "    date: {type: date}\n",
 ))], indirect=True)

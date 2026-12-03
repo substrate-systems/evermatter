@@ -128,9 +128,9 @@ LINKED_WORK = sqlite_text(
 
 @pytest.mark.parametrize("service", [pytest.param(LINKED_WORK, id="linked-work")], indirect=True)
 def test_a_queued_save_whose_link_did_not_resolve_says_so_first_when_it_is_read_back(served, service, monkeypatch) -> None:
-    """Defect: a queued save read back as plainly saved when its commit warned that a link field named no page. Reads
-    do not show such a value until that page exists, and the warning sat below the outcome, so the agent told the user
-    the row read as sent."""
+    """Defect: a queued save read back as plainly saved when its commit warned that a link field named no page. The
+    value is stored as text, not as a link, and the warning sat below the outcome, so the agent told the user the row
+    read as sent."""
     from exomem import write_intake
 
     async def run() -> dict:
@@ -155,9 +155,9 @@ def test_a_queued_save_whose_link_did_not_resolve_says_so_first_when_it_is_read_
         write_intake.stop(service.root)
     assert reply["queued_write"]["state"] == "applied", reply
     # The lead reads which field it is from the outcome's own list, never by parsing a warning's text.
-    assert reply["queued_write"]["outcome"]["unresolved_links"] == ["page"]
+    assert reply["queued_write"]["outcome"]["links_without_page"] == ["page"]
     assert reply["user_summary"] == (
-        "Saved. page names no page yet, so reads will not show it until that page exists.")
+        "Saved. page names no page yet, so it is stored as text and links once a page with that name exists.")
 
 
 def test_a_collection_the_store_does_not_hold_keeps_its_path_summary(store) -> None:

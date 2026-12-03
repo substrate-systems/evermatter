@@ -99,6 +99,23 @@ def test_a_unit_belongs_to_the_dimension_of_an_edge_family_it_ends() -> None:
     assert "argument" in _dimensions(claim, edges=["supports"])
 
 
+def test_a_unit_on_any_person_relation_is_about_entities() -> None:
+    """Catches a person relation whose family the `entities` dimension does not list, which
+    would drop its units from recall filtered on that dimension."""
+    claim = _unit("# T\n\n## Claim\n\nThe two work together.\n")
+    person_relations = [
+        definition.key
+        for definition in relation_registry.core_registry().core.values()
+        if definition.endpoints is not None
+        and set(definition.endpoints.as_dict().get("subject") or ()) == {"entity:person"}
+        and set(definition.endpoints.as_dict().get("object") or ()) == {"entity:person"}
+    ]
+
+    assert "friend_of" in person_relations
+    for key in person_relations:
+        assert "entities" in _dimensions(claim, edges=[key]), key
+
+
 def test_a_vault_extension_belongs_through_its_parents_family_never_its_saved_one(
     tmp_path: Path,
 ) -> None:

@@ -1590,7 +1590,8 @@ def test_schema_link_projection_supports_exact_paths_and_caches_normalized_targe
 
     assert projected == {}
     secret_calls = [receipt for relative, receipt in calls if relative == "Knowledge Base/Evidence/Secret.md"]
-    assert secret_calls == [True]
+    # "not a path" reads as a bare title, whose index walk asks visibility without a receipt.
+    assert secret_calls.count(True) == 1
 
 
 def test_schema_link_projection_ignores_withheld_colliding_wikilink_titles(tmp_path: Path) -> None:
@@ -1898,6 +1899,35 @@ def test_empty_columns_through_record_memory_still_withholds_link_fields(tmp_pat
     assert "asset" not in row or row["asset"] is None
     assert "receipt" not in row or row["receipt"] is None
     assert row["status"] == "completed"
+
+
+def test_the_owners_flat_query_returns_a_link_that_names_no_page_and_names_its_field(tmp_path: Path) -> None:
+    """The flat grammar returns the owner's saved value and marks it, and its reply checks let the mark through."""
+    manifest = _empty_columns_fixture(tmp_path)
+    (tmp_path / "Knowledge Base" / "Vehicle.md").write_text("# Vehicle\n", encoding="utf-8")
+
+    with request_scope(owner_principal(surface="mcp")):
+        result = record_memory.record_memory(
+            tmp_path, "query", collection=manifest.path,
+            filters=[{"column": "record_id", "op": "eq", "value": "33333333-3333-4333-8333-333333333333"}],
+        )
+
+    assert [(row["asset"], row["receipt"]) for row in result["rows"]] == [("[[Vehicle]]", "[[Missing Receipt]]")]
+    assert result["links_without_page"]["values"] == ["[[Missing Receipt]]"]
+
+
+@pytest.mark.parametrize("aggregate", ["distinct:receipt", "group:receipt", "profile"])
+def test_the_owners_flat_aggregate_that_returns_a_link_text_lists_it(tmp_path: Path, aggregate: str) -> None:
+    """A distinct value, a group key or a profile's top value returns the saved text, so the reply must list it."""
+    manifest = _empty_columns_fixture(tmp_path)
+    (tmp_path / "Knowledge Base" / "Vehicle.md").write_text("# Vehicle\n", encoding="utf-8")
+
+    with request_scope(owner_principal(surface="mcp")):
+        result = record_memory.record_memory(tmp_path, "query", collection=manifest.path, aggregate=aggregate)
+
+    # The fixture's other rows link pages that do not exist either, so they are listed too.
+    assert "[[Missing Receipt]]" in json.dumps(result["aggregate"])
+    assert "[[Missing Receipt]]" in result["links_without_page"]["values"]
 
 
 def test_a_default_query_skips_rendering_only_where_the_surface_drops_it(tmp_path: Path) -> None:
