@@ -144,7 +144,7 @@ So the worker runs the filter, the receipt and the advice inside one served snap
 - A withheld mark with a reason, in the reply and in the stored outcome. The mark takes the shape of the `sync: unavailable` mark below. The stored outcome lives in the `IdempotencyStore` under the state directory (`writer_lease.py`), not in the collection store, so the mark is recorded there in all three cut cases.
 - Never a page path.
 
-It never answers busy with `committed: false`, because an unkeyed retry would then duplicate the save. A save that did not commit, and whose refusal cannot be filtered, answers the store's retryable `COLLECTION_STORE_BUSY` ("Retry shortly.") with the request id and the withheld mark, never the refusal's own text. A retry of it is safe. A replay after a cut reply re-runs the filter on the stored result. It returns the filtered result when the filter now runs, and the cut reply with its mark again when it still cannot. Its advice is `sync: unavailable` with the withheld reason, unless advice was attached to the stored outcome since. In S1 the advice still runs in the leaf and is stored with the outcome before the filter runs, so a replay returns that advice and adds no mark. Task 2.10, which moves the advice to the worker, reads the withheld record to mark a replay whose advice the worker never attached. It never returns the omission as the whole reply. These three cases are the only exception to "the reply's content does not change". A cut reply is a defect at the designed load, so task 1.6 gives its share a bar. Task 2.8 tests each case.
+It never answers busy with `committed: false`, because an unkeyed retry would then duplicate the save. A save that did not commit, and whose refusal the store cannot release (a rollback disabled the store, the store is closed, or the queued read missed its deadline), answers the store's retryable `COLLECTION_STORE_BUSY` ("Retry shortly.") with the request id and the withheld mark, never the refusal's own text. A retry of it is safe. When the filter itself fails on such a refusal, the save answers what the store-thread path answers: the filter's own failure. A retry would fail the same way, so it is not marked retryable. A replay after a cut reply re-runs the filter on the stored result. It returns the filtered result when the filter now runs, and the cut reply with its mark again when it still cannot. Its advice is `sync: unavailable` with the withheld reason, unless advice was attached to the stored outcome since. Until task 2.10 moves it to the worker, the advice runs in the leaf and is stored with the outcome before the filter runs, so a replay returns that advice and adds no mark. Task 2.10 reads the withheld record to mark a replay whose stored outcome lacks the advice. It never returns the omission as the whole reply. These three cases are the only exception to "the reply's content does not change". A cut reply is a defect at the designed load, so task 1.6 gives its share a bar. Task 2.8 tests each case.
 
 **Advice that still cannot run is marked, never dropped.** If the queued advice is refused too (the store closes, or the handoff outlasts the deadline), the reply carries `sync: unavailable` with a reason, in the shape of `vocabulary_delivery._sync`, which marks an unreadable projection the same way. The stored outcome carries the same mark. A replay then never presents the omission as the whole advice. Empty advice means "nothing to say", never "could not run".
 
@@ -401,21 +401,20 @@ Off, a save runs as before the change:
 - no background builder starts or wakes, and a corpus build or reconcile on the store thread is allowed;
 - a reader whose store-hit misses does not advance the context;
 - a borrowed corpus reports the store revision from its census, as on main;
-- a replay reads no withheld-reply record, so a failed read of that record cannot turn its reply into `sync: unavailable`;
+- no reply is cut, so no withheld-reply record is written;
 - the corpus miss labels are those from before the change.
 
-On, every S1 behaviour runs: the reply built on the worker, the corpus key on the audit log, the commit hook's and the reader's advance by the log, the builder, the refusal on the store thread, the withheld-reply record and its read on a committed replay, the revision of a borrowed corpus from the store's snapshot, and the store-mode miss labels.
+On, every S1 behaviour runs: the reply built on the worker, the corpus key on the audit log, the commit hook's and the reader's advance by the log, the builder, the refusal on the store thread, the withheld-reply record of a cut reply, the revision of a borrowed corpus from the store's snapshot, and the store-mode miss labels.
 
 Not switched, each because it does not change what the off arm does:
 
-- The idempotency store creates the `terminal_withheld` table and its index when it opens (`CREATE ... IF NOT EXISTS`). The off arm never reads or writes it. One schema for both arms lets a process on either arm open a state directory that the other arm wrote.
+- The idempotency store creates the `terminal_withheld` table and its index when it opens (`CREATE ... IF NOT EXISTS`). The off arm never writes it, and no code on either arm reads it until task 2.10 lands. One schema for both arms lets a process on either arm open a state directory that the other arm wrote.
 - A `COLLECTION_STORE_BUSY` refusal carries a `store_admission` detail that names its cause. The code, the message and the retry hint are unchanged, and the detail is one added key.
 - `StoreIdentity` carries the store revision beside its entries. On the off arm the entries already hold the revision, so the added comparison decides nothing new.
 - `Routed.store_mode_write`, the `keep_store` parameter of `_attempt_store_write`, the `optional` parameter of `_schedule_resolver_warm`, `StoreServer.read_write_terminal` and the `terminal` execution mode: their defaults keep the off arm's path, and only S1 code passes another value or calls them.
-- `project_terminal` reads a withheld-advice mark that only S1 code sets.
 - `is_canonical_terminal` and the renamed census helpers are refactors with the off arm's results unchanged.
 
-Tests on the off arm: `test_the_corpus_a_commit_advances_equals_a_build_from_nothing[...-switch-off]`, `test_a_commit_that_this_process_never_saw_is_not_served_stale[switch-off]` and `test_a_replay_with_the_worker_switch_off_never_reads_the_withheld_record`.
+Tests on the off arm: `test_the_corpus_a_commit_advances_equals_a_build_from_nothing[...-switch-off]`, `test_a_commit_that_this_process_never_saw_is_not_served_stale[switch-off]`, `test_a_served_save_marks_where_its_leaf_returned[switch-off]` and `test_a_refusal_whose_filter_fails_answers_as_the_store_thread_path_does`, which compares the two arms.
 
 ## Known gaps
 
