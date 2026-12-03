@@ -1,6 +1,6 @@
 # Tasks
 
-## 1. Qualify the dedicated test host
+## 1. Qualify the dedicated test hosts
 
 - [ ] 1.1 Pin patched host and guest artifacts. Verify repeat installation, the effective handler, and guest pressure reporting in the isolated K3s cluster.
 - [ ] 1.2 Use disposable encrypted claims and scoped backup credentials. Verify the admitted mount layout, writes, remount, backup and full export with narrow spool access.
@@ -9,7 +9,7 @@
 
 - [ ] 2.1 After the closed Job policy lands, add operator-owned runtime selection and overhead. Prove VM-backed Pods and refusal of runtime overrides, unqualified placement and untrusted qualification labels.
 - [ ] 2.2 Verify that the selected cell's namespace quota and scheduler admit normal overlapping Jobs. Prove that losing the handler or capacity keeps the cell unavailable until the operator acts.
-- [ ] 2.3 Prove a fresh stopped-source backup before switching. Make the Kata handler unavailable and verify that authorized same-volume rollback preserves acknowledged writes.
+- [ ] 2.3 Prove a fresh stopped-source backup before switching. Make the Kata handler unavailable after a write. Verify that stopped recovery admits only the operator backup, and same-volume rollback preserves the acknowledged write.
 
 ## 3. Decide whether to expand
 

@@ -26,14 +26,18 @@ Kata SHALL be disabled by default. Only the operator SHALL select cells and dedi
 - **WHEN** the operator changes the selected runtime of a cell and the current runtime can run its backup
 - **THEN** the platform stops serving and drains writers before taking a fresh off-host backup. It verifies the backup and stops old data-bearing Pods before switching. It accepts readiness only after data-bearing Pods run under the selected runtime.
 
+### Requirement: Stopped recovery permits only the operator backup
+
+In operator-selected stopped recovery, admission SHALL permit only the operator-authorized data-bearing backup Job and its Pods under the default runtime. The Job SHALL mount the original volume read-only and use scoped backup credentials. Serving SHALL stay stopped until the operator verifies backup coverage and drains the recovery Pods.
+
 #### Scenario: An unavailable Kata handler prevents the backup
 
 - **WHEN** the operator authorizes rollback, the original volume is intact and the Kata handler cannot run a backup
-- **THEN** the platform keeps the volume and cell stopped while the operator verifies backup coverage of all acknowledged writes, taking an offline backup if required. The authorized default runtime resumes on the original volume.
+- **THEN** the platform preserves the original volume and keeps the cell stopped. If the existing backup does not cover all acknowledged writes, the operator selects stopped recovery and verifies a fresh backup. The default runtime resumes on the original volume only after backup verification and recovery Pod drain.
 
 ### Requirement: The operator qualifies Kata before serving tenant data
 
-The operator SHALL qualify the pinned runtime and production storage configuration in an isolated cluster, using a disposable cell and its own backup destination and credentials. Qualification SHALL preserve existing service and recovery gates. The platform SHALL account for pod overhead in scheduling and namespace quota.
+The operator SHALL qualify the pinned runtime and production storage configuration in an isolated cluster, using a disposable cell and its own backup destination and credentials. Qualification SHALL use a dedicated source host and a separate qualified recovery host. Qualification SHALL preserve existing service and recovery gates. The platform SHALL account for pod overhead in scheduling and namespace quota.
 
 #### Scenario: A disposable cell is qualified
 
