@@ -23,17 +23,21 @@ from .home_import import (
     send_fixture,
 )
 from .large_import import (
+    DRAIN_POLLS,
+    DRAIN_SECONDS,
     IMPORT_JOB_PHASE,
     IMPORT_JOB_SAMPLE_SECONDS,
     SAMPLE_SECONDS,
     Agent,
     Sampler,
+    exec_json,
+    is_drained,
     volume_state,
-    wait_index,
 )
 from .large_import_fixture import GIB
 from .mcp_client import TenantClient
 from .report import StepFailure, StepRecord
+from .shell import CommandFailed
 
 if TYPE_CHECKING:
     from .home_import import HomeImportPlan
@@ -42,6 +46,56 @@ if TYPE_CHECKING:
 MESSAGES = 1000
 MESSAGE_BODY = "An invented mailbox message for the cell volume rehearsal.\n" * 1152
 FILING_TIMEOUT = 1800
+INDEX_OBSERVATION_SECONDS = 75 * 60
+
+# Open the store directly in read-only mode so the probe never starts a second writer lease.
+# An unread store supplies no queue counts.
+INDEX_OBSERVATION = """import contextlib, json, sqlite3
+from pathlib import Path
+from exomem import deferred_index
+
+vault = Path('/data/vault')
+tables = deferred_index._QUEUE_TABLES
+path = deferred_index.store_path(vault)
+with contextlib.closing(sqlite3.connect(f'{path.as_uri()}?mode=ro', uri=True, timeout=1)) as conn:
+    conn.execute('BEGIN')
+    # The store owns these table names. No name or value comes from the fixture.
+    counts = {name: conn.execute(f'SELECT count(*) FROM {table}').fetchone()[0]
+              for name, table in tables.items()}
+    counts['graph_rebuild'] = int(conn.execute('SELECT 1 FROM maintenance_state WHERE key = ?',
+        (deferred_index._GRAPH_FULL_REBUILD_KEY,)).fetchone() is not None)
+    retries = {code: {'count': count, 'max_attempts': maximum} for code, count, maximum in conn.execute(
+        f'SELECT failure_code, count(*), max(attempt_count) FROM {tables["semantic"]} '
+        'WHERE retry_revision = revision AND failure_code IS NOT NULL GROUP BY failure_code')}
+print(json.dumps({'counts': counts, 'semantic_retries': retries}))
+"""
+
+
+async def observe_index(ctx: Context, *, deadline: float | None) -> dict:
+    """Keep the queue history for the same interval that the disk sampler observes."""
+    started = time.monotonic()
+    stop_at = started + INDEX_OBSERVATION_SECONDS
+    if deadline is not None:
+        stop_at = min(stop_at, deadline)
+    observations = []
+    while True:
+        try:
+            observation = await asyncio.to_thread(exec_json, ctx, INDEX_OBSERVATION, attempts=1)
+        except (CommandFailed, StepFailure, ValueError) as error:
+            observation = {"counts": {"unread": None}, "read_error": str(error)[:300]}
+        now = time.monotonic()
+        observations.append({"at_seconds": round(now - started, 1), **observation})
+        recent_counts = [reading["counts"] for reading in observations[-DRAIN_POLLS:]]
+        if is_drained(recent_counts):
+            state = "drained"
+            break
+        if now >= stop_at:
+            state = "timed_out"
+            break
+        await asyncio.sleep(min(DRAIN_SECONDS, stop_at - now))
+    return {"state": state, "seconds": round(now - started, 1), "polls": len(observations),
+            "budget_seconds": round(max(0.0, stop_at - started), 1),
+            "last_counts": recent_counts[-1], "observations": observations}
 
 
 def write_mailbox(path: Path, count: int) -> dict[str, int | str]:
@@ -113,7 +167,7 @@ async def run_mailbox_import(ctx: Context, plan: HomeImportPlan, volume_gib: int
         else:
             sampler.rows.append(await asyncio.to_thread(sampler.read))
             sampler.label = "indexing"
-            out["index_queues"] = await wait_index(ctx)
+            out["index_queues"] = await observe_index(ctx, deadline=plan.mailbox_deadline)
             sampler.rows.append(await asyncio.to_thread(sampler.read))
             if out["index_queues"]["state"] != "drained":
                 problems.append("the index queues did not drain before the rehearsal deadline")
