@@ -3112,10 +3112,12 @@ class StoreServer:
         from .. import reserved_paths
         from ..governance import policy
 
+        if wait := reserved_paths.identity_projection_wait(self.root):
+            retry = min(wait, IMPORT_IDLE_SECONDS)
+            self._view_retry_at = time.monotonic() + retry
+            return retry
         try:
             with state_paths.resolution_scope(), policy.request_policy_snapshot():
-                if wait := reserved_paths.identity_projection_wait(self.root):
-                    return min(wait, IMPORT_IDLE_SECONDS)
                 return self._views_work()
         except mutation_lock.WaitEnded:
             self._views_owed = True  # the pass that stopped for a request stays views work (`_maintaining`)

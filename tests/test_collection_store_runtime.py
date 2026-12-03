@@ -10,10 +10,11 @@ from contextlib import ExitStack, closing, contextmanager
 import pytest
 from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
 
-from exomem import held_fs, state_paths
+from exomem import held_fs, reserved_paths, state_paths
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import capability, connection, replica, schema, views
+from exomem.collection_store import runtime as store_runtime
 from exomem.collection_store.preview import preview_store
 from exomem.collection_store.runtime import CollectionStoreRuntime
 from exomem.vault_store import resident_catalogue
@@ -93,6 +94,22 @@ def _create(runtime):
     with preview_store(runtime.root, runtime):
         return record_memory(runtime.root, "create", manifest_path=manifest_path(),
                              manifest_text=manifest_text(), why="capture", scaffold=False)
+
+
+def test_queued_view_hint_waits_during_catalogue_warm_and_survives_it(runtime, monkeypatch):
+    server = store_runtime.StoreServer(runtime.root, runtime.manager)
+    monkeypatch.setitem(store_runtime._SERVERS, runtime.root, server)
+    monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: 60.0)
+    path = "Knowledge Base/Records/Example.md"
+    store_runtime.notify_view_change(runtime.root, path)
+    assert server._view_work_due(time.monotonic())
+
+    retry = server._views_tick()
+
+    assert retry > 0 and not server._view_work_due(time.monotonic())
+    monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: 0.0)
+    assert server._view_work_due(time.monotonic() + retry)
+    assert server.take_view_hints() == (((path, None, False),), False)
 
 
 def test_a_cached_handle_cannot_bypass_an_older_reader_ceiling_or_leak_a_borrower(runtime, monkeypatch):

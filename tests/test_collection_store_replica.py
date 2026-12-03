@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
@@ -108,6 +109,9 @@ def test_first_and_successive_publish_are_reopenable_business_snapshots(store):
 
 def test_concurrent_replica_copy_leaves_identity_check_available_during_sql(store, monkeypatch):
     root, writer = store
+    unsafe_tmp = root / kb_dirname() / "scratch"
+    unsafe_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(unsafe_tmp))
     manager = writer_lease.active_manager()
     collection_fill = snapshot._collection_fill
     checked = False
@@ -129,6 +133,7 @@ def test_concurrent_replica_copy_leaves_identity_check_available_during_sql(stor
                     with ThreadPoolExecutor(max_workers=1) as pool:
                         pool.submit(check_identity).result(timeout=5)
                     stage = Path(destination.execute("PRAGMA database_list").fetchone()[2])
+                    assert not stage.is_relative_to(root)
                     assert not stage.with_name(stage.name + "-journal").exists()
                     checked = True
 
@@ -144,6 +149,7 @@ def test_concurrent_replica_copy_leaves_identity_check_available_during_sql(stor
     result = replica.publish_replica_concurrently(root, step=step, deadline=time.monotonic() + 10)
     assert result.status == "published"
     assert checked
+    assert not list(unsafe_tmp.iterdir())
 
 
 def test_concurrent_replica_copy_keeps_a_replacement_workspace_untouched(store):
@@ -164,6 +170,35 @@ def test_concurrent_replica_copy_keeps_a_replacement_workspace_untouched(store):
     assert result.status == "retry_pending"
     assert workspace is not None
     assert list(workspace.iterdir()) == []
+    assert not replica.replica_path(root).exists()
+
+
+def test_replica_sql_never_writes_to_a_replacement_stage_file(store, monkeypatch):
+    root, writer = store
+    replacement = None
+    connect = sqlite3.connect
+
+    def replace_before_sql_open(database, *args, **kwargs):
+        nonlocal replacement
+        if kwargs.get("uri") and replacement is None:
+            for path in replica.replica_path(root).parent.glob(
+                ".exomem-collection-replica-work-*/.exomem-collection-snapshot-*.sqlite"
+            ):
+                path.rename(path.with_suffix(".displaced"))
+                path.touch()
+                replacement = path
+                break
+        return connect(database, *args, **kwargs)
+
+    @contextmanager
+    def step(_patience, _cancelled):
+        yield writer, lambda: True
+
+    monkeypatch.setattr(sqlite3, "connect", replace_before_sql_open)
+    result = replica.publish_replica_concurrently(root, step=step, deadline=time.monotonic() + 10)
+
+    assert result.status == "retry_pending" and result.reason == "COLLECTION_STORE_CUSTODY_UNVERIFIED"
+    assert replacement is not None and replacement.read_bytes() == b""
     assert not replica.replica_path(root).exists()
 
 
@@ -955,11 +990,15 @@ def parent(fs, relative, **kwargs):
     return result
 filesystem_type.parent = parent
 original_snapshot = snapshot.staged_collection_snapshot
+if boundary == 'build':
+    def interrupt_validation(*_args, **_kwargs):
+        os._exit(73)
+    snapshot._validate = interrupt_validation
 @contextmanager
 def staged(*args, **kwargs):
     note('snapshot-enter')
     # Old publication has no operation directory; still die before backup.
-    if boundary != 'ready':
+    if boundary not in {'build', 'ready'}:
         os._exit(73)
     with original_snapshot(*args, **kwargs) as artifact:
         note('snapshot-ready')
@@ -987,7 +1026,7 @@ with connection.open_writer(connection.store_path(root), lease_check=lambda: Tru
     assert child.returncode == 73, child.stderr.decode()
 
 
-@pytest.mark.parametrize("boundary", ["intent", "allocation", "identity", "ready"])
+@pytest.mark.parametrize("boundary", ["intent", "allocation", "identity", "build", "ready"])
 def test_hard_death_before_ready_reclaims_only_recorded_staging(store, boundary):
     root, writer = store
     writer.close()
@@ -997,7 +1036,9 @@ def test_hard_death_before_ready_reclaims_only_recorded_staging(store, boundary)
         assert pending["phase"] == "staging" and "sha256" not in pending
         assert "head_hash" not in pending and "commit_seq" not in pending
         workspace = replica.replica_path(root).parent / pending["workspace_leaf"]
+        build = connection.store_path(root).parent / snapshot.collection_build_name(pending["token"])
         assert workspace.exists() == (boundary != "intent")
+        assert build.exists() == (boundary == "build")
         assert (pending["workspace_identity"] is None) == (boundary in {"intent", "allocation"})
         if boundary == "identity":
             assert not list(workspace.iterdir())
@@ -1006,6 +1047,7 @@ def test_hard_death_before_ready_reclaims_only_recorded_staging(store, boundary)
         result = _recover(root, reopened)
         assert result.status == "retry_pending"
         assert schema.META_PENDING_REPLICA_PUBLICATION not in _metadata(reopened)
+        assert not build.exists()
         assert not list(replica.replica_path(root).parent.glob(".exomem-collection-*"))
         assert _publish(root, reopened).status == "published"
 

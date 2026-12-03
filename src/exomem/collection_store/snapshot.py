@@ -11,11 +11,11 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import held_fs, reserved_paths
+from .. import held_fs, reserved_paths, state_paths
 from . import authority, connection, legacy_originals, schema, tokens
 
 _PREFIX = ".exomem-collection-snapshot-"
@@ -26,6 +26,28 @@ _COMPANIONS = ("-wal", "-shm", "-journal")
 # check. Its cost would otherwise grow with the store. The deadline is compared on every
 # step, and every phase boundary runs the full check.
 _RECHECK_SECONDS = 0.1
+
+
+def stage_name(token: str) -> str:
+    if not isinstance(token, str) or not _TOKEN.fullmatch(token):
+        raise ValueError("invalid snapshot scratch token")
+    return f"{_PREFIX}{token}.sqlite"
+
+
+def collection_build_name(token: str) -> str:
+    return stage_name(token).removesuffix(".sqlite") + ".build.sqlite"
+
+
+def remove_collection_build(vault_root: Path, token: str) -> None:
+    """Retire the external build owned by a recorded replica staging attempt."""
+    directory = state_paths.validate_vault_state_directory(vault_root, state_paths.vault_state_dir(vault_root))
+    with held_fs.acquire(directory).require() as filesystem:
+        with filesystem.parent(".", access="flush").require() as parent:
+            result = filesystem.file(parent, collection_build_name(token), access="mutate")
+            if result.error is None or result.error.code != "MISSING":
+                with result.require() as build:
+                    filesystem.unlink(build).require()
+            filesystem.flush_directory(parent).require()
 
 
 def _file_sha256(descriptor: int, check: Callable[[], None] | None = None) -> str:
@@ -381,7 +403,8 @@ def _staged_copy(
     never COLLECTION_SNAPSHOT_INVALID.
     ``fill`` opens and closes whatever it reads the live store through: a reader for the backup, an attached
     database for the collection copy. This function owns only the scratch database's connection.
-    A collection replica attaches the source read-only and writes its stage without companions.
+    A collection replica attaches the source read-only in a private SQLite workspace.
+    Only the retained output descriptor receives the closed database.
     Publication passes ``cleanup=False`` because its durable intent owns scratch;
     context exit then closes handles and leaves retirement to witnessed recovery.
     """
@@ -405,10 +428,8 @@ def _staged_copy(
             check()
 
     check()
-    if scratch_token is not None and (
-        not isinstance(scratch_token, str) or not _TOKEN.fullmatch(scratch_token)
-    ):
-        raise ValueError("invalid snapshot scratch token")
+    token = scratch_token if scratch_token is not None else secrets.token_hex(16)
+    leaf = stage_name(token)
     if workspace_identity is None:
         directory = Path(directory).resolve(strict=True)
         filesystem_root, parent_relative = directory, "."
@@ -416,25 +437,25 @@ def _staged_copy(
         assert collection_vault is not None
         filesystem_root = collection_vault
         parent_relative = Path(directory).relative_to(filesystem_root).as_posix()
-    path = directory / f"{_PREFIX}{scratch_token or secrets.token_hex(16)}.sqlite"
-    descriptor = reserved_paths.REPLICA_DESCRIPTOR_ID
+    path = directory / leaf
+    owner_descriptor = reserved_paths.REPLICA_DESCRIPTOR_ID
     relative = (
         path.relative_to(collection_vault).as_posix()
         if collection_vault is not None and path.is_relative_to(collection_vault) else None
     )
-    if relative is not None and reserved_paths.classify_logical(relative).descriptor_id != descriptor:
+    if relative is not None and reserved_paths.classify_logical(relative).descriptor_id != owner_descriptor:
         raise ValueError("a vault-local replica stage needs a reserved replica path")
 
     def stage_identity_scope():
         return (nullcontext() if relative is None else
                 reserved_paths._identity_coordination_scope(
-                    collection_vault, descriptor_ids=(descriptor,), deadline=deadline,
+                    collection_vault, descriptor_ids=(owner_descriptor,), deadline=deadline,
                 ))
 
     owned_file = None
     owns_companions = False
     cleanup_digest = None
-    with held_fs.acquire(filesystem_root).require() as filesystem:
+    with ExitStack() as staging, held_fs.acquire(filesystem_root).require() as filesystem:
         with filesystem.parent(parent_relative).require() as parent:
             if workspace_identity is not None and not held_fs._same_file_identity(parent.identity, workspace_identity):
                 raise connection.CollectionStoreError(
@@ -444,7 +465,6 @@ def _staged_copy(
                 check()
                 with reserved_paths._subsystem_authority_scope("collection_store.replica"), stage_identity_scope():
                     # Retain the original inode so an unlinked name cannot reuse it.
-                    # Read access permits SQLite's separate writer on Windows.
                     try:
                         owned_file = filesystem.file(
                             parent, path.name, create=True, exclusive=True
@@ -452,7 +472,7 @@ def _staged_copy(
                         identity = owned_file.identity
                         if relative is not None:
                             reserved_paths._publish_owner_identity_delta(
-                                collection_vault, descriptor, put={relative: identity}, remove={},
+                                collection_vault, owner_descriptor, put={relative: identity}, remove={},
                             )
                     except BaseException:
                         if relative is not None:
@@ -467,12 +487,19 @@ def _staged_copy(
                         )
                     if existing.error.code != "MISSING":
                         raise existing.error
-                owns_companions = True
+                owns_companions = collection_vault is None
                 check()
-                if workspace_identity is not None:
-                    filesystem.validate_directory(parent).require()
+                database_path = path
+                if collection_vault is not None:
+                    # SQLite opens by path. Keep its writes outside the workspace another publisher can retire.
+                    private_root = state_paths.ensure_vault_state_dir(collection_vault).resolve(strict=True)
+                    database_path = private_root / collection_build_name(token)
+                    fd = os.open(database_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                    staging.callback(remove_collection_build, collection_vault, token)
+                    os.close(fd)
                 with closing(sqlite3.connect(
-                    f"{path.as_uri()}?mode=rw" if collection_vault is not None else path, uri=collection_vault is not None,
+                    f"{database_path.as_uri()}?mode=rw" if collection_vault is not None else path,
+                    uri=collection_vault is not None,
                     isolation_level=None, timeout=_BUSY_TIMEOUT_MS / 1000,
                 )) as destination:
                     check()
@@ -489,22 +516,35 @@ def _staged_copy(
                         version = schema.schema_version(destination) if preserve_schema else None
                         metadata = _validate(destination, check, version=version)
                 check()
-                if any(path.with_name(path.name + suffix).exists() for suffix in _COMPANIONS):
+                if any(
+                    candidate.with_name(candidate.name + suffix).exists()
+                    for candidate in {path, database_path} for suffix in _COMPANIONS
+                ):
                     raise connection.CollectionStoreError(
                         "COLLECTION_SNAPSHOT_INVALID", "snapshot requires SQLite companions"
                     )
                 owns_companions = False
                 with filesystem.file(parent, path.name, access="write").require() as file:
                     if file.identity != identity:
+                        if collection_vault is not None:
+                            raise connection.CollectionStoreError(
+                                "COLLECTION_STORE_CUSTODY_UNVERIFIED", "the replica stage file identity changed",
+                            )
                         raise connection.CollectionStoreError(
                             "COLLECTION_SNAPSHOT_INVALID", "snapshot file identity changed"
                         )
                     descriptor = file.descriptor
+                    if collection_vault is not None:
+                        with database_path.open("rb") as source, os.fdopen(os.dup(descriptor), "wb") as target:
+                            while block := source.read(1024 * 1024):
+                                paced_check()
+                                target.write(block)
                     digest = _file_sha256(descriptor, paced_check)
                     size = os.fstat(descriptor).st_size
                     check()
                     os.fsync(descriptor)
                 check()
+                staging.close()
                 cleanup_digest = digest
                 yield SnapshotArtifact(
                     path=path,
@@ -543,7 +583,7 @@ def _staged_copy(
                                         filesystem.unlink(file).require()
                                         if suffix == "" and relative is not None:
                                             reserved_paths._publish_owner_identity_delta(
-                                                collection_vault, descriptor, put={}, remove={relative: identity},
+                                                collection_vault, owner_descriptor, put={}, remove={relative: identity},
                                             )
                                     except BaseException:
                                         if relative is not None:

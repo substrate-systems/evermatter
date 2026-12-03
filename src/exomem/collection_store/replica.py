@@ -384,7 +384,7 @@ class _Publisher:
                 raise ValueError("invalid publication token")
             if value["workspace_leaf"] != f".exomem-collection-replica-work-{value['token']}":
                 raise ValueError("invalid owned workspace")
-            if value["stage_leaf"] != f"{snapshot._PREFIX}{value['token']}.sqlite":
+            if value["stage_leaf"] != snapshot.stage_name(value["token"]):
                 raise ValueError("invalid owned stage")
             for key in ("store_id", "instance_id"):
                 if value[key] != self.identity[key]:
@@ -688,6 +688,7 @@ class _Publisher:
         if self.workspace is None:
             self.open_workspace(pending)
         if pending["phase"] == "staging":
+            snapshot.remove_collection_build(self.root, pending["token"])
             self.clean_workspace(pending, staging=True)
             self.bookkeeping({_PENDING: None})
             return None
@@ -848,6 +849,7 @@ class _Publisher:
         if not isinstance(intent.get("token"), str) or not _TOKEN.fullmatch(intent["token"]) or (
                 intent.get("workspace_leaf") != f".exomem-collection-replica-work-{intent['token']}"):
             return "the abandoned intent names no owned workspace; nothing was removed"
+        snapshot.remove_collection_build(self.root, intent["token"])
         self.workspace_relative = self.relative / intent["workspace_leaf"]
         result = self.filesystem.parent(self.workspace_relative.as_posix(), access="mutate")
         if result.error is not None and result.error.code == "MISSING":
@@ -855,7 +857,7 @@ class _Publisher:
         self.workspace = result.require()
         aside = f".exomem-collection-replica-aside-{intent['token']}"
         names = set(self.filesystem.iter_names(self.workspace))
-        stage = {f"{snapshot._PREFIX}{intent['token']}.sqlite" + suffix for suffix in ("", *snapshot._COMPANIONS)}
+        stage = {snapshot.stage_name(intent["token"]) + suffix for suffix in ("", *snapshot._COMPANIONS)}
         if names - stage - {aside}:
             return "the abandoned workspace holds unknown entries; it was kept"
         if aside in names:
@@ -1010,7 +1012,7 @@ class _Publisher:
             "token": token,
             "workspace_leaf": f".exomem-collection-replica-work-{token}",
             "workspace_identity": None,
-            "stage_leaf": f"{snapshot._PREFIX}{token}.sqlite",
+            "stage_leaf": snapshot.stage_name(token),
             "store_id": self.identity["store_id"],
             "instance_id": self.identity["instance_id"],
             "lease_epoch": self.epoch,

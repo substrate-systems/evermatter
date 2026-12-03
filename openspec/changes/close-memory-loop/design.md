@@ -1840,8 +1840,10 @@ After the outgoing worker exits and promotion rejects its carried inventory,
 pause the new worker's Markdown projection, collection views, and replica
 publication for the inventory flight. End the pause when the flight settles or
 after one minute. Keep SQLite saves and reads available and retain their
-projection work in the existing queues. The serving worker does not wait for
-the pause at activation. Shutdown and handoff keep their projection drains.
+projection work in the existing queues. The view scheduler retains watcher
+hints and checks the pause again on its ordinary idle cadence. The serving
+worker does not wait for the pause at activation. Shutdown and handoff keep
+their projection drains.
 Retry a busy sample as background work.
 
 Include every producer that changes private names in the generation proof. The
@@ -1851,11 +1853,16 @@ Register those identities before releasing their domain, even if a later flush
 fails. Withdraw the warm inventory if creation or validation can leave an
 unregistered name. Concurrent replica staging checks the recorded workspace
 before its first write. It creates and registers the unpublished name under
-its own domain. SQLite builds that private copy without a journal. Concurrent
-copying, validation, hashing, and syncing run outside identity coordination.
+its own domain. SQLite builds the database under the validated external state
+root. The recorded staging attempt owns both copies. The stage receives the closed database in one
+sequential transfer through the checked file descriptor. This keeps SQLite's
+path reopen away from the replaceable vault entry. Remove the external build
+before marking the stage ready, or retire it through the same staging intent
+after an interruption. Concurrent copying, validation, hashing, and syncing
+run outside identity coordination.
 The orderly drain retains its existing exclusion. Publication and retirement
-keep their existing held identity checks. An
-external sidecar keeps its domain lock and held placement checks. It leaves the
+keep their existing held identity checks. An external sidecar keeps its domain
+lock and held placement checks. It leaves the
 KB generation untouched. An identity-changing scope requires an advancing
 guard. An existing all-domain exclusive owner can advance the generation in
 place. A domain-only reader cannot.
