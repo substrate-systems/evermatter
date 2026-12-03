@@ -214,9 +214,9 @@ def test_a_preview_names_the_outcome_of_rows_the_collection_store_keeps(env, mon
         call(root, "manage_memory_file", operation="move", old_path=old, new_path=new)
 
         assert preview["store_rows"] == sealed["store_rows"] == move_file.KEPT
-        rows = call(root, "record_memory", action="query", collection=WORK)["rows"]
+        (moved_row,) = call(root, "record_memory", action="query", collection=WORK, item_key=row["record_id"])["rows"]
         # The write stored the note's ref for the path it was given, so the link follows the note.
-        related = next(row for row in rows if row["title"] == "One").get("related")
+        related = moved_row.get("related")
         moved = call(root, "read_memory", path=new)
         assert related == moved["ref"]
         assert call(root, "read_memory", path=related)["path"] == new
