@@ -182,7 +182,7 @@ The provider SHALL enforce separate staging mutation scopes for imports and prot
 
 The CLI SHALL preserve verified ZIP download for exports it requested. The platform SHALL preserve verified export while a cell remains stopped, with digest evidence independent of the controller.
 
-A cell SHALL decrypt a protected import only when the signed import grant names the recipient of the identity used to decrypt it. Substrate SHALL obtain that recipient from the cell through the gateway, on a path that the controller cannot reach. Substrate SHALL bind the recipient to the current import and independently verified storage binding before releasing it to the owner or signing a grant. Enrolment SHALL keep controller-owned recipients out of owner responses throughout rollout and rollback.
+A cell SHALL decrypt a protected import only when the signed import grant names the recipient of the identity used to decrypt it. Substrate SHALL obtain that recipient from the cell through the gateway, on a path that the controller cannot reach. The gateway SHALL authenticate the recipient response from the independently verified serving Pod and bind it to a fresh challenge. Substrate SHALL accept it only with the current unexpired registration and bind it to the exact open request and independently verified storage. A receipt accepted for that request SHALL survive serving key renewal and restart on the same storage. Enrolment SHALL keep controller-owned recipients out of owner responses throughout rollout and rollback.
 
 #### Scenario: The controller reads a completed export
 
@@ -213,6 +213,11 @@ A cell SHALL decrypt a protected import only when the signed import grant names 
 
 - **WHEN** the protected storage binding changes or the import is cancelled before Substrate records the gateway's reply
 - **THEN** Substrate rejects the recipient and issues no upload authority for that request
+
+#### Scenario: An unverified response reaches the gateway
+
+- **WHEN** a recipient response has no valid signature from the current serving registration or names a different lookup challenge
+- **THEN** the gateway rejects the recipient before the owner can encrypt to it
 
 #### Scenario: An enrolled import reaches an older API replica
 
