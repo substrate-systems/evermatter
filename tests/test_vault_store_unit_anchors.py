@@ -1571,9 +1571,9 @@ def test_stored_lifecycle_primary_authorization_does_not_grow_with_denied_histor
     assert large_checks == small_checks
 
 
-@pytest.mark.parametrize("operation", ["anchor", "observation", "edit", "append", "overwrite"])
+@pytest.mark.parametrize("operation", ["anchor", "observation", "edit", "append", "overwrite", "attach"])
 def test_denied_lifecycle_history_is_scanned_away_from_the_writer(stored, monkeypatch, operation):  # noqa: F811
-    from exomem import access, relation_review
+    from exomem import access, attention, audit, mutation_lock, relation_review
     from exomem.collection_store import edit_back, preview
     from exomem.kbdir import managed_split
     from exomem.vault_store import read
@@ -1583,6 +1583,20 @@ def test_denied_lifecycle_history_is_scanned_away_from_the_writer(stored, monkey
         token = preview._BOUND.set((stored.resolve(), writer, False))
         try:
             _page_with_a_lifecycle_record(stored, writer, related=True)
+            if operation == "attach":
+                # A link that reached a unit before an editor removed it leaves a review item to repair.
+                current = stored_body(stored, LIFECYCLE_PAGE)
+                charted = current.replace(b"- [rule] Check the tide.\n", b"- [rule] Bring the chart. ^chart\n- [rule] Check the tide.\n")
+                assert charted != current
+                write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Post the chart rule.", puts=(
+                    write.PagePut("Knowledge Base/Notes/Harbour.md", b"# Harbour\n\n![[Tide#^chart]]\n"),
+                    write.PagePut(LIFECYCLE_PAGE, charted),
+                )))
+                projector.Projector(stored, run=lambda work: work(writer)).run_pass()
+                write.commit(writer, write.StoreChange(
+                    write.Origin.OUTSIDE_EDITOR, "Remove the chart rule in the editor.",
+                    puts=(write.PagePut(LIFECYCLE_PAGE, current),),
+                ))
             slot = relation_review.load_lifecycle_prepared(stored, LIFECYCLE_PAGE_ID)
             directory = slot.reference.removesuffix("/prepared.json")
             projector.Projector(stored, run=lambda work: work(writer)).run_pass()
@@ -1604,7 +1618,8 @@ def test_denied_lifecycle_history_is_scanned_away_from_the_writer(stored, monkey
 
     def scan(view, relative, admission):
         if relative == directory:
-            scan_threads.append(runtime.on_store_thread(stored))
+            # The census must hold neither the store thread nor the vault's mutation boundary.
+            scan_threads.append(runtime.on_store_thread(stored) or mutation_lock.current_thread_holds_boundary())
             if operation != "anchor":
                 scanning.set()
                 assert resume.wait(10)
@@ -1641,6 +1656,18 @@ def test_denied_lifecycle_history_is_scanned_away_from_the_writer(stored, monkey
                 tool = "manage_memory_file"
                 changed = "The channel is clear."
                 arguments.update(operation="append", content=f"\n{changed}\n")
+            elif operation == "attach":
+                tool = "maintain_memory"
+                changed = "Check the tide. ^chart"
+                with principal.library_scope():
+                    report = attention.attention(stored, categories=[audit.RELATIONSHIP_ORPHAN], record_surfacing=False)
+                    [item] = [item for item in report.items if item.path == LIFECYCLE_PAGE]
+                [target] = [unit for unit in units if unit.content.startswith("Check the tide")]
+                arguments = {
+                    "idempotency_key": "tide-table", "mode": "unit-reference-resolve", "review_ref": item.ref,
+                    "item_version": item.fingerprint, "choice": "attach", "target_unit_ref": target.unit_ref,
+                    "why": "The tide rule owns the chart reference.",
+                }
             else:
                 tool = "manage_memory_file"
                 changed = "Read about the dock in"
@@ -1769,6 +1796,62 @@ def test_anchor_rechecks_expiry_inside_publication(served, writer, monkeypatch):
     assert unit_anchors.run(writer, request, prepared) is None
     assert stored_body(served, LIFECYCLE_PAGE) == before
     assert unit_anchors.lookup(served, unit.unit_ref) is None
+
+
+def _prepared_first_anchor(served, writer, monkeypatch):  # noqa: F811
+    """Queue the page's first unanchored unit and prepare its anchor, as the detached reader does."""
+    from exomem.collection_store import edit_back
+
+    _page_with_a_lifecycle_record(served, writer, related=True)
+    projector.Projector(served, run=lambda work: work(writer)).run_pass()
+    with principal.library_scope():
+        units = [unit for unit in semantic_index.selected_parent_index_state(
+            served, LIFECYCLE_PAGE).document.units if unit.anchor is None]
+    who = principal.owner_principal()
+    inbox = unit_anchors.AnchorInbox()
+    inbox.offer((unit_anchors.AnchorRequest(units[0].unit_ref, who, time.time(), None),))
+    assert unit_anchors.persist(inbox, writer)
+    monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0)
+    (request,) = unit_anchors.pending(writer.connection, time.time())
+    prepared = unit_anchors.prepare(served, request, who, time.time())
+    assert isinstance(prepared, unit_anchors.PreparedAnchor)
+    return units, who, request, prepared
+
+
+def test_an_anchor_does_not_advance_history_while_another_page_holds_its_page_id(served, writer, monkeypatch):  # noqa: F811
+    """Defect: a copy of the page took its page ID after the anchor writer read the page, and the anchor
+    still carried the page's lifecycle history forward under an ID that two pages held."""
+    units, _, request, prepared = _prepared_first_anchor(served, writer, monkeypatch)
+    slot = relation_review.load_lifecycle_prepared(served, LIFECYCLE_PAGE_ID)
+    page_before, slot_before = stored_body(served, LIFECYCLE_PAGE), stored_body(served, slot.reference)
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "Copy the page in the editor.",
+        puts=(write.PagePut("Knowledge Base/Notes/Insights/Tide copy.md", page_before),),
+    ))
+
+    assert unit_anchors.run(writer, request, prepared) is None
+
+    assert stored_body(served, LIFECYCLE_PAGE) == page_before
+    assert stored_body(served, slot.reference) == slot_before
+    assert unit_anchors.lookup(served, units[0].unit_ref) is None
+    assert rows(served, "SELECT attempts FROM store_unit_anchor_requests WHERE unit_ref = ?", request.unit_ref) == [(1,)]
+
+
+def test_an_anchor_prepares_again_when_the_saver_queues_another_unit_of_the_page(served, writer, monkeypatch):  # noqa: F811
+    """Defect: publication used the sibling requests it read at preparation, so a unit queued in between
+    lost its address when the published anchors changed the page, and never got its anchor."""
+    units, who, request, prepared = _prepared_first_anchor(served, writer, monkeypatch)
+    page_before = stored_body(served, LIFECYCLE_PAGE)
+    inbox = unit_anchors.AnchorInbox()
+    inbox.offer((unit_anchors.AnchorRequest(units[1].unit_ref, who, time.time(), None),))
+    assert unit_anchors.persist(inbox, writer)
+
+    assert unit_anchors.run(writer, request, prepared) is None
+    assert stored_body(served, LIFECYCLE_PAGE) == page_before
+    for due in unit_anchors.pending(writer.connection, time.time()):
+        unit_anchors.run(writer, due, unit_anchors.prepare(served, due, who, time.time()))
+
+    assert all(unit_anchors.lookup(served, unit.unit_ref) for unit in units[:2])
 
 
 @pytest.mark.parametrize("publication_check", [1, 2], ids=["entry", "completion"])
