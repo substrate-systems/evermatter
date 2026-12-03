@@ -271,13 +271,14 @@ def launcher_or_active(which, args):
         # The supervisor's rule runs as shipped; only its floor shrinks, so that a wait test takes seconds.
         floor = f"import exomem.service_manager as m; m.COLD_START_FLOOR_SECONDS = {float(CONFIG['cold_start_floor'])}; "
         os.execv(sys.executable, [sys.executable, "-c", floor + args[1], *args[2:]])
-    if which == "active" and args[:3] == ["-m", "exomem", "backup"]:
+    if which == "active" and args[:4] == ["-I", "-m", "exomem", "backup"]:
+        action = args[4]
         trace(
-            f"backup {args[3]} vault={os.environ.get('EXOMEM_VAULT_PATH')} "
+            f"backup {action} vault={os.environ.get('EXOMEM_VAULT_PATH')} "
             f"state={os.environ.get('EXOMEM_STATE_ROOT')} config={os.environ.get('EXOMEM_VAULT_BACKUP_CONFIG')}"
         )
-        trace(f"backup cwd {args[3]} {os.getcwd()}")
-        if args[3] == "run":
+        trace(f"backup cwd {action} {os.getcwd()}")
+        if action == "run":
             return CONFIG.get("backup_run_status", 0)
         finished = "2020-01-01T00:00:00+00:00" if CONFIG.get("backup_is_stale") else (
             datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"))

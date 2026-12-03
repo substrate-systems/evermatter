@@ -277,7 +277,8 @@ unattended_backup_command() (
     exomem_export_setting EXOMEM_VAULT_PATH "$VAULT"
     exomem_export_setting EXOMEM_STATE_ROOT "$MANAGED_STATE_ROOT"
     exomem_export_setting EXOMEM_VAULT_BACKUP_CONFIG "$config"
-    "$ACTIVE_PYTHON" -m exomem backup "$@" --json
+    # The caller directory is for backup data paths. Import the worker's installed package.
+    "$ACTIVE_PYTHON" -I -m exomem backup "$@" --json
 )
 
 # D4: use the active worker's interpreter and the unit's vault and state settings.
@@ -294,10 +295,10 @@ unattended_backup() {
         "the vault backup is not configured: EXOMEM_VAULT_BACKUP_CONFIG is empty in both environments"
     started="$(date +%s)"
     unattended_backup_command "$config" "$directory" run >/dev/null \
-        || unattended_die unchanged "run $ACTIVE_PYTHON -m exomem backup status, fix what it names, then run again" \
+        || unattended_die unchanged "run $ACTIVE_PYTHON -I -m exomem backup status, fix what it names, then run again" \
             "the backup run under the active worker's interpreter failed"
     result="$(unattended_backup_command "$config" "$directory" status)" \
-        || unattended_die unchanged "run $ACTIVE_PYTHON -m exomem backup status and fix what it names" \
+        || unattended_die unchanged "run $ACTIVE_PYTHON -I -m exomem backup status and fix what it names" \
             "the backup status could not be read under the active worker's interpreter"
     json_get "$result" '
 import datetime
@@ -307,7 +308,7 @@ if ok:
     done = datetime.datetime.fromisoformat(str(last.get("last_success")).replace("Z", "+00:00")).timestamp()
     ok = done >= float(sys.argv[1]) - 2
 sys.exit(0 if ok else 1)' "$started" 2>/dev/null \
-        || unattended_die unchanged "run $ACTIVE_PYTHON -m exomem backup status and fix what it names" \
+        || unattended_die unchanged "run $ACTIVE_PYTHON -I -m exomem backup status and fix what it names" \
             "the backup is stale or has findings: no complete backup at or after this run's start, or the status lists findings"
 }
 

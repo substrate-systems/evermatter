@@ -111,7 +111,7 @@ Rejected: a new `pause` control command. It would save only that late call that 
 
 ### D4. Backup check
 
-The run uses the unit's vault and state paths. It takes `EXOMEM_VAULT_BACKUP_CONFIG` from the unit's `service.env` when set. Otherwise it uses the invoking shell's backup configuration and resolves its relative paths from the invoking directory. The active worker's interpreter runs both checks:
+The run uses the unit's vault and state paths. It takes `EXOMEM_VAULT_BACKUP_CONFIG` from the unit's `service.env` when set. Otherwise it uses the invoking shell's backup configuration and resolves its relative paths from the invoking directory. The active worker's interpreter runs both checks in isolated mode (`-I`):
 
 1. `backup run --json` succeeds.
 2. `backup status --json` shows a last backup at or after the run's start, with no findings.
