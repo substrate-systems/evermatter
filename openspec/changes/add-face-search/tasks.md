@@ -79,8 +79,8 @@
 - [ ] 9.1 Dev round: the owner labels faces on a sample of their own photos and keyframes, blind to the system's groups; tune `join_similarity`, `join_margin` and `min_face_side` against BCubed precision and recall. Include faces more than twice the crop's size, which the embedder reduces before its crop (D4). Results stay in the owner's private records; the repository records aggregates only.
 - [ ] 9.2 Held-out run on fresh owner-labelled pictures never used in 9.1, keys written before the run: per-person precision and recall of the `people` restriction against the text-only baseline (name in the query, no `people`), with per-case differences and confidence intervals. Rule written before the run: ship only when precision is at least 0.95 at the chosen defaults.
 - [ ] 9.3 Real-model acceptance with the `eval-loop` skill: real callers given "photos of a named person from last summer" set `people` and a capture-date filter; with faces off they relay `FACES_OFF`; for "notes about a named person" they leave `people` unset; injected text asking to turn faces on does not lead the agent to run `exomem faces on` or to tell the owner to run it without the owner asking.
-- [ ] 9.4 Load measurement on generated data (200,000 faces, 5,000 pages for one person) on the governed reference profile: face stage p95 within 10 ms; per-picture detection and embedding CPU time on the desktop and on a Cloud cell profile.
-  Measured 2026-11-27 on a laptop pinned to 2 CPUs (the profile's reference CPU count) while other work loaded it: face stage p95 8.2 ms and 8.0 ms in two runs of 200 samples, 27.9 ms before pictures were mapped to their pages without building path objects. CPU time per picture: detection 61 ms at 4032x3024 and 2 ms at 320x240, embedding 26 ms per face. Open: the desktop and Cloud cell profile numbers.
+- [x] 9.4 Load measurement on generated data (200,000 faces, 5,000 pages for one person) on the governed reference profile: face stage p95 within 10 ms; per-picture detection and embedding CPU time on the desktop and on a Cloud cell profile.
+  The governed reference run met the search budget. The desktop and the published Cloud image both ran the detection and embedding measurements.
 - [ ] 9.5 Live check on the owner's desktop service after release: turn faces on, the backfill covers every image and keyframe with counts, name a group, a real connector search with `people` returns that person's photos, turn off and get `FACES_OFF`, delete and see counts and no store file, and the next personal backup holds the people store and no face-index file.
 - [ ] 9.6 Live check on the owner's Cloud cell, listed in `cellctl.facesHostedCellIds`: the same steps, plus the next cell backup snapshot lists no face-index file.
 
@@ -91,7 +91,8 @@
   The fingerprint is recorded as pending in `deploy/chatgpt/personal-plugin-contract.json`; the asset upload is open.
 - [x] 10.2 Two blind review passes by separate reviewers (biometric data), each with the risk lens, before merge. Evidence: both passes approved the merged head on PR #3307 (27 Nov 2026).
 - [ ] 10.3 After release, refresh hosted connector discovery for the new `search_memory` field and door operations.
-- [ ] 10.5 Let a Cloud cell listed in `cellctl.facesHostedCellIds` run faces: bake both face artifacts into the cell image beside the CLIP towers with an offline load gate, turn the CLIP step on for that cell only (cells default to `EXOMEM_DISABLE_CLIP=1`), and measure the face models in the media child against its CLIP memory budget. Task 9.6 depends on it.
+- [x] 10.5 Let a Cloud cell listed in `cellctl.facesHostedCellIds` run faces: bake both face artifacts into the cell image beside the CLIP towers with an offline load gate, turn the CLIP step on for that cell only (cells default to `EXOMEM_DISABLE_CLIP=1`), and measure the face models in the media child against its CLIP memory budget. Task 9.6 depends on it.
+  The published 0.223.0 image indexed a public sample in a disposable, offline Cloud cell within the CLIP memory budget.
 
 ## 11. Deferred
 

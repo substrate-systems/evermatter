@@ -11,4 +11,4 @@
 
 ## 3. Release acceptance
 
-- [ ] 3.1 Verify the published package records file-declared dates through recovery and returns them through date search on a disposable vault.
+- [x] 3.1 Verify the published package records file-declared dates through recovery and returns them through date search on a disposable vault.
