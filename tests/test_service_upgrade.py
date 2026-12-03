@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from exomem import managed_runtime
 from exomem.install_info import DISTRIBUTION_NAMES
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="managed service operator is Linux-only")
@@ -190,6 +191,20 @@ def test_status_uses_private_control_socket(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["phase"] == "unavailable"
     assert requests == [{"command": "status"}]
+
+
+def test_bound_launcher_receipt_blocks_mutation_but_leaves_status_available(tmp_path: Path) -> None:
+    requests, thread = _control(tmp_path, count=1)
+    (tmp_path / "managed" / managed_runtime.LAUNCHER_REFRESH_RECEIPT).write_text("{}", encoding="utf-8")
+
+    for args in (("--package-version", "0.2.0"), ("--resume",)):
+        refused = _operator(tmp_path, *args)
+        assert refused.returncode != 0 and "--refresh-launcher --resume-stopped-transition" in refused.stderr
+    assert _operator(tmp_path, "--status").returncode == 0
+    thread.join(3)
+
+    assert requests == [{"command": "status"}]
+    assert not (tmp_path / "releases").exists()
 
 
 def test_legacy_supervisor_requires_refresh_for_a_worker_that_reserves_stops(tmp_path: Path) -> None:

@@ -9259,6 +9259,7 @@ class LexicalStore:
         never interleave with a concurrent atomic publish.
         """
         from . import freshness as freshness_module
+        from . import managed_stop
 
         current = freshness_module.recall_checkpoint(self.vault_root, scope)
         if current != checkpoint:
@@ -9266,11 +9267,11 @@ class LexicalStore:
             # Restart from the exact newer state rather than stamping old rows
             # with the newer checkpoint (or blessing the stale one).
             return self._reconcile_live(conn, scope, tuple(current.triple), current, repair)
+        if managed_stop.worker_directory() is not None and not self._schema_is_current(conn):
+            # Inspect the old schema before setup can replace any of its tables.
+            return repair and self._rebuild_with_work_permit(conn, setup=True)
         if not self._ensure_schema(conn):
-            if not repair:
-                return False
-            self._rebuild(conn)
-            return True
+            return repair and self._rebuild_with_work_permit(conn)
         if self._stored_count_max(conn, scope) != (freshness[0], freshness[1]):
             if self._try_apply_complete_recall_delta(conn, scope, checkpoint):
                 return True
@@ -9301,9 +9302,8 @@ class LexicalStore:
         # replaced with a preserved mtime; rebuild so FTS content cannot be
         # blessed stale.
         if self._walk_matches_rows(conn, scope):
-            self._rebuild(conn)
-        else:
-            self._heal_delta(conn)
+            return self._rebuild_with_work_permit(conn)
+        self._heal_delta(conn)
         return True
 
     def _try_apply_complete_recall_delta(
@@ -9440,6 +9440,19 @@ class LexicalStore:
         col = "in_vault" if scope == "vault" else "in_kb"
         stored = set(conn.execute(f"SELECT path, mtime_ns FROM pages WHERE {col} = 1").fetchall())
         return walked == stored
+
+    def _rebuild_with_work_permit(self, conn: sqlite3.Connection, *, setup: bool = False) -> bool:
+        """Fence the legacy reader's full rebuild before its first schema change."""
+        from . import managed_stop
+
+        permit = managed_stop.claim_work()
+        if permit is None:
+            return False
+        with contextlib.closing(permit):
+            if setup:
+                self._ensure_schema(conn)
+            self._rebuild(conn)
+        return True
 
     def _rebuild(self, conn: sqlite3.Connection) -> None:
         """Wipe and repopulate pages+fts+tri from the markdown walks — the
@@ -10718,15 +10731,26 @@ class LexicalStore:
         barrier is acquired ONCE here and handed to `_ensure_synced` via
         `barrier_held=True`, so the non-reentrant barrier is never re-acquired. A
         contended barrier declines this reconcile; the next reconcile retries.
+        The managed stop permit covers setup and both scopes, which can rebuild
+        or invalidate the sidecar's current proof.
         Returns whether the pass ran to its end, which a caller that needs the result
         (the duplicate lookup) must know and a declined or failed pass does not give.
         """
-        if self._failed:
+        if self._failed or not _catalog_usable():
             return False
+        from . import managed_stop
         from .vault import VaultLockError
 
+        permit = managed_stop.claim_work()
+        if permit is None:
+            if not _file_repair_is_moot(self.vault_root):
+                # The dispatcher records the fallback before dispatch. A withdrawn
+                # stop leaves this claim for the serving worker's recovery loop.
+                _schedule_repair(self.vault_root)
+            return False
+
         try:
-            with self._publication_lock():
+            with contextlib.closing(permit), self._publication_lock():
                 self._ensure_fresh_locked()
         except VaultLockError as e:
             log.info("lexical ensure_fresh deferred (%s); live sidecar preserved", e)

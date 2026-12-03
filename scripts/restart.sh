@@ -58,6 +58,10 @@ if [[ "$(uname -s)" == Linux ]]; then
             "$RUNTIME_DIR" "$SERVICE_ID" "$UNIT_FILE" "$SERVICE_PY"
         STOP_INTENT="$("$SERVICE_PY" -I "$EXOMEM_MANAGED_STOP_TOOL" status "$RUNTIME_DIR")"
         TRANSITION_RECEIPT="$(exomem_transition_receipt_path "$SERVICE_ID")"
+        if ! exomem_assert_no_launcher_recovery "$SERVICE_PY" "$RUNTIME_DIR"; then
+            echo "The launcher refresh needs recovery. Run scripts/upgrade.sh --refresh-launcher --resume-stopped-transition before restarting." >&2
+            exit 1
+        fi
         if [[ "$STOP_INTENT" != null || -e "$RUNTIME_DIR/transition.json" || -L "$RUNTIME_DIR/transition.json" \
             || -e "$TRANSITION_RECEIPT" || -L "$TRANSITION_RECEIPT" ]]; then
             echo "A managed transition needs recovery. Check managed status and finish recovery before restarting." >&2

@@ -17,12 +17,22 @@ from typing import Any
 DEFAULT_UNIT_NAME = "exomem.service"
 #: The report of the latest unattended install. `scripts/upgrade.sh` writes the file by this name; keep them in step.
 UNATTENDED_REPORT = "unattended-install.json"
+LAUNCHER_REFRESH_RECEIPT = "launcher-refresh.json"
 _MAX_REPORT_BYTES = 64 * 1024
 
 
 def default_unit_path() -> Path:
     config = os.environ.get("XDG_CONFIG_HOME", "").strip()
     return (Path(config) if config else Path.home() / ".config") / "systemd" / "user" / DEFAULT_UNIT_NAME
+
+
+def launcher_recovery_required(runtime: Path) -> bool:
+    """Treat every entry at the bound recovery path as held, including invalid records."""
+    try:
+        (runtime / LAUNCHER_REFRESH_RECEIPT).lstat()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def runtime_dir(unit: Path | None = None) -> Path | None:

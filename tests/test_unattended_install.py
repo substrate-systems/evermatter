@@ -282,15 +282,22 @@ def launcher_or_active(which, args):
         if action == "verify-unit-runtime":
             return 0
         if action == "verify-unit-binding":
-            trace("verify managed vault binding")
-            return 2 if CONFIG.get("loaded_environment_changed") else 0
+            trace("verify held cleanup binding" if "--held-cleanup" in values else "verify managed vault binding")
+            changed = CONFIG.get("loaded_environment_changed") or (
+                state["starts"] and CONFIG.get("replacement_environment_changed")
+            )
+            return 2 if changed else 0
         if action == "prepare-unit":
-            _, unit, binding, fd, _, group, _ = values
+            _, unit, binding, fd, worker_pid, group, _, *flags = values
             os.fstat(int(fd))
-            attempt = "a" * 32
+            exact = "--exact-worker" in flags
+            if exact and CONFIG.get("cleanup_preparation_fails"):
+                return 2
+            attempt = ("b" if exact else "a") * 32
             record.write_text(json.dumps({
                 "unit": unit, "binding": binding, "attempt": attempt, "phase": "prepared",
                 "control_group": group, "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                "exact_worker": exact, "worker": {"pid": int(worker_pid)},
             }))
             print(attempt)
             return 0
@@ -301,8 +308,12 @@ def launcher_or_active(which, args):
         if action == "arm-unit":
             record.write_text(json.dumps({**intent, "phase": "dispatch-possible"}))
         elif action == "dispatch-unit":
+            if "--observe-only" in flags:
+                if serving(state) and intent["exact_worker"] and CONFIG.get("cleanup_worker_exited"):
+                    return 4
+                return 3 if serving(state) else 0
             trace("protected stop dispatch")
-            if CONFIG.get("stop_job_reply_lost"):
+            if CONFIG.get("stop_job_reply_lost") or (intent["exact_worker"] and CONFIG.get("cleanup_reply_lost")):
                 return 2
             if CONFIG.get("stop_job_conflict"):
                 if not flags:
@@ -336,6 +347,8 @@ def launcher_or_active(which, args):
             warming = time.time() < state.get("started_at", 0) + CONFIG.get("ready_delay", 0)
             if state["starts"] and (CONFIG.get("never_ready") or warming):
                 status["phase"] = "starting"
+            if CONFIG.get("cleanup_held") and (Path(args[args.index("--runtime-dir") + 1]) / "stop-intent.json").exists():
+                status.update(phase="cleanup-held", worker_pid=0)
             if state["refreshed"] and not CONFIG.get("blocker_survives_refresh"):
                 status["upgrade_blocker"] = None
             print(json.dumps(status))
@@ -456,8 +469,12 @@ class World:
         assert report is not None, "the run left no report"
         return report
 
+    @property
+    def receipt_path(self) -> Path:
+        return self.runtime / managed_runtime.LAUNCHER_REFRESH_RECEIPT
+
     def receipt(self) -> dict | None:
-        path = self.receipts / "exomem.json"
+        path = self.receipt_path
         return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
     def stopped(self) -> bool:
@@ -1169,7 +1186,7 @@ def test_a_start_that_never_becomes_ready_leaves_the_unit_stopped_and_resumes_on
     run retries by itself, or the resume cannot continue from the recorded stop."""
     require_posix_executable_scripts()
     world = _world(tmp_path)
-    world.set(never_ready=True)
+    world.set(never_ready=True, protected_stop=True)
     failed = world.run("--unattended")
 
     assert failed.returncode != 0
@@ -1193,6 +1210,124 @@ def test_a_start_that_never_becomes_ready_leaves_the_unit_stopped_and_resumes_on
     assert world.receipt() is None
     assert world.lines("uv pip install") == install_calls
     assert world.lines("managed operator") == [], "the resume finishes the refresh; the next install stages"
+
+
+def test_failed_authentication_proof_drains_the_exact_replacement(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(protected_stop=True, mcp_code=200)
+
+    refused = world.run("--refresh-launcher")
+
+    assert refused.returncode != 0 and "unauthenticated /mcp" in refused.stderr
+    assert world.stopped() and world.receipt()["phase"] == "failed"
+    assert world.report()["unit_state"] == "stopped" and RESUME_COMMAND in world.report()["next_step"]
+    assert len(world.lines("protected stop dispatch")) == 2
+    assert world.lines("systemctl --user stop") == [] and world.lines("systemctl --user kill") == []
+
+
+@pytest.mark.parametrize(
+    ("failure", "unit_state"),
+    [("cleanup_preparation_fails", "serving"), ("replacement_environment_changed", "unknown")],
+)
+def test_unproved_cleanup_preserves_the_replacement_and_requires_explicit_resume(
+    tmp_path: Path, failure: str, unit_state: str,
+) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(protected_stop=True, mcp_code=200, **{failure: True})
+
+    refused = world.run("--refresh-launcher")
+
+    assert refused.returncode != 0 and world.state()["service"]["state"] == "active"
+    assert world.receipt()["phase"] == "starting"
+    assert world.report()["unit_state"] == unit_state and RESUME_COMMAND in world.report()["next_step"]
+    assert len(world.lines("protected stop dispatch")) == 1
+    assert world.lines("systemctl --user stop") == [] and world.lines("systemctl --user kill") == []
+    world.set(mcp_code=401, **{failure: False})
+
+    resumed = world.run("--refresh-launcher", "--resume-stopped-transition")
+
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert not world.stopped() and world.state()["starts"] == 1 and world.receipt() is None
+
+
+def test_cleanup_with_a_lost_reply_keeps_exact_authority_for_resume(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(protected_stop=True, mcp_code=200, cleanup_reply_lost=True)
+
+    refused = world.run("--refresh-launcher")
+
+    assert refused.returncode != 0 and not world.stopped()
+    assert world.report()["unit_state"] == "unknown" and RESUME_COMMAND in world.report()["next_step"]
+    intent_path = world.runtime / "stop-intent.json"
+    assert json.loads(intent_path.read_text(encoding="utf-8"))["exact_worker"] is True
+    assert len(world.lines("protected stop dispatch")) == 2 and world.lines("systemctl --user stop") == []
+    world.set(mcp_code=401, cleanup_reply_lost=False)
+    install_calls = world.lines("uv pip install")
+
+    resumed = world.run("--refresh-launcher", "--resume-stopped-transition")
+
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert not world.stopped() and world.state()["starts"] == 2 and world.receipt() is None
+    assert not intent_path.exists() and world.lines("uv pip install") == install_calls
+
+
+def test_cleanup_retires_only_after_a_different_same_boot_worker_is_verified(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(protected_stop=True, mcp_code=200, cleanup_reply_lost=True)
+    assert world.run("--refresh-launcher").returncode != 0
+    intent_path = world.runtime / "stop-intent.json"
+    intent = intent_path.read_bytes()
+    receipt = world.receipt()
+    supervisor = world.state()["service"]["pid"]
+    world.set(status={**world.config["status"], "worker_pid": world.config["status"]["worker_pid"] + 1})
+    install_calls = world.lines("uv pip install")
+    resume = ("--refresh-launcher", "--resume-stopped-transition", "--package-version", "0.219.0")
+
+    # A different status PID alone does not establish exit of the recorded generation.
+    assert world.run(*resume).returncode != 0
+    assert intent_path.read_bytes() == intent and world.receipt() == receipt
+    world.set(cleanup_worker_exited=True)
+    assert world.run(*resume).returncode != 0  # The replacement still fails the authentication check.
+    assert intent_path.read_bytes() == intent and world.receipt() == receipt
+
+    world.set(mcp_code=401)
+    resumed = world.run(*resume)
+
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert not intent_path.exists() and world.receipt() is None
+    assert world.state()["service"]["pid"] == supervisor and world.state()["starts"] == 1
+    assert len(world.lines("protected stop dispatch")) == 2 and world.lines("systemctl --user stop") == []
+    assert world.lines("uv pip install") == install_calls
+    assert "--package-version 0.219.0" in world.lines("managed operator")[0]
+
+
+def test_resume_releases_obsolete_cleanup_with_no_admitted_worker(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(protected_stop=True, mcp_code=200, cleanup_reply_lost=True)
+    assert world.run("--refresh-launcher").returncode != 0
+    intent_path = world.runtime / "stop-intent.json"
+    assert intent_path.exists()
+    supervisor = world.state()["service"]["pid"]
+    world.set(cleanup_worker_exited=True, cleanup_held=True, mcp_code=401, replacement_environment_changed=True)
+    resume = ("--refresh-launcher", "--resume-stopped-transition", "--package-version", "0.219.0")
+
+    assert world.run(*resume).returncode != 0
+    assert intent_path.exists() and world.receipt()["phase"] == "starting"
+
+    world.set(replacement_environment_changed=False)
+    resumed = world.run(*resume)
+
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert len(world.lines("verify held cleanup binding")) == 2
+    assert not intent_path.exists() and world.receipt() is None
+    assert world.state()["service"]["pid"] == supervisor and world.state()["starts"] == 1
+    assert len(world.lines("protected stop dispatch")) == 2 and world.lines("systemctl --user stop") == []
+    assert "--package-version 0.219.0" in world.lines("managed operator")[0]
 
 
 def test_the_start_waits_as_long_as_the_supervisor_gives_a_cold_start(tmp_path: Path) -> None:
@@ -1235,7 +1370,7 @@ def test_a_second_unattended_run_after_a_stop_refuses_and_keeps_the_stopped_repo
     that cannot work."""
     require_posix_executable_scripts()
     world = _world(tmp_path)
-    world.set(never_ready=True)
+    world.set(never_ready=True, protected_stop=True)
     assert world.run("--unattended").returncode != 0
     stopped_report = world.report()
     assert stopped_report["unit_state"] == "stopped" and RESUME_COMMAND in stopped_report["next_step"]
@@ -1323,7 +1458,7 @@ def _record_reboot(world: World) -> tuple[Path, dict]:
         assert intent["attempt"] == receipt["stop_attempt"] and intent["boot"] == receipt["captured_boot"]
         intent_path.write_text(json.dumps({**intent, "boot": previous_boot}), encoding="utf-8")
     receipt = {**receipt, "captured_boot": previous_boot}
-    (world.receipts / "exomem.json").write_text(json.dumps(receipt), encoding="utf-8")
+    world.receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
     return intent_path, receipt
 
 
@@ -1478,7 +1613,15 @@ def test_resume_starts_a_proven_install_without_the_index(tmp_path: Path) -> Non
     assert world.run("--refresh-launcher").returncode != 0
     receipt = world.receipt()
     assert world.stopped() and receipt["phase"] == "installed"
+    assert not (world.runtime / "stop-intent.json").exists()
     install_calls = world.lines("uv pip install")
+    alternate_receipt_root = {"EXOMEM_TRANSITION_RECEIPT_ROOT": str(tmp_path / "different-receipts")}
+    restart = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "restart.sh")],
+        env={**world.env, **alternate_receipt_root}, capture_output=True, text=True, check=False,
+    )
+    assert restart.returncode != 0 and "launcher refresh needs recovery" in restart.stderr
+    assert world.lines("systemctl --user restart") == []
     world.set(kill_before_receipt_phase=None, install_fails=True)
     launcher_module = Path(world.config["trees"]["launcher"]) / "exomem" / "service_manager.py"
     original = launcher_module.read_bytes()
@@ -1490,7 +1633,7 @@ def test_resume_starts_a_proven_install_without_the_index(tmp_path: Path) -> Non
     assert world.receipt() == receipt and world.stopped() and world.state()["starts"] == 0
 
     launcher_module.write_bytes(original)
-    resumed = world.run(*resume)
+    resumed = world.run(*resume, env=alternate_receipt_root)
 
     assert resumed.returncode == 0, resumed.stderr + resumed.stdout
     assert world.receipt() is None and world.report()["refreshed"] is True

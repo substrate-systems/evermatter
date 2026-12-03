@@ -135,6 +135,12 @@ The managed operator SHALL verify support before a protected stop. A handoff or 
 - **AND** a replacement within the bound unit honours the reservation until the stop is proved or withdrawn
 - **AND** other managed unit changes wait for the stop to settle, including after launcher death
 
+#### Scenario: The replacement uses the serving placement
+
+- **WHEN** a managed handoff has a proved serving vault and state directory
+- **THEN** the supervisor verifies the replacement's placement before it stops the serving worker
+- **AND** explicit resume preserves that placement
+
 #### Scenario: An installed launcher is interrupted during startup
 
 - **WHEN** an explicit resume finds a verified forward-install receipt
@@ -148,9 +154,9 @@ The managed operator SHALL verify support before a protected stop. A handoff or 
 - **WHEN** the target serves the same vault from the canonical store
 - **THEN** the retired file catalogue issues no repair and does not block the protected stop
 
-### Requirement: A failed launcher refresh stops and reports
+### Requirement: A failed launcher refresh retains recovery and reports
 
-A launcher refresh SHALL record a transition receipt before the stop. A failed launcher install SHALL reinstall the previous launcher version from the local cache without network access. A failed start or verification SHALL leave the unit stopped and SHALL NOT start an older worker. Each outcome that needs the operator SHALL write an owner-only report, fail the transient unit until the next run and appear in doctor. No transition SHALL resume automatically.
+A launcher refresh SHALL keep its transition receipt in the installed unit's runtime until verification or explicit recovery completes. A failed launcher install SHALL reinstall the previous launcher version from the local cache without network access. Cleanup SHALL stop only a proved replacement with a protected stop. Each outcome that needs the operator SHALL write an owner-only report, fail the transient unit until the next run and appear in doctor. Recovery SHALL require an explicit resume.
 
 #### Scenario: The launcher install fails
 
@@ -161,14 +167,15 @@ A launcher refresh SHALL record a transition receipt before the stop. A failed l
 #### Scenario: The restart does not verify
 
 - **WHEN** the unit fails to start or to verify after the maintenance
-- **THEN** the unit stays stopped, no older worker starts, and the report names the journal unit and the next step
-- **AND** that next step is the explicit resume of the refresh with the run's own options
+- **THEN** the run proves the unit is stopped or uses protected cleanup on the exact replacement
+- **AND** the report records the observed unit state and names the journal unit and the explicit resume
+- **AND** if proof is incomplete, the replacement stays under the existing unit and the receipt remains active
 
-#### Scenario: A later run meets a refresh that left the unit stopped
+#### Scenario: Another operator meets an unfinished launcher refresh
 
-- **WHEN** an unattended or refresh run starts while the receipt of an earlier refresh exists and the unit is stopped
-- **THEN** it refuses before any other check and names the explicit resume of the refresh
-- **AND** the earlier report still shows the unit stopped, so doctor keeps failing
+- **WHEN** an install, restart, handoff, or fresh refresh finds an earlier launcher receipt in the runtime
+- **THEN** it holds the requested change and names the explicit resume of the refresh
+- **AND** this applies even when the caller uses a different external state root
 
 #### Scenario: The caller ends during the install
 
@@ -180,13 +187,23 @@ A launcher refresh SHALL record a transition receipt before the stop. A failed l
 
 - **WHEN** SIGTERM or SIGINT ends the run while one of its commands is in flight
 - **THEN** the run writes a failed report that names the step it reached, whatever status that command exits with
-- **AND** past the stop, the unit stays stopped and the report names the explicit resume of the refresh
+- **AND** past the stop, the bound receipt and the report identify the explicit resume of the refresh
 
 #### Scenario: A step fails after the handoff
 
 - **WHEN** the target handoff completes and a later step of the run fails
 - **THEN** the report shows that the new release serves and names that step
 - **AND** doctor does not describe the run as one that left the serving release unchanged
+
+### Requirement: Exact cleanup keeps its worker binding
+
+When a same-boot exact cleanup can still dispatch, the supervisor SHALL hold worker admission. Explicit resume SHALL prove that the recorded worker generation has exited, the loaded binding still matches, and no stop job remains before retiring an obsolete exact cleanup. The forward-install receipt SHALL survive retirement. A held supervisor SHALL resume worker startup when the intent clears. If a replacement already serves, resume SHALL verify it before retiring the cleanup.
+
+#### Scenario: An exact cleanup loses its reply and its worker exits
+
+- **WHEN** a protected cleanup loses its reply and the recorded worker exits while no stop job remains
+- **THEN** explicit resume verifies the loaded binding and retires the obsolete intent
+- **AND** it keeps the forward-install receipt through replacement verification
 
 ## MODIFIED Requirements
 

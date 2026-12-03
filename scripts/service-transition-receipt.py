@@ -10,6 +10,7 @@ import os
 import re
 import runpy
 import secrets
+import stat
 import sys
 import uuid
 from collections.abc import Collection
@@ -32,6 +33,7 @@ _PHASES = {
     "superseded",
 }
 _FORWARD_INSTALL_PHASES = {"installed", "starting", "started", "accepted", "failed"}
+_CLEANUP_STOP_PHASES = (_FORWARD_INSTALL_PHASES - {"installed"}) | {"superseded"}
 
 
 class ReceiptError(RuntimeError):
@@ -226,7 +228,10 @@ def _read(expected: dict[str, Any]) -> dict[str, Any]:
         "observed_pids",
     }
     # Existing receipts have no forward proof. A phase alone cannot supply its artifact identity.
-    optional = {"stop_attempt", "captured_boot", "observed_processes", "forward_install", "stopped_control_group"}
+    optional = {
+        "stop_attempt", "captured_boot", "observed_processes", "forward_install", "stopped_control_group",
+        "adopted_from", "cleanup_stop",
+    }
     if set(payload) - optional != required or payload.get("schema_version") != _SCHEMA_VERSION:
         raise ReceiptError("transition receipt schema is invalid")
     if "stop_attempt" in payload:
@@ -244,6 +249,12 @@ def _read(expected: dict[str, Any]) -> dict[str, Any]:
         _validate_forward_install(payload["forward_install"], payload["phase"])
     if "stopped_control_group" in payload:
         _validate_stopped_control_group(payload["stopped_control_group"])
+    if "cleanup_stop" in payload:
+        _validate_cleanup_stop(payload["cleanup_stop"], payload["phase"])
+    if "adopted_from" in payload:
+        source = payload["adopted_from"]
+        if not isinstance(source, str) or not Path(source).is_absolute() or "\0" in source:
+            raise ReceiptError("transition receipt legacy source is invalid")
     if not isinstance(payload.get("port"), int) or not 1 <= payload["port"] <= 65535:
         raise ReceiptError("transition receipt original port is invalid")
     worker_pid = payload.get("worker_pid")
@@ -368,10 +379,54 @@ def _validate_stopped_control_group(value: Any) -> None:
         raise ReceiptError("transition receipt control group is invalid")
 
 
+def _validate_cleanup_stop(value: Any, phase: str) -> None:
+    if phase not in _CLEANUP_STOP_PHASES or not isinstance(value, dict) or set(value) != {"attempt", "boot"}:
+        raise ReceiptError("transition receipt cleanup stop is invalid")
+    _stop_attempt(value["attempt"])
+    _boot_id(value["boot"])
+
+
+def _read_private(path: Path, expected: dict[str, Any]) -> dict[str, Any]:
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ReceiptError("launcher recovery requires an owner-only regular receipt")
+    return _read({**expected, "path": path})
+
+
+def _adopt_legacy(args: argparse.Namespace, expected: dict[str, Any]) -> None:
+    path: Path = expected["path"]
+    if os.path.lexists(args.path):
+        canonical = _read_private(Path(args.path), expected)
+        source = canonical.get("adopted_from")
+        if source is None or not os.path.lexists(source):
+            return
+        legacy = Path(source)
+        if legacy.resolve() == path or _contains(Path(expected["vault_root"]), legacy.resolve()):
+            raise ReceiptError("the recorded legacy source has moved")
+        original = _read_private(legacy, expected)
+        if original != {key: value for key, value in canonical.items() if key != "adopted_from"}:
+            raise ReceiptError("the legacy and runtime launcher receipts conflict")
+    else:
+        if not args.legacy_path or not os.path.lexists(args.legacy_path):
+            return
+        source_path = Path(args.legacy_path)
+        legacy = _resolved(args.legacy_path, "legacy receipt path")
+        if legacy == path or _contains(Path(expected["vault_root"]), legacy):
+            raise ReceiptError("the legacy receipt must be separate and outside the vault")
+        original = _read_private(source_path, expected)
+        if "adopted_from" in original:
+            raise ReceiptError("a runtime launcher receipt cannot be adopted as a legacy receipt")
+        _create(path, {**original, "adopted_from": os.fspath(legacy)})
+    legacy.unlink()
+    _flush_directory(legacy.parent)
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="action", required=True)
-    for action in ("create", "verify", "phase", "clear"):
+    launcher_path = subparsers.add_parser("launcher-path")
+    launcher_path.add_argument("--runtime", required=True)
+    for action in ("create", "verify", "phase", "clear", "adopt-legacy"):
         command = subparsers.add_parser(action)
         command.add_argument("--path", required=True)
         command.add_argument("--service-id", required=True)
@@ -404,15 +459,26 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("--phase", choices=sorted(_PHASES), required=True)
             command.add_argument("--observed-pid", type=int, action="append", default=[])
             command.add_argument("--stopped-control-group")
+            command.add_argument("--cleanup-stop", nargs=2, metavar=("ATTEMPT", "BOOT"))
+            command.add_argument("--clear-cleanup-stop", action="store_true")
             command.add_argument(
                 "--forward-install", nargs=4, metavar=("PYTHON", "ACTIVE_PYTHON", "VERSION", "DIGEST"),
             )
+        elif action == "adopt-legacy":
+            command.add_argument("--legacy-path")
     return parser
 
 
 def _run(args: argparse.Namespace) -> None:
+    if args.action == "launcher-path":
+        module = Path(__file__).resolve().parents[1] / "src" / "exomem" / "managed_runtime.py"
+        print(_resolved(args.runtime, "managed runtime") / runpy.run_path(str(module))["LAUNCHER_REFRESH_RECEIPT"])
+        return
     expected = _identity(args)
     path: Path = expected["path"]
+    if args.action == "adopt-legacy":
+        _adopt_legacy(args, expected)
+        return
     if args.action == "create":
         worker_pid = _validate_pid(args.worker_pid, "worker pid")
         listener_pids = sorted(
@@ -467,6 +533,13 @@ def _run(args: argparse.Namespace) -> None:
                 raise ReceiptError("the control group can only be recorded with the proved stop")
             _validate_stopped_control_group(args.stopped_control_group)
             payload["stopped_control_group"] = args.stopped_control_group
+        if args.clear_cleanup_stop:
+            payload.pop("cleanup_stop", None)
+        if args.cleanup_stop is not None:
+            attempt, boot = args.cleanup_stop
+            payload["cleanup_stop"] = {"attempt": attempt, "boot": boot}
+        if "cleanup_stop" in payload:
+            _validate_cleanup_stop(payload["cleanup_stop"], args.phase)
         if args.forward_install is not None:
             if args.phase != "installed" or "forward_install" in payload:
                 raise ReceiptError("forward install proof can only be recorded once, at install")
@@ -494,6 +567,9 @@ def _run(args: argparse.Namespace) -> None:
                 payload.pop("observed_processes", None)
         _replace(path, payload)
         return
+    source = payload.get("adopted_from")
+    if source and os.path.lexists(source):
+        raise ReceiptError("finish adopting the legacy launcher receipt before clearing recovery")
     path.unlink()
     _flush_directory(path.parent)
 

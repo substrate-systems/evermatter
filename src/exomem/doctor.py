@@ -4227,6 +4227,7 @@ def _check_unattended_upgrade() -> DoctorCheck:
         return _check("upgrade.unattended", "pass", "no managed service unit is installed for an unattended install")
     try:
         report = managed_runtime.read_unattended_report(runtime)
+        launcher_recovery = managed_runtime.launcher_recovery_required(runtime)
     except (OSError, ValueError) as exc:
         return _check(
             "upgrade.unattended",
@@ -4255,6 +4256,8 @@ def _check_unattended_upgrade() -> DoctorCheck:
             "If it was killed, check whether the service is running, "
             "then run `bash scripts/upgrade.sh --unattended` again."
         )
+        if launcher_recovery:
+            next_step = "If the run ended, finish the refresh with `bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`."
         recorded_step = report.get("next_step")
         if isinstance(recorded_step, str) and recorded_step:
             if report.get("unit_state") == "stopped":
@@ -4289,6 +4292,7 @@ def _check_unattended_upgrade() -> DoctorCheck:
     state = {
         "stopped": "left the service stopped",
         "unknown": "could not confirm that the service is running",
+        "serving": "left the service serving",
         "serving_new_release": "switched to the new release, which serves, then failed",
     }.get(unit_state, "stopped without changing the serving release")
     return _check(

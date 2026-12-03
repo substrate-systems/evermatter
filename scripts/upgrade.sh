@@ -252,6 +252,8 @@ else:
 
 managed_change_operator() (
     local protocol
+    exomem_assert_no_launcher_recovery "$VENV_PYTHON" "$RUNTIME_DIR" \
+        || die "finish the launcher refresh with: $(unattended_resume_command)"
     protocol="$("$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" capability)" || return 1
     cd "$REPO_ROOT" || return 1
     case "$protocol" in

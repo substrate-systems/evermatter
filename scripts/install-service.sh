@@ -270,6 +270,8 @@ if [[ "$MODE" == "release" ]]; then
                 "$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" verify-unit-runtime \
                     "$MANAGED_INSTALL_RUNTIME" "$SERVICE_ID" "$SERVICE_DEFINITION" "$VENV_PYTHON" \
                 || die "could not confirm the loaded bootstrap unit and runtime"
+            exomem_assert_no_launcher_recovery "$VENV_PYTHON" "$MANAGED_INSTALL_RUNTIME" \
+                || die "finish the launcher refresh with scripts/upgrade.sh --refresh-launcher --resume-stopped-transition"
         fi
         [[ ! -e "$MANAGED_INSTALL_RUNTIME/stop-intent.json" ]] \
             || die "finish the recorded managed stop before changing the unit"

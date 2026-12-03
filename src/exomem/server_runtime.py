@@ -62,6 +62,14 @@ class ServerRuntime:
     derived_drain: Any | None = None
 
 
+def resolve_managed_placement() -> tuple[Path, Path]:
+    """Resolve launch placement from this managed process's environment."""
+    from . import state_paths
+
+    env_compat.refuse_process_conflicts()
+    return resolve_vault().resolve(), state_paths.state_store_root().resolve()
+
+
 def initialize_runtime(
     *, load_dotenv_func: Callable[..., object], managed_socket: Path | None = None,
 ) -> ServerRuntime:
@@ -74,14 +82,19 @@ def initialize_runtime(
     A placement setting that the process environment or the file sets under two
     names refuses the start.
     """
-    from . import cloud_cell, managed_stop, state_paths
+    from . import cloud_cell, managed_stop
 
     env_compat.refuse_process_conflicts()
     cloud_cell.resource_policy()
-    launch_placement = (
-        (resolve_vault().resolve(), state_paths.state_store_root().resolve())
-        if managed_socket is not None else None
-    )
+    launch_placement = None
+    if managed_socket is not None:
+        if managed_stop.exact_cleanup_armed(managed_stop.read_intent(managed_socket.parent)):
+            raise RuntimeError("an exact cleanup is armed for the managed unit")
+        launch_placement = resolve_managed_placement()
+        placement = managed_stop.worker_placement(*launch_placement)
+        expected = os.environ.pop(managed_stop.EXPECTED_PLACEMENT_ENV, None)
+        if expected is not None and placement != expected:
+            raise ValueError("managed replacement placement changed before startup")
 
     if cloud_cell.cloud_mode_enabled():
         # A cloud cell reads no `.env` file: configuration comes only from the
@@ -113,9 +126,7 @@ def initialize_runtime(
         vault_root, state_root = launch_placement
         os.environ["EXOMEM_VAULT_PATH"] = str(vault_root)
         os.environ["EXOMEM_STATE_ROOT"] = str(state_root)
-        managed_stop.configure_worker(
-            managed_socket, vault_root, placement=managed_stop.worker_placement(vault_root, state_root),
-        )
+        managed_stop.configure_worker(managed_socket, vault_root, placement=placement)
     from . import state_migration
     from .vault_store import availability
 

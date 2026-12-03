@@ -114,6 +114,16 @@ exomem_transition_receipt_path() {
     printf '%s/%s.json\n' "$root" "$service_id"
 }
 
+exomem_launcher_receipt_path() {
+    "$1" "$EXOMEM_TRANSITION_RECEIPT_TOOL" launcher-path --runtime "$2"
+}
+
+exomem_assert_no_launcher_recovery() {
+    local path
+    path="$(exomem_launcher_receipt_path "$1" "$2")" || return 1
+    [[ ! -e "$path" && ! -L "$path" ]]
+}
+
 exomem_create_transition_receipt() {
     local python="$1" receipt="$2" service_id="$3" binding="$4" state_root="$5"
     local vault="$6" port="$7" target_port="$8" worker_pid="$9" listener_pids="${10:-}" stop_attempt="${11:-}"

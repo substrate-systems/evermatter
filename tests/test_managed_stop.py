@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -235,7 +237,7 @@ def test_resume_cannot_send_a_new_stop_if_the_installed_helper_disappears(tmp_pa
     )
     calls = []
     monkeypatch.setattr(managed_stop, "_systemd_unit", lambda *_args: "loaded")
-    monkeypatch.setattr(managed_stop, "_unit_property", lambda *_args: 1_000_000)
+    monkeypatch.setattr(managed_stop, "_unit_property", lambda *_args: 30_000_000)
     monkeypatch.setattr(managed_stop, "_unit_stop_state", lambda *_args: (False, False))
     monkeypatch.setattr(managed_stop, "_request_unit_stop", lambda *_args: calls.append("stop"))
     with pytest.raises(FileNotFoundError):
@@ -243,10 +245,50 @@ def test_resume_cannot_send_a_new_stop_if_the_installed_helper_disappears(tmp_pa
     assert not calls
 
 
+def test_cleanup_resume_cannot_dispatch_against_a_replacement_generation(tmp_path, monkeypatch):
+    worker = managed_stop.register_worker(tmp_path / managed_stop.WORKER_SOCKET_NAME)
+    helper = tmp_path / "stop-reservation-helper.py"
+    helper.write_bytes(Path(managed_stop.__file__).read_bytes())
+    helper.chmod(0o600)
+    intent = managed_stop.StopIntent(
+        "attempt", managed_stop.StopPhase.DISPATCH_POSSIBLE, managed_stop.boot_identity(),
+        managed_stop.control_group(worker.pid), replace(worker, started=worker.started + 1), "example", "binding", 0,
+        exact_worker=True,
+    )
+    calls = []
+
+    def reject(unit):
+        calls.append(unit)
+        return False
+
+    monkeypatch.setattr(managed_stop, "_systemd_unit", lambda *_args: "loaded")
+    monkeypatch.setattr(managed_stop, "_unit_property", lambda *_args: 30_000_000)
+    monkeypatch.setattr(managed_stop, "_unit_stop_state", lambda *_args: (False, False))
+    monkeypatch.setattr(managed_stop, "_request_unit_stop", reject)
+
+    with pytest.raises(ValueError, match="replacement worker changed"):
+        managed_stop.dispatch_unit_stop(tmp_path, intent, resume=True)
+    assert calls == []
+    assert not managed_stop.dispatch_unit_stop(tmp_path, intent, resume=False, observe_only=True)
+    assert calls == []
+    monkeypatch.setattr(managed_stop, "_unit_intent", lambda *_args: intent)
+    observe = ["dispatch-unit", str(tmp_path), "example", "binding", "3", "attempt", "--observe-only"]
+    assert managed_stop.main(observe) == 4
+    with monkeypatch.context() as unreadable:
+        def deny_proc_read(_pid):
+            raise PermissionError("cannot read the recorded worker generation")
+
+        unreadable.setattr(managed_stop, "process_start", deny_proc_read)
+        assert managed_stop.main(observe) == 2
+    assert calls == []
+    assert not managed_stop.dispatch_unit_stop(tmp_path, replace(intent, exact_worker=False), resume=True)
+    assert calls == ["example.service"]
+
+
 @pytest.mark.parametrize(
     ("stop_timeout", "error"),
-    [(30_000_000, None), (29_999_999, "set TimeoutStopSec to at least 30s")],
-    ids=["installed-default", "short-timeout"],
+    [(46_000_000, None), (30_000_000, "set the loaded TimeoutStopSec to at least 46s")],
+    ids=["setup-and-grace", "grace-without-setup"],
 )
 def test_dispatch_requires_the_loaded_unit_to_allow_the_recorded_grace(
     tmp_path, monkeypatch, stop_timeout, error,
@@ -295,6 +337,33 @@ def test_stopped_binding_applies_manager_settings_before_the_unit_file(tmp_path,
         managed_stop.verify_unit_binding(*args)
     binding.write_text(f"EXOMEM_VAULT_PATH={vault}\nEXOMEM_STATE_ROOT={state}\n")
     managed_stop.verify_unit_binding(*args)
+
+
+def test_held_cleanup_binding_refuses_a_queued_job(tmp_path, monkeypatch):
+    binding = tmp_path / "worker.env"
+    vault, state = tmp_path / "vault", tmp_path / "state"
+    binding.write_text(f"EXOMEM_VAULT_PATH={vault}\nEXOMEM_STATE_ROOT={state}\n")
+    worker = managed_stop.register_worker(tmp_path / managed_stop.WORKER_SOCKET_NAME)
+    group = managed_stop.control_group(worker.pid)
+    intent = managed_stop.StopIntent(
+        "cleanup", managed_stop.StopPhase.DISPATCH_POSSIBLE, managed_stop.boot_identity(), group,
+        replace(worker, started=worker.started + 1), "service", "binding", 0, exact_worker=True,
+    )
+    managed_stop.write_intent(tmp_path, intent)
+    values = {
+        "EnvironmentFiles": [[str(binding), False]], "Environment": [], "UnsetEnvironment": [],
+        "MainPID": worker.pid, "Job": [0, "/"], "ActiveState": "active", "ControlGroup": group,
+    }
+    monkeypatch.setattr(managed_stop, "verify_unit_runtime", lambda *_args, **_kwargs: "loaded")
+    monkeypatch.setattr(managed_stop, "_unit_property", lambda _unit, _interface, prop: values[prop])
+    monkeypatch.setattr(managed_stop, "_busctl", lambda *_args: [])
+    args = (tmp_path, "service", tmp_path / "service.unit", Path(sys.executable), binding, vault, state)
+
+    managed_stop.verify_unit_binding(*args, main_pid=worker.pid, port=8765, held_cleanup="cleanup")
+
+    values["Job"] = [42, "/org/freedesktop/systemd1/job/42"]
+    with pytest.raises(ValueError, match="could not verify the supervisor waiting for cleanup recovery"):
+        managed_stop.verify_unit_binding(*args, main_pid=worker.pid, port=8765, held_cleanup="cleanup")
 
 
 def test_refresh_binding_refuses_an_optional_environment_file_pattern(tmp_path, monkeypatch):
@@ -416,11 +485,13 @@ def test_loaded_environment_file_controls_the_vault_proof(tmp_path):
     reason="Explicit isolated systemd user-unit integration run",
 )
 @pytest.mark.parametrize(
-    ("wait_for_stop", "stop_environment"),
-    [(False, "UnsetEnvironment=MAINPID"), (True, "Environment=MAINPID={worker_pid}")],
+    ("wait_for_stop", "stop_environment", "timeout"),
+    [(False, "UnsetEnvironment=MAINPID", 30), (True, "Environment=MAINPID={worker_pid}", 3)],
     ids=["holder-exits-without-mainpid", "dispatch-waits-with-worker-as-mainpid"],
 )
-def test_systemd_keeps_the_supervisors_grace(tmp_path: Path, capsys, wait_for_stop: bool, stop_environment: str) -> None:
+def test_systemd_keeps_the_supervisors_grace(
+    tmp_path: Path, capsys, wait_for_stop: bool, stop_environment: str, timeout: int,
+) -> None:
     unit = f"exomem-stop-proof-{uuid.uuid4().hex[:12]}.service"
     service_id = unit.removesuffix(".service")
     unit_home = Path(os.environ["XDG_RUNTIME_DIR"]) / "systemd" / "user"
@@ -430,6 +501,15 @@ def test_systemd_keeps_the_supervisors_grace(tmp_path: Path, capsys, wait_for_st
     override = dropin / "60-test-mainpid.conf"
     managed = tmp_path / "managed"
     managed.mkdir(mode=0o700)
+    busctl = shutil.which("busctl")
+    assert busctl
+    delayed_busctl = tmp_path / "busctl"
+    delayed_busctl.write_text(
+        '#!/bin/sh\nfor argument in "$@"; do\n'
+        '    if [ "$argument" = MainPID ]; then sleep 1; fi\n'
+        f'done\nexec {shlex.quote(busctl)} "$@"\n'
+    )
+    delayed_busctl.chmod(0o700)
     worker = tmp_path / "worker.py"
     worker.write_text(
         "import sys, time\n"
@@ -441,22 +521,25 @@ def test_systemd_keeps_the_supervisors_grace(tmp_path: Path, capsys, wait_for_st
         "(root / 'worker-pid').write_text(str(identity.pid))\n"
         "while not (root / 'request').exists(): time.sleep(0.02)\n"
         "(root / 'in-flight').touch()\n"
-        "time.sleep(3)\n"
+        "while not (root / 'supervisor-signalled').exists(): time.sleep(0.02)\n"
+        "time.sleep(2.5)\n"
         "(root / 'answer').write_text('finished')\n"
     )
     supervisor = tmp_path / "supervisor.py"
     supervisor.write_text(
         "import signal, subprocess, sys, threading\n"
+        "from pathlib import Path\n"
         "stopping = threading.Event()\n"
         "signal.signal(signal.SIGTERM, lambda *_: stopping.set())\n"
         "worker = subprocess.Popen([sys.executable, *sys.argv[1:]])\n"
         "stopping.wait()\n"
+        "(Path(sys.argv[2]) / 'supervisor-signalled').touch()\n"
         "raise SystemExit(worker.wait(timeout=10))\n"
     )
     arguments = [sys.executable, str(supervisor), str(worker), str(tmp_path), str(Path(managed_stop.__file__).parents[1])]
     with unit_file.open("x", encoding="utf-8") as descriptor:
         descriptor.write(
-            "[Service]\nType=simple\nKillMode=control-group\nSendSIGKILL=yes\nTimeoutStopSec=15\n"
+            f"[Service]\nType=simple\nKillMode=control-group\nSendSIGKILL=yes\nTimeoutStopSec={timeout}\n"
             "Restart=always\nRestartSec=1\nEnvironment=PYTHONDONTWRITEBYTECODE=1\n"
             + "ExecStart=:" + " ".join(managed_stop._systemd_literal(argument) for argument in arguments) + "\n"
         )
@@ -479,14 +562,27 @@ def test_systemd_keeps_the_supervisors_grace(tmp_path: Path, capsys, wait_for_st
         systemctl("start", unit)
         wait_for((tmp_path / "worker-pid").is_file)
         before = systemctl("show", "--property=MainPID", "--value", unit)
-        managed_stop.install_grace_helper(managed, service_id, unit_file, Path(sys.executable))
+        if timeout == 3:
+            dropin.mkdir()
+            override.write_text("[Service]\nTimeoutStopSec=3\n")
+            systemctl("daemon-reload")
+            with pytest.raises(ValueError, match="set the loaded TimeoutStopSec to at least 19s"):
+                managed_stop.install_grace_helper(managed, service_id, unit_file, Path(sys.executable), grace=3)
+            assert not (managed / "stop-reservation-helper.py").exists()
+            assert systemctl("show", "--property=MainPID", "--value", unit) == before
+            override.unlink()
+            systemctl("daemon-reload")
+        managed_stop.install_grace_helper(managed, service_id, unit_file, Path(sys.executable), grace=3)
         assert systemctl("show", "--property=MainPID", "--value", unit) == before
+        unit_path = managed_stop._systemd_unit(unit)
+        assert managed_stop._unit_property(unit_path, "Service", "TimeoutStopUSec") == max(timeout, 19) * 1_000_000
         pid = int((tmp_path / "worker-pid").read_text())
         identity = managed_stop.serving_worker(managed, pid)
         assert identity is not None
         group = managed_stop.control_group(pid)
         assert int(before) != pid
-        override.write_text(f"[Service]\n{stop_environment.format(worker_pid=pid)}\n")
+        path_setting = managed_stop._systemd_literal(f"PATH={tmp_path}:{os.environ['PATH']}")
+        override.write_text(f"[Service]\nEnvironment={path_setting}\n{stop_environment.format(worker_pid=pid)}\n")
         systemctl("daemon-reload")
 
         (tmp_path / "request").touch()
@@ -495,7 +591,7 @@ def test_systemd_keeps_the_supervisors_grace(tmp_path: Path, capsys, wait_for_st
         assert stop is not None
         try:
             assert managed_stop.main([
-                "prepare-unit", str(managed), service_id, "generated-binding", str(stop), str(pid), group, "10",
+                "prepare-unit", str(managed), service_id, "generated-binding", str(stop), str(pid), group, "3",
             ]) == 0
             attempt = capsys.readouterr().out.strip()
             assert managed_stop.main(["arm-unit", str(managed), service_id, "generated-binding", str(stop), attempt]) == 0

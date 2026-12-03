@@ -151,6 +151,54 @@ def test_managed_recovery_defers_the_stop_repair_until_the_backend_is_enabled(
     assert lexstore.search_bm25(tmp_path, "aftermanagedstop", k=3, scope="kb", repair=False)
 
 
+@pytest.mark.parametrize("legacy_request", [False, True], ids=["explicit-reconcile", "legacy-request"])
+def test_managed_stop_defers_an_in_place_rebuild_before_schema_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_catalogue, legacy_request: bool,
+) -> None:
+    from exomem import managed_stop
+
+    store, changed, _ = live_catalogue
+    runtime = tmp_path.with_name(f"{tmp_path.name}-managed")
+    runtime.mkdir(mode=0o700)
+    worker = managed_stop.register_worker(
+        runtime / managed_stop.WORKER_SOCKET_NAME, repair_key=managed_stop._lexical_repair_key(tmp_path),
+    )
+    monkeypatch.setattr(managed_stop, "_worker_reservation", managed_stop.WorkerReservation(
+        runtime, worker, managed_stop.boot_identity(), managed_stop.control_group(worker.pid),
+    ))
+    def setup_while_reserved(*_args):
+        pytest.fail("the deferred rebuild tried to change the live schema")
+
+    stop = managed_stop.reserve_stop(runtime, worker)
+    assert stop is not None
+    try:
+        if legacy_request:
+            assert lexstore.search_bm25(tmp_path, "beforechange", k=3, scope="kb")
+            with closing(store._connect()) as connection, connection:
+                connection.execute("UPDATE meta SET value = 'old' WHERE key = 'schema_version'")
+        changed.write_text("# After\n\naftermanagedstop\n", encoding="utf-8")
+        freshness.on_files_changed(tmp_path, changed=[changed])
+        with monkeypatch.context() as held:
+            if legacy_request:
+                held.setattr(store, "_ensure_schema", setup_while_reserved)
+                assert lexstore.search_bm25(tmp_path, "aftermanagedstop", k=3, scope="kb") is None
+            else:
+                held.setattr(store, "_connect_setup", setup_while_reserved)
+                assert lexstore.ensure_fresh(tmp_path) is False
+        stop.arm_dispatch()
+        lexstore.settle_pending_managed_repair(tmp_path)
+        key = tmp_path.resolve()
+        record = managed_stop.lexical_repair_record(runtime, key)
+        assert managed_stop.read_record(record)["lag_only"] is False
+        stop.clear()
+    finally:
+        stop.close()
+
+    assert lexstore.retry_pending_repair(key)
+    assert _wait_for_flight_end(tmp_path)
+    assert lexstore.search_bm25(tmp_path, "aftermanagedstop", k=3, scope="kb", repair=False)
+
+
 def _contend_once(monkeypatch: pytest.MonkeyPatch, store) -> None:
     """Make the foreground publication lose once without delaying its retry."""
     from exomem.vault import VaultLockTimeout

@@ -23,8 +23,12 @@ LOCK_NAME = "stop-reservation.lock"
 INTENT_NAME = "stop-intent.json"
 WORKER_SOCKET_NAME = "worker.sock"
 STANDBY_SOCKET_NAME = "worker-standby.sock"
+EXPECTED_PLACEMENT_ENV = "EXOMEM_MANAGED_EXPECTED_PLACEMENT"
 PROTOCOL = 1
 _RECORD_LIMIT = 16384
+_BUSCTL_TIMEOUT_SECONDS = 5
+# The stop helper looks up the unit, PID and control group. Reserve one more second for local setup.
+_STOP_HELPER_SETUP_SECONDS = 3 * _BUSCTL_TIMEOUT_SECONDS + 1
 LockIdentity = tuple[int, int]
 
 
@@ -110,6 +114,7 @@ class StopIntent:
     grace: int | None = None
     requests_drained: bool = False
     helper_sha256: str | None = None
+    exact_worker: bool = False
 
     def applies(self, worker: WorkerIdentity, boot: str, control_group: str) -> bool:
         if self.boot != boot or self.control_group != control_group:
@@ -168,6 +173,7 @@ def read_intent(directory: Path) -> StopIntent | None:
         grace = record.get("grace")
         requests_drained = record.get("requests_drained", False)
         helper_sha256 = record.get("helper_sha256")
+        exact_worker = record.get("exact_worker", False)
         if (
             not all(isinstance(part, str) and part for part in (attempt, boot, group))
             or not isinstance(worker, dict)
@@ -181,6 +187,7 @@ def read_intent(directory: Path) -> StopIntent | None:
             or (unit is None) != (grace is None)
             or type(requests_drained) is not bool
             or (helper_sha256 is not None and (unit is None or not _sha256_field(helper_sha256)))
+            or type(exact_worker) is not bool or (exact_worker and unit is None)
         ):
             raise ValueError("invalid managed stop reservation")
         return StopIntent(
@@ -194,6 +201,7 @@ def read_intent(directory: Path) -> StopIntent | None:
             grace,
             requests_drained,
             helper_sha256,
+            exact_worker,
         )
     except (KeyError, TypeError) as error:
         raise ValueError("invalid managed stop reservation") from error
@@ -238,7 +246,7 @@ class StopReservation:
 
 def _prepare_stop(
     directory: Path, worker: WorkerIdentity, *, unit: str | None = None,
-    binding: str | None = None, grace: int | None = None,
+    binding: str | None = None, grace: int | None = None, exact_worker: bool = False,
 ) -> StopIntent:
     if read_intent(directory) is not None:
         raise ValueError("a managed stop reservation already needs recovery")
@@ -254,7 +262,7 @@ def _prepare_stop(
             raise ValueError("the installed stop helper differs from the verified launcher helper")
     intent = StopIntent(
         uuid.uuid4().hex, StopPhase.PREPARED, boot_identity(), group, worker, unit, binding, grace,
-        helper_sha256=helper_sha256,
+        helper_sha256=helper_sha256, exact_worker=exact_worker,
     )
     write_intent(directory, intent)
     return intent
@@ -292,6 +300,21 @@ def _still_serving(intent: StopIntent) -> bool:
         return (control_group(worker.pid) == intent.control_group and process_start(worker.pid) == worker.started)
     except (OSError, ValueError):
         return False
+
+
+def _worker_generation_exited(worker: WorkerIdentity) -> bool:
+    try:
+        return process_start(worker.pid) != worker.started
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+
+
+def exact_cleanup_armed(intent: StopIntent | None) -> bool:
+    """Whether this boot may still submit the recorded exact cleanup."""
+    return (
+        intent is not None and intent.exact_worker and intent.phase is StopPhase.DISPATCH_POSSIBLE
+        and intent.boot == boot_identity()
+    )
 
 
 def stopping_unit_intent(directory: Path, worker_pid: int) -> StopIntent | None:
@@ -654,7 +677,7 @@ def grace_for_unit_stop(directory: Path, unit: str) -> None:
 
 def _busctl(*arguments: str) -> Any:
     command = ["busctl", "--user", "--json=short", *arguments]
-    answer = subprocess.run(command, capture_output=True, check=True, timeout=5)
+    answer = subprocess.run(command, capture_output=True, check=True, timeout=_BUSCTL_TIMEOUT_SECONDS)
     result = json.loads(answer.stdout)
     if not isinstance(result, dict) or "data" not in result:
         raise ValueError("could not read the loaded managed unit")
@@ -727,11 +750,12 @@ def _verify_unit_stop_timeout(stop_timeout: int, grace: int) -> None:
     # D-Bus exposes TimeoutStopUSec as uint64, with its maximum value meaning infinity.
     if type(stop_timeout) is not int or not 0 < stop_timeout < (1 << 64) - 1:
         raise ValueError("set a finite positive TimeoutStopSec for the loaded managed unit")
-    if stop_timeout < grace * 1_000_000:
-        raise ValueError(f"set TimeoutStopSec to at least {grace}s for the managed stop helper")
+    minimum = grace + _STOP_HELPER_SETUP_SECONDS
+    if stop_timeout < minimum * 1_000_000:
+        raise ValueError(f"set the loaded TimeoutStopSec to at least {minimum}s for helper setup and {grace}s of grace")
 
 
-def dispatch_unit_stop(directory: Path, intent: StopIntent, *, resume: bool) -> bool:
+def dispatch_unit_stop(directory: Path, intent: StopIntent, *, resume: bool, observe_only: bool = False) -> bool:
     """Submit one protected stop and wait for systemd to settle it."""
     if intent.unit is None or intent.phase != StopPhase.DISPATCH_POSSIBLE or intent.boot != boot_identity():
         raise ValueError("the stop is not armed for this boot and unit")
@@ -741,11 +765,15 @@ def dispatch_unit_stop(directory: Path, intent: StopIntent, *, resume: bool) -> 
     grace = intent.grace or 0
     started = time.monotonic()
     queued = False
-    if resume:
+    if resume or observe_only:
         queued, stopped = _unit_stop_state(unit_path)
         if stopped and not queued:
             return True
     if not queued:
+        if observe_only:
+            return False
+        if intent.exact_worker and not _still_serving(intent):
+            raise ValueError("the replacement worker changed before cleanup stop dispatch")
         _verify_unit_stop_timeout(stop_timeout, grace)
         expected = intent.helper_sha256 or hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         if _installed_helper_digest(directory) != expected:
@@ -862,7 +890,7 @@ def _matches_placement(actual: dict[str, str], expected: dict[str, Path]) -> boo
 
 def verify_unit_binding(
     directory: Path, unit: str, unit_file: Path, python: Path, binding: Path, vault: Path, state_root: Path,
-    *, main_pid: int = 0, worker_pid: int = 0, port: int | None = None,
+    *, main_pid: int = 0, worker_pid: int = 0, port: int | None = None, held_cleanup: str | None = None,
 ) -> None:
     """Prove that the backup, loaded unit and any current workers use the same vault."""
     from exomem.env_compat import canonical_settings, refuse_placement_conflicts_across
@@ -928,6 +956,20 @@ def verify_unit_binding(
             )
     if main_pid != _unit_property(unit_path, "Service", "MainPID"):
         raise ValueError("the unit's main process changed before its binding was verified")
+    if held_cleanup is not None:
+        intent = read_intent(directory)
+        queued, stopped = _unit_stop_state(unit_path)
+        group = _unit_property(unit_path, "Service", "ControlGroup")
+        if (
+            intent is None or not intent.exact_worker or intent.phase is not StopPhase.DISPATCH_POSSIBLE
+            or intent.attempt != held_cleanup or intent.unit != unit or intent.boot != boot_identity()
+            or main_pid <= 0 or worker_pid or queued or stopped or not group
+            or intent.control_group != group or control_group(main_pid) != group
+            or not _worker_generation_exited(intent.worker)
+            or main_pid != _unit_property(unit_path, "Service", "MainPID")
+        ):
+            raise ValueError("could not verify the supervisor waiting for cleanup recovery")
+        return
     if not main_pid:
         queued, stopped = _unit_stop_state(unit_path)
         if worker_pid or queued or not stopped:
@@ -1039,7 +1081,7 @@ def preflight_grace_helper() -> None:
     os.close(open_fd(os.getpid()))
 
 
-def install_grace_helper(directory: Path, unit: str, unit_file: Path, python: Path) -> None:
+def install_grace_helper(directory: Path, unit: str, unit_file: Path, python: Path, *, grace: int | None = None) -> None:
     """Install the one managed drop-in and verify it through the loaded unit."""
     helper = directory / "stop-reservation-helper.py"
     dropin = unit_file.with_name(f"{unit_file.name}.d") / "40-evermatter-stop-reservation.conf"
@@ -1061,14 +1103,31 @@ def install_grace_helper(directory: Path, unit: str, unit_file: Path, python: Pa
 
     source = Path(__file__).read_bytes()
     quoted = " ".join(map(_systemd_literal, arguments))
-    config = f"[Service]\nExecStop=:{quoted}\n".encode()
+    exec_config = f"[Service]\nExecStop=:{quoted}\n".encode()
     if helper.is_symlink() or dropin.is_symlink() or dropin.parent.is_symlink():
         raise ValueError("the managed stop helper and drop-in must use local files")
     old_helper = helper.read_bytes() if helper.exists() else None
     old_dropin = dropin.read_bytes() if dropin.exists() else None
-    if old_dropin is not None and old_dropin != config:
-        raise ValueError("the existing managed stop drop-in differs from the supported definition")
+    config = old_dropin if old_dropin is not None else exec_config
+    previous_timeout = 0
+    if config != exec_config:
+        # Accept only the exact format this installer writes for the optional timeout.
+        timeout_prefix = exec_config + b"TimeoutStopSec="
+        seconds = config.removeprefix(timeout_prefix).removesuffix(b"s\n")
+        if not (seconds.isdigit() and len(seconds) <= 20 and config == timeout_prefix + seconds + b"s\n"):
+            raise ValueError("the existing managed stop drop-in differs from the supported definition")
+        previous_timeout = int(seconds)
+    if grace is not None:
+        if grace < 0:
+            raise ValueError("the managed stop grace must be non-negative")
+        stop_timeout = _unit_property(unit_path, "Service", "TimeoutStopUSec")
+        # Preserve a longer configured timeout. The managed drop-in only supplies missing headroom.
+        minimum = grace + _STOP_HELPER_SETUP_SECONDS
+        if stop_timeout < minimum * 1_000_000:
+            config = exec_config + f"TimeoutStopSec={max(minimum, previous_timeout)}s\n".encode()
     if old_helper == source and old_dropin == config and existing:
+        if grace is not None:
+            _verify_unit_stop_timeout(stop_timeout, grace)
         return
 
     reload = ["systemctl", "--user", "daemon-reload"]
@@ -1085,6 +1144,8 @@ def install_grace_helper(directory: Path, unit: str, unit_file: Path, python: Pa
             or _unit_property(unit_path, "Service", "ControlGroup") != group
         ):
             raise ValueError("the loaded stop helper or service binding could not be verified")
+        if grace is not None:
+            _verify_unit_stop_timeout(_unit_property(unit_path, "Service", "TimeoutStopUSec"), grace)
     except Exception:
         for path, old in ((helper, old_helper), (dropin, old_dropin)):
             if old is None:
@@ -1120,6 +1181,8 @@ def main(argv: list[str]) -> int:
         bridge.add_argument("unit")
         bridge.add_argument("unit_file", type=Path)
         bridge.add_argument("python", type=Path)
+        if name == "install-helper":
+            bridge.add_argument("--grace", type=int)
         if name == "verify-unit-stop":
             bridge.add_argument("--prior-boot", action="store_true")
         if name == "verify-unit-replacement":
@@ -1131,6 +1194,7 @@ def main(argv: list[str]) -> int:
             bridge.add_argument("--main-pid", type=int, default=0)
             bridge.add_argument("--worker-pid", type=int, default=0)
             bridge.add_argument("--port", type=int, required=True)
+            bridge.add_argument("--held-cleanup")
     for name in ("status", "prepare-unit", "arm-unit", "dispatch-unit", "clear-unit", "grace"):
         command = commands.add_parser(name)
         command.add_argument("directory", type=Path)
@@ -1143,10 +1207,13 @@ def main(argv: list[str]) -> int:
             command.add_argument("worker_pid", type=int)
             command.add_argument("control_group")
             command.add_argument("grace", type=int)
+            command.add_argument("--exact-worker", action="store_true")
         if name in ("arm-unit", "dispatch-unit", "clear-unit"):  # nosemgrep: ep-word-membership -- closed CLI commands that use an existing stop attempt
             command.add_argument("attempt")
         if name == "dispatch-unit":
-            command.add_argument("--resume", action="store_true")
+            mode = command.add_mutually_exclusive_group()
+            mode.add_argument("--resume", action="store_true")
+            mode.add_argument("--observe-only", action="store_true")
     args = parser.parse_args(argv)
     try:
         if args.command == "preflight-helper":
@@ -1189,11 +1256,11 @@ def main(argv: list[str]) -> int:
         if args.command == "verify-unit-binding":
             verify_unit_binding(
                 args.directory, args.unit, args.unit_file, args.python, args.binding, args.vault, args.state_root,
-                main_pid=args.main_pid, worker_pid=args.worker_pid, port=args.port,
+                main_pid=args.main_pid, worker_pid=args.worker_pid, port=args.port, held_cleanup=args.held_cleanup,
             )
             return 0
         if args.command == "install-helper":
-            install_grace_helper(args.directory, args.unit, args.unit_file, args.python)
+            install_grace_helper(args.directory, args.unit, args.unit_file, args.python, grace=args.grace)
             return 0
         if args.command == "grace":
             grace_for_unit_stop(args.directory, args.unit)
@@ -1207,6 +1274,7 @@ def main(argv: list[str]) -> int:
             _verify_unit_stop_timeout(_unit_property(unit_path, "Service", "TimeoutStopUSec"), args.grace)
             intent = _prepare_stop(
                 args.directory, worker, unit=args.unit, binding=args.binding, grace=args.grace,
+                exact_worker=args.exact_worker,
             )
             print(intent.attempt)
             return 0
@@ -1216,9 +1284,12 @@ def main(argv: list[str]) -> int:
                 raise ValueError("a prior boot's stop cannot dispatch")
             _arm_stop(args.directory, intent)
         elif args.command == "dispatch-unit":
-            if dispatch_unit_stop(args.directory, intent, resume=args.resume):
+            if dispatch_unit_stop(args.directory, intent, resume=args.resume, observe_only=args.observe_only):
                 return 0
-            if not args.resume:
+            if args.observe_only and intent.exact_worker and _worker_generation_exited(intent.worker):
+                # There is no queued stop and the exact cleanup target no longer exists.
+                return 4
+            if not args.resume and not args.observe_only:
                 # The manager confirmed that this first dispatch queued nothing.
                 write_intent(args.directory, replace(intent, phase=StopPhase.PREPARED))
             return 3

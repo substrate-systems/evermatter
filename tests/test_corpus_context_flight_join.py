@@ -708,7 +708,7 @@ _DECLARED_UNBOUNDED_JOINS = {
     ): "cancelled at each heartbeat timeout or client disconnect during SSE reattachment",
     (
         "service_manager.py",
-        "WorkerRuntime.inspect",
+        "WorkerRuntime._interpreter_probe",
         "probe.wait",
     ): "reap the metadata-only probe after SIGKILL; serving worker has not been paused",
     (

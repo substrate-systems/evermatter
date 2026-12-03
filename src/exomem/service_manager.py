@@ -20,11 +20,11 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from typing import Any
 
-from . import managed_stop
+from . import managed_runtime, managed_stop
 
 log = logging.getLogger(__name__)
 
@@ -65,7 +65,7 @@ class ReleaseRecords:
 
     def begin(
         self, target: dict[str, Any], *, worker_pid: int, identity: dict[str, Any] | None = None,
-        stop_attempt: str | None = None,
+        stop_attempt: str | None = None, worker_placement: str | None = None,
     ) -> None:
         if self.pending() is not None:
             raise RuntimeError("an unfinished transition already exists; resume it")
@@ -77,6 +77,7 @@ class ReleaseRecords:
                 "phase": "drained",
                 "identity": identity or {},
                 **({"stop_attempt": stop_attempt} if stop_attempt is not None else {}),
+                **({"worker_placement": worker_placement} if worker_placement is not None else {}),
             },
         )
 
@@ -453,6 +454,41 @@ class Supervisor:
         """How long a replacement may take to report ready with nothing serving."""
         return cold_start_window(self.cold_start_timeout, self.cold_start_floor)
 
+    def _exact_cleanup_armed(self) -> bool:
+        return managed_stop.exact_cleanup_armed(managed_stop.read_intent(self.records.directory))
+
+    def _hold_exact_cleanup(self) -> None:
+        self.phase = "cleanup-held"
+        self.ingress.unavailable()
+
+    async def _start_serving_worker(self, target: dict[str, Any]):
+        """Hold or retire a provisional replacement when an exact cleanup is armed."""
+        if self._exact_cleanup_armed():
+            self._hold_exact_cleanup()
+            return None
+        try:
+            client = await self.runtime.start(target, timeout=self._replacement_budget())
+        except Exception:  # noqa: BLE001 - a worker can observe the intent first and refuse startup
+            if not self._exact_cleanup_armed():
+                raise
+        else:
+            if not self._exact_cleanup_armed():
+                return client
+        await self.runtime.stop(timeout=STOP_ALLOWANCE_SECONDS)
+        self._hold_exact_cleanup()
+        return None
+
+    async def resume_cleanup_held_start(self) -> None:
+        async with self.lock:
+            if self.phase != "cleanup-held":
+                return
+            try:
+                held = self._exact_cleanup_armed()
+            except (OSError, ValueError):
+                return  # Keep the known hold until the record can be checked again.
+            if not held:
+                await self.start()
+
     def _recover_prepared_stop(self) -> None:
         intent = managed_stop.read_intent(self.records.directory)
         if intent is None or intent.unit is not None or intent.phase is not managed_stop.StopPhase.PREPARED:
@@ -483,10 +519,14 @@ class Supervisor:
         try:
             self._recover_prepared_stop()
             intent = managed_stop.read_intent(self.records.directory)
+            exact_cleanup = managed_stop.exact_cleanup_armed(intent)
         except (OSError, ValueError):
             log.warning("managed stop reservation requires recovery", exc_info=True)
             self.phase = "recovery-required"
             self.ingress.unavailable()
+            return
+        if exact_cleanup:
+            self._hold_exact_cleanup()
             return
         if self.records.pending() is not None or (intent is not None and intent.unit is None):
             self.phase = "recovery-required"
@@ -502,11 +542,13 @@ class Supervisor:
             self._migration_declared(target)
             # A window shorter than the cold worker's warm stops it mid-warm, and
             # the unit restarts into the same cold catalog.
-            client = await self.runtime.start(target, timeout=self._replacement_budget())
+            client = await self._start_serving_worker(target)
         except BaseException:
             # A refused or failed first start is not still starting.
             self.phase = "unavailable"
             raise
+        if client is None:
+            return
         self.records.accept(target)
         self.ingress.resume(client)
         self.phase = "ready"
@@ -589,10 +631,12 @@ class Supervisor:
                 self.phase = "unavailable"
                 return "the exited worker's descendants were not proven stopped"
             try:
-                client = await self.runtime.start(target, timeout=self._replacement_budget())
+                client = await self._start_serving_worker(target)
             except Exception:  # noqa: BLE001 - one attempt; a full unit restart is the next
                 self.phase = "unavailable"
                 return "the restarted worker did not report ready"
+            if client is None:
+                return None
             self.ingress.resume(client)
             self.phase = "ready"
             return None
@@ -793,7 +837,37 @@ class Supervisor:
                 "The current worker is still serving."
             )
 
-    def _reserve_serving_stop(self, *, standby: bool) -> managed_stop.StopReservation | None:
+    def _expected_worker_placement(self, pending: dict[str, Any] | None) -> str | None:
+        directory = self.records.directory
+        if pending is not None:
+            placement = pending.get("worker_placement")
+            if placement is not None:
+                if not managed_stop._sha256_field(placement):
+                    raise ValueError("could not verify the recorded worker placement")
+                return placement
+            intent = managed_stop.read_intent(directory)
+            if intent is not None and intent.attempt == pending.get("stop_attempt"):
+                return intent.worker.placement
+            return None
+        if (self.records.active() or {}).get("stop_reservation_protocol") == managed_stop.PROTOCOL:
+            worker = managed_stop.serving_worker(directory, self.runtime.pid)
+            return None if worker is None else worker.placement
+        return None
+
+    def _require_standby_placement(self, expected: str) -> None:
+        standby_pid = self.runtime.standby_pid
+        candidate = managed_stop.serving_worker(self.records.directory, standby_pid) if standby_pid else None
+        if candidate is None or candidate.placement is None:
+            raise StopRepairTargetError(
+                "standby did not prove its vault and state directory. "
+                "Stage a release that reports placement or use the offline upgrade procedure."
+            )
+        if candidate.placement != expected:
+            raise StopRepairTargetError("standby uses a different vault or state directory")
+
+    def _reserve_serving_stop(
+        self, *, standby: bool, expected: str | None,
+    ) -> managed_stop.StopReservation | None:
         directory = self.records.directory
         intent = managed_stop.read_intent(directory)
         protocol = (self.records.active() or {}).get("stop_reservation_protocol")
@@ -806,20 +880,10 @@ class Supervisor:
         worker = managed_stop.serving_worker(directory, self.runtime.pid)
         if worker is None:
             raise ValueError("could not verify stop reservation for the serving worker")
+        if worker.placement != expected:
+            raise ValueError("the serving worker's placement changed before stop reservation")
         if standby and worker.placement is not None:
-            standby_pid = self.runtime.standby_pid
-            candidate = managed_stop.serving_worker(directory, standby_pid) if standby_pid else None
-            placement = candidate.placement if candidate is not None else None
-            if placement is None:
-                raise StopRepairTargetError(
-                    "standby did not prove its vault and state directory. "
-                    "Stage a release that reports placement or use the offline upgrade procedure. "
-                    "The current worker is still serving."
-                )
-            if placement != worker.placement:
-                raise StopRepairTargetError(
-                    "standby uses a different vault or state directory. The current worker is still serving."
-                )
+            self._require_standby_placement(worker.placement)
         if intent is not None:
             if (
                 intent.phase is not managed_stop.StopPhase.PREPARED or intent.unit is not None
@@ -839,7 +903,7 @@ class Supervisor:
             raise BlockingIOError("the serving worker has background work in progress")
         return reservation
 
-    def _resume_reserved_stop(self, pending: dict[str, Any]) -> managed_stop.StopReservation | None:
+    def _resume_reserved_stop(self, pending: dict[str, Any], *, expected: str | None) -> managed_stop.StopReservation | None:
         directory = self.records.directory
         intent = managed_stop.read_intent(directory)
         attempt = pending.get("stop_attempt")
@@ -848,6 +912,7 @@ class Supervisor:
         if (
             intent is None or intent.unit is not None or intent.attempt != attempt
             or intent.phase is not managed_stop.StopPhase.DISPATCH_POSSIBLE
+            or intent.worker.placement != expected
         ):
             raise ValueError("could not verify a dispatched managed stop reservation")
         reservation = managed_stop.resume_stop(directory, intent)
@@ -896,6 +961,12 @@ class Supervisor:
         if self.lock.locked():
             return {"ok": False, "error": "an upgrade is already in progress"}
         async with self.lock:
+            try:
+                recovering_launcher = managed_runtime.launcher_recovery_required(self.records.directory)
+            except OSError:
+                return {"ok": False, "error": "could not verify whether a launcher refresh needs recovery"}
+            if recovering_launcher:
+                return {"ok": False, "error": "finish the launcher refresh with explicit resume before staging a worker"}
             # A promotion record belongs to the transition that produced it.
             # Carried into a later attempt's handoff it would tell whoever
             # resumes that state was handed over when this attempt never
@@ -930,6 +1001,25 @@ class Supervisor:
                 }
             if resume:
                 target = pending["target"]
+            try:
+                expected_placement = self._expected_worker_placement(pending)
+                supervisor_placement = None
+                if expected_placement is not None:
+                    from .server_runtime import resolve_managed_placement
+
+                    supervisor_placement = managed_stop.worker_placement(*resolve_managed_placement())
+            except (OSError, RuntimeError, ValueError):
+                return {
+                    "ok": False,
+                    "error": "could not verify that the supervisor and worker use the same vault and state directory. "
+                    "Use offline launcher maintenance to check the binding.",
+                }
+            if supervisor_placement != expected_placement:
+                return {
+                    "ok": False,
+                    "error": "the supervisor uses a different vault or state directory. "
+                    "Use offline launcher maintenance to align the unit with the recorded worker placement.",
+                }
             if (blocker := upgrade_blocker()) is not None:
                 return {"ok": False, "error": blocker}
             operator_support = lifecycle_state_compatibility
@@ -940,6 +1030,9 @@ class Supervisor:
             try:
                 target = await self.runtime.inspect(target)
                 self._require_stop_repair_target(target)
+                environment = None if expected_placement is None else await self.runtime.prove_transition_environment(
+                    target, expected_placement,
+                )
                 prepare = getattr(self.runtime, "cancellation_cleanup_required", None)
                 cleanup = prepare is not None and prepare(target)
                 if not cleanup:
@@ -954,7 +1047,10 @@ class Supervisor:
                 }
             if resume:
                 try:
-                    self.records.phase(pending["phase"], owned_exit_proven=False)
+                    self.records.phase(
+                        pending["phase"], owned_exit_proven=False,
+                        **({"worker_placement": expected_placement} if expected_placement is not None else {}),
+                    )
                 except OSError:
                     return {"ok": False, "error": "could not record the resume; no worker was started"}
             # A standby warm is minutes long and runs while the old worker is
@@ -996,11 +1092,16 @@ class Supervisor:
             if resume:
                 # Nothing serves on a resume, so there is nothing to drain.
                 try:
-                    reservation = self._resume_reserved_stop(pending)
-                except (OSError, ValueError):
+                    if standby is not None and expected_placement is not None:
+                        self._require_standby_placement(expected_placement)
+                    reservation = self._resume_reserved_stop(pending, expected=expected_placement)
+                except (OSError, ValueError) as error:
                     await self._discard_standby(standby)
                     self.phase = "recovery-required"
-                    return {"ok": False, "error": "could not verify the recorded stop; retry resume", "handoff": handoff}
+                    message = str(error) if isinstance(error, StopRepairTargetError) else (
+                        "could not verify the recorded stop; retry resume"
+                    )
+                    return {"ok": False, "error": message, "handoff": handoff}
                 deadline = Deadline(self.transition_timeout)
                 paused_at = time.monotonic()
                 self.ingress.pause()
@@ -1019,7 +1120,9 @@ class Supervisor:
                 deadline, paused_at = drained
                 try:
                     self._require_stop_repair_target(target)
-                    reservation = self._reserve_serving_stop(standby=standby is not None)
+                    reservation = self._reserve_serving_stop(
+                        standby=standby is not None, expected=expected_placement,
+                    )
                 except (OSError, ValueError) as error:
                     self.ingress.resume()
                     self.phase = "ready"
@@ -1039,6 +1142,7 @@ class Supervisor:
                     self.records.begin(
                         target, worker_pid=self.runtime.pid, identity=self.identity,
                         stop_attempt=reservation.intent.attempt if reservation is not None else None,
+                        worker_placement=expected_placement,
                     )
                 except OSError:
                     withdrawn = True
@@ -1064,7 +1168,10 @@ class Supervisor:
             promoting = False
             # The collections rerun keeps the record's `migrating` phase; this names it on failure.
             rerunning = False
+            child_environment = ExitStack()
             try:
+                if environment is not None:
+                    child_environment.enter_context(self.runtime.pin_transition_environment(environment))
                 # The separate readiness budget starts after the stop and offline preparation.
                 cutover = Deadline(deadline.remaining(CUTOVER_SECONDS))
                 async with asyncio.timeout(cutover.remaining(CUTOVER_SECONDS)):
@@ -1291,6 +1398,7 @@ class Supervisor:
                     "handoff": handoff,
                 }
             finally:
+                child_environment.close()
                 if reservation is not None:
                     reservation.close()
 
@@ -1724,6 +1832,7 @@ class WorkerRuntime:
         )
         self.environment_files = tuple(Path(entry) for entry in declared)
         self.environment_warnings: list[str] = []
+        self._transition_environment: dict[str, str] | None = None
 
     @property
     def pid(self) -> int:
@@ -1876,10 +1985,58 @@ class WorkerRuntime:
         """
         from . import cuda_containment
 
+        if self._transition_environment is not None:
+            return {**self._transition_environment, **(overlay or {})}
         inherited = self._spawn_environment()
         if overlay:
             inherited = {**(os.environ if inherited is None else inherited), **overlay}
-        return cuda_containment.hide_from_worker(os.environ if inherited is None else inherited)
+        environment = cuda_containment.hide_from_worker(os.environ if inherited is None else inherited)
+        environment.pop(managed_stop.EXPECTED_PLACEMENT_ENV, None)
+        return environment
+
+    @contextmanager
+    def pin_transition_environment(self, environment: dict[str, str]) -> Iterator[None]:
+        """Use the proved environment for the lifetime of cutover subprocesses."""
+        previous = self._transition_environment
+        self._transition_environment = environment
+        try:
+            yield
+        finally:
+            self._transition_environment = previous
+
+    def _vault_setting(self) -> str:
+        return (self._transition_environment or os.environ).get("EXOMEM_VAULT_PATH", "")
+
+    async def prove_transition_environment(self, target: dict[str, Any], expected: str) -> dict[str, str]:
+        """Resolve the replacement's effective launch placement in its own interpreter."""
+        from . import env_compat
+
+        environment = self._owned_child_environment(None)
+        code = (
+            "import json\n"
+            "from exomem.server_runtime import resolve_managed_placement\n"
+            "print(json.dumps([str(path) for path in resolve_managed_placement()]))"
+        )
+        try:
+            output = await self._interpreter_probe(target["python"], code, env=environment)
+            if output is None or len(output) > 65536:
+                raise ValueError("unavailable placement proof")
+            paths = json.loads(output)
+            if not isinstance(paths, list) or len(paths) != 2 or not all(
+                isinstance(path, str) and Path(path).is_absolute() for path in paths
+            ):
+                raise ValueError("invalid placement proof")
+        except (OSError, ValueError, TimeoutError) as error:
+            raise StopRepairTargetError("could not prove the replacement's vault and state directory") from error
+        if managed_stop.worker_placement(*map(Path, paths)) != expected:
+            raise StopRepairTargetError("the replacement uses a different vault or state directory")
+        # Pin the resolved paths as well as the environment. The worker rechecks the digest at startup.
+        return {
+            **env_compat.canonical_settings(environment, source="the managed worker environment"),
+            "EXOMEM_VAULT_PATH": paths[0],
+            "EXOMEM_STATE_ROOT": paths[1],
+            managed_stop.EXPECTED_PLACEMENT_ENV: expected,
+        }
 
     @staticmethod
     def _parse_environment(text: str) -> dict[str, str]:
@@ -1900,6 +2057,26 @@ class WorkerRuntime:
                 value = value[1:-1].replace('\\"', '"').replace("\\\\", "\\")
             values[name] = value
         return values
+
+    @staticmethod
+    async def _interpreter_probe(
+        interpreter: str, code: str, *, env: dict[str, str] | None = None,
+    ) -> bytes | None:
+        probe = await asyncio.create_subprocess_exec(
+            interpreter, "-I", "-c", code,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True,
+            **({"env": env} if env is not None else {}),
+        )
+        try:
+            output, _ = await asyncio.wait_for(probe.communicate(), 10)
+        except BaseException:
+            if probe.returncode is None:
+                probe.kill()
+                await probe.wait()
+            raise
+        return output if probe.returncode == 0 else None
 
     async def inspect(self, target: dict[str, Any]) -> dict[str, Any]:
         self._verified_state_compatibility = None
@@ -1969,23 +2146,8 @@ class WorkerRuntime:
             '"offline_migrations":migrations,"state_verdict":state_verdict,'
             '"lifecycle_formats":lifecycle_formats,"stop_reservation_protocol":stop_reservation_protocol}))'
         )
-        probe = await asyncio.create_subprocess_exec(
-            interpreter,
-            "-I",
-            "-c",
-            code,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        try:
-            output, _ = await asyncio.wait_for(probe.communicate(), 10)
-        except BaseException:
-            if probe.returncode is None:
-                probe.kill()
-                await probe.wait()
-            raise
-        if probe.returncode != 0 or len(output) > 4096:
+        output = await self._interpreter_probe(interpreter, code, env=self._transition_environment)
+        if output is None or len(output) > 4096:
             raise ValueError("target cannot run the managed worker protocol")
         actual = json.loads(output)
         if not isinstance(actual, dict) or actual.get("version") != version:
@@ -2113,7 +2275,7 @@ class WorkerRuntime:
         from .governance import raw_protection
 
         verified = self._verified_for(target)
-        vault = os.environ.get("EXOMEM_VAULT_PATH", "")
+        vault = self._vault_setting()
         if verified is None or not vault:
             return False
         root = Path(vault)
@@ -2132,7 +2294,7 @@ class WorkerRuntime:
 
     async def cleanup_cancellations(self, active: dict[str, Any], timeout: float) -> None:
         """Run the active release's cleanup after owned-worker exit, before target admission."""
-        vault = os.environ.get("EXOMEM_VAULT_PATH", "")
+        vault = self._vault_setting()
         if not vault or not Path(vault).is_absolute():
             raise ValueError("managed service requires its installed absolute vault binding")
         deadline = Deadline(timeout)
@@ -2148,7 +2310,7 @@ class WorkerRuntime:
         await self.stop(timeout=deadline.remaining(STOP_ALLOWANCE_SECONDS))
 
     async def migrate(self, target: dict[str, Any], timeout: float) -> None:
-        vault = os.environ.get("EXOMEM_VAULT_PATH", "")
+        vault = self._vault_setting()
         if not vault or not Path(vault).is_absolute():
             raise ValueError("managed service requires its installed absolute vault binding")
         deadline = Deadline(timeout)
@@ -2251,13 +2413,13 @@ class WorkerRuntime:
         note = self.collections_migration
         if not isinstance(note, dict) or note.get("state") != "ran":
             return
-        if not _collections_migration_pending(Path(os.environ["EXOMEM_VAULT_PATH"])):
+        if not _collections_migration_pending(Path(self._vault_setting())):
             return
         first = {name: note[name] for name in ("outcome", "code") if name in note}
         from .writer_lease import LeaseConfig
 
         try:
-            ttl = LeaseConfig.from_env(self._spawn_environment() or os.environ).ttl_seconds
+            ttl = LeaseConfig.from_env(self._transition_environment or self._spawn_environment() or os.environ).ttl_seconds
         except ValueError:
             self.collections_migration = {**note, "rerun_skipped": "lease configuration unreadable"}
             return
@@ -2387,7 +2549,7 @@ class WorkerRuntime:
         elif declared == "declared":
             from .collection_store import connection
 
-            vault = Path(os.environ["EXOMEM_VAULT_PATH"])
+            vault = Path(self._vault_setting())
             _, problem = self._operator_credential()
             if problem is None and not (
                 connection.migration_staging_directories(vault) or _collections_migration_pending(vault)
@@ -2402,7 +2564,7 @@ class WorkerRuntime:
         """Whether the bound vault takes its retrieval input from the canonical store."""
         from . import find_corpus
 
-        vault = Path(os.environ.get("EXOMEM_VAULT_PATH", ""))
+        vault = Path(self._vault_setting())
         if not vault.is_absolute():
             return False
         try:
@@ -2412,7 +2574,7 @@ class WorkerRuntime:
 
     def _collections_declared(self, target: dict[str, Any]) -> str:
         """"declared", "none" or "probe_failed": what the verified target says of the collections step."""
-        vault = os.environ.get("EXOMEM_VAULT_PATH", "")
+        vault = self._vault_setting()
         verified = self._verified_for(target)
         if verified is None or not vault or not Path(vault).is_absolute():
             return "none"
@@ -2439,7 +2601,7 @@ class WorkerRuntime:
         the worker that wrote it. The launcher's own read remains only as the
         fallback for a target that cannot report.
         """
-        vault = os.environ.get("EXOMEM_VAULT_PATH", "")
+        vault = self._vault_setting()
         if not vault or not Path(vault).is_absolute():
             return True, "vault binding unavailable"
         verified = self._verified_for(target)
@@ -2828,13 +2990,16 @@ async def serve(
             nonlocal stopped_because
             while True:
                 await asyncio.sleep(0.25)
-                if supervisor.phase == "ready" and not supervisor.runtime.pid:
+                if supervisor.phase in {"ready", "cleanup-held"} and not supervisor.runtime.pid:
                     # A crash is not a managed handoff, but the listeners
                     # outlive it: the worker is replaced in place. Only when
                     # that cannot be done safely does the supervisor stop, so
                     # the unit cleans the whole cgroup and applies Restart=.
                     try:
-                        stopped_because = await supervisor.restart_worker()
+                        if supervisor.phase == "cleanup-held":
+                            await supervisor.resume_cleanup_held_start()
+                        else:
+                            stopped_because = await supervisor.restart_worker()
                     except Exception as error:  # noqa: BLE001 - never keep serving a dead worker's queue
                         # The type, not the text: error text can carry configuration.
                         stopped_because = f"the worker could not be restarted ({type(error).__name__})"

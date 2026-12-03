@@ -303,14 +303,15 @@ from a rehearsal on a large vault before you rely on it.
 
 When the launcher install fails, the script reinstalls the frozen set with `uv pip install
 --offline`, starts the unit and verifies it. The report names the failed install and the
-version restored. When the reinstall fails too, or the start or the check fails, the script
-leaves the unit stopped and exits 1. It never starts an older worker and never resumes on
-its own. The failure leaves the receipt with its process proof. The report's `next_step`
-names the resume command with the options of the failed run. Correct the cause, then run
-it: `bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`. For a
-protected stop whose dispatch is uncertain, this command can finish the recorded systemd
-job. It rechecks the unit binding and proves exit before continuing from the install.
-A new unattended run reports the same recovery command while the attempt stays open.
+version restored. A failed reinstall leaves the unit stopped. A failed start or check
+stops the proved replacement through protected grace. The report says `stopped` after
+exit proof and shows `serving` or `unknown` when the run cannot prove a safe stop.
+
+The receipt stays in the installed unit's runtime directory while recovery is pending.
+The report's `next_step` gives the explicit resume command and the failed run's options.
+After correcting the cause, run `bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`.
+When a stop reply was lost, resume checks the binding and settles the recorded systemd
+job before it continues. A new unattended run reports the same recovery command.
 
 A target handoff can also fail after the refresh. When the old worker still serves, the
 report says so: run the install again. When the status cannot be read, the report says
@@ -330,8 +331,9 @@ A step after the handoff can fail too, such as the CLI sync. The new release ser
 The report says `serving_new_release` and names the step `post_switch`. Run the install
 again to repeat those steps.
 
-A run that SIGTERM or SIGINT ends writes its failed report first. Past the stop, it leaves
-the unit stopped, and the report names the resume command.
+If SIGTERM or SIGINT ends the run, read `unit_state` and `next_step` in the failed report.
+The report says `stopped` after exit proof. It can say `serving` or `unknown` when the
+run cannot prove a safe stop for the replacement.
 
 ### Where a stopped run shows
 
@@ -345,8 +347,8 @@ job must read them.
   file (0600) in an owner-only directory. It names the outcome (`running`, `completed` or
   `failed`), the step that the run reached or failed at, the state of the unit (`unchanged`,
   `serving`, `serving_new_release`, `stopped` or `unknown`), the next step and the warm
-  state. The next run replaces it, so a later success clears an old failure. A run that
-  refuses because an earlier refresh left the unit stopped does not replace it.
+  state. A later successful run replaces the failure report. A run that finds a bound
+  recovery receipt preserves the earlier report and gives the explicit resume command.
 - `evermatter doctor` shows the report as `upgrade.unattended`: `fail` while a run has left
   the service stopped or could not confirm that it runs, `warn` for a refusal that changed
   nothing, a failure after the switch or a run that never wrote its end, `pass` otherwise.

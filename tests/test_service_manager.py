@@ -410,6 +410,70 @@ def _cold_supervisor(tmp_path, **kwargs):
     return manager, runtime
 
 
+@pytest.mark.parametrize("entry", ["cold-armed", "cold-race", "restart-race"])
+def test_exact_cleanup_holds_ingress_until_released(tmp_path, entry):
+    stop = _manager().managed_stop
+
+    async def scenario():
+        manager, runtime = _cold_supervisor(tmp_path)
+        directory = manager.records.directory
+        outgoing = stop.register_worker(directory / stop.WORKER_SOCKET_NAME, repair_key="")
+        intent = stop.StopIntent(
+            "exact", stop.StopPhase.DISPATCH_POSSIBLE, stop.boot_identity(), stop.control_group(outgoing.pid),
+            outgoing, "sample.service", "binding", 30, exact_worker=True,
+        )
+        original_start = runtime.start
+
+        async def arm_before_admission(target, timeout):
+            client = await original_start(target, timeout)
+            if len(runtime.start_timeouts) == 1:
+                stop.write_intent(directory, intent)
+            return client
+
+        if entry == "cold-armed":
+            stop.write_intent(directory, intent)
+        else:
+            runtime.start = arm_before_admission
+        if entry == "restart-race":
+            manager.phase = "ready"
+            assert await manager.restart_worker() is None
+        else:
+            await manager.start()
+
+        status = manager.status()
+        assert status["phase"] == "cleanup-held" and status["worker_pid"] == 0
+        assert manager.ingress.events[-1] == "unavailable"
+        assert not any(isinstance(event, tuple) and event[0] == "resume" for event in manager.ingress.events)
+        starts_before_clear = 0 if entry == "cold-armed" else 1
+        await manager.resume_cleanup_held_start()
+        assert len(runtime.start_timeouts) == starts_before_clear
+
+        stop.clear_intent(directory, intent.attempt)
+        await manager.resume_cleanup_held_start()
+
+        assert manager.phase == "ready" and runtime.pid == 200
+        assert len(runtime.start_timeouts) == starts_before_clear + 1
+        assert manager.ingress.events[-1] == ("resume", "new-upstream")
+
+    asyncio.run(scenario())
+
+
+def test_managed_worker_cannot_initialize_under_an_armed_exact_cleanup(tmp_path):
+    from exomem import managed_stop as stop
+    from exomem import server_runtime
+
+    directory = _manager().private_directory(tmp_path / "managed")
+    socket = directory / stop.WORKER_SOCKET_NAME
+    outgoing = stop.register_worker(socket, repair_key="")
+    stop.write_intent(directory, stop.StopIntent(
+        "exact", stop.StopPhase.DISPATCH_POSSIBLE, stop.boot_identity(), stop.control_group(outgoing.pid),
+        outgoing, "sample.service", "binding", 30, exact_worker=True,
+    ))
+
+    with pytest.raises(RuntimeError, match="exact cleanup is armed"):
+        server_runtime.initialize_runtime(load_dotenv_func=lambda **_: None, managed_socket=socket)
+
+
 def test_a_cold_start_waits_its_own_budget_because_no_worker_is_serving(tmp_path):
     # A cold worker warms the same catalogs a standby does, and there is no
     # serving worker to protect. A shorter fixed readiness window stops it
@@ -1589,12 +1653,23 @@ def test_standby_warms_before_ingress_pauses_and_is_promoted_after_the_stop(tmp_
 
 @pytest.mark.parametrize("placement", ["matching", "foreign", "missing", "legacy-outgoing"])
 def test_a_managed_standby_proves_its_placement_before_the_stop(tmp_path, monkeypatch, placement):
-    stop = _manager().managed_stop
+    from exomem import server_runtime
+
+    module = _manager()
+    stop = module.managed_stop
 
     async def scenario():
         manager, ingress, runtime, target = _standby_supervisor(tmp_path)
         directory = manager.records.directory
         vault, state = tmp_path / "vault", tmp_path / "state"
+        monkeypatch.setattr(server_runtime, "resolve_managed_placement", lambda: (vault, state))
+        launch = module.WorkerRuntime(directory / stop.WORKER_SOCKET_NAME, host="127.0.0.1", port=1)
+
+        async def prove_environment(_target, _expected):
+            return {}
+
+        runtime.prove_transition_environment = prove_environment
+        runtime.pin_transition_environment = launch.pin_transition_environment
         if placement != "legacy-outgoing":
             worker = stop.register_worker(
                 directory / stop.WORKER_SOCKET_NAME,
@@ -1977,6 +2052,24 @@ def test_a_failed_promotion_records_whether_all_owned_processes_stopped(tmp_path
         assert pending["phase"] == "failed"
         assert pending["owned_exit_proven"] is descendant_exit_proven
         assert ingress.events[-1] == "unavailable"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_worker_upgrade_waits_for_bound_launcher_recovery(tmp_path, resume):
+    from exomem import managed_runtime, managed_stop
+
+    async def scenario():
+        manager, ingress, runtime, target = _supervisor(tmp_path)
+        recovery = manager.records.directory / managed_runtime.LAUNCHER_REFRESH_RECEIPT
+        managed_stop.write_record(recovery, {"phase": "installed"})
+
+        result = await manager.upgrade(target, resume=resume)
+
+        assert not result["ok"] and "finish the launcher refresh" in result["error"]
+        assert ingress.events == [] and runtime.events == []
+        assert recovery.is_file()
 
     asyncio.run(scenario())
 
@@ -3375,32 +3468,44 @@ def test_old_operator_cannot_stop_worker_with_enrolled_upload_cleanup(tmp_path, 
 
 
 @pytest.mark.parametrize(
-    ("active_proves_placement", "target_supports_placement"),
-    [(False, False), (True, False), (True, True)],
-    ids=["legacy-outgoing", "legacy-target", "placement-capable"],
+    "drift", ["legacy-outgoing", "legacy-target", "supervisor-mismatch", "before-drain", "after-drain", "on-resume"],
 )
-def test_downgrade_prepares_with_active_runtime_and_reinspects_before_admission(
-    tmp_path, monkeypatch, active_proves_placement, target_supports_placement,
-):
-    """The old target cannot clean a format it refuses; current code must settle it first."""
+def test_upload_cleanup_preserves_the_serving_workers_placement(tmp_path, monkeypatch, drift):
     module = _manager()
     from exomem import state_migration
+    from exomem.vault import shipped_schema_target
 
     cancellation = state_migration.HELD_UPLOAD_CANCELLATION_COMPATIBILITY_ID
     monkeypatch.setattr(module, "required_lifecycle_state_compatibility_ids", lambda: (cancellation,))
+
     async def scenario():
         manager, ingress, runtime, target = _supervisor(tmp_path)
         stop, directory = module.managed_stop, manager.records.directory
+        vault, other, state = tmp_path / "vault", tmp_path / "other", tmp_path / "state"
+        for root in (vault, other):
+            schema = shipped_schema_target(root)
+            schema.mkdir(parents=True)
+            (schema / "SKILL.md").touch()
+        monkeypatch.setenv("EXOMEM_VAULT_PATH", str(other if drift == "supervisor-mismatch" else vault))
+        monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state))
+        environment = tmp_path / "service.env"
+        def place(root):
+            environment.write_text(f"EXOMEM_VAULT_PATH={root}\nEXOMEM_STATE_ROOT={state}\n")
+        place(other if drift == "before-drain" else vault)
+        launch = module.WorkerRuntime(
+            directory / stop.WORKER_SOCKET_NAME, host="127.0.0.1", port=1, environment_file=environment,
+        )
+        runtime.prove_transition_environment = launch.prove_transition_environment
+        runtime.pin_transition_environment = launch.pin_transition_environment
+        placement = stop.worker_placement(vault, state)
         active = {"python": sys.executable, "version": "2.0.0"}
-        if active_proves_placement:
+        if drift != "legacy-outgoing":
             active["stop_reservation_protocol"] = stop.PROTOCOL
             worker = stop.register_worker(
-                directory / stop.WORKER_SOCKET_NAME,
-                repair_key="",
-                placement=stop.worker_placement(tmp_path / "vault", tmp_path / "state"),
+                directory / stop.WORKER_SOCKET_NAME, repair_key="", placement=placement,
             )
             runtime.pid = worker.pid
-        if target_supports_placement:
+        if drift not in {"legacy-outgoing", "legacy-target"}:
             target["stop_reservation_protocol"] = stop.PROTOCOL
         manager.records.accept(active)
         manager.phase = "ready"
@@ -3423,22 +3528,59 @@ def test_downgrade_prepares_with_active_runtime_and_reinspects_before_admission(
             assert source == active
             assert manager.records.pending()["phase"] == "preparing"
             assert manager.records.active() == active
+            if drift == "after-drain":
+                place(other)
             runtime.events.append("cleanup")
             cleaned = True
+
+        start = runtime.start
+
+        async def start_at_placement(candidate, timeout):
+            if drift != "legacy-outgoing":
+                owned = launch._owned_child_environment(None)
+                assert owned["EXOMEM_VAULT_PATH"] == str(vault)
+                assert owned["EXOMEM_STATE_ROOT"] == str(state)
+                assert owned[stop.EXPECTED_PLACEMENT_ENV] == placement
+                assert manager.records.pending()["worker_placement"] == placement
+            return await start(candidate, timeout)
 
         runtime.cancellation_cleanup_required = cleanup_required
         runtime.migration_required = migration_required
         runtime.cleanup_cancellations = cleanup
+        runtime.start = start_at_placement
+        if drift == "on-resume":
+            runtime.failure = "start"
         result = await manager.upgrade(target, lifecycle_state_compatibility=[cancellation])
-        if active_proves_placement and not target_supports_placement:
-            assert not result["ok"] and "offline upgrade procedure" in result["error"]
+        if drift == "supervisor-mismatch":
+            assert not result["ok"] and "supervisor uses a different vault or state directory" in result["error"]
+            assert "offline launcher maintenance" in result["error"]
+            assert runtime.events == ingress.events == []
+            assert runtime.pid == worker.pid and manager.phase == "ready"
+            assert manager.records.pending() is None and stop.read_intent(directory) is None
+            return
+        if drift in {"legacy-target", "before-drain"}:
+            reason = "offline upgrade procedure" if drift == "legacy-target" else "different vault or state directory"
+            assert not result["ok"] and reason in result["error"]
             assert runtime.events == ["inspect"] and ingress.events == []
             assert manager.records.active() == active and manager.phase == "ready"
             assert manager.records.pending() is None and stop.read_intent(directory) is None
             return
+        if drift == "on-resume":
+            assert not result["ok"] and stop.read_intent(directory) is None
+            assert manager.records.pending()["worker_placement"] == placement
+            runtime.failure = None
+            runtime.events.clear()
+            ingress.events.clear()
+            place(other)
+            refused = await manager.upgrade(None, resume=True, lifecycle_state_compatibility=[cancellation])
+            assert not refused["ok"] and "different vault or state directory" in refused["error"]
+            assert runtime.events == ["inspect"] and ingress.events == []
+            place(vault)
+            result = await manager.upgrade(None, resume=True, lifecycle_state_compatibility=[cancellation])
         assert result["ok"], result
-        assert runtime.events == ["inspect", "stop", "cleanup", "inspect", "start"]
-        assert result["handoff"]["upload_cleanup"] == "complete"
+        if drift != "on-resume":
+            assert runtime.events == ["inspect", "stop", "cleanup", "inspect", "start"]
+            assert result["handoff"]["upload_cleanup"] == "complete"
         assert manager.records.active() == target
         assert manager.records.pending() is None
         assert ingress.events[-1] == ("resume", "new-upstream")
