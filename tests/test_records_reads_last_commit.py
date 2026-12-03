@@ -629,6 +629,50 @@ def test_a_read_deadline_ends_while_its_empty_admission_unit_is_still_opening_th
             finish.set()
 
 
+def test_a_read_beside_a_long_save_that_took_back_the_released_lease_answers(service, monkeypatch):
+    """Defect: after an idle release, a read whose empty admission unit queued behind the first
+    save waits for that save to end, though the save's checkout admitted the writer it reads
+    beside."""
+    root, manager, server = service.root, service.manager, runtime._server(service.root)
+    released = manager._release_collection_store(
+        manager._fencing_token, deadline=time.monotonic() + 10, release=True)
+    assert released
+    assert manager._fencing_token is None, "the fixture must start from a released lease"
+    acquiring, unit_queued = threading.Event(), threading.Event()
+    ensure_writer = manager.ensure_writer
+
+    def acquire_once_the_read_has_queued(**kwargs):
+        # The save's checkout takes the lease back only once the read found none and queued.
+        acquiring.set()
+        assert unit_queued.wait(10)
+        return ensure_writer(**kwargs)
+
+    monkeypatch.setattr(manager, "ensure_writer", acquire_once_the_read_has_queued)
+    saving, save_done = threading.Event(), threading.Event()
+
+    def long_save():
+        saving.set()
+        assert save_done.wait(30)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        save = workers.submit(server.call, long_save, wake_maintenance=False)
+        try:
+            assert acquiring.wait(5)
+            read = workers.submit(call, root, "record_memory", **QUERY)
+            _until(lambda: any(request.execution == "admit_read"
+                               for request in list(server._requests)))
+            unit_queued.set()
+            assert saving.wait(5)
+            reply = read.result(timeout=10)
+            assert not save.done(), "the read must answer while the save holds the store thread"
+        finally:
+            unit_queued.set()
+            save_done.set()
+        save.result(timeout=15)
+
+    assert [row["title"] for row in reply["rows"]] == ["Canonical"]
+
+
 def test_a_reader_waits_for_derivation_only_while_the_store_thread_is_between_turns(service):
     """Only the store thread derives, at the start of a turn, so a wait while it runs a unit cannot end early."""
     root, server = service.root, runtime._server(service.root)
