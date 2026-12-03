@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.222.1](https://github.com/substrate-systems/evermatter/compare/v0.222.0...v0.222.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **governance:** restricted saves no longer fail on a hidden summary ([#3638](https://github.com/substrate-systems/evermatter/issues/3638)) ([3ea68d4](https://github.com/substrate-systems/evermatter/commit/3ea68d42c1b47524d5033b637c08e77d905b2933))
+* keep observations working after anchoring and report a refusal that follows a slow attempt ([#3596](https://github.com/substrate-systems/evermatter/issues/3596)) ([216a16e](https://github.com/substrate-systems/evermatter/commit/216a16ecd6ff3b6f432ab664b2d149e2a82d5d49))
+
+
+### Performance
+
+* list backup locks by prefix in parallel ([#3645](https://github.com/substrate-systems/evermatter/issues/3645)) ([802ee5b](https://github.com/substrate-systems/evermatter/commit/802ee5b73d4c84b78389475fc4790f8bb3466786))
+
 ## [0.222.0](https://github.com/substrate-systems/evermatter/compare/v0.221.1...v0.222.0) (2026-12-03)
 
 
