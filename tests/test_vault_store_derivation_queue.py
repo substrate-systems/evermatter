@@ -24,8 +24,6 @@ from test_vault_store_migration import ALPHA, vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
 from test_vault_store_write_path import (  # noqa: F401
     bm25_paths,
-    canonical_delta,
-    canonical_point,
     planned,
     revision,
     served,
@@ -183,13 +181,11 @@ def test_a_commit_whose_drain_never_ran_is_derived_at_the_next_start(
         save(served, SMALL, SMALL_TEXT.replace("dawn", "[[Alpha]] at dawn"))
     assert store_rows(served, "SELECT path FROM store_derivation_queue") == [(SMALL,)]
     assert bm25_paths(served, "ferry") == []
-    point = canonical_point(served)
 
     derivation.started(served.resolve(), writer)
     derivation.drain(served.resolve(), writer)
 
     assert store_rows(served, "SELECT path FROM store_derivation_queue") == []
-    assert canonical_delta(served, point) == (point, set())
     assert bm25_paths(served, "ferry") == [SMALL]
     assert_rows_equal_a_cold_derivation(served, tmp_path)
 

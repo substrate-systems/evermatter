@@ -8,6 +8,7 @@ the files that it does not own. The cost gate is ``test_vault_store_write_cost``
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import stat
@@ -22,6 +23,7 @@ from test_collection_link_values import ALPHA as TARGET_ID
 from test_collection_link_values import _ready, append, log_text
 from test_collection_row_references import path as collection_path
 from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_vault_store_migration import ALPHA, build_indexes, migrate_apply, rollback_apply
 from test_vault_store_migration import vault  # noqa: F401  (the fixture that `stored` builds on)
 from test_vault_store_write_cost import create, edit, grow
 
@@ -36,10 +38,9 @@ from exomem import (
     semantic_language_registry,
 )
 from exomem import vault as vault_module
-from exomem.collection_store import connection
+from exomem.collection_store import connection, runtime
 from exomem.governance.principal import owner_principal, request_scope
 from exomem.vault_store import (
-    commit_paths,
     derivation,
     mode,
     projector,
@@ -58,6 +59,18 @@ def keep_file(root, rel, text="# A file the store does not own\n"):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return path
+
+
+def worker_writes(monkeypatch, enabled=True):
+    """Run the rest of the test as a process on one arm of the S1 switch, which a service pins at
+    its start (``runtime.worker_writes_enabled``). A process that starts holds no corpus."""
+    monkeypatch.setattr(runtime, "_WORKER_WRITES", enabled)
+    semantic_contract.reset_corpus_context_cache()
+
+
+def audit_point(root):
+    with read.snapshot(root) as view:
+        return view.audit_point()
 
 
 def full_build(root, monkeypatch):
@@ -91,6 +104,7 @@ def maps(resolver):
 
 def test_detached_corpus_replays_both_sides_of_moves_across_its_cursor(stored, writer, monkeypatch):
     """A rename between snapshots can make the scan miss a destination or see two owners."""
+    worker_writes(monkeypatch)
     note = f"{KB}/Notes/First note.md"
     source = f"{KB}/Sources/First source.md"
     trash = f"{KB}/trash/First deleted note.md"
@@ -150,8 +164,7 @@ def test_detached_corpus_replays_both_sides_of_moves_across_its_cursor(stored, w
     context = build.context
     with read.request_snapshot(stored):
         with read.snapshot(stored) as view:
-            point = commit_paths.point(view.connection)
-            assert semantic_contract._store_census_point(build.census) == point
+            assert semantic_contract._store_census_point(build.census) == view.audit_point()
             assert context.capture_inventory.store_identity[2] == view.revision
         cold = semantic_contract._build_corpus_context_uncached(
             stored,
@@ -176,6 +189,43 @@ def test_detached_corpus_replays_both_sides_of_moves_across_its_cursor(stored, w
         assert old not in context.unparsed_titles
         assert old not in context.capture_inventory.inputs
         assert all(entry[0] != old for entry in build.census)
+
+
+def test_the_builder_publishes_when_a_scan_meets_more_changed_pages_than_one_delta_holds(
+    stored, writer, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: a builder that gives up its whole build when more pages changed
+    during its scan than one delta holds. Under steady saves it never publishes, and every save
+    on the store thread is refused. It re-reads the changed pages in rounds instead."""
+    bulk = tuple(
+        write.PagePut(f"{KB}/Notes/Bulk {number}.md", f"# Bulk {number}\n".encode())
+        for number in range(semantic_contract._PAGE_DELTA_LIMIT + 1)
+    )
+    worker_writes(monkeypatch)
+    committed = []
+
+    def commit_during_the_scan():
+        if not committed:
+            committed.append(write.commit(writer, write.StoreChange(
+                write.Origin.GOVERNED, "a bulk change during the scan", puts=bulk,
+            )))
+        return 0.0
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(foreground_priority, "yield_to_foreground", commit_during_the_scan)
+        build = semantic_contract.collect_store_corpus(stored)
+
+    assert committed, "no commit landed during the scan, so this proved nothing"
+    assert build is not None, "the builder gave up its build"
+    with read.request_snapshot(stored):
+        cold = semantic_contract._build_corpus_context_uncached(
+            stored,
+            candidate=None,
+            relation_definitions=relation_registry.core_registry(),
+            language=semantic_language_registry.core_registry(),
+        )
+    assert build.context.as_dict() == cold.as_dict()
+    assert all(put.rel in build.context.pages for put in bulk)
 
 
 def drained_disk_resolver(root, writer):
@@ -212,17 +262,22 @@ def warm(served, writer, corpus_cache_on):  # noqa: F811
     return served
 
 
+@pytest.mark.parametrize("switch", [False, True], ids=["switch-off", "worker-writes"])
 @pytest.mark.parametrize("save", [
     pytest.param(lambda root, path: create(root, "Fresh page"), id="create"),
     pytest.param(edit, id="edit"),
     pytest.param(move, id="move"),
     pytest.param(delete, id="delete"),
 ])
-def test_the_corpus_a_commit_advances_equals_a_build_from_nothing(warm, writer, monkeypatch, save):  # noqa: F811
+def test_the_corpus_a_commit_advances_equals_a_build_from_nothing(
+    warm, writer, monkeypatch, save, switch  # noqa: F811
+):
     """Defect that this guards: a corpus that a commit moves forward by its pages drifts from the corpus of the
     vault (a page, a link, a resolver entry or an inbound list that the save changed and the move missed).
     After each kind of save, the corpus that the next reader gets, with no walk of the vault, equals the
-    corpus built with the cache off."""
+    corpus built with the cache off. Each arm of the switch advances by its own record of the
+    pages."""
+    worker_writes(monkeypatch, switch)
     path = create(warm, "Probe page")
     save(warm, path)
     resident, walks = resident_build(warm, monkeypatch)
@@ -242,28 +297,29 @@ def test_the_corpus_a_commit_advances_equals_a_build_from_nothing(warm, writer, 
 def test_a_derivation_batch_leaves_the_resident_corpus_current(warm, writer, monkeypatch):  # noqa: F811
     """Defect that this guards: a corpus keyed on the store revision misses after every derivation
     batch, though no page changed, so the next save walks the vault and reconciles every stored page
-    on the store thread. The corpus is keyed on the commit point, which derivation never moves."""
+    on the store thread. The corpus is keyed on the audit point, which derivation never moves."""
+    worker_writes(monkeypatch)
     with monkeypatch.context() as scoped:
         scoped.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
         create(warm, "Probe page")
-    assert semantic_contract.advance_corpus_for_store_commit(warm)
-    point, start = write_path.canonical_point(warm), write_path.revision(warm)
+    assert semantic_contract.advance_corpus_to_audit_point(warm)
+    point, start = audit_point(warm), write_path.revision(warm)
 
     derivation.drain(warm.resolve(), writer)
 
     assert write_path.revision(warm) > start, "no derivation batch ran, so this proved nothing"
-    assert write_path.canonical_point(warm) == point
+    assert audit_point(warm) == point
     resident, walks = resident_build(warm, monkeypatch)
     assert walks == 0, "a derivation batch sent the next reader to a walk of the vault"
     assert resident.as_dict() == full_build(warm, monkeypatch).as_dict()
 
 
-def test_a_reader_advances_by_the_commit_record_when_no_hook_ran(warm, writer, monkeypatch):  # noqa: F811
+def test_a_reader_advances_by_the_audit_log_when_no_hook_ran(warm, writer, monkeypatch):  # noqa: F811
     """Defect that this guards: a commit whose hook has not run (its drain is behind) leaves the
     resident corpus at an older point, and a save may not reconcile on the store thread, so every
-    save would be refused until the builder rebuilt the corpus. The reader advances by the paths
-    that the record names."""
-    monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+    save would be refused until the builder rebuilt the corpus. The reader advances by the pages
+    that the audit log names."""
+    worker_writes(monkeypatch)
     semantic_contract.build_corpus_context(warm)
     page = f"{KB}/Notes/Recorded only.md"
     with monkeypatch.context() as scoped:
@@ -278,10 +334,120 @@ def test_a_reader_advances_by_the_commit_record_when_no_hook_ran(warm, writer, m
     assert resident.as_dict() == full_build(warm, monkeypatch).as_dict()
 
 
+@pytest.mark.parametrize("switch", [True, False], ids=["worker-writes", "switch-off"])
+def test_a_commit_that_this_process_never_saw_is_not_served_stale(
+    warm, writer, monkeypatch, switch  # noqa: F811
+):
+    """Defect that this guards: another lease holder or an older release commits a page, and no
+    hook of this process runs. A key that only this release's commits move would stand still, so
+    the next reader would get the page as it was before that commit. The commit writes its audit
+    row as every store commit does, at the row level shown here. Each arm of the switch keys the
+    corpus its own way, so each arm is proved."""
+    worker_writes(monkeypatch, switch)
+    rel = f"{KB}/Notes/Committed elsewhere.md"
+    write.commit(writer, read_write.put(rel, b"---\ntitle: Before\n---\n# Before\n"))
+    assert semantic_contract.build_corpus_context(warm).pages[rel].title == "Before"
+    body = b"---\ntitle: After\n---\n# After\n"
+    digest = hashlib.sha256(body).hexdigest()
+    with writer.handle.transaction() as tx:
+        (revision,) = tx.execute("SELECT revision + 1 FROM store_mode").fetchone()
+        tx.execute(
+            "UPDATE store_pages SET body = ?, sha256 = ?, size = ?, frontmatter_json = ?, "
+            "revision = ? WHERE path = ?",
+            (body, digest, len(body), write.frontmatter_json(body), revision, rel),
+        )
+        tx.execute(
+            "INSERT INTO store_audit(revision, path, operation, origin, sha256, reason, at) "
+            "VALUES (?, ?, 'write', ?, ?, 'another writer', ?)",
+            (revision, rel, write.Origin.GOVERNED.value, digest, write.timestamp()),
+        )
+        tx.execute("UPDATE store_mode SET revision = ?", (revision,))
+
+    resident = semantic_contract.build_corpus_context(warm)
+
+    assert resident.pages[rel].title == "After", "the reader got the page from before the commit"
+    assert resident.as_dict() == full_build(warm, monkeypatch).as_dict()
+
+
+def test_an_import_of_many_attachments_leaves_the_corpus_to_advance(warm, writer, monkeypatch):  # noqa: F811
+    """Defect that this guards: a commit's binaries counted toward the page limit, so an import of
+    more attachments than the limit sent the next reader to a rebuild, though no page changed."""
+    worker_writes(monkeypatch)
+    semantic_contract.build_corpus_context(warm)
+    attachments = []
+    for number in range(semantic_contract._PAGE_DELTA_LIMIT + 1):
+        rel = f"{KB}/Notes/Attachments/scan-{number}.bin"
+        data = number.to_bytes(2, "big")
+        (warm / rel).parent.mkdir(parents=True, exist_ok=True)
+        (warm / rel).write_bytes(data)
+        attachments.append(write.BinaryRecord(rel, hashlib.sha256(data).hexdigest(), len(data)))
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "an import of attachments", binaries=tuple(attachments),
+    ))
+
+    resident, walks = resident_build(warm, monkeypatch)
+
+    assert walks == 0, "the reader walked the vault and reconciled every stored page"
+    assert resident.as_dict() == full_build(warm, monkeypatch).as_dict()
+
+
+def test_a_folder_trash_of_pages_within_the_limit_leaves_the_corpus_to_advance(
+    warm, writer, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: a folder that a trash vacates counted toward the page limit, so a
+    trash of half the limit's pages, each counted at both its paths, sent the next reader to a
+    rebuild."""
+    worker_writes(monkeypatch)
+    folder = f"{KB}/Notes/Batch"
+    pages = semantic_contract._PAGE_DELTA_LIMIT // 2
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "a folder of pages", puts=tuple(
+        write.PagePut(f"{folder}/Page {number}.md", f"# Page {number}\n".encode())
+        for number in range(pages)
+    )))
+    semantic_contract.build_corpus_context(warm)
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "trash the folder",
+        moves=tuple(
+            write.PageMove(f"{folder}/Page {number}.md", f"{KB}/trash/Batch/Page {number}.md")
+            for number in range(pages)
+        ),
+        vacated_folders=(folder,),
+    ))
+
+    resident, walks = resident_build(warm, monkeypatch)
+
+    assert walks == 0, "the reader walked the vault and reconciled every stored page"
+    assert resident.as_dict() == full_build(warm, monkeypatch).as_dict()
+
+
+def test_a_rollback_and_a_new_migration_never_serve_the_pages_from_before_them(
+    stored, tmp_path, corpus_cache_on, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: a process holds a corpus while the vault rolls back to files, a
+    file changes, and the vault migrates again. A key that the rollback and the migration leave
+    where it was would serve the pages from before them."""
+    worker_writes(monkeypatch)
+    before = semantic_contract.build_corpus_context(stored)
+    assert ALPHA in before.pages
+    assert rollback_apply(stored, tmp_path / "export") == 0
+    (stored / ALPHA).write_text(
+        "---\ntitle: Alpha after the rollback\n---\n# Alpha after the rollback\n",
+        encoding="utf-8",
+    )
+    build_indexes(stored)
+    assert migrate_apply(stored) == 0
+
+    resident = semantic_contract.build_corpus_context(stored)
+
+    assert resident.pages[ALPHA].title == "Alpha after the rollback"
+    assert resident.as_dict() == full_build(stored, monkeypatch).as_dict()
+
+
 def test_a_store_vaults_corpus_miss_names_the_store_proof_that_failed(warm, writer, monkeypatch):  # noqa: F811
     """Defect that this guards: a store-mode vault never feeds the freshness registry, so every
     corpus miss was logged as `registry_not_live`, and a cold cache, an unadvanced commit and an
-    outside edit read alike."""
+    outside edit read alike. The labels are the S1 arm's."""
+    worker_writes(monkeypatch)
 
     def reason():
         return semantic_contract._event_miss_reason(
@@ -310,7 +476,7 @@ def test_a_reader_patches_an_outside_edit_to_a_file_the_store_does_not_own(warm,
     commit names yet, fails the disk proof; a save may not reconcile on the store thread, so every
     save would be refused until the builder rebuilt the corpus. The reader patches the file by the
     page delta."""
-    monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+    worker_writes(monkeypatch)
     semantic_contract.build_corpus_context(warm)
     page = "Reference/Manual.md"
     keep_file(warm, page, "---\ntitle: The renamed handbook\n---\n# The renamed handbook\n")

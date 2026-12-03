@@ -38,6 +38,7 @@ from test_vault_store_derivation_queue import HOLD_GROWTH_LIMIT_MS, SLOW_DERIVAT
 from test_vault_store_governed_writers import tombstones
 from test_vault_store_media import PICTURE, PICTURE_BYTES
 from test_vault_store_migration import ALPHA, BETA, DIAGRAM, DIAGRAM_BYTES, vault  # noqa: F401
+from test_vault_store_resident_corpus import worker_writes
 from test_vault_store_write_path import bm25_paths, store_rows
 
 from exomem import (
@@ -526,7 +527,7 @@ def test_a_cold_keyed_and_unkeyed_save_leave_the_corpus_build_to_startup(stored,
 
     from exomem import semantic_contract
 
-    monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+    worker_writes(monkeypatch)
     monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
     semantic_contract.evict_corpus_context(stored)
     build = semantic_contract.collect_store_corpus
@@ -570,7 +571,7 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
     from exomem.collection_store.preview import bound_writer
     from exomem.governance import egress
 
-    monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+    worker_writes(monkeypatch)
     monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
     real_invoke = writer_lease.LeaseManager.invoke
     postfilter = egress.postfilter
@@ -646,7 +647,7 @@ def test_a_restricted_keyed_save_replays_through_the_worker_filter(stored, tmp_p
     from exomem.governance import egress
     from exomem.governance.principal import effective_principal
 
-    monkeypatch.delenv("EXOMEM_STORE_WRITE_WORKER", raising=False)
+    worker_writes(monkeypatch, False)
     govern(stored, ALPHA)
     writer = grant_writer(
         stored,
@@ -679,7 +680,7 @@ def test_a_restricted_keyed_save_replays_through_the_worker_filter(stored, tmp_p
     with store_thread(stored), request_scope(writer):
         saved = writer_lease.invoke_command(command, stored, **arguments)
         former_replay = writer_lease.invoke_command(command, stored, **arguments)
-        monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+        worker_writes(monkeypatch)
         worker_replay = writer_lease.invoke_command(command, stored, **arguments)
 
     assert filters == [True, False]
@@ -697,7 +698,7 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
     from exomem import semantic_contract
     from exomem.governance import egress
 
-    monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+    worker_writes(monkeypatch)
     monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
     monkeypatch.delenv("EXOMEM_FAST_DURABLE_ACK", raising=False)
     hold_entered, release_hold = threading.Event(), threading.Event()
@@ -784,7 +785,7 @@ def test_a_served_save_queues_its_filter_when_the_writer_cannot_lend_a_snapshot(
     from exomem.collection_store.preview import bound_writer
     from exomem.governance import egress
 
-    monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+    worker_writes(monkeypatch)
     monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
     if cause in {"store_bootstrap", "store_idle_release"}:
         # A preferred replica can reclaim the grant in its renewal thread as soon as it releases it.
@@ -878,7 +879,7 @@ def test_a_committed_save_keeps_a_content_free_outcome_when_its_store_stops_serv
     from exomem.collection_store import capability
     from exomem.governance import egress
 
-    monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+    worker_writes(monkeypatch)
     monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
     monkeypatch.delenv("EXOMEM_FAST_DURABLE_ACK", raising=False)
     filters = []
@@ -947,6 +948,24 @@ def test_a_committed_save_keeps_a_content_free_outcome_when_its_store_stops_serv
         assert retried["sync"] == {"state": "unavailable", "reason": cause}
 
 
+def test_a_replay_with_the_worker_switch_off_never_reads_the_withheld_record(stored, monkeypatch):
+    """Defect that this guards: a process with the switch off reads the record of replies that
+    the worker path withheld, so a failed read turns a committed replay into advice that is
+    unavailable, which that process never produced."""
+    worker_writes(monkeypatch, False)
+    keyed = {**QUOKKA, "slug": "switch-off-replay", "idempotency_key": "switch-off-replay"}
+    with store_thread(stored):
+        saved = call(stored, "remember", **keyed)
+        replay = call(stored, "remember", **keyed)
+        server = runtime._SERVERS[stored.resolve()]
+        with server.manager.idempotency._connect() as db:
+            db.execute("DROP TABLE terminal_withheld")
+        unreadable = call(stored, "remember", **keyed)
+
+    assert replay["replayed"] is True and replay["path"] == saved["path"]
+    assert unreadable == replay
+
+
 def test_a_keyed_store_records_replay_keeps_the_row_label_through_the_worker_filter(
     stored, monkeypatch
 ):
@@ -957,7 +976,7 @@ def test_a_keyed_store_records_replay_keeps_the_row_label_through_the_worker_fil
     from exomem.collection_store.preview import bound_writer
     from exomem.governance import egress
 
-    monkeypatch.delenv("EXOMEM_STORE_WRITE_WORKER", raising=False)
+    worker_writes(monkeypatch, False)
     descriptor = capabilities.ActiveSurfaceDescriptor(
         surface="mcp", profile="test", tier2_enabled=True, product_commands=("record_memory",),
     )
@@ -977,7 +996,7 @@ def test_a_keyed_store_records_replay_keeps_the_row_label_through_the_worker_fil
     with store_thread(stored), capabilities.active_surface(descriptor):
         saved = call(stored, "record_memory", **arguments)
         store_replay = call(stored, "record_memory", **arguments)
-        monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+        worker_writes(monkeypatch)
         worker_replay = call(stored, "record_memory", **arguments)
 
     assert saved["outcome"] == "committed" and saved["item_key"] == LATER
@@ -1004,7 +1023,7 @@ def test_a_restricted_store_records_replay_withholds_the_same_row_through_both_f
     from exomem.governance import egress
     from exomem.governance.principal import effective_principal
 
-    monkeypatch.delenv("EXOMEM_STORE_WRITE_WORKER", raising=False)
+    worker_writes(monkeypatch, False)
     write_scope(stored, paths=f"Records/Work/Items/{LATER}.md", name="Dispatch")
     write_rule(stored, ceiling=egress.LEVEL_FULL)
     writer = grant_writer(
@@ -1042,7 +1061,7 @@ def test_a_restricted_store_records_replay_withholds_the_same_row_through_both_f
         assert saved["user_summary"].startswith(f"Saved {label} in Work (")
         write_rule(stored, ceiling=egress.LEVEL_NONE)
         store_replay = writer_lease.invoke_command(command, stored, **arguments)
-        monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+        worker_writes(monkeypatch)
         worker_replay = writer_lease.invoke_command(command, stored, **arguments)
         visible = writer_lease.invoke_command(command, stored, action="query", collection=CID)
 

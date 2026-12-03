@@ -10273,17 +10273,20 @@ def on_store_commit(
     after: tuple[int, int, str],
     entries: Iterable[tuple[str, str | None]],
     deleted: Iterable[str],
+    paths: Iterable[str] = (),
 ) -> None:
     """Advance the resident recall resolver and corpus context across one store commit, else leave
     each for its next reader.
 
-    ``before`` and ``after`` are the store's vault triples around the commit. The resolver delta
-    carries the entries and deletions its derivation applied. A store reader builds the resolver
-    from the store's page rows that the live access
+    ``before`` and ``after`` are the store's vault triples around the commit, ``entries`` and
+    ``deleted`` the resolver delta that its derivation applied, and ``paths`` every path that the
+    commit names. A store reader builds the resolver from the store's page rows that the live access
     policy indexes, so a resident resolver at ``before`` with this policy, patched by the indexed
     part of the delta, holds the maps of a build at ``after``. The corpus context moves the same way,
-    by the paths its canonical commit record names. Any
-    other resident state stays as it is, and its next reader rebuilds or reconciles it.
+    by the pages that the commit names (``semantic_contract.advance_corpus_for_store_commit``), or
+    on the S1 arm by the pages that the store's audit log names since the context's point
+    (``semantic_contract.advance_corpus_to_audit_point``). Any other resident state stays as it is,
+    and its next reader rebuilds or reconciles it.
     """
     root = Path(vault_root)
     try:
@@ -10294,8 +10297,11 @@ def on_store_commit(
         from . import semantic_contract
         from .collection_store import runtime
 
-        advanced = semantic_contract.advance_corpus_for_store_commit(root)
-        if not advanced and runtime.worker_writes_enabled():
+        if not runtime.worker_writes_enabled():
+            semantic_contract.advance_corpus_for_store_commit(
+                root, before[1], after[1], list(paths)
+            )
+        elif not semantic_contract.advance_corpus_to_audit_point(root):
             runtime.request_corpus_warm(root)
     except Exception:  # noqa: BLE001 - the commit has landed; a context left behind is reconciled by its next reader.
         log.debug("corpus context left behind by a store commit", exc_info=True)
