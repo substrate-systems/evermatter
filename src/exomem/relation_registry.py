@@ -1023,6 +1023,12 @@ def merge_extension_delta(current: dict[str, Any], delta: dict[str, Any]) -> dic
     blocking = vocabulary_registry.new_findings(before.findings, registry.findings)
     if blocking:
         raise ValueError(f"INVALID_RELATION_REGISTRY: {blocking!r}")
+    # Only a revert deprecates a root relation with no replacement; this route keeps one.
+    vocabulary_registry.validate_replacements(
+        SPEC,
+        SPEC.adapter.entries(registry),
+        unreplaced=vocabulary_registry.unreplaced(SPEC.adapter.entries(before)),
+    )
     return result
 
 
@@ -1174,6 +1180,12 @@ def save_registry(
     )
     if blocking:
         raise ValueError(f"INVALID_RELATION_REGISTRY: {blocking!r}")
+    # Only a revert deprecates a root relation with no replacement; this route keeps one.
+    vocabulary_registry.validate_replacements(
+        SPEC,
+        SPEC.adapter.entries(registry),
+        unreplaced=vocabulary_registry.unreplaced(inspected.entries),
+    )
     proposed_keys = set(registry.extensions) | set(registry.aliases)
     removed = sorted(set(observed_keys) - proposed_keys - set(registry.core))
     if removed:
@@ -1565,7 +1577,11 @@ def _parse_extension_data(
                     relation=key,
                 )
             )
-        if definition.status == "deprecated" and not definition.replaced_by:
+        if (
+            definition.status == "deprecated"
+            and not definition.replaced_by
+            and not _is_root(definition.parent)
+        ):
             findings.append(
                 _finding(
                     "missing_replacement",
@@ -1789,6 +1805,15 @@ _MEANING_ATTRIBUTES = (
 _ATTRIBUTE_FIELDS = (*_MEANING_ATTRIBUTES, "presentation_role")
 
 
+def _is_root(parent: str | None) -> bool:
+    """True for a relation with no specific parent: none, or the generic relation.
+
+    A revert deprecates such a relation with no replacement, because naming the generic
+    relation would turn its typed edges into plain links; its edges stay readable as they are.
+    """
+    return not parent or core_registry().is_generic(parent)
+
+
 class _Adapter:
     """`_Schema/relation-registry.yaml` in its own grammar, as generic entries."""
 
@@ -1967,6 +1992,8 @@ SPEC = vocabulary_registry.RegistrySpec(
         }
     ),
     replacement_required=True,
+    root_revert=lambda entry: _is_root(entry.parent),
+    revert_replacement=lambda entry: None if _is_root(entry.parent) else entry.parent,
     family="relation-type/v1",
     cap=512,
     usage=_usage,
