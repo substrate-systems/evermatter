@@ -54,13 +54,13 @@ The adversary has code execution inside the `cellctl` pod, with its environment,
 ### D1. A cell accepts a request only with a valid gateway proof
 
 Today the static per-cell bearer is the cell's gate, and the gateway's Ed25519 proof is an added layer. The change reverses this:
-- The cell requires a valid proof for every request: `mcp`, `upload` and `download`.
+- The cell requires a valid proof on `/mcp`, `/upload` and `/download`. Health probes and cell discovery on the service port remain credential-free.
 - The fleet bearer key is retired, so neither `cellctl` nor the gateway holds it.
 - The cell's health-only port (`cell-recall-lagging`) stays unauthenticated and content-free, as before.
 
 **Migration.**
 1. For one release, Cloud's stateless MCP transport accepts either credential and records which ones verified. Upload and download require their request-bound proofs throughout.
-2. Once the logs show no bearer-only MCP requests for that release, MCP requires the proof.
+2. Before MCP requires the proof, verify that each target cell runs the report-mode image on stateless Streamable HTTP. Require a successful gateway-signed MCP request with a matching credential event that reports `proof=valid` and `verdict=pass`. Check a full release of credential logs for legitimate bearer-only requests and account for every caller in Task 2.3. Send a signed check to any idle cell. Delay enforcement if a target cell or caller lacks evidence.
 3. `cellctl` stops rendering `cell-token`, and the chart drops the bearer key Secret.
 
 Why not keep a per-cell random bearer? `cellctl` would still render it. A signed proof needs a private key that only the gateway holds, and a fixed public key that the admission policy pins (D2).
@@ -427,12 +427,12 @@ The dual-accept plan for each caller:
 | Cell startup and ID readers | Require the token, and read the cell's own ID through it | Task 3.4 requires a gateway proof key or a configured bearer. Every reader listed above takes the ID from `EXOMEM_CLOUD_CELL_ID` |
 | Gateway | Sends the bearer and the proof, or the bearer alone when signing fails | Task 5.1 refuses a request without the proof. Task 7.1 stops deriving and sending the bearer |
 | In-cell rehearsal probes | Send the bearer with no proof to the served `/mcp` | Task 5.1 refuses them, so before it they move to a path that carries a valid proof |
-| `scripts/passage_evidence_latency.py` | Calls a local cell through the served middleware with the bearer only | Task 5.1 refuses it, so before it the script sends a proof |
-| Scratch restore, `scripts/cell_memory_profile.py`, the benchmark worker | Render or start a cell with a random token | Task 7.1 drops the bearer from the manifest spec and from the local cells |
+| `scripts/passage_evidence_latency.py`, `scripts/cell_memory_profile.py` | Call a local cell's stateless `/mcp` route with the bearer only | Both scripts send a proof before task 5.1 enforces it |
+| Scratch restore, benchmark worker | Render or start a cell with a random token | Task 7.1 drops the bearer from the manifest spec and from the local cells |
 | Rehearsal platform | Seeds the fleet key and gives it to its own gateway | Task 7.1 drops the fleet key from its Secret seed, its gateway and its required settings |
 | `cellctl`, chart | Derive and render the bearer | Task 7.1 stops rendering it and drops the fleet key Secret |
 
-Order: task 5.1 switches only after the rehearsal probes and the latency script carry a proof. Task 7.1 follows task 5.1 and a release whose logs show no bearer-only request (D1 step 2), and it starts only once every cell runs the image of task 3.4. A cell image older than 3.4 does not start without the token.
+Task 5.1 requires the caller changes above and the fleet evidence in D1 step 2. Before task 7.1, confirm coverage of each cell and no bearer-only requests in a release after enforcement. Every cell must run an image that supports task 3.4. A cell image older than 3.4 does not start without the token.
 
 **Task 3.4.** Mount the proof gate on Cloud's stateless Streamable HTTP route. A verified proof supplies the owner and login for one request, and the SDK checks the route's required scopes. Without a verified proof, report mode leaves the bearer gate in charge. Stateful Streamable HTTP and SSE use bearer authentication in report mode and do not bind gateway origins. Proof enforcement requires stateless Streamable HTTP. A bearer-free Cloud HTTP service also requires an effective gateway verification key. The cell reads its identity from `EXOMEM_CLOUD_CELL_ID`. The upload and download routes require a fresh proof for the exact ticket or path before they touch the data.
 
