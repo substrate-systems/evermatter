@@ -87,7 +87,9 @@ def emit(event: str, verdict: Verdict, *, cell_id: object, operation_id: object 
               fields={**fields, "verdict": verdict})
 
 
-def judge_request(*, bearer_valid: bool, proof: Proof, cell_id: object, enforce: bool = ENFORCE) -> Verdict:
+def judge_request(
+    *, bearer_valid: bool, proof: Proof, cell_id: object, request_id: str | None = None, enforce: bool = ENFORCE,
+) -> Verdict:
     """Log the credential a Cloud request used and return the proof gate's verdict.
 
     The gate passes only on a valid proof. Whether the bearer is also valid
@@ -99,7 +101,8 @@ def judge_request(*, bearer_valid: bool, proof: Proof, cell_id: object, enforce:
     else:
         credential = Credential.BEARER_ONLY if bearer_valid else Credential.NEITHER
     verdict = Verdict.PASS if proof is Proof.VALID else refusal_verdict(enforce)
-    emit(REQUEST_EVENT, verdict, credential=credential, proof=proof, cell_id=cell_id)
+    correlation = {"request_id": request_id} if request_id is not None else {}
+    emit(REQUEST_EVENT, verdict, credential=credential, proof=proof, cell_id=cell_id, **correlation)
     return verdict
 
 

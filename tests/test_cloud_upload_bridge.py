@@ -442,8 +442,12 @@ def test_a_proof_without_a_route_capsule_binds_the_login_and_publishes_no_handof
 
     assert listed.status_code == 200
     # Each of the two MCP requests reports a valid proof alongside its bearer.
+    request_ids = [record.fields["request_id"] for record in caplog.records
+                   if getattr(record, "event", None) == "http_request"]
+    assert len(set(request_ids)) == 2
     assert [record.fields for record in _credential_events(caplog)] == [
-        {"credential": "both", "proof": "valid", "verdict": "pass", "cell_id": CELL_ID}] * 2
+        {"credential": "both", "proof": "valid", "verdict": "pass", "cell_id": CELL_ID, "request_id": request_id}
+        for request_id in request_ids]
     # Refused as an unavailable handoff, not as a missing login: the proof bound the origin, and no ticket was issued.
     assert "UPLOAD_HANDOFF_UNAVAILABLE" in json.dumps(handoff) and "no verified gateway origin" not in json.dumps(handoff)
     assert cloud_origin.verify_request(proof_only) == cloud_origin.RequestOrigin(cloud_origin.Origin(**LOGIN_A), None)
@@ -463,7 +467,8 @@ def test_a_cell_with_only_the_proof_key_verifies_proofs_and_serves_no_upload_rou
 
     assert listed.status_code == 200
     assert _one_credential_event(caplog) == {
-        "credential": "both", "proof": "valid", "verdict": "pass", "cell_id": CELL_ID}
+        "credential": "both", "proof": "valid", "verdict": "pass", "cell_id": CELL_ID,
+        "request_id": listed.headers["x-exomem-request-id"]}
     assert (upload.status_code, download.status_code) == (404, 404)
 
 
@@ -582,18 +587,24 @@ def test_report_mode_serves_a_bearer_alone_and_logs_it(cell, caplog):
 
     assert response.status_code == 200
     assert _one_credential_event(caplog) == {
-        "credential": "bearer_only", "proof": "absent", "verdict": "would_refuse", "cell_id": CELL_ID}
+        "credential": "bearer_only", "proof": "absent", "verdict": "would_refuse", "cell_id": CELL_ID,
+        "request_id": response.headers["x-exomem-request-id"]}
 
 
 def test_report_mode_logs_a_bearer_with_a_valid_proof_as_both(cell, caplog):
     key, app, _vault = cell
     caplog.set_level(logging.INFO)
 
-    response = _run(app, lambda client: _list_tools(client, headers=_mcp_origin(key, LOGIN_A)))
+    headers = {**_mcp_origin(key, LOGIN_A), "x-exomem-request-id": "unusable-correlation-id"}
+    response = _run(app, lambda client: _list_tools(client, headers=headers))
 
     assert response.status_code == 200
+    request_id = response.headers["x-exomem-request-id"]
+    (access_log,) = [record.fields for record in caplog.records if getattr(record, "event", None) == "http_request"]
+    assert access_log["request_id"] == request_id
+    assert access_log["status"] == 200
     assert _one_credential_event(caplog) == {
-        "credential": "both", "proof": "valid", "verdict": "pass", "cell_id": CELL_ID}
+        "credential": "both", "proof": "valid", "verdict": "pass", "cell_id": CELL_ID, "request_id": request_id}
 
 
 def test_report_mode_serves_a_forged_proof_as_bearer_only_and_names_the_proof_invalid(cell, caplog):
@@ -605,7 +616,8 @@ def test_report_mode_serves_a_forged_proof_as_bearer_only_and_names_the_proof_in
 
     assert response.status_code == 200
     assert _one_credential_event(caplog) == {
-        "credential": "bearer_only", "proof": "invalid", "verdict": "would_refuse", "cell_id": CELL_ID}
+        "credential": "bearer_only", "proof": "invalid", "verdict": "would_refuse", "cell_id": CELL_ID,
+        "request_id": response.headers["x-exomem-request-id"]}
 
 
 def test_report_mode_accepts_a_verified_gateway_proof_without_a_bearer(cell, caplog):
@@ -695,18 +707,25 @@ def test_cell_without_a_bearer_starts_and_accepts_a_proof(vault, monkeypatch):
     assert neither.status_code == 401
 
 
-def test_a_gateway_proof_must_satisfy_the_routes_required_scopes(vault, monkeypatch):
+def test_a_gateway_proof_must_satisfy_the_routes_required_scopes(vault, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
     key = _configure_cell(monkeypatch)
     mcp = server.build_server(require_auth=True)
     try:
         mcp.auth.required_scopes.append("cloud:extra-test-scope")
-        app = mcp.http_app(stateless_http=True, json_response=True)
+        app = mcp.http_app(stateless_http=True, json_response=True, middleware=server.http_middleware(mcp))
         response = _run(app, lambda client: _list_tools(client, bearer=False, headers=_mcp_origin(key, LOGIN_A)))
     finally:
         mcp._exomem_local_runtime_activation._shutdown.set()
 
     assert response.status_code == 403
     assert response.json()["error"] == "insufficient_scope"
+    request_id = response.headers["x-exomem-request-id"]
+    (access_log,) = [record.fields for record in caplog.records if getattr(record, "event", None) == "http_request"]
+    assert access_log["request_id"] == request_id
+    assert access_log["status"] == 403
+    assert _one_credential_event(caplog)["request_id"] == request_id
+    assert _one_credential_event(caplog)["proof"] == "valid"
 
 
 def test_report_mode_without_a_gateway_key_logs_a_bearer_as_bearer_only_with_the_proof_unconfigured(
@@ -719,7 +738,8 @@ def test_report_mode_without_a_gateway_key_logs_a_bearer_as_bearer_only_with_the
 
     assert response.status_code == 200
     assert _one_credential_event(caplog) == {
-        "credential": "bearer_only", "proof": "unconfigured", "verdict": "would_refuse", "cell_id": CELL_ID}
+        "credential": "bearer_only", "proof": "unconfigured", "verdict": "would_refuse", "cell_id": CELL_ID,
+        "request_id": response.headers["x-exomem-request-id"]}
 
 
 def test_credential_event_carries_no_token_or_claim(cell, caplog):

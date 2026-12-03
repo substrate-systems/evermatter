@@ -312,6 +312,7 @@ def envelope_nonce(value: object) -> str | None:
 def _report_request(
     scope, headers: Mapping[str, str], request_origin: RequestOrigin | None, *, enforce: bool
 ) -> cloud_containment.Verdict:
+    from .access_log import ACCESS_REQUEST_ID_SCOPE_KEY
     from .server_auth import CloudCellAccessToken
 
     if request_origin is not None:
@@ -323,7 +324,8 @@ def _report_request(
     # FastMCP authenticates the bearer before the request reaches its route.
     bearer_valid = type(getattr(scope.get("user"), "access_token", None)) is CloudCellAccessToken
     return cloud_containment.judge_request(
-        bearer_valid=bearer_valid, proof=proof, cell_id=_serving_cell_id(), enforce=enforce,
+        bearer_valid=bearer_valid, proof=proof, cell_id=_serving_cell_id(),
+        request_id=scope.get(ACCESS_REQUEST_ID_SCOPE_KEY), enforce=enforce,
     )
 
 
