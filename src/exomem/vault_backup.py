@@ -40,6 +40,7 @@ from urllib.parse import quote, unquote_to_bytes
 from filelock import FileLock, Timeout
 
 from . import foreground_priority, originals, private_state, reserved_paths, state_paths
+from .backup_repository import require_external_repository
 
 log = logging.getLogger(__name__)
 
@@ -212,10 +213,10 @@ def load_config(vault: Path) -> Config | None:
         raise ConfigError("invalid_config", "environment_file")
     if not isinstance(entry.get("include_originals", True), bool):
         raise ConfigError("invalid_config", "include_originals")
-    # A repository named by an absolute path inside the vault would hold a snapshot of itself. Comparing two
-    # paths reads no scheme: a remote location is never an absolute local path.
-    if Path(repository).is_absolute():
-        _outside(vault, Path(repository), "repository")
+    try:
+        require_external_repository(vault, repository)
+    except ValueError:
+        raise ConfigError("invalid_config", "repository") from None
     keep = {name: _number(entry, f"keep_{name}", default, whole=True, zero=True)
             for name, default in _KEEP_DEFAULTS.items()}
     if not any(keep.values()):
