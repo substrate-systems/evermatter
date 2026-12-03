@@ -14,7 +14,7 @@ import pytest
 from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item
 from test_collection_store_writer import create, manifest_path
 from test_collection_store_writer import store as store  # noqa: F401 - the fixture, by name
-from test_write_intake import _remember_kwargs, _send, _send_after_deadline
+from test_write_intake import _pages_titled, _remember_kwargs, _send, _send_after_deadline
 from test_write_intake import (
     _short_intake_wait as _short_intake_wait,  # noqa: F401 - the autouse fixture
 )
@@ -134,9 +134,11 @@ def test_a_failed_queued_resend_leaves_the_kept_save_and_its_arguments(
     assert kept_input["redeem"]["arguments"]["arguments"]["ref"] == kept_ref
 
     saved = _send(command, vault, sent, scope=None)
-    assert saved["state"] == "committed"
+    (saved_page,) = _pages_titled(vault, sent["title"])
+    assert vault / saved["path"] == saved_page
     applied = write_intake.read(vault, kept_ref)["queued_write"]
     assert applied["state"] == "applied"
+    assert applied["status"] == "committed"
     assert "arguments" not in applied
 
 
