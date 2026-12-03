@@ -1070,7 +1070,8 @@ async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) 
                     or set(form) - {"file", "lane", "hold", "filename"}
                     or any(len(form.getlist(key)) != 1 for key in form)):
                 return 400, {"code": "INVALID_UPLOAD",
-                             "reason": f"send only the form fields file, lane={ticket['lane']} and hold=1"}
+                             "reason": (f"send file, lane={ticket['lane']} and hold=1 once each. "
+                                        "The only optional form field is filename")}
             upload = form.get("file")
             if not hasattr(upload, "file"):
                 return 400, {"code": "INVALID_UPLOAD", "reason": "multipart field `file` is required"}
