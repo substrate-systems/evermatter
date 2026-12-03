@@ -17,8 +17,7 @@ from exomem.cloud_export_readback import (
 from exomem.cloud_worker_identity import BoundWorker
 
 
-@pytest.mark.parametrize("problem", [None, "previous", "query-authentication", "different-host", "different-object",
-                                    "different-bucket", "different-host-header", "mutable-version"])
+@pytest.mark.parametrize("problem", [None, "previous", "different-host-header", "different-range", "mutable-version"])
 def test_readback_checks_the_pinned_object_and_version_before_returning_bytes(problem: str | None, caplog) -> None:
     archive = CommittedExport("exports/cell-example/example.age", "null" if problem == "mutable-version" else "committed", 12)
     worker = BoundWorker("cell-example", "pack", "account-uid", "pack-job", "pod-uid")
@@ -38,28 +37,22 @@ def test_readback_checks_the_pinned_object_and_version_before_returning_bytes(pr
             }},
         }})
 
-    def sign(target: httpx.URL, requested_range: str) -> httpx.Request:
-        assert str(target) == "https://storage.example/staging/exports/cell-example/example.age?versionId=committed"
+    def sign(target: str, requested_range: str) -> httpx.Headers:
+        assert target == "https://storage.example/staging/exports/cell-example/example.age?versionId=committed"
         assert requested_range == "bytes=4-7"
-        if problem == "query-authentication":
-            target = target.copy_add_param("X-Amz-Signature", "synthetic-query-credential")
-        elif problem == "different-host":
-            target = target.copy_with(host="foreign.example")
-        elif problem == "different-object":
-            target = target.copy_with(path="/staging/exports/cell-example/another.age")
-        elif problem == "different-bucket":
-            target = target.copy_with(path="/different/exports/cell-example/example.age")
-        signed = httpx.Request("GET", target, headers={
-            "Authorization": "AWS4-HMAC-SHA256 synthetic-header-credential",
-            "Range": requested_range, "Accept-Encoding": "identity",
-        })
+        signed = httpx.Headers({"Authorization": "AWS4-HMAC-SHA256 synthetic-header-credential"})
         if problem == "different-host-header":
-            signed.headers["Host"] = "foreign.example"
+            signed["Host"] = "foreign.example"
+        elif problem == "different-range":
+            signed["Range"] = "bytes=0-3"
         return signed
 
     def storage(request: httpx.Request) -> httpx.Response:
         requests.append(request.headers["Range"])
-        assert request.url.params["versionId"] == archive.version_id
+        assert request.url.host == "storage.example"
+        assert request.url.path == "/staging/exports/cell-example/example.age"
+        assert request.url.params.multi_items() == [("versionId", archive.version_id)]
+        assert request.headers["Host"] == "storage.example"
         assert request.headers["Authorization"] == "AWS4-HMAC-SHA256 synthetic-header-credential"
         return httpx.Response(206, headers={
             "X-Amz-Version-Id": "previous" if problem == "previous" else archive.version_id,
@@ -72,10 +65,11 @@ def test_readback_checks_the_pinned_object_and_version_before_returning_bytes(pr
             httpx.AsyncClient(base_url="https://kubernetes.example", transport=httpx.MockTransport(token_review)) as kube,
             httpx.AsyncClient(transport=httpx.MockTransport(storage)) as provider,
         ):
-            connect = open_readback(kubernetes_api=kube, storage=provider, worker_token="test-worker-token",
-                                         expected_worker=worker, audience=audience, archive=archive,
-                                         staging_bucket_url=bucket,
-                                         deadline=asyncio.get_running_loop().time() + 1, sign_read=sign, active=lambda: active)
+            connect = open_readback(
+                kubernetes_api=kube, storage=provider, worker_token="test-worker-token",
+                expected_worker=worker, audience=audience, archive=archive, staging_bucket_url=bucket,
+                deadline=asyncio.get_running_loop().time() + 1, sign_read=sign, active=lambda: active,
+            )
             if problem == "mutable-version":
                 with pytest.raises(ReadbackRefused):
                     await connect
@@ -97,7 +91,6 @@ def test_readback_checks_the_pinned_object_and_version_before_returning_bytes(pr
     with caplog.at_level(logging.INFO, logger="httpx"):
         asyncio.run(verify())
     assert reviewed == ([] if problem == "mutable-version" else ["/apis/authentication.k8s.io/v1/tokenreviews"])
-    assert "synthetic-query-credential" not in caplog.text
     assert "synthetic-header-credential" not in caplog.text
     if requests:
         assert "https://storage.example/staging/exports/cell-example/example.age?versionId=committed" in caplog.text
@@ -120,14 +113,11 @@ def test_a_range_cannot_cross_the_attempt_deadline(expire_during, monkeypatch) -
             }},
         }})
 
-    def sign(target, requested_range):
+    def sign(_target, _requested_range):
         nonlocal elapsed
         if expire_during == "signer":
             elapsed = 120
-        return httpx.Request("GET", target, headers={
-                                 "Range": requested_range, "Accept-Encoding": "identity",
-                                 "Authorization": "AWS4-HMAC-SHA256 synthetic-header-credential",
-                             })
+        return httpx.Headers({"Authorization": "AWS4-HMAC-SHA256 synthetic-header-credential"})
 
     def storage(request):
         nonlocal elapsed

@@ -14,6 +14,9 @@ import httpx
 from .cloud_export import VERIFY_BLOCK_BYTES
 from .cloud_worker_identity import BoundWorker, authenticate_worker
 
+# S3 SigV4 defines these authentication headers, including the optional STS token.
+_SIGNATURE_HEADERS = frozenset({"authorization", "x-amz-date", "x-amz-content-sha256", "x-amz-security-token"})
+
 
 @dataclass(frozen=True, slots=True)
 class CommittedExport:
@@ -40,7 +43,7 @@ def _require_current_attempt(deadline: float, active: Callable[[], bool]) -> Non
 async def open_readback(
     *, kubernetes_api: httpx.AsyncClient, storage: httpx.AsyncClient, worker_token: str, expected_worker: BoundWorker,
     audience: str, archive: CommittedExport, staging_bucket_url: httpx.URL, deadline: float,
-    sign_read: Callable[[httpx.URL, str], httpx.Request], active: Callable[[], bool],
+    sign_read: Callable[[str, str], httpx.Headers], active: Callable[[], bool],
 ) -> _AuthenticatedReadback:
     """Open a reader for one private connection after checking its bound Pod token.
 
@@ -74,7 +77,7 @@ class _AuthenticatedReadback:
     archive: CommittedExport
     target: httpx.URL
     deadline: float
-    sign_read: Callable[[httpx.URL, str], httpx.Request]
+    sign_read: Callable[[str, str], httpx.Headers]
     active: Callable[[], bool]
 
     async def read(self, offset: int, length: int) -> bytes:
@@ -86,13 +89,13 @@ class _AuthenticatedReadback:
         request_range = f"bytes={offset}-{last}"
         content_range = f"bytes {offset}-{last}/{self.archive.ciphertext_bytes}"
         try:
-            request = self.sign_read(self.target, request_range)
-            # Keep credentials in headers and send them only to the pinned object.
-            if (request.method != "GET" or request.url != self.target
-                    or request.headers.get("Host") != self.target.netloc.decode("ascii")
-                    or request.headers.get("Range") != request_range
-                    or request.headers.get("Accept-Encoding") != "identity" or "Authorization" not in request.headers):
+            signed = self.sign_read(str(self.target), request_range)
+            if not signed.get("Authorization") or not set(signed) <= _SIGNATURE_HEADERS:
                 raise ReadbackRefused
+            # Only the relay controls the URL, headers that route the request, and transport settings.
+            request = httpx.Request("GET", self.target, headers=[
+                *signed.multi_items(), ("Range", request_range), ("Accept-Encoding", "identity"),
+            ])
             _require_current_attempt(self.deadline, self.active)
             body = bytearray()
             async with asyncio.timeout_at(self.deadline), aclosing(await self.storage.send(
