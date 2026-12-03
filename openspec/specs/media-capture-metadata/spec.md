@@ -20,7 +20,7 @@ The same write SHALL record these fields and the extracted text. The sidecar SHA
 
 For an image, extraction SHALL use the supported original fields in the order below. It SHALL use the RAW reader's timestamp for RAW files, including its generic date-time fallback. Extraction SHALL NOT take a capture date from a modification time, a digitisation time or an image's generic EXIF date-time outside that RAW fallback. For a video, extraction SHALL prefer the QuickTime original creation date and preserve its precision and local offset. If that field is absent, it SHALL use the container's UTC creation time, with `capture_date_basis` set to `utc`.
 
-Extraction SHALL record `camera-exif` when the original's metadata supplies the date. When the metadata states no capture day, extraction SHALL use the day and any time stated in the registered `capture-date-name-formats` vocabulary under `file-name`. A name with no matching format, an impossible date, or a year outside 1990 through next year SHALL supply no capture date.
+Extraction SHALL record `camera-exif` when the original's metadata supplies the date. When the metadata states no capture day, extraction SHALL use the day and any time from a `capture-date-name-formats` entry that denotes capture, under `file-name`. A name with no matching capture format, an impossible date, or a year outside 1990 through next year SHALL supply no capture date.
 
 #### Scenario: A phone photo with an offset
 
