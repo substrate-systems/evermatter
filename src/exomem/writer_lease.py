@@ -3774,11 +3774,20 @@ class IdempotencyStore:
     def _foreground_row(
         self, sql: str, parameters: tuple[Any, ...], *, subject: str,
     ) -> tuple[Any, ...] | None:
-        """One row read without the writer and within the foreground claim allowance."""
+        """One row read without the writer and within the foreground claim allowance.
+
+        TimeoutError means the allowance ran out; any other error means the read itself failed.
+        """
         deadline = time.monotonic() + _FOREGROUND_CLAIM_READ_SECONDS
-        with self._connect(timeout=_FOREGROUND_CLAIM_READ_SECONDS, read_only=True) as conn:
-            conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 100)
-            row = conn.execute(sql, parameters).fetchone()
+        try:
+            with self._connect(timeout=_FOREGROUND_CLAIM_READ_SECONDS, read_only=True) as conn:
+                conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 100)
+                row = conn.execute(sql, parameters).fetchone()
+        except sqlite3.OperationalError as error:
+            if time.monotonic() < deadline:
+                raise
+            # The allowance interrupted the read, or a lock wait used it up.
+            raise TimeoutError(f"{subject} could not be checked in time") from error
         if time.monotonic() >= deadline:
             raise TimeoutError(f"{subject} could not be checked in time")
         return row

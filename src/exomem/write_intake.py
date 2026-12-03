@@ -154,6 +154,11 @@ _SCOPE_INDEX_LOCK_SECONDS = 0.05
 _SCOPE_INDEX_RETRY_SECONDS = 30.0
 #: How often a drainer looks again at a row that another live process is applying.
 _OTHER_OWNER_POLL_SECONDS = 5.0
+#: A retained-refusal lookup that fails this many times in a row is broken, not busy: the drainer
+#: ends that one save so the saves behind it do not wait on the broken lookup for good.
+_REFUSAL_LOOKUP_ERROR_LIMIT = 3
+#: Per vault: the head save and replay generation whose lookup failed, and its run of failures.
+_REFUSAL_LOOKUP_ERRORS: dict[Path, tuple[tuple[str, int], int]] = {}
 #: An idle drainer waits for an acceptance; this read-only re-check only covers a missed one.
 _IDLE_RECHECK_SECONDS = 300.0
 _OUTCOME_LIMIT_BYTES = 16 * 1024
@@ -702,14 +707,51 @@ def refusal_receipt_binding() -> tuple[Path, str, str, int] | None:
 
 
 def _retained_refusal(vault_root: Path, intake_id: str, generation: int) -> bool | None:
-    """Whether this replay identity's attempt left a retained refusal; None when the store cannot say in time."""
+    """Whether this replay identity's attempt left a retained refusal.
+
+    None means the store cannot say in time. Any other failure of the lookup raises.
+    """
     from . import writer_lease
 
+    store = writer_lease.get_manager().idempotency
     try:
-        return writer_lease.get_manager().idempotency.holds_refusal(_refusal_scope(vault_root), intake_id, generation)
-    except (OSError, sqlite3.Error, TimeoutError, RuntimeError, OpError):
-        log.warning("write intake could not check save %s for a retained refusal", intake_id, exc_info=True)
+        return store.holds_refusal(_refusal_scope(vault_root), intake_id, generation)
+    except TimeoutError:
+        log.info("write intake could not check save %s for a retained refusal in time", intake_id)
         return None
+
+
+def _refusal_lookup_keeps_failing(vault_root: Path, intake_id: str, generation: int) -> bool:
+    """Count one more failed lookup for this head save and replay identity.
+
+    True once the run of failures reaches its limit, which also clears the count.
+    """
+    head = (intake_id, generation)
+    previous = _REFUSAL_LOOKUP_ERRORS.pop(vault_root, None)
+    count = previous[1] + 1 if previous is not None and previous[0] == head else 1
+    if count < _REFUSAL_LOOKUP_ERROR_LIMIT:
+        _REFUSAL_LOOKUP_ERRORS[vault_root] = (head, count)
+        return False
+    return True
+
+
+def _end_unchecked_save(
+    conn: sqlite3.Connection, row: sqlite3.Row, now: float,
+) -> tuple[str | None, str, float | None]:
+    """End a save whose retained-refusal lookup keeps failing; it keeps arguments and identity."""
+    failure = OpError(
+        "RETAINED_REFUSAL_LOOKUP_FAILED",
+        "the service could not check whether an earlier attempt of this queued save was refused",
+        "Check that the service's idempotency store opens, then send the save again.",
+        details={"status": "failed", "committed": False},
+    ).as_public_dict()
+    expiry = conn.execute(
+        "UPDATE intake SET state = ?, owner = NULL, error_code = ?, error = ?, updated_at = ?, "
+        "finished_at = ? WHERE id = ? "
+        f"RETURNING {write_intake_access.retry_deadline_sql()}",
+        (FAILED, failure["code"], _json(failure), now, now, row["id"]),
+    ).fetchone()[0]
+    return row["origin"], row["id"], expiry
 
 
 def unsettled_refusal_receipts(vault_root: Path, receipt_ids: Sequence[str]) -> frozenset[str] | None:
@@ -1517,10 +1559,11 @@ def _claim_head(vault_root: Path) -> _Claim | float | None:
     overtakes the create it depends on. A save left applying by a live other process is
     that process's; this drainer waits for it. A row that does not decode keeps its
     arguments and the claim moves on. An earlier commit marker preserves its unresolved effect.
+    A save whose retained-refusal lookup keeps failing ends failed the same way.
     """
     mine, state_dir = _owner_identity()
     now = time.time()
-    undecodable: list[tuple[str | None, str, float | None]] = []
+    ended: list[tuple[str | None, str, float | None]] = []
     claimed: _Claim | float | None = None
     try:
         with _write(vault_root) as conn:
@@ -1548,7 +1591,7 @@ def _claim_head(vault_root: Path) -> _Claim | float | None:
                         f"RETURNING {write_intake_access.retry_deadline_sql()}",
                         (FAILED, failure["code"], _json(failure), now, now, row["id"]),
                     ).fetchone()[0]
-                    undecodable.append((row["origin"], row["id"], expiry))
+                    ended.append((row["origin"], row["id"], expiry))
                     continue
                 generation = int(row["generation"])
                 if row["state"] == APPLYING and not row["commit_reached"]:
@@ -1560,7 +1603,17 @@ def _claim_head(vault_root: Path) -> _Claim | float | None:
                     # reached its commit (and so may have committed) is never abandoned this way.
                     # An attempt that stopped after its refusal was retained keeps the identity, so
                     # the replay reports that refusal instead of running the save again.
-                    retained = _retained_refusal(vault_root, row["id"], generation)
+                    try:
+                        retained = _retained_refusal(vault_root, row["id"], generation)
+                    except (OSError, sqlite3.Error, RuntimeError, OpError):
+                        log.warning("write intake could not check save %s for a retained refusal",
+                                    row["id"], exc_info=True)
+                        if not _refusal_lookup_keeps_failing(vault_root, row["id"], generation):
+                            claimed = _OTHER_OWNER_POLL_SECONDS
+                            break
+                        ended.append(_end_unchecked_save(conn, row, now))
+                        continue
+                    _REFUSAL_LOOKUP_ERRORS.pop(vault_root, None)
                     if retained is None:
                         claimed = _OTHER_OWNER_POLL_SECONDS
                         break
@@ -1592,9 +1645,9 @@ def _claim_head(vault_root: Path) -> _Claim | float | None:
                 break
     except FileNotFoundError:
         return None
-    for origin, intake_id, expiry in undecodable:
+    for origin, intake_id, expiry in ended:
         _note_finished(vault_root, origin, intake_id, expiry, state=FAILED)
-    if undecodable:
+    if ended:
         _note_failed(vault_root)
     return claimed
 

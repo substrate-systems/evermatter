@@ -5859,6 +5859,76 @@ def test_a_retained_refusal_survives_a_stop_before_the_queue_records_it(
     assert _pages_titled(vault, "Queued save 38") == []
 
 
+def _generation_and_arguments(vault: Path, ref: str) -> tuple:
+    with write_intake._store(vault, mode="read") as reader:
+        return tuple(reader.execute(
+            "SELECT generation, arguments FROM intake WHERE id = ?",
+            (ref.removeprefix(write_intake.REF_PREFIX),),
+        ).fetchone())
+
+
+def test_a_save_whose_refusal_lookup_keeps_failing_ends_and_the_queue_moves_on(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a save that stopped short of its commit is checked for a retained refusal before it
+    runs again. When that lookup kept failing with an error, the drainer looked again for good, so
+    no save behind it was ever applied."""
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    monkeypatch.setattr(write_intake, "_OTHER_OWNER_POLL_SECONDS", 0.05)
+    remember = _command("remember")
+    stopped, behind = (receipt["queued_write"]["ref"] for receipt in _hold_and_queue(
+        holder, vault,
+        lambda: _send(remember, vault, _remember_kwargs(vault, 40)),
+        lambda: _send(remember, vault, _remember_kwargs(vault, 41)),
+    ))
+    # A claim that is never applied leaves the save applying short of its commit, as a stop does.
+    claim_head(vault)
+    kept = _generation_and_arguments(vault, stopped)
+
+    def unreadable(*_args):
+        raise sqlite3.DatabaseError("file is not a database")
+
+    monkeypatch.setattr(writer_lease.IdempotencyStore, "holds_refusal", unreadable)
+    monkeypatch.setattr(write_intake, "_claim_head", claim_head)
+
+    _wait_for_state(vault, behind, "applied")
+    ended = write_intake.read(vault, ref=stopped)["queued_write"]
+    assert (ended["state"], ended["error"]["code"]) == ("failed", "RETAINED_REFUSAL_LOOKUP_FAILED")
+    assert _generation_and_arguments(vault, stopped) == kept
+    assert _pages_titled(vault, "Queued save 40") == []
+
+
+def test_a_save_whose_refusal_lookup_runs_out_of_time_waits_and_then_lands(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lookup that runs out of time meets a busy store, not a broken one. Counting it as a failed
+    lookup would end a save that the next look replays."""
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    remember = _command("remember")
+    (receipt,) = _hold_and_queue(
+        holder, vault, lambda: _send(remember, vault, _remember_kwargs(vault, 42)),
+    )
+    ref = receipt["queued_write"]["ref"]
+    claim_head(vault)
+
+    def busy(*_args):
+        raise TimeoutError("the retained refusal could not be checked in time")
+
+    with monkeypatch.context() as slow:
+        slow.setattr(writer_lease.IdempotencyStore, "holds_refusal", busy)
+        waits = [claim_head(vault) for _ in range(write_intake._REFUSAL_LOOKUP_ERROR_LIMIT + 1)]
+    assert all(isinstance(wait, float) for wait in waits)
+    assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "applying"
+
+    write_intake._apply(vault, claim_head(vault))
+    assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "applied"
+    assert len(_pages_titled(vault, "Queued save 42")) == 1
+
+
 def test_a_reclaimed_refusal_does_not_wait_on_the_queue_while_it_holds_the_idempotency_store(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
