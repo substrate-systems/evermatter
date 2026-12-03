@@ -28,6 +28,8 @@ OPERATION_ID = "1d4f6a2e-5b3c-4e7d-8f9a-0b1c2d3e4f5a"
 ENDPOINT = "https://objects.example"
 BUCKET = "exomem-cells"
 EXPORT_KEY = f"cells/{CELL}/exports/{OPERATION_ID}.zip"
+ENCRYPTED_EXPORT_KEY = f"exports/{CELL}/{OPERATION_ID}.age"
+RECIPIENT = "signed-test-recipient"
 IMPORT_KEY = f"cells/{CELL}/imports/{OPERATION_ID}.age"
 DIGEST = hashlib.sha256(b"ciphertext").hexdigest()
 
@@ -95,6 +97,32 @@ def test_staging_an_operation_key_keeps_both_grant_signers_valid(signer, env):
     env["EXOMEM_CLOUD_GRANT_NEXT_PUBLIC_KEY"] = _pem(next_signer)
     assert _reasons(env, grant=next_grant, urls=[_url()]) == []
     assert _reasons(env, grant=_grant(signer), urls=[_url()]) == []
+
+
+def test_a_protected_export_reads_its_recipient_from_the_signed_grant(signer, env):
+    grant = _grant(signer, object_key=ENCRYPTED_EXPORT_KEY, recipient=RECIPIENT)
+    authorised = cloud_grant.authorize_encrypted_export(grant=grant, cell_id=CELL, operation_id=OPERATION_ID, env=env)
+    assert (authorised.recipient, authorised.object_key) == (RECIPIENT, ENCRYPTED_EXPORT_KEY)
+
+
+@pytest.mark.parametrize("extra_claims,reason", [
+    pytest.param({"cell_id": OTHER_CELL}, Reason.GRANT_INVALID, id="another-cell"),
+    pytest.param({"operation_id": str(uuid.uuid4())}, Reason.GRANT_OPERATION, id="another-export"),
+    pytest.param({"object_key": EXPORT_KEY}, Reason.GRANT_REQUEST, id="legacy-object"),
+    pytest.param({"recipient": ""}, Reason.GRANT_INVALID, id="missing-recipient-value"),
+])
+def test_a_protected_export_rejects_a_grant_from_another_binding(signer, env, extra_claims, reason):
+    claims = {"object_key": ENCRYPTED_EXPORT_KEY, "recipient": RECIPIENT} | extra_claims
+    grant = _grant(signer, **claims)
+    with pytest.raises(OperationRefused) as refused:
+        cloud_grant.authorize_encrypted_export(grant=grant, cell_id=CELL, operation_id=OPERATION_ID, env=env)
+    assert refused.value.reason is reason
+
+
+def test_a_legacy_export_grant_cannot_start_the_protected_pack(signer, env):
+    with pytest.raises(OperationRefused) as refused:
+        cloud_grant.authorize_encrypted_export(grant=_grant(signer), cell_id=CELL, operation_id=OPERATION_ID, env=env)
+    assert refused.value.reason is Reason.GRANT_INVALID
 
 
 def test_an_import_grant_passes_only_for_the_ciphertext_the_request_names(signer, env):

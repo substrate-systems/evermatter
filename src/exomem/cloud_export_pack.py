@@ -11,13 +11,14 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event, Thread
 from typing import BinaryIO
 
+from . import cloud_cell, cloud_containment, cloud_grant
 from . import cloud_export_steps as steps
 from .cloud_export import EXPORT_FAILED, VERIFY_BLOCK_BYTES, ExportRefused, verify_planned_export
 
@@ -34,6 +35,7 @@ class PackSeal:
 
 @dataclass(frozen=True)
 class ReadbackVersion:
+    object_key: str
     version: str
     bytes: int
     sha256: str
@@ -49,7 +51,8 @@ class CiphertextRange:
 
 class _PackControl:
     def __init__(self, channel: socket.socket, stream: BinaryIO, binding: ReadbackVersion,
-                 fetch: Callable[[str, int, int], CiphertextRange], check_active: Callable[[], None]) -> None:
+                 fetch: Callable[[ReadbackVersion, int, int], CiphertextRange],
+                 check_active: Callable[[], None]) -> None:
         self.channel, self.stream, self.binding, self.fetch = channel, stream, binding, fetch
         self.check_active = check_active
 
@@ -66,7 +69,7 @@ class _PackControl:
             if (type(offset) is not int or type(length) is not int or not 1 <= length <= VERIFY_BLOCK_BYTES
                     or not 0 <= offset <= self.binding.bytes - length):
                 raise ExportRefused(EXPORT_FAILED)
-            received = self.fetch(self.binding.version, offset, length)
+            received = self.fetch(self.binding, offset, length)
             if (received.version != self.binding.version or received.offset != offset
                     or received.total != self.binding.bytes or len(received.data) != length):
                 raise ExportRefused(EXPORT_FAILED)
@@ -130,7 +133,7 @@ class _PlaintextRanges(io.RawIOBase):
 
 
 def _verify_readback(channel: socket.socket, stream: BinaryIO, binding: ReadbackVersion, *, cell_id: str,
-                     export_id: str, max_bytes: int, fetch: Callable[[str, int, int], CiphertextRange],
+                     export_id: str, max_bytes: int, fetch: Callable[[ReadbackVersion, int, int], CiphertextRange],
                      check_active: Callable[[], None]) -> None:
     control = _PackControl(channel, stream, binding, fetch, check_active)
     control.send("readback", version=binding.version, bytes=binding.bytes, sha256=binding.sha256)
@@ -154,12 +157,13 @@ def _stop_archive_writer(writer: subprocess.Popen) -> None:
             os.killpg(writer.pid, signal.SIGKILL)
 
 
-def run_protected_pack(vault: Path, staging: Path, *, export_id: str, cell_id: str, recipient: str,
+def run_protected_pack(vault: Path, staging: Path, *, export_id: str, grant: str | None,
                        part_bytes: int, max_parts: int, max_bytes: int, deadline: float,
                        cancelled: Callable[[], bool], report_seal: Callable[[PackSeal], ReadbackVersion],
-                       fetch: Callable[[str, int, int], CiphertextRange],
-                       helper: str = "evermatter-export-pack") -> ReadbackVersion:
-    """Use a verified recipient and protected executor session for one pack attempt.
+                       fetch: Callable[[ReadbackVersion, int, int], CiphertextRange],
+                       helper: str = "evermatter-export-pack",
+                       env: Mapping[str, str] | None = None) -> ReadbackVersion:
+    """Verify the signed recipient and use the protected executor session for one attempt.
 
     The deadline uses the monotonic clock. The executor callbacks must bound
     their network calls by that deadline and authenticate their responses.
@@ -181,6 +185,15 @@ def run_protected_pack(vault: Path, staging: Path, *, export_id: str, cell_id: s
     try:
         with ExitStack() as stack:
             check_active()
+            cell_id = cloud_cell.configured_cell_id(env)
+            try:
+                permission = cloud_grant.authorize_encrypted_export(grant=grant, cell_id=cell_id, operation_id=export_id,
+                                                                    env=env)
+            except cloud_grant.OperationRefused as error:
+                cloud_containment.emit(cloud_containment.OPERATION_EVENT, cloud_containment.Verdict.REFUSED,
+                                       operation=cloud_grant.Operation.EXPORT, operation_id=export_id,
+                                       cell_id=cell_id, reason=error.reason)
+                raise
             sink = steps.SpoolSink(spool, part_bytes, max_parts, sleep=wait)
             stack.callback(sink.close)
             parent, child = socket.socketpair()
@@ -193,7 +206,7 @@ def run_protected_pack(vault: Path, staging: Path, *, export_id: str, cell_id: s
             stack.callback(_stop_archive_writer, writer)
             assert writer.stdout is not None
             process = stack.enter_context(subprocess.Popen(
-                (helper, str(child.fileno()), recipient), pass_fds=(child.fileno(),),
+                (helper, str(child.fileno()), permission.recipient), pass_fds=(child.fileno(),),
                 stdin=writer.stdout, stdout=subprocess.PIPE,
             ))
             stack.callback(process.kill)
@@ -231,7 +244,8 @@ def run_protected_pack(vault: Path, staging: Path, *, export_id: str, cell_id: s
                     receipt = PackSeal(**sink.finish())
                     binding = report_seal(receipt)
                     check_active()
-                    if not binding.version or binding.bytes != receipt.bytes or binding.sha256 != receipt.sha256:
+                    if (binding.object_key != permission.object_key or not binding.version
+                            or binding.bytes != receipt.bytes or binding.sha256 != receipt.sha256):
                         raise ExportRefused(EXPORT_FAILED)
                     _verify_readback(parent, control, binding, cell_id=cell_id, export_id=export_id,
                                      max_bytes=max_bytes, fetch=fetch, check_active=check_active)

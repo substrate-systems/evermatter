@@ -70,6 +70,8 @@ _PAYLOAD_CLAIMS = {  # nosemgrep: ep-word-set -- the grant's claim names, fixed 
     Operation.IMPORT: frozenset({"ciphertext_bytes", "ciphertext_sha256"}),
     Operation.RESTORE: frozenset({"snapshot_id"}),
 }
+# The encrypted export grant has one additional claim in the D4 wire contract.
+_ENCRYPTED_EXPORT_CLAIMS = _COMMON_CLAIMS | {"recipient"}
 
 
 class Reason(StrEnum):
@@ -195,10 +197,10 @@ def _canonical_sha256(value: object) -> bool:
     return isinstance(value, str) and _SHA256.fullmatch(value) is not None
 
 
-def _grant_reason(
-    token: str, *, key_pem: str, cell_id: str, operation: Operation, operation_id: str, next_key_pem: str = "",
+def _read_grant(
+    token: str, *, key_pem: str, cell_id: str, fields: frozenset[str], next_key_pem: str = "",
 ) -> tuple[dict | None, Reason | None]:
-    """The grant's claims, or the reason they cannot be used for this operation."""
+    """Read exact signed claims and validate the common grant fields."""
     try:
         keys = [cloud_origin.load_public_key(key_pem, GRANT_PUBLIC_KEY_ENV, GRANT_KEY_INVALID)]
         if next_key_pem:
@@ -207,11 +209,24 @@ def _grant_reason(
         return None, Reason.GRANT_UNCONFIGURED
     claims = cloud_origin.signed_claims(
         token, keys=keys, cell_id=cell_id, audience=GRANT_AUDIENCE,
-        fields=_COMMON_CLAIMS | _PAYLOAD_CLAIMS[operation], lifetime=GRANT_MAX_LIFETIME,
+        fields=fields, lifetime=GRANT_MAX_LIFETIME,
     )
-    if (claims is None or not _key_is_own(claims["object_key"], cell_id)
+    if (claims is None
             or not all(cloud_cell.canonical_app_id(claims[name]) for name in ("tenant_id", "operation_id"))
-            or not isinstance(claims["jti"], str) or not claims["jti"]
+            or not isinstance(claims["jti"], str) or not claims["jti"]):
+        return None, Reason.GRANT_INVALID
+    return claims, None
+
+
+def _grant_reason(
+    token: str, *, key_pem: str, cell_id: str, operation: Operation, operation_id: str, next_key_pem: str = "",
+) -> tuple[dict | None, Reason | None]:
+    """The grant's claims, or the reason they cannot be used for this operation."""
+    claims, reason = _read_grant(token, key_pem=key_pem, cell_id=cell_id,
+                                 fields=_COMMON_CLAIMS | _PAYLOAD_CLAIMS[operation], next_key_pem=next_key_pem)
+    if claims is None:
+        return None, reason or Reason.GRANT_INVALID
+    if (not _key_is_own(claims["object_key"], cell_id)
             or not (operation is not Operation.IMPORT or (
                 type(claims["ciphertext_bytes"]) is int and claims["ciphertext_bytes"] > 0
                 and _canonical_sha256(claims["ciphertext_sha256"])))
@@ -220,6 +235,38 @@ def _grant_reason(
     if claims["operation"] != operation or claims["operation_id"] != operation_id:
         return None, Reason.GRANT_OPERATION
     return claims, None
+
+
+@dataclass(frozen=True, slots=True)
+class EncryptedExportGrant:
+    recipient: str
+    object_key: str
+
+
+def authorize_encrypted_export(
+    *, grant: str | None, cell_id: str, operation_id: str, env: Mapping[str, str] | None = None,
+) -> EncryptedExportGrant:
+    """Return the signed recipient and destination for the exact encrypted export or refuse."""
+    values = os.environ if env is None else env
+    key_pem = values.get(GRANT_PUBLIC_KEY_ENV, "").strip()
+    if not key_pem:
+        raise OperationRefused(Reason.GRANT_UNCONFIGURED)
+    if not grant:
+        raise OperationRefused(Reason.GRANT_MISSING)
+    claims, reason = _read_grant(grant, key_pem=key_pem, cell_id=cell_id, fields=_ENCRYPTED_EXPORT_CLAIMS)
+    if claims is None:
+        raise OperationRefused(reason or Reason.GRANT_INVALID)
+    if claims["operation"] != Operation.EXPORT or claims["operation_id"] != operation_id:
+        raise OperationRefused(Reason.GRANT_OPERATION)
+    object_key = f"exports/{cell_id}/{operation_id}.age"
+    if not re.fullmatch(cloud_cell.CELL_ID_PATTERN, cell_id) or claims["object_key"] != object_key:
+        raise OperationRefused(Reason.GRANT_REQUEST)
+    recipient = claims["recipient"]
+    # The helper parses the native age key before accepting plaintext. Here
+    # it must be a single printable argument from the signed claims.
+    if not isinstance(recipient, str) or not recipient or not recipient.isascii() or not recipient.isprintable():
+        raise OperationRefused(Reason.GRANT_INVALID)
+    return EncryptedExportGrant(recipient, object_key)
 
 
 def reasons_for(
