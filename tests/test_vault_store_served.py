@@ -951,35 +951,24 @@ def test_a_committed_save_keeps_a_content_free_outcome_when_its_store_stops_serv
         assert retried["sync"] == {"state": "unavailable", "reason": cause}
 
 
-FAUNA = "55555555-5555-4555-8555-555555555555"
-
-
-def fauna_collection(root, monkeypatch):
-    """A Records collection that claims a census of quokkas, so the QUOKKA save routes to it.
-
-    It is created through the served door, and the due-state projection is reconciled after it.
-    """
-    from test_collection_store_writer import CID, manifest_path, manifest_text
+def claimed_work(root):
+    """The store's Work collection, revised to claim a census of quokkas, so the QUOKKA save
+    routes to it. The due-state projection is reconciled after the revise."""
+    import yaml
+    from test_collection_store_writer import manifest_path
 
     from exomem import due_state
-    from exomem.collection_store import capability
+    from exomem import vault as vault_module
 
-    # The `vault` fixture releases only the migration; a release serves store collections too.
-    monkeypatch.setattr(
-        capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1}
-    )
-
-    path = manifest_path().replace("Work", "Fauna")
-    # A vault with a store keeps a new collection's rows there.
-    text = (
-        manifest_text().replace(CID, FAUNA).replace("title: Work", "title: Fauna")
-        .replace(
-            "strategy: markdown-items\n  source: Items\n", "strategy: sqlite\n  source: Summary\n"
-        )
-        .replace("lifecycle: active\n", "lifecycle: active\nclaims:\n  terms: [quokka, census]\n")
-    )
-    call(root, "record_memory", action="create", manifest_path=path, manifest_text=text,
-         why="declared routing")
+    path = manifest_path()
+    text = read.owned_bytes(root, path).decode()
+    front, body, _ = vault_module.parse_frontmatter(text, strict=True)
+    guards = call(root, "record_memory", action="inspect", collection=path)["lifecycle_guards"]
+    manifest = "---\n" + yaml.safe_dump(
+        {**front, "claims": {"terms": ["quokka", "census"]}}, sort_keys=False
+    ) + "---\n" + body
+    call(root, "record_memory", action="revise", collection=path, why="declared routing",
+         manifest_text=manifest, **guards)
     with request_scope(owner_principal(surface="mcp")):
         runtime._SERVERS[root.resolve()].call(lambda: due_state.reconcile(root))
     return path
@@ -993,21 +982,20 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
 
     Defect: advice computed off the store thread, outside the writer's views or under another
     principal, routes to a Records collection or counts an item that the caller may not see. Or
-    the advice never reaches the stored outcome, so a replay loses it, or the resolver warm stays
-    on the store thread.
+    the advice never reaches the stored outcome, so a replay loses it.
     """
     from granted_writer import grant_writer
     from test_collection_store_s1_gate import _until
 
-    from exomem import due_state, find, semantic_contract, write_advice
+    from exomem import due_state, semantic_contract, write_advice
     from exomem.collection_store.preview import bound_writer
     from exomem.governance.principal import effective_principal
     from exomem.vocabulary import instances
 
     monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
     monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
-    # The Fauna collection is withheld from the external audience.
-    govern(stored, "Knowledge Base/Records/Fauna/**")
+    # The Work collection is withheld from the external audience.
+    govern(stored, "Knowledge Base/Records/Work/**")
     principal = owner_principal(surface="mcp")
     # A check date that has passed gives the saved page one open due-state item.
     content = QUOKKA["content"] + (
@@ -1027,9 +1015,9 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
             content=content.replace("[[Alpha]]", "[[Beta]]"),
             idempotency_principal_scope="external",
         )
-    runs, outcomes, counts, primes = [], [], [], []
+    runs, outcomes, counts = [], [], []
     inside, merged = write_advice.Run.inside, write_advice.Run.merged
-    count, prime = due_state.affected_block_for_write, find.prime_resolver_from_entries
+    count = due_state.affected_block_for_write
 
     def where():
         return runtime.on_store_thread(stored), bound_writer(stored) is not None
@@ -1042,10 +1030,6 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
         counts.append((*where(), effective_principal()))
         return count(*args, **kwargs)
 
-    def observed_prime(*args, **kwargs):
-        primes.append(runtime.on_store_thread(stored))
-        return prime(*args, **kwargs)
-
     def observed_merged(run, **kwargs):
         outcome = merged(run, **kwargs)
         outcomes.append(outcome)
@@ -1057,8 +1041,7 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
     command = next(c for c in commands.product_commands_for("mcp") if c.name == "remember")
     with store_thread(stored):
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
-        fauna = fauna_collection(stored, monkeypatch)
-        monkeypatch.setattr(find, "prime_resolver_from_entries", observed_prime)
+        work = claimed_work(stored)
         with request_scope(principal):
             reply = writer_lease.invoke_command(command, stored, **arguments)
             replay = writer_lease.invoke_command(command, stored, **arguments)
@@ -1078,7 +1061,6 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
     assert (on_store, bound, seen) == (False, True, principal)
     # The save's own count, then the store thread's for comparison.
     assert counts == [(False, True, principal), (True, True, principal)]
-    assert primes == [False]
     blocks = {
         slot: {
             name: value for name, value in advice.items()
@@ -1095,18 +1077,52 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
     # The count is the saved page's own item, which its writer may see.
     assert (due["scope"], due["categories"]) == ("affected_paths", {"prediction_window": 1})
     if caller == "owner":
-        assert routing["collection"] == fauna
-        assert reply["records_routing"]["collection"] == fauna
+        assert routing["collection"] == work
+        assert reply["records_routing"]["collection"] == work
     else:
         assert routing is None and "records_routing" not in reply
-        assert fauna not in json.dumps(stored_outcome, default=str)
-        assert "Fauna" not in json.dumps(reply)
+        assert work not in json.dumps(stored_outcome, default=str)
+        assert "Records/Work" not in json.dumps(reply)
     assert replay["replayed"] is True and "sync" not in replay
     advice_keys = {key for block in blocks.values() for key in block} - {"due_state"}
     assert any(reply.get(key) is not None for key in advice_keys)
     assert {key: replay.get(key) for key in advice_keys} == {
         key: reply.get(key) for key in advice_keys
     }
+
+
+def test_a_worker_edit_warms_the_resolver_off_the_store_thread(stored, monkeypatch):
+    """Defect: the resolver warm after an edit's commit holds the store thread.
+
+    A store vault has no live freshness registry, so its preflight takes no freshness and no warm
+    runs. The test holds the vault's freshness steady, as a live registry between events does.
+    """
+    from test_collection_store_s1_gate import _until
+
+    from exomem import find, freshness, semantic_contract, semantic_writes
+
+    monkeypatch.setenv("EXOMEM_STORE_WRITE_WORKER", "1")
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    live = (2, 1, "steady")
+    monkeypatch.setattr(semantic_writes, "freshness", SimpleNamespace(
+        **{**vars(freshness), "triple": lambda _root, scope: live if scope == "vault" else None}
+    ))
+    primes, prime = [], find.prime_resolver_from_entries
+
+    def observed(*args, **kwargs):
+        primes.append((runtime.on_store_thread(stored), kwargs.get("expected_freshness")))
+        return prime(*args, **kwargs)
+
+    monkeypatch.setattr(find, "prime_resolver_from_entries", observed)
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        edit = {"kind": "replace_string", "old_string": "logs the tide",
+                "new_string": "logs the evening tide"}
+        reply = call(stored, "edit_memory", path=ALPHA, why="name the evening tide", operation=edit)
+
+    assert reply["path"] == ALPHA
+    assert b"logs the evening tide" in read.owned_bytes(stored, ALPHA)
+    assert primes == [(False, live)]
 
 
 def test_a_worker_save_whose_advice_cannot_run_says_so_and_keeps_its_review_state(
@@ -1136,7 +1152,7 @@ def test_a_worker_save_whose_advice_cannot_run_says_so_and_keeps_its_review_stat
     arguments = {**QUOKKA, "idempotency_key": "advice-unavailable"}
     with store_thread(stored):
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
-        fauna_collection(stored, monkeypatch)
+        claimed_work(stored)
         for module, name in (
             (promotions, "record_page_write"),
             (due_state, "apply_write_delta"),
