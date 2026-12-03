@@ -6871,6 +6871,11 @@ def stamp_catalogue_schema(conn: sqlite3.Connection) -> None:
     )
 
 
+def invalidate_catalogue_schema(conn: sqlite3.Connection) -> None:
+    """Clear the schema stamp before an incremental pass can change any rows."""
+    conn.execute("DELETE FROM meta WHERE key = 'schema_version'")
+
+
 def name_mention_candidates(
     conn: sqlite3.Connection, identity: str, *, after: int, limit: int, indexed: bool,
 ) -> list[tuple[int, str]]:

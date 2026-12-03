@@ -287,7 +287,13 @@ def test_a_store_migrated_under_an_older_lexical_schema_answers_the_duplicate_in
 
     assert mode.status(vault)["owner_schema"] == "behind"
     assert lexstore.payload_candidates(vault, digest) is None
+    monkeypatch.setattr(rederive, "BATCH_PAGES", 1)
     with store_writer(vault) as bound:
+        assert rederive.settle(vault, bound) == rederive.ADVANCED
+        with monkeypatch.context() as rollback:
+            rollback.setattr(lexstore, "SCHEMA_VERSION", lexstore.SCHEMA_VERSION - 1)
+            rollback.setattr(rederive, "OWNER_SCHEMA_VERSION", rederive.OWNER_SCHEMA_VERSION - 1)
+            assert mode.status(vault)["owner_schema"] == "behind"
         settle_to_the_end(vault, bound)
 
     assert mode.status(vault)["owner_schema"] == "current"

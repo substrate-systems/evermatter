@@ -17,7 +17,7 @@ import re
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -76,8 +76,9 @@ _RDF = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
 # Original-date properties defined by the XMP EXIF and IPTC specifications.
 _XMP_ORIGINAL_DATE = "{http://ns.adobe.com/exif/1.0/}DateTimeOriginal"
 _XMP_IPTC_DATE = "{http://ns.adobe.com/photoshop/1.0/}DateCreated"
-# The XMP datetime format at seconds precision, including optional fractions and offset.
-_XMP_CLOCK = re.compile(r"T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?")
+# The ISO clock fields carried by XMP and video metadata. Check the original offset digits
+# before datetime can normalise an invalid minute into a different offset.
+_STATED_CLOCK = re.compile(r"[T ]\d{2}:\d{2}(?::(?P<seconds>\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}:?[0-5]\d)?")
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +121,13 @@ class CaptureFacts:
 
     def as_payload(self) -> dict[str, str | int | float]:
         return self.fields()
+
+    def as_legacy_payload(self) -> dict[str, str | int | float]:
+        """The projection that media publishers before day-only capture can read."""
+        compatible = replace(self, saved_date=None)
+        if compatible.time is None:
+            compatible = replace(compatible, date=None, date_source=None, date_basis=None, date_matched_from=None)
+        return compatible.as_payload()
 
     @classmethod
     def from_payload(cls, value: object) -> CaptureFacts:
@@ -374,28 +382,38 @@ def _xmp_date(image: Any) -> tuple[str | None, str] | None:
     ]
     for prop in (_XMP_ORIGINAL_DATE, _XMP_IPTC_DATE):
         values = {value.strip() for node in descriptions for value in (node.get(prop), node.findtext(prop)) if value}
-        if len(values) == 1 and (taken := _xmp_value(values.pop())) is not None:
+        if len(values) == 1 and (taken := _stated_iso(values.pop())) is not None:
             return taken
     return None
 
 
-def _xmp_value(value: str) -> tuple[str | None, str] | None:
-    day = capture_dates.iso_day(value[:10])
+def _stated_iso(value: object) -> tuple[str | None, str] | None:
+    """A date and, when the metadata states seconds, its timestamp."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    day = capture_dates.iso_day(text[:10])
     if day is None:
         return None
-    clock = value[10:]
+    clock = text[10:]
     if not clock:
         return None, day
+    parts = _STATED_CLOCK.fullmatch(clock)
+    if parts is None:
+        return None
     try:
-        moment = datetime.fromisoformat(value) if clock.startswith("T") else None
+        moment = datetime.fromisoformat(text)
     except ValueError:
         return None
-    if moment is None:
+    offset = moment.utcoffset()
+    if offset is not None and abs(offset) > timedelta(hours=14):
         return None
-    if _XMP_CLOCK.fullmatch(clock) is None:
+    if parts.group("seconds") is None:
         return None, day
-    text = moment.isoformat(timespec="seconds")
-    return text.removesuffix("+00:00") + "Z" if clock.endswith("Z") else text, day
+    taken = moment.isoformat(timespec="seconds")
+    if clock.endswith("Z"):
+        taken = taken.removesuffix("+00:00") + "Z"
+    return taken, day
 
 
 def _iptc_date(image: Any) -> tuple[str | None, str] | None:
@@ -472,9 +490,11 @@ def _read_video(path: Path) -> CaptureFacts:
         if stream is not None:
             width, height = stream.codec_context.width, stream.codec_context.height
     time, date, basis = None, None, None
-    local = _quicktime_local(metadata.get("com.apple.quicktime.creationdate"))
+    local = _stated_iso(metadata.get("com.apple.quicktime.creationdate"))
     if local is not None:
-        time, date = local, local[:10]
+        time, date = local
+        if time and time.endswith("Z"):
+            basis = BASIS_UTC
     else:
         utc = _utc_creation(metadata.get("creation_time"))
         if utc is not None:
@@ -482,31 +502,12 @@ def _read_video(path: Path) -> CaptureFacts:
     return _facts(time=time, date=date, basis=basis, width=width or None, height=height or None)
 
 
-def _quicktime_local(value: object) -> str | None:
-    """The local creation date that QuickTime records with its offset, as ISO text."""
-    if not isinstance(value, str):
-        return None
-    try:
-        moment = datetime.fromisoformat(value.strip())
-    except ValueError:
-        return None
-    if moment.utcoffset() is None:
-        return moment.strftime("%Y-%m-%dT%H:%M:%S")
-    offset = moment.utcoffset()
-    assert offset is not None
-    if abs(offset) > timedelta(hours=14):
-        return None
-    return moment.astimezone(timezone(offset)).isoformat(timespec="seconds")
-
-
 def _utc_creation(value: object) -> str | None:
     """The container's UTC creation time as ISO text with `Z`."""
-    if not isinstance(value, str):
+    taken = _stated_iso(value)
+    if taken is None or taken[0] is None:
         return None
-    try:
-        moment = datetime.fromisoformat(value.strip())
-    except ValueError:
-        return None
+    moment = datetime.fromisoformat(taken[0])
     if moment.tzinfo is None:
         return None  # the container gives no zone, so it is not a UTC instant
     return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")

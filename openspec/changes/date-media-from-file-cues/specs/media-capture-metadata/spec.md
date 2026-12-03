@@ -32,6 +32,11 @@ Image and video extraction SHALL record the original's capture facts with its ex
 - **WHEN** a video states a QuickTime creation date with a local offset
 - **THEN** extraction records that time with its local offset and calendar day
 
+#### Scenario: A video with a local creation day
+
+- **WHEN** a video states only a day in its QuickTime original creation field
+- **THEN** extraction records that day and leaves capture time absent
+
 #### Scenario: A video with only a UTC creation time
 
 - **WHEN** a video's container records a UTC creation time and no QuickTime creation date
@@ -137,9 +142,16 @@ A `matched-original` date SHALL record `capture_date_matched_from`, a page id or
 
 ### Requirement: The recovery preview reports what it will date
 
-The preview SHALL report `dated_by_source`, `undated`, unmatched reasons and counts, a bounded `unmatched_listed` and a bounded `matched_listed`. Planned rows SHALL list source, day or timestamp, any match origin and any saved day. The `plan_id` SHALL bind `recover` and `originals_root`.
+The preview SHALL report `dated_by_source` (dates by source after the plan applies), `undated`, each unmatched reason with its count and a bounded page list (`unmatched`, `unmatched_listed`), and a bounded list of planned matches with time and origin (`matched_listed`). Each planned page's receipt row SHALL carry its source, day or timestamp, any match origin and any saved day. The `plan_id` SHALL bind `recover` and `originals_root`, so a plan names exactly one recovery.
 
-#### Scenario: A preview before a write
+#### Scenario: A preview before the write
+
+- **WHEN** the owner previews a recovery on a vault with one matchable copy and one unrelated image
+- **THEN** `dated_by_source` counts the matched date and `unmatched` counts the unrelated image under its reason
+- **AND** `matched_listed` names the copy with the matched time and the original it came from
+- **AND** no sidecar changes until the write names the `plan_id`
+
+#### Scenario: A preview includes saved days
 
 - **WHEN** the owner previews a recovery
 - **THEN** the counts describe the evidence and saved days after the plan applies

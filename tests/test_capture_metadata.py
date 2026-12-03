@@ -99,6 +99,22 @@ def test_xmp_original_date_without_seconds_wins_over_the_xmp_iptc_date(tmp_path)
     assert "capture_time" not in fields
 
 
+def test_xmp_with_an_invalid_offset_cannot_replace_the_valid_original_date(tmp_path):
+    photo = _jpeg(tmp_path / "source.jpg", xmp=b"""
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                 xmlns:exif="http://ns.adobe.com/exif/1.0/"
+                 xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/">
+          <rdf:Description exif:DateTimeOriginal="2020-03-15T08:30:10+01:99"
+                           photoshop:DateCreated="2020-03-14T05:06:07+02:00"/>
+        </rdf:RDF>
+    """)
+
+    fields = capture_metadata.read(photo, "image").fields()
+
+    assert fields["capture_date"] == "2020-03-14"
+    assert fields["capture_time"] == "2020-03-14T05:06:07+02:00"
+
+
 def test_iptc_original_date_survives_an_xmp_packet_with_a_dtd(tmp_path):
     photo = _jpeg(tmp_path / "iptc.jpg", xmp=b'<!DOCTYPE rejected [<!ENTITY x "no">]><rejected>&x;</rejected>')
     # IPTC IIM date dataset and its Photoshop APP13 resource framing.
@@ -225,6 +241,20 @@ def test_a_video_with_only_a_utc_creation_time_dates_by_the_utc_day_and_says_so(
     assert fields["capture_time"] == "2024-06-01T23:30:00Z"
     assert fields["capture_date"] == "2024-06-01"
     assert fields["capture_date_basis"] == "utc"
+
+
+def test_a_quicktime_video_with_only_an_original_day_stays_at_day_precision(tmp_path):
+    clip = _video(
+        tmp_path / "clip.mov", "mov",
+        {"com.apple.quicktime.creationdate": "2024-06-01", "creation_time": "2024-06-07T23:30:00Z"},
+        flags="use_metadata_tags",
+    )
+
+    fields = capture_metadata.read(clip, "video").fields()
+
+    assert fields["capture_date"] == "2024-06-01"
+    assert fields["capture_date_source"] == "camera-exif"
+    assert "capture_time" not in fields
 
 
 def test_a_video_that_states_no_time_still_states_its_size(tmp_path):
