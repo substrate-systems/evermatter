@@ -6876,11 +6876,9 @@ class LeaseManager:
         if key is not None and kept_capture is not None:
             encoded_capture = kept_capture.encode()
             if encoded_capture is not None:
-                # Only an explicit receipt root (`_is_receipt_vault_root`) names the vault a sweep reads the commit from.
-                claim_input = (
-                    encoded_capture,
-                    str(receipt_vault_root) if receipt_vault_root is not None and _is_receipt_vault_root(receipt_vault_root) else None,
-                )
+                # A capture exists only for a call with a vault root: the sweep finds the claim
+                # by it. A root with no commit receipt gives no evidence (`exact_commit_evidence`).
+                claim_input = (encoded_capture, str(receipt_vault_root))
 
         def keep_unsettled_refusal(error: Exception) -> None:
             if store_attempt is not None and store_attempt.abandoned and kept_capture is not None:

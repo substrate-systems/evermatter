@@ -17,10 +17,18 @@ from pathlib import Path
 from textwrap import dedent
 
 import pytest
-from test_write_intake import _ledger_declaring_a_status, _record_a_draft_entry, _send, _status_call
-from test_write_no_loss import _command
+from test_write_intake import (
+    _command,
+    _ledger_declaring_a_status,
+    _record_a_draft_entry,
+    _remember_kwargs,
+    _send,
+    _send_after_deadline,
+    _status_call,
+    _wait_for_state,
+)
 
-from exomem import write_intake, write_intake_sweep, writer_lease
+from exomem import write_intake, write_intake_kept, write_intake_sweep, writer_lease
 
 _SAVE_THEN_DIE = dedent(
     """
@@ -183,3 +191,63 @@ def test_past_a_full_cap_a_save_whose_process_died_is_listed_without_its_input(
     (row,) = _rows(vault)
     assert (row["state"], row["arguments"]) == ("failed", None)
     assert _claims_holding_an_input() == 0
+
+
+def _claim_key_holding_an_input() -> str:
+    with writer_lease.get_manager().idempotency._connect() as conn:  # noqa: SLF001
+        (key,) = conn.execute("SELECT key FROM mutations WHERE arguments IS NOT NULL").fetchone()
+    return key
+
+
+@pytest.mark.parametrize(
+    ("state", "naming_column"),
+    [("queued", "replay_key"), (write_intake_kept.REDEEMING, "redeem_key")],
+)
+def test_a_claim_that_an_open_receipt_or_a_redeem_names_is_left_to_it(
+        vault: Path, state: str, naming_column: str) -> None:
+    """Defect: the sweep kept a second row for a save whose open receipt or redeem already settles
+    the claim, so the owner saw it twice and could redeem it twice."""
+    collection = _ledger_declaring_a_status(vault)
+    guards, _row_id = _record_a_draft_entry(vault, collection)
+    _save_and_die(vault, "canonical_commit_started",
+                  _status_call(collection, "update", "published", **guards))
+    # The entry that a process wrote for this claim before it died: an open receipt names the claim
+    # as the key its replay settles through, and a redeem names it as the key it runs under.
+    with write_intake._write(vault, create=True) as conn:  # noqa: SLF001
+        write_intake._add_replay_key(conn)  # noqa: SLF001
+        conn.execute(
+            f"INSERT INTO intake (id, command, arguments, principal, state, accepted_at, "
+            f"updated_at, next_attempt_at, {naming_column}) "
+            f"VALUES ('entry-1', 'record_memory', '{{}}', '{{}}', ?, 0, 0, 0, ?)",
+            (state, _claim_key_holding_an_input()),
+        )
+
+    assert write_intake_sweep.sweep(vault) == 0
+
+    assert [row["state"] for row in _rows(vault)] == [state]
+    assert _claims_holding_an_input() == 1
+
+
+def test_a_queued_saves_replay_keeps_no_input_on_its_claim(
+        vault: Path, managers, drainer, monkeypatch) -> None:
+    """Defect: a drainer replay whose claim kept the input would be swept, after its process died,
+    into a second row for a save that its queued row already holds."""
+    entered, release = threading.Event(), threading.Event()
+    log_phase = writer_lease.log_active_mutation_phase
+
+    def hold_at_the_commit(phase, **fields):
+        log_phase(phase, **fields)
+        if phase == "canonical_commit_started":
+            entered.set()
+            assert release.wait(30)
+
+    monkeypatch.setattr(writer_lease, "log_active_mutation_phase", hold_at_the_commit)
+    receipt = _send_after_deadline(_command("remember"), vault, _remember_kwargs(vault, 1))
+    try:
+        assert entered.wait(30)
+        assert _claims_holding_an_input() == 0
+        assert write_intake_sweep.sweep(vault) == 0
+        assert [row["state"] for row in _rows(vault)] == ["applying"]
+    finally:
+        release.set()
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
