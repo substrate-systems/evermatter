@@ -714,6 +714,37 @@ def test_a_store_read_inside_a_command_leaves_the_commands_ownership_recheck(ser
     assert outcome == "COLLECTION_STORE_UNAVAILABLE", "the command's release must recheck"
 
 
+def test_a_store_read_in_its_slot_waits_for_the_lease_lock_no_longer_than_its_acceptance(
+        service, monkeypatch):
+    """Defect: a store read that holds a reader slot waits for the lease's lock, which a writer
+    acquisition holds across a coordinator call, for its whole lifetime, so a few such reads keep
+    every slot for one coordinator call."""
+    manager, server = service.manager, runtime._server(service.root)
+    monkeypatch.setattr(manager, "_mutation_timeout_seconds", 0.5)
+    held, done = threading.Event(), threading.Event()
+
+    def acquire_across_a_slow_coordinator_call():
+        with manager._lock:
+            held.set()
+            done.wait(10)
+
+    def body():
+        # The read has its slot and its snapshot; its release takes the lease's lock next.
+        threading.Thread(target=acquire_across_a_slow_coordinator_call, daemon=True).start()
+        assert held.wait(5)
+        return "answered after the coordinator call"
+
+    try:
+        with request_scope(OWNER):
+            outcome = server.read_beside(body, initial=None, progress=False, borrow=False)
+    except OpError as error:
+        outcome = error.code
+    finally:
+        done.set()
+
+    assert outcome == "COLLECTION_STORE_BUSY"
+
+
 def test_a_reader_waits_for_derivation_only_while_the_store_thread_is_between_turns(service):
     """Only the store thread derives, at the start of a turn, so a wait while it runs a unit cannot end early."""
     root, server = service.root, runtime._server(service.root)
