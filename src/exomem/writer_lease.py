@@ -4621,16 +4621,20 @@ class IdempotencyStore:
                 open_receipts = unsettled_refusal_receipts(binding[0], tuple(row[2] for row in expired if row[2]))
                 if open_receipts is None:
                     return
-            settled = [(key, timestamp, receipt) for key, timestamp, receipt in expired if receipt not in open_receipts]
+            settled = [
+                (key, receipt) for key, _, receipt in expired if receipt not in open_receipts
+            ]
             if settled:
+                # The cutoff is compared as stored: a time read back from JSON text can miss the
+                # row's own value by its last digit. A row refused again since the read is newer.
                 conn.execute(
-                    "WITH settled AS (SELECT value->>0 AS key, value->>1 AS timestamp, value->>2 AS receipt "
-                    "FROM json_each(?)) "
+                    "WITH settled AS "
+                    "(SELECT value->>0 AS key, value->>1 AS receipt FROM json_each(?)) "
                     "DELETE FROM mutations WHERE key IN (SELECT key FROM settled) "
-                    "AND state = 'refused' AND refusal_scope IS ? "
+                    "AND state = 'refused' AND refusal_scope IS ? AND updated_at BETWEEN 0 AND ? "
                     "AND EXISTS (SELECT 1 FROM settled WHERE settled.key = mutations.key "
-                    "AND settled.timestamp = mutations.updated_at AND settled.receipt IS mutations.refusal_receipt)",
-                    (json.dumps(settled), scope),
+                    "AND settled.receipt IS mutations.refusal_receipt)",
+                    (json.dumps(settled), scope, cutoff),
                 )
 
     def _expired_row(self, row: tuple[Any, ...], now: float, expires_after: float | None) -> bool:
