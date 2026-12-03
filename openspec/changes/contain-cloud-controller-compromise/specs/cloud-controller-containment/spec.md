@@ -182,7 +182,7 @@ The provider SHALL enforce separate staging mutation scopes for imports and prot
 
 The CLI SHALL preserve verified ZIP download for exports it requested. The platform SHALL preserve verified export while a cell remains stopped, with digest evidence independent of the controller.
 
-A cell SHALL decrypt an import only when the signed import grant names the cell's own import recipient. Substrate SHALL obtain that recipient from the cell through the gateway, on a path that the controller cannot reach.
+A cell SHALL decrypt a protected import only when the signed import grant names the recipient of the identity used to decrypt it. Substrate SHALL obtain that recipient from the cell through the gateway, on a path that the controller cannot reach. Substrate SHALL bind the recipient to the current import and cell generation before releasing it to the owner or signing a grant.
 
 #### Scenario: The controller reads a completed export
 
@@ -207,7 +207,12 @@ A cell SHALL decrypt an import only when the signed import grant names the cell'
 #### Scenario: The controller substitutes an import recipient
 
 - **WHEN** the controller writes its own recipient into an import request row
-- **THEN** the signed grant still names the cell's recipient, and the cell refuses an upload that was encrypted to any other recipient
+- **THEN** the owner API and signed grant still name the cell's recipient, and the cell refuses an upload that was encrypted to any other recipient
+
+#### Scenario: An import recipient reply reaches a retired request
+
+- **WHEN** the cell generation changes or the import is cancelled before Substrate records the gateway's reply
+- **THEN** Substrate rejects the recipient and issues no upload authority for that request
 
 ### Requirement: The owner can replace an export after key loss
 
