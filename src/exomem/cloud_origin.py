@@ -101,6 +101,16 @@ class RequestOrigin:
     route: Route | None
 
 
+@dataclass(frozen=True, slots=True)
+class ImportRecipientProof:
+    cell_id: str
+    import_id: str
+    pod_uid: str
+    storage_binding_id: str
+    registration_id: str
+    challenge: str
+
+
 _current: ContextVar[RequestOrigin | None] = ContextVar("exomem_cloud_origin", default=None)
 
 
@@ -234,7 +244,6 @@ def _origin(claims: Mapping[str, Any]) -> Origin:
 
 def verify_request(
     headers: Mapping[str, str], *, ticket: str | None = None, download_path: str | None = None,
-    import_recipient_id: str | None = None,
 ) -> RequestOrigin | None:
     """Verify the gateway's proof for this request, or None.
 
@@ -243,31 +252,20 @@ def verify_request(
     capsule that is present must verify and match, or the whole origin is
     refused. An upload needs a proof that names the exact ticket it carries. A
     download needs a proof that names the exact path it requests; there is no
-    ticket, so each GET carries its own proof. An import recipient proof names
-    the exact import ID and serving Pod, with its own purpose.
+    ticket, so each GET carries its own proof.
     """
-    if import_recipient_id is not None and (ticket is not None or download_path is not None):
-        return None
-    target = import_recipient_id if import_recipient_id is not None else download_path
-    extra = {"ticket_sha256"} if ticket is not None else {"target_sha256"} if target is not None else set()
-    if import_recipient_id is not None:
-        extra.add("serving_pod_uid")
+    extra = {"ticket_sha256"} if ticket is not None else {"target_sha256"} if download_path is not None else set()
     proof = _claims(headers.get(ORIGIN_HEADER), audience=_ORIGIN_AUDIENCE,
                     fields=_PROOF_FIELDS | extra, lifetime=_PROOF_LIFETIME)
     if proof is None:
         return None
-    if target is not None:
+    if download_path is not None:
         try:
-            digest = hashlib.sha256(target.encode("utf-8")).hexdigest()
+            digest = hashlib.sha256(download_path.encode("utf-8")).hexdigest()
         except UnicodeError:
             return None
-        purpose = "import-recipient" if import_recipient_id is not None else "download"
-        if proof["purpose"] != purpose or proof["target_sha256"] != digest:
+        if proof["purpose"] != "download" or proof["target_sha256"] != digest:
             return None
-        if import_recipient_id is not None:
-            pod_uid = cloud_cell.canonical_app_id(os.environ.get(SERVING_POD_UID_ENV))
-            if pod_uid is None or proof["serving_pod_uid"] != pod_uid:
-                return None
         return RequestOrigin(_origin(proof), None)
     if ticket is not None:
         digest = hashlib.sha256(ticket.encode("ascii")).hexdigest()
@@ -284,6 +282,28 @@ def verify_request(
     if route is None or _origin(route) != _origin(proof) or not isinstance(route["upload_url"], str):
         return None
     return RequestOrigin(_origin(proof), Route(capsule, route["upload_url"], route["exp"]))
+
+
+def verify_import_recipient(
+    headers: Mapping[str, str], import_id: str,
+) -> ImportRecipientProof | None:
+    """Return only the signed lookup identity and challenge for this serving Pod."""
+    pod_uid = cloud_cell.canonical_app_id(os.environ.get(SERVING_POD_UID_ENV))
+    if pod_uid is None or cloud_cell.canonical_app_id(import_id) is None:
+        return None
+    proof = _claims(
+        headers.get(ORIGIN_HEADER), audience=_ORIGIN_AUDIENCE, lifetime=_PROOF_LIFETIME,
+        # nosemgrep: ep-word-set -- The protected recipient request's exact JWT claim set.
+        fields=_PROOF_FIELDS | {"target_sha256", "serving_pod_uid", "storage_binding_id", "registration_id"},
+    )
+    if (proof is None or proof["purpose"] != "import-recipient" or proof["serving_pod_uid"] != pod_uid
+            or proof["target_sha256"] != hashlib.sha256(import_id.encode("ascii")).hexdigest()
+            or not all(cloud_cell.canonical_app_id(proof[name]) for name in (
+                "storage_binding_id", "registration_id", "jti"))):
+        return None
+    return ImportRecipientProof(
+        proof["cell_id"], import_id, pod_uid, proof["storage_binding_id"], proof["registration_id"], proof["jti"],
+    )
 
 
 @contextmanager

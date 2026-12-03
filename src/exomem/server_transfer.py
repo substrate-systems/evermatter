@@ -13,7 +13,7 @@ import tempfile
 from dataclasses import dataclass
 from email.utils import formatdate
 from pathlib import Path
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import quote
 
@@ -50,6 +50,7 @@ from . import (
 )
 from .governance import egress, lifecycle
 from .governance import principal as principal_module
+from .cloud_import_reply import ImportReplyRegistration
 from .vault import VaultPathError
 
 DEFAULT_UPLOAD_MAX_BYTES = 100 * 1024 * 1024
@@ -1361,24 +1362,40 @@ def register_cloud_download_route(mcp_app: FastMCP, *, vault_root: Path) -> None
         return _CloudOriginalDownloadResponse(vault_root, paths[0], request_origin)
 
 
-def register_cloud_import_recipient_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
-    """Return one prepared public key to the gateway for its proved import ID."""
+def register_cloud_import_recipient_route(
+    mcp_app: FastMCP, *, vault_root: Path,
+    current_registration: Callable[[], ImportReplyRegistration | None] | None = None,
+) -> None:
+    """Sign the prepared public key only for a proved lookup at the current registration."""
     from . import cloud_import_job, cloud_origin
     from .vault import is_import_id
+
+    def registration_pending() -> JSONResponse:
+        return JSONResponse({"code": "IMPORT_REGISTRATION_NOT_READY"}, status_code=503, headers=_RECOVERY_HEADERS)
 
     @mcp_app.custom_route("/import-recipient", methods=["GET"])
     async def _cloud_import_recipient(request: Request) -> JSONResponse:
         ids = request.query_params.getlist("import_id")
-        if (len(ids) != 1 or not is_import_id(ids[0])
-                or cloud_origin.verify_request(request.headers, import_recipient_id=ids[0]) is None):
+        proof = (cloud_origin.verify_import_recipient(request.headers, ids[0])
+                 if len(ids) == 1 and is_import_id(ids[0]) else None)
+        if proof is None:
             return JSONResponse({"code": "IMPORT_RECIPIENT_PROOF_REQUIRED"}, status_code=401, headers=_RECOVERY_HEADERS)
+        if current_registration is None:
+            return registration_pending()
+        registration = current_registration()
+        if registration is None or not registration.matches(proof):
+            return registration_pending()
         try:
-            recipient = await run_in_threadpool(cloud_import_job.read_import_recipient, vault_root.parent, ids[0])
+            recipient = await run_in_threadpool(cloud_import_job.read_import_recipient, vault_root.parent, proof.import_id)
         except FileNotFoundError:
             return JSONResponse({"code": "IMPORT_KEY_NOT_READY"}, status_code=404, headers=_RECOVERY_HEADERS)
         except (OSError, ValueError):
             return JSONResponse({"code": "IMPORT_KEY_UNAVAILABLE"}, status_code=503, headers=_RECOVERY_HEADERS)
-        return JSONResponse({"import_id": ids[0], "recipient": recipient}, headers=_RECOVERY_HEADERS)
+        registration = current_registration()
+        signed = registration.sign(proof, recipient) if registration is not None else None
+        if signed is None:
+            return registration_pending()
+        return JSONResponse({"signed_recipient": signed}, headers=_RECOVERY_HEADERS)
 
 
 def register_transfer_routes(

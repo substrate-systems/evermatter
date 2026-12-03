@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import httpx
 
 _TOKEN_REVIEW_PATH = "/apis/authentication.k8s.io/v1/tokenreviews"
-_TOKEN_BYTES = 16 * 1024
+TOKEN_MAX_BYTES = 16 * 1024
 _REVIEW_BYTES = 64 * 1024
 
 
@@ -40,7 +40,7 @@ async def authenticate_worker(
     The API client uses the executor's own credential and pinned cluster TLS.
     The caller supplies the protected attempt's monotonic deadline.
     """
-    if not isinstance(token, str) or not token or len(token) > _TOKEN_BYTES or not token.isascii() or not token.isprintable():
+    if not isinstance(token, str) or not token or len(token) > TOKEN_MAX_BYTES or not token.isascii() or not token.isprintable():
         raise WorkerNotAuthenticated
     request = {
         "apiVersion": "authentication.k8s.io/v1",
