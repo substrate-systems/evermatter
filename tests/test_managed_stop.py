@@ -244,3 +244,42 @@ def test_systemd_rejects_a_protected_stop_that_conflicts_with_a_pending_start() 
         systemctl("stop", unit, check=False)
         unit_file.unlink(missing_ok=True)
         systemctl("daemon-reload")
+
+
+@pytest.mark.skipif(
+    os.environ.get("EXOMEM_RUN_MANAGED_SYSTEMD_TESTS") != "1",
+    reason="Explicit isolated systemd user-unit integration run",
+)
+def test_a_loaded_runtime_override_cannot_rebind_a_stopped_bootstrap(tmp_path: Path) -> None:
+    unit = f"exomem-stop-proof-{uuid.uuid4().hex[:12]}.service"
+    unit_home = Path(os.environ["XDG_RUNTIME_DIR"]) / "systemd" / "user"
+    unit_home.mkdir(parents=True, exist_ok=True)
+    unit_file = unit_home / unit
+    runtime = tmp_path / "managed"
+    dropin = unit_home / f"{unit}.d"
+    override = dropin / "runtime.conf"
+
+    def start_line(directory):
+        arguments = [sys.executable, "-m", "exomem.service_manager", "serve", "--runtime-dir", str(directory)]
+        return "ExecStart=:" + " ".join(map(managed_stop._systemd_literal, arguments)) + "\n"
+
+    def reload_units():
+        subprocess.run(["systemctl", "--user", "daemon-reload"], check=True, timeout=10, capture_output=True)
+
+    try:
+        with unit_file.open("x", encoding="utf-8") as handle:
+            handle.write("[Service]\n" + start_line(runtime))
+        reload_units()
+        managed_stop.verify_unit_runtime(runtime, unit, unit_file, Path(sys.executable))
+
+        dropin.mkdir()
+        override.write_text("[Service]\nExecStart=\n" + start_line(tmp_path / "different"), encoding="utf-8")
+        reload_units()
+        with pytest.raises(ValueError, match="different managed runtime"):
+            managed_stop.verify_unit_runtime(runtime, unit, unit_file, Path(sys.executable))
+    finally:
+        override.unlink(missing_ok=True)
+        if dropin.exists():
+            dropin.rmdir()
+        unit_file.unlink(missing_ok=True)
+        reload_units()
