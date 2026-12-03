@@ -229,9 +229,9 @@ def test_a_local_backup_job_tolerates_its_cordoned_node_and_a_restore_job_never_
     def pod(job: dict) -> dict:
         return job["spec"]["template"]["spec"]
 
-    backup = render_backup_job(spec, bucket_name="b", endpoint="https://s3.example", retention=None)
+    backup = render_backup_job(spec, bucket_name="b", endpoint="https://s3.example", retention="none")
     restore = render_restore_job(spec, bucket_name="b", endpoint="https://s3.example", snapshot_id=FRESH_BACKUP)
-    hetzner_backup = render_backup_job(hetzner, bucket_name="b", endpoint="https://s3.example", retention=None)
+    hetzner_backup = render_backup_job(hetzner, bucket_name="b", endpoint="https://s3.example", retention="none")
 
     assert pod(backup)["tolerations"] == [
         {"key": "node.kubernetes.io/unschedulable", "operator": "Exists", "effect": "NoSchedule"}]

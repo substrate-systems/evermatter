@@ -7645,9 +7645,11 @@ def op_activate_context(
                             # A request that carries a deadline gives the activation the nearer one its operator set.
                             activation_scope.enter_context(request_budget_module.capped(activation_seconds))
                         # Owed before the body runs, so its characters come out of the map's budget
-                        # and a full map cannot starve it.
+                        # and a full map cannot starve it. Each reserve sizes itself from the room the
+                        # reserves before it leave.
+                        later_turns = read_next_action.later_turns_reserve(continuity, requested_chars)
                         capture_policy = capture_carrier_module.current(
-                            continuity, room=requested_chars - read_next_action.MAX_CHARS
+                            continuity, room=requested_chars - read_next_action.MAX_CHARS - later_turns
                         )
                         # A ledger the turn touches holds back its own room the same way, so the packet's other
                         # lanes cannot leave a named person's sums no room. Decided under the declared purpose,
@@ -7656,7 +7658,7 @@ def op_activate_context(
 
                         with principal_module.declared_purpose_scope(purpose):
                             ledger_reserve = subject_records.reserve(
-                                vault_root, turn, requested_chars - read_next_action.MAX_CHARS
+                                vault_root, turn, requested_chars - read_next_action.MAX_CHARS - later_turns
                                 - (capture_policy.reserve if capture_policy else 0),
                             )
                         packet = _op_activate_context_body(
@@ -7675,7 +7677,7 @@ def op_activate_context(
                             trigger=trigger,
                             intent_resolution=intent_resolution,
                             reserved_chars=(capture_policy.reserve if capture_policy else 0) + ledger_reserve
-                            + read_next_action.later_turns_reserve(continuity, requested_chars),
+                            + later_turns,
                             native_skills=vault_skills_module.bounded_native_names(native_skills),
                         )
                         # Spend the reserved move before optional carriers share the public ceiling.
@@ -10733,6 +10735,7 @@ def op_transfer_artifact(
     scope: str | None = None,
     category: str | None = None,
     description: str | None = None,
+    filename: str | None = None,
     status: str | None = None,
 ) -> dict:
     """Prepare a file transfer, cancel owned waiting uploads or read one ticket's status.
@@ -10750,7 +10753,8 @@ def op_transfer_artifact(
         expected_sha256: Intended original SHA-256.
         hold: One-use upload bound to this session; requires expected_sha256.
         import_identity: Durable external ID for a held Source upload.
-        size_bytes: Exact Source size in bytes to select resumable upload.
+        size_bytes: Exact file size for admission; give the filename too.
+        filename: Name of the file to upload with the declared size.
         lane: Upload target: source (raw) or evidence (proof); token-bound.
             Ignored for downloads.
         uploads: Cancellation only: held-upload references owned by this authenticated session.
@@ -10768,7 +10772,7 @@ def op_transfer_artifact(
                 ("artifact", artifact), ("artifacts", artifacts), ("uploads", uploads),
                 ("expected_sha256", expected_sha256), ("hold", True if hold else None),
                 ("import_identity", import_identity), ("size_bytes", size_bytes),
-                ("scope", scope), ("category", category), ("description", description),
+                ("filename", filename), ("scope", scope), ("category", category), ("description", description),
             ) if value is not None),
             None,
         )
@@ -10787,11 +10791,11 @@ def op_transfer_artifact(
     ):
         raise ValueError("INVALID_IMPORT_IDENTITY: use a held Source upload with expected_sha256")
 
-    if size_bytes is not None and (
-        operation != "upload" or lane != "source" or expected_sha256 is None
+    if (size_bytes is not None or filename is not None) and (
+        operation != "upload" or (expected_sha256 is None and scope is None)
         or artifact is not None or artifacts is not None or uploads is not None
     ):
-        raise ValueError("INVALID_MODE: size_bytes needs a Source upload with expected_sha256")
+        raise ValueError("INVALID_MODE: declare the file on a held upload or an Evidence upload with scope and category")
     held_only = hold
     destination = None
     if scope is not None or category is not None or description is not None:
@@ -10804,7 +10808,7 @@ def op_transfer_artifact(
                 "remove it, or pass both scope and category with lane evidence"
             )
         for name, value in (("artifact", artifact), ("artifacts", artifacts), ("uploads", uploads),
-                            ("import_identity", import_identity), ("size_bytes", size_bytes)):
+                            ("import_identity", import_identity)):
             if value is not None:
                 raise ValueError(
                     f"INVALID_MODE: an evidence upload that saves on arrival takes no `{name}`; remove it"
@@ -10884,6 +10888,7 @@ def op_transfer_artifact(
         # A ticket that saves on arrival is the held route with its destination fixed now; the digest is optional.
         return upload_handoff.prepare_upload(
             vault_root, lane=lane, expected_sha256=expected_sha256, destination=destination,
+            size_bytes=size_bytes, filename=filename,
         )
     if cloud_cell.cloud_mode_enabled() and not hold:
         # A Cloud cell has the gateway's held-upload receiver and its proved exact-original download: no credential route.
@@ -10906,7 +10911,7 @@ def op_transfer_artifact(
 
         return upload_handoff.prepare_upload(
             vault_root, lane=lane, expected_sha256=expected_sha256, import_identity=import_identity,
-            size_bytes=size_bytes, held_only=held_only,
+            size_bytes=size_bytes, filename=filename, held_only=held_only,
         )
     if artifact is not None or expected_sha256 is not None:
         if operation != "download" or not artifact:

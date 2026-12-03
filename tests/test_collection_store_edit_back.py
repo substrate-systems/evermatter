@@ -1085,7 +1085,12 @@ def test_back_to_back_reads_never_wait_behind_due_maintenance(served, monkeypatc
         assert entered.wait(10), "the first quiet tick did not start"
         # A thread pause is not a quiet gap in this continuous-demand scenario.
         clock = [time.monotonic()]
-        scheduler_time = SimpleNamespace(monotonic=lambda: clock[0], sleep=time.sleep)
+        scheduler_time = SimpleNamespace(
+            monotonic=lambda: clock[0],
+            sleep=time.sleep,
+            perf_counter=time.perf_counter,
+            thread_time=time.thread_time,
+        )
         with monkeypatch.context() as scheduling:
             scheduling.setattr(runtime, "time", scheduler_time)
             scheduling.setattr(foreground_priority, "time", scheduler_time)

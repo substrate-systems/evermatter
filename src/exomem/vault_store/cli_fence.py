@@ -133,6 +133,11 @@ ACCESS: dict[str, Declaration] = {
     "backup status": _NONE,
     "backup run": _NONE,
     "backup restore": _NONE,
+    # The Cloud backup Job copies the cell volume. Its vault check follows the store's mode, and it reads companions
+    # only through the cell-media-* commands below.
+    "cell-backup": _SELF_FENCED,
+    # Replaces the vault and the store's state together, so a store-mode cell must stay restorable.
+    "cell-restore": _NONE,
     # The cloud client talks to the cloud service and reads no local vault.
     "cloud": _NONE,
     # The cell jobs: imports into and exports from the vault, and creates it when absent.

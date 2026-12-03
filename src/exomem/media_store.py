@@ -26,7 +26,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import ExitStack, closing, contextmanager, suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
 from itertools import chain, islice
@@ -1905,11 +1905,12 @@ def _offload_admission(
 class UploadBusy:
     """Upload admission found the projection too far behind the store to count now (D5): retry after a while.
 
+    In file mode it means a confirming census of the owner's media is running instead, and `rows` is None.
     `retry_after` is in whole seconds; `rows` is the audit suffix that the projection has not followed yet.
     """
 
     retry_after: int
-    rows: int
+    rows: int | None
 
 
 #: The expected time to follow one round of audit rows, which sets an upload's retry hint (design, Cost).
@@ -1951,6 +1952,97 @@ def _store_upload_decision(vault: Path, declared_bytes: int, allowance_bytes: ob
                                   datetime.now(UTC).isoformat())
 
 
+#: How long the census that a busy answer's confirm recorded may decide the client's retry without a fresh walk.
+_CONFIRMED_CENSUS_SECONDS = 60.0
+#: The retry hint before this process has timed a confirming census. A first guess only: each confirm's own
+#: time replaces it, and a retry that arrives early is answered busy again at the cost of one record read.
+_FIRST_CONFIRM_SECONDS = 5.0
+_UploadDeclaration = tuple[str, str | None, int, int | None]
+# Bound memory used by pending declarations. When full, admission treats the count as unknown and offload rechecks.
+_MAX_UPLOAD_CONFIRMATIONS = 128
+
+
+@dataclass(slots=True)
+class _UploadCensus:
+    thread: threading.Thread | None = None
+    elapsed: float = _FIRST_CONFIRM_SECONDS
+    observed_at: str | None = None
+    failed_at: float | None = None
+    # None while waiting for a count, or the end of the retry window after a successful count.
+    declarations: dict[_UploadDeclaration, float | None] = field(default_factory=dict)
+
+
+# The cell controller runs one replica per vault, so that vault's process coordinates its uploads.
+_upload_censuses: dict[Path, _UploadCensus] = {}
+_confirms_lock = threading.Lock()
+
+
+def _spend_confirmed_census(vault: Path, recorded: RecordedCensus, declaration: _UploadDeclaration) -> bool:
+    """Let the first matching declaration use its confirming census once."""
+    with _confirms_lock:
+        state = _upload_censuses.get(vault)
+        if state is None or state.observed_at != recorded.observed_at:
+            return False
+        expires = state.declarations.get(declaration)
+        if expires is None or time.monotonic() > expires or recorded.older_than(_CONFIRMED_CENSUS_SECONDS):
+            return False
+        del state.declarations[declaration]
+        return True
+
+
+def _confirm_census_in_background(vault: Path, declaration: _UploadDeclaration) -> UploadBusy | None:
+    """Share one count across waiting declarations and hint a retry after its expected time.
+
+    Admit as unknown if a recent count failed or the process cannot track another declaration. Offload rechecks
+    before publication.
+    """
+    with _confirms_lock:
+        state = _upload_censuses.setdefault(vault, _UploadCensus())
+        now = time.monotonic()
+        if (state.thread is None and state.failed_at is not None
+                and now - state.failed_at < _CONFIRMED_CENSUS_SECONDS):
+            return None
+        if declaration not in state.declarations and len(state.declarations) >= _MAX_UPLOAD_CONFIRMATIONS:
+            state.declarations = {key: expires for key, expires in state.declarations.items()
+                                  if expires is None or expires >= now}
+            if len(state.declarations) >= _MAX_UPLOAD_CONFIRMATIONS:
+                return None
+
+        if state.thread is None:
+            def confirm() -> None:
+                kept = None
+                try:
+                    census = take_census(vault)
+                    recorded = recorded_census(vault)
+                    if recorded is not None and (
+                        datetime.fromisoformat(recorded.observed_at) >= datetime.fromisoformat(census.observed_at)
+                    ):
+                        kept = recorded.observed_at
+                except Exception as error:  # noqa: BLE001 - the next answer after this admits as unknown
+                    log.warning("the upload allowance census failed: %s", type(error).__name__)
+                finally:
+                    with _confirms_lock:
+                        ended = time.monotonic()
+                        state.elapsed = ended - now
+                        if kept is None:
+                            state.failed_at = ended
+                            state.declarations = {key: expires for key, expires in state.declarations.items()
+                                                  if expires is not None}
+                        else:
+                            state.observed_at = kept
+                            state.failed_at = None
+                            for key, expires in state.declarations.items():
+                                if expires is None:
+                                    state.declarations[key] = ended + _CONFIRMED_CENSUS_SECONDS
+                        state.thread = None
+
+            running = threading.Thread(target=confirm, name="media-upload-census", daemon=True)
+            running.start()
+            state.thread = running
+        state.declarations[declaration] = None
+        return UploadBusy(math.ceil(max(1.0, state.elapsed)), None)
+
+
 def upload_refusal(
     vault: Path, declared_bytes: int, filename: str | None, lane: str, *, most_bytes: int | None = None,
     before_body: bool = False,
@@ -1962,19 +2054,21 @@ def upload_refusal(
     The Source lane files every other upload through `add` as an offloadable original, whatever its name, so
     a Source upload whose name is not known yet is charged. An Evidence upload whose name is not known yet
     (`filename` None) is admitted. A size known only as a range, at least `declared_bytes` and at most
-    `most_bytes`, is refused only when every size in it is. An artifact too large to offload stays on the volume in either lane. The recorded
-    census decides first. Only a record that says the upload does not fit is confirmed by a census read now,
-    and only the confirmed figure refuses. No record, an unknown figure, or a configuration, volume or ledger
-    that cannot be read admits the upload: its original stays local with retryable offload demand, and offload
-    rechecks the allowance before publication. The declared size counts as a new version, because nothing
-    shows a duplicate of a stored version before the bytes arrive.
+    `most_bytes`, is refused only when every size in it is. An artifact too large to offload stays on the volume.
+    If the recorded count says the upload does not fit, a census confirms it. Before the body (`before_body`),
+    return `UploadBusy` and count in the background. After the body arrives, count on the request. A fresh
+    confirmation decides each waiting declaration once. One count can serve several waiting declarations.
+    Admit an upload if its count, configuration, volume, or ledger is unknown. Its original stays local with
+    retryable offload demand, and offload rechecks the allowance before publication. The declared size counts as
+    a new version, because nothing shows a duplicate of a stored version before the bytes arrive.
 
     In store mode the binding projection's total at the store's head decides, with no census and no boundary.
     A projection too far behind to count now answers `UploadBusy`, which admits nothing, only for a check that
     runs before the body arrives (`before_body`). After the body has arrived, it admits the upload as unknown (D5).
     """
-    from . import held_uploads, media_bindings, source_inspection
+    from . import held_uploads, media_bindings, preserve, source_inspection
 
+    declaration = (lane, filename, declared_bytes, most_bytes)
     vault = Path(vault).resolve()
     try:
         config = originals.configuration(vault)
@@ -1983,6 +2077,9 @@ def upload_refusal(
         bounds = media_capacity.bounds_for(config, vault)
         # An import archive is unpacked into a stage and released, so it is never an offloaded original. `evidence` is
         # the upload lane token (upload_tokens.UPLOAD_LANES) whose filing keeps notes and datasets.
+        if lane == "evidence" and filename is not None:
+            # Classify the name the Evidence writer will use, including its extension.
+            filename = preserve._sanitize_filename(filename)
         stays = lane == held_uploads.IMPORT_LANE or (lane == "evidence" and (
             filename is None or originals.is_note_path(filename) or source_inspection.is_dataset_name(filename))) or (
             filename is not None and originals.resident_suffixless(vault, filename))
@@ -2001,8 +2098,12 @@ def upload_refusal(
             recorded = recorded_census(vault)
             if recorded is None:
                 return None
+            confirmed = before_body and _spend_confirmed_census(vault, recorded, declaration)
             decision = _upload_decision(recorded, declared_bytes, config.get("allowance_bytes"))
-            if decision.code == media_allowance.MEDIA_ALLOWANCE_EXCEEDED:
+            if decision.code == media_allowance.MEDIA_ALLOWANCE_EXCEEDED and not confirmed:
+                if before_body:
+                    # Busy before the body keeps the walk off the request; the retry reads the confirm's record.
+                    return _confirm_census_in_background(vault, declaration)
                 decision = _upload_decision(take_census(vault), declared_bytes, config.get("allowance_bytes"))
     except (OSError, ValueError, TypeError, MediaStoreError, held_fs.HeldFsError) as error:  # An unreadable policy, volume, ledger or pool marker.
         log.warning("the upload allowance check admits an upload as unknown: %s", type(error).__name__)

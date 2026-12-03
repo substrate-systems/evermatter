@@ -4876,6 +4876,13 @@ def _event_miss_reason(
     return "config_changed"
 
 
+def _record_store_thread_corpus_work(root: Path, counter: str) -> None:
+    from .collection_store.runtime import on_store_thread
+
+    if on_store_thread(root):
+        metrics.inc_counter(counter)
+
+
 def _build_corpus_context_with_census(
     vault_root: Path,
     *,
@@ -4986,6 +4993,8 @@ def _build_corpus_context_with_census(
                         started = time.perf_counter()
                         # No changed page: only the store revision moved, as a commit of no page
                         # that a build reads moves it. The context stands for the new census.
+                        if changed_paths:
+                            _record_store_thread_corpus_work(root, "exomem_store_thread_corpus_reconciles_total")
                         context = entry[1] if not changed_paths else _reconcile_markdown_delta(
                             root,
                             entry[1],
@@ -5133,6 +5142,7 @@ def _build_corpus_context_with_census(
                     join_deadline=join_deadline,
                 )
         started = time.perf_counter()
+        _record_store_thread_corpus_work(root, "exomem_store_thread_corpus_builds_total")
         context = _build_corpus_context_uncached(
             root,
             candidate=candidate,
@@ -5169,6 +5179,7 @@ def _build_corpus_context_with_census(
                         stable_census = None
                         break
                     if changed_paths:
+                        _record_store_thread_corpus_work(root, "exomem_store_thread_corpus_reconciles_total")
                         context = _reconcile_markdown_delta(
                             root,
                             context,
