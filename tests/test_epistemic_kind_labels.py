@@ -356,10 +356,24 @@ def _saved_vault(tmp_path: Path, kinds: dict) -> tuple[Path, str]:
     return vault, created["content_hash"]
 
 
+def _infer_save(vault: Path, **arguments) -> dict:
+    """The categories save as the owner sends it: a spelling that takes headings over is previewed
+    first, then sent again with the preview's token."""
+    saved = commands.op_schema_memory(
+        vault, operation="infer", subject="categories", save=True, **arguments
+    )
+    if saved.get("state") == "takeover_preview":
+        saved = commands.op_schema_memory(
+            vault, operation="infer", subject="categories", save=True,
+            review=saved["review_token"], **arguments,
+        )
+    return saved
+
+
 def _save(vault: Path, expected_hash: str, kinds: dict) -> None:
     with library_scope():
-        commands.op_schema_memory(
-            vault, operation="infer", subject="categories", save=True,
+        _infer_save(
+            vault,
             proposal={"schema_version": 1, "categories": {}, "kinds": kinds},
             expected_hash=expected_hash,
         )
@@ -395,19 +409,24 @@ def test_a_categories_save_changes_the_labels_of_a_vault_kind(tmp_path: Path) ->
     "kinds",
     [
         {"protocol": {"description": "Another description", "labels": {"fi": "Pöytäkirja"}}},
-        {
-            "protocol": {"description": "A repeatable protocol", "labels": {"fi": "Pöytäkirja"}},
-            "playbook": {"description": "A playbook"},
-        },
         {},
     ],
-    ids=["description-changed", "kind-added", "kind-removed"],
+    ids=["description-changed", "kind-removed"],
 )
-def test_a_categories_save_still_refuses_every_other_kind_change(tmp_path: Path, kinds: dict) -> None:
+def test_a_categories_save_still_refuses_a_change_to_an_existing_kind(tmp_path: Path, kinds: dict) -> None:
     vault, before = _saved_vault(tmp_path, FINNISH["kinds"])
 
     with pytest.raises(ValueError, match="CATEGORY_SAVE_KIND_CHANGE"):
         _save(vault, before, kinds)
+
+
+def test_a_categories_save_may_add_a_kind(tmp_path: Path) -> None:
+    """Catches the refusal of an added kind surviving on the older categories route."""
+    vault, before = _saved_vault(tmp_path, FINNISH["kinds"])
+
+    _save(vault, before, {**FINNISH["kinds"], "playbook": {"description": "A playbook"}})
+
+    assert semantic_language_registry.load_registry(vault).resolve_heading("Playbook").resolved == "playbook"
 
 
 def test_the_schema_read_lists_each_kinds_labels_and_its_diff_reports_a_label_change(
@@ -496,10 +515,7 @@ def test_a_label_save_leads_with_the_headings_it_makes_units_as_its_validation_d
     validated = commands.op_schema_memory(
         vault, operation="validate", subject="categories", proposal=NOTES_AS_CLAIM,
     )
-    saved = commands.op_schema_memory(
-        vault, operation="infer", subject="categories", save=True, proposal=NOTES_AS_CLAIM,
-        expected_hash=expected_hash,
-    )
+    saved = _infer_save(vault, proposal=NOTES_AS_CLAIM, expected_hash=expected_hash)
 
     assert next(iter(saved)) == "outcome"
     assert saved["outcome"] == (
@@ -537,10 +553,7 @@ def test_a_label_save_says_the_count_is_unknown_when_the_store_is_not_current(
 ) -> None:
     expected_hash = _pages_with_a_notes_heading(vault, kinds={}, indexed=False)
 
-    saved = commands.op_schema_memory(
-        vault, operation="infer", subject="categories", save=True, proposal=NOTES_AS_CLAIM,
-        expected_hash=expected_hash,
-    )
+    saved = _infer_save(vault, proposal=NOTES_AS_CLAIM, expected_hash=expected_hash)
 
     assert saved["outcome"] == (
         "Adding the fi label 'Huomiot' to claim: the stored headings 'Huomiot' start being claim "
@@ -592,10 +605,7 @@ def test_the_count_sentence_is_an_upper_bound_on_the_units_a_label_save_makes(
         ]
 
     before = parsed(semantic_language_registry.load_registry(vault))
-    saved = commands.op_schema_memory(
-        vault, operation="infer", subject="categories", save=True, proposal=labelled,
-        expected_hash=created["content_hash"],
-    )
+    saved = _infer_save(vault, proposal=labelled, expected_hash=created["content_hash"])
     after = parsed(semantic_language_registry.load_registry(vault))
 
     assert saved["outcome"] == (

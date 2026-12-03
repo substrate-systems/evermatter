@@ -15,7 +15,7 @@ import yaml
 from test_relation_endpoints import _page_path
 from test_vocabulary_registries import _VENUE, _served
 
-from exomem import commands, graph_sync
+from exomem import commands, graph_sync, relation_registry, working_set_currency
 from exomem.vocabulary import registry as vocabulary_registry
 
 
@@ -210,24 +210,66 @@ def test_a_used_relation_is_deprecated_to_its_parent(
 def test_a_used_relation_under_the_generic_one_is_deprecated_with_no_replacement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Catches a revert that names the generic relation as the replacement, which would turn
-    the relation's typed edges into plain links."""
+    """Reverting a root relation keeps its edges, without continuing to hide their targets."""
     vault, call = _served(tmp_path, monkeypatch)
-    proposal = {"upsert": {"vault.mentors": {"parent": "relates_to", "description": "A mentor."}}}
+    proposal = {"upsert": {"vault.overrules": {
+        "parent": "relates_to", "description": "An earlier decision this decision overrides.",
+        "attributes": {"behaviours": ["replaces"]},
+    }}}
     _save(call, "relations", proposal, "promote a relation")
     hall, pier = _venue_page_pair(call, vault)
-    _author_edge(vault, hall, f"- vault.mentors [[{pier.removesuffix('.md')}]]")
+    _author_edge(vault, hall, f"- vault.overrules [[{pier.removesuffix('.md')}]]")
     assert graph_sync.drain_active_rebuilds(timeout=60)
 
-    removed = _save(call, "relations", {"remove": ["vault.mentors"]}, "the user undid it")
+    edge = [{"kind": "vault.overrules", "target": pier}]
+    before = relation_registry.load_registry(vault)
+    assert working_set_currency.relation_targets(edge, registry=before) == (pier,)
+
+    removed = _save(call, "relations", {"remove": ["vault.overrules"]}, "the user undid it")
 
     assert removed["valid"] is True, removed.get("findings")
-    outcome = removed["removal"]["vault.mentors"]
+    outcome = removed["removal"]["vault.overrules"]
     assert outcome["action"] == "deprecated"
     assert outcome["replaced_by"] is None
     assert outcome["dependants"]["pages"] == [hall]
     entries = call("schema_memory", {"subject": "relations", "operation": "inspect", "limit": 64})["entries"]
-    assert {entry["key"]: entry["status"] for entry in entries}["vault.mentors"] == "deprecated"
+    assert {entry["key"]: entry["status"] for entry in entries}["vault.overrules"] == "deprecated"
+    after = relation_registry.load_registry(vault)
+    assert working_set_currency.relation_targets(edge, registry=after) == ()
+    assert "vault.overrules" in (vault / hall).read_text(encoding="utf-8")
+
+
+def test_a_renamed_relation_keeps_the_replacement_behaviour_of_its_existing_edges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, call = _served(tmp_path, monkeypatch)
+    first, second = "vault.overrules", "vault.overrides"
+    definition = {
+        "parent": "relates_to", "description": "An earlier decision this decision overrides.",
+        "attributes": {"behaviours": ["replaces"]},
+    }
+    _save(call, "relations", {"upsert": {first: definition}}, "promote a relation")
+
+    current = call("schema_memory", {"subject": "relations", "operation": "inspect"})
+    renamed = call("schema_memory", {
+        "subject": "relations",
+        "operation": "save-relations",
+        "proposal": {
+            "upsert": {second: {
+                "parent": definition["parent"], "description": definition["description"],
+                "behaviours": ["replaces"],
+            }},
+            "deprecate": {first: second},
+        },
+        "expected_hash": current["content_hash"],
+        "why": "rename the relation",
+    })
+
+    assert "error" not in renamed, renamed
+    renamed_registry = relation_registry.load_registry(vault)
+    assert working_set_currency.relation_targets(
+        [{"kind": first, "target": "earlier-decision"}], registry=renamed_registry,
+    ) == ("earlier-decision",)
 
 
 def test_the_deprecate_verb_still_needs_a_replacement_for_a_root_relation(
@@ -248,7 +290,6 @@ def test_save_relations_keeps_a_reverted_root_relation_but_adds_none(
 ) -> None:
     """Catches the reviewed-delta route deprecating a root relation with no replacement, which
     only a revert may do, and a fix that then refuses every later save after a revert."""
-    from exomem import relation_registry
     from exomem.governance.principal import library_scope
     from exomem.vocabulary import usage
 

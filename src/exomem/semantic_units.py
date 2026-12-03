@@ -2130,6 +2130,20 @@ BELIEF_FORM = (
 )
 
 
+#: The code prefix of a row that belongs on a unit of a kind with a trait. Its message lists every
+#: kind with that trait (`kinds_with`), so the message changes when a save changes those kinds.
+_MISPLACED_ROW = "misplaced_rich_"
+
+
+def lists_trait_kinds(code: str) -> bool:
+    """Whether a diagnostic with `code` lists the kinds that carry a trait.
+
+    A caller that keeps a page's parse across a registry save that changes which kinds carry a trait
+    re-parses a page holding such a diagnostic. (C6: a prefix of the codes this module writes.)
+    """
+    return code.startswith(_MISPLACED_ROW)
+
+
 @dataclass(frozen=True, slots=True)
 class _RowProblem:
     """One governed row that does not validate, before it is bound to its source line."""
@@ -2182,7 +2196,7 @@ def _belief_rows(
     if not language.has(kind, "credence"):
         if present:
             problems.append(_RowProblem(
-                present[0], "misplaced_rich_credence",
+                present[0], f"{_MISPLACED_ROW}credence",
                 f"{', '.join(present)} {'belongs' if len(present) == 1 else 'belong'} on a "
                 f"belief unit ({', '.join(sorted(language.kinds_with('credence')))}), not on a "
                 f"{kind or 'plain'} unit",
@@ -2256,7 +2270,7 @@ def _statement_rows(
             return
         if place is not None:
             problems.append(_RowProblem(
-                key, f"misplaced_rich_{key}",
+                key, f"{_MISPLACED_ROW}{key}",
                 f"{key} belongs on {place}, not on a {kind or 'plain'} unit",
                 f"Rename the row if it is an ordinary row, or put the statement in {place}.",
             ))

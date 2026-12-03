@@ -9,7 +9,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
@@ -31,6 +31,9 @@ from . import (
 from . import find as find_module
 from .kbdir import managed_root
 from .vocabulary.registry import PUBLIC_INSTANCE
+
+if TYPE_CHECKING:
+    from .lexstore import HeadingUnitCount
 
 SCHEMA_VERSION = 1
 MIN_REQUIRED_SAMPLE = 5
@@ -1034,44 +1037,7 @@ def diff_relation_registries(
 
 
 def relation_registry_proposal(registry: relation_registry.RelationRegistry) -> dict[str, Any]:
-    extensions: dict[str, Any] = {}
-    for key, item in registry.extensions.items():
-        value: dict[str, Any] = {
-            "parent": item.parent,
-            "description": item.description,
-        }
-        if item.family and item.parent and item.family != registry.core[item.parent].family:
-            value["family"] = item.family
-        for field, candidate in (
-            ("inverse", item.inverse),
-            ("origins", sorted(item.origins)),
-            ("aliases", list(item.aliases)),
-            ("source_kinds", sorted(item.source_kinds)),
-            ("target_kinds", sorted(item.target_kinds)),
-            ("status", item.status),
-            ("replaced_by", item.replaced_by),
-        ):
-            if candidate not in (None, [], "active", "directed", ["semantic_relation"]):
-                value[field] = candidate
-        # Direction is meaning-bearing. Omitting the format default is unsafe
-        # when a directed extension refines a symmetric parent relation: loading
-        # the emitted proposal would silently inherit the parent's direction.
-        value["direction"] = item.direction
-        if item.presentation_role is not None:
-            value["presentation_role"] = item.presentation_role
-        if item.label is not None:
-            value["label"] = item.label
-        if item.endpoints is not None:
-            value["endpoints"] = item.endpoints.as_dict()
-        scope = {}
-        if item.projects:
-            scope["projects"] = sorted(item.projects)
-        if item.page_types:
-            scope["page_types"] = sorted(item.page_types)
-        if scope:
-            value["scope"] = scope
-        extensions[key] = value
-    return {"schema_version": 1, "extensions": extensions}
+    return relation_registry.relation_registry_proposal(registry)
 
 
 def relation_registry_merge_base(
@@ -1477,6 +1443,7 @@ def validate_category_registry(
     outcome = None
     if proposal is not None:
         current = semantic_language_registry.load_registry(vault_root)
+        findings.extend(semantic_language_registry.new_reserved_heading_findings(current, registry))
         # The save refuses a proposal that drops a saved label-registry entry, such as a
         # verdict, so validation reports it too.
         findings.extend(
@@ -1492,9 +1459,7 @@ def validate_category_registry(
     # collapses to `registry_invalid` when the registry carries an actual error
     # finding, so continue the deprecated/scope observation checks whenever the
     # registry is warning-only and block observation scanning solely on errors.
-    registry_has_error = any(
-        item["severity"] == "error" for item in registry.findings
-    )
+    registry_has_error = any(item["severity"] == "error" for item in findings)
     if not registry_has_error:
         for item in category_observations(
             vault_root,
@@ -1629,7 +1594,7 @@ def kind_label_outcome(
     if not labels:
         return None
     forms = {semantic_language_registry.normalize_label(text) for *_rest, text in labels}
-    counts = _stored_heading_counts(vault_root, forms)
+    counts = stored_heading_counts(vault_root, forms)
     return " ".join(
         _kind_label_sentence(
             change, kind, language, text, counts,
@@ -1650,16 +1615,16 @@ def _heading_kind(
     return resolution.resolved
 
 
-def _stored_heading_counts(
-    vault_root: Path, forms: set[str]
-) -> dict[str, tuple[int, int, int]] | str:
+def stored_heading_counts(
+    vault_root: Path, forms: set[str], *, example_limit: int = 0,
+) -> dict[str, HeadingUnitCount] | str:
     """The lexical store's count per heading form, or why the count is unknown."""
-    from . import lexstore
+    from . import lexstore, request_budget
     from .vocabulary import usage
 
-    if usage.restricted(vault_root) is not None:
+    if usage.restricted(vault_root, checkpoint=request_budget.current_checkpoint()) is not None:
         return "this caller may not count headings across the whole vault"
-    counts = lexstore.get_store(Path(vault_root)).heading_unit_counts(forms)
+    counts = lexstore.get_store(Path(vault_root)).heading_unit_counts(forms, example_limit=example_limit)
     return "the lexical store is not current" if counts is None else counts
 
 
@@ -1668,7 +1633,7 @@ def _kind_label_sentence(
     kind: str,
     language: str,
     text: str,
-    counts: dict[str, tuple[int, int, int]] | str,
+    counts: dict[str, HeadingUnitCount] | str,
     *,
     before: str | None,
     after: str | None,
@@ -1691,20 +1656,21 @@ def _kind_label_sentence(
             f"{head}: the stored headings {text!r} {effect}; how many is unknown, because {counts}."
         )
     form = semantic_language_registry.normalize_label(text)
-    headings, pages, inside = counts.get(form, (0, 0, 0))
-    if not headings:
+    count = counts.get(form)
+    if count is None:
         return f"{head}: no stored heading spells {text!r}, so no unit changes."
     # The store keeps every heading in its spelling, so each count is an upper bound.
-    stored = f"{_count(headings, 'stored heading')} {text!r} on up to {_count(pages, 'page')}"
+    stored = f"{_count(count.headings, 'stored heading')} {text!r} on up to {_count(count.pages, 'page')}"
     sentence = (
         f"{head}: up to {stored} {effect}. Each count is an upper bound: a heading nested in "
         "another unit, or on a page outside the kind's scope, is no unit of its own."
     )
-    observations = _count(inside, "compact observation")
-    if inside and before is None:
-        sentence += f" Up to {observations} under those headings join the new units."
-    elif inside and after is None:
-        sentence += f" Up to {observations} under those headings become observations again."
+    if count.compact:
+        observations = _count(count.compact, "compact observation")
+        if before is None:
+            sentence += f" Up to {observations} under those headings join the new units."
+        elif after is None:
+            sentence += f" Up to {observations} under those headings become observations again."
     return sentence
 
 

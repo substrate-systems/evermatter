@@ -107,6 +107,7 @@ from . import held_operation as held_operation_module
 from . import import_filing as import_filing_module
 from . import import_windows as import_windows_module
 from . import install_info as install_info_module
+from . import kind_takeover as kind_takeover_module
 from . import knowledge_packs as knowledge_packs_module
 from . import lifecycle_statuses as lifecycle_statuses_module
 from . import link as link_module
@@ -14152,6 +14153,7 @@ def op_schema_memory(
     detail: Literal["counts", "keys"] | None = None,
     version: str | None = None,
     registry_scope: str | None = None,
+    review: str | None = None,
 ) -> dict:
     """Infer, validate, diff, or save governed memory schemas and workflow contracts.
 
@@ -14194,6 +14196,7 @@ def op_schema_memory(
         detail: Census detail; keys adds predicate keys.
         version: Kept version from `history`, for `restore`.
         registry_scope: Public instance token or canonical private Scope ID; grants no authority.
+        review: A registry save or restore that takes over headings returns a preview. Send the same call with its review_token.
     """
     operation = operation.strip().lower()
     subject = subject.strip().lower()
@@ -14272,6 +14275,7 @@ def op_schema_memory(
             limit=limit,
             continuation=continuation,
             registry_scope=registry_scope,
+            review=review,
             unexpected={
                 "name": name,
                 "project": project,
@@ -14454,9 +14458,8 @@ def op_schema_memory(
                 candidate = semantic_language_registry_module.load_registry(proposal=proposal)
                 from .vocabulary import instances
 
-                registry_file_exists = instances.select(
-                    vault_root, semantic_language_registry_module.CATEGORY_SPEC
-                ).overlay(vault_root).exists()
+                selected = instances.select(vault_root, semantic_language_registry_module.CATEGORY_SPEC, authoring=True)
+                registry_file_exists = selected.overlay(vault_root).exists()
                 for labels, dropped in semantic_language_registry_module.dropped_label_findings(
                     current, candidate
                 ):
@@ -14464,19 +14467,32 @@ def op_schema_memory(
                     raise ValueError(
                         f"CATEGORY_SAVE_{labels.noun.upper()}_DROPPED: {dropped['detail']}"
                     )
-                # Debt: this leg refuses every kind change but a label, an added kind too, and
+                # Debt: this leg refuses every change to an existing kind but a label, and
                 # validation does not report it; it predates the verdict leg above.
                 if (
                     registry_file_exists
                     and not candidate.findings
-                    and semantic_language_registry_module.kind_changes_beyond_labels(
+                    and semantic_language_registry_module.existing_kind_changes_beyond_labels(
                         current, candidate
                     )
                 ):
                     raise ValueError(
-                        "CATEGORY_SAVE_KIND_CHANGE: category governance must preserve "
-                        "the reviewed custom-kind namespace"
+                        "CATEGORY_SAVE_KIND_CHANGE: a categories save keeps each reviewed kind as "
+                        "it is, apart from its labels; change a kind through the kinds registry"
                     )
+                taken = kind_takeover_module.added_spellings(current, candidate)
+                invalid = any(finding.severity == "error" for finding in candidate.findings)
+                invalid = invalid or bool(semantic_language_registry_module.new_reserved_heading_findings(current, candidate))
+                # An invalid document skips the preview so the save refuses it as before. A wrong firing
+                # costs one more call; this route must not commit what the kinds route previews.
+                if taken and not invalid:
+                    preview = kind_takeover_module.preview_for_save(
+                        vault_root, spec=selected, operation="document",
+                        change=proposal, before=current, after=candidate, taken=taken,
+                        review=review,
+                    )
+                    if preview is not None:
+                        return preview
                 # Validation leads with the same sentences, read before the save changes the store.
                 outcome = memory_schema_module.kind_label_outcome(vault_root, current, candidate)
                 result["saved"] = semantic_language_registry_module.save_registry(
@@ -14573,6 +14589,7 @@ def op_schema_memory(
                 "projects",
                 "page_types",
                 "endpoints",
+                "behaviours",
                 "query",
             }
             if set(proposal) - allowed_proposal_fields:
@@ -14604,6 +14621,7 @@ def op_schema_memory(
                 "target_kinds",
                 "projects",
                 "page_types",
+                "behaviours",
             ):
                 supplied = proposal.get(field_name)
                 if supplied is not None and (
@@ -14672,6 +14690,7 @@ def op_schema_memory(
                 projects=proposal.get("projects"),
                 page_types=proposal.get("page_types"),
                 endpoints=proposal.get("endpoints"),
+                behaviours=proposal.get("behaviours"),
                 query=proposal.get("query"),
                 limit=limit,
                 observations=observations if observations is not None else (),
@@ -15016,6 +15035,7 @@ def _registry_schema_operation(
     continuation: str | None,
     unexpected: Mapping[str, Any],
     registry_scope: str | None = None,
+    review: str | None = None,
 ) -> dict[str, Any]:
     """One registry contract for every vocabulary subject."""
     from .vocabulary import contract, registry_spec
@@ -15026,9 +15046,9 @@ def _registry_schema_operation(
     allowed = {
         "inspect": {"limit", "continuation"},
         "propose": {"proposal"},
-        "save": {"proposal", "expected_hash", "why"},
+        "save": {"proposal", "expected_hash", "why", "review"},
         "history": set(),
-        "restore": {"version", "expected_hash", "why"},
+        "restore": {"version", "expected_hash", "why", "review"},
     }[operation]
     given = {
         "proposal": proposal,
@@ -15036,6 +15056,7 @@ def _registry_schema_operation(
         "why": why,
         "version": version,
         "continuation": continuation,
+        "review": review,
         "limit": None if limit == 20 else limit,
     }
     extra = supplied + sorted(
@@ -15060,7 +15081,7 @@ def _registry_schema_operation(
         return contract.history(vault_root, spec)
     if operation == "restore":
         return contract.restore(
-            vault_root, spec, version=version, expected_hash=expected_hash, why=why
+            vault_root, spec, version=version, expected_hash=expected_hash, why=why, review=review,
         )
     if proposal is None:
         raise ValueError(
@@ -15070,7 +15091,7 @@ def _registry_schema_operation(
     if operation == "propose":
         return contract.propose(vault_root, spec, proposal)
     return contract.save(
-        vault_root, spec, delta=proposal, expected_hash=expected_hash, why=why
+        vault_root, spec, delta=proposal, expected_hash=expected_hash, why=why, review=review
     )
 
 

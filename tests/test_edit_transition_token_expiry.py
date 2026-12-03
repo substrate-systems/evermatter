@@ -627,7 +627,7 @@ def test_create_file_overwrite_raw_content_expired_token_raises_and_writes_nothi
 def test_reviewed_transition_stamp_direct_shape() -> None:
     reviewed_at = dt.datetime(2026, 7, 14, 12, 0, 0, tzinfo=dt.UTC)
     reviewed_stamp = temporal.stamp(reviewed_at)
-    token = semantic_writes._existing_transition_token(
+    token = semantic_writes.review_transition_token(
         operation="edit",
         path="Knowledge Base/Notes/Insights/shape-pin.md",
         before_hash="a" * 64,
