@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import stat
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -65,14 +66,18 @@ def planned_archive_bytes(paths_and_sizes) -> int:
                                     for path, size in paths_and_sizes)
 
 
-def _write_json(path: Path, value: dict) -> None:
+def _write_json(path: Path, value: dict, *, pending_dir: Path | None = None) -> None:
     """Write a record whole or not at all: the other step reads it only after the rename."""
-    pending = path.with_name(path.name + ".tmp")
-    with open(pending, "w", encoding="utf-8") as stream:
-        json.dump(value, stream, separators=(",", ":"))
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(pending, path)
+    stream = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=pending_dir or path.parent, delete=False)
+    pending = Path(stream.name)
+    try:
+        with stream:
+            json.dump(value, stream, separators=(",", ":"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(pending, path)
+    finally:
+        pending.unlink(missing_ok=True)
     _sync_directory(path.parent)
 
 
@@ -292,6 +297,7 @@ class SpoolSink:
         self.offset, self.parts = 0, 0
         self.digest = hashlib.sha256()
         self._part: BinaryIO | None = None
+        self._pending: Path | None = None
         self._part_size = 0
 
     def tell(self) -> int:
@@ -307,18 +313,22 @@ class SpoolSink:
             raise ExportRefused(EXPORT_TOO_LARGE)
         while self._waiting_parts() >= SPOOL_PARTS:
             self.sleep(SPOOL_POLL_SECONDS)
-        self._part = open(self.spool / f"part-{self.parts + 1:05d}.tmp", "wb")
+        # The uploader can change entries in the spool. Create the pending
+        # file outside its submount and publish it by rename on the same claim.
+        self._part = tempfile.NamedTemporaryFile(dir=self.spool.parent, delete=False)
+        self._pending = Path(self._part.name)
         self._part_size = 0
 
     def _close_part(self) -> None:
-        assert self._part is not None
+        assert self._part is not None and self._pending is not None
         self._part.flush()
         os.fsync(self._part.fileno())
         self._part.close()
         self.parts += 1
-        os.replace(self.spool / f"part-{self.parts:05d}.tmp", self.spool / f"part-{self.parts:05d}")
+        os.replace(self._pending, self.spool / f"part-{self.parts:05d}")
         _sync_directory(self.spool)
         self._part = None
+        self._pending = None
 
     def write(self, data) -> int:
         view = memoryview(data)
@@ -343,12 +353,15 @@ class SpoolSink:
         if self._part is not None:
             self._part.close()
             self._part = None
+        if self._pending is not None:
+            self._pending.unlink(missing_ok=True)
+            self._pending = None
 
     def finish(self) -> dict:
         if self._part is not None and self._part_size:
             self._close_part()
         end = {"bytes": self.offset, "sha256": self.digest.hexdigest(), "parts": self.parts}
-        _write_json(self.spool / END_NAME, end)
+        _write_json(self.spool / END_NAME, end, pending_dir=self.spool.parent)
         return end
 
 
@@ -357,17 +370,23 @@ def pack(vault: Path, staging: Path, *, export_id: str, cell_id: str, part_bytes
     """Write the archive from the plan into the spool; `vault` only names the cell's media store binding."""
     export_dir = staging / EXPORT_DIR
     spool = export_dir / SPOOL_NAME
+    sink = SpoolSink(spool, part_bytes, max_parts, sleep=sleep)
     try:
-        sink = SpoolSink(spool, part_bytes, max_parts, sleep=sleep)
         evicted = stream_staged_export(vault, export_dir, sink, export_id=export_id, cell_id=cell_id,
                                        max_bytes=max_bytes, sleep=sleep)
         end = sink.finish()
     except BaseException as error:
-        spool.mkdir(parents=True, exist_ok=True)
-        code = error.code if isinstance(error, ExportRefused) else EXPORT_FAILED
-        _write_json(spool / FAILED_NAME, {"error": code})
+        report_pack_failure(spool, error)
         raise
+    finally:
+        sink.close()
     return {"phase": PACK, **end, "evicted": evicted}
+
+
+def report_pack_failure(spool: Path, error: BaseException) -> None:
+    if spool.is_dir():
+        code = error.code if isinstance(error, ExportRefused) else EXPORT_FAILED
+        _write_json(spool / FAILED_NAME, {"error": code}, pending_dir=spool.parent)
 
 
 def stream_staged_export(vault: Path, export_dir: Path, sink: BinaryIO, *, export_id: str, cell_id: str,

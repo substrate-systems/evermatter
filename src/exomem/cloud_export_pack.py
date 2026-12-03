@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import os
+import signal
 import socket
 import subprocess
+import sys
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 from typing import BinaryIO
 
 from . import cloud_export_steps as steps
@@ -144,6 +146,14 @@ def _verify_readback(channel: socket.socket, stream: BinaryIO, binding: Readback
         raise ExportRefused(EXPORT_FAILED)
 
 
+def _stop_archive_writer(writer: subprocess.Popen) -> None:
+    # The canonical writer can be waiting on an age process or a media read.
+    # The writer and its children are in their own process group.
+    if writer.returncode is None:
+        with suppress(ProcessLookupError):
+            os.killpg(writer.pid, signal.SIGKILL)
+
+
 def run_protected_pack(vault: Path, staging: Path, *, export_id: str, cell_id: str, recipient: str,
                        part_bytes: int, max_parts: int, max_bytes: int, deadline: float,
                        cancelled: Callable[[], bool], report_seal: Callable[[PackSeal], ReadbackVersion],
@@ -152,7 +162,8 @@ def run_protected_pack(vault: Path, staging: Path, *, export_id: str, cell_id: s
     """Use a verified recipient and protected executor session for one pack attempt.
 
     The deadline uses the monotonic clock. The executor callbacks must bound
-    their own network calls by that deadline and authenticate their responses.
+    their network calls by that deadline and authenticate their responses.
+    The cancellation callback reads local state without waiting for the executor.
     """
     export_dir = staging / steps.EXPORT_DIR
     spool = export_dir / steps.SPOOL_NAME
@@ -167,42 +178,51 @@ def run_protected_pack(vault: Path, staging: Path, *, export_id: str, cell_id: s
         stop.wait(min(seconds, max(0, deadline - time.monotonic())))
         check_active()
 
-    check_active()
-    sink = steps.SpoolSink(spool, part_bytes, max_parts, sleep=wait)
-    parent, child = socket.socketpair()
     try:
-        with parent, child, ThreadPoolExecutor(max_workers=2) as threads, subprocess.Popen(
-            (helper, str(child.fileno()), recipient), pass_fds=(child.fileno(),),
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        ) as process:
+        with ExitStack() as stack:
+            check_active()
+            sink = steps.SpoolSink(spool, part_bytes, max_parts, sleep=wait)
+            stack.callback(sink.close)
+            parent, child = socket.socketpair()
+            stack.enter_context(parent)
+            stack.enter_context(child)
+            writer = stack.enter_context(subprocess.Popen(
+                (sys.executable, "-m", __name__, str(vault), str(export_dir), export_id, cell_id, str(max_bytes)),
+                stdout=subprocess.PIPE, start_new_session=True,
+            ))
+            stack.callback(_stop_archive_writer, writer)
+            assert writer.stdout is not None
+            process = stack.enter_context(subprocess.Popen(
+                (helper, str(child.fileno()), recipient), pass_fds=(child.fileno(),),
+                stdin=writer.stdout, stdout=subprocess.PIPE,
+            ))
+            stack.callback(process.kill)
+            writer.stdout.close()
             child.close()
-            assert process.stdin is not None and process.stdout is not None
-            plaintext, ciphertext = process.stdin, process.stdout
-
-            def write_archive() -> None:
-                with plaintext:
-                    steps.stream_staged_export(vault, export_dir, plaintext, export_id=export_id, cell_id=cell_id,
-                                               max_bytes=max_bytes, sleep=wait)
+            assert process.stdout is not None
 
             def watch_attempt() -> None:
                 try:
-                    while not ended.wait(steps.SPOOL_POLL_SECONDS):
-                        check_active()
+                    with suppress(ExportRefused):
+                        while not ended.wait(steps.SPOOL_POLL_SECONDS):
+                            check_active()
                 finally:
                     if not ended.is_set():
                         stop.set()
+                        _stop_archive_writer(writer)
                         process.kill()
                         with suppress(OSError):
                             parent.shutdown(socket.SHUT_RDWR)
 
-            threads.submit(watch_attempt)
-            wrote = threads.submit(write_archive)
+            watcher = Thread(target=watch_attempt, name="export-pack-deadline")
+            watcher.start()
             try:
                 with parent.makefile("rb") as control:
-                    while chunk := ciphertext.read(VERIFY_BLOCK_BYTES):
+                    while chunk := process.stdout.read(VERIFY_BLOCK_BYTES):
                         check_active()
                         sink.write(chunk)
-                    wrote.result(timeout=max(0, deadline - time.monotonic()))
+                    if writer.wait(timeout=max(0, deadline - time.monotonic())) != 0:
+                        raise ExportRefused(EXPORT_FAILED)
                     check_active()
                     frame = _read_frame(control)
                     if (frame["kind"] != "seal" or frame.get("bytes") != sink.offset
@@ -221,11 +241,27 @@ def run_protected_pack(vault: Path, staging: Path, *, export_id: str, cell_id: s
                 return binding
             finally:
                 ended.set()
-                stop.set()
-                process.kill()
+                watcher.join()
     except BaseException as error:
-        code = error.code if isinstance(error, ExportRefused) else EXPORT_FAILED
-        steps._write_json(spool / steps.FAILED_NAME, {"error": code})
+        steps.report_pack_failure(spool, error)
         raise
-    finally:
-        sink.close()
+
+
+def _write_archive() -> int:
+    parser = argparse.ArgumentParser(description="Stream the staged export to the protected pack helper.")
+    parser.add_argument("vault", type=Path)
+    parser.add_argument("export_dir", type=Path)
+    parser.add_argument("export_id")
+    parser.add_argument("cell_id")
+    parser.add_argument("max_bytes", type=int)
+    args = parser.parse_args()
+    try:
+        steps.stream_staged_export(args.vault, args.export_dir, sys.stdout.buffer, export_id=args.export_id,
+                                   cell_id=args.cell_id, max_bytes=args.max_bytes)
+    except Exception:  # noqa: BLE001 -- writer diagnostics must never expose media URLs or member data
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(_write_archive())
