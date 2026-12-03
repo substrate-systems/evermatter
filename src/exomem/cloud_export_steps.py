@@ -353,32 +353,40 @@ def pack(vault: Path, staging: Path, *, export_id: str, cell_id: str, part_bytes
     export_dir = staging / EXPORT_DIR
     spool = export_dir / SPOOL_NAME
     try:
-        plan = json.loads((export_dir / PLAN_NAME).read_text(encoding="utf-8"))
-        if plan.get("v") != PLAN_VERSION or plan.get("export_id") != export_id or plan.get("cell_id") != cell_id:
-            raise ExportRefused(EXPORT_FAILED)
-        staged = [vault_portability.StagedMember(path, _staged_source(export_dir / MEMBERS_NAME, path), size,
-                                                 classification)
-                  for path, size, classification in plan["members"]]
-        stored = [vault_portability.StoredMember(entry["path"], entry["size"], entry["sha256"],
-                                                 _stored_writer(vault, entry, sleep)) for entry in plan["evicted"]]
-        context = vault_portability.PortabilityContext(
-            cell_id=cell_id, vault_id=cell_id, operation_id=export_id, created_at=datetime.now(UTC).isoformat(),
-            operator_authorized=True, lifecycle_state="quiesced", routing_stopped=True, active_mutations=0,
-            background_writers_stopped=True, reads_allowed=True,
-        )
         sink = SpoolSink(spool, part_bytes, max_parts, sleep=sleep)
-        # cellctl passes the planned bound, at most 1000 parts of 1 GiB. It replaces the library's
-        # conservative defaults, because an evicted recording above 2 GiB is one member of the archive.
-        vault_portability.stream_planned_archive(
-            sink, staged, stored, context=context, armed_requirement=plan["armed_requirement"],
-            limits=vault_portability.PortabilityLimits(max_total_bytes=max_bytes, max_file_bytes=max_bytes))
+        evicted = stream_staged_export(vault, export_dir, sink, export_id=export_id, cell_id=cell_id,
+                                       max_bytes=max_bytes, sleep=sleep)
         end = sink.finish()
     except BaseException as error:
         spool.mkdir(parents=True, exist_ok=True)
         code = error.code if isinstance(error, ExportRefused) else EXPORT_FAILED
         _write_json(spool / FAILED_NAME, {"error": code})
         raise
-    return {"phase": PACK, **end, "evicted": len(stored)}
+    return {"phase": PACK, **end, "evicted": evicted}
+
+
+def stream_staged_export(vault: Path, export_dir: Path, sink: BinaryIO, *, export_id: str, cell_id: str,
+                         max_bytes: int, sleep: Callable[[float], None] = time.sleep) -> int:
+    """Write the canonical ZIP from the completed capture to a streaming sink."""
+    plan = json.loads((export_dir / PLAN_NAME).read_text(encoding="utf-8"))
+    if plan.get("v") != PLAN_VERSION or plan.get("export_id") != export_id or plan.get("cell_id") != cell_id:
+        raise ExportRefused(EXPORT_FAILED)
+    staged = [vault_portability.StagedMember(path, _staged_source(export_dir / MEMBERS_NAME, path), size,
+                                             classification)
+              for path, size, classification in plan["members"]]
+    stored = [vault_portability.StoredMember(entry["path"], entry["size"], entry["sha256"],
+                                             _stored_writer(vault, entry, sleep)) for entry in plan["evicted"]]
+    context = vault_portability.PortabilityContext(
+        cell_id=cell_id, vault_id=cell_id, operation_id=export_id, created_at=datetime.now(UTC).isoformat(),
+        operator_authorized=True, lifecycle_state="quiesced", routing_stopped=True, active_mutations=0,
+        background_writers_stopped=True, reads_allowed=True,
+    )
+    # Apply the planned export bound to every member, including evicted recordings.
+    vault_portability.stream_planned_archive(
+        sink, staged, stored, context=context, armed_requirement=plan["armed_requirement"],
+        limits=vault_portability.PortabilityLimits(max_total_bytes=max_bytes, max_file_bytes=max_bytes),
+    )
+    return len(stored)
 
 
 def _staged_source(members: Path, path: object) -> Path:

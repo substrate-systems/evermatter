@@ -19,6 +19,7 @@ import tempfile
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import BinaryIO
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -166,6 +167,16 @@ def run_export(vault: Path, staging: Path, *, export_id: str, cell_id: str,
 VERIFY_BLOCK_BYTES = 8 * 1024 * 1024
 
 
+def verify_planned_export(stream: BinaryIO, archive_bytes: int, *, cell_id: str, export_id: str,
+                          max_bytes: int) -> vault_portability.VerifiedArchive:
+    """Use the pack's identities and planned bounds when checking the canonical ZIP."""
+    return vault_portability.verify_export_stream(
+        stream, archive_bytes, expected_cell_id=cell_id, expected_vault_id=cell_id,
+        expected_operation_id=export_id,
+        limits=vault_portability.PortabilityLimits(max_total_bytes=max_bytes, max_file_bytes=max_bytes),
+    )
+
+
 def verify_remote_export(url: str, *, cell_id: str, export_id: str, archive_bytes: int, archive_sha256: str,
                          max_bytes: int) -> dict:
     """Verify a completed private object with the runtime's canonical reader and bounded HTTP cache."""
@@ -181,10 +192,8 @@ def verify_remote_export(url: str, *, cell_id: str, export_id: str, archive_byte
         # archive that the pack wrote, and an evicted recording above 2 GiB is one member of it.
         with fs.open(url, "rb", size=archive_bytes, block_size=VERIFY_BLOCK_BYTES,
                      cache_type="blockcache", cache_options={"maxblocks": 2}) as stream:
-            verified = vault_portability.verify_export_stream(stream, archive_bytes, expected_cell_id=cell_id,
-                expected_vault_id=cell_id, expected_operation_id=export_id,
-                limits=vault_portability.PortabilityLimits(
-                    max_total_bytes=max_bytes, max_file_bytes=max_bytes))
+            verified = verify_planned_export(stream, archive_bytes, cell_id=cell_id, export_id=export_id,
+                                             max_bytes=max_bytes)
         if verified.archive_sha256 != archive_sha256:
             raise ExportRefused(EXPORT_FAILED, {"mismatch": "sha256"})
         return {"bytes": verified.archive_size, "sha256": verified.archive_sha256, "verified": True}

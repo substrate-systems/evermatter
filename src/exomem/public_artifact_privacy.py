@@ -209,6 +209,9 @@ _TEXT_BASENAMES = frozenset(
         ".gitkeep",
         "Dockerfile",
         "env.example",
+        # Go dependency manifests are text. Match their exact names.
+        "go.mod",
+        "go.sum",
         ".openspec-target",
         "LICENSE",
         "METADATA",
