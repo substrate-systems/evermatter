@@ -48,6 +48,8 @@ SEED = "exomem-large-import-v1"
 # this is the largest pool that disk can carry (a pool of 95 GiB serves a volume of 17 GiB).
 MAX_POOL_GIB = 95
 SAMPLE_SECONDS = 10
+IMPORT_JOB_PHASE = "transfer"
+IMPORT_JOB_SAMPLE_SECONDS = 0.5
 DRAIN_POLLS, DRAIN_SECONDS, DRAIN_TIMEOUT = 3, 15, 900
 INDEX_LAPS = {"notes": 1, "media": 3}
 GATEWAY_REQUIRED = "CLOUD_GATEWAY_REQUIRED"  # the cell's documented refusal of a control-plane tool
@@ -777,13 +779,16 @@ def read_import_job_volume(ctx: Context) -> dict[str, Any] | None:
     namespace = namespace_name(ctx.a.cell_id)
     pods = ctx.kube_json("get", "pods", "--namespace", namespace, "--selector", f"{JOB_KIND_LABEL}=import")["items"]
     for pod in pods:
+        # The controller's job_name ends with the C5 phase. Prepare and cleanup use the same label and container name.
+        owner = next((ref["name"] for ref in pod["metadata"].get("ownerReferences", [])
+                      if ref["kind"] == "Job" and ref["name"].endswith("-import")), None)
         containers = pod.get("status", {}).get("containerStatuses") or []
-        if not any(item["name"] == "import" and "running" in item.get("state", {}) for item in containers):
+        if owner is None or not any(item["name"] == "import" and "running" in item.get("state", {}) for item in containers):
             continue
         result = ctx.kubectl("exec", "--namespace", namespace, pod["metadata"]["name"],
                              "--container", "import", "--", "python3", "-c", FILESYSTEM_USE)
         used, total = map(int, result.stdout.split())
-        return {"volume_used": used, "volume_total": total, "volume_reader": "import_job"}
+        return {"volume_used": used, "volume_total": total, "volume_reader": "import_job", "import_job": owner}
     return None
 
 
@@ -804,18 +809,18 @@ class Sampler:
     def read(self) -> dict[str, Any]:
         row: dict[str, Any] = {"at": round(time.monotonic() - self._started, 1), "label": self.label,
                                "runner_free": shutil.disk_usage(self.ctx.stack.workdir).free}
-        try:
-            row.update(read_cell(self.ctx) or {})
-        except Exception as error:  # noqa: BLE001 - an unread tick stays unknown
-            row["cell_error"] = type(error).__name__
-        if self.sample_import_job:
-            if row.get("volume_used") is not None:
+        if self.sample_import_job and row["label"] == IMPORT_JOB_PHASE:
+            try:
+                row.update(read_import_job_volume(self.ctx) or {})
+            except Exception as error:  # noqa: BLE001 - the Job can exit between listing and exec
+                row["job_error"] = type(error).__name__
+        else:
+            try:
+                row.update(read_cell(self.ctx) or {})
+            except Exception as error:  # noqa: BLE001 - an unread tick stays unknown
+                row["cell_error"] = type(error).__name__
+            if self.sample_import_job and row.get("volume_used") is not None:
                 row["volume_reader"] = "runtime"
-            else:
-                try:
-                    row.update(read_import_job_volume(self.ctx) or {})
-                except Exception as error:  # noqa: BLE001 - the Job can exit between listing and exec
-                    row["job_error"] = type(error).__name__
         if self.node is not None:
             try:
                 row.update(thin_usage(self.node))
@@ -826,8 +831,9 @@ class Sampler:
     async def run(self) -> None:
         while not self._stop.is_set():
             self.rows.append(await asyncio.to_thread(self.read))
+            interval = IMPORT_JOB_SAMPLE_SECONDS if self.sample_import_job and self.label == IMPORT_JOB_PHASE else SAMPLE_SECONDS
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._stop.wait(), SAMPLE_SECONDS)
+                await asyncio.wait_for(self._stop.wait(), interval)
 
     async def stop(self, task: asyncio.Task) -> None:
         self._stop.set()

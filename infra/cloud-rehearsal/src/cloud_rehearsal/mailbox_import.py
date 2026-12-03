@@ -10,6 +10,8 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from cellctl.imports import job_name
+
 from .home_import import (
     FAIL,
     PASS,
@@ -20,7 +22,15 @@ from .home_import import (
     restart_cell,
     send_fixture,
 )
-from .large_import import SAMPLE_SECONDS, Agent, Sampler, volume_state, wait_index
+from .large_import import (
+    IMPORT_JOB_PHASE,
+    IMPORT_JOB_SAMPLE_SECONDS,
+    SAMPLE_SECONDS,
+    Agent,
+    Sampler,
+    volume_state,
+    wait_index,
+)
 from .large_import_fixture import GIB
 from .mcp_client import TenantClient
 from .report import StepFailure, StepRecord
@@ -75,11 +85,12 @@ async def run_mailbox_import(ctx: Context, plan: HomeImportPlan, volume_gib: int
     sampler.rows.append(baseline)
     if baseline.get("volume_used") is None:
         raise StepFailure("the cell volume could not be read before the import")
-    sampler.label = "transfer"
+    sampler.label = IMPORT_JOB_PHASE
     task = asyncio.create_task(sampler.run())
     problems = out["findings"]
     try:
         import_id = out["import_id"] = await send_fixture(ctx, plan, folder, out)
+        sampler.label = "staged"
         sampler.rows.append(await asyncio.to_thread(sampler.read))
         sampler.label = "filing"
         client = ctx.a.client = TenantClient(ctx.resolver, ctx.browser, ctx.a.session, ctx.substrate.redirect_uri)
@@ -98,38 +109,44 @@ async def run_mailbox_import(ctx: Context, plan: HomeImportPlan, volume_gib: int
         expected = {"filed": MESSAGES + 1, "failed": 0, "remaining": 0, "skipped_duplicates": 0, "left_out": 0}
         if ((out.get("filing_view") or {}).get("state") != "done"
                 or any(progress.get(key) != value for key, value in expected.items())):
-            raise StepFailure(f"the cell did not file the mailbox and all {MESSAGES} messages: {progress}")
-        sampler.rows.append(await asyncio.to_thread(sampler.read))
-        sampler.label = "indexing"
-        out["index_queues"] = await wait_index(ctx)
-        sampler.rows.append(await asyncio.to_thread(sampler.read))
-        if out["index_queues"]["state"] != "drained":
-            problems.append("the index queues did not drain before the rehearsal deadline")
+            problems.append(f"the cell did not file the mailbox and all {MESSAGES} messages: {progress}")
+        else:
+            sampler.rows.append(await asyncio.to_thread(sampler.read))
+            sampler.label = "indexing"
+            out["index_queues"] = await wait_index(ctx)
+            sampler.rows.append(await asyncio.to_thread(sampler.read))
+            if out["index_queues"]["state"] != "drained":
+                problems.append("the index queues did not drain before the rehearsal deadline")
         problems.extend(check_no_client_file_call(list(agent.stats()["calls"])))
         if await volume_state(ctx) != before:
             problems.append("the cell volume changed during the rehearsal")
     finally:
         await sampler.stop(task)
         samples = sorted(sampler.rows, key=lambda row: row["at"])
-        usage = [row["volume_used"] for row in samples
-                 if row["label"] != "baseline" and row.get("volume_used") is not None]
+        expected_job = job_name(out["import_id"], "import") if out.get("import_id") else None
+        covered = [row for row in samples if row.get("volume_used") is not None and (
+            row["label"] != IMPORT_JOB_PHASE or row.get("import_job") == expected_job)]
+        usage = [row["volume_used"] for row in covered if row["label"] != "baseline"]
         maximum = max(usage, default=None)
         peak = out["volume_peak"] = {
             "source": "statvfs(/data) in the runtime and import Job; sampled lower bound",
-            "interval_seconds": SAMPLE_SECONDS,
+            "delay_between_samples_seconds": {"import_job": IMPORT_JOB_SAMPLE_SECONDS, "runtime": SAMPLE_SECONDS},
             "baseline_used_bytes": baseline["volume_used"],
             "max_observed_used_bytes": maximum,
             "samples": [{key: value for key, value in row.items() if key in (
-                "at", "label", "volume_reader", "volume_used", "volume_total", "cell_error", "job_error")}
+                "at", "label", "volume_reader", "import_job", "volume_used", "volume_total", "cell_error", "job_error")}
                 for row in samples],
         }
         peak["max_observed_increase_bytes"] = maximum - baseline["volume_used"] if maximum is not None else None
         if maximum is not None and maximum <= baseline["volume_used"]:
             problems.append("the samples show no increase over the pre-import volume reading")
         total = baseline["volume_total"]
-        if any(row.get("volume_total") not in (None, total) for row in samples):
+        if any(row["volume_total"] != total for row in covered):
             problems.append("the filesystem size changed between volume readings")
-        for phase in ("transfer", "filing", "indexing"):
-            if not any(row["label"] == phase and row.get("volume_used") is not None for row in samples):
+        phases = [IMPORT_JOB_PHASE, "staged", "filing"]
+        if "index_queues" in out:
+            phases.append("indexing")
+        for phase in phases:
+            if not any(row["label"] == phase for row in covered):
                 problems.append(f"the cell volume was unreadable throughout {phase}")
     out["verdict"] = FAIL if problems else PASS
