@@ -12,13 +12,14 @@ import os
 import sqlite3
 import threading
 import time
-from contextlib import closing
+from contextlib import ExitStack, closing, nullcontext
 from dataclasses import replace
 from datetime import timedelta
 from itertools import zip_longest
 from types import SimpleNamespace
 
 import pytest
+from test_connector_boundary import PUBLIC_SCOPE, configured_boundary  # noqa: F401
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
@@ -43,15 +44,24 @@ from exomem import (
 )
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
-from exomem.collection_store import connection, runtime
+from exomem.collection_store import connection, preview, runtime
+from exomem.governance import egress, page_admission, policy
+from exomem.governance.principal import owner_principal, request_scope
 from exomem.vault_store import (
     derivation,
     derive,
+    lineage_bindings,
+    lineage_pending,
+    lineage_receipts,
+    lineage_stage,
     mode,
     name_mention_pass,
+    page_lifetimes,
+    page_sensitivity,
     projection,
     read,
     rederive,
+    sensitivity_flow,
     verify,
     write,
 )
@@ -228,6 +238,9 @@ def test_an_entity_page_that_sets_name_mentions_skip_loses_its_mentions_until_it
 def test_an_entity_receipt_completes_before_its_name_walk(stored, writer, monkeypatch):  # noqa: F811
     name_amber_in_notes(writer, 21)
     queue_amber(writer, monkeypatch)
+    receipt = (AMBER, revision(stored))
+    with writer.handle.transaction() as tx:
+        lineage_receipts.track(tx, [receipt])
 
     with monkeypatch.context() as patch:
         patch.setattr(derivation, "_walk_name_mentions", lambda *_args: False)
@@ -235,6 +248,7 @@ def test_an_entity_receipt_completes_before_its_name_walk(stored, writer, monkey
     head = revision(stored)
     with closing(connection.open_reader(connection.store_path(stored))) as reader:
         assert not derivation.holds_back(reader, head)
+        assert lineage_receipts.complete(reader, [receipt])
         figures = derivation.figures(reader)
     assert (figures["derived_pending"], figures["name_changes_pending"]) == (0, 1)
     assert store_rows(stored, MENTIONS) == [(20,)]
@@ -661,6 +675,10 @@ def test_a_hub_edit_resumes_both_fragment_projections_after_an_interrupted_batch
                 [planned(served, hub, edited_text, create_only=False)],
                 vault_root=served, post_commit_fanout=False,
             )
+    [original] = store_rows(served, "SELECT path, revision FROM store_derivation_queue")
+    with derivation.scope(served), writer.handle.transaction() as tx:
+        lineage_receipts.create_schema(tx)
+        lineage_receipts.track(tx, [original])
     real = derive.resume_dependencies
 
     def interrupted(*args, **kwargs):
@@ -675,6 +693,7 @@ def test_a_hub_edit_resumes_both_fragment_projections_after_an_interrupted_batch
 
     assert store_rows(served, "SELECT path FROM store_derivation_queue") == [(hub,)]
     assert store_rows(served, "SELECT path FROM graph_dependency_pass") == [(hub,)]
+    assert not lineage_receipts.complete(writer.connection, [original])
     assert store_rows(served, landed, hub) == [(6,)]
     assert store_rows(served, typed, f"file:{hub}") == [(3,)]
     if rename_title:
@@ -686,13 +705,279 @@ def test_a_hub_edit_resumes_both_fragment_projections_after_an_interrupted_batch
                     [planned(served, hub, edited_text.replace("^new", "^newer"), create_only=False)],
                     vault_root=served, post_commit_fanout=False,
                 )
+        [successor] = store_rows(served, "SELECT path, revision FROM store_derivation_queue")
+        assert successor[1] > original[1]
+        assert not lineage_receipts.complete(writer.connection, [original])
     derivation.started(served, writer)
     derivation.drain(served, writer)
     assert store_rows(served, "SELECT path FROM graph_dependency_pass") == []
     assert store_rows(served, "SELECT path FROM store_derivation_queue") == []
     assert store_rows(served, landed, hub) == [(0,)]
     assert store_rows(served, typed, f"file:{hub}") == [(0,)]
+    assert lineage_receipts.complete(writer.connection, [original])
+    if rename_title:
+        assert lineage_receipts.complete(writer.connection, [successor])
     assert_rows_equal_a_cold_derivation(served, tmp_path)
+
+
+def test_a_finished_queue_item_waits_for_its_shared_lookup_owner(
+    served, writer, monkeypatch  # noqa: F811
+):
+    first = "Knowledge Base/Notes/Harbour A.md"
+    second = "Knowledge Base/Notes/Harbour B.md"
+    shared = "---\ntitle: Shared Harbour\ntype: note\n---\n# Shared Harbour\n"
+    save(served, first, shared)
+    save(served, second, shared)
+    for index in range(5):
+        save(served, f"Knowledge Base/Notes/Sailor {index}.md", "# Sailing\n\n[[Shared Harbour]]\n")
+    derivation.drain(served, writer)
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
+        with writer_lease.get_manager().mutation_guard(served):
+            vault_module.batch_atomic_write(
+                [planned(served, first, shared.replace("Shared Harbour", "North Harbour"), create_only=False),
+                 planned(served, second, shared.replace("Shared Harbour", "South Harbour"), create_only=False)],
+                vault_root=served, post_commit_fanout=False,
+            )
+    original, dependent = store_rows(served, "SELECT path, revision FROM store_derivation_queue ORDER BY path")
+    assert original[0] == first and dependent[0] == second
+    with derivation.scope(served), writer.handle.transaction() as tx:
+        lineage_receipts.create_schema(tx)
+        lineage_receipts.track(tx, [dependent])
+
+    def stop_continuation(*_args, **_kwargs):
+        raise Killed
+
+    monkeypatch.setattr(derivation, "BATCH_PAGES", 2)
+    with monkeypatch.context() as patch:
+        patch.setattr(derive, "resume_dependencies", stop_continuation)
+        with pytest.raises(Killed):
+            derivation.drain(served, writer)
+    assert store_rows(served, "SELECT path, revision FROM store_derivation_queue") == [original]
+    assert not lineage_receipts.complete(writer.connection, [dependent])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
+        with writer_lease.get_manager().mutation_guard(served):
+            vault_module.batch_atomic_write(
+                [planned(served, first, shared.replace("Shared Harbour", "East Harbour"), create_only=False)],
+                vault_root=served, post_commit_fanout=False,
+            )
+    [successor] = store_rows(served, "SELECT path, revision FROM store_derivation_queue")
+    assert successor[0] == first and successor[1] > original[1]
+    assert not lineage_receipts.complete(writer.connection, [dependent])
+
+    derivation.started(served, writer)
+    derivation.drain(served, writer)
+    assert store_rows(served, "SELECT path FROM store_derivation_queue") == []
+    assert lineage_receipts.complete(writer.connection, [dependent, original, successor])
+
+
+@pytest.mark.parametrize("replace_before_drain", [False, True])
+def test_canonical_write_binds_the_sealed_intent_to_its_actual_graph_revision(
+    served, writer, monkeypatch, replace_before_drain  # noqa: F811
+):
+    prep = lineage_pending.Preparation(0, "alpha-lineage-edit")
+    with derivation.scope(served), writer.handle.transaction() as tx:
+        lineage_receipts.create_schema(tx)
+        lineage_pending.create_schema(tx)
+        lineage_pending.begin_preparation(tx, prep)
+        lineage_pending.stage_members(tx, prep, ["alpha"])
+        lineage_pending.stage_commit_work(tx, prep, [ALPHA])
+        assert lineage_pending.advance_preparation(tx, prep)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
+        with writer_lease.get_manager().mutation_guard(served):
+            with pytest.raises(OpError, match="does not match the graph work") as refused:
+                write.commit(writer, write.StoreChange(
+                    write.Origin.GOVERNED, "different page", puts=(write.PagePut(SMALL, SMALL_TEXT.encode()),),
+                    lineage_preparation=prep,
+                ))
+            assert refused.value.code == write.CONFLICT
+        with read.snapshot(served) as view:
+            assert view.page(SMALL) is None
+            assert lineage_pending.pending_members(view.connection, ["alpha"]) == frozenset()
+        with writer_lease.get_manager().mutation_guard(served):
+            committed = write.commit(writer, write.StoreChange(
+                write.Origin.GOVERNED, "edit source", puts=(write.PagePut(ALPHA, b"# Alpha\n\nCurrent content.\n"),),
+                lineage_preparation=prep,
+            ))
+        original = (ALPHA, committed.revision)
+        assert store_rows(served, "SELECT path, revision FROM store_derivation_queue") == [original]
+        with read.snapshot(served) as view:
+            assert lineage_pending.pending_members(view.connection, ["alpha", "unrelated"]) == {"alpha"}
+        if replace_before_drain:
+            with writer_lease.get_manager().mutation_guard(served):
+                changed = write.commit(writer, write.StoreChange(
+                    write.Origin.GOVERNED, "edit source again", puts=(write.PagePut(ALPHA, b"# Alpha\n\nLater.\n"),),
+                ))
+            assert store_rows(served, "SELECT path, revision FROM store_derivation_queue") == [(ALPHA, changed.revision)]
+
+    with derivation.scope(served), writer.handle.transaction() as tx:
+        assert lineage_pending.prove_work(tx, prep.generation).proved == 0
+    derivation.drain(served, writer)
+    assert lineage_receipts.complete(writer.connection, [original])
+    assert store_rows(served, "SELECT path FROM lineage_intent_work WHERE generation = ?", prep.generation) == []
+
+
+def test_staging_keeps_exact_preexisting_graph_work_when_its_queue_row_is_replaced(
+    served, writer, monkeypatch  # noqa: F811
+):
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
+        with writer_lease.get_manager().mutation_guard(served):
+            first = write.commit(writer, write.StoreChange(
+                write.Origin.GOVERNED, "edit source", puts=(write.PagePut(ALPHA, b"# Alpha\n\nFirst edit.\n"),),
+            ))
+        original = (ALPHA, first.revision)
+        prep = lineage_pending.Preparation(0, "reuse-existing-graph-work")
+        with derivation.scope(served), writer.handle.transaction() as tx:
+            lineage_receipts.create_schema(tx)
+            lineage_pending.create_schema(tx)
+            lineage_pending.begin_preparation(tx, prep)
+            # A live write holds the slot, as lineage_stage leaves it, so no later write discards it.
+            lineage_pending.touch(tx, prep, lineage_stage.TENURE, 1e18)
+            lineage_pending.stage_members(tx, prep, ["citer"])
+            with pytest.raises(lineage_pending.PreparationChanged, match="no queue entry or receipt"):
+                lineage_pending.stage_work(tx, prep, [(ALPHA, first.revision + 1)])
+            lineage_pending.stage_work(tx, prep, [original])
+
+        with writer_lease.get_manager().mutation_guard(served):
+            replaced = write.commit(writer, write.StoreChange(
+                write.Origin.GOVERNED, "edit source again", puts=(write.PagePut(ALPHA, b"# Alpha\n\nNext edit.\n"),),
+            ))
+        successor = (ALPHA, replaced.revision)
+        assert store_rows(served, "SELECT path, revision FROM store_derivation_queue") == [successor]
+
+    with derivation.scope(served), writer.handle.transaction() as tx:
+        assert lineage_pending.advance_preparation(tx, prep)
+        lineage_pending.activate(tx, prep)
+        assert lineage_pending.prove_work(tx, prep.generation).proved == 0
+    derivation.drain(served, writer)
+    assert lineage_receipts.complete(writer.connection, [original, successor])
+    assert store_rows(served, "SELECT path FROM lineage_intent_work WHERE generation = ?", prep.generation) == []
+
+
+def test_lineage_drain_resumes_overlapping_intents_while_an_older_receipt_stalls(
+    served, writer, monkeypatch  # noqa: F811
+):
+    source, stalled, a, b, independent = (
+        f"Knowledge Base/Notes/{name}.md" for name in ("Seed", "Stalled", "First", "Second", "Independent")
+    )
+    paths = source, stalled, a, b, independent
+    labelled = b"---\ntype: note\nsensitivity: [health]\n---\n# Seed\n"
+    neutral = b"---\ntype: note\n---\n# Note\n"
+    with writer_lease.get_manager().mutation_guard(served):
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "create pages", puts=tuple(
+            write.PagePut(path, labelled if path == source else neutral) for path in paths
+        )))
+    with read.snapshot(served) as view:
+        identities = {path: page.identity for path, page in page_lifetimes.by_path(view.connection, paths).items()}
+        seed = (source, identities[source])
+        assert page_sensitivity.current(view.connection, [seed])[seed].classes.effective == {"health"}
+
+    def commit_lineage(active, base, path, targets=()):
+        prep = lineage_pending.Preparation(base, f"edit-{base}")
+        changes = [lineage_bindings.Change(lineage_bindings.Binding(
+            identities[path], f"source-{position}", identities[target],
+        )) for position, target in enumerate(targets)]
+        with derivation.scope(served), active.handle.transaction() as tx:
+            lineage_pending.begin_preparation(tx, prep)
+            lineage_pending.stage_members(tx, prep, [identities[path]])
+            lineage_pending.stage_bindings(tx, prep, changes)
+            lineage_pending.stage_commit_work(tx, prep, [path])
+        for _ in range(2 * len(paths)):
+            with derivation.scope(served), active.handle.transaction() as tx:
+                if lineage_pending.advance_preparation(tx, prep):
+                    break
+        else:
+            pytest.fail("The synthetic affected set did not seal.")
+        with writer_lease.get_manager().mutation_guard(served):
+            write.commit(active, write.StoreChange(
+                write.Origin.GOVERNED, "edit note", puts=(write.PagePut(path, neutral + f"\nEdit {base}.\n".encode()),),
+                lineage_preparation=prep,
+            ))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
+        commit_lineage(writer, 0, stalled)
+        commit_lineage(writer, 1, a, (source, b))
+        commit_lineage(writer, 2, b, (a,))
+        commit_lineage(writer, 3, independent, (source,))
+
+    monkeypatch.setattr(derivation, "BATCH_PAGES", 2)
+    targets = [(path, identities[path]) for path in (a, b, independent)]
+    real_derive = derive.derive_paths
+
+    def fail_old(*args, **kwargs):
+        if stalled in kwargs.get("written", ()):
+            raise RuntimeError("The older graph receipt is stalled.")
+        return real_derive(*args, **kwargs)
+
+    def stop_calculation(_flow):
+        raise Killed
+
+    # Give the store thread one calculation slice per checkout without starting a second owner thread.
+    def one_slice(root, active, **_options):
+        with derivation.scope(root):
+            assert derivation._lineage(active).advance(active)
+        return derivation.Drained(cut=True)
+
+    server = SimpleNamespace(
+        root=served, runtime=writer.handle, _idle_released=lambda: False, _requests=(), _slice_cut=False,
+        _derivation_tenure=None, _derive_failing=False, _competing_maintenance=nullcontext,
+    )
+    retry_at = derivation._stamp(derivation._now() + timedelta(days=1))
+    with monkeypatch.context() as sliced:
+        sliced.setattr(derivation, "drain", one_slice)
+        derivation.owe(served)
+        runtime.StoreServer._derive_owed(server)
+        assert not server._derive_failing
+        with derivation.scope(served), writer.handle.transaction() as tx:
+            tx.execute("UPDATE store_derivation_queue SET retry_at = ? WHERE path = ?", (retry_at, stalled))
+        runtime.StoreServer._derive_owed(server)
+        assert not server._derive_failing
+        assert store_rows(served, "SELECT retry_at FROM store_derivation_queue WHERE path = ?", stalled) == [(retry_at,)]
+        with derivation.scope(served), writer.handle.transaction() as tx:
+            tx.execute("UPDATE store_derivation_queue SET retry_at = NULL WHERE path = ?", (stalled,))
+
+    with ExitStack() as restart, read.snapshot(served) as pinned:
+        pinned_revision = pinned.revision
+        assert page_sensitivity.current(pinned.connection, targets) == {}
+        with monkeypatch.context() as patch:
+            patch.setattr(derive, "derive_paths", fail_old)
+            with patch.context() as interruption:
+                interruption.setattr(sensitivity_flow.Flow, "advance", stop_calculation)
+                with pytest.raises(Killed):
+                    derivation.drain(served, writer)
+            [[graph_revision]] = store_rows(served, "SELECT revision FROM store_mode")
+            assert graph_revision > pinned_revision
+            database = writer.handle.path
+            writer.handle.close()
+            reopened = restart.enter_context(connection.open_writer(database, lease_check=lambda: True))
+            resumed = type(writer)(served, reopened)
+            restart.enter_context(preview.producing(served, resumed))
+            derivation.started(served, resumed)
+            derivation.drain(served, resumed)
+
+            with read.snapshot(served, join_request=False) as current:
+                assert current.revision > graph_revision
+                proved = page_sensitivity.current(current.connection, targets)
+                assert {key: value.classes.effective for key, value in proved.items()} == dict.fromkeys(targets, {"health"})
+                assert lineage_pending.pending_members(current.connection, [identities[stalled]]) == {identities[stalled]}
+                assert current.connection.execute("SELECT generation, watermark FROM lineage_head").fetchone() == (4, 0)
+            assert page_sensitivity.current(pinned.connection, targets) == {}
+
+        derivation.started(served, resumed)
+        derivation.drain(served, resumed)
+        assert store_rows(served, "SELECT generation, watermark FROM lineage_head") == [(4, 4)]
+        commit_lineage(resumed, 4, source)
+        derivation.drain(served, resumed)
+        with read.snapshot(served, join_request=False) as view:
+            proved = page_sensitivity.current(view.connection, targets)
+            assert {key: value.classes.effective for key, value in proved.items()} == dict.fromkeys(targets, frozenset())
+            assert view.connection.execute("SELECT generation, watermark FROM lineage_head").fetchone() == (5, 5)
 
 
 def test_a_drain_stopped_inside_its_transaction_leaves_its_intents_for_the_next_start(
@@ -1300,6 +1585,61 @@ def test_a_reader_with_no_drainer_answers_at_once_and_says_what_lags(served, wri
 
     assert waited < 5, f"the read waited {waited:.1f} s for rows that no process derives"
     assert behind is not None and behind["lag"]["derived_pending"] == 1
+
+
+def test_a_fenced_owner_reads_about_pending_lineage_without_waiting_or_seeing_lag(
+    served, writer, configured_boundary, monkeypatch,  # noqa: F811
+):
+    _, authenticate = configured_boundary
+    owner = owner_principal(surface="library")
+    fenced = authenticate("limited")
+    assert fenced.resolved and fenced.audience_id == owner.audience_id
+    assert egress.caller_restricted(served, principal=fenced)
+    assert not egress.caller_restricted(served, principal=owner)
+
+    with request_scope(owner):
+        save(served, SMALL, SMALL_TEXT)
+        safe = "Knowledge Base/Notes/Independent.md"
+        save(served, safe, SMALL_TEXT.replace("Small", "Independent"))
+        with read.snapshot(served) as view:
+            identity = page_lifetimes.by_path(view.connection, [SMALL])[SMALL].identity
+        prep = lineage_pending.Preparation(0, "classify-source")
+        with derivation.scope(served), writer.handle.transaction() as tx:
+            lineage_pending.begin_preparation(tx, prep)
+            lineage_pending.stage_members(tx, prep, [identity])
+            lineage_pending.stage_commit_work(tx, prep, [SMALL])
+            assert lineage_pending.advance_preparation(tx, prep)
+        with monkeypatch.context() as stopped:
+            stopped.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
+            with writer_lease.get_manager().mutation_guard(served):
+                write.commit(writer, write.StoreChange(
+                    write.Origin.GOVERNED, "classify source", puts=(write.PagePut(
+                        SMALL, SMALL_TEXT.replace("type: note", "type: note\nsensitivity: [health]").encode(),
+                    ),), lineage_preparation=prep,
+                ))
+
+    class_scope = "01ARZ3NDEKTSV4RRFFQ69G5FB0"
+    scopes = policy.governance_root(served) / "scopes"
+    documents = {f"scopes/{path.name}": path.read_bytes() for path in scopes.glob("*.yaml")}
+    documents["scopes/classes.yaml"] = f"governance_version: 1\nid: {class_scope}\nsensitivity: [health]\n".encode()
+    compiled = policy.compile_documents(documents)
+    monkeypatch.setattr(policy, "load", lambda _root: compiled)
+    monkeypatch.setattr(runtime, "drains", lambda _root: True)
+    waited = []
+
+    def observe_wait(still_held_back, _seconds):
+        waited.append(still_held_back())
+        return False
+
+    monkeypatch.setattr(derivation, "caught_up", observe_wait)
+    with request_scope(fenced), read.request_snapshot(served, catch_up=True):
+        assert page_admission.scopes_many(served, [SMALL, safe], compiled) == {safe: frozenset({PUBLIC_SCOPE})}
+        assert read.request_registry_notice(served) is None
+        assert waited == []
+
+    with request_scope(owner), read.request_snapshot(served, catch_up=True):
+        assert waited == [True]
+        assert read.request_registry_notice(served)["lag"]["derived_pending"] == 1
 
 
 def test_personal_recall_waits_for_cross_page_replacement_rows(served, writer, monkeypatch):  # noqa: F811

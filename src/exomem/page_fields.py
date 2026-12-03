@@ -74,9 +74,13 @@ _COMMON_ATTRIBUTES = frozenset({"field", "role"})
 # nosemgrep: ep-word-set -- Closed attribute names that the registry schema fixes, not vocabulary.
 _PROVENANCE_ONLY_ATTRIBUTES = frozenset({"source", "envelope", "link"})
 _MAX_FIELD_CHARS = 128
+#: The classes an authored write keeps from the material it used.
+INHERITED_SENSITIVITY_FIELD = "inherited_sensitivity"
 #: The keys that the write protocol itself maintains, so no registry source may give one a role:
-#: identity, lineage, note type and the write stamp.
-_PROTOCOL_KEYS = frozenset({*memory_refs.IDENTITY_KEYS, TYPE_FIELD, UPDATED_FIELD}) | page_lineage.FIELDS
+#: identity, lineage, note type, the sensitivity floor and the write stamp.
+_PROTOCOL_KEYS = frozenset(
+    {*memory_refs.IDENTITY_KEYS, TYPE_FIELD, UPDATED_FIELD, INHERITED_SENSITIVITY_FIELD}
+) | page_lineage.FIELDS
 #: The refusal of an overlay or a save that would give a field a role the shipped pack does not.
 WIDENING_CODE = "PAGE_FIELD_SHIPPED_ONLY"
 

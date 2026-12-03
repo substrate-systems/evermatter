@@ -116,14 +116,24 @@ def folder_descriptions(vault_root: Path) -> dict[str, str]:
 #: always a bounded, attributable record and never a free-form frontmatter
 #: channel. Semantic bounds (lengths, credential refusal) are the recording
 #: operation's (`episode_capture`); this module only keeps the shape closed.
-#: The refs a recap concerns are deliberately not here: every audience that may
-#: read the page would learn them, so they live in the recorder's own ledger.
+#: `recap_of` holds the opaque memory refs of the pages a recap concerns, so the
+#: recap carries their sensitivity classes while a reader learns no title or path.
 EPISODE_FRONTMATTER_FIELDS: tuple[tuple[str, bool], ...] = (
     ("summary", True),
     ("episode", True),
     ("episode_digest", True),
     ("client", False),
+    ("recap_of", False),
 )
+#: The episode fields that hold a list of values; every other one holds one line.
+EPISODE_LIST_FIELDS = frozenset({"recap_of"})
+
+
+def episode_field_line(name: str, value: object) -> str:
+    """One episode frontmatter line, a list field in YAML flow form."""
+    if name in EPISODE_LIST_FIELDS:
+        return f"{name}: [{', '.join(yaml_scalar(item) for item in value)}]"  # type: ignore[union-attr]
+    return f"{name}: {yaml_scalar(value)}"
 
 
 @dataclass
@@ -1832,7 +1842,11 @@ def _episode_frontmatter_lines(
             + ", ".join(name for name, _required in EPISODE_FRONTMATTER_FIELDS),
         )
 
-    def _line(value: object, name: str) -> str:
+    def _line(value: object, name: str) -> object:
+        if name in EPISODE_LIST_FIELDS and isinstance(value, (list, tuple)) and all(
+            isinstance(item, str) and item and item == " ".join(item.split()) for item in value
+        ):
+            return value
         if not isinstance(value, str) or not value.strip() or value != " ".join(value.split()):
             raise AddError(
                 code="INVALID_SOURCE",
@@ -1844,9 +1858,9 @@ def _episode_frontmatter_lines(
     lines: list[str] = []
     for name, _required in EPISODE_FRONTMATTER_FIELDS:
         value = fields.get(name)
-        if value in (None, "", [], ()):
+        if value in (None, "") or (value in ([], ()) and name not in EPISODE_LIST_FIELDS):
             continue
-        lines.append(f"{name}: {yaml_scalar(_line(value, name))}")
+        lines.append(episode_field_line(name, _line(value, name)))
     return tuple(lines)
 
 

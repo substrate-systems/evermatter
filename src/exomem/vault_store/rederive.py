@@ -29,7 +29,15 @@ from sqlite3 import Connection
 from .. import access, epistemic_graph, lexstore, registry_history, semantic_index, vault
 from ..governance import scope_sets
 from ..kbdir import managed_join
-from . import block_names, derive, mode, name_mention_pass, referrer_review
+from . import (
+    block_names,
+    derive,
+    mode,
+    name_mention_pass,
+    page_lifetimes,
+    page_sensitivity,
+    referrer_review,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -49,8 +57,8 @@ SCOPE_PASS = "vault_store_scope_pass"
 #: version 5 adds authored unit row keys and title contact, version 6 adds unit links,
 #: version 7 adds deferred unit anchors and aliases, version 8 indexes block names,
 #: version 9 retains referrers that lose a binding or use a moved unit alias, version 10 keeps block-name
-#: conflicts, version 11 adds the stored scope sets of page visibility, and version 12 adds the durable
-#: name-mention walks.
+#: conflicts, version 11 adds the stored scope sets of page visibility, version 12 adds durable name-mention
+#: walks, version 13 adds page lifetimes, and version 14 adds each page's effective sensitivity classes.
 OWNER_SCHEMA = "vault_store_owner_schema"
 # These generations are the closed introduction versions of the owners' derived projections.
 INBOUND_LINKS_OWNER_VERSION = 1
@@ -69,7 +77,9 @@ REFERRER_REVIEW_OWNER_VERSION = 9
 BLOCK_CONFLICTS_OWNER_VERSION = 10
 SCOPE_SETS_OWNER_VERSION = 11
 NAME_MENTIONS_OWNER_VERSION = 12
-OWNER_SCHEMA_VERSION = NAME_MENTIONS_OWNER_VERSION
+PAGE_LIFETIME_OWNER_VERSION = 13
+PAGE_SENSITIVITY_OWNER_VERSION = 14
+OWNER_SCHEMA_VERSION = PAGE_SENSITIVITY_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
 KEYS = (
@@ -320,6 +330,8 @@ def settle(root: Path, writer) -> str:
             )
         ]
         if paths:
+            if registry.owner_schema_behind:
+                page_lifetimes.register_existing(tx, paths)
             derive.rederive_pages(tx, root, paths)
         # A batch changes derived rows, and the last one the registry state, with no page commit.
         # Moving the store revision makes every cache keyed on it see that change (task 3.3).
@@ -360,6 +372,7 @@ def _create_owner_objects(tx: Connection, root: Path) -> None:
     if created.keys() & {
         "page_admission", "prior_paths", "graph_unit_links",
         block_names.TABLE, block_names.CONFLICTS, referrer_review.TABLE, *scope_sets.TABLES,
+        page_lifetimes.TABLE, page_sensitivity.TABLE,
     }:
         # Earlier batches wrote no rows for a new table, so the cursor cannot skip those pages.
         tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))

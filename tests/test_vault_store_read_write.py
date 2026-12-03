@@ -42,7 +42,14 @@ from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection
 from exomem.collection_store.writer import CollectionWriter
-from exomem.vault_store import ownership, read, write
+from exomem.vault_store import (
+    lineage_bindings,
+    lineage_pending,
+    ownership,
+    page_lifetimes,
+    read,
+    write,
+)
 
 LIMIT = 1 << 20
 NEW = "Knowledge Base/Notes/Gamma.md"
@@ -77,6 +84,274 @@ def rows(root, sql, *arguments):
 
 def stored_body(root, rel):
     return rows(root, "SELECT body FROM store_pages WHERE path = ?", rel)[0][0]
+
+
+def test_an_authored_record_stores_the_exact_source_incarnation_and_class_floor(stored, writer):  # noqa: F811
+    from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
+
+    from exomem.governance.principal import library_scope
+
+    collection_id = "e8494be0-04b0-4fd8-8bdd-9b7daa2bc366"
+    manifest = manifest_text().replace(CID, collection_id).replace("Work", "Findings")
+    collection_path = manifest_path().replace("/Work/", "/Findings/")
+    source = "Knowledge Base/Sources/Seed.md"
+    source_id = "aa557913-9c8b-4e2a-befa-eccb78f6bc00"
+    raw = f"---\ntype: source\nexomem_id: {source_id}\nsensitivity: [health]\n---\n# Seed\n".encode()
+    with library_scope():
+        write.commit(writer, put(source, raw))
+        with read.snapshot(stored) as view:
+            initial = page_lifetimes.by_path(view.connection, [source])[source].stamp
+        writer.create_collection(collection_path, manifest, why="create records", scaffold=False)
+        receipt = writer.append_record(
+            collection_id, item={"title": "Finding"}, item_key=KEY, sources=(source,), why="record finding",
+        )
+        assert receipt["outcome"] == "committed"
+        moved = "Knowledge Base/Sources/Moved.md"
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "move source", moves=(write.PageMove(source, moved),)))
+        write.commit(writer, put(source, b"---\ntype: source\n---\n# Different source\n"))
+        updated = writer.update_record(
+            collection_id, item_key=KEY, changes={"title": "Corrected finding"}, why="correct finding",
+            expected_container_hash=receipt["after_container_hash"],
+            expected_item_version=receipt["after_item_hash"],
+        )
+        assert updated["outcome"] == "committed"
+
+    with read.snapshot(stored) as view:
+        lifetimes = page_lifetimes.by_path(view.connection, [source, moved])
+        assert lifetimes[source].identity != initial.identity
+        assert lifetimes[moved].identity == initial.identity
+        assert view.connection.execute(
+            "SELECT s.row_version, s.source_ref, s.source_identity, s.source_revision, s.floor "
+            "FROM row_sensitivity_sources s JOIN version_source_bindings b "
+            "ON b.row_id = s.row_id AND b.row_version = s.row_version AND b.canonical_ref = s.source_ref",
+        ).fetchall() == [(1, f"exomem://memory/{source_id}", initial.identity, initial.revision, '["health"]')]
+        assert view.connection.execute(
+            "SELECT row_version, classes FROM row_sensitivity_floor ORDER BY row_version",
+        ).fetchall() == [(1, '["health"]'), (2, '["health"]')]
+
+
+def test_records_admission_excludes_a_pending_source_before_counting_or_decoding(stored, writer, monkeypatch):
+    from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
+    from test_governance_egress import SCOPE_ID, _external
+    from test_query_engine_runtime import values
+
+    from exomem.governance import policy
+    from exomem.governance.principal import library_scope, owner_principal, request_scope
+    from exomem.query_engine import legacy, runtime, sqlite
+    from exomem.vault_store import derivation, page_sensitivity
+
+    cid = "e8494be0-04b0-4fd8-8bdd-9b7daa2bc366"
+    manifest = manifest_text().replace(CID, cid).replace("Work", "Findings")
+    path = manifest_path().replace("/Work/", "/Findings/")
+    source = "Knowledge Base/Sources/Seed.md"
+    legacy_source = "Knowledge Base/Sources/Legacy.md"
+    unresolved_key = "33333333-3333-4333-8333-333333333333"
+    raw = b"---\ntype: source\nexomem_id: aa557913-9c8b-4e2a-befa-eccb78f6bc00\n---\n# Seed\n"
+    with library_scope():
+        write.commit(writer, put(source, raw))
+        write.commit(writer, put(legacy_source, b"---\ntype: source\n---\n# Legacy\n"))
+        writer.create_collection(path, manifest, why="create records", scaffold=False)
+        writer.append_record(cid, item={"title": "Open", "count": 2}, item_key=KEY, why="observe")
+        writer.append_record(cid, item={"title": "Cited", "count": 128}, item_key=OTHER,
+                             sources=(source,), why="observe")
+        withheld = writer.append_record(cid, item={"title": "Unresolved", "count": 256}, item_key=unresolved_key,
+                                       sources=(legacy_source,), why="observe")
+        writer.update_record(cid, item_key=unresolved_key, changes={"title": "Corrected"}, why="correct finding",
+                             expected_container_hash=withheld["after_container_hash"],
+                             expected_item_version=withheld["after_item_hash"])
+    with read.snapshot(stored) as view:
+        identity = page_lifetimes.by_path(view.connection, [source])[source].identity
+
+    rule = f"governance_version: 1\nid: {SCOPE_ID}\nsensitivity: [health]\ndefault_deny: true\n"
+    candidate = policy.compile_documents({"scopes/health.yaml": rule.encode()})
+    assert not candidate.blocked
+    monkeypatch.setattr(policy, "load", lambda _root: candidate)
+    target = connection.store_path(stored)
+    external = _external()
+    owner = owner_principal(surface="library")
+    with request_scope(external), runtime.read_session(stored, target) as pinned:
+        admitted = pinned.admit(cid)
+        assert admitted.visible_count == 2
+        assert {row["title"] for row in values(admitted)} == {"Open", "Cited"}
+        prep = lineage_pending.Preparation(0, "classify-source")
+        with request_scope(owner), derivation.scope(stored), writer.handle.transaction() as tx:
+            lineage_pending.begin_preparation(tx, prep)
+            lineage_pending.stage_members(tx, prep, [identity])
+            lineage_pending.stage_commit_work(tx, prep, [source])
+            assert lineage_pending.advance_preparation(tx, prep)
+        with request_scope(owner), monkeypatch.context() as stopped:
+            stopped.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
+            write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "classify source",
+                puts=(write.PagePut(source, raw.replace(b"type: source", b"type: source\nsensitivity: [health]")),),
+                lineage_preparation=prep))
+        with runtime.read_session(stored, target) as first:
+            admitted = first.admit(cid)
+            assert admitted.visible_count == 1
+            assert values(admitted) == [{"title": "Open", "count": 2}]
+            plan = legacy.normalize(columns_available=admitted.fields,
+                                    filters=[{"column": "count", "op": "gt", "value": 1}], aggregate="sum:count")
+            selection = sqlite.execute_legacy(admitted, plan, path=path, format="markdown-items")
+            assert selection.aggregate == {"sum": 2.0, "n": 1}
+        assert {row["title"] for row in values(pinned.admit(cid))} == {"Open", "Cited"}
+
+    with library_scope():
+        derivation.drain(stored, writer)
+    with read.snapshot(stored) as view:
+        proof = page_sensitivity.current(view.connection, [(source, identity)])[(source, identity)]
+        assert proof.classes.effective == {"health"}
+    with request_scope(external), runtime.read_session(stored, target) as after:
+        admitted = after.admit(cid)
+        assert admitted.visible_count == 1
+        assert values(admitted) == [{"title": "Open", "count": 2}]
+
+
+def test_class_withheld_row_does_not_change_summary_snapshot_or_inspection(stored, writer, monkeypatch):
+    from test_collection_store_summary import summary_text
+    from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
+    from test_governance_egress import SCOPE_ID, _external
+
+    from exomem.governance import policy
+    from exomem.governance.principal import library_scope, request_scope
+
+    cid = "e8494be0-04b0-4fd8-8bdd-9b7daa2bc366"
+    manifest = summary_text(manifest_text()).replace(CID, cid).replace("Work", "Findings")
+    path = manifest_path().replace("/Work/", "/Findings/")
+    source = "Knowledge Base/Sources/Seed.md"
+    raw = (b"---\ntype: source\nexomem_id: aa557913-9c8b-4e2a-befa-eccb78f6bc00\n"
+           b"sensitivity: [health]\n---\n# Seed\n")
+    with library_scope():
+        write.commit(writer, put(source, raw))
+        writer.create_collection(path, manifest, why="create records", scaffold=False)
+        opened = writer.append_record(cid, item={"title": "Open", "count": 2}, item_key=KEY, why="observe")
+
+    rule = f"governance_version: 1\nid: {SCOPE_ID}\nsensitivity: [health]\ndefault_deny: true\n"
+    candidate = policy.compile_documents({"scopes/health.yaml": rule.encode()})
+    assert not candidate.blocked
+
+    def observe():
+        with request_scope(_external()), monkeypatch.context() as fixture:
+            fixture.setattr(policy, "load", lambda _root: candidate)
+            inspection = writer.inspect_collection(cid)
+            with writer.read_collection(cid):
+                permitted, snapshot = writer._operation.row_release(cid)
+                rows = writer.connection.execute(
+                    "SELECT row_id, item_key FROM items WHERE collection_id = ?", (cid,),
+                )
+                keys = {key for row_id, key in rows if permitted(row_id, key)}
+            return inspection, snapshot, keys
+
+    before = observe()
+    assert before[0]["coverage"]["committed"] == 1
+    assert before[2] == {KEY}
+    with library_scope():
+        hidden = writer.append_record(cid, item={"title": "Cited", "count": 128}, item_key=OTHER,
+                                      sources=(source,), why="observe")
+    assert observe() == before
+    with library_scope():
+        writer.update_record(cid, item_key=KEY, changes={"count": 3}, why="correct finding",
+                             expected_container_hash=hidden["after_container_hash"],
+                             expected_item_version=opened["after_item_hash"])
+    changed = observe()
+    assert changed[1] != before[1]
+    assert changed[0]["snapshot"] != before[0]["snapshot"]
+
+
+def test_fenced_owner_reads_a_released_summary_instead_of_the_persisted_rollup(stored, writer, monkeypatch, tmp_path):
+    import json
+
+    from test_collection_store_summary import summary_text
+    from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
+    from test_governance_egress import SCOPE_ID
+
+    from exomem.collection_store.preview import preview_store
+    from exomem.governance import egress, policy
+    from exomem.governance.principal import (
+        ClientBinding,
+        OriginSessionBinding,
+        RequestPrincipal,
+        library_scope,
+        request_scope,
+    )
+
+    cid = "e8494be0-04b0-4fd8-8bdd-9b7daa2bc366"
+    manifest = summary_text(manifest_text()).replace(CID, cid).replace("Work", "Findings")
+    path = manifest_path().replace("/Work/", "/Findings/")
+    source = "Knowledge Base/Sources/Seed.md"
+    raw = (b"---\ntype: source\nexomem_id: aa557913-9c8b-4e2a-befa-eccb78f6bc00\n"
+           b"sensitivity: [health]\n---\n# Seed\n")
+    with library_scope():
+        write.commit(writer, put(source, raw))
+        writer.create_collection(path, manifest, why="create records", scaffold=False)
+        writer.append_record(cid, item={"title": "Open"}, item_key=KEY, why="observe")
+        writer.reconcile_views()
+    (summary_path,) = writer.connection.execute(
+        "SELECT path FROM projection_state WHERE collection_id = ? AND kind = 'summary'", (cid,),
+    ).fetchone()
+    rule = f"governance_version: 1\nid: {SCOPE_ID}\nsensitivity: [health]\n"
+    compiled = policy.compile_documents({"scopes/health.yaml": rule.encode()})
+    config = tmp_path / "boundary.json"
+    config.write_text(json.dumps({"version": 1, "default_denied_scope_ids": [SCOPE_ID], "clients": []}))
+    fenced = RequestPrincipal("owner", surface="mcp", issuer_family="mcp-oauth:fixture", remote_owner=True,
+        client_binding=ClientBinding("urn:fixture:issuer", "limited"),
+        origin_session=OriginSessionBinding("fixture-session", "fixture-generation", "fixture-audience"))
+
+    def observe():
+        persisted = (stored / summary_path).read_bytes()
+        with request_scope(fenced), monkeypatch.context() as fixture, preview_store(stored, writer.handle) as bound:
+            fixture.setenv("EXOMEM_CONNECTOR_BOUNDARY_CONFIG", str(config))
+            fixture.setattr(policy, "load", lambda _root: compiled)
+            assert egress.caller_restricted(stored, principal=fenced)
+            with bound.read_snapshot():
+                assert bound._operation.field_plan(bound._operation.field_manifest(cid)).owner
+                assert bound._operation.projection_decision(summary_path).level == 0
+            page = egress.annotate_page(stored, {"path": summary_path}, principal=fenced,
+                                        snapshot_content=persisted, include_raw=True)
+            return persisted, page
+
+    persisted, visible = observe()
+    assert b"1 committed rows" in persisted
+    assert visible["frontmatter"]["metric"] == "released rows"
+    assert visible["frontmatter"]["value"] == 1
+    with library_scope():
+        writer.append_record(cid, item={"title": "Cited"}, item_key=OTHER, sources=(source,), why="observe")
+        writer.reconcile_views()
+    persisted, after = observe()
+    assert b"2 committed rows" in persisted
+    assert after == visible
+
+
+def test_under_a_class_policy_a_row_correction_cannot_drop_an_own_class_without_the_owner(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    """A permitted writer declassifying a row by correcting its `sensitivity` field."""
+    from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
+    from test_governance_egress import SCOPE_ID
+
+    from exomem import structured_collections as collections
+    from exomem.governance import policy, sensitivity_writes
+    from exomem.governance.principal import library_scope
+
+    cid = "5b0c7f0e-2a51-4c7e-9a43-1f6f3c2b8d10"
+    manifest = manifest_text().replace(CID, cid).replace("Work", "Visits").replace(
+        "    count: {type: integer}\n", "    count: {type: integer}\n    sensitivity: {type: array, items: {type: string}}\n",
+    )
+    with library_scope():
+        writer.create_collection(manifest_path().replace("/Work/", "/Visits/"), manifest, why="create records",
+                                 scaffold=False)
+        first = writer.append_record(cid, item={"title": "Visit", "sensitivity": ["health"]}, item_key=KEY, why="log")
+        rule = f"governance_version: 1\nid: {SCOPE_ID}\nsensitivity: [health]\n"
+        compiled = policy.compile_documents({"scopes/health.yaml": rule.encode()})
+        monkeypatch.setattr(policy, "load", lambda _root: compiled)
+        # A writer who may correct the row but is not the unrestricted owner.
+        monkeypatch.setattr(sensitivity_writes, "unrestricted_owner", lambda _root: False)
+        correction = dict(item_key=KEY, expected_container_hash=first["after_container_hash"],
+                          expected_item_version=first["after_item_hash"], why="correct")
+
+        with pytest.raises(collections.CollectionError, match="SENSITIVITY_OWNER_REQUIRED"):
+            writer.update_record(cid, changes={"sensitivity": []}, **correction)
+        kept = writer.update_record(cid, changes={"title": "Visit, follow-up"}, **correction)
+
+    assert kept["before_item_hash"] == first["after_item_hash"]
 
 
 def test_store_drain_derives_a_labelled_mention_from_canonical_entity_metadata(stored, writer):
@@ -638,6 +913,41 @@ def test_a_new_page_at_a_moved_pages_old_path_is_never_renamed_away(stored, writ
     write.commit(writer, move(BETA, MOVED))
     write.commit(writer, put(BETA, EDITED))
     assert queue(stored) == [(BETA, "write", None), (MOVED, "write", None)]
+
+
+def test_canonical_binding_keeps_its_legacy_page_identity_through_move_reuse_and_retirement(stored, writer):
+    assert b"exomem_id:" not in stored_body(stored, BETA)
+    with writer.handle.transaction() as tx:
+        lineage_pending.create_schema(tx)
+        source = page_lifetimes.by_path(tx, [BETA])[BETA]
+        citer = page_lifetimes.by_path(tx, [ALPHA])[ALPHA]
+        binding = lineage_bindings.Binding(citer.identity, "source", source.identity)
+        prep = lineage_pending.Preparation(0, "bind-source")
+        lineage_pending.begin_preparation(tx, prep)
+        lineage_pending.stage_bindings(tx, prep, [lineage_bindings.Change(binding)])
+        assert lineage_pending.advance_preparation(tx, prep)
+        lineage_pending.activate(tx, prep)
+
+    with read.snapshot(stored) as pinned:
+        assert page_lifetimes.by_identity(pinned.connection, [source.identity])[source.identity] == source
+        moved = write.commit(writer, move(BETA, MOVED))
+        replacement = write.commit(writer, put(BETA, EDITED))
+        with read.snapshot(stored, join_request=False) as fresh:
+            pages = page_lifetimes.by_path(fresh.connection, [MOVED, BETA])
+            assert (pages[MOVED].identity, pages[MOVED].revision) == (source.identity, moved.revision)
+            assert pages[BETA].identity != source.identity
+            assert pages[BETA].revision == replacement.revision
+            assert lineage_bindings.current(fresh.connection, [citer.identity]) == (binding,)
+
+        gone = write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "remove source", deletes=(write.PageDelete(MOVED),),
+        ))
+        with read.snapshot(stored, join_request=False) as fresh:
+            assert page_lifetimes.by_identity(fresh.connection, [source.identity, "unknown"]) == {
+                source.identity: page_lifetimes.Lifetime(source.identity, None, None, None, gone.revision),
+            }
+            assert lineage_bindings.current(fresh.connection, [citer.identity]) == (binding,)
+        assert page_lifetimes.by_identity(pinned.connection, [source.identity])[source.identity] == source
 
 
 def manifest(root):

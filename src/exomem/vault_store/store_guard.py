@@ -75,6 +75,15 @@ REGISTRY: dict[str, Mapped | Excluded] = {
     **_mapped("released_links", "wikilink_keys"),
     **_mapped("released_units", "semantic_units", "unit_row_keys", "unit_revisions"),
     # Excluded.
+    **_excluded(
+        "lifetime identities, binding claims and work receipts stay inside the lineage proof",
+        "store_page_lifetimes", "lineage_bindings", "lineage_receipts", "lineage_coverage", "lineage_head",
+        "lineage_intents", "lineage_pending", "lineage_intent_work", "lineage_intent_births",
+    ),
+    **_excluded("current classes and tombstones feed proofs that decide page visibility",
+                "page_sensitivity", "page_sensitivity_tombstones"),
+    **_excluded("Records disclosure of derived classes comes from collection governance",
+                "row_sensitivity_sources", "row_sensitivity_floor"),
     **_excluded("holds a unit ref or id and no path; a reader reaches the unit through store_unit_ids",
                 "store_unit_aliases", "store_unit_anchor_requests"),
     **_excluded("holds path, hash and size and no text; trusted readers and the per-path chain decide it",

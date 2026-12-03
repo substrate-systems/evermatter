@@ -74,6 +74,9 @@ entries:
   sensitivity:
     label: Sensitivity
     attributes: {field: sensitivity, role: pointer, writer: classify, shape: list}
+  sensitivity-mask:
+    label: Sensitivity mask
+    attributes: {field: sensitivity_mask, role: pointer, writer: classify, shape: list}
   self:
     label: Self
     attributes: {field: self, role: identity}

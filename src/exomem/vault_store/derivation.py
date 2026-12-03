@@ -34,10 +34,20 @@ from typing import TYPE_CHECKING, TypeVar
 from .. import find, foreground_priority, media_capacity, writer_lease
 from ..cli_ops import OpError
 from ..collection_store import connection
-from . import dependency_pass, derive, mode, name_mention_pass, read, rederive, resident_catalogue
+from . import (
+    dependency_pass,
+    derive,
+    lineage_receipts,
+    mode,
+    name_mention_pass,
+    read,
+    rederive,
+    resident_catalogue,
+)
 
 if TYPE_CHECKING:
     from ..collection_store.writer import CollectionWriter
+    from .sensitivity_job import Runner
 
 log = logging.getLogger(__name__)
 
@@ -145,6 +155,7 @@ def enqueue(
     ]
     if not rows:
         return
+    lineage_receipts.replace_queued(tx, [path for path, *_ in rows], revision)
     tx.execute(
         "INSERT INTO store_derivation_queue(path, revision, operation, queued_at, metered, relationship_move) "
         "SELECT value->>0, ?1, value->>1, ?2, value->>2, value->>3"
@@ -284,6 +295,9 @@ def started(root: Path, writer: CollectionWriter) -> None:
     with writer.handle.transaction() as tx:
         tx.execute("UPDATE store_derivation_queue SET retry_at = NULL WHERE retry_at IS NOT NULL")
         waiting = tx.execute("SELECT 1 FROM store_derivation_queue LIMIT 1").fetchone() is not None
+        waiting = waiting or lineage_receipts.due(tx)
+        lineage = _lineage(writer)
+        waiting = waiting or (lineage is not None and lineage.due(tx))
         # A start retries each failed name walk too.
         waiting = name_mention_pass.make_due(tx, _stamp(_now())) or waiting
     if waiting:
@@ -610,6 +624,45 @@ class Drained:
     name_lookup_work: bool = False
 
 
+#: The relations dependency and claim-rule digest each root last applied, so a drain recomputes only on a change.
+_CLAIM_RULES: dict[Path, tuple[tuple, str]] = {}
+
+
+def _apply_claim_rule(root: Path, writer: CollectionWriter) -> None:
+    """Adopt a changed claim rule: record it on the lineage head and queue every proof derived under another.
+
+    Proofs under another rule read as unresolved from this transaction on; the queue derives them again in
+    the drain's ordinary slices.
+    """
+    from ..vocabulary import instances
+    from . import lineage_claims
+
+    dependency = instances.DefinitionsSelection(root, ("relations",), server_side=True).dependency()
+    known = _CLAIM_RULES.get(root)
+    digest = known[1] if known is not None and known[0] == dependency else lineage_claims.rule_digest(root)
+    _CLAIM_RULES[root] = (dependency, digest)
+    held = writer.connection.execute("SELECT claim_rule FROM lineage_head WHERE singleton = 1").fetchone()
+    if held is None or held[0] == digest:
+        return
+    with writer.handle.transaction(collection_free=True) as tx:
+        tx.execute("UPDATE lineage_head SET claim_rule = ? WHERE singleton = 1", (digest,))
+        if not held[0]:
+            # The first rule a store adopts: its proofs were derived under the registry it holds now.
+            tx.execute("UPDATE page_sensitivity SET claim_rule = ?", (digest,))
+            return
+        stale = [path for path, in tx.execute("SELECT path FROM page_sensitivity WHERE claim_rule != ?", (digest,))]
+        revision, = tx.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()
+        enqueue(tx, stale, [], revision, _stamp(_now()))
+
+
+def _lineage(writer: CollectionWriter) -> Runner | None:
+    from . import sensitivity_job
+
+    if writer.handle.sensitivity_job is None and sensitivity_job.installed(writer.connection):
+        writer.handle.sensitivity_job = sensitivity_job.Runner()
+    return writer.handle.sensitivity_job
+
+
 def drain(
     root: Path, writer: CollectionWriter, *, deadline: float | None = None, from_revision: int = 0,
     walk_names: bool = True,
@@ -635,19 +688,38 @@ def drain(
         _OWED.pop(root, None)
     with scope(root):
         _advance(root, writer)
+        lineage = _lineage(writer) if from_revision == 0 else None
+        if lineage is not None:
+            from . import lineage_stage
+
+            _apply_claim_rule(root, writer)
+            if lineage_stage.tend(lambda: writer.handle.transaction(collection_free=True)):
+                owe(root)
         while not result.stopped and (deadline is None or time.monotonic() < deadline):
             if deadline is not None and time.monotonic() + next_dependency_cost >= deadline:
                 yielded = True
                 break
             try:
+                settled_receipts = False
+                if from_revision == 0 and lineage_receipts.due(writer.connection):
+                    with writer.handle.transaction(collection_free=True) as tx:
+                        settled_receipts = lineage_receipts.settle(tx)
+                    if settled_receipts and lineage is not None:
+                        lineage.receipts_changed()
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
+                advancing = lineage is not None and lineage.advance(writer)
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
                 batch = _next_batch(writer, from_revision)
                 if not batch:
                     # A request derives only its own intents; the store thread walks the names.
-                    if from_revision or not walk_names or not _walk_name_mentions(root, writer, result):
-                        break
-                    if deadline is not None:
+                    walked = not from_revision and walk_names and _walk_name_mentions(root, writer, result)
+                    if walked and deadline is not None:
                         # One bounded step per stretch: a queued request or a new intent goes first.
                         yielded = True
+                        break
+                    if not (settled_receipts or advancing or walked):
                         break
                     continue
                 began, dependency_batches = time.monotonic(), result.dependency_batches
@@ -689,6 +761,9 @@ def _owe_remaining(root: Path, writer: CollectionWriter, *, stopped: bool) -> bo
             "MIN(retry_at) FROM store_derivation_queue",
             (_stamp(_now()),),
         ).fetchone()
+        due_now = due_now or lineage_receipts.due(writer.connection)
+        lineage = _lineage(writer)
+        due_now = due_now or (lineage is not None and lineage.due(writer.connection))
         walk_due, walk_retry = name_mention_pass.schedule(writer.connection, _stamp(_now()))
     except Exception:  # noqa: BLE001 - a store that cannot be read is retried from its next start
         log.debug("the derivation queue could not be read after a drain", exc_info=True)
@@ -780,6 +855,9 @@ def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: 
                 result.stopped = True
                 return True
             rederive.adopt_change_journal(tx)
+            tracks_lineage = lineage_receipts.installed(tx)
+            if tracks_lineage:
+                lineage_receipts.adopt_queue_work(tx, [(intent.path, intent.revision) for intent in batch])
             stored = _stored(tx, [intent.path for intent in batch if intent.operation == DERIVE])
             written = [intent.path for intent in batch if intent.path in stored]
             removed = [intent.path for intent in batch
@@ -802,7 +880,11 @@ def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: 
                 name_walk_step=not any(intent.attempts for intent in batch),
             )
             settle()
-            completed = [intent.path for intent in batch if intent.path not in delta.pending_dependencies]
+            finished = [(intent.path, intent.revision) for intent in batch
+                        if intent.path not in delta.pending_dependencies]
+            if finished and tracks_lineage:
+                lineage_receipts.finish_local(tx, finished)
+            completed = [path for path, _ in finished]
             dependency_pass.discard(tx, completed)
             tx.executemany(
                 "DELETE FROM store_derivation_queue WHERE path = ?", [(path,) for path in completed]
@@ -851,6 +933,8 @@ def _derive_dependency_pass(
             )
             settle()
             if completed:
+                if lineage_receipts.installed(tx):
+                    lineage_receipts.finish_local(tx, [(intent.path, intent.revision)])
                 dependency_pass.discard(tx, [intent.path])
                 tx.execute("DELETE FROM store_derivation_queue WHERE path = ?", (intent.path,))
             elif intent.failed_code is not None:

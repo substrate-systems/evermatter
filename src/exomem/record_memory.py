@@ -112,6 +112,7 @@ def record_memory(
     new_collection: dict[str, Any] | None = None,
     new_fields: list[str] | None = None,
     natural_key: dict[str, Any] | None = None,
+    sources: list[str] | None = None,
     effective_at: str | None = None,
     corrects: str | None = None,
     timeline: dict[str, Any] | None = None,
@@ -280,6 +281,7 @@ def record_memory(
         "new_collection": new_collection,
         "new_fields": new_fields,
         "natural_key": natural_key,
+        "sources": sources,
         "effective_at": effective_at,
         "corrects": corrects,
         "timeline": timeline,
@@ -315,6 +317,13 @@ def record_memory(
             from .collection_store import title_lookup
 
             return title_lookup.unavailable("TITLE_LOOKUP_UNSUPPORTED")
+        if sources:
+            # Only the store binds a row version to the pages it used, so a file collection would drop them.
+            raise CollectionError(
+                "ROW_SOURCES_NEED_STORE",
+                "`sources` on a row needs a collection the vault store holds, and this one is file-backed. "
+                "Leave `sources` out, or name the pages in a link column of the item.",
+            )
         from .collection_store import timeline
 
         if timeline.given(values):

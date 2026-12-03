@@ -44,14 +44,20 @@ from . import (
     dependency_pass,
     derive,
     graph_state,
+    lineage_pending,
+    lineage_receipts,
     marker,
     mode,
     name_mention_pass,
     ownership,
+    page_lifetimes,
+    page_sensitivity,
     read,
     rederive,
     referrer_review,
     relationship_files,
+    row_sensitivity,
+    sensitivity_legacy,
     unit_anchors,
     verify,
 )
@@ -158,6 +164,11 @@ def create_owner_schema(
     block_names.create_schema(conn)
     referrer_review.create_schema(conn)
     scope_sets.create_schema(conn)
+    page_lifetimes.create_schema(conn)
+    lineage_receipts.create_schema(conn)
+    lineage_pending.create_schema(conn)
+    page_sensitivity.create_schema(conn)
+    row_sensitivity.create_schema(conn)
     after = schema_objects(conn)
     return (
         {n: t for n, t in middle.items() if n not in before},
@@ -199,7 +210,7 @@ def stage(
     _copy_sidecars(vault_root, conn, staged, expected)
     staged.timings["copy_sidecars_s"] = time.perf_counter() - started
     started = time.perf_counter()
-    _derive_block_names(conn)
+    _derive_block_names(vault_root, conn)
     if staged.projected_pages:
         _derive_without_projected_blocks(vault_root, conn, expected, sorted(staged.projected_pages))
     staged.timings["derive_links_s"] = time.perf_counter() - started
@@ -214,11 +225,17 @@ def _tables_created_by(*creators: Callable[[sqlite3.Connection], None]) -> list[
         return [n for n, t in schema_objects(scratch).items() if t in ("table", "virtual")]
 
 
-def _derive_block_names(conn: sqlite3.Connection) -> None:
-    """Derive the block-name rows from the staged catalogue; no sidecar holds them and no file is read."""
+def _derive_block_names(vault_root: Path, conn: sqlite3.Connection) -> None:
+    """Derive the block-name rows from the staged catalogue, then seed each staged page's sensitivity proof."""
     conn.execute("BEGIN IMMEDIATE")
     try:
         block_names.derive_catalogue(conn)
+        from ..vocabulary import instances
+
+        selection = instances.DefinitionsSelection(vault_root, ("categories", "relations"), server_side=True)
+        paths = conn.execute("SELECT path FROM store_page_lifetimes WHERE path IS NOT NULL ORDER BY path")
+        while batch := paths.fetchmany(read.KEYS_PER_QUERY):
+            sensitivity_legacy.seed_or_carry(conn, vault_root, [path for (path,) in batch], selection=selection)
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
@@ -296,6 +313,9 @@ def _load_files(vault_root: Path, conn: sqlite3.Connection, staged: Staged, revi
                      if ownership.is_markdown(path) and page_witnesses.get(path) != digest],
                     staged.projected_pages, page_witnesses,
                 )
+        cursor = ""
+        while (following := page_lifetimes.bootstrap(conn, cursor)) is not None:
+            cursor = following
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")

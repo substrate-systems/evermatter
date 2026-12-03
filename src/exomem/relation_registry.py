@@ -69,6 +69,7 @@ RELATION_BEHAVIOURS = frozenset(
         "bears_on",
         "settles",
         "sources",
+        "inherits_sensitivity",
         "replaces",
         "corrects",
         "associative",

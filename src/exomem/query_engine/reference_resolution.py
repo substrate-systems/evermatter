@@ -139,7 +139,7 @@ def decide_release(operation, connection, collection_id: str, wanted: list[int],
     try:
         with closing(governance.iter_subjects(connection, collection_id, operation.logical_vault_id,
                                               row_ids=wanted, include_held=False)) as subjects:
-            for subject in subjects:
+            for subject in operation.class_batches(subjects):
                 check()
                 decided.add(subject.row_id)
                 if operation.decision(subject).level >= 6:

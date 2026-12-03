@@ -369,6 +369,27 @@ def validate(vault_root: Path, images: Iterable[Any], manifest: Any) -> dict[str
     return roles
 
 
+def _with_classes(
+    root: Path, compiled: Any, primary_path: str, current_source: str, subjects: list[tuple[Any, dict]],
+) -> list:
+    """Give each subject the classes a class policy judges it by, or refuse when they cannot be proven.
+
+    The current page's proof covers what it inherits; each image adds its own and floor classes, so a proposed
+    image is judged by at least everything the current one holds.
+    """
+    if not compiled.sensitivity_scopes:
+        return [subject for subject, _fields in subjects]
+    from .governance import membership
+
+    proved = membership.sensitivity_proofs(root, {primary_path: _hash(current_source)}).get(primary_path)
+    if proved is None or proved.classes.effective is None:
+        raise ValueError("WRITE_REFUSED: target is unavailable")
+    from .vault_store import sensitivity_legacy
+
+    return [replace(subject, sensitivity=proved.classes.effective | sensitivity_legacy.authored_classes(root, fields))
+            for subject, fields in subjects]
+
+
 def primary_admission(
     vault_root: Path, *, primary_path: str, current_source: str, proposed_source: str,
     primary_guard: Any, require_identity: bool = False,
@@ -394,12 +415,12 @@ def primary_admission(
             raise ValueError("WRITE_REFUSED: target is unavailable")
         identity = found
         classes = page.frontmatter.get("classes") or []
-        subjects.append(membership.MetadataSubject(
+        subjects.append((membership.MetadataSubject(
             path=primary_path, refs=(memory_ref(found) if found else context_refs.vault_ref(primary_path),),
             projects=tuple(value.lower() for value in find_corpus.all_projects(page.frontmatter)),
             tags=tuple(page.tags), types=(page.page_type.lower(),) if page.page_type is not None else (),
             classes=tuple(str(value).lower() for value in classes) if isinstance(classes, list) else (),
-        ))
+        ), dict(page.frontmatter)))
     proposed_hash = _hash(proposed_source)
 
     def check_admission(path: str) -> bool:
@@ -412,7 +433,9 @@ def primary_admission(
         compiled = policy.load(root)
         boundary = connector_boundary.snapshot(root, compiled)
         denied = boundary.denied_scopes(who) if boundary is not None else frozenset()
-        if any(denied.intersection(membership.evaluate_metadata(subject, compiled)) for subject in subjects):
+        # Nothing is denied to this writer, so no scope can refuse it.
+        judged = _with_classes(root, compiled, primary_path, current_source, subjects) if denied else ()
+        if any(denied.intersection(membership.evaluate_metadata(subject, compiled)) for subject in judged):
             raise ValueError("WRITE_REFUSED: target is unavailable")
         current, _ = vault.read_guarded_text(root, root / primary_path)
         current_hash = _hash(current)
@@ -425,7 +448,7 @@ def primary_admission(
         return (
             not access.refuse_if_excluded(root, path)
             and all(not denied.intersection(membership.evaluate_metadata_selectors(replace(subject, path=path), compiled))
-                    for subject in subjects)
+                    for subject in judged)
         )
 
     def admit(path: str) -> bool:

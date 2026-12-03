@@ -15,14 +15,18 @@ import fnmatch
 import hashlib
 import json
 import os
+import sqlite3
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
+from itertools import islice
 from pathlib import Path
 from threading import Lock
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from .. import context_refs, document_containers, find_corpus, held_fs, memory_refs, originals, reserved_paths
 from ..find_types import ParsedPage
@@ -30,6 +34,9 @@ from ..kbdir import managed_root_rel, managed_split_parts
 from . import companions
 from .policy import Policy, Scope
 from .policy import load as load_policy
+
+if TYPE_CHECKING:
+    from ..vault_store.page_sensitivity import Current
 
 _MEMO_MAX = 4096
 _ASSIGNMENT_UNSET = object()
@@ -39,7 +46,8 @@ FRONTMATTER_INPUTS = ("type", "project", "projects", "tags", "classes", *memory_
 _MEMO: OrderedDict[tuple[str, str, int, int, bool, str, frozenset[str] | None], frozenset[str]] = OrderedDict()
 _SNAPSHOT_MEMO: OrderedDict[tuple[str, str, str, str, frozenset[str] | None], frozenset[str]] = OrderedDict()
 _PATH_MEMO: OrderedDict[
-    tuple[str, str, tuple[companions.BoundSnapshot, ...], tuple[companions.StoredOriginalProof, ...], frozenset[str] | None], MembershipOutcome
+    tuple[str, str, tuple[companions.BoundSnapshot, ...], tuple[companions.StoredOriginalProof, ...],
+          frozenset[str] | None, Current | None], MembershipOutcome
 ] = OrderedDict()
 
 
@@ -70,6 +78,7 @@ class MembershipOutcome:
         "descriptor_invalid",
         "artifact_mismatch",
         "companion_ambiguous",
+        "class_proof_required",
     ] | None = None
 
     def require_classified(self) -> frozenset[str]:
@@ -106,8 +115,14 @@ def _relative_to_kb(rel_path: str) -> str:
 
 
 def _matches_paths(patterns: tuple[str, ...], rel_path: str) -> bool:
-    kb_rel = _kb_relative(rel_path)
-    return any(fnmatch.fnmatchcase(rel_path, p) or fnmatch.fnmatchcase(kb_rel, p) for p in patterns)
+    if not patterns:
+        return False
+    full = rel_path.casefold()
+    kb_rel = _kb_relative(rel_path).casefold()
+    return any(
+        fnmatch.fnmatchcase(full, pattern) or fnmatch.fnmatchcase(kb_rel, pattern)
+        for pattern in map(str.casefold, patterns)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +133,7 @@ class MetadataSubject:
     tags: tuple[str, ...] = ()
     types: tuple[str, ...] = ()
     classes: tuple[str, ...] = ()
+    sensitivity: frozenset[str] | None = field(default=None, kw_only=True)
 
 
 @lru_cache(maxsize=128)
@@ -175,7 +191,8 @@ def path_selector_below(patterns: tuple[str, ...], folder: str) -> bool | None:
     A path below `folder`, which ends with ``/``, starts with it and ends with a file name, so that no
     normalization strips its end.
     """
-    found = {_glob_below(pattern, form) for pattern in patterns for form in (folder, below_form(folder))}
+    forms = folder.casefold(), below_form(folder).casefold()
+    found = {_glob_below(pattern, form) for pattern in map(str.casefold, patterns) for form in forms}
     return True if True in found else None if None in found else False
 
 
@@ -218,9 +235,32 @@ def _scope_matches(scope: Scope, subject: MetadataSubject) -> bool:
     return not excluded
 
 
+def _metadata_selectors(subject: MetadataSubject, policy: Policy) -> frozenset[str]:
+    return frozenset(key for key, scope in policy.scopes.items() if _scope_matches(scope, subject))
+
+
+def _sensitivity_selectors(subject: MetadataSubject, policy: Policy) -> frozenset[str]:
+    if not policy.sensitivity_scopes:
+        return frozenset()
+    classes = subject.sensitivity
+    if classes is None:
+        raise MembershipUnresolved("current sensitivity classes are unavailable")
+    return frozenset(scope.id for scope in policy.sensitivity_scopes if classes.intersection(scope.sensitivity))
+
+
+def _split_assignment(
+    assigned: frozenset[str] | None, policy: Policy,
+) -> tuple[frozenset[str] | None, frozenset[str]]:
+    """A binding to a class scope can add a restriction without selecting the residual away."""
+    if not assigned or not policy.sensitivity_scopes:
+        return assigned, frozenset()
+    class_scopes = assigned.intersection(scope.id for scope in policy.sensitivity_scopes)
+    return (assigned - class_scopes) or None, class_scopes
+
+
 def evaluate_metadata_selectors(subject: MetadataSubject, policy: Policy) -> frozenset[str]:
     """The scopes whose selectors match `subject`; the residual scope selects nothing here."""
-    return frozenset(key for key, scope in policy.scopes.items() if _scope_matches(scope, subject))
+    return _metadata_selectors(subject, policy) | _sensitivity_selectors(subject, policy)
 
 
 def _complete(
@@ -241,7 +281,7 @@ def _complete(
 
 def evaluate_metadata(subject: MetadataSubject, policy: Policy) -> frozenset[str]:
     """An item's membership from established identity metadata, including residual completion."""
-    return _complete(policy, evaluate_metadata_selectors(subject, policy))
+    return _complete(policy, _metadata_selectors(subject, policy)) | _sensitivity_selectors(subject, policy)
 
 
 def _path_ref_excludes(scope: Scope, rel_path: str) -> bool:
@@ -320,15 +360,18 @@ def evaluate_subject(
     """The page's own scopes, current registry assignment and residual completion."""
     if policy.empty or not policy.scopes:
         return frozenset()
+    restrictive = _sensitivity_selectors(subject, policy)
     if assigned is _ASSIGNMENT_UNSET:
         assigned = _registry_assignment(root, subject.path, policy)
+    assigned, class_assignment = _split_assignment(assigned, policy)
+    restrictive |= class_assignment
     matched = _evaluate_markdown_scopes(subject, policy) | (assigned or frozenset())
     if policy.residual_scope_id is None or matched:
-        return matched
+        return matched | restrictive
     return _complete(
         policy, matched,
         classified=_classified_by_registry(root, subject.path, assigned, policy),
-    )
+    ) | restrictive
 
 
 def subject_inputs(root: Path, policy: Policy) -> tuple:
@@ -345,9 +388,95 @@ def subject_inputs(root: Path, policy: Policy) -> tuple:
 
 
 def _page_membership(
-    page: ParsedPage, policy: Policy, assigned: frozenset[str] | None,
+    page: ParsedPage, policy: Policy, assigned: frozenset[str] | None, *, content_hash: str | None = None,
+    proposed: bool = False,
 ) -> frozenset[str]:
-    return evaluate_subject(page.vault_root, markdown_subject(page), policy, assigned)
+    subject = markdown_subject(page)
+    if policy.sensitivity_scopes and page.vault_root is not None:
+        digest = content_hash or page.snapshot_hash
+        if digest is not None:
+            proof = sensitivity_proofs(page.vault_root, {page.rel_path: digest}).get(page.rel_path)
+            if proof is not None:
+                subject = replace(subject, sensitivity=proof.classes.effective)
+            elif proposed or (page.rel_path, digest) in (_ADMITTED_WRITES.get() or ()):
+                subject = replace(subject, sensitivity=_proposed_classes(page))
+    return evaluate_subject(page.vault_root, subject, policy, assigned)
+
+
+#: Each (path, sha256) of bytes that the running mutation's write boundary admitted for its caller.
+_ADMITTED_WRITES: ContextVar[set[tuple[str, str]] | None] = ContextVar("admitted_writes", default=None)
+
+
+@contextmanager
+def admitted_writes_scope() -> Iterator[None]:
+    """Remember, for one mutation and its answer, the bytes its write boundary admitted.
+
+    The answer is decided after the commit and before the store has proven the new pages' classes, so a
+    page whose stored bytes are bytes the boundary admitted reads the classes those bytes carry, as the
+    boundary did. A later request waits for the proof.
+    """
+    token = _ADMITTED_WRITES.set(set())
+    try:
+        yield
+    finally:
+        _ADMITTED_WRITES.reset(token)
+
+
+def admit_write(path: str, sha256: str) -> None:
+    """Record bytes the write boundary admitted, for the answer of the mutation that is running."""
+    if (admitted := _ADMITTED_WRITES.get()) is not None:
+        admitted.add((path, sha256))
+
+
+def _proposed_classes(page: ParsedPage) -> frozenset[str] | None:
+    """The classes that bytes not yet committed carry: their own, and their floor less their mask.
+
+    No proof exists for such bytes. Their fields hold every class they inherit from a page the writer may
+    read, because the carry-over step writes those into the floor; a binding to a page it may not read
+    already withholds the page being replaced, which the write boundary refuses before it gets here.
+    """
+    from .. import sensitivity_classes
+    from ..vault_store import sensitivity_legacy
+
+    local = sensitivity_legacy.local_fields(page.vault_root, page.frontmatter or {})
+    if local is None:
+        return None
+    return sensitivity_classes.effective(*local)
+
+
+def sensitivity_proofs(root: Path, hashes: Mapping[str, str]) -> dict[str, Current]:
+    """Prove class facts for a bounded batch in the caller's pinned store snapshot."""
+    from ..collection_store.connection import CollectionStoreError
+    from ..vault_store import page_sensitivity, read
+
+    try:
+        with read.snapshot(root) as view:
+            memo = view.memo.setdefault((__name__, "sensitivity"), {})
+            needed = ((path, digest) for path, digest in hashes.items() if (path, digest) not in memo)
+            while batch := dict(islice(needed, read.KEYS_PER_QUERY)):
+                found = page_sensitivity.for_representations(view.connection, batch)
+                memo.update({(path, digest): found.get(path) for path, digest in batch.items()})
+            return {path: proof for path, digest in hashes.items() if (proof := memo[path, digest]) is not None}
+    except (CollectionStoreError, OSError, sqlite3.Error) as error:
+        raise MembershipUnresolved("the store could not prove current sensitivity classes") from error
+
+
+def artifact_sensitivity_proof(
+    root: Path, path: str, *, artifact_copy: reserved_paths.GenericFileCopy | None = None,
+) -> Current:
+    """Read classes for the exact Evidence representation that proves the original's binding."""
+    from ..collection_store.connection import CollectionStoreError
+
+    try:
+        # The hash joins the Evidence read and the class read without opening a snapshot for the binary hash.
+        evidence, digest = companions.evidence_representation(root, path, artifact_copy=artifact_copy)
+        found = sensitivity_proofs(root, {evidence: digest}).get(evidence)
+    except (companions.CompanionClassificationError, CollectionStoreError, OSError,
+            ValueError, reserved_paths.ReservedPathLeafError) as error:
+        raise MembershipUnresolved("the original's Evidence page is unavailable") from error
+    if found is None:
+        raise MembershipUnresolved("the original's Evidence classes are unavailable")
+    return found
 
 
 def _evaluate_markdown_scopes(subject: MarkdownSubject, policy: Policy) -> frozenset[str]:
@@ -359,7 +488,7 @@ def _evaluate_markdown_scopes(subject: MarkdownSubject, policy: Policy) -> froze
             # Only identity selectors require valid identity; legacy IDs must
             # not block unrelated path or metadata membership.
             raise MembershipUnresolved("malformed governed identity leaves membership unresolved")
-        return evaluate_metadata_selectors(subject, policy)
+        return _metadata_selectors(subject, policy)
 
     matched: set[str] = set()
     for scope_id, scope in policy.scopes.items():
@@ -386,7 +515,7 @@ def evaluate_path_selectors(vault_root: Path, rel_path: str, policy: Policy) -> 
     """
     if policy.empty or not policy.scopes:
         return frozenset()
-    assigned = _registry_assignment(vault_root, rel_path, policy)
+    assigned, class_assignment = _split_assignment(_registry_assignment(vault_root, rel_path, policy), policy)
     matched = frozenset(
         {key for key, scope in policy.scopes.items()
          if not _path_ref_excludes(scope, rel_path) and _path_ref_matches(scope, rel_path)}
@@ -395,7 +524,7 @@ def evaluate_path_selectors(vault_root: Path, rel_path: str, policy: Policy) -> 
     return _complete(
         policy, matched, classified=_classified_by_registry(vault_root, rel_path, assigned, policy),
         directory=lambda: _is_directory(vault_root, rel_path),
-    )
+    ) | class_assignment
 
 
 def prospective_scopes(
@@ -467,6 +596,7 @@ def evaluate_path_only(
     """
     if policy.empty or not policy.scopes:
         return MembershipOutcome("classified", frozenset())
+    class_policy = bool(policy.sensitivity_scopes)
 
     dependency = None
     inherited = frozenset()
@@ -487,12 +617,16 @@ def evaluate_path_only(
     except ValueError as error:
         raise MembershipUnresolved("registry binding is unavailable") from error
 
+    assigned, class_assignment = _split_assignment(assigned, policy)
+    ordinary_inherited, class_inherited = _split_assignment(inherited, policy)
+    class_scopes = class_assignment | class_inherited
+
     def classified(scope_ids: set[str]) -> MembershipOutcome:
         return MembershipOutcome("classified", _complete(
-            policy, frozenset(scope_ids) | inherited,
+            policy, frozenset(scope_ids) | (ordinary_inherited or frozenset()),
             classified=_classified_by_registry(vault_root, rel_path, assigned, policy),
             directory=lambda: _is_directory(vault_root, rel_path),
-        ))
+        ) | class_scopes)
 
     matched: set[str] = set(assigned or ())
     undecided: list[tuple[str, Scope]] = []
@@ -527,6 +661,17 @@ def evaluate_path_only(
             undecided.append((scope_id, scope))
     if missing_metadata:
         return MembershipOutcome("unresolved", frozenset(matched), "metadata_required")
+    proof = None
+    # Registry storage (`assigned` is not None) holds vocabulary definitions, not content: it takes its
+    # scopes from its binding, and no class reaches it, so it needs no Evidence proof.
+    if class_policy and assigned is None:
+        if not resolve_bytes:
+            return MembershipOutcome("unresolved", frozenset(matched) | class_assignment, "class_proof_required")
+        try:
+            proof = artifact_sensitivity_proof(vault_root, rel_path, artifact_copy=artifact_copy)
+        except MembershipUnresolved:
+            return MembershipOutcome("unresolved", frozenset(matched) | class_assignment, "class_proof_required")
+        class_scopes |= _sensitivity_selectors(MetadataSubject(rel_path, sensitivity=proof.classes.effective), policy)
     if undecided:
         if assigned is not None and proposed_companion is None:
             try:
@@ -550,7 +695,7 @@ def evaluate_path_only(
             if assigned is not None and error.reason == "descriptor_missing":
                 return classified(matched)
             return MembershipOutcome("unresolved", frozenset(matched), error.reason)
-        memo_key = (policy.fingerprint, rel_path, companion.identities, companion.stored_originals, assigned)
+        memo_key = (policy.fingerprint, rel_path, companion.identities, companion.stored_originals, assigned, proof)
         cached = _PATH_MEMO.get(memo_key) if proposed_companion is None and dependency is None else None
         if cached is not None:
             _PATH_MEMO.move_to_end(memo_key)
@@ -861,6 +1006,10 @@ def evaluate(page: ParsedPage, policy: Policy) -> frozenset[str]:
     """Return the set of scope ids `page` belongs to under `policy`, memoized."""
     if policy.empty or not policy.scopes:
         return frozenset()
+    if policy.sensitivity_scopes:
+        if page.snapshot_hash is None:
+            raise MembershipUnresolved("the parsed page has no exact representation for sensitivity")
+        return evaluate_snapshot(page, policy, content_hash=page.snapshot_hash)
     edge = _edge_of(page)
     inherited = _inherited_page_scopes(page, edge, policy) if edge is not None else frozenset()
     if edge is not None and edge.kind == PART_EDGE:
@@ -918,7 +1067,7 @@ def cached_snapshot_membership(
     vault_root: Path, rel_path: str, policy: Policy, *, content_hash: str,
 ) -> frozenset[str] | None:
     """Reuse byte-bound membership, with current registry assignment, or miss."""
-    if policy.empty or not policy.scopes:
+    if policy.empty or not policy.scopes or policy.sensitivity_scopes:
         return None
     if document_containers.in_payload_tree(rel_path):
         return None  # Parent authority is mutable even when child bytes are unchanged.
@@ -928,7 +1077,7 @@ def cached_snapshot_membership(
 
 
 def evaluate_snapshot(
-    page: ParsedPage, policy: Policy, *, content_hash: str
+    page: ParsedPage, policy: Policy, *, content_hash: str, proposed: bool = False,
 ) -> frozenset[str]:
     """Evaluate membership for immutable bytes already held by the caller.
 
@@ -937,7 +1086,9 @@ def evaluate_snapshot(
     response must instead bind to the exact representation captured by its
     open file descriptor.  The content hash is that representation identity.
     A part or a scene frame also takes membership from its parent page, read
-    live, so neither is memoized under its own bytes.
+    live, so neither is memoized under its own bytes. `proposed` names bytes
+    no class proof can exist for, uncommitted or rendered by the store, so
+    their own fields give their classes.
     """
     if policy.empty or not policy.scopes:
         return frozenset()
@@ -947,10 +1098,14 @@ def evaluate_snapshot(
             return inherited
         return inherited | _page_membership(
             page, policy, _registry_assignment(page.vault_root, page.rel_path, policy),
+            content_hash=content_hash, proposed=proposed,
         )
     inherited = _container_membership(page, policy)
-    if inherited is not None:
-        return inherited | _page_membership(page, policy, _registry_assignment(page.vault_root, page.rel_path, policy))
+    if inherited is not None or policy.sensitivity_scopes:
+        return (inherited or frozenset()) | _page_membership(
+            page, policy, _registry_assignment(page.vault_root, page.rel_path, policy), content_hash=content_hash,
+            proposed=proposed,
+        )
     key = _snapshot_key(page.vault_root, page.rel_path, policy, content_hash)
     cached = _SNAPSHOT_MEMO.get(key)
     if cached is not None:

@@ -152,11 +152,15 @@ def locate(
     supplied: str,
     *,
     resolver: vault.WikilinkResolver,
+    visible: Callable[[str], bool] | None = None,
+    raise_ambiguous: bool = False,
 ) -> str | None:
     """The vault-relative Markdown path a reference names, or None when it names none.
 
     Path resolution only: it reads no page and asks no release filter, so a caller
-    that has already admitted the page pays no read.
+    that has already admitted the page pays no read. `visible` limits a bare name to
+    the pages it lets through. With `raise_ambiguous`, a name that more than one of
+    them answers to raises `vault.AmbiguousWikilinkError` instead of naming none.
     """
     target = _target(supplied)
     if not target:
@@ -172,14 +176,18 @@ def locate(
                 root,
                 resolver=resolver,
                 strict=True,
+                visible=visible,
             )
             if warning:
                 return None
             relative = canonical.split("#", 1)[0].removesuffix(".md") + ".md"
+    except vault.AmbiguousWikilinkError:
+        if raise_ambiguous:
+            raise
+        return None
     except (
         memory_refs.ReferenceError,
         vault.UnresolvedWikilinkError,
-        vault.AmbiguousWikilinkError,
         OSError,
         UnicodeError,
         ValueError,

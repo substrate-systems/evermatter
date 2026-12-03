@@ -362,7 +362,9 @@ def prove(
     except FrontmatterSpliceError as error:
         raise PointerWriteError(error.code, error.reason) from error
     pointers = page_fields.pointer_fields(vault_root)
-    admitted = {name for name in declared.fields if name in pointers}
+    # The floor is protocol-held, not a registry pointer; only classify declares it, to clear a class.
+    admitted = {name for name in declared.fields
+                if name in pointers or name == page_fields.INHERITED_SENSITIVITY_FIELD}
 
     def entry(yaml_text: str, spans: Mapping[str, tuple[int, int]], key: str) -> str | None:
         span = spans.get(key)

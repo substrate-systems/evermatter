@@ -102,6 +102,19 @@ def test_keys_with_refuses_a_behaviour_the_schema_does_not_declare(tmp_path: Pat
         _registry(tmp_path).keys_with("settle")
 
 
+def test_sensitivity_inheritance_follows_the_relation_and_extension_parent(tmp_path: Path) -> None:
+    registry = _registry(tmp_path, """\
+schema_version: 1
+extensions:
+  x.uses_source: {parent: cites, description: Uses a source}
+""")
+
+    assert registry.keys_with("inherits_sensitivity") == {
+        "derived_from", "evidenced_by", "cites", "refines", "duplicates", "supersedes", "recaps",
+        "x.uses_source",
+    }
+
+
 def test_has_reads_a_behaviour_and_refuses_one_the_schema_does_not_declare(
     tmp_path: Path,
 ) -> None:
@@ -132,7 +145,7 @@ def test_a_reader_that_holds_a_label_or_a_stored_set_refuses_a_misspelt_behaviou
         relation_registry.has_behaviour(stored, "settle")
 
 
-def test_the_pack_binds_seven_frontmatter_fields_and_each_bound_relation_accepts_the_origin() -> (
+def test_the_pack_binds_eight_frontmatter_fields_and_each_bound_relation_accepts_the_origin() -> (
     None
 ):
     core = relation_registry.core_registry()
@@ -145,6 +158,7 @@ def test_the_pack_binds_seven_frontmatter_fields_and_each_bound_relation_accepts
         "supersedes": ("supersedes", "forward"),
         "superseded_by": ("supersedes", "reverse"),
         "related": ("links_to", "forward"),
+        "recap_of": ("recaps", "forward"),
     }
     assert core.frontmatter_relation("superseded_by") == ("supersedes", "reverse")
     assert core.frontmatter_relation("title") is None
@@ -161,7 +175,9 @@ def test_the_registry_schema_read_shows_a_core_entrys_behaviours_and_bindings(
 ) -> None:
     entries = vocabulary_registry.load(relation_registry.SPEC, tmp_path).entries
 
-    assert entries["supersedes"].attributes["behaviours"] == ["corrects", "replaces"]
+    assert entries["supersedes"].attributes["behaviours"] == [
+        "corrects", "inherits_sensitivity", "replaces",
+    ]
     assert entries["supersedes"].attributes["frontmatter_fields"] == {
         "supersedes": "forward",
         "superseded_by": "reverse",
@@ -257,11 +273,17 @@ def test_a_saved_overlay_that_carries_the_field_loads_with_a_warning_and_inherit
 # --------------------------------------------------------------------------- #
 
 
+def _add_undeclared_behaviour(text: str) -> str:
+    pack = yaml.safe_load(text)
+    pack["relations"]["duplicates"]["behaviours"].append("gathers")
+    return yaml.safe_dump(pack, sort_keys=False)
+
+
 @pytest.mark.parametrize(
     ("edit", "message"),
     [
         (
-            lambda text: text.replace("behaviours: [lifts]}", "behaviours: [lifts, gathers]}", 1),
+            _add_undeclared_behaviour,
             r"'duplicates' behaviours: \['gathers'\] are not declared",
         ),
         (
@@ -302,3 +324,28 @@ def test_a_malformed_pack_fails_the_build_naming_the_relation_and_the_field(
 
     with pytest.raises(RuntimeError, match=message):
         relation_registry.core_registry()
+
+
+def test_only_the_owner_changes_which_relations_pass_classes_on_under_a_class_policy(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from exomem.governance import egress, policy, raw_protection
+    from exomem.vocabulary import registry, registry_spec
+
+    spec = registry_spec("relations")
+    inheriting = "schema_version: 1\nextensions:\n  x.uses_source: {parent: cites, description: Uses a source}\n"
+    plain = "schema_version: 1\nextensions:\n  x.mentions: {parent: links_to, description: Mentions}\n"
+    monkeypatch.setattr(policy, "load", lambda _root: SimpleNamespace(sensitivity_scopes=("scope",)))
+    monkeypatch.setattr(raw_protection, "is_owner", lambda _who: False)
+    with pytest.raises(registry.RegistryError, match="SENSITIVITY_CLAIM_RULE_OWNER_ONLY"):
+        registry._refuse_claim_rule_change(tmp_path, spec, None, inheriting)
+    registry._refuse_claim_rule_change(tmp_path, spec, None, plain)
+    monkeypatch.setattr(raw_protection, "is_owner", lambda _who: True)
+    # A fenced owner connector is restricted, so it cannot widen what passes classes on either.
+    monkeypatch.setattr(egress, "caller_restricted", lambda _root, principal: True)
+    with pytest.raises(registry.RegistryError, match="SENSITIVITY_CLAIM_RULE_OWNER_ONLY"):
+        registry._refuse_claim_rule_change(tmp_path, spec, None, inheriting)
+    monkeypatch.setattr(egress, "caller_restricted", lambda _root, principal: False)
+    registry._refuse_claim_rule_change(tmp_path, spec, None, inheriting)

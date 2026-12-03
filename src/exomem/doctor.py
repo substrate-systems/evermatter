@@ -1144,6 +1144,51 @@ def _check_collection_store(vault_root: Path | None) -> DoctorCheck | None:
     return _check("collection_store", "pass", f"This vault has store collections. {connection.UNSUPPORTED_WRITERS}")
 
 
+def _check_sensitivity_lineage(vault_root: Path | None) -> DoctorCheck | None:
+    """List what a class policy cannot honour or will withhold (propagate-sensitivity-through-derivation).
+
+    A class on a page outside the graph reaches no page that cites it. A page whose legacy claim awaits the
+    owner, or whose input is unknown, is withheld from class-policy readers. A rewritten page whose proof was
+    not carried and has no pending work stays withheld until it is derived again.
+    """
+    if vault_root is None or not vault_root.is_dir():
+        return None
+    from . import epistemic_graph, page_fields, sensitivity_classes
+    from .vault_store import mode, page_sensitivity, read
+
+    try:
+        if not mode.store_mode_active(vault_root):
+            return None
+        with read.snapshot(vault_root) as view:
+            if view.connection.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?", (page_sensitivity.TABLE,),
+            ).fetchone() is None:
+                return None
+            found = page_sensitivity.report(
+                view.connection, own_field=sensitivity_classes.FIELD,
+                floor_field=page_fields.INHERITED_SENSITIVITY_FIELD, is_graph_page=epistemic_graph._is_graph_page,
+            )
+    except (OSError, RuntimeError, sqlite3.Error) as error:
+        return _check("sensitivity_lineage", "warn", f"Sensitivity lineage could not be read: {error}")
+    counts = found.counts
+    if not any(counts.values()):
+        return _check("sensitivity_lineage", "pass", "Every classified page is in the graph and every page's classes are proven.")
+    parts = []
+    if counts["untracked"]:
+        parts.append(f"{counts['untracked']} classified page(s) outside the graph, whose classes reach no page that cites them")
+    if counts["unresolved"]:
+        parts.append(f"{counts['unresolved']} page(s) whose classes are unknown, withheld from class-policy readers")
+    if counts["stale"]:
+        parts.append(f"{counts['stale']} rewritten page(s) waiting to have their classes derived again")
+    return _check(
+        "sensitivity_lineage", "warn", "; ".join(parts) + ".",
+        "Move a classified page into an indexed Knowledge Base folder or clear its class; verify or drop an unresolved "
+        "page's legacy citations; edit or re-save a page that waits, so its classes are derived again.",
+        details={**counts, "untracked_paths": list(found.untracked), "unresolved_paths": list(found.unresolved),
+                 "stale_paths": list(found.stale)},
+    )
+
+
 def _check_vault_store_records(vault_root: Path | None) -> DoctorCheck | None:
     """Report the records that say whether this vault is in store mode (OpenSpec D8).
 
@@ -4498,6 +4543,9 @@ def _doctor_report(vault_root, vault_check, *, profile, probe, replica_urls):
     vault_store_records = _check_vault_store_records(vault_root)
     if vault_store_records is not None:
         checks.append(vault_store_records)
+    sensitivity_lineage = _check_sensitivity_lineage(vault_root)
+    if sensitivity_lineage is not None:
+        checks.append(sensitivity_lineage)
     runtime_processes = _check_runtime_processes()
     if runtime_processes is not None:
         checks.append(runtime_processes)

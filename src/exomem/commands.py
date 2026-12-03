@@ -4718,6 +4718,10 @@ def op_provenance_report(
         {findings: [{path, line_number, row_text, tags}], summary:
          {key: count}}. line_number is body-relative (frontmatter excluded).
     """
+    # The summary counts every finding before any filter runs, so only the owner may receive it.
+    refusal = egress_module.owner_only_aggregate(vault_root)
+    if refusal is not None:
+        return refusal
     findings = provenance_module.scan_provenance(
         vault_root, tag=tag, key=key, value=value, path=path
     )
@@ -6844,6 +6848,10 @@ def op_list_trash(vault_root: Path, date: str | None = None) -> dict:
              trashed_at, kind, file_count, ...}], count,
              orphan_sidecars, orphan_files}.
     """
+    # Its counts and orphan lists cover pages no filter can name, so only the owner may receive them.
+    refusal = egress_module.owner_only_aggregate(vault_root)
+    if refusal is not None:
+        return refusal
     result = list_trash_module.list_trash(vault_root, date=date)
     return result.as_dict()
 
@@ -9195,6 +9203,11 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
         # Before the links are shown by title: the block reads the stored path-form links of a skill's steps.
         result = _with_skill_block(vault_root, result, purpose=options.get("purpose"))
     frontmatter = result.get("frontmatter")
+    if isinstance(frontmatter, Mapping) and "body" in result and isinstance(result.get("path"), str):
+        from .governance import sensitivity_writes
+
+        if sensitivity_writes.holds_classes(vault_root, result["path"], dict(frontmatter), result.get("content_hash")):
+            result["sources_prompt"] = sensitivity_writes.SOURCES_PROMPT
     if (
         isinstance(frontmatter, Mapping)
         and frontmatter.get("processing_state") == "completed"
@@ -11260,9 +11273,16 @@ def _process_media(
         selected = _selected_media_paths(vault_root, path=None, paths=[path]) if path is not None else None
         if selected is not None:
             from . import deferred_index
+            from .vault_store import read as store_read
 
             row = media_jobs.tool_status(vault_root, path=selected[0][1])
             row["index_refresh"] = deferred_index.exact_full_status(vault_root, row["sidecar_path"])
+            # Terminal governance withholds the row of a page that the caller may not see, so for a
+            # restricted caller a path that no page or file holds gets no row either.
+            if egress_module.caller_restricted(vault_root) and not any(
+                store_read.holds_file(vault_root, held) for held in (selected[0][1], row["sidecar_path"])
+            ):
+                return {"operation": operation, "results": []}
             # All exact-path facts stay in the row that terminal governance can withhold.
             return {"operation": operation, "results": [row]}
         return {
@@ -11925,6 +11945,10 @@ def op_review_memory(
     if mode == "relation-queue":
         return relation_queue_module.build_queue(vault_root, limit_pages=limit)
     if mode == "adoption":
+        # The queue's totals are built before the terminal filter, so only the owner may receive them.
+        refusal = egress_module.owner_only_aggregate(vault_root)
+        if refusal is not None:
+            return refusal
         adoption_run_id: str | None = None
         if ref and (run := context_refs.parse_ref(ref, context_refs.ADOPTION_RUN)) is not None:
             adoption_run_id = run.rsplit("/", 1)[-1] or None
@@ -15570,14 +15594,17 @@ def op_classify_page(
     revert_record: str | None = None,
     expected_hash: str | None = None,
     validate_only: bool = False,
+    inherited_sensitivity: list[str] | None = None,
+    sensitivity_mask: list[str] | None = None,
 ) -> dict:
     """Record which sensitivity classes a page holds, without changing any other byte.
 
-    The page keeps its body, its path and every other frontmatter line; only its `sensitivity`
-    field changes, through the governed pointer write. Pass `sensitivity` with registered class
-    keys, or `[]` to clear them, or `revert_record` with the `pointer_write` id of an earlier
-    classification to return the page to its earlier bytes. `reason` is required and recorded.
-    With `validate_only` nothing is written.
+    The page keeps its body, its path and every other frontmatter line; only one classify field
+    changes, through the governed pointer write. Pass `sensitivity` with registered class keys, or
+    `[]` to clear them; `inherited_sensitivity` with the floor classes to keep (owner only);
+    `sensitivity_mask` with the inherited classes to exclude on this page (owner only, `[]` clears);
+    or `revert_record` with the `pointer_write` id of an earlier classification to return the page
+    to its earlier bytes. `reason` is required and recorded. With `validate_only` nothing is written.
     """
     from . import classify_page
 
@@ -15586,6 +15613,7 @@ def op_classify_page(
     try:
         return classify_page.classify(
             vault_root, path=path, sensitivity=sensitivity, reason=reason,
+            inherited_sensitivity=inherited_sensitivity, sensitivity_mask=sensitivity_mask,
             revert_record=revert_record, expected_hash=expected_hash, validate_only=validate_only,
         )
     except classify_page.ClassifyError as error:
@@ -15633,6 +15661,8 @@ def op_manage_memory_file(
     sensitivity: list[str] | None = None,
     revert_record: str | None = None,
     expected_hash: str | None = None,
+    inherited_sensitivity: list[str] | None = None,
+    sensitivity_mask: list[str] | None = None,
 ) -> dict:
     """Manage files when typed tools do not fit.
 
@@ -15650,6 +15680,10 @@ def op_manage_memory_file(
         reason: Required for reclassify, revert-reclassification and classify.
         sensitivity: classify only: the sensitivity classes the page holds, as registered keys;
             an empty list clears them. The page keeps every other byte and never moves.
+        inherited_sensitivity: classify only, owner only, instead of `sensitivity`: the floor
+            classes to keep; classify can only remove floor classes.
+        sensitivity_mask: classify only, instead of `sensitivity`: inherited classes to exclude
+            on this page. Adding one needs the owner and a class the page holds; `[]` clears.
         revert_record: classify only, instead of `sensitivity`: the `pointer_write` id of an
             earlier classification of this page, which returns the page to its earlier bytes.
         expected_hash: classify only: the page's content hash, to refuse a stale write.
@@ -15782,6 +15816,7 @@ def op_manage_memory_file(
     if operation == "classify":
         return op_classify_page(
             vault_root, path=path, sensitivity=sensitivity, reason=reason,
+            inherited_sensitivity=inherited_sensitivity, sensitivity_mask=sensitivity_mask,
             revert_record=revert_record, expected_hash=expected_hash, validate_only=validate_only,
         )
     if operation == "trash-list":
@@ -15865,6 +15900,7 @@ def op_record_memory(
     new_collection: dict[str, Any] | None = None,
     new_fields: list[str] | None = None,
     natural_key: dict[str, Any] | None = None,
+    sources: list[str] | None = None,
     effective_at: str | None = None,
     corrects: str | None = None,
     timeline: dict[str, Any] | None = None,
@@ -15893,6 +15929,7 @@ def op_record_memory(
         rows: bulk_upsert: 1-50 {item, body?, source?}; one guarded commit.
             Outcomes: inserted/updated/unchanged/rejected.
         source: bulk_upsert preserved Source/Evidence path; required once for the batch or on each row.
+        sources: append or update: the pages whose content this row version uses; the row keeps their classes.
         on_reject: bulk_upsert: abort writes nothing; skip commits the rest.
         query: v1 query object; grammar via describe.
         item_id: Update or retract: the row `id` a query returned; stands for item_key and both guards, read under the writer lease. History: names the row at any version.
@@ -15950,6 +15987,7 @@ def op_record_memory(
         new_collection=new_collection,
         new_fields=new_fields,
         natural_key=natural_key,
+        sources=sources,
         effective_at=effective_at,
         corrects=corrects,
         timeline=timeline,

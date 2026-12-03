@@ -414,3 +414,6 @@ def test_a_file_collection_refuses_a_class_floor_and_keeps_the_classes_a_row_nam
     assert edited["error"]["code"] == sensitivity_classes.UNKNOWN_CODE, edited
     [row] = (vault / "Knowledge Base/Records/Clinic/Entries").glob("*.md")
     assert _page(vault, row.relative_to(vault).as_posix())[0]["sensitivity"] == ["financial"]
+    sourced = agent("add_record", {"collection": "Clinic visits", "item": {"visit": "Lab"}, "why": "Log a lab",
+                                   "sources": ["Knowledge Base/Sources/Lab.md"]})
+    assert sourced["error"]["code"] == "ROW_SOURCES_NEED_STORE", sourced

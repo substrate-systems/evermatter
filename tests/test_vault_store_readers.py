@@ -1100,16 +1100,19 @@ def test_a_spelling_that_two_pages_share_once_case_is_folded_is_released_only_wh
 ):
     """The terminal filter decided a case-folded spelling against one matching page, the first in
     the directory's order on disk and in name order in the store. With `secret/Ledger.md` withheld
-    and `Secret/Ledger.md` released, the store released the entry that file mode withheld."""
+    and `Secret/Ledger.md` released, the store released the entry that file mode withheld.
+    Path selectors ignore case, so a tag withholds one page of each pair."""
     notes = "Knowledge Base/Notes"
     # The first pair is created withheld first, the second released first; each pair withholds
     # the other letter case, so no listing order can pick the released page for both.
     created = ("secret", "Secret", "vault", "Vault")
-    page = b"---\ntitle: Ledger\ntype: note\n---\n# Ledger\n\nFigures.\n"
+    withheld = {"secret", "Vault"}
     for folder in created:
+        tags = "tags: [secret]\n" if folder in withheld else ""
+        page = f"---\ntitle: Ledger\ntype: note\n{tags}---\n# Ledger\n\nFigures.\n".encode()
         (vault / notes / folder).mkdir(parents=True, exist_ok=True)
         (vault / notes / folder / "Ledger.md").write_bytes(page)
-    restrict_external(vault, f'paths: ["{notes}/secret/**", "{notes}/Vault/**"]')
+    restrict_external(vault, 'tags: ["secret"]')
     if store:
         build_indexes(vault)
         assert migrate_apply(vault) == 0

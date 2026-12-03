@@ -24,6 +24,7 @@ from exomem import (
     writer_lease,
 )
 from exomem import server as server_module
+from exomem.governance import sensitivity_writes
 from exomem.vault import parse_frontmatter
 from exomem.vocabulary import registry
 
@@ -198,11 +199,143 @@ def test_a_revert_record_of_another_operation_is_not_a_classify_revert(vault: Pa
     assert pointer_write.load_record(vault, other.pointer_write)["page"] == SOURCE
 
 
-def test_the_page_field_registry_declares_sensitivity_as_a_classify_owned_list() -> None:
+def _with_floor(vault: Path, *classes: str) -> Path:
+    path = vault / SOURCE
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "ingested_into: []\n", f"ingested_into: []\ninherited_sensitivity: [{', '.join(classes)}]\n",
+    ), encoding="utf-8")
+    return path
+
+
+@pytest.mark.usefixtures("owner_scope")
+def test_the_owner_clears_a_floor_class_and_a_revert_restores_it(vault: Path) -> None:
+    """A floor that only grows, so a class that reached a page by mistake can never leave it."""
+    path = _with_floor(vault, "health", "identity")
+    before = path.read_bytes()
+
+    cleared = classify_page.classify(vault, path=SOURCE, inherited_sensitivity=["identity"], reason="not health")
+
+    assert cleared["inherited_sensitivity"] == ["identity"] and cleared["previous_classes"] == ["health", "identity"]
+    assert parse_frontmatter(path.read_text(encoding="utf-8"))[0]["inherited_sensitivity"] == ["identity"]
+    classify_page.classify(vault, path=SOURCE, reason="the clear was wrong", revert_record=cleared["pointer_write"])
+    assert path.read_bytes() == before
+
+
+@pytest.mark.usefixtures("owner_scope")
+def test_classify_cannot_add_a_floor_class(vault: Path) -> None:
+    """A floor raised by hand, which no derivation explains and no carry-over would ever clear."""
+    path = _with_floor(vault, "identity")
+    before = path.read_bytes()
+
+    with pytest.raises(classify_page.ClassifyError) as refused:
+        classify_page.classify(vault, path=SOURCE, inherited_sensitivity=["identity", "health"], reason="guess")
+
+    assert refused.value.code == "SENSITIVITY_FLOOR_GROWS_BY_CARRY_OVER"
+    assert path.read_bytes() == before
+
+
+def test_only_the_owner_clears_a_floor_or_masks_a_class(vault: Path) -> None:
+    """A writer that is not the unrestricted owner widening a page by shrinking its floor or masking."""
+    path = _with_floor(vault, "health")
+    before = path.read_bytes()
+
+    for arguments in ({"inherited_sensitivity": []}, {"sensitivity_mask": ["health"]}):
+        with pytest.raises(classify_page.ClassifyError) as refused:
+            classify_page.classify(vault, path=SOURCE, reason="widen", **arguments)
+        assert refused.value.code == "SENSITIVITY_OWNER_REQUIRED", arguments
+    assert path.read_bytes() == before
+
+
+@pytest.mark.usefixtures("owner_scope")
+def test_a_mask_names_only_a_class_the_page_holds_and_its_clear_reverts_only_for_the_owner(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A mask set in advance, which would silently exempt a class that arrives later; or a revert
+    that restores a mask on behalf of a writer who could not set it."""
+    path = _with_floor(vault, "health")
+    before = path.read_bytes()
+
+    with pytest.raises(classify_page.ClassifyError) as refused:
+        classify_page.classify(vault, path=SOURCE, sensitivity_mask=["identity"], reason="in advance")
+    assert refused.value.code == "SENSITIVITY_MASK_NOT_HELD"
+    assert path.read_bytes() == before
+
+    masked = classify_page.classify(vault, path=SOURCE, sensitivity_mask=["health"], reason="a recipe, not health")
+    assert masked["sensitivity_mask"] == ["health"]
+    cleared = classify_page.classify(vault, path=SOURCE, sensitivity_mask=[], reason="health after all")
+    assert cleared["sensitivity_mask"] == []
+
+    monkeypatch.setattr(sensitivity_writes, "unrestricted_owner", lambda _root: False)
+    with pytest.raises(classify_page.ClassifyError) as refused:
+        classify_page.classify(vault, path=SOURCE, reason="restore", revert_record=cleared["pointer_write"])
+    assert refused.value.code == "SENSITIVITY_OWNER_REQUIRED"
+
+
+@pytest.mark.usefixtures("owner_scope")
+def test_under_a_class_policy_only_the_owner_removes_an_own_class(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A permitted writer declassifying a page that a class policy restricts."""
+    from test_governance_egress import SCOPE_ID
+
+    from exomem.governance import policy
+
+    classify_page.classify(vault, path=SOURCE, sensitivity=["health"], reason="a lab result")
+    rule = f"governance_version: 1\nid: {SCOPE_ID}\nsensitivity: [health]\n"
+    compiled = policy.compile_documents({"scopes/health.yaml": rule.encode()})
+    monkeypatch.setattr(policy, "load", lambda _root: compiled)
+    # A writer who can see the page but is not the unrestricted owner.
+    monkeypatch.setattr(sensitivity_writes, "unrestricted_owner", lambda _root: False)
+    before = (vault / SOURCE).read_bytes()
+
+    with pytest.raises(classify_page.ClassifyError) as refused:
+        classify_page.classify(vault, path=SOURCE, sensitivity=[], reason="not sensitive")
+
+    assert refused.value.code == "SENSITIVITY_OWNER_REQUIRED"
+    assert (vault / SOURCE).read_bytes() == before
+
+
+@pytest.mark.usefixtures("owner_scope")
+def test_a_read_that_releases_a_classified_page_asks_the_next_write_to_name_it(vault: Path) -> None:
+    """A read that gives no cue, so an agent that writes from the page leaves it out of `sources`
+    and the new page drops its classes."""
+    plain = commands.op_read_memory(vault, path=SOURCE)
+    classify_page.classify(vault, path=SOURCE, sensitivity=["health"], reason="a lab result")
+    classified = commands.op_read_memory(vault, path=SOURCE)
+
+    assert "sources_prompt" not in plain
+    assert classified["sources_prompt"] == sensitivity_writes.SOURCES_PROMPT
+    assert "health" not in classified["sources_prompt"]
+
+
+@pytest.mark.usefixtures("owner_scope")
+def test_a_page_outside_the_graph_takes_no_new_class_and_keeps_the_one_it_has(vault: Path) -> None:
+    """A class on a page no dependent can inherit from, which reads as protected lineage that does not exist;
+    or a refusal that stops every later edit of a page that was classified before the rule."""
+    from exomem import vault as vault_module
+
+    archived = vault / "Knowledge Base/_archive/Old visit.md"
+    archived.parent.mkdir(parents=True, exist_ok=True)
+    plain = "---\ntype: note\n---\n# Old visit\n"
+    archived.write_text(plain, encoding="utf-8")
+
+    with pytest.raises(ValueError, match=sensitivity_writes.UNTRACKED):
+        vault_module.batch_atomic_write(
+            [vault_module.PlannedWrite(archived, plain.replace("type: note\n", "type: note\nsensitivity: [health]\n"))],
+            vault_root=vault,
+        )
+    assert archived.read_text(encoding="utf-8") == plain
+
+    legacy = plain.replace("type: note\n", "type: note\nsensitivity: [health]\n")
+    archived.write_text(legacy, encoding="utf-8")
+    vault_module.batch_atomic_write([vault_module.PlannedWrite(archived, legacy + "\nA note.\n")], vault_root=vault)
+    assert archived.read_text(encoding="utf-8").endswith("A note.\n")
+
+
+@pytest.mark.parametrize("field", ["sensitivity", "sensitivity_mask"])
+def test_sensitivity_pointer_fields_are_classify_owned_lists(field: str) -> None:
     """A pack entry whose writer or shape drifts, which would let a plain write change the
     field or store one class as a string."""
-    assert page_fields.writers(None)["sensitivity"] == page_fields.WRITER_CLASSIFY
-    assert "sensitivity" in page_fields.list_fields(None)
+    assert page_fields.writers(None)[field] == page_fields.WRITER_CLASSIFY
+    assert field in page_fields.list_fields(None)
 
 
 @pytest.mark.usefixtures("owner_scope")

@@ -1130,6 +1130,308 @@ def test_the_rows_that_governed_commands_commit_equal_a_cold_derivation_from_the
     assert comparison.differences == ()
 
 
+def test_under_a_class_policy_a_plain_edit_cannot_drop_an_own_class_without_the_owner(served, writer, monkeypatch):  # noqa: F811
+    """A permitted writer declassifying a stored page through an ordinary edit instead of classify."""
+    from test_governance_egress import SCOPE_ID
+
+    from exomem.governance import policy, sensitivity_writes
+
+    classified = "---\ntype: note\nsensitivity: [health]\n---\n# Gamma\n\nA lab result.\n"
+    vault_module.batch_atomic_write([planned(served, GAMMA, classified)], vault_root=served, post_commit_fanout=False)
+    rule = f"governance_version: 1\nid: {SCOPE_ID}\nsensitivity: [health]\n"
+    compiled = policy.compile_documents({"scopes/health.yaml": rule.encode()})
+    monkeypatch.setattr(policy, "load", lambda _root: compiled)
+    # A writer who may edit the page but is not the unrestricted owner.
+    monkeypatch.setattr(sensitivity_writes, "unrestricted_owner", lambda _root: False)
+
+    with pytest.raises(ValueError, match="SENSITIVITY_OWNER_REQUIRED"):
+        vault_module.batch_atomic_write(
+            [planned(served, GAMMA, classified.replace("sensitivity: [health]\n", ""))],
+            vault_root=served, post_commit_fanout=False,
+        )
+    assert store_rows(served, "SELECT body FROM store_pages WHERE path = ?", GAMMA) == [(classified.encode(),)]
+
+    kept = classified.replace("A lab result.", "A later lab result.")
+    vault_module.batch_atomic_write([planned(served, GAMMA, kept)], vault_root=served, post_commit_fanout=False)
+    assert store_rows(served, "SELECT body FROM store_pages WHERE path = ?", GAMMA) == [(kept.encode(),)]
+
+
+def test_a_record_names_its_sources_through_the_command_and_keeps_their_class(served, writer):  # noqa: F811
+    """A `sources` argument that the tool layer accepts and then drops, so the row never inherits a class."""
+    from test_collection_store_writer import CID, manifest_path, manifest_text
+
+    from exomem.governance.principal import library_scope
+
+    cid = "3f9e1d2c-7b6a-4e5d-8c4b-2a1f0e9d8c7b"
+    source = "Knowledge Base/Sources/Lab.md"
+    raw = "---\ntype: source\nexomem_id: 0c3a6e8f-1b2d-4c5e-9f7a-6b8c0d2e4f61\nsensitivity: [health]\n---\n# Lab\n"
+    with library_scope():
+        vault_module.batch_atomic_write([planned(served, source, raw)], vault_root=served, post_commit_fanout=False)
+        writer.create_collection(manifest_path().replace("/Work/", "/Labs/"),
+                                 manifest_text().replace("Work", "Labs").replace(CID, cid),
+                                 why="create records", scaffold=False)
+        added = commands.op_record_memory(served, action="append", collection=cid, item={"title": "Panel"},
+                                          why="log the panel", sources=[source])
+
+    assert added["outcome"] == "committed", added
+    assert store_rows(served, "SELECT classes FROM row_sensitivity_floor") == [('["health"]',)]
+
+
+def test_a_note_citing_a_classified_source_carries_and_then_inherits_its_classes(served, writer):  # noqa: F811
+    """The batch path adds a cited Source's classes to the note's floor and binds the citation, so a later
+    class on the Source reaches the note without rewriting it."""
+    from exomem.governance.principal import library_scope
+    from exomem.vault_store import page_lifetimes, page_sensitivity
+
+    source, note_path = "Knowledge Base/Sources/Lab.md", "Knowledge Base/Notes/Lab summary.md"
+    with library_scope():
+        vault_module.batch_atomic_write(
+            [planned(served, source, "---\ntype: source\nsensitivity: [health]\n---\n# Lab\n")],
+            vault_root=served, post_commit_fanout=False)
+        derivation.drain(served, writer)
+        vault_module.batch_atomic_write(
+            [planned(served, note_path, "---\ntype: note\nsources: ['[[Lab]]']\n---\n# Lab summary\n")],
+            vault_root=served, post_commit_fanout=False)
+        derivation.drain(served, writer)
+
+    def stored_note():
+        with read.request_snapshot(served), read.snapshot(served) as view:
+            body = view.page(note_path).body.decode()
+            identity = page_lifetimes.by_path(view.connection, [note_path])[note_path].identity
+            proof = page_sensitivity.current(view.connection, [(note_path, identity)]).get((note_path, identity))
+        return body, None if proof is None else proof.classes.effective
+
+    body, effective = stored_note()
+    assert "inherited_sensitivity: [health]" in body or "inherited_sensitivity:\n- health" in body, body
+    assert effective == frozenset({"health"})
+
+    from exomem.vault_store import lineage_carry
+
+    with library_scope():
+        # A raise that outruns the staging budget answers with the retry error; a caller retries after the
+        # store thread drains, and the retry resumes the sealed preparation.
+        for _ in range(50):
+            try:
+                classified = commands.op_classify_page(served, path=source, sensitivity=["health", "financial"],
+                                                       reason="add the billing class")
+                break
+            except lineage_carry.LineagePending:
+                derivation.drain(served, writer)
+        else:
+            raise AssertionError("the class raise never sealed its lineage preparation")
+        assert classified.get("outcome", "committed") != "refused", classified
+        derivation.drain(served, writer)
+    after, effective = stored_note()
+    assert after == body
+    assert effective == frozenset({"health", "financial"})
+
+    # Deleting the Source does not declassify what was derived from it.
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "remove the source",
+                                           deletes=(write.PageDelete(source),)))
+    edited = body.replace("type: note\n", "type: note\nsensitivity: [identity]\n", 1)
+    with library_scope():
+        derivation.drain(served, writer)
+        # The note derives again with the Source gone; it keeps what the Source held when it left.
+        vault_module.batch_atomic_write([planned(served, note_path, edited)], vault_root=served,
+                                        post_commit_fanout=False)
+        derivation.drain(served, writer)
+    assert stored_note()[1] == frozenset({"health", "financial", "identity"})
+
+
+def test_a_rename_that_repairs_its_citers_links_keeps_them_bound(served, writer):  # noqa: F811
+    """The link repair re-keys the binding instead of dropping it, so a later class still reaches the citer."""
+    from exomem.governance.principal import library_scope
+    from exomem.vault_store import page_lifetimes, page_sensitivity
+
+    cited, renamed = "Knowledge Base/Notes/Assay.md", "Knowledge Base/Notes/Assay results.md"
+    citer = "Knowledge Base/Notes/Assay summary.md"
+    with library_scope():
+        vault_module.batch_atomic_write(
+            [planned(served, cited, "---\ntype: note\nsensitivity: [health]\n---\n# Assay\n")],
+            vault_root=served, post_commit_fanout=False)
+        derivation.drain(served, writer)
+        vault_module.batch_atomic_write(
+            [planned(served, citer, "---\ntype: note\nsources: ['[[Assay]]']\n---\n# Assay summary\n")],
+            vault_root=served, post_commit_fanout=False)
+        derivation.drain(served, writer)
+        moved = commands.op_move_file(served, cited, renamed)
+        assert moved.get("outcome", "committed") != "refused", moved
+        derivation.drain(served, writer)
+
+    def citer_state():
+        with read.request_snapshot(served), read.snapshot(served) as view:
+            body = view.page(citer).body.decode()
+            identity = page_lifetimes.by_path(view.connection, [citer])[citer].identity
+            proof = page_sensitivity.current(view.connection, [(citer, identity)]).get((citer, identity))
+        return body, None if proof is None else proof.classes.effective
+
+    body, effective = citer_state()
+    assert "[[Assay results]]" in body and effective == frozenset({"health"}), body
+    with library_scope():
+        classified = commands.op_classify_page(served, path=renamed, sensitivity=["health", "financial"],
+                                               reason="add the billing class")
+        assert classified.get("outcome", "committed") != "refused", classified
+        derivation.drain(served, writer)
+    assert citer_state()[1] == frozenset({"health", "financial"})
+
+
+def test_a_class_on_a_page_the_graph_does_not_index_is_refused(served, writer):  # noqa: F811
+    """No dependent could inherit it, so the write says where to save the page instead."""
+    import pytest
+
+    from exomem.governance.principal import library_scope
+
+    outside = "Knowledge Base/_trash/Loose.md"
+    with library_scope(), pytest.raises(Exception, match="SENSITIVITY_PAGE_UNTRACKED"):
+        vault_module.batch_atomic_write(
+            [planned(served, outside, "---\ntype: note\nsensitivity: [health]\n---\n# Loose\n")],
+            vault_root=served, post_commit_fanout=False)
+    with read.request_snapshot(served), read.snapshot(served) as view:
+        assert view.page(outside) is None
+
+    # A page classified before the rule, as an older writer left it: the release check names it.
+    from exomem import doctor
+
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "older writer", lineage_planned=True, puts=(
+        write.PagePut(outside, b"---\ntype: note\nsensitivity: [health]\n---\n# Loose\n"),)))
+    check = doctor._check_sensitivity_lineage(served)
+    assert check.status == "warn" and check.details["untracked_paths"] == [outside], check
+
+
+def test_a_source_recovered_from_the_trash_passes_its_live_classes_on_again(served, writer):  # noqa: F811
+    """While trashed, the Source's tombstone keeps its classes on the note; once back, the live page does."""
+    from exomem.governance.principal import library_scope
+    from exomem.vault_store import page_lifetimes, page_sensitivity
+
+    source, trashed = "Knowledge Base/Sources/Panel.md", "Knowledge Base/_trash/Panel.md"
+    note_path = "Knowledge Base/Notes/Panel summary.md"
+    with library_scope():
+        vault_module.batch_atomic_write(
+            [planned(served, source, "---\ntype: source\nsensitivity: [health]\n---\n# Panel\n")],
+            vault_root=served, post_commit_fanout=False)
+        derivation.drain(served, writer)
+        vault_module.batch_atomic_write(
+            [planned(served, note_path, "---\ntype: note\nsources: ['[[Panel]]']\n---\n# Panel summary\n")],
+            vault_root=served, post_commit_fanout=False)
+        derivation.drain(served, writer)
+
+    def state():
+        with read.request_snapshot(served), read.snapshot(served) as view:
+            identity = page_lifetimes.by_path(view.connection, [note_path])[note_path].identity
+            proof = page_sensitivity.current(view.connection, [(note_path, identity)]).get((note_path, identity))
+            tombstones = view.connection.execute("SELECT COUNT(*) FROM page_sensitivity_tombstones").fetchone()[0]
+        return (None if proof is None else proof.classes.effective), tombstones
+
+    with library_scope():
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "trash", moves=(write.PageMove(source, trashed),)))
+        derivation.drain(served, writer)
+    assert state() == (frozenset({"health"}), 1)
+
+    with library_scope():
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "recover", moves=(write.PageMove(trashed, source),)))
+        derivation.drain(served, writer)
+    assert state() == (frozenset({"health"}), 0)
+
+    with library_scope():
+        classified = commands.op_classify_page(served, path=source, sensitivity=["health", "financial"],
+                                               reason="add the billing class")
+        assert classified.get("outcome", "committed") != "refused", classified
+        derivation.drain(served, writer)
+    assert state() == (frozenset({"health", "financial"}), 0)
+
+
+def test_a_note_bound_to_a_deleted_unresolved_source_resolves_once_its_claim_is_dropped(served, writer):  # noqa: F811
+    """An unresolved tombstone withholds its dependents, and an authored write that drops the claim frees them."""
+    from exomem.governance.principal import library_scope
+    from exomem.vault_store import page_lifetimes, page_sensitivity
+
+    source, note_path = "Knowledge Base/Sources/Scan.md", "Knowledge Base/Notes/Scan summary.md"
+    cited = "---\ntype: note\nsources: ['[[Scan]]']\n---\n# Scan summary\n"
+    # A legacy Source: its claim predates bindings, so its own classes are unresolved.
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "legacy", lineage_planned=True, puts=(
+        write.PagePut(source, b"---\ntype: source\nsensitivity: [health]\nsources: ['[[Elsewhere]]']\n---\n# Scan\n"),)))
+    with library_scope():
+        derivation.drain(served, writer)
+        vault_module.batch_atomic_write([planned(served, note_path, cited)], vault_root=served, post_commit_fanout=False)
+        derivation.drain(served, writer)
+    from exomem import doctor
+
+    # The release check names the legacy Source, which a class policy withholds until the owner re-saves it.
+    assert source in doctor._check_sensitivity_lineage(served).details["unresolved_paths"]
+    # Deleting the unresolved Source leaves an unresolved tombstone.
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "remove", deletes=(write.PageDelete(source),)))
+
+    def effective():
+        with read.request_snapshot(served), read.snapshot(served) as view:
+            body = view.page(note_path).body.decode()
+            identity = page_lifetimes.by_path(view.connection, [note_path])[note_path].identity
+            proof = page_sensitivity.current(view.connection, [(note_path, identity)]).get((note_path, identity))
+        return body, None if proof is None else proof.classes.effective
+
+    with library_scope():
+        derivation.drain(served, writer)
+        body, _ = effective()
+        kept = body.replace("type: note\n", "type: note\nsensitivity: [identity]\n", 1)
+        vault_module.batch_atomic_write([planned(served, note_path, kept)], vault_root=served, post_commit_fanout=False)
+        derivation.drain(served, writer)
+        assert effective()[1] is None  # still bound to the unknown: withheld
+        dropped = kept.replace("sources: ['[[Scan]]']\n", "")
+        vault_module.batch_atomic_write([planned(served, note_path, dropped)], vault_root=served,
+                                        post_commit_fanout=False)
+        derivation.drain(served, writer)
+    assert effective()[1] == frozenset({"health", "identity"})
+
+
+def test_a_note_created_through_the_file_door_inherits_the_class_of_the_source_it_cites(served, writer):  # noqa: F811
+    """Defect: the create door hands the lineage plan a cached page state, whose frontmatter lists are tuples,
+    and the plan read only lists, so the note bound no claim and inherited nothing from the Source it cited."""
+    from exomem import writer_lease
+    from exomem.governance.principal import library_scope
+    from exomem.vault_store import page_lifetimes, page_sensitivity
+
+    source, note_path = "Knowledge Base/Sources/Panel.md", "Knowledge Base/Notes/Panel summary.md"
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "source", puts=(
+        write.PagePut(source, b"---\ntype: source\nsensitivity: [health]\n---\n# Panel\n"),)))
+    with library_scope():
+        derivation.drain(served, writer)
+        writer_lease.invoke_command(
+            next(command for command in commands.PRODUCT_COMMANDS if command.name == "manage_memory_file"),
+            served, operation="create", path=note_path,
+            content="---\ntype: note\nsources: ['[[Panel]]']\n---\n# Panel summary\n\nA reading.\n")
+        derivation.drain(served, writer)
+    with read.request_snapshot(served), read.snapshot(served) as view:
+        identity = page_lifetimes.by_path(view.connection, [note_path])[note_path].identity
+        proof = page_sensitivity.current(view.connection, [(note_path, identity)]).get((note_path, identity))
+
+    assert proof is not None and "health" in proof.classes.effective, proof
+
+
+def test_the_release_check_lists_a_page_waiting_for_its_classes_and_a_re_save_clears_it(served, writer):  # noqa: F811
+    from exomem import doctor
+    from exomem.governance.principal import library_scope
+
+    page = "Knowledge Base/Notes/Waiting.md"
+    with library_scope():
+        vault_module.batch_atomic_write([planned(served, page, "---\ntype: note\n---\n# Waiting\n")],
+                                        vault_root=served, post_commit_fanout=False)
+        derivation.drain(served, writer)
+    # A writer that skipped the lineage plan changed a class: its proof cannot be carried forward.
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "unplanned", lineage_planned=True, puts=(
+        write.PagePut(page, b"---\ntype: note\nsensitivity: [health]\n---\n# Waiting\n"),)))
+    with library_scope():
+        derivation.drain(served, writer)
+    check = doctor._check_sensitivity_lineage(served)
+    assert check.status == "warn" and check.details["stale_paths"] == [page], check
+
+    with library_scope():
+        with read.request_snapshot(served), read.snapshot(served) as view:
+            body = view.page(page).body.decode()
+        vault_module.batch_atomic_write([planned(served, page, body)], vault_root=served, post_commit_fanout=False)
+        derivation.drain(served, writer)
+    assert doctor._check_sensitivity_lineage(served).details is None or page not in (
+        doctor._check_sensitivity_lineage(served).details.get("stale_paths", []))
+
+
 def test_a_file_capture_finds_its_duplicate_without_walking_the_vault(served, tmp_path, monkeypatch):
     """Each file of a batch commits under the mutation guard; a whole-catalogue reconcile there grows with the vault."""
     from exomem import client_artifacts, lexstore, schema

@@ -114,7 +114,6 @@ def inspect_operation(
             not owner
             and decision is not None
             and decision.level <= policy_module.DISCLOSURE_MIN
-            and decision.default_deny_scope_ids
             and decision.release_reason is None
         ):
             # Match the exact refusal for a path that does not exist. Returning
@@ -191,7 +190,6 @@ def inspect_operation(
     if not owner and any(
         decision is not None
         and decision.level <= policy_module.DISCLOSURE_MIN
-        and decision.default_deny_scope_ids
         and decision.release_reason is None
         for decision in decisions
     ):

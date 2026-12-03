@@ -460,7 +460,7 @@ RECORDS = CommandOperations(
             "append", CHANGE_RECORDS,
             (
                 "collection", "item", "why", "item_key", "expected_container_hash", "body",
-                "delivery", "held", "hold", "new_collection", "new_fields", "effective_at",
+                "delivery", "held", "hold", "new_collection", "new_fields", "sources", "effective_at",
             ),
             ("collection", "why"), effect="write", outcome_verb="saved", accepted_before_dispatch=True,  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         ),
@@ -468,7 +468,7 @@ RECORDS = CommandOperations(
             "update", CHANGE_RECORDS,
             (
                 "collection", "item_id", "item_key", "changes", "expected_container_hash",
-                "expected_item_version", "why", "refresh_presentation", "held", "hold", "new_fields",
+                "expected_item_version", "why", "refresh_presentation", "held", "hold", "new_fields", "sources",
                 "effective_at", "corrects",
             ),
             # `item_id` stands for the key and both guards; the leaf asks for them when it is absent.
@@ -776,8 +776,8 @@ _REMAINING = {
         _row("recover", "change_files", ("trash_path", "path", "restore_path"), (), verb="restored"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         _row("reclassify", "change_files", ("path", "old_path", "source_kind", "domain", "artifact_path", "reason", "preview_digest"), ("reason",), destructive=True, verb="moved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         _row("revert-reclassification", "change_files", ("path", "reason"), ("path",), destructive=True, verb="moved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
-        _row("classify", "change_files", ("path", "sensitivity", "reason", "revert_record", "expected_hash", "validate_only"), ("path", "reason"), constraints=(_literal("validate_only", False, True),), destructive=True, verb="updated"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
-        _row("classify", "browse_memory", ("path", "sensitivity", "reason", "revert_record", "expected_hash", "validate_only"), ("path", "reason"), kind="validate-classify", constraints=(_literal("validate_only", True, implied=True),)),
+        _row("classify", "change_files", ("path", "sensitivity", "inherited_sensitivity", "sensitivity_mask", "reason", "revert_record", "expected_hash", "validate_only"), ("path", "reason"), constraints=(_literal("validate_only", False, True),), destructive=True, verb="updated"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
+        _row("classify", "browse_memory", ("path", "sensitivity", "inherited_sensitivity", "sensitivity_mask", "reason", "revert_record", "expected_hash", "validate_only"), ("path", "reason"), kind="validate-classify", constraints=(_literal("validate_only", True, implied=True),)),
     ), True),
     "approve_procedure": ("action", (
         _row("approve", "approve_procedure", ("ref", "expected_version"), ("ref", "expected_version"), verb="saved", idempotent=True),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation.

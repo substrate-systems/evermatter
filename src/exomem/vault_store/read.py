@@ -691,9 +691,9 @@ def registry_notice(state: StoreReadiness) -> dict | None:
 
 
 def request_registry_notice(vault_root: Path) -> dict | None:
-    """``registry_notice`` at this request's snapshot, or None when the vault is not in store mode."""
+    """Return the pinned registry notice when the caller may see derivation state."""
     root = _as_path(vault_root)
-    if not mode.store_mode_for_reads(root):
+    if not mode.store_mode_for_reads(root) or _conceal_derivation_state(root):
         return None
     try:
         return registry_notice(readiness(root))
@@ -730,7 +730,16 @@ def vault_triple(conn: Connection, revision: int) -> tuple[int, int, str]:
 
 
 def _triple(conn: Connection, statement: str, revision: int) -> tuple[int, int, str]:
-    count, rows = conn.execute(statement).fetchone()
+    return catalogue_triple(conn.execute(statement).fetchone(), revision)
+
+
+def vault_catalogue_facts(conn: Connection) -> tuple[int, str | None]:
+    """The inputs shared by revisions that did not change the vault catalogue."""
+    return conn.execute(_VAULT_PAGES).fetchone()
+
+
+def catalogue_triple(facts: tuple[int, str | None], revision: int) -> tuple[int, int, str]:
+    count, rows = facts
     return (count, revision, f"store:{revision}:{rows}:parser:{semantic_index.PARSER_VERSION}")
 
 
@@ -884,8 +893,9 @@ def request_snapshot(
     A write acknowledges once its page commits, and the store thread derives the page's rows after
     that (``derivation``). So the request door of a read (``catch_up``, the dispatcher's read-only
     invocation) first waits for the intents at or below the revision that it first read
-    (``_caught_up``): what it reads then reflects every write acknowledged before it began. Any
-    other scope reads at once, so no write, drain, warm-up or cache build waits for rows.
+    (``_caught_up``): what it reads then reflects every write acknowledged before it began. A
+    restricted caller under a sensitivity policy reads at once and the class proof withholds pending
+    pages. Any other scope reads at once, so no write, drain, warm-up or cache build waits for rows.
 
     ``holder`` names the request (a tool's name) for the snapshots that it opens: they stay open for
     the whole request, and a long one keeps every later commit in the WAL.
@@ -907,6 +917,13 @@ def request_snapshot(
                     yield
                     return
         yield
+
+
+def _conceal_derivation_state(root: Path) -> bool:
+    from ..governance import egress, policy
+
+    # The connector ceiling can restrict a principal with the owner audience.
+    return egress.caller_restricted(root) and bool(policy.load(root).sensitivity_scopes)
 
 
 @contextmanager
@@ -952,7 +969,8 @@ def _caught_up(root: Path, scope: ExitStack, catch_up: bool) -> tuple[StoreSnaps
     first = ExitStack()
     with first:
         view = first.enter_context(snapshot(root))
-        if not catch_up or runtime.on_store_thread(root) or mutation_lock.current_thread_holds_boundary():
+        if (not catch_up or runtime.on_store_thread(root) or mutation_lock.current_thread_holds_boundary()
+                or _conceal_derivation_state(root)):
             scope.enter_context(first.pop_all())
             return view, False
         target = view.revision

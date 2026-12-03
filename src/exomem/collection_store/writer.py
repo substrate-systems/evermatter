@@ -741,7 +741,8 @@ class CollectionWriter:
         catalog = selection.catalog
         # Global guards and audit state cannot depend on whether hidden rows
         # happen to exist. Limited callers receive the admitted snapshot only.
-        unrestricted = connector_boundary.unrestricted(self.root, self._operation.who)
+        unrestricted = (not self._operation._class_restricted
+                        and connector_boundary.unrestricted(self.root, self._operation.who))
         if release is not None:
             complete, committed = unrestricted and release.complete, release.released
         else:
@@ -1061,6 +1062,8 @@ class CollectionWriter:
         }
         event_version = 1 if _source_inputs is None else 2
         if event_version == 2:
+            from ..vault_store import row_sensitivity
+
             if self._dependency_plan is None:
                 _source_bindings, _source_completeness = version_sources.plan(
                     self.connection, _source_inputs, transition=transition, operation=transition)
@@ -1078,6 +1081,11 @@ class CollectionWriter:
             if not hasattr(self._publication, "source_bindings"):
                 self._publication.source_bindings = {}
             self._publication.source_bindings[txn_id] = _source_bindings
+            captured = row_sensitivity.capture(self.connection, _source_inputs, _source_bindings, transition)
+            if captured:
+                if not hasattr(self._publication, "source_sensitivity"):
+                    self._publication.source_sensitivity = {}
+                self._publication.source_sensitivity[txn_id] = captured
         if _timeline is not None:
             # The stated facts join the event material, so the hash chain covers them; the marker says so.
             event["timeline"] = timeline.event_member(_timeline)
@@ -1145,6 +1153,8 @@ class CollectionWriter:
             warnable = valid  # The bulk receipt's existing envelope supports publication warnings.
         if not valid:
             raise RuntimeError("writer constructed an invalid collection receipt")
+        from ..vault_store import row_sensitivity
+
         data = {**txn, "receipt_json": _json(receipt)}
         bindings = getattr(self._publication, "source_bindings", {}).get(txn["txn_id"], ())
         if bindings:
@@ -1153,6 +1163,10 @@ class CollectionWriter:
                 "SELECT item_key,row_id FROM item_rows WHERE collection_id=? "
                 "AND item_key IN (SELECT value FROM json_each(?))", (txn["collection_id"], _json(keys))))
             version_sources.persist(self, bindings, txn_id=txn["txn_id"], row_ids=row_ids)
+            captured = getattr(self._publication, "source_sensitivity", {}).get(txn["txn_id"])
+            if captured:
+                row_sensitivity.persist(self._execute, bindings, row_ids, captured, txn["transition_id"])
+        row_sensitivity.carry_floor(self.connection, self._execute, txn["txn_id"])
         from . import history
 
         through = history.verify(self.connection, txn["collection_id"],
@@ -2967,6 +2981,17 @@ class CollectionWriter:
             self._publication.capture_previous(path)
         manifest_metadata, encoding, layout = self._item_write_context(manifest)
         parameters = self._item_parameters(manifest, key, values, body, path, txn, before, manifest_metadata, encoding)
+        if before is not None and not revived:
+            from ..governance import sensitivity_writes
+
+            try:
+                sensitivity_writes.require_owner_for_removal(
+                    self.root, f"row {key} of {manifest.title}",
+                    governance.subject_classes(before["governance_json"])
+                    - governance.subject_classes(parameters["governance_json"]),
+                )
+            except sensitivity_writes.SensitivityWriteRefused as error:
+                raise collections.CollectionError(error.code, str(error).split(": ", 1)[1]) from None
         version, payload, stored = parameters["row_version"], parameters["payload_hash"], parameters["values_json"]
         if before is None or revived:
             self._history_reselection(manifest.collection_id, new_row=True)

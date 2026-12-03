@@ -115,16 +115,16 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `inspect_memory` round up to 10.
 # The read door's `sources.by_url` operation (add-link-capture) took the wire to 36,078 B and inspect_memory to
 # 2,345 B; both round up to 10. With recall_context's later growth the total again rounds the wire up to 10.
-# `upload_files` declares an Evidence file name with an exact size for allowance admission before the ticket
-# is issued, adding 77 B; the wire measures 36,162 B and the total rounds it up to 10.
-TOTAL_BUDGET = 36_170
+# Evidence upload declarations and Sources on both Records writes take the combined wire to 36,430 B.
+TOTAL_BUDGET = 36_430
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
     "add_observation": 1940,
     "add_plan_item": 500,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
-    "add_record": 1500,
+    # `sources` (propagate-sensitivity-through-derivation) takes `add_record` to 1,628 B.
+    "add_record": 1630,
     "cancel_uploads": 600,
     "create_note": 2060,
     "decide_review_item": 1030,
@@ -133,7 +133,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # (add-unit-level-supersession).
     "edit_note": 3760,
     "edit_plan_item": 750,
-    "edit_record": 1040,
+    "edit_record": 1040 + 133,
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).

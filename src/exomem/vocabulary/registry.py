@@ -438,8 +438,14 @@ def _build(spec: RegistrySpec, text: str | None) -> Snapshot:
 def load(
     spec: RegistrySpec, vault_root: Path | None, *,
     configured: Callable[[], dict[str, Any] | None] | None = None,
+    server_side: bool = False,
 ) -> Snapshot:
-    """The current snapshot of one registry for one vault (pack only without a vault)."""
+    """The current snapshot of one registry for one vault (pack only without a vault).
+
+    `server_side` rechecks the instance's binding but not the caller's admission. It is for server state whose
+    disclosure is decided where it is served. A release decision reads such state, so an admitted read there
+    would decide its own release again without end.
+    """
     if vault_root is None:
         return _pack_only(spec)
     from .. import registry_history, vault
@@ -448,7 +454,10 @@ def load(
     if spec.binding_revision is None and spec.instance_id == PUBLIC_INSTANCE:
         spec = instances.select(Path(vault_root), spec, configured=configured)
     if spec.binding_revision is not None:
-        instances.recheck(Path(vault_root), spec, configured=configured)
+        if server_side:
+            instances.recheck_binding(Path(vault_root), spec, configured=configured)
+        else:
+            instances.recheck(Path(vault_root), spec, configured=configured)
     root = Path(vault_root)
     path = spec.overlay(root)
     key = _cache_key(vault_root, spec)
@@ -926,6 +935,24 @@ def _plain(value: Any) -> Any:
 # --------------------------------------------------------------------------- #
 
 
+def _refuse_claim_rule_change(root: Path, spec: RegistrySpec, previous: str | None, rendered: str) -> None:
+    """Under a class policy, only the owner changes which relations pass classes on to the pages citing them."""
+    if spec.name != "relations":
+        return
+    from ..governance import policy, sensitivity_writes
+    from ..vault_store import lineage_claims
+
+    # A fenced owner connector counts as restricted here, as it does for classify and masks.
+    if not policy.load(root).sensitivity_scopes or sensitivity_writes.unrestricted_owner(root):
+        return
+    if lineage_claims.rule(_build(spec, previous).typed) != lineage_claims.rule(_build(spec, rendered).typed):
+        raise RegistryError(
+            "SENSITIVITY_CLAIM_RULE_OWNER_ONLY: only the vault owner can change which relations pass "
+            "sensitivity classes on while a policy selects by class; keep inherits_sensitivity, its "
+            "frontmatter fields and its aliases as they are."
+        )
+
+
 def commit(
     spec: RegistrySpec,
     vault_root: Path,
@@ -945,6 +972,7 @@ def commit(
     root = Path(vault_root)
     if spec.binding_revision is None and spec.instance_id == PUBLIC_INSTANCE:
         spec = instances.select(root, spec, authoring=True)
+    _refuse_claim_rule_change(root, spec, previous, rendered)
     path = spec.overlay(root)
     # Preserve the history writer's held bootstrap before binding an absent root.
     vault._create_parent_dirs_held(root, root, [])

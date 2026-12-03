@@ -198,6 +198,8 @@ def released_page(operation, manifest, path, *, include_raw=False):
 
     from . import query_freshness
 
+    if path not in page_paths(manifest):
+        return None
     view = view_pages(manifest).get(path)
     if view is not None:
         # A recipient's saved view page holds no row and no definition, so it needs no row release.
@@ -210,7 +212,9 @@ def released_page(operation, manifest, path, *, include_raw=False):
     release = operation.summary_release(manifest.collection_id)
     if release is None:
         operation.refuse()
-    if release.complete:
+    if operation._class_restricted:
+        state = release.snapshot
+    elif release.complete:
         basis = query_freshness.uniform_basis(operation.conn, manifest.collection_id, ())
         if basis is None:
             operation.refuse()

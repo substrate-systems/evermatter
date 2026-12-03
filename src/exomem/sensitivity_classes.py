@@ -23,6 +23,8 @@ from .vocabulary import registry
 PACK = "sensitivity-classes.yaml"
 #: The `sensitivity` frontmatter field, which the `page-fields` pack declares a classify-only pointer.
 FIELD = "sensitivity"
+#: The owner's per-page exception to floor and inherited classes, the other classify-only pointer.
+MASK_FIELD = "sensitivity_mask"
 UNKNOWN_CODE = "SENSITIVITY_CLASS_UNKNOWN"
 #: How a result says where a page's classes came from.
 # nosemgrep: ep-word-set -- The closed `basis` values of the capture result schema, not vocabulary.
@@ -171,10 +173,20 @@ def disclosure(vault_root: Path, rel_path: str | None) -> dict[str, Any]:
     }
 
 
+def effective(
+    own: Iterable[str], floor: Iterable[str], mask: Iterable[str], inherited: Iterable[str] = (),
+) -> frozenset[str]:
+    """A page's effective classes: its own, plus its floor and inherited classes less its mask.
+
+    The one statement of the rule; `sensitivity_flow` applies it key by key as classes propagate.
+    """
+    return frozenset(own) | ((frozenset(floor) | frozenset(inherited)) - frozenset(mask))
+
+
 def classes_of(frontmatter: Mapping[str, object]) -> tuple[str, ...]:
     """The classes a page records, exactly as stored; none for a page that has no `sensitivity` field."""
     value = frontmatter.get(FIELD)
-    return tuple(str(item) for item in value) if isinstance(value, list) else ()
+    return tuple(str(item) for item in value) if isinstance(value, list | tuple) else ()  # a cached state freezes lists
 
 
 def stored_report(

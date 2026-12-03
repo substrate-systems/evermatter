@@ -25,7 +25,7 @@ from typing import Any
 from .. import call_spans, mode, vault
 from ..cli_ops import OpError
 from ..collection_store.writer import CollectionWriter
-from . import ownership, read, relationships, unit_anchors
+from . import lineage_carry, ownership, read, relationships, unit_anchors
 from . import write as store_write
 from .unit_anchors import AnchorLanding
 from .write import (
@@ -474,6 +474,17 @@ def _commit(
     )
 
     vault._require_distinct_destinations(writes)
+    carried = None
+    if lineage_carry.active(root):
+        # Before the access gates, so validation judges the bytes the commit writes.
+        manifests = vocabulary_auxiliaries if isinstance(vocabulary_auxiliaries, tuple) else (vocabulary_auxiliaries,)
+        carried = lineage_carry.carry(
+            root, writes,
+            deletes=[page.rel for page in (lifecycle.deletes if lifecycle is not None else ())],
+            moves=[(move.src, move.dst) for move in (lifecycle.moves if lifecycle is not None else ())],
+            sealed=frozenset(getattr(manifest, "primary_path", None) for manifest in manifests) - {None},
+        )
+        writes[:] = carried.writes
     _validate(root, writes, vocabulary_auxiliaries, final=False)
     plan = _Plan(root, writes, required_guards, completion_guards, lifecycle)
     if retained_original is not None:
@@ -531,11 +542,18 @@ def _commit(
             expect=plan.expectations(),
             relationship_change=relationship_change,
             anchor_landings=anchor_landings,
+            lineage_preparation=lineage_carry.stage(writer, root, carried.plan) if carried is not None else None,
+            lineage_inputs=lineage_carry.inputs_of(carried.plan) if carried is not None else (),
+            lineage_guard=carried.plan.guard if carried is not None and carried.plan is not None else None,
+            lineage_subject=next(iter(carried.plan.pages), None)
+            if carried is not None and carried.plan is not None else None,
+            lineage_planned=carried is not None,
         )
         try:
             store_write.commit(writer, change)
         except StoreConflict as conflict:
-            if conflict.path not in change.expect or conflict.path in plan.lifecycle.expect:
+            lineage_moved = (change.lineage_inputs or change.lineage_guard) and conflict.path == change.lineage_subject
+            if not lineage_moved and (conflict.path not in change.expect or conflict.path in plan.lifecycle.expect):
                 raise
             # The store changed after the check above ran: the batch is stale as a guard says it is.
             raise vault.PathGuardError(

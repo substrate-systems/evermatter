@@ -37,11 +37,28 @@ def _parse(vault: Path, rel_path: str):
     return find_corpus.parse_page(p, p.stat().st_mtime, vault)
 
 
+def test_a_class_match_keeps_the_residual_scope_and_needs_current_classes():
+    class_scope, residual = "01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FB0"
+    compiled = policy.compile_documents({
+        "scopes/class.yaml": f"governance_version: 1\nid: {class_scope}\nsensitivity: [health]\n".encode(),
+        "scopes/rest.yaml": f"governance_version: 1\nid: {residual}\nresidual: true\n".encode(),
+    })
+    path = "Notes/Report.md"
+    assert membership.evaluate_metadata(membership.MetadataSubject(path, sensitivity=frozenset({"health"})), compiled) == {
+        class_scope, residual,
+    }
+    assert membership.evaluate_metadata(membership.MetadataSubject(path, sensitivity=frozenset()), compiled) == {residual}
+    assigned = membership.MarkdownSubject(path, sensitivity=frozenset())
+    assert membership.evaluate_subject(None, assigned, compiled, frozenset({class_scope})) == {class_scope, residual}
+    with pytest.raises(membership.MembershipUnresolved, match="current sensitivity classes"):
+        membership.evaluate_metadata(membership.MetadataSubject(path), compiled)
+
+
 def test_path_glob_selector_resolves_membership(vault: Path) -> None:
     _write_scope(
         vault,
         "acmeco",
-        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\npaths: [\"Knowledge Base/Projects/AcmeCo/**\"]\n",
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\npaths: [\"knowledge base/PROJECTS/acmeco/**\"]\n",
     )
     pol = policy.load(vault)
     _write_page(vault, "Knowledge Base/Projects/AcmeCo/client-notes.md", "type: source")
@@ -51,6 +68,14 @@ def test_path_glob_selector_resolves_membership(vault: Path) -> None:
     _write_page(vault, "Knowledge Base/Notes/other.md", "type: source")
     parsed_outside = _parse(vault, "Knowledge Base/Notes/other.md")
     assert membership.evaluate(parsed_outside, pol) == frozenset()
+
+
+def test_folder_scope_keeps_a_casefolded_path_exception() -> None:
+    folder = "Knowledge Base/Projects/AcmeCo/"
+    patterns = ("projects/ACMECO/Public.md",)
+    assert membership.path_selector_below(patterns, folder) is None
+    assert membership.path_selector_matches(patterns, folder + "public.md")
+    assert not membership.path_selector_matches(patterns, folder + "private.md")
 
 
 def test_project_selector_resolves_membership(vault: Path) -> None:

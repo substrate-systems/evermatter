@@ -447,7 +447,9 @@ def set_pointer_field(
             code="CURATED_PROTECTED",
             reason=f"{rel_path} is in curated tree {curated!r} (desk-managed); edit it there.",
         )
-    if field not in page_fields.pointer_fields(vault_root):
+    # Classify alone clears the protocol-held floor; carry-over is the only writer that adds to it.
+    floor_clear = field == page_fields.INHERITED_SENSITIVITY_FIELD and writer == page_fields.WRITER_CLASSIFY
+    if field not in page_fields.pointer_fields(vault_root) and not floor_clear:
         if in_append_only_tree(rel_path) is None:
             raise SetFrontmatterError(
                 code="INVALID_SET",
@@ -514,12 +516,14 @@ def revert_pointer_field(
     today: dt.date | None = None,
     validate_only: bool = False,
     operation: str | None = None,
+    check: Callable[[Mapping[str, Any], Mapping[str, Any]], None] | None = None,
 ) -> SetFrontmatterResult | SetFrontmatterValidation:
     """Return a page to the bytes before pointer write `record_id`, through a recorded write.
 
     The record must be of `path` and change only `fields`, so the operation that owns those
     fields never reverts another operation's write. The revert is itself a recorded pointer
-    write, so it can be reverted in turn.
+    write, so it can be reverted in turn. `check` receives the current and restored frontmatter
+    before anything lands, so the owning operation refuses a revert it would refuse as a write.
     """
     _require_settable(next(iter(fields), ""), why)
     try:
@@ -544,6 +548,8 @@ def revert_pointer_field(
         raise SetFrontmatterError(error.code, error.reason) from error
     front = parse_frontmatter(text)[0]
     restored = parse_frontmatter(write.after)[0]
+    if check is not None:
+        check(front, restored)
     field = next(iter(sorted(fields)))
     landed = _land_pointer_write(
         vault_root, rel_path=rel_path, guard=guard, after=write.after, write=write, why=why,

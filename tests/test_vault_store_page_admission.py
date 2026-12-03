@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from contextlib import closing
 
@@ -13,11 +14,29 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_rederive import settle_to_the_end
 
-from exomem import epistemic_graph, find, find_corpus, published_admission
+from exomem import (
+    artifact_recovery,
+    epistemic_graph,
+    find,
+    find_corpus,
+    preserve,
+    published_admission,
+)
 from exomem.collection_store import connection
-from exomem.governance import egress
+from exomem.governance import admission_memo, egress, membership, page_admission, policy
 from exomem.governance.principal import request_scope
-from exomem.vault_store import ownership, projector, read, rederive, verify, write
+from exomem.vault_store import (
+    derivation,
+    lineage_bindings,
+    lineage_pending,
+    ownership,
+    page_lifetimes,
+    projector,
+    read,
+    rederive,
+    verify,
+    write,
+)
 
 
 def participants(root):
@@ -34,6 +53,163 @@ def test_admission_default_batch_keeps_the_scalar_contract():
     assert admission.decide_many(["open", "closed"], True) == {
         "open": (True, True), "closed": (False, True),
     }
+
+
+def test_pinned_class_membership_changes_without_reparsing_the_dependent_page(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    class_scope, residual = "01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FB0"
+    compiled = policy.compile_documents({
+        "scopes/classes.yaml": f"governance_version: 1\nid: {class_scope}\nsensitivity: [health]\n".encode(),
+        "scopes/rest.yaml": f"governance_version: 1\nid: {residual}\nresidual: true\n".encode(),
+    })
+    source, citer = "Knowledge Base/Notes/Seed.md", "Knowledge Base/Notes/Report.md"
+    misses = []
+
+    def decide(paths):
+        misses.extend(paths)
+        scopes = page_admission.scopes_many(stored, paths, compiled)
+        return ({path: path in scopes and class_scope not in scopes[path] for path in paths},
+                frozenset(path for path in paths if path not in scopes))
+
+    def kept():
+        return admission_memo.decide(stored, compiled.fingerprint, [citer], decide, EXTERNAL, require_sensitivity=True)
+
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "create pages", puts=(
+        write.PagePut(source, b"---\ntype: note\n---\n# Seed\n"),
+        write.PagePut(citer, b"---\ntype: note\n---\n# Report\n"),
+    )))
+    with read.request_snapshot(stored), read.snapshot(stored) as view:
+        identities = {path: lifetime.identity for path, lifetime in page_lifetimes.by_path(view.connection, [source, citer]).items()}
+        initial = view.page(citer)
+        parsed = find_corpus.parse_page(stored / citer, 0, stored, content=initial.body, resolved_relative=citer)
+        assert page_admission.scopes_many(stored, [citer], compiled) == {citer: frozenset({residual})}
+        assert membership.evaluate_snapshot(parsed, compiled, content_hash=initial.meta.sha256) == {residual}
+        assert kept() == kept() == {citer: True}
+        assert misses == [citer]
+
+    preparation = lineage_pending.Preparation(0, "classify-source")
+    binding = lineage_bindings.Binding(identities[citer], "authored-source", identities[source])
+    with derivation.scope(stored), writer.handle.transaction() as tx:
+        lineage_pending.begin_preparation(tx, preparation)
+        lineage_pending.stage_members(tx, preparation, [identities[source]])
+        lineage_pending.stage_bindings(tx, preparation, [lineage_bindings.Change(binding)])
+        lineage_pending.stage_commit_work(tx, preparation, [source])
+        assert lineage_pending.advance_preparation(tx, preparation)
+    with monkeypatch.context() as stopped:
+        stopped.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
+        write.commit(writer, put(source, b"---\ntype: note\nsensitivity: [health]\n---\n# Seed\n",
+                                 lineage_preparation=preparation))
+
+    with read.request_snapshot(stored):
+        assert page_admission.scopes_many(stored, [citer], compiled) == {}
+        assert kept() == {citer: False}
+        assert misses == [citer, citer]
+        with pytest.raises(membership.MembershipUnresolved, match="current sensitivity classes"):
+            membership.evaluate_snapshot(parsed, compiled, content_hash=initial.meta.sha256)
+        derivation.drain(stored, writer)
+        assert page_admission.scopes_many(stored, [citer], compiled) == {}
+
+    with read.request_snapshot(stored), read.snapshot(stored) as view:
+        assert view.page_meta(citer).revision == initial.meta.revision
+        assert view.page_meta(citer).sha256 == initial.meta.sha256
+        assert page_admission.scopes_many(stored, [citer], compiled) == {citer: frozenset({class_scope, residual})}
+        assert membership.evaluate_snapshot(parsed, compiled, content_hash=initial.meta.sha256) == {class_scope, residual}
+        assert kept() == kept() == {citer: False}
+        assert misses == [citer, citer, citer]
+
+
+def test_a_proof_follows_an_edit_and_a_move_that_change_no_class_input(stored, writer):  # noqa: F811
+    """Without carry-forward every edited page would read as missing under a class policy."""
+    class_scope, residual = "01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FB0"
+    compiled = policy.compile_documents({
+        "scopes/classes.yaml": f"governance_version: 1\nid: {class_scope}\nsensitivity: [health]\n".encode(),
+        "scopes/rest.yaml": f"governance_version: 1\nid: {residual}\nresidual: true\n".encode(),
+    })
+    page, moved = "Knowledge Base/Notes/Plain.md", "Knowledge Base/Notes/Renamed.md"
+
+    def scopes(path):
+        derivation.drain(stored, writer)
+        with read.request_snapshot(stored):
+            return page_admission.scopes_many(stored, [path], compiled)
+
+    write.commit(writer, put(page, b"---\ntype: note\nsensitivity: [health]\n---\n# Plain\n"))
+    proven = {page: frozenset({class_scope, residual})}
+    assert scopes(page) == proven
+    write.commit(writer, put(page, b"---\ntype: note\nsensitivity: [health]\n---\n# Plain\n\nEdited.\n"))
+    assert scopes(page) == proven
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "rename", moves=(write.PageMove(page, moved),)))
+    assert scopes(moved) == {moved: frozenset({class_scope, residual})}
+    # Dropping the class changes a class input: the write re-derives the proof, so only the residual scope holds.
+    write.commit(writer, put(moved, b"---\ntype: note\n---\n# Plain\n\nEdited.\n"))
+    assert scopes(moved) == {moved: frozenset({residual})}
+
+
+def test_a_held_original_cannot_release_when_its_evidence_class_becomes_pending(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    class_scope, residual, tag_scope = (
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FB0", "01ARZ3NDEKTSV4RRFFQ69G5FB1",
+    )
+    compiled = policy.compile_documents({
+        "scopes/classes.yaml": (
+            f"governance_version: 1\nid: {class_scope}\nsensitivity: [health]\ndefault_deny: true\n"
+        ).encode(),
+        "scopes/rest.yaml": f"governance_version: 1\nid: {residual}\nresidual: true\n".encode(),
+        "scopes/tag.yaml": f"governance_version: 1\nid: {tag_scope}\ntags: [restricted]\n".encode(),
+    })
+    source = "Knowledge Base/Notes/Seed.md"
+    original = "Knowledge Base/Evidence/Records/report.bin"
+    evidence = original + ".md"
+    raw = b"synthetic example bytes"
+    digest = hashlib.sha256(raw).hexdigest()
+    physical = stored / original
+    physical.parent.mkdir(parents=True, exist_ok=True)
+    physical.write_bytes(raw)
+    sidecar = preserve._render_sidecar(
+        artifact_name=physical.name, scope="Archive", category="Records", date_iso="2026-01-01",
+        binary_sha256=digest, binary_size=len(raw), governance_artifact_path=original,
+        governance_artifact_sha256=digest, governance_artifact_size=len(raw),
+    ).encode()
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "create source and evidence", puts=(
+        write.PagePut(source, b"---\ntype: note\n---\n# Seed\n"), write.PagePut(evidence, sidecar),
+    )))
+    with read.snapshot(stored) as view:
+        identities = page_lifetimes.by_path(view.connection, [source, evidence])
+        initial = view.page_meta(evidence)
+
+    prep = lineage_pending.Preparation(0, "raise-evidence-source")
+    binding = lineage_bindings.Binding(identities[evidence].identity, "source", identities[source].identity)
+    with derivation.scope(stored), writer.handle.transaction() as tx:
+        lineage_pending.begin_preparation(tx, prep)
+        lineage_pending.stage_members(tx, prep, [identities[source].identity])
+        lineage_pending.stage_bindings(tx, prep, [lineage_bindings.Change(binding)])
+        lineage_pending.stage_commit_work(tx, prep, [source])
+        assert lineage_pending.advance_preparation(tx, prep)
+
+    load_policy = policy.load
+    monkeypatch.setattr(policy, "load", lambda _root: compiled)
+    proofs = {}
+    with artifact_recovery.stage(stored, original, EXTERNAL, materialize=False, byte_proofs=proofs) as (held, descriptor):
+        expected = artifact_recovery.require_current(stored, held, EXTERNAL, byte_proofs=proofs)
+        assert descriptor["sha256"] == digest
+        with monkeypatch.context() as stopped:
+            stopped.setattr(policy, "load", load_policy)
+            stopped.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
+            write.commit(writer, put(source, b"---\ntype: note\nsensitivity: [health]\n---\n# Seed\n",
+                                     lineage_preparation=prep))
+        with pytest.raises(artifact_recovery.RecoveryUnavailable):
+            artifact_recovery.require_revision(stored, EXTERNAL, held, expected, byte_proofs=proofs)
+        assert not egress.release_allows_download(stored, original, principal=EXTERNAL, artifact_copy=held)
+
+    derivation.drain(stored, writer)
+    with read.snapshot(stored) as view:
+        current = view.page_meta(evidence)
+        assert (current.revision, current.sha256) == (initial.revision, initial.sha256)
+    assert membership.evaluate_path_only(stored, original, compiled).scope_ids == {class_scope, residual}
+    with pytest.raises(artifact_recovery.RecoveryUnavailable):
+        with artifact_recovery.stage(stored, original, EXTERNAL, materialize=False):
+            pytest.fail("A restricted original was released.")
 
 
 def test_ordinary_hub_uses_facts_after_a_commit_and_during_a_registry_pass(stored, writer, monkeypatch):  # noqa: F811
@@ -327,7 +503,7 @@ def test_normalized_subject_has_a_versioned_stable_format(tmp_path):
         "path": "Knowledge Base/Notes/Example.md",
         "refs": ("exomem://memory/12345678-1234-4abc-8def-123456789abc",),
         "projects": ("coast", "harbour"), "tags": ("sea",), "types": ("note",), "classes": ("internal",),
-        "frontmatter_valid": True, "identity_valid": True,
+        "frontmatter_valid": True, "identity_valid": True, "sensitivity": None,
     }
 
 

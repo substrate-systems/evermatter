@@ -2758,11 +2758,11 @@ def _decide_path(
                     return None
                 scope_ids = found
             except membership_module.MembershipUnresolved:
-                # Same fail-closed signal as the stat failure above: no decision,
-                # so every consumer withholds. Reached on a TOCTOU race — the page
-                # was stattable one line ago and is not now — which is exactly
-                # when guessing is least defensible.
-                return None
+                # Fail closed without a class policy: no decision exists. A class not yet proven withholds
+                # the page only from a caller that something can be withheld from.
+                if not policy.sensitivity_scopes or caller_restricted(vault_root, principal=who, purpose=purpose):
+                    return None
+                scope_ids = frozenset()
     if live_content_hash is None and authorization_context is not None:
         try:
             live_content_hash = hashlib.sha256(_page_bytes(vault_root, rel_path)).hexdigest()
@@ -6201,8 +6201,11 @@ def _decide_markdown_snapshot(
                 parsed, policy, content_hash=content_hash
             )
         except membership_module.MembershipUnresolved:
-            _record_blocked_outcome(principal.audience_id)
-            return None
+            # An unproven class withholds a page only from a caller that something can be withheld from.
+            if not policy.sensitivity_scopes or caller_restricted(vault_root, principal=principal, purpose=purpose):
+                _record_blocked_outcome(principal.audience_id)
+                return None
+            scope_ids = frozenset()
         active_grants, _session_identity = _active_grants_for_snapshot(
             vault_root,
             policy=policy,
@@ -6346,14 +6349,15 @@ def _annotate_page(
     policy = policy_module.load(vault_root)
     who = principal if principal is not None else effective_principal()
     held = snapshot_content.encode("utf-8") if isinstance(snapshot_content, str) else snapshot_content
-    if not content_permits(vault_root, rel_path, who, snapshot=held):
-        return None
-
     from ..collection_store.preview import released_summary
 
+    if not policy.sensitivity_scopes and not content_permits(vault_root, rel_path, who, snapshot=held):
+        return None
     is_summary, summary = released_summary(vault_root, rel_path, who, include_raw=include_raw)
     if is_summary:
         return summary
+    if policy.sensitivity_scopes and not content_permits(vault_root, rel_path, who, snapshot=held):
+        return None
 
     if _file_policy_empty(vault_root, policy, rel_path=rel_path):
         # No configured audience: the owner reads origin metadata as written.
@@ -9178,6 +9182,8 @@ def release_walk_filter(
             if named is None or (collector is not None and not collector.sink):
                 return decide_paths(paths)
             key = (named, who, policy.conflicted, membership_module.subject_inputs(vault_root, policy))
+            if policy.sensitivity_scopes:
+                return admission_memo.decide(vault_root, key, paths, decide_for_memo, who, require_sensitivity=True)
             return admission_memo.decide(vault_root, key, paths, decide_for_memo, who)
 
     keep = AdmittedPredicate(Admission(identity, judge, judge_many, judge_kept))

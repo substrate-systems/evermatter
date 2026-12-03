@@ -1570,19 +1570,27 @@ def test_inspect_lists_revisions_and_the_latest_source(vault: Path) -> None:
     }
 
 
-def test_the_shared_page_never_names_what_the_recap_concerns(vault: Path) -> None:
-    """Another audience may read the recap page; it must not learn from it the
-    ref of a page withheld from it."""
-    withheld = _write_note(vault, "withheld-lamp-note", "22222222-2222-4222-8222-222222222222")
+def test_the_shared_page_names_what_the_recap_concerns_only_by_an_opaque_ref(vault: Path) -> None:
+    """Another audience may read the recap page. The page names its subject by memory ref so that it carries
+    the subject's sensitivity classes; that ref tells the audience nothing it could not learn from an unknown one."""
+    withheld = _write_note(vault, "Withheld lamp note", "22222222-2222-4222-8222-222222222222")
+    unknown = "exomem://memory/33333333-3333-4333-8333-333333333333"
     with request_scope(owner_principal(surface="mcp")):
         recorded = _record(vault, about=[withheld])
     _withhold_notes_from(vault, "client-b")
 
     with request_scope(_audience("client-b")):
-        served = commands.op_read_memory(vault, path=recorded["source"]["ref"])
+        served = json.dumps(commands.op_read_memory(vault, path=recorded["source"]["ref"]), default=str)
+        answers = {}
+        for ref in (withheld, unknown):
+            try:
+                answers[ref] = commands.op_read_memory(vault, path=ref)
+            except ValueError as error:
+                answers[ref] = str(error).replace(ref.rsplit("/", 1)[-1], "<id>")
 
-    assert "22222222-2222" not in json.dumps(served, default=str)
-    assert "22222222-2222" not in (vault / recorded["source"]["path"]).read_text("utf-8")
+    assert "Withheld lamp note" not in served
+    assert "Withheld lamp note" not in (vault / recorded["source"]["path"]).read_text("utf-8")
+    assert answers[withheld] == answers[unknown], answers
 
 
 def test_inspect_withholds_a_latest_source_the_caller_can_no_longer_see(vault: Path) -> None:

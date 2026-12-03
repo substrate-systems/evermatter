@@ -29,9 +29,12 @@ from ..collection_store import connection
 from . import (
     derivation,
     derive,
+    lineage_pending,
     mode,
     name_mention_pass,
     ownership,
+    page_lifetimes,
+    page_sensitivity,
     read,
     rederive,
     relationships,
@@ -291,6 +294,17 @@ class StoreChange:
     vacated_folders: tuple[str, ...] = ()
     relationship_change: relationships.Change | None = None
     anchor_landings: tuple[unit_anchors.AnchorLanding, ...] = ()
+    #: The shared write planner supplies the sealed preparation for its authorized final images.
+    lineage_preparation: lineage_pending.Preparation | None = None
+    #: Every page the write's lineage plan read, as (identity, path, revision, class generation), and the page
+    #: a refusal names. The commit refuses when any of them moved, so no carry-over uses an older class.
+    lineage_inputs: tuple[tuple[str, str | None, int, int | None], ...] = ()
+    lineage_subject: str | None = None
+    #: The claim-rule digest and policy fingerprint the plan read; either changing makes its claims or its
+    #: view of which sources the writer may read stale.
+    lineage_guard: tuple[str, str] | None = None
+    #: Set once a planner (the store batch path, or the commit itself) has run the lineage plan for this change.
+    lineage_planned: bool = False
 
     @property
     def paths(self) -> tuple[str, ...]:
@@ -994,6 +1008,46 @@ def derived_room(
             _record_page_count(room, database, conn, page_size)
 
 
+def _record_tombstones(tx: Connection, change: StoreChange) -> None:
+    """Keep the classes of each page that leaves the graph for the pages bound to it, before it retires.
+
+    A page that returns to the graph drops its tombstone; its plan staged it as a root, so its dependents
+    stay pending until they derive from the live page.
+    """
+    returning = [move.src for move in change.moves
+                 if not epistemic_graph._is_graph_page(move.src) and epistemic_graph._is_graph_page(move.dst)]
+    if returning and tx.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'page_sensitivity_tombstones'",
+    ).fetchone():
+        tx.execute(
+            "DELETE FROM page_sensitivity_tombstones WHERE identity IN (SELECT identity FROM store_page_lifetimes "
+            "WHERE path IN (SELECT value FROM json_each(?)))",
+            (json.dumps(returning),),
+        )
+    leaving = [page.rel for page in change.deletes] + [
+        move.src for move in change.moves
+        if epistemic_graph._is_graph_page(move.src) and not epistemic_graph._is_graph_page(move.dst)
+    ]
+    if not leaving or not tx.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'page_sensitivity_tombstones'",
+    ).fetchone():
+        return
+    identities = [identity for (identity,) in tx.execute(
+        "SELECT identity FROM store_page_lifetimes WHERE path IN (SELECT value FROM json_each(?))",
+        (json.dumps(leaving),),
+    )]
+    page_sensitivity.record_tombstones(tx, identities)
+
+
+def _guard_current(tx, root, guard: tuple[str, str]) -> bool:
+    from pathlib import Path
+
+    from ..governance import policy
+
+    held = tx.execute("SELECT claim_rule FROM lineage_head WHERE singleton = 1").fetchone()
+    return (held[0] if held else "") == guard[0] and policy.load(Path(root)).fingerprint == guard[1]
+
+
 def commit(
     writer: CollectionWriter, change: StoreChange, *, before_move_commit: Callable[[], None] | None = None,
 ) -> CommitResult:
@@ -1016,12 +1070,36 @@ def commit(
             "COLLECTION_STORE_BOUNDARY_REQUIRED",
             "a store commit needs the vault mutation boundary, which derived-row work does not hold",
         )
+    if (not change.lineage_planned and change.lineage_preparation is None and not change.lineage_inputs
+            and change.lineage_guard is None):
+        # Any writer that did not plan its lineage gets the same plan here, so no class change commits
+        # without the work that keeps its dependents current.
+        from . import lineage_carry
+
+        change = lineage_carry.prepare_unplanned(writer, change)
+    try:
+        return _commit_planned(writer, change, before_move_commit)
+    except BaseException as error:
+        if change.lineage_preparation is not None and not getattr(error, "preparation_refused", False):
+            # A refused write frees the slot it staged, so the next write need not wait out the lease. A slot
+            # that refused the write itself may belong to another write, so it stays for that write.
+            from . import lineage_stage
+
+            lineage_stage.discard(writer.handle.transaction, change.lineage_preparation)
+        raise
+
+
+def _commit_planned(
+    writer: CollectionWriter, change: StoreChange, before_move_commit: Callable[[], None] | None,
+) -> CommitResult:
     # Close the transaction before releasing capacity, including on rollback. The
     # source lookup and admission run before the first canonical mutation. A commit writes only the
     # vault store's tables (`_require_owned`), so the collections' release cache holds across it,
-    # unless it changes a registry or the access policy, which a collection's release also reads.
+    # unless it changes a registry, access policy or pending lineage that a collection reads.
     overlay = rederive.changes_overlay(writer.root, change.paths)
-    transaction = writer.handle.transaction(before_commit=before_move_commit, collection_free=not overlay)
+    transaction = writer.handle.transaction(
+        before_commit=before_move_commit, collection_free=not overlay and change.lineage_preparation is None,
+    )
     with ExitStack() as allocations, transaction as tx:
         row = tx.execute("SELECT mode, revision FROM store_mode WHERE id = 1").fetchone()
         if row is None or row[0] != mode.STORE_MODE:
@@ -1029,7 +1107,16 @@ def commit(
         revision = row[1] + 1
         before = read.vault_triple(tx, row[1])
         check(tx, change.expect)
+        if (change.lineage_inputs and not lineage_pending.inputs_current(tx, change.lineage_inputs)) or (
+                change.lineage_guard is not None and not _guard_current(tx, writer.root, change.lineage_guard)):
+            raise StoreConflict(
+                change.lineage_subject or change.paths[0],
+                "a page this write draws its classes from changed after the write was planned",
+            )
         _refuse_owned_refresh(tx, change.refresh)
+        if page_lifetimes.installed(tx):
+            # Before any page row changes, while each leaving page's proof can still be read as current.
+            _record_tombstones(tx, change)
         retained_moves = _marked_moves(tx, change)
         prepared = allocations.enter_context(
             _reserve_payload_pages(writer, change.puts, retained_moves),
@@ -1050,6 +1137,15 @@ def commit(
         for move in change.moves:
             _move_page(tx, move, revision, audit, media_allocation=move.src in retained_moves,
                        prepared=prepared.get(move.dst))
+        if (change.puts or change.deletes or change.moves) and page_lifetimes.installed(tx):
+            births = (lineage_pending.births(tx, change.lineage_preparation, [put.rel for put in change.puts])
+                      if change.lineage_preparation is not None else {})
+            taken = page_lifetimes.apply(
+                tx, revision, puts=[put.rel for put in change.puts], deletes=[page.rel for page in change.deletes],
+                moves=[(move.src, move.dst) for move in change.moves], births=births,
+            )
+            if taken:
+                raise StoreConflict(taken[0], "another write created this page after its lineage was prepared")
         for record in change.binaries:
             _record_binary(tx, record, revision, audit)
         for binary in change.binary_deletes:
@@ -1098,6 +1194,17 @@ def commit(
                 *(landing.identity.parent_path for landing in change.anchor_landings if landing.previous is not None),
             )),
         )
+        if change.lineage_preparation is not None:
+            try:
+                generation = lineage_pending.activate(tx, change.lineage_preparation, graph_revision=revision)
+            except lineage_pending.PreparationChanged as error:
+                # The lineage work this write prepared changed before it committed: the write is stale.
+                conflict = StoreConflict(change.lineage_subject or change.paths[0], str(error))
+                conflict.preparation_refused = True
+                raise conflict from None
+            page_sensitivity.drop_unbound_tombstones(tx, [target for (target,) in tx.execute(
+                "SELECT DISTINCT target FROM lineage_bindings WHERE retired = ? AND target IS NOT NULL", (generation,),
+            )])
         name_mention_pass.retain(
             tx, entities, prior_names, name_mention_pass.canonical_name_spellings(tx, writer.root, entities),
         )

@@ -9,7 +9,8 @@ each save decided every page again. This memo keeps a page's verdict while every
   (`egress.release_walk_filter`). A verdict is found only under the key it was decided with.
 - An entry names the hash of the page's stored bytes and of each other page whose bytes its decision
   reads (`page_admission.scope_parents`). A verdict is used only while every one of those hashes is
-  the current one in the request's pinned store snapshot.
+  the current one in the request's pinned store snapshot. A class-policy verdict also needs
+  current class proofs for the page and its scope parents in that snapshot.
 - A page whose decision reads anything else is never kept: a page that the store does not hold, a
   container claim, a bridge, a collection-relevant path, a parent with parents of its own, and a RAW
   release that reads its companion's or its original's bytes. Each request decides those again.
@@ -25,10 +26,14 @@ import threading
 from collections import OrderedDict
 from collections.abc import Callable, Hashable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .. import find_corpus
-from . import page_admission, raw_protection
+from . import membership, page_admission, raw_protection
 from .principal import RequestPrincipal
+
+if TYPE_CHECKING:
+    from ..vault_store.page_sensitivity import Current
 
 #: Verdicts kept under one key. The bound sits above the 50,000-page case, so the load target never evicts.
 _ENTRIES_MAX = 65_536
@@ -36,8 +41,9 @@ _ENTRIES_MAX = 65_536
 #: and a key that no request uses is dropped first.
 _KEYS_MAX = 4
 
-#: `(vault root, key)` to path to `(allowed, page hash, ((parent path, parent hash or None), ...))`.
-_KEPT: OrderedDict[tuple[str, Hashable], OrderedDict[str, tuple[bool, str, tuple]]] = OrderedDict()
+#: The page hash, parent hashes and the class proofs a verdict read, where required.
+_Entry = tuple[bool, str, tuple[tuple[str, str | None], ...], "tuple[tuple[str, Current], ...] | None"]
+_KEPT: OrderedDict[tuple[str, Hashable], OrderedDict[str, _Entry]] = OrderedDict()
 _LOCK = threading.Lock()
 
 
@@ -54,8 +60,9 @@ def forget(vault_root: Path | None = None) -> None:
 def decide(
     root: Path, key: Hashable, paths: list[str],
     decide_many: Callable[[list[str]], tuple[dict[str, bool], frozenset[str]]], who: RequestPrincipal,
+    *, require_sensitivity: bool = False,
 ) -> dict[str, bool]:
-    """Whether each of `paths` is admitted: a kept verdict where its hashes are current, else `decide_many`'s.
+    """Whether each path is admitted, using a kept verdict where its inputs still hold.
 
     `decide_many` returns its verdicts and the paths whose decision met an input it could not read.
     Call it inside a pinned store request (`egress.release_decision_context`), so the hashes read here
@@ -72,17 +79,25 @@ def decide(
     # Every path asked and every parent named is read, so a path missing here is one the store does not hold.
     with read.snapshot(root) as view:
         current = view.page_hashes([*paths, *(parent for entry in known.values() for parent, _ in entry[2])])
+    classes = _current_classes(root, current) if require_sensitivity else {}
     answers, missed = {}, []
     for path in paths:
         entry = known.get(path)
         if (entry is not None and current.get(path) == entry[1]
-                and all(current.get(parent) == digest for parent, digest in entry[2])):
+                and all(current.get(parent) == digest for parent, digest in entry[2])
+                and (not require_sensitivity or (entry[3] is not None and all(
+                    classes.get(dependency) == proof for dependency, proof in entry[3]
+                )))):
             answers[path] = entry[0]
         else:
             missed.append(path)
     fresh, unavailable = decide_many(missed) if missed else ({}, frozenset())
     keepable = [path for path in missed if path in current and path not in unavailable]
     found = _dependencies(root, keepable, who) if keepable else {}
+    if require_sensitivity:
+        new_parents = {parent: digest for group in found.values() for parent, digest in group
+                       if digest is not None and parent not in current}
+        classes.update(_current_classes(root, new_parents))
     with _LOCK:
         kept = _KEPT.get(slot)
         if kept is None:
@@ -95,15 +110,31 @@ def decide(
             parents = found.get(path)
             if parents is None:
                 kept.pop(path, None)
-            else:
-                kept[path] = (fresh[path], current[path], parents)
-                kept.move_to_end(path)
+                continue
+            class_inputs = None
+            if require_sensitivity:
+                dependencies = [path, *(parent for parent, _ in parents)]
+                if any(dep not in classes for dep in dependencies):
+                    kept.pop(path, None)
+                    continue
+                class_inputs = tuple((dep, classes[dep]) for dep in dependencies)
+            kept[path] = (fresh[path], current[path], parents, class_inputs)
+            kept.move_to_end(path)
         while len(kept) > _ENTRIES_MAX:
             kept.popitem(last=False)
         while len(_KEPT) > _KEYS_MAX:
             _KEPT.popitem(last=False)
     answers.update(fresh)
     return {path: answers[path] for path in paths}
+
+
+def _current_classes(root: Path, hashes: dict[str, str]) -> dict[str, Current]:
+    if not hashes:
+        return {}
+    try:
+        return membership.sensitivity_proofs(root, hashes)
+    except membership.MembershipUnresolved:
+        return {}
 
 
 def _dependencies(root: Path, paths: list[str], who: RequestPrincipal) -> dict[str, tuple]:

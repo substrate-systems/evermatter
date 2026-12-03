@@ -188,6 +188,14 @@ def test_startup_preactivates_one_digest_and_serves_only_that_revalidated_runtim
     assert projection_runtime._PROJECTED_SERVING_RELEASE_ACCEPTED is True
     assert projection_runtime.load_active_projection_runtime(tmp_path) is activated
 
+    # Projected rows freeze class-derived scope membership at publication: a class policy never serves them.
+    from exomem.governance import policy as policy_module
+
+    with monkeypatch.context() as classed:
+        classed.setattr(policy_module, "load", lambda _root: SimpleNamespace(sensitivity_scopes=("scope",)))
+        with pytest.raises(projection_runtime.ProjectionRuntimeUnavailable):
+            projection_runtime.load_active_projection_runtime(tmp_path)
+
     with monkeypatch.context() as upgrade:
         upgrade.setattr(
             projections,
