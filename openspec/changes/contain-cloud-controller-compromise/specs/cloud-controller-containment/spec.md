@@ -151,7 +151,7 @@ The provider SHALL enforce separate staging mutation scopes for imports and prot
 
 The CLI SHALL preserve verified ZIP download for exports it requested. The platform SHALL preserve verified export while a cell remains stopped, with digest evidence independent of the controller.
 
-A cell SHALL decrypt a protected import only when the signed import grant names the recipient of the identity used to decrypt it. Substrate SHALL obtain that recipient from the cell through the gateway, on a path that the controller cannot reach. Substrate SHALL bind the recipient to the current import and cell generation before releasing it to the owner or signing a grant.
+A cell SHALL decrypt a protected import only when the signed import grant names the recipient of the identity used to decrypt it. Substrate SHALL obtain that recipient from the cell through the gateway, on a path that the controller cannot reach. Substrate SHALL bind the recipient to the current import and independently verified storage binding before releasing it to the owner or signing a grant. Enrolment SHALL keep controller-owned recipients out of owner responses throughout rollout and rollback.
 
 #### Scenario: The controller reads a completed export
 
@@ -180,8 +180,18 @@ A cell SHALL decrypt a protected import only when the signed import grant names 
 
 #### Scenario: An import recipient reply reaches a retired request
 
-- **WHEN** the cell generation changes or the import is cancelled before Substrate records the gateway's reply
+- **WHEN** the protected storage binding changes or the import is cancelled before Substrate records the gateway's reply
 - **THEN** Substrate rejects the recipient and issues no upload authority for that request
+
+#### Scenario: An enrolled import reaches an older API replica
+
+- **WHEN** an older API replica reads an import for a protected cell
+- **THEN** it cannot return a controller-owned recipient or issue new legacy upload authority
+
+#### Scenario: The cell is resuming after key preparation
+
+- **WHEN** the prepare Job has reported its result and the qualified cell has yet to answer through the Cloud edge
+- **THEN** the owner API reports a waiting import and publishes no recipient
 
 ### Requirement: The owner can replace an export after key loss
 
