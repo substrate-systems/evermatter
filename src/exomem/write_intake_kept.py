@@ -44,8 +44,8 @@ WRITE_BOUND_SECONDS = 0.2
 #: The target key's read takes at most this share of the kept write's bound, so a slow collection
 #: read leaves the row without its key and never delays the busy answer.
 _KEY_SHARE = 0.5
-#: The charge formula of the kept totals. A store whose totals carry another version is recounted.
-FORMULA_VERSION = 3
+#: The schema version of the kept indexes and totals. An older store is upgraded and recounted.
+FORMULA_VERSION = 4
 #: The cell totals' key in the kept totals table. No recorded scope takes it: a scope is a JSON array, the legacy
 #: scope "" or the invalid marker (`write_intake_access.recorded_scope`).
 _CELL = "*"
@@ -270,7 +270,8 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     """
     from . import write_intake_capacity
 
-    if ready(conn) and write_intake_capacity.formula_current(conn):
+    current = ready(conn)
+    if current and write_intake_capacity.formula_current(conn):
         return
     present = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
     for name, declaration in _COLUMNS:
@@ -288,8 +289,11 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_mark ON intake(scope) WHERE kept_custody = 1")
     conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_attempt ON intake(scope, command, argument_digest) "
                  "WHERE argument_digest IS NOT NULL")
-    conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_target "
-                 "ON intake(target_collection, target_item, state, scope) WHERE target_collection IS NOT NULL")
+    if not current:
+        # Earlier stores indexed superseded rows under the same name.
+        conn.execute("DROP INDEX IF EXISTS intake_kept_target")
+    conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_target ON intake(target_collection, target_item, state, scope) "
+                 "WHERE target_collection IS NOT NULL AND superseded_at IS NULL AND kept_custody = 1")
     conn.execute("CREATE INDEX IF NOT EXISTS intake_claim_key ON intake(claim_key) WHERE claim_key IS NOT NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_links ON intake(links_until) "
                  "WHERE links_until IS NOT NULL")
@@ -300,7 +304,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
                  "WHERE redeem_key IS NOT NULL")
     if "replay_key" in present:
         conn.execute(REPLAY_KEY_INDEX)
-    if not ready(conn):
+    if not current:
         _install_triggers(conn)
         _recount(conn)
     write_intake_capacity.upgrade_formula(conn)
@@ -528,9 +532,10 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
         if existing is not None:
             if attempt.write_attempt is not None and existing["write_attempt"] == attempt.write_attempt:
                 return Keeping(existing["id"], attempts=existing["attempt_count"])
+            # A new attempt replaces the grace timestamp, including when no reply named it.
             conn.execute(
                 "UPDATE intake SET attempt_count = attempt_count + 1, error_code = ?, error = ?, updated_at = ?, "
-                "told_at = COALESCE(?, told_at), write_attempt = COALESCE(?, write_attempt) WHERE id = ?",
+                "told_at = ?, write_attempt = ? WHERE id = ?",
                 (attempt.error_code, error, now, told_at, attempt.write_attempt, existing["id"]),
             )
             return Keeping(existing["id"], attempts=existing["attempt_count"] + 1)
@@ -1066,10 +1071,10 @@ def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any],
     """A covered save committed: settle the open kept rows it answers (decision 15).
 
     The open `kept` row of the same call, scope and command closes as applied, and its arguments go,
-    since the save they would redeem has landed. Otherwise a `kept` row, or a `not_landed` one, of
-    the same scope and target is superseded: it keeps its arguments and stays redeemable, and leaves
-    the agent's open saves. Each is one point read; only a hit takes the write. Never raises: a miss
-    leaves the row open for the owner to settle.
+    since the save it would redeem has landed. Other `kept` or `not_landed` rows of the same scope
+    and target are superseded. They keep their arguments and stay redeemable, and leave the agent's
+    open saves. Each lookup is a point read, and only a hit takes the write. A miss leaves the row
+    open for the owner to settle.
     """
     try:
         _settle_resend(Path(vault_root), command, leaf, result)
@@ -1107,7 +1112,7 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
             found = conn.execute(f"SELECT id FROM intake INDEXED BY intake_kept_attempt WHERE {where} LIMIT 1",
                                  values).fetchone()
             keyed = target is not None and target[1] is not None
-            superseding = found is None and keyed and conn.execute(
+            superseding = keyed and conn.execute(
                 f"SELECT 1 FROM intake INDEXED BY intake_kept_target WHERE {same_target} LIMIT 1",
                 target_values,
             ).fetchone() is not None
@@ -1127,7 +1132,7 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
             ).rowcount
             if changed:
                 pins = write_intake_pins.drop(conn, found["id"])
-        else:
+        if superseding:
             # A superseded row is `kept`: a `not_landed` row leaves the failed saves with it, and
             # its redeem and owner review read it as every superseded row.
             conn.execute(

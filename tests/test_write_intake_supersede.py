@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item
+from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item, setup_ledger_collection
 from test_collection_store_writer import create, manifest_path
 from test_collection_store_writer import store as store  # noqa: F401 - the fixture, by name
 from test_write_intake import _pages_titled, _remember_kwargs, _send, _send_after_deadline
@@ -56,6 +57,115 @@ def test_a_later_record_with_the_same_natural_key_supersedes_the_kept_one(
 
     assert saved["outcome"] == "committed"
     assert _kept_rows(vault) == [("kept", superseded, 1)]
+
+
+def test_an_exact_resend_also_supersedes_other_kept_input_for_its_target(vault: Path) -> None:
+    """An exact resend applied its own row and left a different input for that record open."""
+    setup_ledger_collection(vault)
+    command = _command("record_memory")
+    sent = {"action": "append", "collection": LEDGER_COLLECTION_PATH, "why": "Log the entry",
+            "item": ledger_item(word_count=43)}
+    other = {**sent, "item": ledger_item(word_count=44)}
+
+    def refuse(*_args, **_kwargs):
+        raise OpError("SCHEMA_FIELD_TYPE", "the count is unavailable", details={"committed": False})
+
+    refs = []
+    for arguments in (sent, other):
+        with pytest.raises(OpError) as refused:
+            _send(replace(command, leaf=refuse), vault, arguments, scope=None)
+        refs.append(refused.value.kept["ref"])
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute("UPDATE intake SET told_at = NULL")
+
+    reply = {"user_summary": "Recalled."}
+    with request_scope(local_owner_principal(surface="mcp")):
+        before = write_intake.with_unsettled_writes(vault, reply)
+    assert before["unsettled_writes"]["kept"] == 2
+    assert _send(command, vault, sent, scope=None)["outcome"] == "committed"
+    with request_scope(local_owner_principal(surface="mcp")):
+        after = write_intake.with_unsettled_writes(vault, reply)
+
+    assert "unsettled_writes" not in after
+    assert _kept_rows(vault) == [("applied", 0, 0), ("kept", 1, 1)]
+    superseded = write_intake.read(vault, refs[1])["queued_write"]
+    assert superseded["redeem"]["arguments"]["arguments"]["ref"] == refs[1]
+
+
+def test_a_distinct_abandoned_attempt_shares_the_ref_without_inheriting_grace(vault: Path) -> None:
+    """An unannounced retry stayed hidden because the same input's earlier refusal gave its ref."""
+    command = _command("remember")
+    sent = {"title": "A kept note", "content": "# A kept note\n\nThe saved input."}
+    error = OpError("UNKNOWN_NOTE_TYPE", "the note type is unavailable", details={"committed": False})
+    reply = {"user_summary": "Recalled."}
+
+    with request_scope(local_owner_principal(surface="mcp")):
+        original = kept.capture(vault, command, sent)
+        named = kept.keep(vault, original.attempted({"code": error.code, "message": str(error)}), bound=2)
+        assert named.intake_id is not None
+        kept.keep_abandoned(vault, original, error)
+        assert "unsettled_writes" not in write_intake.with_unsettled_writes(vault, reply)
+
+        newer = kept.capture(vault, command, sent)
+        kept.keep_abandoned(vault, newer, error)
+        kept.keep_abandoned(vault, newer, error)
+        visible = write_intake.with_unsettled_writes(vault, reply)
+
+    (save,) = visible["unsettled_writes"]["saves"]
+    assert save["ref"] == write_intake.ref_for(named.intake_id)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        assert conn.execute("SELECT attempt_count FROM intake").fetchall() == [(2,)]
+
+
+def test_upgraded_resend_reads_no_more_with_superseded_target_history(vault: Path, monkeypatch) -> None:
+    """A save with no open match scanned every superseded row for its target after upgrade."""
+    command = _command("remember")
+    sent = {"title": "A kept note", "content": "# A kept note\n\nThe saved input."}
+    with request_scope(local_owner_principal(surface="mcp")):
+        captured = kept.capture(vault, command, sent)
+        stored = kept.keep(vault, captured.attempted({"code": "UNKNOWN_NOTE_TYPE"}), bound=2)
+    assert stored.intake_id is not None
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute("UPDATE intake SET superseded_at = 1")
+        conn.execute("DROP INDEX intake_kept_target")
+        conn.execute("CREATE INDEX intake_kept_target ON intake(target_collection, target_item, state, scope) "
+                     "WHERE target_collection IS NOT NULL")
+        conn.execute("UPDATE intake_kept_totals SET version = 3")
+    kept.upgrade_at_start(vault)
+
+    steps = 0
+    real_store = write_intake._store
+
+    def count():
+        nonlocal steps
+        steps += 1
+        return 0
+
+    @contextmanager
+    def counted_store(vault_root, **options):
+        with real_store(vault_root, **options) as conn:
+            if options.get("mode") == "read":
+                conn.set_progress_handler(count, 1)
+            yield conn
+
+    monkeypatch.setattr(write_intake, "_store", counted_store)
+    resend = {**sent, "content": "# A kept note\n\nThe replacement input."}
+    with request_scope(local_owner_principal(surface="mcp")):
+        kept._settle_resend(vault, command, resend, None)
+        short_steps = steps
+        with sqlite3.connect(write_intake.store_path(vault)) as conn:
+            conn.executemany(
+                "INSERT INTO intake (id, command, principal, scope, state, accepted_at, updated_at, "
+                "next_attempt_at, target_collection, target_item, superseded_at, kept_custody) "
+                "SELECT ?, command, principal, scope, state, accepted_at, updated_at, next_attempt_at, "
+                "target_collection, target_item, superseded_at, kept_custody FROM intake WHERE id = ?",
+                ((f"history-{n}", stored.intake_id) for n in range(1000)),
+            )
+        steps = 0
+        kept._settle_resend(vault, command, resend, None)
+
+    assert short_steps > 0
+    assert steps == short_steps
 
 
 def test_a_later_row_in_a_store_collection_supersedes_the_kept_one(store) -> None:
