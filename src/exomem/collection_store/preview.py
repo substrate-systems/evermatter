@@ -674,7 +674,9 @@ def released_summary(vault_root, path, principal, *, include_raw=False):
                 return True, None
             if selected_projection_writer(vault_root, path) is None:
                 return True, None
-        except collections.CollectionError:
+        except collections.CollectionError as error:
+            if error.code != "COLLECTION_NOT_FOUND":
+                raise
             # The summary still owns the path, so egress withholds the page.
             return True, None
         manifest = operation.field_manifest(row[0])

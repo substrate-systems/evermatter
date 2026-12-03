@@ -633,7 +633,9 @@ def _profile_data(vault_root: Path, rel: str) -> tuple[Mapping[str, Any], str] |
 
     try:
         writer = selected_projection_writer(vault_root, rel)
-    except structured_collections.CollectionError:
+    except structured_collections.CollectionError as error:
+        if error.code != "COLLECTION_NOT_FOUND":
+            raise
         return None
     if writer is not None and recall_policy.is_structured_only_path(vault_root, rel):
         from . import record_formats

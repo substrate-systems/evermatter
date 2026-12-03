@@ -3074,11 +3074,28 @@ class OperationAuthorization:
             return False
         try:
             targets = self.projection_subjects(path)
-        except collections.CollectionError:
+            if targets == ():
+                proof = self.projection_ownership()
+                owner = proof.owner(self.root, path)
+                if owner is None or owner["collection_id"] not in proof.admitted:
+                    return False
+                collection_id = owner["collection_id"]
+                folder = self.conn.execute(
+                    "SELECT 1 FROM collections "
+                    "WHERE collection_id=? AND source_path=? AND layout='markdown-items'",
+                    (collection_id, path),
+                ).fetchone()
+                # Imported item history can name the collection's canonical source directory.
+                if folder is None:
+                    return False
+                return self.decision(self.manifest_subject(collection_id)).level >= 6
+        except collections.CollectionError as error:
+            if error.code != "COLLECTION_NOT_FOUND":
+                raise
             return False
         if targets is None:
             return self._allows_path_metadata(path)
-        return bool(targets) and all(self.decision(subject).level >= 6 for subject in targets)
+        return all(self.decision(subject).level >= 6 for subject in targets)
 
     def _allows_path_metadata(
         self, path: str, content_sha256: str | Callable[[], str] | None = None, *, metadata=None,

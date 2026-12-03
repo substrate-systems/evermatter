@@ -3129,6 +3129,8 @@ def restricted_summary(stored, tmp_path, monkeypatch):
 
 
 def test_restricted_history_drops_events_that_name_a_withheld_summary(stored, restricted_summary):
+    from test_collection_store_writer import manifest_path
+
     from exomem.collection_store import history, preview
 
     principal, _overview, hidden = restricted_summary
@@ -3146,6 +3148,18 @@ def test_restricted_history_drops_events_that_name_a_withheld_summary(stored, re
 
     assert events == {"status": "history_incomplete", "complete": False, "truncated": False, "events": []}
     assert note_allowed
+    folder = (Path(manifest_path()).parent / "Items").as_posix()
+
+    def owner_topology():
+        writer = preview.bound_writer(stored)
+        with writer.read_snapshot():
+            operation = writer._operation
+            return operation.allows_history_path(folder), operation.allows_history_path(
+                f"{folder}/Unbound.md"
+            )
+
+    with request_scope(owner_principal(surface="mcp")):
+        assert server.call(owner_topology, read_only=True, wake_maintenance=False) == (True, False)
 
 
 def test_restricted_summary_egress_withholds_the_owner_snapshot(stored, restricted_summary):
@@ -3189,7 +3203,7 @@ def test_restricted_current_state_skips_a_withheld_profile(stored, restricted_su
     ]
 
 
-def test_restricted_record_delta_drops_a_withheld_projection_join(stored, restricted_summary):
+def test_restricted_record_delta_keeps_a_withheld_projection_join(stored, restricted_summary):
     from test_collection_store_writer import CID
 
     from exomem import due_state
@@ -3215,4 +3229,6 @@ def test_restricted_record_delta_drops_a_withheld_projection_join(stored, restri
     with request_scope(principal):
         projector.store_thread_runner(stored)(update)
 
-    assert due_state.load(stored)["categories"][family] == {ALPHA: {"open": [visible]}}
+    assert due_state.load(stored)["categories"][family] == {
+        ALPHA: {"open": [visible]}, BETA: {"open": [withheld]},
+    }
