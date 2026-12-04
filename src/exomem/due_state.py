@@ -1706,7 +1706,8 @@ def _routing_targets(
             current = writer._collection_row(manifest) if writer is not None else None
             native = _routing_collection_point(current) if current is not None else None
             evidence[manifest_path] = ("point", native) if uniform else (
-                "rows", (manifest.manifest_version.hash, row.get("complete"), native, visible)
+                "native" if native is not None else "file",
+                (manifest.manifest_version.hash, row.get("complete"), native, visible),
             )
         natural_values = set()
         for item in visible:

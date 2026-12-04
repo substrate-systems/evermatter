@@ -3156,7 +3156,7 @@ def _records_routing(
 def _routing_proof(evidence: tuple[str, Any]) -> str:
     kind, basis = evidence
     # Rows arrive in adapter order, which can differ between a rebuild and its deltas.
-    if kind == "rows":
+    if kind != "point":
         manifest_hash, complete, native, items = basis
         ordered = sorted(items, key=lambda row: (row["path"], row.get("key") or ""))
         basis = (manifest_hash, complete, native, ordered)
@@ -3167,6 +3167,7 @@ def _routing_proof(evidence: tuple[str, Any]) -> str:
 def release_records_routing(vault_root: Path, routing: Mapping[str, Any]) -> bool | None:
     """Prove this advice's chosen collection and supporting rows before rendering any of it."""
     from . import capture_method, due_state
+    from .collection_store.preview import selected_writer
     from .query_engine.runtime import PROFILES
 
     collection = routing.get("collection")
@@ -3175,6 +3176,8 @@ def release_records_routing(vault_root: Path, routing: Mapping[str, Any]) -> boo
         return False
     try:
         if not isinstance(proof, str):
+            return None if due_state.routing_visibility(vault_root)(collection) else False
+        if proof.startswith("native:") and selected_writer(vault_root, collection) is None:
             return None if due_state.routing_visibility(vault_root)(collection) else False
         if proof.startswith("point:"):
             point = due_state.records_routing_release_point(vault_root, collection)
