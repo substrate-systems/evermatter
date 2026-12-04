@@ -60,7 +60,10 @@ def list_for_target(
     governed: bool = False,
 ) -> ListInboundLinksResult:
     """List inbound links after the caller validates and admits the normalized target."""
-    matches = find_inbound_wikilinks(vault_root, target, visible=visible, governed=governed)
+    # A hub's list for a restricted caller must not refuse for a backlog of waiting pages, so it omits them.
+    matches = find_inbound_wikilinks(
+        vault_root, target, visible=visible, governed=governed, omit_waiting=governed,
+    )
     return ListInboundLinksResult(
         target=target,
         inbound=[m.as_dict() for m in matches],

@@ -663,6 +663,38 @@ def test_governed_inbound_omits_waiting_pages_and_recovers_failed_sources(vault)
         assert {row[0] for row in inbound(vault, target)[1]} == {waiting, failed, hidden}
 
 
+def test_a_restricted_planner_read_keeps_waiting_pages_and_never_decides_an_owned_source(vault):  # noqa: F811
+    """A move or link rewrite plans from this read. It must still list a visible page whose rows wait for
+    the derivation, or the page keeps a broken link. It must reach no withheld source."""
+    target = "Knowledge Base/Notes/Beacon.md"
+    seen = "Knowledge Base/Notes/Seen.md"
+    waiting = "Knowledge Base/Notes/Waiting.md"
+    hidden = "Knowledge Base/Notes/Hidden.md"
+    link = f"See [[{target[:-3]}]].\n"
+    restrict_external(vault, 'tags: ["secret"]')
+    write_pages(vault, {
+        target: "# Beacon\n", seen: link, waiting: link, hidden: f"---\ntags: [secret]\n---\n{link}",
+    })
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    with store_writer(vault) as bound, bound.handle.transaction() as tx:
+        derivation.enqueue(tx, [waiting], [], 1, "2000-01-01T00:00:00Z")
+
+    with request_scope(EXTERNAL), read.request_snapshot(vault):
+        keep = egress.visible_page_filter(vault)
+        decided: list[str] = []
+
+        def visible(path):
+            decided.append(path)
+            return keep(path)
+
+        governed = vaults.find_inbound_wikilinks_many(vault, [target], visible=visible, governed=True)
+        legacy = vaults.find_inbound_wikilinks_many(vault, [target], visible=keep)
+    assert {hit.path for hit in governed[target]} == {seen, waiting}
+    assert governed == legacy
+    assert set(decided) <= {waiting}
+
+
 def test_governed_recursive_walk_stops_at_a_withheld_intermediary(vault):  # noqa: F811
     start = "Knowledge Base/Notes/Launch.md"
     middle = "Knowledge Base/Notes/Midpoint.md"
