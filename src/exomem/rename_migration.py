@@ -21,6 +21,7 @@ from . import client_config, cloud_address, prominence, setup_wizard
 from . import install_hook as hook_module
 from . import install_skill as install_module
 
+
 def _sign_in_line(client: str) -> str:
     """The step for a renamed URL server. Its sign-in is OAuth only when the server asks for one,
     which the command cannot tell, so the line is conditional."""
