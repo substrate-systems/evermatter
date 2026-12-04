@@ -1955,7 +1955,7 @@ def test_cellctl_against_a_real_k3s_cluster(k3s: K3sCluster, cell_db: CellDataba
             documents=[forged_mount], check=False,
         )
         assert denied_mount.returncode != 0, described
-        assert "projected volume sources are configMap, secret or downwardAPI" in denied_mount.stderr, (
+        assert "only the permitted projected volume sources" in denied_mount.stderr, (
             described, denied_mount.stderr
         )
 
