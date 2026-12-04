@@ -828,6 +828,8 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
         identity, f"{context_refs.SCHEME}://{declared.item_type}/{cid}/") is not None else None)
     held_key = (identity.rsplit("/", 1)[-1] if identity and _row_rest(
         identity, f"{context_refs.SCHEME}://collection-held/{cid}/") is not None else None)
+    item_source = "item_rows" if retained else "items"
+    held_source = "held_candidates h"
     item_filter, held_filter, item_args, held_args = "", "", (), ()
     if identity:
         item_filter, held_filter = " AND item_key=?", " AND held_id=?"
@@ -836,8 +838,11 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
         item_filter = held_filter = " AND view_path=?"
         item_args = held_args = (view_path,)
     elif view_paths is not None:
-        item_filter = held_filter = " AND view_path IN (SELECT value FROM json_each(?))"
-        item_args = held_args = (_json(list(view_paths)),)
+        # A collection scan could visit every row even when only a few of its views were named.
+        item_source = f"json_each(?) wanted CROSS JOIN {item_source}"
+        held_source = f"json_each(?) wanted CROSS JOIN {held_source}"
+        item_filter = held_filter = " AND view_path=wanted.value"
+        item_args = held_args = (_json(list(dict.fromkeys(view_paths))),)
     elif row_key is not None:
         item_filter, item_args = " AND item_key=?", (row_key,)
     elif row_ids is not None:
@@ -851,9 +856,8 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
         # without a sorter whose spill files escape the private TEMP-table quota.
         item_order = "" if view_paths is not None else (" ORDER BY item_key" if query_order else " ORDER BY row_id")
         with closing(conn.execute(
-            f"SELECT {_ROW_COLUMNS} " + ("FROM item_rows" if retained else "FROM items")
-            + " WHERE collection_id=?" + item_filter + item_order,
-            (cid, *item_args),
+            f"SELECT {_ROW_COLUMNS} FROM {item_source} WHERE collection_id=?" + item_filter + item_order,
+            (*item_args, cid) if view_paths is not None else (cid, *item_args),
         )) as cursor:
             for batch in _subject_batches(cursor, batch_size, record_visits):
                 for row in batch:
@@ -863,9 +867,8 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
     # Legacy summary corrections have no persisted floor; canonical source ownership supplies the same held basis.
     held_order = "" if view_paths is not None else " ORDER BY held_id"
     with closing(conn.execute(
-        f"SELECT {_HELD_SUBJECT_COLUMNS} FROM held_candidates h "
-        "WHERE collection_id=?" + held_filter + held_order,
-        (cid, *held_args),
+        f"SELECT {_HELD_SUBJECT_COLUMNS} FROM {held_source} WHERE collection_id=?" + held_filter + held_order,
+        (*held_args, cid) if view_paths is not None else (cid, *held_args),
     )) as cursor:
         for batch in _subject_batches(cursor, batch_size, record_visits):
             for held_id, path, raw_metadata, payload, quarantined in batch:

@@ -1930,6 +1930,9 @@ class _ProjectionRouting:
         from .structured_collections import CollectionError
 
         visits = self._record_visits()
+        limit = visits.remaining_record_visits(_REFLECTION_ROW_LIMIT) // 3
+        if not limit:
+            return _ReflectorAdmission(None)
         try:
             with writer.read_snapshot():
                 operation = writer._operation
@@ -1943,7 +1946,6 @@ class _ProjectionRouting:
                 if shared is None and fields is not None:
                     # Individual item views never release a fraction of their fields.
                     return _ReflectorAdmission(manifest, complete=True)
-                limit = visits.remaining_record_visits(_REFLECTION_ROW_LIMIT) // 3
                 # The collection/row index bounds the witness even for a path or natural key
                 # which the inverse reference index cannot resolve.
                 rows = writer.connection.execute(
