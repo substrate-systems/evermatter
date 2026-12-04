@@ -59,7 +59,7 @@ A read-only invocation that the service routes to a vault's collection store, su
 
 - **WHEN** each empty admission unit of a read runs and leaves no writer to read beside, because the lease was released again or its token has no open writer
 - **THEN** the read sends the next unit
-- **AND** it answers `COLLECTION_STORE_BUSY` at its acceptance deadline
+- **AND** at its acceptance deadline it answers `COLLECTION_STORE_BUSY`, or `QUERY_BUSY` when the deadline ends its wait for a reader slot
 
 #### Scenario: The first save after an idle release holds the store thread
 
