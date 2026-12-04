@@ -3155,23 +3155,28 @@ def _records_routing(
 
 def _routing_proof(evidence: tuple[str, Any]) -> str:
     kind, basis = evidence
+    if kind == "point":
+        # Uniform release makes every Record readable, so no version of the collection is part of the proof.
+        return "point:"
     digest = hashlib.sha256()
     encode = json.JSONEncoder(sort_keys=True, separators=(",", ":")).encode
+    manifest_hash, complete, native, items = basis
+    digest.update(encode((manifest_hash, complete, native)).encode())
     # Rows arrive in adapter order, which can differ between a rebuild and its deltas.
-    if kind != "point":
-        manifest_hash, complete, native, items = basis
-        digest.update(encode((manifest_hash, complete, native)).encode())
-        for item in sorted(items, key=lambda row: (row["path"], row.get("key") or "")):
-            request_budget.checkpoint()
-            digest.update(b"\n")
-            digest.update(encode(item).encode())
-    else:
-        digest.update(encode(basis).encode())
+    for item in sorted(items, key=lambda row: (row["path"], row.get("key") or "")):
+        request_budget.checkpoint()
+        digest.update(b"\n")
+        digest.update(encode(item).encode())
     return f"{kind}:{digest.hexdigest()}"
 
 
 def release_records_routing(vault_root: Path, routing: Mapping[str, Any]) -> bool | None:
-    """Prove this advice's chosen collection and supporting rows before rendering any of it."""
+    """Whether this advice's collection and supporting rows may be rendered to this caller now.
+
+    True releases the advice. False means the caller cannot read the collection, which no reply
+    names or marks. None means release cannot be proved (a changed claim row, a collection over its
+    row visits, a fault, an exhausted budget): the reply then marks its route as unverified.
+    """
     from . import capture_method, due_state
     from .collection_store.preview import selected_writer
     from .query_engine.runtime import PROFILES
@@ -3180,19 +3185,19 @@ def release_records_routing(vault_root: Path, routing: Mapping[str, Any]) -> boo
     proof = routing.get("_release_proof")
     if not isinstance(collection, str):
         return False
+
+    def unproved() -> bool | None:
+        return None if due_state.routing_visibility(vault_root)(collection) else False
+
     try:
         if not isinstance(proof, str):
-            return None if due_state.routing_visibility(vault_root)(collection) else False
+            return unproved()
         if proof.startswith("native:") and selected_writer(vault_root, collection) is None:
-            return None if due_state.routing_visibility(vault_root)(collection) else False
+            return unproved()
         if proof.startswith("point:"):
-            point = due_state.records_routing_release_point(vault_root, collection)
-            if point is None:
-                # A rolled-back file store cannot prove a native version. Report the missing
-                # advisory only when the stored destination is independently visible.
-                return None if due_state.routing_visibility(vault_root)(collection) else False
-            if _routing_proof(("point", point)) != proof:
-                return False
+            # Release was uniform, so a later Record changes nothing to show: recheck only that it still is.
+            if not due_state.records_routing_is_uniform(vault_root, collection):
+                return unproved()
         else:
             evidence: dict[str, Any] = {}
             with request_budget.bound_to(PROFILES["records"]["timeout_ms"] / 1000) as budget:
@@ -3202,7 +3207,7 @@ def release_records_routing(vault_root: Path, routing: Mapping[str, Any]) -> boo
                         vault_root, projected=True, collection=collection, evidence=evidence,
                     )
                     if collection not in evidence or _routing_proof(evidence[collection]) != proof:
-                        return False
+                        return unproved()
                     check()
         method = routing.get("method")
         if method is None:
@@ -3211,10 +3216,15 @@ def release_records_routing(vault_root: Path, routing: Mapping[str, Any]) -> boo
         current = capture_method.resolve(
             vault_root, reference, readable=due_state.routing_visibility(vault_root),
         ) if isinstance(reference, str) else None
-        return current is not None and method == {"title": current.title, "read_ref": current.ref}
+        if current is not None and method == {"title": current.title, "read_ref": current.ref}:
+            return True
+        return unproved()
     except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 -- advice is optional
         log.debug("collection routing proof unavailable", exc_info=True)
-        return False
+        try:
+            return unproved()
+        except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 -- doubt is marked
+            return None
 
 
 @call_spans.timed("post_commit.records_delivery")
@@ -3577,11 +3587,17 @@ class _PageAdvice:
         from . import capture_sweep
 
         root, state, corpus = self.vault_root, self.state, self.corpus
-        routing = _records_routing(root, state, require_visible_claims=True, release_proof=True)
+        try:
+            routing = _records_routing(root, state, require_visible_claims=True, release_proof=True)
+            routing_unverified: dict[str, bool] = {}
+        except Exception as error:  # noqa: BLE001 -- a routing fault costs the routing advice, not the page's other blocks
+            log.warning("records routing advice failed (%s)", type(error).__name__)
+            routing, routing_unverified = None, {write_advice.ROUTING_UNVERIFIED_KEY: True}
         with call_spans.span("post_commit.capture_sweep"):
             sweep = capture_sweep.advisory(root, self._ledger, page_state=state, corpus=corpus)
         candidate = _entity_candidate_block(root, state, corpus, previous_state=self.previous)
         return {
+            **routing_unverified,
             "_routing": routing,
             "structure_suggestion": _structure_suggestion(
                 root, state, created=self.created, previous=self.previous
@@ -3599,8 +3615,8 @@ class _PageAdvice:
     def between(self, inside: Mapping[str, Any] | None) -> None:
         _observation_delta(
             self.vault_root, self.state, inside.get("_routing") if inside is not None else None,
-            routing_available=inside is not None, source_version=self.source_version,
-            pending=self._pending,
+            routing_available=inside is not None and not inside.get(write_advice.ROUTING_UNVERIFIED_KEY),
+            source_version=self.source_version, pending=self._pending,
         )
         with (
             call_spans.meter(*call_spans.PROJECTION_WRITE_FIELDS) as measured,

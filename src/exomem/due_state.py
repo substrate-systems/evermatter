@@ -1702,10 +1702,12 @@ def _routing_targets(
         )
         if not record_governance.is_routing_target(manifest, claims):
             continue
-        if evidence is not None:
+        if evidence is not None and uniform:
+            evidence[manifest_path] = ("point", None)
+        elif evidence is not None:
             current = writer._collection_row(manifest) if writer is not None else None
             native = _routing_collection_point(current) if current is not None else None
-            evidence[manifest_path] = ("point", native) if uniform else (
+            evidence[manifest_path] = (
                 "native" if native is not None else "file",
                 (manifest.manifest_version.hash, row.get("complete"), native, visible),
             )
@@ -1784,15 +1786,13 @@ def _routing_collection_point(row: Mapping[str, Any]) -> tuple[Any, ...]:
     return tuple(row[key] for key in ("collection_id", "manifest_version", "generation", "audit_head"))
 
 
-def records_routing_release_point(vault_root: Path, collection: str) -> tuple[Any, ...] | None:
-    """The selected native collection's current version under unrestricted release."""
+def records_routing_is_uniform(vault_root: Path, collection: str) -> bool:
+    """Whether the selected native collection still releases every Record to this caller."""
     writer = selected_writer(vault_root, collection)
     if writer is None:
-        return None
+        return False
     with writer.read_snapshot():
-        if writer._operation.permits_records_snapshot():
-            return _routing_collection_point(writer._collection_row(collection))
-    return None
+        return writer._operation.permits_records_snapshot()
 
 
 @canonical_read

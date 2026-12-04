@@ -1279,6 +1279,110 @@ def test_scoped_save_withholds_advice_built_from_stale_claim_values(stored, tmp_
 
     assert result["path"]
     assert "records_routing" not in result
+    # The caller may read the collection but its route cannot be proved: the reply says so.
+    assert result.get("sync") == {"state": "unavailable", "reason": "records_routing_unverified"}
+    assert work not in json.dumps(result)
+
+
+def append_sample(root, work, title="Counted sample"):
+    """A Record appended to the Work collection by another request, in a thread of its own."""
+    from test_collection_store_s1_gate import LATER
+
+    with ThreadPoolExecutor(1) as other_request:
+        return other_request.submit(
+            call, root, "record_memory", action="append", collection=work, item_key=LATER,
+            item={"title": title}, why="record the sample",
+        ).result(60)
+
+
+def test_a_record_written_between_a_saves_advice_and_its_reply_keeps_the_route(stored, monkeypatch):
+    """Defect: the owner can read every Record, yet the route was dropped without a word when
+    another request wrote a Record into its collection between the advice and the reply."""
+    worker_writes(monkeypatch)
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "remember")
+    arguments = {**QUOKKA, "status": "active", "idempotency_key": "record-between-advice-and-reply"}
+    with store_thread(stored):
+        work = claimed_work(stored)
+        server = runtime._SERVERS[stored.resolve()]
+        read_terminal = server.read_write_terminal
+        appended = []
+
+        def append_before_release(project):
+            # The append is a request of its own, which reaches this door too: take it once.
+            if not appended:
+                appended.append(None)
+                appended[0] = append_sample(stored, work)
+            return read_terminal(project)
+
+        with monkeypatch.context() as between, request_scope(owner_principal(surface="mcp")):
+            between.setattr(server, "read_write_terminal", append_before_release)
+            reply = writer_lease.invoke_command(command, stored, **arguments)
+
+    assert appended and reply["records_routing"]["collection"] == work
+    assert "sync" not in reply
+
+
+def test_a_replay_keeps_the_route_after_a_record_is_written_to_its_collection(stored, monkeypatch):
+    """Defect: a keyed replay re-proved the route against the collection's version, so any Record
+    written since the save dropped its advice without a word."""
+    worker_writes(monkeypatch)
+    arguments = {**QUOKKA, "status": "active", "idempotency_key": "record-after-save"}
+    with store_thread(stored):
+        work = claimed_work(stored)
+        saved = call(stored, "remember", **arguments)
+        assert saved["records_routing"]["collection"] == work
+        append_sample(stored, work)
+        replay = call(stored, "remember", **arguments)
+
+    assert replay["replayed"] is True
+    assert replay["records_routing"] == saved["records_routing"]
+    assert "sync" not in replay
+
+
+def test_a_routing_fault_costs_a_save_only_its_routing_advice(stored, monkeypatch):
+    """Defect: a routing fault discarded every advice block of the save, such as the names it
+    links that no page declares, and marked the whole advice failed."""
+    from exomem import due_state, structured_collections
+    from exomem.collection_store.preview import bound_writer
+
+    worker_writes(monkeypatch)
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "remember")
+    arguments = {
+        **QUOKKA, "status": "active", "idempotency_key": "routing-fault",
+        "content": "## Observations\n\n- [finding] The quokka population grew near [[Zebra Finch Colony]].\n",
+    }
+    with store_thread(stored):
+        work = claimed_work(stored)
+        load_manifest = structured_collections.load_manifest
+
+        def unreadable_work(root, path, *rest, **keywords):
+            if Path(path).as_posix().endswith(work):
+                raise OSError("the collection's manifest could not be read")
+            return load_manifest(root, path, *rest, **keywords)
+
+        with monkeypatch.context() as faulty, request_scope(owner_principal(surface="mcp")):
+            faulty.setattr(structured_collections, "load_manifest", unreadable_work)
+            reply = writer_lease.invoke_command(command, stored, **arguments)
+        replay = call(stored, "remember", **arguments)
+
+        def due_rows():
+            with bound_writer(stored).read_snapshot():
+                after_grace = dt.datetime.now(dt.UTC) + dt.timedelta(hours=due_state.OBSERVATION_GRACE_HOURS)
+                return due_state.served_entries(stored, now=after_grace)
+
+        with request_scope(owner_principal(surface="mcp")):
+            due = runtime.read_served(stored, due_rows)
+
+    unverified = {"state": "unavailable", "reason": "records_routing_unverified"}
+    assert reply["path"] and reply["sync"] == unverified
+    # The fault left the page's route unknown, not absent: the read still routes it once the fault is gone.
+    assert any(
+        row["category"] == "unreflected_observations" and row["path"] == reply["path"] for row in due
+    )
+    assert "records_routing" not in reply
+    assert [item["name"] for item in reply["undeclared_referents"]["names"]] == ["Zebra Finch Colony"]
+    assert replay["replayed"] is True and replay["sync"] == unverified
+    assert replay["undeclared_referents"] == reply["undeclared_referents"]
 
 
 def test_a_worker_evidence_save_routes_after_the_commit_in_the_writers_snapshot(

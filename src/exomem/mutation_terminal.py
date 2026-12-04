@@ -20,6 +20,7 @@ from . import (
     page_ids,
     relation_registry,
     source_result_attribution,
+    write_advice,
 )
 from . import curation as curation_module
 from .kbdir import managed_join, managed_split
@@ -2733,8 +2734,6 @@ def project_terminal(
         return result
     raw_leaf, routing_unavailable = _admitted_records_routing(result["leaf_result"], routing_release)
     if "_worker_advice_unavailable" in result:
-        from . import write_advice
-
         # A stored outcome whose advice its request worker never attached keeps the slots.
         raw_leaf = write_advice.fill(raw_leaf, {})
     capture_sweep = _capture_sweep_projection(raw_leaf)
@@ -2754,7 +2753,7 @@ def project_terminal(
     )
     advice_reason = result.get("_worker_advice_unavailable")
     if advice_reason is None and routing_unavailable:
-        advice_reason = "records_routing_unverified"
+        advice_reason = write_advice.ROUTING_UNVERIFIED
     advice_sync = (
         {"state": "unavailable", "reason": advice_reason}
         if isinstance(advice_reason, str)

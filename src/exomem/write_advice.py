@@ -39,6 +39,12 @@ NOT_ATTACHED = "advice_not_attached"
 #: Why advice that never ran inside a snapshot or on the store thread is missing.
 INSIDE_FAILED = "advice_failed"
 
+#: Why only the records routing is missing: the route could not be computed or its release proved.
+ROUTING_UNVERIFIED = "records_routing_unverified"
+
+#: The inside block that tells `Run.merged` the route could not be computed. Server-internal.
+ROUTING_UNVERIFIED_KEY = "_routing_unverified"
+
 
 class Advice(Protocol):
     """One commit's advice, in the four steps of the module docstring."""
@@ -228,9 +234,11 @@ class Run:
         from . import mutation_terminal
 
         blocks: dict[str, dict[str, Any]] = {}
+        routing_unverified = False
         for slot, advice in self.collector.entries.items():
             produced = dict(self.inside_blocks.get(slot, {}))
             produced.pop("_routing", None)
+            routing_unverified = bool(produced.pop(ROUTING_UNVERIFIED_KEY, False)) or routing_unverified
             if with_due and self.unavailable is None:
                 with self._leaf_context():
                     due = _guarded("advice due state", advice.due)
@@ -244,6 +252,8 @@ class Run:
         if "leaf_result" in terminal:
             terminal["leaf_result"] = fill(terminal["leaf_result"], blocks)
         reason = self.unavailable or (INSIDE_FAILED if self.inside_failed else mark)
+        if reason is None and routing_unverified:
+            reason = ROUTING_UNVERIFIED
         if reason is not None:
             return mutation_terminal.with_unavailable_worker_advice(terminal, reason)
         return terminal
