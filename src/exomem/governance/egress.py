@@ -3016,6 +3016,8 @@ def reply_reference_index(vault_root: Path, *, purpose: str | None = None) -> me
                 if not reserved_paths.classify_logical(path).blocked
                 and not lifecycle.is_tombstoned_in(basis.tombstones, path)
             ]
+            if not wanted:
+                return ()
             # Past the catalog bound, one path-restricted read decides this batch; it is complete for these paths.
             batch_index = grant_index if grant_index is not None else _session_grant_index(
                 vault_root, basis, paths=wanted,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Container, Iterator
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
@@ -25,6 +26,27 @@ def stored_children(root: Path, rel: str) -> dict[str, Entry]:
     """A folder's stored children by name, its pages and the folders that hold pages, read in one
     statement."""
     return Reader(root)._stored_entries(rel, None)
+
+
+def unowned_disk_children(
+    root: Path, directory: Path, held: Container[str], limit: int | None = None,
+) -> Iterator[os.DirEntry]:
+    """The disk children of `directory` that the store does not own, skipping the names in `held`.
+
+    A virtual directory can have a missing or symlinked projection. Only its stored children count
+    there, so this yields nothing: following that projection could import unrelated disk files.
+    Raises FileNotFoundError when `directory` is gone.
+    """
+    rel = directory.relative_to(root).as_posix()
+    rel = "" if rel == "." else rel
+    if directory.resolve(strict=True) != root.resolve() / directory.relative_to(root):
+        return
+    with os.scandir(directory) as scanned:
+        for child in islice(scanned, limit):
+            child_rel = f"{rel}/{child.name}" if rel else child.name
+            if child.name in held or ownership.classify(child_rel) is ownership.Ownership.PAGE:
+                continue
+            yield child
 
 
 @dataclass(frozen=True)
@@ -64,19 +86,8 @@ class Reader:
             self._metadata.clear()
         stored = self._stored_entries(rel, limit)
         try:
-            # A virtual directory can have a missing or symlinked projection. Only its stored
-            # children count there; following that projection could import unrelated disk files.
-            expected = self.root.resolve() / directory.relative_to(self.root)
-            if directory.resolve(strict=True) != expected:
-                return sorted(stored.values(), key=lambda entry: entry.name)
-            with os.scandir(directory) as scanned:
-                for child in islice(scanned, limit):
-                    child_rel = f"{rel}/{child.name}" if rel else child.name
-                    if child.name in stored or ownership.classify(child_rel) is ownership.Ownership.PAGE:
-                        continue
-                    stored[child.name] = Entry(
-                        Path(child.path), child.is_dir(follow_symlinks=False), disk=child,
-                    )
+            for child in unowned_disk_children(self.root, directory, stored, limit):
+                stored[child.name] = Entry(Path(child.path), child.is_dir(follow_symlinks=False), disk=child)
         except FileNotFoundError:
             if not stored:
                 raise

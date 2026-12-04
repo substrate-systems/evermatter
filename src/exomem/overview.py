@@ -34,8 +34,8 @@ from .governance.policy import GOVERNANCE_DIRNAME, is_governance_path
 from .kbdir import managed_root_rel
 from .vault_store import directory as store_directory
 from .vault_store import mode as store_mode
-from .vault_store import ownership as store_ownership
 from .vault_store import read as store_read
+from .vault_store.directory import unowned_disk_children
 
 DEFAULT_MAX_DEPTH = 3
 BREADTH_CAP = 12           # tree entries per parent folder
@@ -309,32 +309,38 @@ def _file_measurement(path: Path, entry: store_directory.Entry | None) -> tuple[
 def _managed_has_file(root: Path, kb_path: str, include_hidden: bool, release_keep) -> bool:
     """Whether the overview walk of the managed root would count a file, without walking its folders in the store.
 
-    Stored pages come from one indexed read of the root's path range and are admitted in batches; loose files
-    come from one disk walk, which the store answers no query for. Both apply the walk's folder and file rules.
+    Stored pages come from one indexed read of the root's path range and are admitted in announced, prefetched
+    batches; loose files come from one disk walk that stops at the first admitted file. Both apply the walk's
+    folder and file rules. The marker releases nothing, so its decisions record no disclosure receipt.
     """
+    from . import runtime_resources
+    from .governance import egress
+
     if (_skips_directory(kb_path, include_hidden) or reserved_paths.classify_logical(kb_path).blocked
             or access.refuse_if_excluded(root, kb_path) or not store_directory.is_dir(root, kb_path)):
         return False
+    keep = release_keep if release_keep is not None else (lambda _path: True)
     folders: dict[str, bool] = {kb_path: True}
+    held: dict[str, set[str]] = {}
 
     def inside_kept_folders(rel: str) -> bool:
-        parent = rel.rpartition("/")[0]
+        parent, _, name = rel.rpartition("/")
+        held.setdefault(parent, set()).add(name)
         if parent not in folders:
             folders[parent] = inside_kept_folders(parent) and _directory_kept(root, parent, include_hidden, None)
         return folders[parent]
 
-    def any_admitted(paths: list[str]) -> bool:
-        if not paths:
-            return False
-        if release_keep is None:
-            return True
-        admission = published_admission.admission_of(release_keep)
-        if admission is None:
-            return any(release_keep(path) for path in paths)
-        return any(allowed for allowed, _ in admission.decide_many(paths).values())
+    with egress.decide_without_receipt(root), store_read.snapshot(root) as view:
 
-    batch: list[str] = []
-    with store_read.snapshot(root) as view:
+        def any_admitted(paths: list[str]) -> bool:
+            if not paths:
+                return False
+            with published_admission.deciding(paths), view.prefetch(
+                paths, max_bytes=runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES,
+            ):
+                return bool(egress.admitted(keep, paths))
+
+        batch: list[str] = []
         for meta in view.pages(f"{kb_path}/"):
             if inside_kept_folders(meta.path) and _file_kept_by_rules(root, meta.path, include_hidden):
                 batch.append(meta.path)
@@ -342,11 +348,10 @@ def _managed_has_file(root: Path, kb_path: str, include_hidden: bool, release_ke
                 if any_admitted(batch):
                     return True
                 batch.clear()
-    if any_admitted(batch):
-        return True
-    # Loose files have no admission facts, so each is decided alone; stop at the first admitted one.
-    keep = release_keep if release_keep is not None else (lambda _path: True)
-    return any(keep(path) for path in _loose_managed_files(root, kb_path, include_hidden))
+        if any_admitted(batch):
+            return True
+        # Loose files have no admission facts, so each is decided alone; stop at the first admitted one.
+        return any(keep(path) for path in _loose_managed_files(root, kb_path, include_hidden, held))
 
 
 def _walk_enters(root: Path, kb_path: str, rel: str, include_hidden: bool) -> bool:
@@ -360,26 +365,31 @@ def _walk_enters(root: Path, kb_path: str, rel: str, include_hidden: bool) -> bo
     )
 
 
-def _loose_managed_files(root: Path, kb_path: str, include_hidden: bool) -> Iterator[str]:
-    """The files under the managed root that the store does not own, with the walk's rules applied."""
-    top = root / kb_path
-    try:
-        # A symlinked projection of a virtual folder holds no file the walk would count.
-        if top.resolve(strict=True) != root.resolve() / kb_path:
-            return
-    except OSError:
-        return
-    for directory, dirnames, filenames in os.walk(top):
-        rel = Path(directory).relative_to(root).as_posix()
-        dirnames[:] = [
-            name for name in dirnames if _directory_kept(root, f"{rel}/{name}", include_hidden, Path(directory) / name)
-        ]
-        for name in filenames:
-            child = f"{rel}/{name}"
-            if (store_ownership.classify(child) is not store_ownership.Ownership.PAGE
-                    and _file_kept_by_rules(root, child, include_hidden)
-                    and _file_measurement(Path(directory) / name, None) is not None):
-                yield child
+def _loose_managed_files(
+    root: Path, kb_path: str, include_hidden: bool, held: dict[str, set[str]],
+) -> Iterator[str]:
+    """The files under the managed root that the store does not own, with the walk's rules applied.
+
+    `held` maps a folder to the names of its stored children, which shadow a disk child of that name.
+    """
+    pending = [root / kb_path]
+    while pending:
+        directory = pending.pop()
+        rel = directory.relative_to(root).as_posix()
+        try:
+            children = sorted(
+                unowned_disk_children(root, directory, held.get(rel, ())), key=lambda child: child.name,
+            )
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        for child in children:
+            child_rel = f"{rel}/{child.name}"
+            if child.is_dir(follow_symlinks=False):
+                if _directory_kept(root, child_rel, include_hidden, Path(child.path)):
+                    pending.append(Path(child.path))
+            elif (_file_kept_by_rules(root, child_rel, include_hidden)
+                    and _file_measurement(Path(child.path), None) is not None):
+                yield child_rel
 
 
 @reader
