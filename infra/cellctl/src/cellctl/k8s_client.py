@@ -268,6 +268,13 @@ class ClusterClient:
         for manifest in manifests:
             self.apply(manifest)
 
+    def qualified_cell_images(self) -> frozenset[str]:
+        record = self._custom.get_namespaced_custom_object(
+            "release.exomem.io", "v1alpha1", "exomem-release-policy", "cellimagequalifications", "current",
+            _request_timeout=(1, 2),
+        )
+        return frozenset(record["spec"]["images"])
+
     def delete_namespace(self, name: str) -> None:
         try:
             self._core.delete_namespace(name)

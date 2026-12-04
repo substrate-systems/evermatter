@@ -103,7 +103,10 @@ FORWARD_ONLY_HELD = "forward-only-held"
 CANARY_PARKED = "CANARY_PARKED"
 # The rollout waits on an owner cell that has an export in `packing`; the wait ends with the export.
 CANARY_EXPORTING = "CANARY_EXPORTING"
-CANARY_WAITS = (CANARY_PARKED, CANARY_EXPORTING)
+# The platform has yet to qualify the canary's exact desired image.
+CANARY_IMAGE_UNQUALIFIED = "CANARY_IMAGE_UNQUALIFIED"
+CANARY_QUALIFICATION_UNAVAILABLE = "CANARY_QUALIFICATION_UNAVAILABLE"
+CANARY_WAITS = (CANARY_PARKED, CANARY_EXPORTING, CANARY_IMAGE_UNQUALIFIED, CANARY_QUALIFICATION_UNAVAILABLE)
 # move-cloud-cells-to-local-storage D4: a cell on a node confirmed stopped has
 # no backup to relocate from, so it stays where it is for the operator.
 RELOCATION_NO_BACKUP = "RELOCATION_NO_BACKUP"

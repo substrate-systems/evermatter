@@ -2154,6 +2154,51 @@ async def test_a_parked_canary_holds_the_rollout_visibly_and_clears_once_it_unpa
         await connection.close()
 
 
+async def test_an_unqualified_image_leaves_the_canary_serving_until_publication(cell_db: CellDatabase) -> None:
+    cell = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell, "tenant-a")
+
+    class QualificationGateway(FakeClusterGateway):
+        qualified = frozenset({IMAGE_A})
+        reads = 0
+
+        def qualified_cell_images(self) -> frozenset[str]:
+            self.reads += 1
+            return self.qualified
+
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = QualificationGateway()
+    memory = reconcile.LoopMemory()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    config = dataclasses.replace(_cluster_config(), require_qualified_images=True)
+    try:
+        await _converge_all(connection, cluster, [cell], now, memory)
+        await _set_cell_image(cell_db, IMAGE_B)
+        await reconcile.reconcile_once(
+            connection, cluster, FakeHetznerVolumeProvider(), _secrets_config(), config,
+            now=now + timedelta(seconds=5), memory=memory,
+        )
+        assert cluster.reads == 1
+        rollout = await db.read_rollout(connection)
+        assert (rollout.error_code, rollout.held_cell_id) == ("CANARY_IMAGE_UNQUALIFIED", cell)
+        row = await db.select_row(connection, cell)
+        assert row.hold_kind is None and row.observed_image == IMAGE_A and row.ready
+        live = _observed_from_applied(cluster, cell)
+        assert live.statefulset_replicas == 1 and live.statefulset_image == IMAGE_A
+
+        cluster.qualified |= {IMAGE_B}
+        await reconcile.reconcile_once(
+            connection, cluster, FakeHetznerVolumeProvider(), _secrets_config(), config,
+            now=now + timedelta(seconds=10), memory=memory,
+        )
+        assert cluster.reads == 2
+        rollout = await db.read_rollout(connection)
+        assert (rollout.error_code, rollout.held_cell_id) == (None, None)
+        assert (await db.select_row(connection, cell)).hold_kind == "upgrade"
+    finally:
+        await connection.close()
+
+
 # --- D4 orphans ----------------------------------------------------------------
 
 

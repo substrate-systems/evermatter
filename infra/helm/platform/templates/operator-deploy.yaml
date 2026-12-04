@@ -135,7 +135,10 @@ spec:
   validationActions: [Deny]
 {{- /* Each policy admits images from exact image repository and builder pairs: a cell may run
 a release built before the repository moved, from the old pair; a workload runs the image set here. */}}
-{{- $policies := list (dict "name" "cloud-cell" "kind" "StatefulSet" "resource" "statefulsets" "family" $deploy.cellFamily "sources" .Values.cellctl.cellImageRepositories) }}
+{{- $policies := list }}
+{{- if not $deploy.minimumRelease }}
+{{- $policies = append $policies (dict "name" "cloud-cell" "kind" "StatefulSet" "resource" "statefulsets" "family" $deploy.cellFamily "sources" .Values.cellctl.cellImageRepositories) }}
+{{- end }}
 {{- range $workload := $deploy.workloads }}
 {{- $source := dict "repository" (first (splitList "@" $.Values.cellctl.image)) "builder" $deploy.sourceRepository }}
 {{- $policies = append $policies (dict "name" $workload.name "namespace" $workload.namespace "kind" "Deployment" "resource" "deployments" "family" $workload.family "sources" (list $source)) }}
@@ -254,15 +257,6 @@ spec:
           ({{ join " || " $built }}) &&
           {{ $sourceRef }}.startsWith({{ $releasePrefix | toJson }}))
       message: The signed source and image family must match this workload.
-    {{- if and (eq $policy.kind "StatefulSet") $deploy.minimumRelease }}
-    - expression: >-
-        images.workload.all(image,
-          {{ $sourceRef }}.startsWith({{ $releasePrefix | toJson }}) &&
-          !{{ $sourceRef }}.contains("-") && !{{ $sourceRef }}.contains("+") &&
-          isSemver({{ $sourceRef }}.substring({{ len $releasePrefix }})) &&
-          semver({{ $sourceRef }}.substring({{ len $releasePrefix }})).compareTo(semver({{ $deploy.minimumRelease | toJson }})) >= 0)
-      message: The signed cell release must meet the configured minimum.
-    {{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

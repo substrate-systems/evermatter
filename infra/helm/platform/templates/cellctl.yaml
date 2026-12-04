@@ -625,6 +625,12 @@ spec:
             - name: CELLCTL_ENFORCE_POD_TEMPLATES
               value: "true"
             {{- end }}
+            {{- if and .Values.operatorDeploy.enabled .Values.operatorDeploy.minimumRelease }}
+            - name: CELLCTL_REQUIRE_QUALIFIED_IMAGES
+              value: "true"
+            - name: CELLCTL_MINIMUM_QUALIFIED_RELEASE
+              value: {{ .Values.operatorDeploy.minimumRelease | quote }}
+            {{- end }}
             {{- if $allowImportRegistration }}
             - name: CELLCTL_IMPORT_REGISTRATION_URL
               value: {{ $importRegistrationUrl | quote }}

@@ -33,6 +33,13 @@ The admission policy SHALL accept a cell StatefulSet or Job only when each ancho
 
 The platform SHALL pin a minimum cell release, and admission SHALL refuse a cell image below it.
 
+The platform SHALL qualify exact image references from signed release evidence before admission. Qualification SHALL cover subsequent native Pod starts and scratch restore. Ordinary deployment and rollback SHALL NOT lower the floor or change existing qualification evidence. The controller SHALL keep serving from the current image while the desired image is unqualified.
+
+#### Scenario: An existing workload reuses a release after the floor rises
+
+- **WHEN** a managed workload or scratch restore would start a Pod with an image outside the current qualification record
+- **THEN** admission refuses the start and permits an unchanged StatefulSet template to scale down.
+
 #### Scenario: The controller swaps a verifying key
 
 - **WHEN** the controller's identity writes a cell StatefulSet whose gateway verifying key differs from the pinned value

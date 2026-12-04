@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("platform_upgrade", ROOT / "infra/scripts/platform_upgrade.py")
@@ -271,6 +272,38 @@ def test_a_review_failure_stops_before_any_change(tmp_path: Path) -> None:
         result, runner, _ = run_upgrade(tmp_path / f"case{index}", failures=[failure])
         assert result == 1, failure
         assert runner.mutating() == [], (failure, runner.calls)
+
+
+def test_qualification_review_refuses_a_narrowed_scratch_binding() -> None:
+    directory = ROOT / "infra/image-admission"
+    installed = {}
+    for path in directory.glob("*.yaml"):
+        for document in yaml.safe_load_all(path.read_text()):
+            if document["kind"] not in ("ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"):
+                continue
+            document["metadata"]["generation"] = 1
+            document["status"] = {"observedGeneration": 1, "typeChecking": {}}
+            installed[(document["kind"], document["metadata"]["name"])] = document
+
+    def kubectl(argv, cwd, stdin):
+        assert argv[:2] == ["kubectl", "get"]
+        if argv[2] == "cellimagequalification/current":
+            image = "ghcr.io/fixture/cell@sha256:" + "a" * 64
+            result = {"spec": {"floor": "0.223.0", "images": {image: "0.223.0"}}}
+        else:
+            result = installed[tuple(argv[2:4])]
+        return pu.Completed(0, json.dumps(result))
+
+    manifest = next(yaml.safe_load_all(LIVE_MANIFEST))
+    container, = manifest["spec"]["template"]["spec"]["containers"]
+    container["env"] = [{"name": "CELLCTL_MINIMUM_QUALIFIED_RELEASE", "value": "0.223.0"}]
+    rendered = yaml.safe_dump(manifest)
+    pu.review_cell_image_qualification(kubectl, ROOT, rendered)
+
+    scratch = installed[("ValidatingAdmissionPolicyBinding", "exomem-qualify-scratch-cell-images")]
+    scratch["spec"]["matchResources"]["namespaceSelector"]["matchExpressions"][0]["key"] = "fixture.io/other"
+    with pytest.raises(pu.Stop, match="differs from the release's qualification policy"):
+        pu.review_cell_image_qualification(kubectl, ROOT, rendered)
 
 
 def test_the_schema_check_uses_the_local_dsn_when_set(tmp_path: Path) -> None:

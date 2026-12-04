@@ -207,6 +207,20 @@ infra/scripts/apply_active_sops_secrets.py \
 
 ## Render and upgrade the release
 
+### Prepare the cell image floor
+
+Keep the image qualification record and admission bindings outside the Helm release. A Helm rollback must preserve the active floor.
+
+1. Install the qualification record schema and publisher policy from `infra/image-admission`.
+2. Verify each supported serving, stopped, rollback and scratch restore image against its signed Cloud release evidence.
+3. Populate the current qualification record with the exact image references that meet the selected floor.
+4. Install the workload qualification policy and bindings. Prove an unqualified image is refused in managed and scratch namespaces.
+5. Account for live Pods, older revisions and pending Jobs. Drain any unqualified workload before enabling closed workload enforcement.
+6. Set `operatorDeploy.minimumRelease` to the verified floor and use the platform upgrade command. It checks the independent admission resources.
+
+The verifier adds an image only after its published proof qualifies. A desired image awaiting qualification leaves the current cell serving.
+To raise the floor, hold new upgrades and restores until existing attempts finish. Check their recovery images before changing the record.
+
 ### Render the key retention sources
 
 Do this before every platform upgrade. The sources tell `cellctl` when the platform copies of a deleted cell's

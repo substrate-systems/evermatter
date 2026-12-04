@@ -868,6 +868,27 @@ def test_family_assertion_uses_the_existing_verified_index_and_publication_plan(
     }
 
 
+def test_cell_image_qualification_names_the_verified_cloud_image_and_configured_builder(tmp_path, monkeypatch):
+    repository, builder = "ghcr.io/example/cloud", "example/runtime"
+    digest, commit = "sha256:" + "a" * 64, "b" * 40
+    bundle = tmp_path / "original.sigstore.json"
+    plan = {"cloud": {"ref": f"{repository}:1.2.3-cloud"}}
+    monkeypatch.setenv("GITHUB_REPOSITORY", builder)
+
+    def verify(path, tag, source, image, family):
+        assert (path, tag, source, image, family) == (bundle, "v1.2.3", commit, repository, "cloud")
+        return digest
+
+    monkeypatch.setattr(recovery, "verify_image_bundle", verify)
+    assert recovery.qualified_cell_image(
+        bundle, "v1.2.3", commit, plan, tmp_path, repository=repository, builder=builder,
+    ) == {"spec": {"images": {f"{repository}@{digest}": "1.2.3"}}}
+    with pytest.raises(ValueError, match="configured cell image repository and builder"):
+        recovery.qualified_cell_image(
+            bundle, "v1.2.3", commit, plan, tmp_path, repository=repository, builder="example/other",
+        )
+
+
 def test_failed_original_evidence_cannot_emit_a_family_assertion(tmp_path, monkeypatch):
     def refuse(*args):
         raise ValueError("original image verification failed")
@@ -887,6 +908,7 @@ def test_compat_pyproject_names_exomem_in_its_own_extras():
     # An exomem extra that still required evermatter[...] would install both
     # distributions over the same module files.
     import tomllib
+
     from packaging.requirements import Requirement
 
     source = (ROOT / "pyproject.toml").read_text()

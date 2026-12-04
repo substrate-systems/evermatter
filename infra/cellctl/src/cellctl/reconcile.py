@@ -150,6 +150,7 @@ from .restic_verification import (
     sync_verifications,
 )
 from .rollout import (
+    ImageQualification,
     current_image,
     initial_image,
     is_candidate,
@@ -583,6 +584,7 @@ class ClusterConfig:
     grant_public_key: str = ""
     grant_next_public_key: str = ""
     enforce_pod_templates: bool = False
+    require_qualified_images: bool = False
     import_registration_url: str = ""
     dedicated_cell_ids: tuple[str, ...] = ()
     # cloud-multimodal-processing D7: engine name -> the cells it is switched on in.
@@ -762,6 +764,7 @@ class ClusterGateway:
         self, cells: dict[str, str]
     ) -> dict[str, ClusterObservation | Exception]: ...  # pragma: no cover
     def apply_all(self, manifests: list[dict]) -> None: ...  # pragma: no cover
+    def qualified_cell_images(self) -> frozenset[str]: ...  # pragma: no cover
     def delete_namespace(self, name: str) -> None: ...  # pragma: no cover
     def delete_cell_secrets(self, namespace: str, *, cell_id: str) -> bool: ...  # pragma: no cover
     def delete_secret(self, namespace: str, name: str, *, cell_id: str) -> bool: ...  # pragma: no cover
@@ -1183,6 +1186,7 @@ def _run_prepare_jobs(
     cell_image: str | None,
     now: datetime,
     config: ReconcileConfig,
+    qualification: ImageQualification | None = None,
 ) -> None:
     """automate-cloud-releases D9: one pull-only prepare Job per node per
     target image, applied before the node's first upgrade window for it, so
@@ -1204,6 +1208,8 @@ def _run_prepare_jobs(
         observation = observations[row.cell_id]
         target = target_image(row, cell_image)
         if target is None or current_image(row, observation) == target:
+            continue
+        if qualification is not None and not qualification.permits(target):
             continue
         node = observation.pv_node
         if node is None or node in seen_nodes or target in node_images.get(node, frozenset()):
@@ -2216,6 +2222,15 @@ async def reconcile_once(
     else:
         due = await _due_cells(cluster, non_deleted_rows, observations, cell_image, render_digests, now,
                                window_config)
+        qualification: ImageQualification | None = None
+        if cluster_config.require_qualified_images and any(
+            is_candidate(row, observations[row.cell_id], cell_image) for row in non_deleted_rows
+        ):
+            try:
+                qualification = ImageQualification(await asyncio.to_thread(cluster.qualified_cell_images))
+            except Exception as error:  # noqa: BLE001 - a failed read blocks new image changes only.
+                logger.error("cellctl could not read the current image qualification: %s", _describe_error(error))
+                qualification = ImageQualification()
         # D4: an upgrade hold counts against the concurrency of the node its
         # cell's PV is pinned to; a restore hold still blocks every start.
         upgrading_per_node: dict[str | None, int] = {}
@@ -2235,10 +2250,12 @@ async def reconcile_once(
             refused=refused,
             due=due,
             exporting=frozenset(packing_cells),
+            qualification=qualification,
         )
-        _run_prepare_jobs(cluster, non_deleted_rows, observations, due, cell_image, now, config)
+        _run_prepare_jobs(cluster, non_deleted_rows, observations, due, cell_image, now, config, qualification)
         await _publish_canary_wait(
-            connection, rollout, non_deleted_rows, observations, cell_image, refused, frozenset(packing_cells)
+            connection, rollout, non_deleted_rows, observations, cell_image, refused, frozenset(packing_cells),
+            qualification,
         )
         render_digest_candidate = _select_render_digest_candidate(
             non_deleted_rows, observations, render_digests, now, config, parked, statefulset_blocked, due=due
@@ -3008,12 +3025,13 @@ async def _publish_canary_wait(
     cell_image: str | None,
     refused: frozenset[str],
     exporting: frozenset[str],
+    qualification: ImageQualification | None = None,
 ) -> None:
     """D6: a rollout waiting on its owner cell says why on the rollout row, without pausing: the owner's last
     apply was refused, or its export is packing. Written before the rows run, and cleared only while it is
     still one of those codes, so it never overwrites a real pause."""
 
-    wait = waiting_canary(rows, observations, cell_image, refused, exporting)
+    wait = waiting_canary(rows, observations, cell_image, refused, exporting, qualification)
     if wait is not None:
         code, canary = wait
         # Only a real pause is never overwritten. A resumed rollout may still

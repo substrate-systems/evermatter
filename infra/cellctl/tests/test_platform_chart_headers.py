@@ -648,20 +648,22 @@ def test_only_a_labelled_cell_job_may_run_another_image_and_the_job_policy_selec
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
-def test_cell_release_floor_applies_only_to_cell_images() -> None:
+def test_native_cell_floor_replaces_only_the_cell_kyverno_policies() -> None:
     documents = _helm_template(
         "--set", "operatorDeploy.enabled=true",
         "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
         "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
         "--set-string", "operatorDeploy.minimumRelease=1.2.3",
     )
-    with_floor = {
+    kyverno_policies = {
         policy["metadata"]["name"]
         for policy in documents
         if policy.get("kind") == "ImageValidatingPolicy"
-        and any('semver("1.2.3")' in rule["expression"] for rule in policy["spec"]["validations"])
     }
-    assert with_floor == {"exomem-release-image-cloud-cell", "exomem-release-image-cloud-cell-job"}
+    assert kyverno_policies == {"exomem-release-image-cellctl", "exomem-release-image-exomem-break-glass-reaper"}
+    env = _container_env(documents, "cellctl")
+    assert env["CELLCTL_REQUIRE_QUALIFIED_IMAGES"]["value"] == "true"
+    assert env["CELLCTL_MINIMUM_QUALIFIED_RELEASE"]["value"] == "1.2.3"
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
