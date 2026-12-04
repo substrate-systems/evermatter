@@ -25,6 +25,7 @@ RESTORE_PERMISSION_PATH = "/internal/v1/restore/permission"
 RESTORE_JOB_SECONDS = 900
 _CREDENTIAL_PATH = Path("/run/exomem/restore-authority")
 _EXCHANGE_TIMEOUT = 4
+_RETRY_DELAY = 0.1
 _RECEIPT_BYTES = cloud_origin.MAX_TOKEN_CHARS + 128
 
 
@@ -110,6 +111,26 @@ def verify_permission(
     return permission
 
 
+async def _exchange(
+    client: httpx.AsyncClient, url: httpx.URL, *, token: str, operation_id: str, pod_uid: str, process_nonce: str,
+) -> object:
+    reply = bytearray()
+    async with asyncio.timeout(_EXCHANGE_TIMEOUT), client.stream(
+        "POST", url, headers={"Authorization": f"Bearer {token}"},
+        json={"operation_id": operation_id, "pod_uid": pod_uid, "process_nonce": process_nonce},
+        follow_redirects=False,
+    ) as response:
+        response.raise_for_status()
+        async for part in response.aiter_bytes(chunk_size=_RECEIPT_BYTES):
+            if len(reply) + len(part) > _RECEIPT_BYTES:
+                raise ValueError("the restore permission reply exceeded its bound")
+            reply.extend(part)
+    document = json.loads(reply)
+    if not isinstance(document, dict) or set(document) != {"grant"}:
+        raise ValueError("the restore authority returned an invalid receipt")
+    return document["grant"]
+
+
 async def request_permission(cell_id: str, operation_id: str) -> RestorePermission:
     """Request the consumed receipt over the executor's pinned private TLS."""
     url = httpx.URL(os.environ.get(RESTORE_EXECUTOR_URL_ENV, ""))
@@ -123,23 +144,16 @@ async def request_permission(cell_id: str, operation_id: str) -> RestorePermissi
     if len(token) > TOKEN_MAX_BYTES or not token.isascii() or not cloud_grant.valid_token_shape(token.decode("ascii")):
         raise ValueError("the restore worker credential is unavailable")
     tls = ssl.create_default_context(cafile=str(_CREDENTIAL_PATH / "ca.pem"))
-    reply = bytearray()
-    async with asyncio.timeout(_EXCHANGE_TIMEOUT), httpx.AsyncClient(
-        verify=tls, timeout=_EXCHANGE_TIMEOUT, trust_env=False,
-    ) as client, client.stream(
-        "POST", url, headers={"Authorization": f"Bearer {token.decode('ascii')}"},
-        json={"operation_id": operation_id, "pod_uid": pod_uid, "process_nonce": process_nonce},
-        follow_redirects=False,
-    ) as response:
-        response.raise_for_status()
-        async for part in response.aiter_bytes(chunk_size=_RECEIPT_BYTES):
-            if len(reply) + len(part) > _RECEIPT_BYTES:
-                raise ValueError("the restore permission reply exceeded its bound")
-            reply.extend(part)
-    document = json.loads(reply)
-    if not isinstance(document, dict) or set(document) != {"grant"}:
-        raise ValueError("the restore authority returned an invalid receipt")
+    request = {"token": token.decode("ascii"), "operation_id": operation_id, "pod_uid": pod_uid,
+               "process_nonce": process_nonce}
+    async with httpx.AsyncClient(verify=tls, timeout=_EXCHANGE_TIMEOUT, trust_env=False) as client:
+        try:
+            signed = await _exchange(client, url, **request)
+        except (TimeoutError, httpx.TransportError):
+            # The journal can return the committed receipt to the same worker process.
+            await asyncio.sleep(_RETRY_DELAY)
+            signed = await _exchange(client, url, **request)
     return verify_permission(
-        document["grant"], cell_id=cell_id, operation_id=operation_id, pod_uid=pod_uid,
+        signed, cell_id=cell_id, operation_id=operation_id, pod_uid=pod_uid,
         process_nonce=process_nonce, public_key=os.environ.get(cloud_grant.GRANT_PUBLIC_KEY_ENV, ""),
     )
