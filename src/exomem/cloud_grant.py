@@ -30,6 +30,7 @@ from . import cloud_cell, cloud_containment, cloud_origin
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 GRANT_AUDIENCE = "exomem-cell-operation"
 GRANT_PUBLIC_KEY_ENV = "EXOMEM_CLOUD_GRANT_PUBLIC_KEY"
+GRANT_NEXT_PUBLIC_KEY_ENV = "EXOMEM_CLOUD_GRANT_NEXT_PUBLIC_KEY"
 GRANT_KEY_INVALID = "CLOUD_GRANT_KEY_INVALID"
 OBJECT_STORE_ENDPOINT_ENV = "EXOMEM_CLOUD_OBJECT_STORE_ENDPOINT"
 OBJECT_STORE_BUCKET_ENV = "EXOMEM_CLOUD_OBJECT_STORE_BUCKET"
@@ -195,15 +196,17 @@ def _canonical_sha256(value: object) -> bool:
 
 
 def _grant_reason(
-    token: str, *, key_pem: str, cell_id: str, operation: Operation, operation_id: str,
+    token: str, *, key_pem: str, cell_id: str, operation: Operation, operation_id: str, next_key_pem: str = "",
 ) -> tuple[dict | None, Reason | None]:
     """The grant's claims, or the reason they cannot be used for this operation."""
     try:
-        key = cloud_origin.load_public_key(key_pem, GRANT_PUBLIC_KEY_ENV, GRANT_KEY_INVALID)
+        keys = [cloud_origin.load_public_key(key_pem, GRANT_PUBLIC_KEY_ENV, GRANT_KEY_INVALID)]
+        if next_key_pem:
+            keys.append(cloud_origin.load_public_key(next_key_pem, GRANT_NEXT_PUBLIC_KEY_ENV, GRANT_KEY_INVALID))
     except cloud_cell.CloudConfigError:
         return None, Reason.GRANT_UNCONFIGURED
     claims = cloud_origin.signed_claims(
-        token, key=key, cell_id=cell_id, audience=GRANT_AUDIENCE,
+        token, keys=keys, cell_id=cell_id, audience=GRANT_AUDIENCE,
         fields=_COMMON_CLAIMS | _PAYLOAD_CLAIMS[operation], lifetime=GRANT_MAX_LIFETIME,
     )
     if (claims is None or not _key_is_own(claims["object_key"], cell_id)
@@ -238,7 +241,9 @@ def reasons_for(
         reasons[Reason.GRANT_MISSING] = None
     if key_pem and grant:
         claims, problem = _grant_reason(
-            grant, key_pem=key_pem, cell_id=cell_id, operation=operation, operation_id=operation_id)
+            grant, key_pem=key_pem, cell_id=cell_id, operation=operation, operation_id=operation_id,
+            next_key_pem=values.get(GRANT_NEXT_PUBLIC_KEY_ENV, "").strip(),
+        )
         if problem is not None:
             reasons[problem] = None
         elif any(claims[name] != value for name, value in (bound or {}).items()):

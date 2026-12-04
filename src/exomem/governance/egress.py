@@ -615,6 +615,7 @@ def _receipt_bytes(vault_root: Path, rel_path: str) -> bytes | None:
 
 def emit_boundary_receipt(
     collector: DisclosureCollector, *, admit: Callable[[], AbstractContextManager[None]] | None = None,
+    admit_connection: Callable[[sqlite3.Connection], None] | None = None,
     on_disclosure_commit: Callable[[], None] | None = None,
     bounded_evidence: bool = False,
 ) -> bool:
@@ -635,8 +636,11 @@ def emit_boundary_receipt(
         with ExitStack() as commit:
             # Credential audits keep the receipt deadline. Only page disclosure
             # runs the page's source proof and chooses its cutoff.
-            if admit is not None and event["event_type"] == "disclosure":
-                event["admit"] = lambda: commit.enter_context(admit())
+            if event["event_type"] == "disclosure":
+                if admit is not None:
+                    event["admit"] = lambda: commit.enter_context(admit())
+                if admit_connection is not None:
+                    event["admit_connection"] = admit_connection
             if bounded_evidence:
                 event["bounded_evidence"] = True
             receipts.append_event(collector.vault_root, **event)

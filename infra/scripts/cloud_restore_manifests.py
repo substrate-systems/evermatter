@@ -60,7 +60,7 @@ from cellctl.manifests import (  # noqa: E402
     SNAPSHOT_ID_RE,
     CellManifestSpec,
     _container_security_context,
-    _pod_security_context,
+    _pod_security_fields,
     backup_job_store,
     is_restic_verification_pod_spec,
     namespace_name,
@@ -263,11 +263,10 @@ def helper_pod(*, cell_id: str, statefulset: dict, name: str, scratch: str | Non
         "spec": {
             **({} if read_only else placement),
             "restartPolicy": "Never",
-            "automountServiceAccountToken": False,
+            **_pod_security_fields(),
             # The helper keeps no state; its python3 runs as PID 1 and ignores
             # SIGTERM, so the default 30 s grace would add to every delete.
             "terminationGracePeriodSeconds": 1,
-            "securityContext": _pod_security_context(),
             "containers": [
                 {
                     "name": "helper",

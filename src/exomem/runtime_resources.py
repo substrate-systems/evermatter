@@ -64,6 +64,11 @@ class ComputePolicy:
     sync_source: str
     model_admission: int
     native_overrides_unsafe: bool
+    #: Readers one store opens at once for its own reads, and the readers kept for the short internal
+    #: readers beside them (``collection_store.reader_gate``). Each holds a WAL snapshot and up to the
+    #: Records temporary allowance, so both grow with the sync workers, which the cell profile bounds.
+    store_read_slots: int
+    store_read_reserve: int
 
 
 def _positive_env(name: str, default: int, *, minimum: int) -> tuple[int, str]:
@@ -93,6 +98,8 @@ def resolve_policy() -> ComputePolicy:
         sync_source=sync_source,
         model_admission=min(4, sync_workers // 2),
         native_overrides_unsafe=os.environ.get(ALLOW_NATIVE_OVERRIDES_ENV) == "1",
+        store_read_slots=max(2, sync_workers // 4),
+        store_read_reserve=max(1, sync_workers // 8),
     )
 
 

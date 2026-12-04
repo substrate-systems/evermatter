@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, fields, replace
@@ -35,6 +35,8 @@ from . import cloud_cell, cloud_containment
 # Version 1 of the protocol; the Substrate gateway signs the same names and formats.
 PUBLIC_KEY_ENV = "EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY"
 PROOF_PUBLIC_KEY_ENV = "EXOMEM_CLOUD_PROOF_PUBLIC_KEY"
+PROOF_NEXT_PUBLIC_KEY_ENV = "EXOMEM_CLOUD_PROOF_NEXT_PUBLIC_KEY"
+PROOF_KEY_INVALID = "CLOUD_PROOF_KEY_INVALID"
 ORIGIN_HEADER = "x-exomem-cloud-origin"
 ROUTE_HEADER = "x-exomem-cloud-upload-route"
 TICKET_HEADER = "x-exomem-cloud-upload-ticket"
@@ -124,21 +126,27 @@ def _upload_key() -> Ed25519PublicKey | None:
     return load_public_key(pem) if pem else None
 
 
-def _proof_key() -> Ed25519PublicKey | None:
-    """The key that verifies the gateway's proofs: the proof key, else the upload key.
+def _proof_keys() -> tuple[Ed25519PublicKey, ...]:
+    """Verify with the current proof key and an explicitly staged next key.
 
-    The upload key is the fallback so that a cellctl that predates the proof key still verifies on its
-    upload cells; task 7.1 of contain-cloud-controller-compromise removes it with the bearer. When both are
-    set and differ, only the proof key verifies: trying both would accept a proof signed by a key that the
-    operator replaced.
+    An older cellctl can supply only the upload key. A configured proof key replaces that fallback.
     """
     pem = os.environ.get(PROOF_PUBLIC_KEY_ENV, "").strip()
-    return load_public_key(pem, PROOF_PUBLIC_KEY_ENV, "CLOUD_PROOF_KEY_INVALID") if pem else _upload_key()
+    next_pem = os.environ.get(PROOF_NEXT_PUBLIC_KEY_ENV, "").strip()
+    if not pem:
+        if next_pem:
+            raise cloud_cell.CloudConfigError(PROOF_KEY_INVALID, f"{PROOF_PUBLIC_KEY_ENV} is required during rotation")
+        legacy = _upload_key()
+        return () if legacy is None else (legacy,)
+    current = load_public_key(pem, PROOF_PUBLIC_KEY_ENV, PROOF_KEY_INVALID)
+    if not next_pem:
+        return (current,)
+    return current, load_public_key(next_pem, PROOF_NEXT_PUBLIC_KEY_ENV, PROOF_KEY_INVALID)
 
 
 def verification_enabled() -> bool:
     """Whether this Cloud cell verifies the gateway's proofs, which every cell does once it holds the key."""
-    return cloud_cell.cloud_mode_enabled() and _proof_key() is not None
+    return cloud_cell.cloud_mode_enabled() and bool(_proof_keys())
 
 
 def upload_enabled() -> bool:
@@ -150,7 +158,7 @@ def validate_configuration() -> None:
     """Fail startup on a malformed key instead of on the first request."""
     if cloud_cell.cloud_mode_enabled():
         _upload_key()
-        _proof_key()
+        _proof_keys()
 
 
 def serving_credentials() -> cloud_cell.CloudCellCredentials:
@@ -165,7 +173,7 @@ def serving_credentials() -> cloud_cell.CloudCellCredentials:
 
 
 def signed_claims(
-    token: object, *, key: Ed25519PublicKey | None, cell_id: str | None, audience: str,
+    token: object, *, keys: Sequence[Ed25519PublicKey], cell_id: str | None, audience: str,
     fields: frozenset[str], lifetime: int,
 ) -> dict | None:
     """The claims of an Ed25519 JWT that this cell may act on, or None.
@@ -176,15 +184,22 @@ def signed_claims(
     that belong to its own object. A Job has no bearer, so the caller names
     the cell ID instead of this function reading the serving credentials.
     """
-    if key is None or cell_id is None or not isinstance(token, str) or not token or len(token) > MAX_TOKEN_CHARS:
+    if not keys or cell_id is None or not isinstance(token, str) or not token or len(token) > MAX_TOKEN_CHARS:
         return None
     try:
         if jwt.get_unverified_header(token).get("typ") != "JWT":
             return None
-        claims = jwt.decode(
-            token, key, algorithms=["EdDSA"], audience=audience,
-            options={"require": sorted(fields)}, leeway=_LEEWAY_SECONDS,
-        )
+        for key in keys:
+            try:
+                claims = jwt.decode(
+                    token, key, algorithms=["EdDSA"], audience=audience,
+                    options={"require": sorted(fields)}, leeway=_LEEWAY_SECONDS,
+                )
+            except jwt.InvalidSignatureError:
+                continue
+            break
+        else:
+            return None
     except (jwt.PyJWTError, ValueError, TypeError):
         return None
     if (set(claims) != fields or claims["aud"] != audience
@@ -203,7 +218,7 @@ def _serving_cell_id() -> str | None:
 
 
 def _claims(token: object, *, audience: str, fields: frozenset[str], lifetime: int) -> dict | None:
-    claims = signed_claims(token, key=_proof_key(), cell_id=_serving_cell_id(), audience=audience,
+    claims = signed_claims(token, keys=_proof_keys(), cell_id=_serving_cell_id(), audience=audience,
                            fields=fields, lifetime=lifetime)
     if (claims is None or claims["v"] != 1 or claims["iss"] != claims["resource"]
             or not all(cloud_cell.canonical_app_id(claims[name]) for name in ("tenant_id", "grant_id", "family_id"))

@@ -265,7 +265,7 @@ def test_a_detached_records_command_reads_pages_and_links_through_the_governed_v
 
     limits = query_runtime.QueryLimits(profile="records")
     with request_scope(EXTERNAL), query_runtime.query_snapshot(path, limits=limits) as records:
-        with read.records_page_snapshot(stored, records), read.snapshot(stored) as snapshot:
+        with read.page_snapshot_at_pin(stored, records.target, records.connection), read.snapshot(stored) as snapshot:
             assert snapshot.connection is records.connection
             seen = released(snapshot)
             linked = {row[0] for row in snapshot.governed().execute(links)}
