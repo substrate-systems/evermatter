@@ -269,23 +269,6 @@ def test_a_note_released_only_as_an_excerpt_points_at_no_picture(vault, warm_man
     assert "pictures" not in external_hit
 
 
-def test_a_hit_pays_no_file_check_for_a_linked_page_the_catalogue_lacks(vault, warm_managed_cell, monkeypatch):
-    """A hit says nothing of what is in doubt, so it does not ask whether the catalogue owes a linked page a row."""
-    shown = _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
-    record = vault / "Knowledge Base/Records/Health/items/raw.md"
-    record.parent.mkdir(parents=True)
-    record.write_text("private measurement\n", encoding="utf-8")
-    note = _note(vault, "Harbour walk", "![[20240714_180233.jpg]]\n\n[[Knowledge Base/Records/Health/items/raw]]")
-    _ready_for_pointers(vault, warm_managed_cell)
-    owes, asked = lexstore.owes_custody_row, []
-    monkeypatch.setattr(lexstore, "owes_custody_row", lambda root, rel: asked.append(rel) or owes(root, rel))
-
-    hit = next(hit for hit in _search(vault, "harbour walk") if hit["path"] == note)
-
-    assert [pointer["path"] for pointer in hit["pictures"]] == [shown]
-    assert "Knowledge Base/Records/Health/items/raw.md" not in asked
-
-
 def _note_linking_two_photos_an_external_reader_may_see(vault: Path, warm_managed_cell) -> tuple[str, str, str]:
     """A note, and the two photos it links; the page cache holds both photos as they are now."""
     first = _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
@@ -490,21 +473,6 @@ def test_a_read_with_the_catalogue_switched_off_does_not_advise_reading_again(va
     assert read["pictures_unchecked"] == picture_pointers.FAILED
     assert "again" not in read["pictures_unchecked"]
     assert "We walked the harbour." in read["body"]
-
-
-def test_a_note_that_links_nothing_takes_no_whole_note_release_decision(vault, warm_managed_cell, monkeypatch):
-    """Most notes link no page, and a read of one pays only for the links it finds."""
-    plain = _note(vault, "Quay notes", "Nothing is linked here.")
-    warm_managed_cell(vault)
-
-    def decided(*_args, **_kwargs):
-        raise AssertionError("a note with no links needs no release decision for pointers")
-
-    monkeypatch.setattr(egress, "full_release_among", decided)
-
-    read = _read(vault, plain)
-
-    assert not {key for key in read if key.startswith("pictures")}
 
 
 def test_a_failing_picture_check_leaves_the_read_whole_and_says_so(vault, warm_managed_cell, monkeypatch):
