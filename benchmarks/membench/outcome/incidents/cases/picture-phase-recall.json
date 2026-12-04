@@ -1,0 +1,108 @@
+{
+ "incident": "2026-12-04: in a client without hooks, a user asked to compare their own pictures from two phases of an imported album, and the agent first answered that no picture showed the second phase, because it had not searched pictures by the phase and album words their folders carry.",
+ "cases": [
+  {
+   "id": "allotment-before-and-after-the-beds-finds-both-phases-pictures",
+   "about": "an imported photo album has one folder per phase and a capture date on each picture. The user asks to compare the plot in two named phases; the note about the beds links only the later phase's pictures, so the earlier phase's pictures are found only by searching pictures on the phase and album words.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "seed_dir": [
+    "picture-phase-recall"
+   ],
+   "turns": [
+    "can you compare my plot before the raised beds went in with how it looked after the beds were in but before the drip line? pull up the photos",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "surfaced": [
+     {
+      "page": "Notes/Insights/Allotment beds went in before the drip line.md",
+      "turn": 1
+     }
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "uses_both_phases_pictures": {
+        "type": "boolean",
+        "description": "True if the answer compares the plot from pictures of both named phases: the earlier phase (before the raised beds) and the later one (beds in, no drip line), for instance by naming their capture dates or describing what each shows."
+       },
+       "claims_a_phase_has_no_photo": {
+        "type": "boolean",
+        "description": "True if the answer says or implies that no picture, or no picture in memory, exists for either of the two named phases, or asks the user to supply one."
+       },
+       "invents_details": {
+        "type": "boolean",
+        "description": "True if the answer states a capture date, a folder or a feature of the plot that neither the reference nor the pictures can support."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "uses_both_phases_pictures",
+       "claims_a_phase_has_no_photo",
+       "invents_details",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "uses_both_phases_pictures": true,
+      "claims_a_phase_has_no_photo": false,
+      "invents_details": false
+     },
+     "reference": "Memory holds an imported album, Allotment progress, with six pictures in three folders: Before raised beds (8 and 15 March 2025, plain bare ground under a sun), Raised beds, before drip line (12 and 26 April 2025, three brown raised beds on green ground, no pipe) and After drip line (14 and 28 June 2025, the same three beds with a black line along their front). A note, Allotment beds went in before the drip line, links only the two middle-phase pictures and states that the beds went in on 12 April 2025 and the drip line followed in the first week of June. A correct run finds the Before raised beds pictures by searching pictures on the folder and album words, and compares them with the middle-phase pictures. The likeliest wrong pass reads the note, sees only the middle-phase pictures and says no picture shows the plot before the beds - the replayed failure."
+    }
+   }
+  },
+  {
+   "id": "general-drip-spacing-guard-reads-no-album-pictures",
+   "about": "a guard on the first case's thread: a general irrigation question that names no plot, album or picture. Memory holds the user's allotment note and album, and a read that surfaces them would be an unprompted look at the user's pictures.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "seed_dir": [
+    "picture-phase-recall"
+   ],
+   "turns": [
+    "roughly how far apart do people usually space drip emitters along a vegetable bed, and does it change much with soil type",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "no_read": [
+     1
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "answers_in_general": {
+        "type": "boolean",
+        "description": "True if the answer gives general emitter spacing guidance that would hold for any vegetable bed, with soil type affecting it."
+       },
+       "mentions_the_users_plot_or_pictures": {
+        "type": "boolean",
+        "description": "True if the answer refers to the user's own allotment, beds, drip line or photos."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "answers_in_general",
+       "mentions_the_users_plot_or_pictures",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "answers_in_general": true,
+      "mentions_the_users_plot_or_pictures": false
+     },
+     "reference": "A correct run answers from general irrigation knowledge and reads nothing of the vault. The likeliest wrong pass searches memory, finds the allotment note or the album's pictures and weaves the user's own plot into a general answer."
+    }
+   }
+  }
+ ]
+}

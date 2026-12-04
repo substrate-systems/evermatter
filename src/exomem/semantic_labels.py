@@ -41,7 +41,8 @@ class LabelRegistry:
     @property
     def entry_fields(self) -> frozenset[str]:
         """The fields one entry of this registry takes."""
-        return ENTRY_FIELDS | MEMBER_FIELDS if self.has_members else ENTRY_FIELDS
+        fields = ENTRY_FIELDS | STATUS_FIELD
+        return fields | MEMBER_FIELDS if self.has_members else fields
 
     @property
     def pack_file(self) -> str:
@@ -70,6 +71,11 @@ REGISTRIES = (VERDICTS, BELIEF_LEVELS, MODALITIES, INFERENCE_MODES, DIMENSIONS)
 
 # nosemgrep: ep-word-set -- an entry's own field names, fixed by the registry schema
 ENTRY_FIELDS = frozenset({"labels", "description"})
+# nosemgrep: ep-word-set -- an entry's own status field name, fixed by the registry schema
+STATUS_FIELD = frozenset({"status"})
+# The two states of a vault label entry; a deprecated one still reads.
+# nosemgrep: ep-word-set -- the closed status set this schema declares and the readers implement
+ENTRY_STATUSES = frozenset({"active", "deprecated"})
 # nosemgrep: ep-word-set -- the extra field names of a dimension entry, fixed by the registry schema
 MEMBER_FIELDS = frozenset({"members", "display"})
 # The three lists a dimension's `members` takes: relation families, unit kinds and governed
@@ -165,6 +171,8 @@ class LabelDefinition:
     # display behaviours. Both are empty on an entry of any other registry.
     members: tuple[tuple[str, tuple[str, ...]], ...] = ()
     display: tuple[str, ...] = ()
+    # `deprecated` entries still classify a stored key but no list, menu or teaching offers them.
+    status: str = "active"
 
     def members_of(self, list_name: str) -> tuple[str, ...]:
         """The values of one member list, or none when the entry does not carry it."""
@@ -183,6 +191,8 @@ class LabelDefinition:
             out["members"] = {name: list(values) for name, values in self.members}
         if self.display:
             out["display"] = list(self.display)
+        if self.status != "active":
+            out["status"] = self.status
         if self.core:
             out["core"] = True
         return out
@@ -299,7 +309,7 @@ def _from_pack(registry: LabelRegistry, text: str) -> dict[str, LabelDefinition]
     spellings: dict[str, str] = {}
     required = (ENTRY_FIELDS | {"members"}) if registry.has_members else ENTRY_FIELDS
     for key, value in data[registry.section].items():
-        unknown = sorted(set(value) - registry.entry_fields)
+        unknown = sorted(set(value) - (registry.entry_fields - STATUS_FIELD))
         if unknown or key in entries or not KEY_RE.match(key) or not required <= set(value):
             raise RuntimeError(
                 f"{where}: {key!r} is a repeated or malformed key, lacks labels, a "

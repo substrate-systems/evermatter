@@ -110,7 +110,6 @@ def require_servable(vault_root: Path) -> None:
         require_no_store_elsewhere(vault_root)
         return
     from .. import writer_lease
-    from . import marker
 
     require_supported_lease(writer_lease.LeaseConfig.from_env())
     if not capability.vault_store_enabled():
@@ -118,6 +117,18 @@ def require_servable(vault_root: Path) -> None:
             NOT_SERVED,
             f"this vault's pages live in the collection store and this build cannot serve them: run {ROLLBACK} "
             "to return them to files, or start a build that serves store mode")
+    require_claim_standing(vault_root)
+
+
+def require_claim_standing(vault_root: Path) -> None:
+    """Refuse a store-mode root whose store claim was displaced or cannot be read.
+
+    Such a root must neither answer from its store nor write to it, because another root holds the pages. This
+    is the part of ``require_servable`` that needs no lease environment, so a terminal command that reads the
+    store or leaves it alone can ask for it alone.
+    """
+    from . import marker
+
     claim = marker.view(vault_root).claim(in_store_mode=True)
     if claim == marker.DISPLACED:
         raise connection.CollectionStoreError(

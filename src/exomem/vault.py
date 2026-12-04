@@ -246,12 +246,14 @@ def governed_frontmatter_reason(
     page_type: Any,
     *,
     page: tuple[Path, str, Mapping[str, Any]] | None = None,
+    kept: Any = None,
 ) -> str | None:
     """A refusal reason if `field` breaks a governed enum contract, else None.
 
     `page` is the vault root, vault-relative path and frontmatter of the page written. The
     verdict registry of that page's instance checks an `outcome`, so a verdict the instance
-    added is accepted; without `page` only the shipped verdicts are.
+    added is accepted; without `page` only the shipped verdicts are. `kept` is the `outcome`
+    the page already stores: a deprecated verdict in it stays, but a write cannot add one.
 
     This lives beside `excluded_frontmatter_reason` deliberately. `confidence`
     is refused by that function at every governed write boundary, and
@@ -277,13 +279,20 @@ def governed_frontmatter_reason(
             "conclusion turned out with a semantic unit's `verdict:` metadata "
             "instead."
         )
-    keys = (
+    registry = (
         semantic_language_registry.load_for_page(*page)
         if page is not None
         else semantic_language_registry.core_registry()
-    ).label_keys(semantic_labels.VERDICTS)
+    )
+    keys = registry.label_keys(semantic_labels.VERDICTS)
+    outcome = canonical_outcome(value) if isinstance(value, str) else None
+    retained = (
+        isinstance(kept, str)
+        and canonical_outcome(kept) == outcome
+        and registry.resolve_label(semantic_labels.VERDICTS, outcome) == outcome
+    )
     # An outcome takes a key only; a unit verdict also takes a label.
-    if not isinstance(value, str) or canonical_outcome(value) not in keys:
+    if outcome is None or (outcome not in keys and not retained):
         return (
             f"`outcome:` must be exactly one of {', '.join(keys)}. "
             f"{semantic_units.NO_CONFIDENCE_RULE}"
@@ -565,6 +574,23 @@ def resolve_vault(env_var: str = "EXOMEM_VAULT_PATH") -> Path:
             f"(no schema contract in .exomem/schema/ or {managed_join('_Schema/')})"
         )
     return path
+
+
+def resolve_local_vault(explicit: str | None = None) -> Path | None:
+    """The vault a local command reads: `explicit`, EXOMEM_VAULT_PATH, then the managed service's.
+
+    The managed service gets EXOMEM_VAULT_PATH from its own environment file, so a login shell often
+    lacks it; the installer records the same vault in the managed-install manifest. Return None when
+    no source names a vault. Raise like `resolve_vault` when EXOMEM_VAULT_PATH is not a vault.
+    """
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    if os.environ.get("EXOMEM_VAULT_PATH"):
+        return resolve_vault()
+    from .install_info import managed_vault_root
+
+    recorded = managed_vault_root()
+    return recorded if recorded is not None and _is_vault(recorded) else None
 
 
 def shipped_schema_target(vault_root: Path) -> Path:

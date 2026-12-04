@@ -1424,6 +1424,47 @@ def test_a_vault_added_verdict_is_a_valid_experiment_outcome(vault: Path) -> Non
     assert "outcome: retracted" in (vault / path).read_text(encoding="utf-8")
 
 
+def test_an_experiment_keeps_a_deprecated_verdict_outcome_and_no_other_page_gains_it(
+    vault: Path,
+) -> None:
+    """Catches a retired verdict that refuses every rewrite of the experiment that stores it, or that
+    another experiment may still take."""
+    path = _experiment_page(vault)
+    other = "Knowledge Base/Notes/Experiments/Workflow/2026-07-other.md"
+    plain = (vault / path).read_text(encoding="utf-8")
+    (vault / other).write_text(
+        plain.replace(_EXPERIMENT_ID, "00000000-0000-4000-8000-0000000000f3")
+        .replace("Outcome fixture", "Second outcome fixture"),
+        encoding="utf-8",
+    )
+    (vault / path).write_text(
+        plain.replace("status: active\n", "status: active\noutcome: retracted\n"), encoding="utf-8"
+    )
+    (vault / REGISTRY_PATH).parent.mkdir(parents=True, exist_ok=True)
+    (vault / REGISTRY_PATH).write_text(RETRACTED_OVERLAY + "    status: deprecated\n", encoding="utf-8")
+
+    restated = set_frontmatter_field.set_frontmatter_field(
+        vault, path=path, field="outcome", value="retracted",
+        why="Restating the experiment result.", today=TODAY,
+    )
+    commands.op_manage_memory_file(
+        vault, operation="create", path=path, overwrite=True, validate_only=True,
+        content="# Outcome fixture\n\n## Observations\n\n- [finding] Batching cut context switches #workflow\n",
+        frontmatter={
+            "type": "experiment", "exomem_id": _EXPERIMENT_ID, "status": "active", "domain": "workflow",
+            "outcome": "retracted",
+        },
+    )
+    with pytest.raises(set_frontmatter_field.SetFrontmatterError) as caught:
+        set_frontmatter_field.set_frontmatter_field(
+            vault, path=other, field="outcome", value="retracted",
+            why="Recording the experiment result.", today=TODAY,
+        )
+
+    assert restated.new_value == "retracted"
+    assert caught.value.code == "INVALID_OUTCOME"
+
+
 def test_outcome_belongs_only_to_experiments(vault: Path) -> None:
     with pytest.raises(set_frontmatter_field.SetFrontmatterError) as caught:
         set_frontmatter_field.set_frontmatter_field(

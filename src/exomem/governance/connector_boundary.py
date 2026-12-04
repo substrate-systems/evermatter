@@ -127,13 +127,23 @@ def _manifest_location(root: Path) -> Path:
     return found
 
 
-def _input_signature(root: Path, configured: str) -> tuple:
-    """Every input `_read_snapshot` decides from, without reading any of them."""
+def _configuration_signature(root: Path, configured: str) -> tuple:
+    """The independent host inputs to the connector ceiling."""
     config = _file_signature(Path(configured)) if configured else None
     requirement = _file_signature(Path(root) / requirement_relative_path(), follow=False)
     manifest = _file_signature(_manifest_location(root))
+    return configured, config, requirement, manifest
+
+
+def release_stamp(root: Path) -> tuple:
+    return _configuration_signature(root, os.environ.get(CONFIG_ENV, "").strip())
+
+
+def _input_signature(root: Path, configured: str) -> tuple:
+    """Every input `_read_snapshot` decides from, without reading any of them."""
+    configuration = _configuration_signature(root, configured)
     fingerprint = policy.load(root).fingerprint if configured else None
-    return (configured, config, requirement, manifest, fingerprint)
+    return (*configuration, fingerprint)
 
 
 def snapshot(root: Path, compiled: policy.Policy | None = None, *, maintenance: bool = False) -> Snapshot | None:
@@ -492,7 +502,12 @@ def _membership_sets(root: Path, path: str, compiled: policy.Policy,
             operation = writer._operation
             if who != operation.who:
                 raise BoundaryUnavailable()
-            targets = operation.projection_subjects(path)
+            try:
+                targets = operation.projection_subjects(path)
+            except collections.CollectionError:
+                # The store refuses an owned path that it cannot release to this caller, such as a
+                # summary withheld from it. No subject is admitted, as `projection_decision` holds.
+                return ()
             if targets is not None:
                 return tuple(membership.evaluate_metadata(target.basis.subject, compiled) for target in targets)
     if path.lower().endswith(".md") and artifact_copy is None:

@@ -184,19 +184,18 @@ managed_run_options() {
     [[ "$CLI_SYNC_REQUESTED" == "auto" ]] || printf ' --cli-sync %s' "$CLI_SYNC_REQUESTED"
 }
 
-# A failed managed transition either left the old worker serving or stopped it
-# and recorded the target. Read --status and tell the operator which one. For a
-# stopped worker, name the step the runbook puts before the resume: nothing
-# resumes on its own, and a resume inside the migrator's lease is refused.
+# Report the supervisor's latest serving or exit proof and the matching recovery step.
 managed_failure() {
-    local summary="$1" status advice resume
+    local summary="$1" status assessment state advice resume
     resume="bash scripts/upgrade.sh --resume$(managed_run_options)"
     status="$("$VENV_PYTHON" -m exomem.service_upgrade --runtime-dir "$RUNTIME_DIR" --status 2>/dev/null)" || status=""
-    advice="$(printf '%s' "$status" | "$VENV_PYTHON" -c '
+    if assessment="$(printf '%s' "$status" | "$VENV_PYTHON" -c '
 import json, sys
 status = json.load(sys.stdin)
 phase = status.get("phase")
+pending = status.get("pending") or {}
 if phase == "ready":
+    print("serving")
     last = status.get("last_transition") or {}
     drain = (last.get("handoff") or {}).get("drain") or {} if not last.get("ok") else {}
     holders = [holder for holder in drain.get("holders") or [] if isinstance(holder, dict)]
@@ -207,9 +206,18 @@ if phase == "ready":
         held += "; the supervisor is older than the vault'"'"'s state, so run bash scripts/upgrade.sh --unattended (it restarts the unit once to refresh the launcher) or --refresh-launcher"
     print("the current worker is still serving; retry the upgrade" + held)
 elif phase == "recovery-required":
-    step = (status.get("pending") or {}).get("failed_step")
+    exit_proven = (pending.get("phase") == "failed" and pending.get("owned_exit_proven") is True
+                   and status.get("worker_pid") == 0)
+    print("stopped" if exit_proven else "unknown")
+    step = pending.get("failed_step")
     stopped = "the old worker is stopped" + (
         " after the {} step failed".format(step) if step else " (this supervisor records no failed step)")
+    if not exit_proven:
+        stopped = "the supervisor could not prove exit of the worker and its owned descendants"
+        if step:
+            stopped += " after the {} step failed".format(step)
+        stopped += ("; inspect --status and confirm the worker and its owned descendants exited before "
+                    "recovery, leaving any retained standby running")
     last = status.get("last_transition") or {}
     handoff = {} if last.get("ok") else last.get("handoff") or {}
     # `timed_out` and `unsafe` are the outcome values the supervisor records for the collections migrator.
@@ -227,27 +235,48 @@ elif phase == "recovery-required":
     else:
         print("{}; fix the cause, then run: {}".format(stopped, sys.argv[1]))
 else:
+    print("unknown")
     print("the service reports phase {}; inspect --status before acting".format(phase))
-' "$resume" 2>/dev/null)" \
-        || advice="could not read --status; inspect it with: $VENV_PYTHON -m exomem.service_upgrade --runtime-dir $RUNTIME_DIR --status"
+' "$resume" 2>/dev/null)"; then
+        state="${assessment%%$'\n'*}"
+        advice="${assessment#*$'\n'}"
+    else
+        state=unknown
+        advice="could not read --status; inspect it with: $VENV_PYTHON -m exomem.service_upgrade --runtime-dir $RUNTIME_DIR --status"
+    fi
     if unattended_active; then
-        # The unattended report names what the operator does next, and whether the unit still serves. A status
-        # that cannot be read proves neither.
-        case "$(json_get "${status:-null}" 'print(s.get("phase"))' 2>/dev/null || true)" in
-            ready) unattended_outcome serving "$advice" ;;
-            recovery-required) unattended_outcome stopped "$advice" ;;
-            *) unattended_outcome unknown "$advice" ;;
-        esac
+        unattended_outcome "$state" "$advice"
     fi
     die "$summary; $advice"
 }
+
+managed_change_operator() (
+    local protocol
+    exomem_assert_no_launcher_recovery "$VENV_PYTHON" "$RUNTIME_DIR" \
+        || die "finish the launcher refresh with: $(unattended_resume_command)"
+    protocol="$("$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" capability)" || return 1
+    cd "$REPO_ROOT" || return 1
+    case "$protocol" in
+        supported) exec "$VENV_PYTHON" -m exomem.service_upgrade "$@" ;;
+        legacy)
+            # Let the current operator take the lock before it checks the serving
+            # artifact. The old launcher still owns the supervisor and its socket.
+            exec "$VENV_PYTHON" -I -c '
+import runpy, sys
+sys.path.insert(0, sys.argv.pop(1))
+runpy.run_module("exomem.service_upgrade", run_name="__main__")
+' "$REPO_ROOT/src" "$@"
+            ;;
+        *) echo "refresh the launcher to get the supported stop protocol" >&2; return 1 ;;
+    esac
+)
 
 # The supervisor acknowledges a resume at once and runs it in the background;
 # its outcome appears later in --status under this transition's id. The
 # supervisor bounds the transition, and a lost status read ends the wait.
 managed_resume() {
     local ack transition status state
-    ack="$(cd "$REPO_ROOT" && "$VENV_PYTHON" -m exomem.service_upgrade --runtime-dir "$RUNTIME_DIR" --resume)" || return 1
+    ack="$(managed_change_operator --runtime-dir "$RUNTIME_DIR" --resume)" || return 1
     transition="$(printf '%s' "$ack" | "$VENV_PYTHON" -c 'import json,sys; a=json.load(sys.stdin); print(a["transition"]) if a.get("accepted") and a.get("transition") else sys.exit("the supervisor refused the resume: " + str(a.get("error", "no reason given")))')" \
         || return 1
     echo "Resuming the recorded transition on $SERVICE_ID..." >&2
@@ -300,6 +329,7 @@ if exomem_service_is_managed "$UNIT_FILE"; then
         [[ "$RESUME_STOPPED_TRANSITION" == 1 ]] || unattended_refuse_after_stop
         [[ "${EXOMEM_UNATTENDED_RUN:-}" == "$SERVICE_ID" ]] || unattended_in_transient_unit "${ORIGINAL_ARGS[@]}"
         unattended_run
+        [[ "$UNATT_STOP_SUPERSEDED" == 0 ]] || exit 0
         # `--refresh-launcher` alone refreshes and stages nothing: after a worker rollback, a handoff here would
         # install the rolled-back release again. `--unattended`, or a release the caller names, goes on.
         if [[ "$UNATTENDED" == 0 && -z "$PACKAGE_VERSION" ]]; then
@@ -315,7 +345,7 @@ if exomem_service_is_managed "$UNIT_FILE"; then
     MANAGED_ARGS=(--runtime-dir "$RUNTIME_DIR" --profile "$PROFILE")
     [[ -z "$PACKAGE_VERSION" ]] || MANAGED_ARGS+=(--package-version "$PACKAGE_VERSION")
     echo "Staging a managed release while $SERVICE_ID serves..."
-    RESULT="$(cd "$REPO_ROOT" && "$VENV_PYTHON" -m exomem.service_upgrade "${MANAGED_ARGS[@]}")" \
+    RESULT="$(managed_change_operator "${MANAGED_ARGS[@]}")" \
         || managed_failure "managed worker upgrade failed"
     # A retention skip or failure repeats on every upgrade unless someone sees it.
     printf '%s' "$RESULT" | "$VENV_PYTHON" -c 'import json,sys; r=json.load(sys.stdin).get("release_retention"); print("Release retention: removed {} freed_bytes {}{} failures {} skipped {}".format(len(r["removed"]), "at_least " if r.get("bytes_freed_is_lower_bound") else "", r["bytes_freed"], len(r["failures"]), r["skipped"] or "no")) if r else print("Release retention: this operator predates release retention")' || true
@@ -554,7 +584,8 @@ CLI_REQUIRED=0
 if [[ "$CLI_SYNC" == "always" ]] || { [[ "$CLI_SYNC" == "auto" ]] && exomem_uv_tool_name >/dev/null; }; then
     CLI_REQUIRED=1
 fi
-exomem_write_owned_managed_manifest "$UNIT_FILE" "$VENV_PYTHON" "$SERVED" "$PROFILE" "http://127.0.0.1:$PORT"
+exomem_write_owned_managed_manifest \
+    "$UNIT_FILE" "$VENV_PYTHON" "$SERVED" "$PROFILE" "http://127.0.0.1:$PORT" "$VAULT"
 exomem_sync_uv_cli "$CLI_SYNC" "$SERVED"
 if [[ "$CLI_SYNC" != "never" ]]; then
     exomem_verify_visible_clis "$SERVED" "$VENV_PYTHON" "$CLI_REQUIRED"

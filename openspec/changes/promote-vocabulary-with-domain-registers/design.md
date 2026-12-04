@@ -49,11 +49,11 @@ That task's line "key relation behaviour on family" is dropped: the repository r
 Semantic kinds and the label registries (verdicts, belief levels, modalities, inference modes, dimensions) move onto the shared registry contract, beside categories.
 They save as deltas, keep history, write promotion records and revert in one call. The leg that refuses an added kind is removed.
 
-- **Takeover preview.** A save that adds a heading spelling can turn existing headings into units, and a kind with a claim trait turns them into claims. A spelling is a kind's key, an alias or a language label (`kinds.yaml:3-6`). So every such save first returns a preview: how many pages have a heading that the spelling would take over, and up to five example paths. The save commits only when `review` holds the preview's `review_token`, the reviewed-preview pattern of a weak relation (`name-every-relation`) and of a profile page (`semantic_writes.require_profile_preview`). The count reuses the lexical store's stored-heading count (`lexstore.heading_unit_counts`), which the label-change sentence already reads (`memory_schema._stored_heading_counts`). An unknown count is reported as unknown, never as zero. Owner decision 3 asks whether a promoted kind may declare claim traits at all.
+- **Takeover preview.** A save that adds a heading spelling can turn existing headings into units, and a kind with a claim trait turns them into claims. A spelling is a kind's key, an alias or a language label (`kinds.yaml:3-6`). So every such save first returns a preview: how many pages have a heading that the spelling would take over, and up to five example paths. The save commits only when `review` holds the preview's `review_token`, the reviewed-preview pattern of a weak relation (`name-every-relation`) and of a profile page (`semantic_writes.require_profile_preview`). The count reuses the lexical store's stored-heading count (`lexstore.heading_unit_counts`), which the label-change sentence already reads (`memory_schema._stored_heading_counts`). An unknown count is reported as unknown, never as zero. A promoted kind may declare claim traits, behind this preview (decision 3 in the proposal).
 - **Reserved heading.** A kind or alias may not match the relation-section heading that the markdown-relations grammar declares, because the relation parser consumes that section. Note-type sections and claim sections are not reserved: shipped kinds such as `claim` and `decision` already share their names by design.
 - **A reverted kind captures no heading.** A reverted kind that pages use is deprecated with no replacement, and its headings become plain Markdown again. Page bytes do not change. A kind deprecated with a replacement keeps parsing as today.
 - **Order of release.** The reader of saved kind and label sections ships one release before any writer, because older code reads those sections as errors.
-- **Cost.** A kind, label or category save changes the registry hash and re-parses every page, as a category save does today. Task 3.4 measures that re-parse on a generated vault at the load target, with the latency of reads and saves while it runs. The kind and label writer (task 3.2) ships only if reads and saves keep their budgets during the re-parse. Otherwise task 3.5 first indexes each page's rich-heading spellings, so a kind save re-parses only the pages whose headings match the changed kind or its aliases.
+- **Cost.** A kind or language-label save that changes heading spellings re-parses only the pages whose headings match the changed spellings. Each page's parse state keeps the heading forms it spells, and the save prepares that re-parse before the commit (`kind_takeover.prospective_change`, `semantic_contract.prepare_heading_enrichment`). A page that the catalogue does not hold as it is on disk re-parses too. An ordinary save that overlaps this preparation runs slower while it runs; this change accepts that cost, because heading saves are rare and reviewed. The absolute latency budget of an ordinary save belongs to a separate change. A save that changes anything beside kind, alias and language-label heading data, such as a category or the verdict labels, still re-derives every page, as a category save does today. Task 3.4 records the drill at the load target, and task 3.5 is the selective re-parse.
 
 Every vocabulary set is promotable, semantic kinds included. The line in `activate-agent-led-vocabulary-evolution` that forbids an agent to introduce new semantic kinds does not carry into the canonical specs.
 
@@ -116,7 +116,7 @@ Entity-type resolution is an exact lookup and category offers are not ranked, so
 - `frontmatter_fields`: binding a relation to a frontmatter field changes how every page's frontmatter is read. A later change may open it.
 - `teach`: pack teaching lines are product text; a vault entry is taught from its description.
 - The page-field pointer role protects append-only pages.
-- `behaviours`: pending the owner's decision 2. The recommendation lets a vault relation declare behaviours from the closed set. A vault relation deprecated with no replacement, as a revert of a root relation is, keeps the behaviours it inherits and drops those it declared, so a revert undoes a wrong behaviour even when edges use the relation. A relation deprecated with a replacement keeps them, so a rename does not change old edges; without that rule a deprecated relation's edges keep behaving (`relation_registry.py:316-319`).
+- `behaviours`: a vault relation may declare behaviours from the closed set (decision 2 in the proposal). A vault relation deprecated with no replacement, as a revert of a root relation is, keeps the behaviours it inherits and drops those it declared, so a revert undoes a wrong behaviour even when edges use the relation. A relation deprecated with a replacement keeps them, so a rename does not change old edges; without that rule a deprecated relation's edges keep behaving (`relation_registry.py:316-319`).
 
 ### 10. Note-type contract and status admission
 
@@ -128,7 +128,7 @@ Entity-type resolution is an exact lookup and category offers are not ranked, so
 ### 11. Dependencies and archive order
 
 The weak-relation preview gate (`FALLBACK_RELATION_NEEDS_REVIEW`) comes from `name-every-relation` (open PR #3507), which this change builds on. Tasks 3.6 and 4.3 and the `heard_of` scenario wait for that change to merge.
-The requirement that a promoted relation may declare behaviours follows the recommendation in owner decision 2 and is withdrawn if the owner declines.
+The requirement that a promoted relation may declare behaviours carries out decision 2 in the proposal.
 
 This change takes over `add-note-type-registry` tasks 2.2 to 2.17 (S4b), and those tasks name this change as their owner.
 This change owns the S4b write side, so it removed the two S4b note-type requirements and the claim-store exception sentence from that change's delta, and adds their replacements in its own.
@@ -136,7 +136,7 @@ The two changes touch no common requirement, so they archive in either order.
 
 ## Out of scope
 
-- Shipped domain packs (pending the owner's decision 1).
+- Shipped domain packs (decided against for now: decision 1 in the proposal).
 - Language packs, the move of word lists (`_PERSON_NOUNS` and `_TYPE_NOUNS` included) to model judgement, and nudges for repeated unregistered values.
 - An alias that differs per domain.
 - The generic `fields` tool parameter.

@@ -10,6 +10,7 @@ import json
 import os
 import shlex
 import stat
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -17,12 +18,51 @@ from typing import Any
 DEFAULT_UNIT_NAME = "exomem.service"
 #: The report of the latest unattended install. `scripts/upgrade.sh` writes the file by this name; keep them in step.
 UNATTENDED_REPORT = "unattended-install.json"
+LAUNCHER_REFRESH_RECEIPT = "launcher-refresh.json"
 _MAX_REPORT_BYTES = 64 * 1024
 
 
 def default_unit_path() -> Path:
     config = os.environ.get("XDG_CONFIG_HOME", "").strip()
     return (Path(config) if config else Path.home() / ".config") / "systemd" / "user" / DEFAULT_UNIT_NAME
+
+
+def launcher_recovery_required(runtime: Path) -> bool:
+    """Treat every entry at the bound recovery path as held, including invalid records."""
+    try:
+        (runtime / LAUNCHER_REFRESH_RECEIPT).lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def launcher_expected_placement(runtime: Path) -> tuple[Path, Path] | None:
+    """The vault and state directory captured before a launcher refresh stopped the unit."""
+    if sys.platform != "linux":
+        return None  # The launcher receipt belongs to the systemd user unit.
+    path = runtime / LAUNCHER_REFRESH_RECEIPT
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(descriptor, "rb") as receipt:
+        info = os.fstat(receipt.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("launcher recovery placement is not in an owner-only regular file")
+        raw = receipt.read(_MAX_REPORT_BYTES + 1)
+    if len(raw) > _MAX_REPORT_BYTES:
+        raise ValueError("launcher recovery placement exceeds the receipt limit")
+    try:
+        record = json.loads(raw)
+        if not isinstance(record, dict) or type(record.get("schema_version")) is not int or record["schema_version"] != 1:
+            raise ValueError("unrecognized receipt version")
+        placement = tuple(record[field] for field in ("vault_root", "state_root"))
+        if any(not isinstance(value, str) or "\0" in value or not Path(value).is_absolute() for value in placement):
+            raise ValueError("invalid placement paths")
+    except (ValueError, KeyError) as error:
+        raise ValueError("launcher recovery placement could not be verified") from error
+    # Keep the canonical names the launcher recorded. Resolving them again could accept a new symlink.
+    return Path(placement[0]), Path(placement[1])
 
 
 def runtime_dir(unit: Path | None = None) -> Path | None:
@@ -36,7 +76,8 @@ def runtime_dir(unit: Path | None = None) -> Path | None:
             continue
         try:
             words = shlex.split(line.partition("=")[2])
-            if words[1:4] != ["-m", "exomem.service_manager", "serve"]:
+            module_arg = 2 if words[1:2] == ["-I"] else 1
+            if words[module_arg:module_arg + 3] != ["-m", "exomem.service_manager", "serve"]:
                 continue
             found = Path(words[words.index("--runtime-dir") + 1])
         except (ValueError, IndexError):

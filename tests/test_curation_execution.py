@@ -749,23 +749,25 @@ def test_accept_relation_uses_the_real_review_queue_leaf_and_exact_postimage(
     # write schedules the build instead of performing it inline, so seeding
     # through `remember` here would be testing the scheduler rather than the
     # accept-relation leaf this test is about.
-    def _page(slug: str, body: str) -> str:
+    def _page(slug: str, body: str, frontmatter: str = "") -> str:
         rel = f"Knowledge Base/Notes/Insights/{slug}.md"
         path = vault / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
-            f"---\ntype: insight\ntitle: Curation {slug}\nstatus: active\n---\n"
+            f"---\ntype: insight\ntitle: Curation {slug}\nstatus: active\n{frontmatter}---\n"
             f"# Curation {slug}\n\n{body}\n",
             encoding="utf-8",
         )
         return rel
 
     birch = _page("curation-relation-birch", "A measured fact.")
+    # A `sources` entry carries its own relation. A plan step cannot name one, so a prose link, which
+    # names none, is accepted on the relation queue instead.
     acorn = _page(
         "curation-relation-acorn",
         "## Observations\n\n- [finding] Body cites the measured fact."
-        " ^curation-relation-acorn\n\n## Relations\n\n"
-        f"See [[{birch.removesuffix('.md')}]].",
+        " ^curation-relation-acorn",
+        frontmatter=f'sources:\n  - "[[{birch.removesuffix(".md")}]]"\n',
     )
     find.clear_cache()
     epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
@@ -800,6 +802,56 @@ def test_accept_relation_uses_the_real_review_queue_leaf_and_exact_postimage(
         {"path": acorn, "content_hash": content_hash(authored)}
     ]
     assert curation.status(vault, run_id=proposed["run_id"])["phase"] == "completed"
+
+
+def test_a_plan_step_that_accepts_a_prose_link_is_refused_with_the_routes_a_plan_has(
+    vault: Path,
+) -> None:
+    """Catches a refusal that tells a plan to accept again with a field its step does not take."""
+    from exomem import curation, epistemic_graph, find
+
+    def _page(slug: str, body: str) -> str:
+        rel = f"Knowledge Base/Notes/Insights/{slug}.md"
+        (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+        (vault / rel).write_text(
+            f"---\ntype: insight\ntitle: Curation {slug}\nstatus: active\n---\n"
+            f"# Curation {slug}\n\n{body}\n",
+            encoding="utf-8",
+        )
+        return rel
+
+    birch = _page("curation-prose-birch", "A measured fact.")
+    acorn = _page("curation-prose-acorn", f"See [[{birch.removesuffix('.md')}]].")
+    find.clear_cache()
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    review = commands.op_review_memory(vault, mode="relation-queue")
+    candidate = next(
+        item
+        for group in review["groups"]
+        for item in group["items"]
+        if item["from"] == acorn and item["to"] == birch
+    )
+    expected_hash = next(g["content_hash"] for g in review["groups"] if g["path"] == acorn)
+
+    with pytest.raises(curation.CurationError) as refused:
+        _propose(
+            vault,
+            {
+                "step_id": "relation",
+                "kind": "accept-relation",
+                "args": {
+                    "ref": candidate["ref"],
+                    "expected_hash": expected_hash,
+                    "why": "Accept the prose link.",
+                    "expected_fingerprint": candidate["fingerprint"],
+                },
+            },
+        )
+
+    message = str(refused.value)
+    assert "RELATION_CHOICE_REQUIRED" in message
+    assert "relation queue" in message and "edit step" in message
+    assert "Accept again with requested_relation" not in message
 
 
 def test_fold_moves_unreferenced_recap_revisions_and_keeps_the_cited_one(

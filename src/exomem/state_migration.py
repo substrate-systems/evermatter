@@ -949,6 +949,27 @@ def restore_shared_originals_offline(vault_root: Path, *, authority: object) -> 
             _RESOLUTION_CACHE.pop(_cache_key(root, state_dir), None)
 
 
+def _run_managed_migration(options: list[str]) -> int:
+    """Prove the managed binding before entering the offline maintenance CLI."""
+    import sys
+
+    from . import managed_stop
+    from .server_runtime import checked_managed_placement, resolve_managed_placement
+
+    try:
+        placement = resolve_managed_placement()
+        checked_managed_placement(
+            placement, os.environ[managed_stop.EXPECTED_PLACEMENT_ENV], before="offline migration",
+        )
+    except (KeyError, OSError, RuntimeError, ValueError):
+        print("could not prove the managed vault and state directory before offline migration", file=sys.stderr)
+        return 1
+
+    from .__main__ import main
+
+    return main(["maintain", "--vault", str(placement[0]), *options])
+
+
 def migrate_vault_state_offline(
     vault_root: Path,
     *,

@@ -1030,6 +1030,13 @@ def _self_write_publish_loop() -> None:
             done.set()
             if deferred is not None:
                 deferred()
+            _PUBLISH_REQUESTS.task_done()
+
+
+def self_write_publications_idle() -> bool:
+    """Whether every submitted self-write publication has finished its callbacks."""
+    with _PUBLISH_REQUESTS.all_tasks_done:
+        return _PUBLISH_REQUESTS.unfinished_tasks == 0
 
 
 def _self_write_publish_queue() -> queue.Queue:
@@ -1385,11 +1392,15 @@ class FileWatcher:
         self._follow_wake = threading.Event()
         self._stop = foreground_priority.StopEvent()
         self._thread: threading.Thread | None = None
+        self._dispatch_drained = False
+        self._lexical_handoff_failed = False
         self._observer = None
+        self._observer_stop_proven = True
         self._observer_arming: threading.Thread | None = None
         self._observer_armed = threading.Event()
         self._carried_graph = None
         self._reconcile_thread: threading.Thread | None = None
+        self._reconcile_stopped_cleanly = False
         self._seed_published = threading.Event()
         self._seed_complete = threading.Event()
         self._seed_succeeded = False
@@ -1894,6 +1905,7 @@ class FileWatcher:
             self._flush()
         # Final drain so nothing pending is lost on shutdown.
         self._flush()
+        self._dispatch_drained = True
 
     # ---- freshness registry seed + periodic reconcile ----
 
@@ -2019,6 +2031,7 @@ class FileWatcher:
                     list(changed_union), list(deleted_union), policy
                 )
             except Exception:  # noqa: BLE001
+                self._lexical_handoff_failed = True
                 log.exception("file watcher: reconcile drift dispatch failed")
         if pending_epoch is not None and baselines_current:
             self._recover_external_pending(pending_epoch)
@@ -2737,7 +2750,7 @@ class FileWatcher:
                         self._vault_root, cause=lexstore.RepairCause.WATCHER_HANDOFF_FAILED
                     )
                 except Exception:  # noqa: BLE001 - the periodic reconcile remains the final belt
-                    pass
+                    self._lexical_handoff_failed = True
             else:
                 lexical_batch_complete = any(
                     component.component == "lexstore" and component.outcome == "completed"
@@ -2762,6 +2775,7 @@ class FileWatcher:
                     dispatch_lexstore=not lexical_batch_complete,
                 )
             except Exception:  # noqa: BLE001
+                self._lexical_handoff_failed = True
                 log.exception(
                     "file watcher: delete_after_remove failed for %d file(s)",
                     len(downstream_del_rels),
@@ -2896,6 +2910,7 @@ class FileWatcher:
                 brief_watermarks.sweep(self._vault_root)
             except Exception:  # noqa: BLE001 - private-record retention never stops watcher convergence
                 log.debug("served context retention unavailable")
+        self._reconcile_stopped_cleanly = True
 
     @property
     def seeds_recall_projections(self) -> bool:
@@ -2928,6 +2943,7 @@ class FileWatcher:
         return self._importer is not None or freshness.event_indexes_enabled()
 
     def _start_reconcile_thread(self) -> None:
+        self._reconcile_stopped_cleanly = False
         self._reconcile_thread = threading.Thread(
             target=self._run_reconcile,
             name="kb-freshness-reconcile",
@@ -2969,6 +2985,7 @@ class FileWatcher:
             self._start_reconcile_thread()
             return True
         self._dispatch_waits_for_seed = self._importer is None and freshness.event_indexes_enabled()
+        self._dispatch_drained = False
         self._thread = threading.Thread(
             target=self._run_dispatch, name="kb-file-watcher", daemon=True
         )
@@ -3130,21 +3147,27 @@ class FileWatcher:
                 return None
             return (observer, backends, self._raw_witness.instance), self._raw_witness.epoch
 
-    @staticmethod
-    def _stop_observer(observer) -> None:
+    def _stop_observer(self, observer) -> None:
         if observer is None:
             return
         try:
-            observer.stop()
-            observer.join(timeout=2)
+            try:
+                emitters = tuple(getattr(observer, "emitters", ()))
+            finally:
+                observer.stop()
+                observer.join(timeout=2)
+            if observer.is_alive() or any(emitter.is_alive() for emitter in emitters):
+                self._observer_stop_proven = False
         except Exception:  # noqa: BLE001 - partially started observers may not be joinable
+            self._observer_stop_proven = False
             log.debug("file watcher: observer stop failed", exc_info=True)
 
-    def stop(self) -> None:
+    def stop(self) -> bool:
+        """Stop the watcher and report whether it finished its pending work."""
         with self._lifecycle_lock:
-            self._stop_workers()
+            return self._stop_workers()
 
-    def _stop_workers(self) -> None:
+    def _stop_workers(self) -> bool:
         self._raw_witness.withdraw(stopped=True)
         with self._lock:
             self._stop.set()
@@ -3169,3 +3192,16 @@ class FileWatcher:
             self._thread.join(timeout=2)
         if self._reconcile_thread is not None:
             self._reconcile_thread.join(timeout=2)
+        if any(
+            worker is not None and worker.is_alive()
+            for worker in (arming, self._thread, self._reconcile_thread)
+        ) or not self._observer_stop_proven or self._lexical_handoff_failed:
+            return False
+        if self._reconcile_thread is not None and not self._reconcile_stopped_cleanly:
+            return False
+        with self._lock:
+            return (self._thread is None or self._dispatch_drained) and not (
+                self._pending_upsert or self._pending_delete or self._pending_access_policy
+                or self._pending_media or self._managed_media_events or self._pending_preview_removals
+                or self._pending_publication_intents
+            )

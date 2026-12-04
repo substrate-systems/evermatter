@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Container, Iterator
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 
+from ..governance import trusted_views
 from . import mode, ownership, read
 
 
@@ -24,6 +26,27 @@ def stored_children(root: Path, rel: str) -> dict[str, Entry]:
     """A folder's stored children by name, its pages and the folders that hold pages, read in one
     statement."""
     return Reader(root)._stored_entries(rel, None)
+
+
+def unowned_disk_children(
+    root: Path, directory: Path, held: Container[str], limit: int | None = None,
+) -> Iterator[os.DirEntry]:
+    """The disk children of `directory` that the store does not own, skipping the names in `held`.
+
+    A virtual directory can have a missing or symlinked projection. Only its stored children count
+    there, so this yields nothing: following that projection could import unrelated disk files.
+    Raises FileNotFoundError when `directory` is gone.
+    """
+    rel = directory.relative_to(root).as_posix()
+    rel = "" if rel == "." else rel
+    if directory.resolve(strict=True) != root.resolve() / directory.relative_to(root):
+        return
+    with os.scandir(directory) as scanned:
+        for child in islice(scanned, limit):
+            child_rel = f"{rel}/{child.name}" if rel else child.name
+            if child.name in held or ownership.classify(child_rel) is ownership.Ownership.PAGE:
+                continue
+            yield child
 
 
 @dataclass(frozen=True)
@@ -63,19 +86,8 @@ class Reader:
             self._metadata.clear()
         stored = self._stored_entries(rel, limit)
         try:
-            # A virtual directory can have a missing or symlinked projection. Only its stored
-            # children count there; following that projection could import unrelated disk files.
-            expected = self.root.resolve() / directory.relative_to(self.root)
-            if directory.resolve(strict=True) != expected:
-                return sorted(stored.values(), key=lambda entry: entry.name)
-            with os.scandir(directory) as scanned:
-                for child in islice(scanned, limit):
-                    child_rel = f"{rel}/{child.name}" if rel else child.name
-                    if child.name in stored or ownership.classify(child_rel) is ownership.Ownership.PAGE:
-                        continue
-                    stored[child.name] = Entry(
-                        Path(child.path), child.is_dir(follow_symlinks=False), disk=child,
-                    )
+            for child in unowned_disk_children(self.root, directory, stored, limit):
+                stored[child.name] = Entry(Path(child.path), child.is_dir(follow_symlinks=False), disk=child)
         except FileNotFoundError:
             if not stored:
                 raise
@@ -91,13 +103,13 @@ class Reader:
         sql = """
             WITH RECURSIVE children(path, tail) AS (
                 SELECT path, substr(path, :start) FROM (
-                    SELECT path FROM store_pages
+                    SELECT path FROM {pages}
                     WHERE path >= :prefix AND path < :upper ORDER BY path LIMIT 1
                 )
                 UNION ALL
                 SELECT p.path, substr(p.path, :start) FROM children
-                JOIN store_pages AS p ON p.path = (
-                    SELECT min(path) FROM store_pages
+                JOIN {pages} AS p ON p.path = (
+                    SELECT min(path) FROM {pages}
                     WHERE path >= CASE WHEN instr(children.tail, '/') > 0
                         THEN :prefix || substr(children.tail, 1, instr(children.tail, '/') - 1) || '0'
                         ELSE children.path || char(0) END
@@ -106,11 +118,16 @@ class Reader:
                 LIMIT :limit
             )
             SELECT children.tail, p.path, p.revision, p.sha256, p.size, p.mtime_ns, p.frontmatter_json
-            FROM children CROSS JOIN store_pages AS p INDEXED BY store_pages_meta ON p.path = children.path
+            FROM children CROSS JOIN {meta} AS p ON p.path = children.path
         """
         found = {}
         with read.snapshot(self.root) as view:
-            for tail, *row in view.connection.execute(sql, {
+            # Every caller decides over every page (D9): the census and the case-folded path resolution need them
+            # all, and overview filters each page through its release walk filter before it counts.
+            conn = view.connection
+            for tail, *row in conn.execute(sql.format(
+                pages=trusted_views.source(conn, "store_pages"), meta=trusted_views.source(conn, "store_pages_meta"),
+            ), {
                 "start": len(prefix) + 1, "prefix": prefix,
                 "upper": prefix + read.AFTER, "limit": -1 if limit is None else limit,
             }):

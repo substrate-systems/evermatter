@@ -30,17 +30,18 @@ Five gaps stand in the way.
 
 Existing pages are not rewritten. The skill's rule "reuse before promotion" stays.
 
-## Decisions for the owner
+## Decided
 
-1. **Shipped domain packs.** Recommended: promotion only for now.
+The owner settled the first two choices on 2026-12-01. The third was settled on its recommendation.
+
+1. **Shipped domain packs.** Decided: promotion only for now.
    Agents build each domain's register from the vault's own material.
    A shipped pack of terms for a domain, such as medicine or law, would be a later change once vaults show which domains need one.
-2. **Behaviours on promoted relations.** Recommended: a promoted relation may declare behaviours from the closed set that code implements, such as `replaces` or `fallback`.
+2. **Behaviours on promoted relations.** Decided: a promoted relation may declare behaviours from the closed set that code implements, such as `replaces` or `fallback`.
    Today a promoted relation only inherits its parent's behaviours, so a promoted relation with no parent has none, and a vault cannot mark one of its own relations as weak.
    The risk is an agent that gives a relation a behaviour it should not have. Example: a promoted `overrules` that declares `replaces` hides every page it points at as superseded.
    The undo: reverting the relation deprecates it, and a deprecated vault relation drops the behaviours it declared, so its edges stop hiding pages. The edges themselves stay until someone removes them.
-3. **Claim traits on promoted kinds.** May a promoted kind declare claim traits (`assertion`, `page_claim`, `replacement`)?
-   Recommended: yes, behind the takeover preview.
+3. **Claim traits on promoted kinds.** Decided: a promoted kind may declare claim traits (`assertion`, `page_claim`, `replacement`), behind the takeover preview.
    The risk is a kind that turns existing sections into claims. Example: saving `background` with `assertion` turns every `## Background` section in the vault into claims.
    The preview names how many pages that save would change, with up to five example paths, before it commits.
 
@@ -76,4 +77,4 @@ Additional capabilities touched: `note-type-contract` (the experiment outcome be
 
 Load: the store load drill's target (20,000 pages; `openspec/changes/make-vault-store-canonical/design.md`, D13).
 Ranking and register reads use the in-memory registry snapshots, bounded by each registry's cap.
-A kind, label or category save re-parses every page, as a category save does today. Task 3.4 measures that at the load target, with read and save latency during the re-parse, before the kind writer ships.
+A kind or language-label save that changes heading spellings re-parses only the pages whose headings match the changed spellings, prepared before the commit. An ordinary save that overlaps that preparation runs slower while it runs. This change accepts that cost, because heading saves are rare and reviewed; the absolute budget of an ordinary save belongs to a separate change. A save that changes anything beside those headings, such as a category or the verdict labels, re-derives every page, as a category save does today. Task 3.4 records the drill at the load target.
