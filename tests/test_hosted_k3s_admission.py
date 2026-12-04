@@ -667,6 +667,17 @@ def test_current_qualification_controls_native_cell_and_scratch_starts(k3s: str)
         )
         assert scale.returncode and "qualified by the current cell release floor" in scale.stderr
         _kubectl(k3s, ["annotate", "statefulset/cell", "-n", managed, "--dry-run=server", "fixture=retired"])
+        running = pod(current, managed)
+        running["metadata"]["name"] = "existing-cell"
+        running["spec"].update(
+            schedulerName="unassigned-fixture", initContainers=[{"name": "init", "image": current}],
+        )
+        _kubectl(k3s, ["create", "-f", "-"], documents=[running])
+        for container in ("cell", "init"):
+            result = _kubectl(k3s, ["set", "image", "pod/existing-cell", "-n", managed, f"{container}={old}",
+                                   "--dry-run=server"], check=False)
+            assert result.returncode and "qualified by the current cell release floor" in result.stderr
+        _kubectl(k3s, ["set", "image", "pod/existing-cell", "-n", managed, f"cell={updated}", "--dry-run=server"])
         for namespace in (managed, scratch):
             for image in (current, old):
                 request = pod(image, namespace)

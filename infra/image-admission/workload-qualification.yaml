@@ -19,18 +19,23 @@ spec:
         resources: [jobs]
       - apiGroups: [""]
         apiVersions: [v1]
-        operations: [CREATE]
+        operations: [CREATE, UPDATE]
         resources: [pods]
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [UPDATE]
         resources: [pods/ephemeralcontainers]
   matchConditions:
-    # Stopping a workload or updating metadata cannot start a below-floor image.
+    # Stopping a workload and preserving its images do not select a new image.
     - name: starts-or-changes-a-workload
       expression: >-
-        request.resource.resource != 'statefulsets' || request.operation != 'UPDATE' ||
-        object.spec.template != oldObject.spec.template || object.spec.replicas > oldObject.spec.replicas
+        request.operation != 'UPDATE' ||
+        (request.resource.resource == 'statefulsets'
+          ? object.spec.template != oldObject.spec.template || object.spec.replicas > oldObject.spec.replicas
+          : (has(request.subResource) && request.subResource == 'ephemeralcontainers') ||
+            object.spec.containers.map(c, c.image) != oldObject.spec.containers.map(c, c.image) ||
+            (has(object.spec.initContainers) ? object.spec.initContainers.map(c, c.image) : []) !=
+            (has(oldObject.spec.initContainers) ? oldObject.spec.initContainers.map(c, c.image) : []))
   variables:
     - name: pod
       expression: "request.resource.resource == 'pods' ? dyn(object.spec) : dyn(object.spec.template.spec)"
