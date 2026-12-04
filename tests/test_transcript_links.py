@@ -533,3 +533,66 @@ def test_a_resumed_transcription_is_not_sampled_again(vault, speech):
 
     assert speech["sampled"] == []
     assert speech["transcribed"] == ["talk.wav"]
+
+
+# --- After publication (D3 step 2) -----------------------------------------------------
+
+
+def test_a_document_that_holds_the_talk_is_linked_to_a_recording_transcribed_before_it(vault, speech):
+    recording = file(vault, "talk.wav", wav())
+    run_worker(vault)
+    notes = file(vault, "talk-notes.txt", "\n".join(speech["talk"]).encode())
+    run_worker(vault)
+
+    fields, _body = page(vault, recording)
+    assert fields["transcripts"] == [link(notes)] and "text_from" not in fields
+    assert media_jobs.MediaJobStore(vault).pending_jobs() == []  # the link write queued no comparison
+
+
+def test_attached_speech_is_compared_with_the_transcripts_already_filed(vault, speech):
+    import hashlib
+
+    from exomem import commands
+
+    notes = file(vault, "talk-notes.txt", "\n".join(speech["talk"]).encode())
+    run_worker(vault)
+    data = wav()
+    recording = preserve.preserve_bytes(vault, scope="Talks", category="audio", filename="talk.wav", data=data)
+    segments = [
+        {"start": at * CUE_SECONDS, "end": at * CUE_SECONDS + CUE_SECONDS - 0.5, "text": line}
+        for at, line in enumerate(speech["talk"])
+    ]
+    reply = commands.op_process_media(
+        vault, path=recording.path, operation="attach-speech", binary_sha256=hashlib.sha256(data).hexdigest(),
+        binary_size=len(data), segments=segments, engine="a-client-engine",
+    )
+    assert reply["outcome"] == "attached"
+    run_worker(vault)
+
+    fields, _body = page(vault, recording)
+    assert fields["transcripts"] == [link(notes)] and fields["extracted_by"] == "a-client-engine"
+    assert speech["transcribed"] == []
+
+
+def test_two_recordings_of_one_talk_do_not_become_each_others_transcripts(vault, speech):
+    first = file(vault, "talk.wav", wav())
+    second = file(vault, "talk-again.wav", wav(rate=11025))
+    run_worker(vault)
+
+    assert speech["transcribed"] == ["talk.wav", "talk-again.wav"]
+    assert "transcripts" not in page(vault, first)[0] and "transcripts" not in page(vault, second)[0]
+
+
+def test_a_comparison_whose_worker_stopped_runs_again(vault, speech):
+    recording = file(vault, "talk.wav", wav())
+    run_worker(vault)
+    notes = file(vault, "talk-notes.txt", "\n".join(speech["talk"]).encode())
+    assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
+    media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
+    ledger = media_jobs.MediaJobStore(vault)
+    stage = ledger.claim_next()  # a child claims the comparison and stops before it records anything
+    assert stage is not None and stage.do_match and not stage.do_ocr
+    assert ledger.recover_interrupted() == 1  # what a new worker does with the claim that it finds running
+
+    run_worker(vault)
+    assert page(vault, recording)[0]["transcripts"] == [link(notes)]
