@@ -746,8 +746,11 @@ def indexed_relation_observations(
     bounded set of just-parsed raw labels for a point lookup. Counts and paging
     happen inside SQLite; Python sees only one bounded group page and at most
     five distinct examples per returned group. ``None`` means a current
-    projection was unavailable.
+    projection was unavailable, or the caller may not read a whole-vault
+    aggregate: the counts and example pages span every page, so no filter on
+    the result removes what a withheld page contributed.
     """
+    from .governance import egress
     from .epistemic_graph import (
         CANDIDATE_STATUS,
         EpistemicGraphIndex,
@@ -759,6 +762,8 @@ def indexed_relation_observations(
     relation_vocabulary.validate_candidate_limit(limit)
     if type(offset) is not int or offset < 0:
         raise ValueError("RELATION_CONTINUATION_INVALID: invalid observation offset")
+    if egress.owner_only_aggregate(vault_root) is not None:
+        return None
     try:
         start = dt.date.fromisoformat(date_from) if date_from is not None else None
         end = dt.date.fromisoformat(date_to) if date_to is not None else None

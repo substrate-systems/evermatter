@@ -530,6 +530,35 @@ def test_relation_proposals_read_as_if_the_withheld_page_were_absent(
 
 
 @pytest.mark.parametrize("audience", AUDIENCES)
+def test_relation_recurrence_reads_as_if_the_withheld_page_were_absent(
+    tmp_path: Path, audience: str
+) -> None:
+    """Defect: resolve-relation counts a relation label that only a withheld page uses, and names that page
+    as its example, to a caller the page is withheld from."""
+    base = {
+        **_filler(),
+        f"{NOTES}/alpha.md": _page("Alpha", "Alpha conclusions.", type="insight"),
+    }
+    withheld = {
+        f"{WITHHELD_DIR}/merger-memo.md": _page(
+            "Hidden Draft", "Withheld body text.\n\n## Relations\n\n- quietly_funds [[Alpha]]", type="insight"
+        )
+    }
+    vaults = _twins(tmp_path, base, withheld, audience)
+    resolve = {"operation": "resolve-relation", "query": "quietly funds"}
+
+    answers = {
+        variant: _call(vault, _principal(audience), "connect_memory", **resolve)
+        for variant, vault in vaults.items()
+    }
+
+    assert not _names_withheld(answers["A"])
+    assert _text(answers["A"]) == _text(answers["B"]) == _text(answers["C"])
+    owner = _call(vaults["A"], None, "connect_memory", **resolve)
+    assert f"{WITHHELD_DIR}/merger-memo.md" in _text(owner)
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
 def test_a_guessed_relation_ref_to_a_withheld_page_reads_as_absent(
     tmp_path: Path, audience: str
 ) -> None:
