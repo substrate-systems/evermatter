@@ -6290,18 +6290,23 @@ def _link_targets_observation(
     observation_ref: str,
     observation_aliases: Iterable[str] = (),
 ) -> bool:
-    aliases = set(_observation_link_keys((page_path, observation_ref, *observation_aliases)))
+    aliases = set(_observation_link_keys((page_path, observation_ref, *observation_aliases), targets=True))
     return not aliases.isdisjoint(_observation_link_keys(value))
 
 
-def _observation_link_keys(value: Any) -> Iterable[str]:
+def _observation_link_keys(value: Any, *, targets: bool = False) -> Iterable[str]:
     values = value if isinstance(value, (list, tuple)) else (value,)
     for raw in values:
         text = str(raw or "").strip()
         if not text:
             continue
-        yield text if context_refs.parse_ref(text) is not None else _relevance_canon(text)
-        yield from (_relevance_canon(target) for target in WIKILINK_PATTERN.findall(text))
+        if context_refs.parse_ref(text) is not None:
+            yield text
+            if targets:
+                continue
+        yield f"path:{_relevance_canon(text)}"
+        if not targets:
+            yield from (f"path:{_relevance_canon(target)}" for target in WIKILINK_PATTERN.findall(text))
 
 
 def _observation_key_term(value: Any) -> str:

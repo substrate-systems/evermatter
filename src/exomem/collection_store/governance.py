@@ -2889,6 +2889,27 @@ class OperationAuthorization:
         except _PROJECTION_RELEASE_ERRORS:
             return None
 
+    def cached_reflection_sources(self, cid, *, limit):
+        """Take a bounded prefix of the caller's released Records from an already read catalogue."""
+        from .. import request_budget
+
+        catalogue = self.catalogs.get(cid)
+        if catalogue is None:
+            self.cache.check()
+            state = self.cache.states.get(cid)
+            if state is None or not state.complete:
+                return None
+            catalogue = state.subjects.values()
+        undecided = self.undecided
+        sources = []
+        for subject in catalogue:
+            request_budget.checkpoint()
+            if isinstance(subject.row_id, int) and self.decision(subject).level >= egress.LEVEL_FULL:
+                sources.append((subject.basis.identity.rsplit("/", 1)[-1], subject.basis.subject.path))
+                if len(sources) == limit:
+                    break
+        return sources if not self.failed and self.undecided == undecided else None
+
     def projection_present(self, path: str) -> bool:
         """Which paths need the full projection release check, including unresolved paths."""
         try:

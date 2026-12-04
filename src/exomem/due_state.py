@@ -1974,6 +1974,8 @@ class _ProjectionRouting:
         return self.reflection_visits
 
     def _reflection_basis(self, component):
+        from . import request_budget
+        from .collection_store.governance import subject_factory
         from .collection_store.reader import shared_row_source
         from .governance import raw_protection
 
@@ -2003,11 +2005,18 @@ class _ProjectionRouting:
                             and raw_protection.permits(self.root, shared, operation.who))
             else:
                 readable = self.keep(shared)
-            proof = ((self.payload.get("claims") or {}).get(collection) or {}).get("reflection")
+            uniform = operation.permits_records_snapshot()
+            if not uniform and manifest.view_mode == "summary":
+                cid = manifest.collection_id
+                uniform = operation.admits_all_native_summary_rows(
+                    manifest, subject_factory(writer.connection, cid, operation.logical_vault_id),
+                    check=request_budget.checkpoint, row_metadata=cid in operation.collections_declaring_row_metadata((cid,)),
+                )
+            proof = ((self.payload.get("claims") or {}).get(collection) or {}).get("reflection") if uniform else None
             if (not isinstance(proof, Mapping) or not isinstance(proof.get("head"), str)
                     or proof["head"] != _collection_record_head(writer, manifest.collection_id)):
                 proof = None
-            return _ReflectionBasis(manifest, writer, shared, fields, readable, proof)
+            return _ReflectionBasis(manifest, writer, shared, fields, readable, uniform, proof)
 
     def _canonical_reflection(self, basis, component, matched):
         from . import audit as audit_module
@@ -2020,10 +2029,12 @@ class _ProjectionRouting:
         if visits.expired() is not None:
             return None
         limit = visits.remaining_record_visits(_REFLECTION_ROW_LIMIT) // 3
+        if not basis.uniform:
+            return self._scoped_reflection(basis, component, matched, limit)
         if basis.proof is not None:
             candidates = (
                 pair for kind, terms in (
-                    ("links", set(audit_module._observation_link_keys(component["observation_aliases"]))),
+                    ("links", set(audit_module._observation_link_keys(component["observation_aliases"], targets=True))),
                     ("keys", {audit_module._observation_key_term(term) for term in matched}),
                 )
                 for term in sorted(terms)
@@ -2075,6 +2086,18 @@ class _ProjectionRouting:
         reflected = self._matches_reflection(basis.manifest, values, component, matched)
         return reflected if reflected or complete else None
 
+    def _scoped_reflection(self, basis, component, matched, limit):
+        collection = basis.manifest.path
+        if collection not in self.reflection_rows:
+            rows = basis.writer._operation.cached_reflection_sources(basis.manifest.collection_id, limit=limit + 1)
+            if rows is None:
+                return None
+            values, verified = self._reflector_values(basis, set(rows[:limit]))
+            self.reflection_rows[collection] = values, verified and len(rows) <= limit
+        values, complete = self.reflection_rows[collection]
+        reflected = self._matches_reflection(basis.manifest, values, component, matched)
+        return reflected if reflected or complete else None
+
     def _released_reflectors(self, basis, rows):
         if not rows:
             return set()
@@ -2095,11 +2118,14 @@ class _ProjectionRouting:
         return released if not operation.failed and operation.undecided == undecided else None
 
     def _current_reflectors(self, basis, rows):
+        released = self._released_reflectors(basis, rows)
+        return self._reflector_values(basis, released) if released is not None else ((), False)
+
+    def _reflector_values(self, basis, released):
         from .collection_store import typed_storage
 
-        released = self._released_reflectors(basis, rows)
         if not released:
-            return (), released is not None
+            return (), True
         self._record_visits().charge_record_visits(len(released), _REFLECTION_ROW_LIMIT)
         values = typed_storage.keyed_values(
             basis.writer.connection, basis.manifest.collection_id, {key for key, _ in released},
@@ -2146,6 +2172,7 @@ class _ReflectionBasis:
     shared: str | None = None
     fields: frozenset[str] | None = None
     readable: bool = True
+    uniform: bool = False
     proof: Mapping | None = None
 
 

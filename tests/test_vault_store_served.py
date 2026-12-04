@@ -1818,14 +1818,18 @@ def test_a_recovered_observation_routes_for_each_reader(stored, tmp_path, monkey
 def test_a_record_saved_after_the_observation_worker_exits_settles_recovery(stored, monkeypatch, support):
     from test_collection_store_writer import CID, manifest_path, manifest_text
 
-    from exomem import due_state, memory_refs
+    from exomem import due_state, memory_refs, write_advice
+    from exomem.collection_store import capability
     from exomem.collection_store.preview import bound_writer
 
     worker_writes(monkeypatch)
     monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
 
-    def no_advice_turn(_work):
-        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+    class WorkerExited(BaseException):
+        pass
+
+    def exit_after_commit(_run):
+        raise WorkerExited
 
     def coverage(collection):
         writer = bound_writer(stored)
@@ -1845,10 +1849,12 @@ def test_a_record_saved_after_the_observation_worker_exits_settles_recovery(stor
     with store_thread(stored), request_scope(owner_principal(surface="mcp")):
         server = runtime._SERVERS[stored.resolve()]
         if support == "indexed_link":
+            monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
             collection = manifest_path().replace("Work", "Census")
             manifest = (
                 manifest_text().replace(CID, "66666666-6666-4666-8666-666666666666")
                 .replace("title: Work", "title: Census")
+                .replace("strategy: markdown-items\n  source: Items", "strategy: sqlite\n  source: Summary")
                 .replace("    count: {type: integer}", "    observation: {type: link}")
                 .replace("\n---\n", "\nclaims:\n  terms: [quokka, census]\n---\n")
             )
@@ -1857,15 +1863,23 @@ def test_a_record_saved_after_the_observation_worker_exits_settles_recovery(stor
             for number in range(5):
                 call(stored, "record_memory", action="append", collection=collection,
                      item={"title": f"Earlier record {number}"}, why="prior observations")
-            server.call(lambda: bound_writer(stored).rebuild_references(collection))
+            server.call(lambda: bound_writer(stored).backfill_derived(collection, projection=False, rollup=False))
             server.call(lambda: due_state.reconcile(stored))
             monkeypatch.setattr(due_state, "_REFLECTION_ROW_LIMIT", 9)
         else:
             collection = claimed_work(stored)
+        arguments = {**QUOKKA, "status": "active", "idempotency_key": "cut-observation"}
         with monkeypatch.context() as cut:
-            cut.setattr(server, "read_write_advice", no_advice_turn)
-            saved = call(stored, "remember", **{**QUOKKA, "status": "active"})
-        assert saved["sync"] == {"state": "unavailable", "reason": "terminal_read_not_taken"}
+            cut.setattr(write_advice.Run, "before", exit_after_commit)
+            with pytest.raises(WorkerExited):
+                call(stored, "remember", **arguments)
+        saved = call(stored, "remember", **arguments)
+        assert saved["replayed"] is True
+        unverified = []
+        assert not due_state.served_entries(
+            stored, paths=frozenset({saved["path"]}), recover=False, _unverified_observations=unverified,
+        )
+        assert unverified == [True]
         item = {"title": "Quokka"}
         if support == "indexed_link":
             identity = memory_refs.identity_from_markdown(read.owned_bytes(stored, saved["path"]).decode())
@@ -1874,11 +1888,6 @@ def test_a_record_saved_after_the_observation_worker_exits_settles_recovery(stor
         receipt = call(stored, "record_memory", action="append", collection=collection,
                        item=item, why="record the census")
         assert receipt["outcome"] == "committed"
-        unverified = []
-        assert not due_state.served_entries(
-            stored, paths=frozenset({saved["path"]}), recover=False, _unverified_observations=unverified,
-        )
-        assert unverified == [True]
         due_state._repair_observations(stored)
         complete = {"complete": True, "unreflected": [], "pending": []}
         assert runtime.read_served(stored, lambda: coverage(collection)) == complete
