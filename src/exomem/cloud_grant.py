@@ -264,7 +264,8 @@ def authorize_encrypted_export(
         raise OperationRefused(Reason.GRANT_UNCONFIGURED)
     if not grant:
         raise OperationRefused(Reason.GRANT_MISSING)
-    claims, reason = _read_grant(grant, key_pem=key_pem, cell_id=cell_id, fields=_ENCRYPTED_EXPORT_CLAIMS)
+    claims, reason = _read_grant(grant, key_pem=key_pem, cell_id=cell_id, fields=_ENCRYPTED_EXPORT_CLAIMS,
+                                 next_key_pem=values.get(GRANT_NEXT_PUBLIC_KEY_ENV, "").strip())
     if claims is None:
         raise OperationRefused(reason or Reason.GRANT_INVALID)
     if claims["operation"] != Operation.EXPORT or claims["operation_id"] != operation_id:

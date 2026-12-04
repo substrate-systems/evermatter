@@ -99,6 +99,14 @@ def test_staging_an_operation_key_keeps_both_grant_signers_valid(signer, env):
     assert _reasons(env, grant=_grant(signer), urls=[_url()]) == []
 
 
+def test_a_protected_export_accepts_a_grant_from_the_staged_key(signer, env):
+    next_signer = Ed25519PrivateKey.generate()
+    grant = _grant(next_signer, object_key=ENCRYPTED_EXPORT_KEY, recipient=RECIPIENT)
+    env["EXOMEM_CLOUD_GRANT_NEXT_PUBLIC_KEY"] = _pem(next_signer)
+    authorised = cloud_grant.authorize_encrypted_export(grant=grant, cell_id=CELL, operation_id=OPERATION_ID, env=env)
+    assert authorised.recipient == RECIPIENT
+
+
 def test_a_protected_export_reads_its_recipient_from_the_signed_grant(signer, env):
     grant = _grant(signer, object_key=ENCRYPTED_EXPORT_KEY, recipient=RECIPIENT)
     authorised = cloud_grant.authorize_encrypted_export(grant=grant, cell_id=CELL, operation_id=OPERATION_ID, env=env)
