@@ -678,19 +678,6 @@ _RERANKER_COVERAGE: dict[str, RerankerCoverage] = {
 #: undeclared too.
 _UNDECLARED_RERANKER = RerankerCoverage(None, cross_lingual=True)
 
-#: Block-name markers that split the declared unspaced blocks into scripts; any
-#: other unspaced block (CJK, Kangxi, the ideographic planes) is Han.
-_UNSPACED_SCRIPT_MARKERS = (
-    ("Hiragana", "kana"),
-    ("Katakana", "kana"),
-    ("Kana", "kana"),
-    ("Hangul", "hangul"),
-    ("Thai", "thai"),
-    ("Lao", "lao"),
-    ("Khmer", "khmer"),
-    ("Myanmar", "myanmar"),
-)
-
 
 def reranker_coverage(model_name: str) -> RerankerCoverage:
     """The declared coverage of `model_name`; an undeclared reranker is not gated."""
@@ -701,15 +688,7 @@ def reranker_coverage(model_name: str) -> RerankerCoverage:
 def _letter_script(character: str) -> str:
     from . import text_scripts
 
-    if text_scripts.is_scriptio_continua(character):
-        code_point = ord(character)
-        for start, end, name in text_scripts.SCRIPTIO_CONTINUA_BLOCKS:
-            if start <= code_point <= end:
-                for marker, script in _UNSPACED_SCRIPT_MARKERS:
-                    if marker in name:
-                        return script
-                return "han"
-    return text_scripts.uniform_letter_script(character) or "other"
+    return text_scripts.SCRIPT_NAMES.get(text_scripts.letter_script(character), text_scripts.OTHER_SCRIPT)
 
 
 _ASCII_LETTER = re.compile(r"[A-Za-z]")

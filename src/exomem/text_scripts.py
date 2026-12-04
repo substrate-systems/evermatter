@@ -11,6 +11,11 @@ the tokenizer reads from the running interpreter's Unicode data.
 Snowball stemmer, if any, a spaced word gets. Any other rule that needs to know
 whether text is unspaced (a containment match over a CJK run, a chunk cap for
 unspaced paragraphs) should read the same table rather than declare its own.
+
+Each declared block also carries the ISO 15924 code of its script, and
+`letter_counts` counts a text's letters per code, so rules that ask which script a
+text is written in (the second OCR reader's gate, `find_policy.dominant_script`) read
+one table.
 """
 
 from __future__ import annotations
@@ -23,43 +28,46 @@ from functools import lru_cache
 #: Blocks whose scripts are written without spaces between words: Han, kana,
 #: Hangul, Thai, Lao, Khmer and Myanmar. Planes 2 and 3 hold only CJK
 #: ideographs, so they are declared whole and future extensions land inside.
-SCRIPTIO_CONTINUA_BLOCKS: tuple[tuple[int, int, str], ...] = (
-    (0x0E00, 0x0E7F, "Thai"),
-    (0x0E80, 0x0EFF, "Lao"),
-    (0x1000, 0x109F, "Myanmar"),
-    (0x1100, 0x11FF, "Hangul Jamo"),
-    (0x1780, 0x17FF, "Khmer"),
-    (0x19E0, 0x19FF, "Khmer Symbols"),
-    (0x2E80, 0x2EFF, "CJK Radicals Supplement"),
-    (0x2F00, 0x2FDF, "Kangxi Radicals"),
-    (0x3000, 0x303F, "CJK Symbols and Punctuation"),
-    (0x3040, 0x309F, "Hiragana"),
-    (0x30A0, 0x30FF, "Katakana"),
-    (0x3130, 0x318F, "Hangul Compatibility Jamo"),
-    (0x31F0, 0x31FF, "Katakana Phonetic Extensions"),
-    (0x3400, 0x4DBF, "CJK Unified Ideographs Extension A"),
-    (0x4E00, 0x9FFF, "CJK Unified Ideographs"),
-    (0xA960, 0xA97F, "Hangul Jamo Extended-A"),
-    (0xA9E0, 0xA9FF, "Myanmar Extended-B"),
-    (0xAA60, 0xAA7F, "Myanmar Extended-A"),
-    (0xAC00, 0xD7AF, "Hangul Syllables"),
-    (0xD7B0, 0xD7FF, "Hangul Jamo Extended-B"),
-    (0xF900, 0xFAFF, "CJK Compatibility Ideographs"),
-    (0xFF65, 0xFF9F, "Halfwidth Katakana"),
-    (0xFFA0, 0xFFDC, "Halfwidth Hangul"),
-    (0x1AFF0, 0x1AFFF, "Kana Extended-B"),
-    (0x1B000, 0x1B0FF, "Kana Supplement"),
-    (0x1B100, 0x1B12F, "Kana Extended-A"),
-    (0x1B130, 0x1B16F, "Small Kana Extension"),
-    (0x20000, 0x3FFFF, "Supplementary and Tertiary Ideographic Planes"),
+#: Each row is (first code point, last code point, block name, ISO 15924 code of
+#: the block's script). ISO 15924 `Hrkt` is "Katakana or Hiragana", for the kana
+#: blocks that hold both; `Hani` is Han, the script of every other CJK block.
+SCRIPTIO_CONTINUA_BLOCKS: tuple[tuple[int, int, str, str], ...] = (
+    (0x0E00, 0x0E7F, "Thai", "Thai"),
+    (0x0E80, 0x0EFF, "Lao", "Laoo"),
+    (0x1000, 0x109F, "Myanmar", "Mymr"),
+    (0x1100, 0x11FF, "Hangul Jamo", "Hang"),
+    (0x1780, 0x17FF, "Khmer", "Khmr"),
+    (0x19E0, 0x19FF, "Khmer Symbols", "Khmr"),
+    (0x2E80, 0x2EFF, "CJK Radicals Supplement", "Hani"),
+    (0x2F00, 0x2FDF, "Kangxi Radicals", "Hani"),
+    (0x3000, 0x303F, "CJK Symbols and Punctuation", "Hani"),
+    (0x3040, 0x309F, "Hiragana", "Hira"),
+    (0x30A0, 0x30FF, "Katakana", "Kana"),
+    (0x3130, 0x318F, "Hangul Compatibility Jamo", "Hang"),
+    (0x31F0, 0x31FF, "Katakana Phonetic Extensions", "Kana"),
+    (0x3400, 0x4DBF, "CJK Unified Ideographs Extension A", "Hani"),
+    (0x4E00, 0x9FFF, "CJK Unified Ideographs", "Hani"),
+    (0xA960, 0xA97F, "Hangul Jamo Extended-A", "Hang"),
+    (0xA9E0, 0xA9FF, "Myanmar Extended-B", "Mymr"),
+    (0xAA60, 0xAA7F, "Myanmar Extended-A", "Mymr"),
+    (0xAC00, 0xD7AF, "Hangul Syllables", "Hang"),
+    (0xD7B0, 0xD7FF, "Hangul Jamo Extended-B", "Hang"),
+    (0xF900, 0xFAFF, "CJK Compatibility Ideographs", "Hani"),
+    (0xFF65, 0xFF9F, "Halfwidth Katakana", "Kana"),
+    (0xFFA0, 0xFFDC, "Halfwidth Hangul", "Hang"),
+    (0x1AFF0, 0x1AFFF, "Kana Extended-B", "Kana"),
+    (0x1B000, 0x1B0FF, "Kana Supplement", "Hrkt"),
+    (0x1B100, 0x1B12F, "Kana Extended-A", "Hira"),
+    (0x1B130, 0x1B16F, "Small Kana Extension", "Hrkt"),
+    (0x20000, 0x3FFFF, "Supplementary and Tertiary Ideographic Planes", "Hani"),
 )
 
-#: Letter blocks of the scripts the tokenizer treats specially: Latin words get
-#: an accent-folded index variant; Cyrillic, Greek and Armenian words get their
-#: own Snowball stemmer. A word qualifies only when EVERY letter in it falls in
-#: one script's blocks; marks and digits do not vote.
+#: Letter blocks of the scripts the tokenizer treats specially, keyed by ISO 15924
+#: code: Latin words get an accent-folded index variant; Cyrillic, Greek and Armenian
+#: words get their own Snowball stemmer. A word qualifies only when EVERY letter in it
+#: falls in one script's blocks; marks and digits do not vote.
 LETTER_SCRIPT_BLOCKS: dict[str, tuple[tuple[int, int], ...]] = {
-    "latin": (
+    "Latn": (
         (0x0041, 0x005A),
         (0x0061, 0x007A),
         (0x00AA, 0x00AA),
@@ -74,25 +82,26 @@ LETTER_SCRIPT_BLOCKS: dict[str, tuple[tuple[int, int], ...]] = {
         (0x10780, 0x107BF),  # Latin Extended-F
         (0x1DF00, 0x1DFFF),  # Latin Extended-G
     ),
-    "cyrillic": (
+    "Cyrl": (
         (0x0400, 0x052F),  # Cyrillic and Cyrillic Supplement
         (0x1C80, 0x1C8F),  # Cyrillic Extended-C
         (0x2DE0, 0x2DFF),  # Cyrillic Extended-A
         (0xA640, 0xA69F),  # Cyrillic Extended-B
         (0x1E030, 0x1E08F),  # Cyrillic Extended-D
     ),
-    "greek": (
+    "Grek": (
         (0x0370, 0x03FF),  # Greek and Coptic
         (0x1F00, 0x1FFF),  # Greek Extended
     ),
-    "armenian": (
+    "Armn": (
         (0x0530, 0x058F),
         (0xFB13, 0xFB17),  # Armenian ligatures
     ),
 }
 
-_CONTINUA_STARTS = tuple(start for start, _end, _name in SCRIPTIO_CONTINUA_BLOCKS)
-_CONTINUA_ENDS = tuple(end for _start, end, _name in SCRIPTIO_CONTINUA_BLOCKS)
+_CONTINUA_STARTS = tuple(start for start, _end, _name, _script in SCRIPTIO_CONTINUA_BLOCKS)
+_CONTINUA_ENDS = tuple(end for _start, end, _name, _script in SCRIPTIO_CONTINUA_BLOCKS)
+_CONTINUA_SCRIPTS = tuple(script for _start, _end, _name, script in SCRIPTIO_CONTINUA_BLOCKS)
 
 
 def _within(code_point: int, starts: tuple[int, ...], ends: tuple[int, ...]) -> bool:
@@ -241,7 +250,7 @@ def comparison_words(text: str) -> list[str]:
 def continua_character_class() -> str:
     """The declared unspaced blocks as the body of a regex character class."""
     return "".join(
-        f"\\U{start:08x}-\\U{end:08x}" for start, end, _name in SCRIPTIO_CONTINUA_BLOCKS
+        f"\\U{start:08x}-\\U{end:08x}" for start, end, _name, _script in SCRIPTIO_CONTINUA_BLOCKS
     )
 
 
@@ -261,29 +270,95 @@ _LETTER_SCRIPT_BOUNDS = {
     for script, blocks in LETTER_SCRIPT_BLOCKS.items()
 }
 
+#: What a letter in none of the declared blocks counts as, such as Arabic or Devanagari.
+OTHER_SCRIPT = "other"
+
+#: The established lowercase name of each declared script: `bm25` names the scripts it
+#: stems or folds by it, and `find_policy.dominant_script` reports it. Hiragana and
+#: Katakana are one `kana` there. The keys are ISO 15924 codes, a closed standard set.
+SCRIPT_NAMES: dict[str, str] = {
+    "Latn": "latin",
+    "Cyrl": "cyrillic",
+    "Grek": "greek",
+    "Armn": "armenian",
+    "Hani": "han",
+    "Hira": "kana",
+    "Kana": "kana",
+    "Hrkt": "kana",
+    "Hang": "hangul",
+    "Thai": "thai",
+    "Laoo": "lao",
+    "Khmr": "khmer",
+    "Mymr": "myanmar",
+}
+
 
 @lru_cache(maxsize=4096)
-def _letter_script(character: str) -> str:
-    """The declared script of one letter, or "" when it is in none of them."""
+def letter_script(character: str) -> str:
+    """The ISO 15924 code of one letter's declared script, or `OTHER_SCRIPT` when it is in none."""
     code_point = ord(character)
     for script, (starts, ends) in _LETTER_SCRIPT_BOUNDS.items():
         if _within(code_point, starts, ends):
             return script
-    return ""
+    at = bisect.bisect_right(_CONTINUA_STARTS, code_point) - 1
+    if at >= 0 and code_point <= _CONTINUA_ENDS[at]:
+        return _CONTINUA_SCRIPTS[at]
+    return OTHER_SCRIPT
 
 
 def uniform_letter_script(token: str) -> str | None:
-    """The one declared script every letter of `token` belongs to, else None.
+    """The one tokenizer script (`SCRIPT_NAMES`) every letter of `token` belongs to, else None.
 
     Returns None for a token with no letters, with letters of two scripts, or
-    with any letter outside the declared scripts.
+    with any letter outside the scripts the tokenizer treats specially.
     """
     script: str | None = None
     for character in token:
         if not unicodedata.category(character).startswith("L"):
             continue
-        found = _letter_script(character)
-        if not found or (script is not None and found != script):
+        found = letter_script(character)
+        if found not in LETTER_SCRIPT_BLOCKS or (script is not None and found != script):
             return None
         script = found
-    return script
+    return SCRIPT_NAMES[script] if script else None
+
+
+#: ISO 15924 `Jpan`: Han plus Hiragana plus Katakana, the script a Japanese text is written in.
+JAPANESE_SCRIPT = "Jpan"
+_KANA_SCRIPTS = ("Hira", "Kana", "Hrkt")
+_HAN_SCRIPT = "Hani"
+
+
+def letter_counts(text: str) -> dict[str, int]:
+    """How many letters of `text` each script has, by ISO 15924 code, read after NFKC.
+
+    A full-width Latin letter is Latin. Letters in none of the declared blocks count under
+    `OTHER_SCRIPT`. Punctuation, digits and marks do not count, so the punctuation of the
+    CJK blocks never votes.
+    """
+    counts: dict[str, int] = {}
+    for character in unicodedata.normalize("NFKC", text or ""):
+        if unicodedata.category(character).startswith("L"):
+            script = letter_script(character)
+            counts[script] = counts.get(script, 0) + 1
+    return counts
+
+
+def with_japanese(counts: dict[str, int], kana_share: float) -> dict[str, int]:
+    """`counts` with the Han and kana letters grouped as `JAPANESE_SCRIPT` when kana are enough.
+
+    Kana are enough when they make up at least `kana_share` of the kana and Han letters. Below
+    that share the letters stay in their own scripts, so Han text with one stray kana stays Han.
+    """
+    kana = sum(counts.get(script, 0) for script in _KANA_SCRIPTS)
+    han = counts.get(_HAN_SCRIPT, 0)
+    if not kana or kana / (kana + han) < kana_share:
+        return counts
+    grouped = {script: n for script, n in counts.items() if script not in (*_KANA_SCRIPTS, _HAN_SCRIPT)}
+    grouped[JAPANESE_SCRIPT] = kana + han
+    return grouped
+
+
+def main_script(counts: dict[str, int]) -> str | None:
+    """The script with the most letters, the lower code on a tie; None when there is no letter."""
+    return min(counts, key=lambda script: (-counts[script], script)) if counts else None
