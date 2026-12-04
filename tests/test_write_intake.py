@@ -2032,7 +2032,7 @@ def test_the_intake_command_reads_the_vault_the_managed_service_serves(
     monkeypatch.delenv("EXOMEM_VAULT_PATH")
     assert _intake_main(["list"]) == 0
     assert json.loads(capsys.readouterr().out)["counts"] == {
-        "queued": 0, "applying": 0, "failed": 0, "applied": 0,
+        "queued": 0, "applying": 0, "failed": 0, "applied": 0, "kept": 0,
     }
 
 
