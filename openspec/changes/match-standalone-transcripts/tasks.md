@@ -8,11 +8,11 @@
 
 ## 2. Link and text
 
-- [ ] 2.1 Add `transcript_of` and the pointer field `transcripts`. Verify that the relation reads from both pages, that an agent can remove it, and that an empty list stays empty.
-- [ ] 2.2 Compare before speech recognition, and carry the text, the link and the transcript's hash through the extraction result. Verify in file mode and store mode: timed subtitles are used; a cue gap, an offset, a speaker request or a transcript that changed before the commit gives speech recognition; a vault without unlinked subtitles takes no sample; a resumed recording is not sampled again.
-- [ ] 2.3 Hold speech claims while subtitles are being read. Verify both files arriving together, in both filing orders.
-- [ ] 2.4 Add the ledger stage after published text. Verify the transcript arriving later, a document as a transcript, a worker that stops during the stage, and that neither a link write nor a request to transcribe again queues it.
-- [ ] 2.5 Apply the disclosure rule at the comparison and at the commit, and remove `transcripts` for a reader who may not see the target. Verify a transcript in a folder with another policy, a scope added between the two checks, and a transcript restricted after the link.
+- [ ] 2.1 Add `transcript_of` and the pointer field `transcripts`. Verify that the relation reads from both pages, that an agent can remove one of two links, and that neither step adds to a page that has the field.
+- [ ] 2.2 Compare before speech recognition, and carry the text, the link and the transcript's hash through the extraction result. Verify in file mode and store mode: timed subtitles are used; a cue gap, an offset, a speaker request on the job or the page, or a transcript that changed before the commit gives speech recognition; a vault without unlinked subtitles takes no sample; a resumed recording is not sampled again.
+- [ ] 2.3 Hold speech claims while subtitles are being read. Verify both files in one filing call, in both orders, and that a blocked subtitles job, a failed one and a result that never publishes do not stop speech.
+- [ ] 2.4 Add the ledger stage after published text. Verify the transcript arriving later, a document as a transcript, attached and adopted text, two recordings of one talk, a worker that stops during the stage, and that neither a link write nor a request to transcribe again queues it.
+- [ ] 2.5 Apply the disclosure rule at the comparison and at the commit, and remove `transcripts` for a reader who may not see the target. Verify a transcript in a folder with another policy, a raw-protected transcript, a scope added between the two checks, and a transcript restricted after the link.
 
 ## 3. Outcome
 
