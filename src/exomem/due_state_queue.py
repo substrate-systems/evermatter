@@ -372,7 +372,9 @@ def _start_check(root: Path) -> tuple[Points | None, bool]:
         with read.snapshot(root, join_request=False, holder="due_state_queue") as view:
             now = _read_points(view.connection)
             if pin is None or pin.store != now.store or pin.txn != now.txn:
-                return pin, True
+                # The store's own points, not the stamp's: a stamp ahead of a restored store would
+                # read every later commit as out of order, and each would start a rebuild.
+                return now, True
             changed = view.pages_changed_since(pin.audit)
     except Exception:  # noqa: BLE001 -- a check that cannot run reads as a gap
         log.debug("due-state start check could not run", exc_info=True)

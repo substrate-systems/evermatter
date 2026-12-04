@@ -1761,6 +1761,44 @@ def test_a_restart_holds_every_update_that_the_last_process_applied(stored, monk
     assert bool(rebuilds) is (stop != "clean")
 
 
+def test_a_restored_vault_rebuilds_its_projection_once(stored, monkeypatch):
+    """Defect: on the S1 arm, after the vault is restored from a backup and the service state is
+    kept, the covered points are ahead of the store. Every later commit then reads as out of order,
+    is left out of the projection, and starts another rebuild of the whole projection."""
+    from test_collection_store_s1_gate import _until
+
+    from exomem import due_state, due_state_queue
+
+    worker_writes(monkeypatch)
+    records_due_state(monkeypatch)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    recompute = due_state.recompute
+    rebuilds = []
+
+    def counted(*args, **kwargs):
+        rebuilds.append(threading.current_thread().name)
+        return recompute(*args, **kwargs)
+
+    with store_thread(stored):
+        work = claimed_work(stored)
+        call(stored, "remember", **{**QUOKKA, "status": "active"})
+    # The restored store ends before the points that the kept stamp names.
+    covered = due_state_queue._covered_path(stored)
+    stamp = json.loads(covered.read_text())
+    covered.write_text(json.dumps({**stamp, "audit": stamp["audit"] + 1000, "txn": stamp["txn"] + 1000}))
+    monkeypatch.setattr(due_state, "recompute", counted)
+    with store_thread(stored):
+        _until(lambda: rebuilds and not due_state_queue.lost(stored), seconds=30)
+        # The Record logs the observation, in a commit after the restore.
+        receipt = call(stored, "record_memory", action="append", collection=work,
+                       item={"title": "quokka"}, why="log the census")
+        expected = {"complete": True, "unreflected": [], "pending": []}
+        _until(lambda: owner_coverage(stored, work) == expected, seconds=30)
+
+    assert receipt["outcome"] == "committed"
+    assert len(rebuilds) == 1, f"{len(rebuilds)} rebuilds after one commit that followed the restore"
+
+
 @pytest.mark.parametrize("start", ["cold", "lost_update"])
 def test_a_rebuild_publishes_every_write_that_lands_while_it_builds(stored, monkeypatch, start):
     """Defect: on the S1 arm a due-state rebuild that commits overtake never publishes, or
