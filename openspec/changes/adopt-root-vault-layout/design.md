@@ -72,13 +72,9 @@ Inference from a folder is unsound. `_is_vault` accepts `Knowledge Base/_Schema/
 2. A record that says `nested` gives `nested`.
 3. No record and `_Schema/` only in the wrapper, or nowhere, gives `nested`. This covers every existing vault.
 4. No record and `_Schema/` at the root only refuses, and the error names the missing record.
-5. No record and `_Schema/` in both places refuses, and the error names both folders.
+5. No record and `_Schema/` in both places gives `nested` and lists the vault-root folder as a leftover.
 
-Each refusal names the remedy, and the record that fits depends on the refusal:
-- `_Schema/` only at the vault root means the vault was laid out as `root`. Write a `root` record in that folder.
-- `_Schema/` in both places with no record means an interrupted relayout or a stray folder. Write the record for the layout that the pages are in, which is `nested` when the pages sit under the wrapper. A wrong record hides every page.
-
-The two delivered refusals differ. The refusal for a vault-root `_Schema/` with no record (`LAYOUT_RECORD_MISSING`) names the `root` record only. The refusal for `_Schema/` in both places with no record (`LAYOUT_AMBIGUOUS`) names both records and when each applies (`root` when the vault root is the managed root, `nested` when it is not). Each refusal already names the record that fits it.
+Only case 4 refuses. Its remedy is a `root` record in that folder: reading such a vault as `nested` would hide every page and write a new wrapper. In case 5 a pending relayout has its own marker refusal (L9), and a `root` vault always has its record, so a missing record beside two schema folders means a stray folder beside a `nested` vault. Status and doctor report the leftover and name both ways out: remove the stray folder after checking that it holds nothing that the wrapper's `_Schema/` lacks, or write a `root` record when the vault root is the managed root. A record that names the wrong layout hides every page.
 
 While a record exists, a leftover second `_Schema/` is reported and never refused. `layout.inspect` reports it, the plan carries it in its diagnostics, and status and doctor report it (task 4.6a). Both folders exist during the relayout's projection window, and a refusal would leave a crashed relayout unresolvable.
 

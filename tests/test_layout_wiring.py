@@ -135,6 +135,24 @@ def test_a_record_with_a_leftover_second_schema_folder_still_starts_and_status_r
     assert reported["leftover_schema_folders"] == ["_Schema"]
 
 
+def test_a_stray_vault_root_schema_folder_beside_a_nested_vault_with_no_record_still_starts(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """No record and two schema folders is a stray folder beside a `nested` vault: refusing would stop a vault that has pages."""
+    _write(vault, "_Schema/SKILL.md")
+    _stub_the_background_workers(monkeypatch)
+
+    runtime = _start_runtime()
+
+    assert runtime.vault_root == vault
+    assert layout.of(vault) is layout.Layout.NESTED
+    assert main(["status", "--vault", str(vault), "--json"]) == 0
+    reported = json.loads(capsys.readouterr().out)["layout"]
+    assert reported["layout"] == "nested" and reported["record"] is None
+    assert reported["leftover_schema_folders"] == ["_Schema"]
+    assert RECORD in reported["remedy"] and "stray folder" in reported["remedy"]
+
+
 def test_serve_prints_the_refusal_code_and_the_remedy(
     vault: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:

@@ -96,6 +96,23 @@ def test_a_record_with_a_leftover_second_schema_folder_reports_both_and_keeps_th
     assert check.details["record"]["layout"] == "root"
 
 
+def test_a_vault_root_schema_folder_beside_the_wrapper_with_no_record_is_a_leftover_beside_a_nested_vault(
+    vault: Path, capsys
+) -> None:
+    """Both folders and no record read as `nested`, and the report names the stray folder and the other way out."""
+    _write(vault, "_Schema/SKILL.md")
+
+    status = _status(vault, capsys)
+    check = _doctor_layout_check(vault)
+
+    assert status["layout"] == "nested" and status["record"] is None
+    assert status["leftover_schema_folders"] == ["_Schema"]
+    assert "_Schema/" in status["outcome"]
+    assert f"{KB}/_Schema/" in status["remedy"] and RECORD in status["remedy"]
+    assert check.status == "warn"
+    assert check.remediation == status["remedy"]
+
+
 def test_an_invalid_record_is_a_finding_with_its_code_and_the_file_to_fix(vault: Path, capsys) -> None:
     """A bad record must not read as `nested` (that would hide every page) and must not raise."""
     _write(vault, WRAPPER_RECORD, "layout: sideways\n")

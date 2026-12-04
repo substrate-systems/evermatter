@@ -6,9 +6,9 @@ A vault SHALL have a single managed root: the folder that holds `_Schema/`. In `
 - A record that says `nested` SHALL give `nested`.
 - No record and `_Schema/` only in the wrapper folder, or nowhere, SHALL give `nested`, which covers every existing vault.
 - No record and `_Schema/` at the vault root only SHALL refuse with an error that names the missing record.
-- No record and `_Schema/` in both the vault root and a wrapper folder SHALL refuse with an error that names both folders.
+- No record and `_Schema/` in both the vault root and a wrapper folder SHALL give `nested` and list the vault-root folder as a leftover, because a relayout that is still pending has its own marker refusal and a `root` vault always has its record, so the vault-root folder is a stray folder beside a `nested` vault.
 
-Each refusal SHALL name the remedy, and the record that fits depends on the refusal. `_Schema/` only at the vault root means the vault was laid out as `root`, so the remedy is a `root` record there. `_Schema/` in both places with no record means an interrupted relayout or a stray folder, so the remedy is the record for the layout that the pages are in, which is `nested` when the pages sit under the wrapper, because a wrong record hides every page. While a record exists, a leftover second `_Schema/` folder SHALL be reported by status and doctor and SHALL NOT be refused, because both folders exist during the relayout's projection window. A requirement that names `Knowledge Base/<rest>` SHALL mean `<managed root>/<rest>`, except that in `root` layout `Knowledge Base/Notes/<Area>/<rest>` SHALL mean `<Area>/<rest>` for a compiled area `<Area>`, because the `Notes/` level drops. An existing vault SHALL keep its layout until a relayout moves it, and an upgrade SHALL NOT move any file.
+The refusal SHALL name the remedy: `_Schema/` only at the vault root means the vault was laid out as `root`, so the remedy is a `root` record there, because reading it as `nested` would hide every page and write a new wrapper. While a record exists, a leftover second `_Schema/` folder SHALL be reported by status and doctor and SHALL NOT be refused, because both folders exist during the relayout's projection window. While no record exists, the vault-root folder beside a wrapper folder SHALL be reported the same way, with a remedy that names both ways out: remove the stray folder after checking that it holds nothing the wrapper's lacks, or write a `root` record when the vault root is the managed root. A record that names the wrong layout hides every page. A requirement that names `Knowledge Base/<rest>` SHALL mean `<managed root>/<rest>`, except that in `root` layout `Knowledge Base/Notes/<Area>/<rest>` SHALL mean `<Area>/<rest>` for a compiled area `<Area>`, because the `Notes/` level drops. An existing vault SHALL keep its layout until a relayout moves it, and an upgrade SHALL NOT move any file.
 
 #### Scenario: A governed write in a root vault has no wrapper segment
 - **WHEN** a governed write creates a compiled note in a vault whose layout is `root`
@@ -67,10 +67,11 @@ Each refusal SHALL name the remedy, and the record that fits depends on the refu
 - **THEN** the wrapper folder is the managed root
 - **AND** status and doctor report the leftover `_Schema/` folder, and nothing refuses
 
-#### Scenario: Two roots with no record are refused
+#### Scenario: Two schema folders with no record read as nested
 - **WHEN** no layout record exists and both the vault root and a wrapper folder hold `_Schema/`
-- **THEN** resolution refuses and the error names both folders
-- **AND** the error names the remedy: write the record for the layout that the pages are in, which is `nested` when they sit under the wrapper folder
+- **THEN** the vault reads as `nested` and the wrapper folder is the managed root
+- **AND** status and doctor report the vault-root `_Schema/` folder as a leftover
+- **AND** the remedy names both ways out: remove the stray folder, or write a `root` record when the vault root is the managed root
 - **AND** no file changes
 
 ### Requirement: Areas come from registries

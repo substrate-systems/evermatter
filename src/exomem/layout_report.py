@@ -4,7 +4,8 @@
 leads with a short sentence: a resolved layout, a layout that the record and folders cannot yet
 decide, or a layout that could not be read at all. It never raises and never refuses. The
 refusal that vault resolution and service start raise for a vault-root schema folder without a
-record is a finding here, and its remedy names the record to write.
+record is a finding here, and its remedy names the record to write. A vault-root schema folder
+beside the wrapper's, with no record, is reported as a leftover beside a `nested` vault.
 
 The report reads the disk through `layout.inspect` each time and keeps no cache: it must show
 what the vault holds now, which `layout.of` (the cached answer that service start uses) may not.
@@ -42,6 +43,19 @@ def _leftover_remedy(folders: tuple[str, ...], record: layout.LayoutRecord) -> s
         f"The record in {holder}/ decides the layout, so {where} changes nothing. A relayout "
         "in progress leaves it until it finishes. Afterwards, check that it holds nothing "
         f"that {holder}/ lacks, then remove it."
+    )
+
+
+def _stray_remedy(folders: tuple[str, ...]) -> str:
+    """What to do about a schema folder at the vault root beside a `nested` vault that has no record."""
+    stray = ", ".join(f"{folder}/" for folder in folders)
+    wrapper = layout.schema_folder(layout.Layout.NESTED)
+    record = f"{layout.schema_folder(layout.Layout.ROOT)}/{layout.RECORD_NAME}"
+    return (
+        f"This vault reads as nested: its schema sits in {wrapper}/ and no record says otherwise. "
+        f"If {stray} is a stray folder, check that it holds nothing that {wrapper}/ lacks, then remove it. "
+        f"If the vault root is the managed root, write {record} with `layout: root` instead: "
+        "a record that names the wrong layout hides every page."
     )
 
 
@@ -114,9 +128,9 @@ def report(vault_root: Path) -> dict[str, Any]:
         else f"This vault uses the {resolved.layout.value} layout, as its record at {record.path} says."
     )
     remedy = None
-    if record is not None and leftover:
+    if leftover:
         outcome += f" A second schema folder remains at {', '.join(f'{folder}/' for folder in leftover)}."
-        remedy = _leftover_remedy(leftover, record)
+        remedy = _leftover_remedy(leftover, record) if record is not None else _stray_remedy(leftover)
     return {
         "outcome": outcome,
         "layout": resolved.layout.value,

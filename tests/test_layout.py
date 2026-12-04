@@ -116,19 +116,19 @@ def test_schema_folder_at_the_root_without_a_record_is_refused_naming_the_record
     assert "layout: root" in refused.value.remediation
 
 
-def test_schema_folders_in_both_places_without_a_record_are_refused_naming_both_and_the_remedy(
+def test_schema_folders_in_both_places_without_a_record_read_as_nested_and_list_the_root_folder_as_a_leftover(
     tmp_path,
 ):
+    """A pending relayout has its own marker refusal, and a root vault always has its record, so this is a stray folder."""
     _write(tmp_path, "_Schema/SKILL.md")
     _write(tmp_path, f"{KB}/_Schema/SKILL.md")
 
-    with pytest.raises(layout.LayoutError) as refused:
-        layout.resolve(tmp_path)
+    resolved = layout.inspect(tmp_path)
 
-    assert refused.value.code == "LAYOUT_AMBIGUOUS"
-    assert "_Schema/" in refused.value.message and f"{KB}/_Schema/" in refused.value.message
-    assert f"_Schema/{layout.RECORD_NAME}" in refused.value.remediation
-    assert f"{KB}/_Schema/{layout.RECORD_NAME}" in refused.value.remediation
+    assert resolved.layout is Layout.NESTED
+    assert resolved.record is None
+    assert resolved.leftover_schema_folders == ("_Schema",)
+    assert layout.resolve(tmp_path) is Layout.NESTED
 
 
 def test_record_served_by_the_store_is_read_when_its_file_is_absent(tmp_path, monkeypatch):

@@ -190,8 +190,9 @@ def write_record(
 class Resolved:
     """A vault's layout, with the schema folders that its record leaves unused.
 
-    `leftover_schema_folders` lists the schema folders, relative to the vault root, other
-    than the folder that holds the record. A plan reports them; they never change the layout.
+    `leftover_schema_folders` lists the schema folders, relative to the vault root, other than
+    the folder that holds the record (with no record, other than the wrapper's). A plan reports
+    them; they never change the layout.
     """
 
     layout: Layout
@@ -204,8 +205,12 @@ def inspect(vault_root: Path) -> Resolved:
 
     A record decides, and a second schema folder beside it is reported, never refused. Without
     a record, a schema folder only inside the managed root (or none at all) means `nested`, as
-    for every vault that exists today. A schema folder at the vault root without a record, or
-    in both places, is refused: the folders alone cannot say which folder is the managed root.
+    for every vault that exists today. Where a wrapper schema folder and a vault-root one both
+    exist, the vault reads as `nested` and the vault-root folder is the leftover: a relayout that
+    is still pending has its own marker refusal, and a `root` vault always has its record, so a
+    folder pair with no record is a stray folder beside a `nested` vault. A schema folder at the
+    vault root alone, with no record, is refused: reading it as `nested` would hide every page and
+    write a new wrapper.
     """
     root = Path(vault_root)
     present = tuple(folder for folder in _schema_folders() if (root / folder).is_dir())
@@ -216,16 +221,9 @@ def inspect(vault_root: Path) -> Resolved:
             record.layout, record, tuple(folder for folder in present if folder != holder)
         )
     root_folder, wrapper_folder = _schema_folders()
-    root_record, wrapper_record = _record_rels()
+    root_record, _wrapper_record = _record_rels()
     if root_folder in present and wrapper_folder in present:
-        raise LayoutError(
-            "LAYOUT_AMBIGUOUS",
-            f"Both {root_folder}/ and {wrapper_folder}/ exist and the vault has no layout record.",
-            f"Write the record for the layout the pages are in: {wrapper_record} with "
-            f"`layout: nested` when the pages sit under {wrapper_folder.rpartition('/')[0]}/, or "
-            f"{root_record} with `layout: root` when they sit at the vault root. A record that "
-            "names the wrong layout hides every page.",
-        )
+        return Resolved(Layout.NESTED, None, (root_folder,))
     if root_folder in present:
         raise LayoutError(
             "LAYOUT_RECORD_MISSING",
