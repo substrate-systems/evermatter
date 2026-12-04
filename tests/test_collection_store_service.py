@@ -3064,7 +3064,8 @@ def test_a_sourced_append_commits_while_reads_of_two_clients_hold_their_snapshot
         original_service, monkeypatch):
     """A sourced append refuses while any checkout borrows the store (design D12). A store read on
     the snapshot route borrows none, so the append commits while a Records query and an inventory
-    each hold their snapshot, and both reads still answer."""
+    each hold their snapshot. What each read answers afterwards is the route tests' concern: a
+    read that the append moved reads again or refuses, by its own deadline."""
     from concurrent.futures import ThreadPoolExecutor
 
     from test_records_reads_last_commit import a_client, read_as
@@ -3116,9 +3117,9 @@ def test_a_sourced_append_commits_while_reads_of_two_clients_hold_their_snapshot
             assert not any(reply.done() for reply in replies), "a read ended before the append"
         finally:
             release.set()
-        rows, inventory = (reply.result(timeout=10) for reply in replies)
+        for reply in replies:
+            reply.exception(timeout=10)  # each read ends before the service stops
     assert append["outcome"] == "committed"
-    assert "rows" in rows and CID in {row["collection_id"] for row in inventory["collections"]}
 
 
 def test_a_file_collection_title_answers_while_the_store_thread_is_held(service, monkeypatch):
