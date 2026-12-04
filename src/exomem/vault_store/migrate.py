@@ -611,24 +611,21 @@ def _require_sidecars(vault_root: Path) -> None:
 
 
 def _sidecar_state(path: Path, table: str, wanted: int) -> str | None:
-    """Why a sidecar is not at its schema version ("missing" or "at version N"), or None when it is."""
-    found = _stamped_version(path, table)
-    if found == str(wanted):
-        return None
-    return "missing" if found is None else f"at version {found}"
-
-
-def _stamped_version(path: Path, table: str) -> str | None:
+    """Why a sidecar is not at its schema version (missing, unreadable, unstamped or at version N), or None when it is."""
     if not path.is_file():
-        return None
+        return "missing"
     try:
         with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as sidecar:
             row = sidecar.execute(
                 f"SELECT value FROM {table} WHERE key = 'schema_version'"
             ).fetchone()
-    except sqlite3.Error:
+    except sqlite3.Error as error:
+        return f"unreadable ({type(error).__name__}: {error})"
+    if row is None:
+        return "without a version stamp"
+    if str(row[0]) == str(wanted):
         return None
-    return None if row is None else str(row[0])
+    return f"at version {row[0]}"
 
 
 def dry_run(vault_root: Path) -> dict:
@@ -744,7 +741,7 @@ def _cutover(root: Path, session, token, writer, *, why: str, aliases_from: Path
                     else ""
                 ),
                 (
-                    "The search or reference index is behind the files, as a service that "
+                    "The search index is behind the files, as a service that "
                     "stopped early leaves it. Run `evermatter maintain --reconcile` to bring them up "
                     "to date, then run this command again."
                     if comparison.differences

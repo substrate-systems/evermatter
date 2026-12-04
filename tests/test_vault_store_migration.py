@@ -383,16 +383,18 @@ def test_a_stale_reference_sidecar_is_replaced_by_the_files_rows_and_reported(
 
 @pytest.mark.parametrize(
     ("state", "reason"),
-    [("absent", "is missing"), ("older-version", "is at version")],
+    [("absent", "is missing"), ("older-version", "is at version"), ("corrupt", "is unreadable")],
 )
 def test_an_absent_or_outdated_reference_sidecar_neither_refuses_nor_fails_the_migration_and_is_reported_as_not_checked(
     vault, capsys, tmp_path, state, reason
 ):
     """A migration that refuses before it stages, because a reference sidecar that it no longer reads is not there."""
     path = memory_refs.sidecar_path(vault)
-    if state == "absent":
+    if state in ("absent", "corrupt"):
         for leftover in path.parent.glob(f"{path.name}*"):
             leftover.unlink()
+        if state == "corrupt":
+            path.write_bytes(b"not a database")
     else:
         with closing(sqlite3.connect(path)) as references:
             with references:
