@@ -452,10 +452,8 @@ Mixed-authority marker installation SHALL be durable and no-clobber when absent.
 
 #### Scenario: Interrupted replica publication is recoverable
 - **WHEN** publication is interrupted during staging or after displacement or installation before digest promotion
-- **THEN** one pending record identifies the staging or ready phase, its exclusively owned workspace identity is committed before the first scratch byte, and recovery removes only a stage whose content proves that it is the intent's own copy, by the intent token, store identity and instance identity that the stage copied, or recognizes the pending snapshot and exact previous replica
-- **AND** in the ready phase, unknown workspace contents or changed identity are retained without allocating another workspace
-- **AND** in the staging phase, recovery verifies the previous replica and retires the intent; a stage that its content does not prove, unknown workspace contents or a changed workspace identity stay in place for the owner, because they can hold the owner's bytes, the service log names the kept workspace, and the next publication allocates a new workspace instead of waiting on them
-- **AND** unexpected shared inputs are preserved and an actual foreign replica sets divergence
+- **THEN** one pending record identifies the staging or ready phase, its exclusively owned workspace identity is committed before the first scratch byte, and recovery reclaims only the exact owned scratch family or recognizes the pending snapshot and exact previous replica
+- **AND** unknown workspace contents or changed identity are retained without allocating another workspace; unexpected shared inputs are preserved and an actual foreign replica sets divergence
 - **AND** publication captures shared predecessors atomically into sync-excluded private custody before classification and never unlinks a shared publication name
 - **AND** a flush succeeds only after flushing the actual verified installed file and directory and reaching its requested committed head; matching bytes on a replacement inode do not inherit the original file's durability
 

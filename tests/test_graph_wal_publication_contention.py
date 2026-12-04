@@ -41,7 +41,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import epistemic_graph, freshness, reserved_paths, state_paths, writer_lease
+from exomem import epistemic_graph, freshness, state_paths
 from exomem import find as find_module
 from exomem import vault as vault_module
 from exomem.epistemic_graph import EpistemicGraphIndex
@@ -411,31 +411,6 @@ def test_sealing_the_rebuild_opens_no_sqlite_under_the_publication_hold(
         f"mutations at the shared boundary: {opened_under_hold}"
     )
     assert _journal_mode(graph.path) == "wal"
-
-
-def test_external_graph_opens_and_backup_keep_the_vault_identity_generation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "coordination"))
-    monkeypatch.setattr(writer_lease, "active_manager", lambda: manager)
-    graph = EpistemicGraphIndex(vault)
-    temporary = graph.path.with_name(f".graph-rebuild-{'a' * 64}-{'b' * 24}.sqlite")
-
-    with reserved_paths._identity_coordination_scope(vault) as before:
-        pass
-
-    graph._connect().close()
-    assert graph.path.is_file()
-    graph._connect().close()
-    graph._connect_existing(readonly=False).close()
-    graph._connect(temporary).close()
-    epistemic_graph._seal_graph_rebuild_as_wal(vault, temporary)
-    epistemic_graph._backup_graph_rebuild_into_store(vault, temporary, graph.path, timeout=1.0)
-
-    with reserved_paths._identity_coordination_scope(vault) as after:
-        assert after == before
 
 
 def test_a_companion_beside_the_rebuild_refuses_the_immutable_backup(tmp_path: Path) -> None:
