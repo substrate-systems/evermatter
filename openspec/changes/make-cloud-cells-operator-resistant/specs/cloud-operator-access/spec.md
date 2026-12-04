@@ -184,7 +184,7 @@ The descriptions SHALL also disclose that:
 - root on a node can suppress or forge events before they leave it, so the record shows what it received, not everything that happened;
 - the provider account owner can regain control of a server through the provider console;
 - in tenant-locked mode, while the cell is unlocked, a deliberate attack on the node that runs it can still reach its content;
-- in tenant-locked mode, losing both the recovery code and every passkey loses the vault;
+- in tenant-locked mode, losing every enrolled unlock method loses the vault, and with passkeys off losing the recovery code is enough;
 - code merged to the repository can reach a release, so anyone with merge rights could ship code that reads content, through a path that is public and permanent;
 - leftover bytes of a deleted cell's wrapped keys can sit in platform backups taken after deletion until their space is reused; they open nothing once the cell's encrypted data is gone, and the date does not bound them;
 - an owner export's archive sits in platform storage, readable by the operator, until the export expires (its configured retention, 24 hours by default) or a newer export replaces it.
