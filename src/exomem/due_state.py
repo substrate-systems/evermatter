@@ -1633,7 +1633,7 @@ def routing_targets(
                 if ownership.relevant(path):
                     named.append(path)
     with published_admission.deciding(named):
-        return _routing_targets(root, rows, manifests, keep, evidence=evidence, exact_file_rows=collection is not None)
+        return _routing_targets(root, rows, manifests, keep, evidence=evidence, exact_rows=collection is not None)
 
 
 def _routing_items(row: Mapping[str, Any]) -> Iterable[Mapping]:
@@ -1649,7 +1649,7 @@ def _routing_items(row: Mapping[str, Any]) -> Iterable[Mapping]:
 
 def _routing_targets(
     root: Path, rows: Mapping[str, Any], manifests: Mapping[str, Any], keep: Any,
-    *, evidence: dict[str, Any] | None = None, exact_file_rows: bool = False,
+    *, evidence: dict[str, Any] | None = None, exact_rows: bool = False,
 ) -> list[Any]:
     from . import collection_claims, record_governance, request_budget
 
@@ -1678,14 +1678,14 @@ def _routing_targets(
                 # The maintained claims rows carry full values, so a field projection cannot use them.
                 continue
             items = list(_routing_items(row))
-            if evidence is not None and not uniform:
+            if exact_rows and not uniform:
                 items = _current_routing_items(writer, manifest, items)
             else:
                 allowed = writer._allowed_item_keys(
                     manifest.collection_id, [str(item.get("key") or "") for item in items]
                 )
                 items = [item for item in items if str(item.get("key") or "") in allowed]
-        elif exact_file_rows:
+        elif exact_rows:
             from . import record_formats
 
             snapshot = record_formats.load_adapter(root, manifest, authorize_path=keep).read()
