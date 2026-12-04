@@ -31,7 +31,8 @@ class VaultAccess(enum.Enum):
     #: Reaches pages only through code that refuses a store-mode vault itself, at the steps that need it.
     SELF_FENCED = "self-fenced"
     #: Serves a store-mode vault itself, reading and writing pages through the store or touching none, so
-    #: ``require`` still refuses an unreadable manifest and a file-mode vault whose store another root holds.
+    #: ``require`` still refuses an unreadable manifest, a displaced or unreadable store claim, and a file-mode
+    #: vault whose store another root holds.
     STORE = "store"
     #: Refuses a store-mode vault for good: the service has its own route for the job, which the remedy names.
     RETIRED = "retired"
@@ -137,8 +138,7 @@ ACCESS: dict[str, Declaration] = {
     ),
     "collections create": _retired("Call `manage_memory` with operation `records.create` to create the collection."),
     "collections rollback": _pages(),
-    # Its step that would swap the live store for a copy without pages refuses itself (`availability.refuse_page_loss`).
-    "collections migrate": _STORE,
+    "collections migrate": _pages(),
     "collections export": _SELF_FENCED,
     "collections cutover": _pages(),
     # Copies a folder into the vault's import folder, which lies outside the Knowledge Base and so outside the store.
@@ -189,9 +189,9 @@ def require(command: str, vault_root: Path) -> None:
     ``command`` is the declared name, and an undeclared one raises ``KeyError``. A subcommand that creates its
     vault passes because a missing vault is in file mode. A ``PAGES`` or ``RETIRED`` command refuses when the
     vault already uses the store, and the message names the rollback or service tool the owner can use. A
-    ``STORE`` command passes on a store-mode vault and serves it itself. Every one of the three refuses a file-mode
-    vault when another root holds the store, and an unreadable manifest in one line, because an unknown mode must
-    never pass for file mode.
+    ``STORE`` command serves a store-mode vault itself, once this root's store claim stands. Every one of the three
+    refuses a file-mode vault when another root holds the store, and an unreadable manifest in one line, because an
+    unknown mode must never pass for file mode.
     """
     declared = ACCESS[command]
     if declared.access not in (VaultAccess.PAGES, VaultAccess.RETIRED, VaultAccess.STORE):
@@ -204,6 +204,10 @@ def require(command: str, vault_root: Path) -> None:
         in_store_mode = mode.store_mode_active(vault_root)
         if not in_store_mode:
             availability.require_servable(vault_root)
+        elif declared.access is VaultAccess.STORE:
+            # Only the claim, not the lease environment: `import` and `package-skills` read nothing that the lease
+            # guards, so a terminal without it must still run them. A displaced root would serve another root's pages.
+            availability.require_claim_standing(vault_root)
     except CollectionStoreError as refused:
         raise StoreFenceRefusal(refused.code, refused.reason) from None
     except state_migration.StateMigrationManifestError as unreadable:

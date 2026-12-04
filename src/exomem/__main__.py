@@ -3588,6 +3588,7 @@ def _reclaim_schema_main(argv: list[str]) -> int:
 
     from . import init as init_module
     from .cli_ops import OpError
+    from .collection_store.connection import CollectionStoreError
     from .vault_store import cli_fence
 
     vault = Path(args.vault or os.environ.get("EXOMEM_VAULT_PATH") or ".")
@@ -3597,13 +3598,21 @@ def _reclaim_schema_main(argv: list[str]) -> int:
     except OpError as error:
         print(f"evermatter reclaim-schema: {error.message}\n{error.remediation}", file=sys.stderr)
         return 1
+    except CollectionStoreError as error:
+        print(f"evermatter reclaim-schema: {error}", file=sys.stderr)
+        return 1
 
     if not report["removed"] and not report["declined"]:
         print(f"Nothing to reclaim: {vault} has no superseded schema copy.")
         return 0
 
     verb = "Removed" if report["applied"] else "Would remove"
-    print(f"{verb} {len(report['removed'])} file(s), {report['reclaimed_kb']} KB:")
+    if report.get("in_store"):
+        # The store holds the copies, and the service's projector deletes their files afterwards.
+        copies = len(report["removed"])
+        print(f"{verb} {copies} stored {'copy' if copies == 1 else 'copies'}, {report['reclaimed_kb']} KB:")
+    else:
+        print(f"{verb} {len(report['removed'])} file(s), {report['reclaimed_kb']} KB:")
     for relative in report["removed"]:
         print(f"  {managed_join(f'_Schema/{relative}')}")
     if report["declined"]:
@@ -3862,12 +3871,14 @@ def _package_skills_main(argv: list[str]) -> int:
         from .vault_store import cli_fence
 
         cli_fence.require("package-skills", vault)
+    from .collection_store.connection import CollectionStoreError
+
     try:
         report = package_module.package_skills(
             Path(args.out) if args.out else None,
             vault=vault,
         )
-    except (FileNotFoundError, OSError, ValueError) as e:
+    except (FileNotFoundError, OSError, ValueError, CollectionStoreError) as e:
         print(f"evermatter package-skills: {e}", file=sys.stderr)
         return 1
 

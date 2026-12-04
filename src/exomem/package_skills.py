@@ -174,6 +174,24 @@ def refuse_store_owned_output(out_dir: Path, *, vault: Path) -> None:
         )
 
 
+def _vault_registry(vault: Path, name: str) -> str | None:
+    """The vault's own copy of a core skill file, or None when it holds none.
+
+    A store-mode vault keeps the registry as a page, so the store serves its bytes. A file-mode vault keeps a
+    file, and one that exists but cannot be read raises, so an unreadable registry never turns silently into
+    the generic starter.
+    """
+    from .vault_store import mode
+
+    if mode.store_mode_active(Path(vault).expanduser().resolve()):
+        from .vault import served_page_bytes
+
+        stored = served_page_bytes(vault, managed_join(f"_Schema/{name}"))
+        return None if stored is None else stored.decode("utf-8")
+    path = managed_root(vault) / "_Schema" / name
+    return path.read_text(encoding="utf-8") if path.is_file() else None
+
+
 def _core_payload(vault: Path | None, release: str | None = None) -> dict[str, str]:
     """Files for the core skill archive, keyed by archive-relative path."""
     workflow_skills.validate_contract_projection(
@@ -191,15 +209,12 @@ def _core_payload(vault: Path | None, release: str | None = None) -> dict[str, s
                 ref.read_text(encoding="utf-8"), release
             )
 
-    from .vault import served_page_bytes
-
     for name in _CORE_FILES:
         # Overlay the real registry when a vault is given, so a personal upload
         # advertises real project scopes; otherwise ship the generic starter.
-        # The registry is a page: the vault serves its bytes from the store or the file.
-        registry = served_page_bytes(vault, managed_join(f"_Schema/{name}")) if vault else None
+        registry = _vault_registry(vault, name) if vault else None
         if registry is not None:
-            payload[name] = registry.decode("utf-8")
+            payload[name] = registry
         elif (_SKILL_SRC / name).is_file():
             payload[name] = (_SKILL_SRC / name).read_text(encoding="utf-8")
 

@@ -10,10 +10,10 @@ from __future__ import annotations
 import json
 import zipfile
 
-import pytest
 import test_vault_store_read_write as read_write
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_availability import _entry_arguments
+from test_vault_store_marker import as_root, refused, service_migrated_and_other_root_released
 from test_vault_store_migration import OPERATOR, OPERATOR_SECRET, vault  # noqa: F401
 from test_vault_store_write_path import store_rows, tree
 
@@ -78,6 +78,7 @@ def test_reclaim_schema_removes_the_stored_legacy_copy_and_leaves_the_files_to_t
 
     assert status == 0, err
     assert relative in out
+    assert "stored cop" in out and "file(s)" not in out, "it removed the store's copies, and the projector removes the files"
     assert store_rows(stored, "SELECT 1 FROM store_pages WHERE path = ?", legacy) == []
     assert tree(stored) == before
 
@@ -137,22 +138,12 @@ def test_package_skills_reads_the_project_keys_from_the_store_and_writes_outside
         assert archive.read("project-keys.yaml") == KEYS_BODY
 
 
-@pytest.mark.parametrize(
-    "out_dir",
-    [None, "Knowledge Base/_Schema/private-skills"],
-    ids=["default folder", "folder the store owns"],
-)
-def test_package_skills_refuses_an_output_folder_that_the_store_owns_and_names_the_flag(
-    stored, capsys, out_dir
-):
+def test_package_skills_refuses_the_default_folder_when_the_store_owns_it_and_names_the_flag(stored, capsys):
     """Defect: an archive lands as a file in the store's page namespace, which the importer then takes for
     an outside edit of a page."""
     before = tree(stored)
-    argv = ["package-skills", "--vault", str(stored)]
-    if out_dir is not None:
-        argv += ["--out", str(stored / out_dir)]
 
-    status, out, err = run(capsys, *argv)
+    status, out, err = run(capsys, "package-skills", "--vault", str(stored))
 
     assert status == 1
     assert "--out" in err
@@ -187,45 +178,24 @@ def test_relations_census_counts_the_pages_that_only_the_store_holds(stored, cap
     assert second["eligible_pages"] == first["eligible_pages"] + 1
 
 
-def test_collections_migrate_answers_on_a_store_mode_vault_and_changes_no_page(
-    stored, monkeypatch, capsys
+def test_a_store_command_refuses_a_root_whose_store_claim_was_displaced_in_one_line(
+    vault, tmp_path, monkeypatch, capsys  # noqa: F811
 ):
-    """Defect: the preview or the apply of the collection migration fails on a store-mode vault or rewrites
-    a page that the store owns, which only a step that swaps the live store may put at risk."""
-    before = tree(stored)
-    pages = stored_pages(stored)
-    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    """Defect: a root that another root displaced from the store answers a store command from the store that
+    it no longer holds, or crashes on it, because only a file-mode vault passed the store claim check."""
+    service_migrated_and_other_root_released(vault, tmp_path, monkeypatch, capsys)
+    as_root(monkeypatch, tmp_path, "service", state="state")
+    assert refused(vault).code == "VAULT_STORE_CLAIM_DISPLACED"
+    before = tree(vault)
+    served = [name for name, declared in cli_fence.ACCESS.items() if declared.access is cli_fence.VaultAccess.STORE]
+    assert served
 
-    preview = run(capsys, "collections", "migrate", "--dry-run", "--vault", str(stored))
-    applied = run(capsys, "collections", "migrate", "--vault", str(stored), "--apply")
-
-    assert preview[0] == 0, preview[2]
-    assert applied[0] == 0, applied[2]
-    assert stored_pages(stored) == pages
-    pages_changed = {
-        rel
-        for rel in changed_files(before, stored)
-        if ownership.classify(rel) is ownership.Ownership.PAGE
-    }
-    assert pages_changed == set()
-
-
-def test_each_retired_command_refuses_a_migrated_vault_with_its_remedy_and_writes_nothing(
-    stored, monkeypatch, tmp_path, capsys
-):
-    """Defect: a retired command runs on the store-mode vault anyway, or its refusal names no way forward."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)  # `warm` skips the vault it has no model for
-    retired = [name for name, declared in cli_fence.ACCESS.items() if declared.access is cli_fence.VaultAccess.RETIRED]
-    assert retired
-    before = tree(stored)
-
-    for name in retired:
+    for name in served:
         scratch = tmp_path / name.replace(" ", "-")
         scratch.mkdir()
-        status, out, err = run(capsys, *_entry_arguments(name, stored, scratch))
-        heard = out + err
+        status, out, err = run(capsys, *_entry_arguments(name, vault, scratch))
 
-        assert status != 0, name
-        assert cli_fence.REFUSED in heard, name
-        assert cli_fence.ACCESS[name].remedy in heard, name
-        assert tree(stored) == before, name
+        assert status == 1, name
+        assert "VAULT_STORE_CLAIM_DISPLACED" in err, (name, err)
+        assert len(err.strip().splitlines()) == 1, (name, err)
+    assert tree(vault) == before

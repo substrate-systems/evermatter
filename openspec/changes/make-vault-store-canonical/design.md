@@ -306,7 +306,7 @@ The owner decided on 2026-11-27 that the store is the source of truth and the Ma
    - The store compares each destination with the paths that remain after the same commit's moves and deletions. A case twin that remains is refused with `CASE_COLLISION`. A case-only rename may vacate its old spelling in that commit.
    - A migration preflight refuses a vault that already holds case twins with `CASE_COLLISION`, naming each pair and the path-variants merge as the fix.
 4. The outcome evaluation (7.3) shows no case where store mode loses what file mode finds.
-5. Every `PAGES` entry in `cli_fence.ACCESS` is served from the store or retired. The entries that refuse on a store-mode vault today include `setup`, `init`, `personalize`, `import`, the cell commands, the collection commands, `index`, `relations` and `warm`.
+5. Every `PAGES` entry in `cli_fence.ACCESS` is served from the store or retired. A served entry declares `STORE`: it serves a store-mode vault through the store or touches no page, and the fence still refuses it on a root whose store claim was displaced or cannot be read. A retired entry declares `RETIRED`: it refuses a store-mode vault for good and names the service tool that does its job. `PAGES` marks an entry that is not yet settled, and an entry that stays `PAGES` refuses a store-mode vault and names `store-mode rollback` or a service tool.
 
 A platform gets the new default only where `store-mode migrate` admits it. Windows keeps file mode as its default until native Windows acceptance passes (6.3).
 
