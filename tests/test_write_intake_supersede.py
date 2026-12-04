@@ -117,8 +117,8 @@ def test_a_distinct_abandoned_attempt_shares_the_ref_without_inheriting_grace(va
         assert conn.execute("SELECT attempt_count FROM intake").fetchall() == [(2,)]
 
 
-def test_upgraded_resend_reads_no_more_with_superseded_target_history(vault: Path, monkeypatch) -> None:
-    """A save with no open match scanned every superseded row for its target after upgrade."""
+def test_upgraded_resend_reads_no_more_with_superseded_history(vault: Path, monkeypatch) -> None:
+    """A save with no open match scanned superseded rows for both its target and its input."""
     command = _command("remember")
     sent = {"title": "A kept note", "content": "# A kept note\n\nThe saved input."}
     with request_scope(local_owner_principal(surface="mcp")):
@@ -127,6 +127,9 @@ def test_upgraded_resend_reads_no_more_with_superseded_target_history(vault: Pat
     assert stored.intake_id is not None
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         conn.execute("UPDATE intake SET superseded_at = 1")
+        conn.execute("DROP INDEX intake_kept_attempt")
+        conn.execute("CREATE INDEX intake_kept_attempt ON intake(scope, command, argument_digest) "
+                     "WHERE argument_digest IS NOT NULL")
         conn.execute("DROP INDEX intake_kept_target")
         conn.execute("CREATE INDEX intake_kept_target ON intake(target_collection, target_item, state, scope) "
                      "WHERE target_collection IS NOT NULL")
@@ -149,20 +152,19 @@ def test_upgraded_resend_reads_no_more_with_superseded_target_history(vault: Pat
             yield conn
 
     monkeypatch.setattr(write_intake, "_store", counted_store)
-    resend = {**sent, "content": "# A kept note\n\nThe replacement input."}
     with request_scope(local_owner_principal(surface="mcp")):
-        kept._settle_resend(vault, command, resend, None)
+        kept._settle_resend(vault, command, sent, None)
         short_steps = steps
         with sqlite3.connect(write_intake.store_path(vault)) as conn:
             conn.executemany(
                 "INSERT INTO intake (id, command, principal, scope, state, accepted_at, updated_at, "
-                "next_attempt_at, target_collection, target_item, superseded_at, kept_custody) "
+                "next_attempt_at, target_collection, target_item, argument_digest, superseded_at, kept_custody) "
                 "SELECT ?, command, principal, scope, state, accepted_at, updated_at, next_attempt_at, "
-                "target_collection, target_item, superseded_at, kept_custody FROM intake WHERE id = ?",
+                "target_collection, target_item, argument_digest, superseded_at, kept_custody FROM intake WHERE id = ?",
                 ((f"history-{n}", stored.intake_id) for n in range(1000)),
             )
         steps = 0
-        kept._settle_resend(vault, command, resend, None)
+        kept._settle_resend(vault, command, sent, None)
 
     assert short_steps > 0
     assert steps == short_steps

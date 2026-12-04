@@ -45,7 +45,7 @@ WRITE_BOUND_SECONDS = 0.2
 #: read leaves the row without its key and never delays the busy answer.
 _KEY_SHARE = 0.5
 #: The schema version of the kept indexes and totals. An older store is upgraded and recounted.
-FORMULA_VERSION = 4
+FORMULA_VERSION = 5
 #: The cell totals' key in the kept totals table. No recorded scope takes it: a scope is a JSON array, the legacy
 #: scope "" or the invalid marker (`write_intake_access.recorded_scope`).
 _CELL = "*"
@@ -287,11 +287,12 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute(f"CREATE INDEX IF NOT EXISTS intake_kept_grace ON intake(scope, told_at) "
                  f"WHERE state = '{KEPT}' AND superseded_at IS NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_mark ON intake(scope) WHERE kept_custody = 1")
-    conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_attempt ON intake(scope, command, argument_digest) "
-                 "WHERE argument_digest IS NOT NULL")
     if not current:
-        # Earlier stores indexed superseded rows under the same name.
+        # Earlier stores indexed superseded rows under these names.
+        conn.execute("DROP INDEX IF EXISTS intake_kept_attempt")
         conn.execute("DROP INDEX IF EXISTS intake_kept_target")
+    conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_attempt ON intake(scope, command, argument_digest, state) "
+                 "WHERE argument_digest IS NOT NULL AND superseded_at IS NULL AND kept_custody = 1")
     conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_target ON intake(target_collection, target_item, state, scope) "
                  "WHERE target_collection IS NOT NULL AND superseded_at IS NULL AND kept_custody = 1")
     conn.execute("CREATE INDEX IF NOT EXISTS intake_claim_key ON intake(claim_key) WHERE claim_key IS NOT NULL")
