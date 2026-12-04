@@ -915,11 +915,9 @@ def _written_key(vault_root: Path, attempt: Attempt,
                 return target, guard, resolved
             resolved = None
             if custody.profile is not None and custody.values is None:
-                row = write_intake_target.key(vault_root, custody, leaf)
-                if row is not None and row[1] is not None:
-                    resolved = row[0], row[1]
-                if resolved is None:
+                if target is None or target[1] is None:
                     return target, None, None
+                resolved = target[0], target[1]
             return target, write_intake_guard.recorded(vault_root, custody, leaf), resolved
     except request_budget.ReadBudgetExhausted:
         log.debug("a kept row's target was not read within its share of the kept write's bound")

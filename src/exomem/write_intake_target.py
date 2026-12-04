@@ -54,8 +54,9 @@ def _key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
         path, ref = result.get("path"), result.get("ref")
         return (path, ref) if isinstance(path, str) and isinstance(ref, str) else None
     values = custody.target_values(leaf)
-    # The resend index uses the argument key for saves without a row-values projection.
-    if custody.profile is None or for_resend and custody.values is None:
+    # Whole-collection saves use the argument key for resend. A row save's key follows its identity
+    # even when the operation does not supply row values, as in a retraction.
+    if custody.profile is None or for_resend and custody.binding == "collection":
         if values[0] is None:
             return None
         rest = values[1:]

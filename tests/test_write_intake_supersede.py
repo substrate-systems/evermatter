@@ -25,7 +25,7 @@ from test_write_intake_redeem import _kept_record, _prepare_record_intake
 from test_write_intake_settle import _unknown_remember
 from test_write_no_loss import _command, _mcp_call
 
-from exomem import commands, write_intake, write_intake_settle, writer_lease
+from exomem import commands, write_intake, write_intake_access, write_intake_settle, writer_lease
 from exomem import structured_collections as collections
 from exomem import write_intake_kept as kept
 from exomem.cli_ops import OpError
@@ -201,6 +201,40 @@ def test_a_later_row_in_a_store_collection_supersedes_the_kept_one(store) -> Non
 
     assert refused.value.code == "SCHEMA_FIELD_TYPE"
     assert saved["outcome"] == "committed"
+    assert _kept_rows(store.root) == [("kept", 1, 1)]
+
+
+def test_an_edit_by_collection_id_supersedes_a_kept_retraction_by_path(store) -> None:
+    """A later edit to the same Records row leaves the outdated retract available as superseded."""
+    collection = create(store)["collection_id"]
+    command = _command("record_memory")
+    path = manifest_path()
+    with write_intake._write(store.root, create=True) as conn:  # noqa: SLF001 - prepare the same store as the keeper
+        write_intake_access.ensure_index(conn)
+
+    with preview_store(store.root, store.handle):
+        _send(command, store.root, {
+            "action": "append", "collection": path, "item": {"title": "Quarterly", "count": 1}, "why": "log",
+        }, scope=None)
+        first = _send(command, store.root, {"action": "query", "collection": path}, scope=None)["rows"][0]["id"]
+        _send(command, store.root, {
+            "action": "update", "collection": collection, "item_id": first, "changes": {"count": 2}, "why": "correct",
+        }, scope=None)
+
+        with pytest.raises(OpError) as refused:
+            _send(command, store.root, {
+                "action": "retract", "collection": path, "item_id": first, "why": "entry in error",
+            }, scope=None)
+        assert refused.value.code == "STALE_ITEM"
+        assert refused.value.kept["ref"]
+        assert _kept_rows(store.root) == [("kept", 0, 1)]
+
+        current = _send(command, store.root, {"action": "query", "collection": path}, scope=None)["rows"][0]["id"]
+        saved = _send(command, store.root, {
+            "action": "update", "collection": collection, "item_id": current, "changes": {"count": 3}, "why": "correct",
+        }, scope=None)
+        assert saved["outcome"] == "committed"
+
     assert _kept_rows(store.root) == [("kept", 1, 1)]
 
 
