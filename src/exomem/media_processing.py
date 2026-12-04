@@ -458,6 +458,8 @@ def reconcile_media(
             if not explicit:
                 return None
             raise MediaProcessingError("MEDIA_PATH_ACCESS_DENIED", "media path is not writable")
+        if _declare_reader(vault, stored.sidecar_path, media_type, rel_binary, commit_guard):
+            stored = originals.original_state(vault, binary)
         if explicit and stored.state == "evicted":
             with media_store.open_original(vault, binary):
                 return reconcile_media(vault, binary, explicit=explicit,
@@ -522,7 +524,7 @@ def reconcile_media(
         retained_identity,
     )
 
-    page = None if original is None else _with_reader_declared(original, media_type, provenance)
+    page = None if original is None else _with_reader_declared(original, media_type, provenance.relative_path)
     completed = page is not None and _completed_provenance_state(
         page, media_type=media_type, provenance=provenance
     )
@@ -2069,33 +2071,61 @@ def _has_runtime_unavailable_state(
     )
 
 
-def _with_reader_declared(content: str, media_type: str, provenance: _BinaryProvenance) -> str:
+def _with_reader_declared(content: str, media_type: str, relative_path: str) -> str:
     """`content` as its capture writes it today, when the capture ran before its extension had a reader.
 
-    Such a page binds its original but declares no `media_type`. Only the fields that a reader adds
-    change; a page that declares one, or binds another file, comes back as it is.
+    Such a page declares no `media_type`, and the oldest name no original either. Only the fields
+    that a reader adds change; a page that declares one, or names another file, comes back as it is.
     """
-    frontmatter, _body, raw_frontmatter = parse_frontmatter(content)
+    frontmatter, body, raw_frontmatter = parse_frontmatter(content)
+    descriptor = frontmatter.get(originals.GOVERNANCE_COMPANION)
+    names_original = isinstance(descriptor, dict) or any(key in frontmatter for key in originals.SCALAR_POINTERS)
     if (
         raw_frontmatter is None
         or "media_type" in frontmatter
         or not _capture_owned_shape_is_valid(frontmatter)
-        or originals.bound_path(frontmatter) != provenance.relative_path
+        or (names_original and originals.bound_path(frontmatter) != relative_path)
     ):
         return content
-    descriptor = frontmatter.get(originals.GOVERNANCE_COMPANION)
     if isinstance(descriptor, dict):
         # Access rules accept the original only while its descriptor's class matches its extension.
         content = _preserve_module()._remove_frontmatter_fields(content, originals.GOVERNANCE_COMPANION.__eq__)
         content = document_containers.annotate(content, originals.GOVERNANCE_COMPANION, {
             **descriptor, "artifact_class": "media", "media_type": media_type,
-            "original_filename": Path(provenance.relative_path).name,
+            "original_filename": Path(relative_path).name,
         })
+    # Text that the page already holds came with the capture, so the reader does not replace it.
+    supplied = "upload" if _has_nonempty_extracted_text(body) else "pending"
     return _set_fields(content, (
         ("media_type", media_type),
-        ("evidence_file", yaml_scalar(provenance.relative_path)),
-        ("extracted_by", frontmatter.get("extracted_by", "pending")),
+        ("evidence_file", yaml_scalar(relative_path)),
+        ("extracted_by", frontmatter.get("extracted_by", supplied)),
     ))
+
+
+def _declare_reader(vault: Path, sidecar: Path, media_type: str, relative_path: str, commit_guard) -> bool:
+    """Commit `_with_reader_declared` for an original whose bytes are not here. Whether the page changed."""
+    content = _read_sidecar_text(vault, sidecar)
+    if content is None:
+        return False
+    declared = _with_reader_declared(content, media_type, relative_path)
+    if declared == content:
+        return False
+    from . import deferred_index
+    from .governance import catalog_publication
+
+    with commit_guard() if commit_guard is not None else nullcontext():
+        try:
+            written = _preserve_module().commit_media_sidecar_writes(
+                vault,
+                (PlannedWrite(path=sidecar, content=declared, expected_hash=content_hash(content)),),
+                post_commit_fanout=False,
+                batch_writer=batch_atomic_write,
+            )
+        except catalog_publication.CatalogCommitError as error:
+            raise MediaProcessingError(error.code, error.reason) from error
+    deferred_index.add_full(vault, [path.relative_to(vault).as_posix() for path in written])
+    return True
 
 
 def _is_canonical_pending_shape(

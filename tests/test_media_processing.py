@@ -267,10 +267,22 @@ def test_dated_evidence_tags_do_not_rewrite_pending_recording(vault: Path) -> No
     assert sidecar.read_bytes() == canonical
 
 
-@pytest.mark.parametrize("supplied", [None, "Water the beans"])
-@pytest.mark.parametrize("tree", ["Sources", "Evidence"])
+@pytest.mark.parametrize(
+    ("tree", "supplied", "names_original", "jobs"),
+    [
+        ("Sources", None, True, 1),
+        ("Sources", "My own notes", True, 1),
+        # Text that the person supplied stands; the reader runs only where there is none.
+        ("Sources", "## Extracted text\n\nWater the beans", True, 0),
+        ("Evidence", None, True, 1),
+        ("Evidence", "Water the beans", True, 0),
+        # The oldest Evidence pages name no original.
+        ("Evidence", None, False, 1),
+    ],
+)
 def test_a_page_captured_before_its_extension_had_a_reader_keeps_what_the_capture_wrote(
-    vault: Path, source_schema, monkeypatch: pytest.MonkeyPatch, tree: str, supplied: str | None,
+    vault: Path, source_schema, monkeypatch: pytest.MonkeyPatch,
+    tree: str, supplied: str | None, names_original: bool, jobs: int,
 ) -> None:
     from exomem import add, media_types, preserve
     from exomem.governance import companions
@@ -290,6 +302,11 @@ def test_a_page_captured_before_its_extension_had_a_reader_keeps_what_the_captur
                 description="A walk around the beds", text=supplied,
             )
             page, binary = vault / kept.sidecar_path, vault / kept.path
+    if not names_original:
+        page.write_text(
+            preserve._remove_frontmatter_fields(page.read_text(encoding="utf-8"), "governance_companion".__eq__),
+            encoding="utf-8",
+        )
     before, body_before = _frontmatter_and_body(page)
     assert "media_type" not in before
 
@@ -306,8 +323,7 @@ def test_a_page_captured_before_its_extension_had_a_reader_keeps_what_the_captur
             binary.relative_to(vault).as_posix(), artifact_sha256=hashlib.sha256(payload).hexdigest(),
             artifact_size=len(payload), companion=page.read_bytes(),
         )
-    # Text that the person supplied stands; the reader runs only where there is none.
-    assert _job_count(vault) == (0 if supplied and tree == "Evidence" else 1)
+    assert _job_count(vault) == jobs
 
 
 def _handle_stat(path: Path) -> os.stat_result:

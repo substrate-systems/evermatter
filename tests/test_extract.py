@@ -358,25 +358,30 @@ def test_a_subtitle_file_reads_as_the_timed_lines_of_transcribed_speech(tmp_path
     )
     vtt = tmp_path / "talk.vtt"
     vtt.write_text(
-        "WEBVTT\n\nNOTE a comment\n\n00:01.000 --> 00:02.500 align:start\n<v Ann>Salt &amp; pepper</v>\n\n"
-        "00:02.500 --> 00:03.000\n<v Ann>Salt &amp; pepper</v>\n\n00:04.000 --> 00:05.000\nThanks\n",
+        "WEBVTT\n\nNOTE a comment\n\n00:01.000 --> 00:02.000 align:start\n<v Ann>Salt &amp; pepper?</v> <v Bob>Yes</v>\n\n"
+        # A caption that stays on screen is one line; another voice, or the same words later, is another.
+        "00:02.000 --> 00:03.000\n<v Bob>Yes</v>\n\n00:03.000 --> 00:04.000\n<v Ann>Yes</v>\n\n"
+        "00:09.000 --> 00:10.000\n<v Ann>Yes</v>\n\n00:11.000 --> 00:12.000\nThanks\n",
         encoding="utf-8",
     )
 
     assert extract.extract_text(srt).text == "[0:01] Welcome to the garden\n[1:02:03] Water the beans"
     read = extract.extract_text(vtt)
-    assert read.text == "[0:01] [Ann]: Salt & pepper\n[0:04] Thanks"
+    assert read.text == (
+        "[0:01] [Ann]: Salt & pepper?\n[0:01] [Bob]: Yes\n[0:03] [Ann]: Yes\n[0:09] [Ann]: Yes\n[0:11] Thanks"
+    )
     assert (read.media_type, read.engine) == ("subtitles", "subtitles")
 
 
 @pytest.mark.parametrize(
     ("name", "body"),
     [
-        # The reader refuses the first two and silently drops the last cue of the others.
+        # The reader refuses the first two and skips text in the others.
         ("notes.srt", "Just a page of notes\n\nwith no cues"),
         ("empty.vtt", "WEBVTT\n"),
         ("cut.srt", "1\n00:00:01,000 --> 00:00:02,000\nFirst words\n\n2\n00:00:03,000 --> 0"),
         ("bad.vtt", "WEBVTT\n\n00:01.000 --> 00:02.000\nFirst words\n\n00:03.000 --> later\nLast words"),
+        ("stray.vtt", "WEBVTT\n\n00:01.000 --> 00:02.000\nFirst words\n\nLast words"),
     ],
 )
 def test_a_subtitle_file_with_an_unreadable_cue_keeps_all_its_text(tmp_path, name, body) -> None:

@@ -1845,30 +1845,35 @@ def _detection_window(data: bytes) -> bytes:
     return window
 
 
+#: SubRip's own formatting tags, a closed set. Anything else in angle brackets is what a person wrote.
+_SUBRIP_STYLE = re.compile(r"</?(?:b|i|u|s|font)(?:\s[^>]*)?>", re.IGNORECASE)
+
+
 def _subtitle_lines(text: str, suffix: str) -> str | None:
-    """The cues of a SubRip or WebVTT file as timed lines, or None when any cue is unreadable."""
+    """The cues of a SubRip or WebVTT file as timed lines, or None when the reader skipped any of its text."""
     import webvtt
 
+    subrip = suffix == ".srt"
     try:
-        cues = (
-            webvtt.from_string(text) if suffix == ".vtt"
-            else webvtt.from_buffer(io.StringIO(text), format="srt")
-        ).captions
+        track = webvtt.from_buffer(io.StringIO(text), format="srt" if subrip else "vtt")
     except webvtt.errors.MalformedFileError:
         return None
-    # The reader drops a cue whose times it cannot read. Both formats reserve `-->` for a cue's
-    # times, so a file with more of them than cues lost one.
-    if len(cues) != text.count("-->"):
+    if track.parse_issues:
         return None
     segments: list[tuple[float, float, str, str | None]] = []
-    for cue in cues:
-        words = " ".join(cue.text.split())
-        if suffix == ".vtt":
-            words = html.unescape(words)  # WebVTT escapes `&` and `<`; SubRip has no escapes.
-        # Rolling captions repeat the line that stays on screen.
-        if words and not (segments and segments[-1][2] == words):
-            segments.append((cue.start_in_seconds, cue.end_in_seconds, words, cue.voice))
-    return _semantic_segments_module().render_timed_lines(segments) or None
+    for cue in track.captions:
+        times = cue.start_in_milliseconds / 1000, cue.end_in_milliseconds / 1000
+        if subrip:
+            segments.append((*times, " ".join(_SUBRIP_STYLE.sub("", cue.raw_text).split()), None))
+            continue
+        # One cue can hold several voices. WebVTT escapes `<` in text, so `<v` always starts one.
+        for spoken in cue.raw_text.replace("<v", "\0<v").split("\0"):
+            span = webvtt.Caption(cue.start, cue.end, spoken)
+            segments.append((
+                *times, " ".join(html.unescape(span.text).split()), html.unescape(span.voice or "") or None,
+            ))
+    semantic_segments = _semantic_segments_module()
+    return semantic_segments.render_timed_lines(semantic_segments.without_held_lines(segments)) or None
 
 
 def _extract_textfile(path: Path) -> ExtractResult:
