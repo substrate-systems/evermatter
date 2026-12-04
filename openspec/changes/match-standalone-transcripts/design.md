@@ -2,73 +2,81 @@
 
 ## Context
 
-Subtitle files are Sources with the media type `subtitles`, and their readable cues are timed lines. The speech worker publishes the same kind of timed lines on a recording's page. The speech attachment path can already publish supplied segments on a recording's page, with checks on the original, the page and the duration.
+Subtitle files are Sources with the media type `subtitles`, and their readable cues are timed lines. The speech worker publishes the same kind of timed lines on a recording's page. The worker's child records a result in the media ledger, and the parent validates and commits it.
 
 ## Goals
 
 - A person drops in both files, in either order, and gets one linked pair with no further step.
-- A wrong link is practically impossible, visible and easy to undo.
-- The comparison is cheap, uses no model beyond the speech engine that would run anyway, and works the same on a personal install and in Cloud.
+- A wrong link is rare, visible and easy to undo. Supplied text never hides speech that nobody transcribed.
+- The comparison uses no model beyond the speech engine that would run anyway, and works the same on a personal install and in Cloud.
 
-Out of scope: translations, a transcript that covers only part of a recording beyond a link, and speaker identity.
+Out of scope: translations, joining excerpts, and speaker identity.
 
 ## Decisions
 
-### D1. Two samples decide, at a constant offset
+### D1. Two samples decide
 
-A sample is 30 seconds of speech. The worker takes one at one third and one at two thirds of the recording. Both lie past an intro that other episodes share. PyAV seeks to the place, decodes only that window, and gives it to the engine that would transcribe the recording.
+A sample is 30 seconds of speech. The worker takes one at one third and one at two thirds of the recording, past an intro that other episodes share. PyAV seeks to the place, decodes only that window, and gives it to the engine that would transcribe the recording.
 
-Each sample becomes word triples through the tokeniser that full-text search uses. A sample fits a transcript when at least a set share of its triples occurs in one stretch of that transcript. A sample with too few words fits nothing.
+Each sample becomes word triples through the query tokeniser of full-text search. Times and speaker labels are removed first on both sides. A sample fits a transcript when at least a set share of its triples occurs in one stretch of that transcript. A sample with too few words fits nothing.
 
-The recording and the transcript match only when both samples fit the same transcript in the same order. For a timed transcript, the times of both stretches must also differ from the samples' own times by the same offset. The threshold, the minimum word count and the offset tolerance are constants, set from the model check in the tasks. They are properties of the method and do not change by customer or vault.
+A recording and a transcript match when both samples fit the same transcript in the same order. For a timed transcript, the two stretches must also start at the same offset from the samples. The share, the word minimum and the offset tolerance are constants of the method, set from the model check in the tasks.
 
-This compares wording, so a translation or a different talk on the same subject does not match. A different recording of the same read text does not fit at one offset. A missed match costs only the transcription that would have happened anyway.
+This compares wording, so a translation does not match. A read text that is recorded twice can link to an untimed transcript of it, and both recordings then truly hold those words. Subtitles converted between frame rates drift and do not match. A missed match costs only the transcription that would have happened anyway.
 
 ### D2. Full-text search proposes the candidates
 
-The samples' words are the query. The existing index returns up to eight pages that are transcripts: media type `subtitles`, or a Source whose kind the source registry marks as a media transcript. The marker is a closed attribute on the registry entry, so code names no kind. Only these eight are read and scored, whatever the size of the vault.
+The samples' triples are the query, as quoted phrases. Single words find the right page much less often among long transcripts. The index returns at most eight pages, and only these are read and scored.
 
-A vault that holds no transcript skips the samples. Filing time and capture dates play no part, because recordings often have none when the worker starts.
+Before speech recognition, the candidates are `subtitles` pages that no recording links to, because only those can supply text. A vault without such a page takes no sample. After text is published, the candidates are Sources of any kind with text, so a transcript kept as a document or a plain note also links. No registry entry or code names a kind of transcript.
 
-### D3. The comparison runs where the work already is
+### D3. Where the comparison runs
 
-1. **A recording is about to be transcribed.** The worker has claimed an automatic job, and no finished text exists. It compares, then either publishes the transcript's text or goes on to transcribe in the same claim. No job waits, so no hold, deadline or queue state exists.
-2. **Text was just published** for a recording or for a transcript. The same comparison runs on the published text instead of samples: two stretches of the recording's text, searched among transcripts, or two stretches of the transcript, searched among recordings. It can only add a link.
+1. **Before a recording is transcribed.** The worker has claimed an automatic speech job, and neither finished text nor speech progress exists. It compares, then either records the transcript's text as the result or transcribes in the same claim. No job waits for a person, so no hold or deadline exists.
+2. **After text is published.** When an extraction publishes text for a recording or a Source, the same commit queues one comparison stage in the media ledger, with that ledger's bounded retries. It compares stretches of the published text and can only add a link. Text that `subtitles` supplied to a recording, and a write that only adds a link, queue nothing.
 
-A recording shorter than four minutes skips step 1, because the samples would cost a large share of the transcription. Step 2 still links it.
+When both files arrive together, the worker does not claim speech while a `subtitles` job or its unpublished result is outstanding. It passes the existing filter for media types to the claim, and other work continues.
 
-An explicit request to transcribe again skips both steps. So a person who removes a link and asks for a new transcription is not overruled.
+A recording shorter than four minutes skips step 1, because the samples would cost a large share of its transcription. Step 2 still links it. A request to transcribe again skips both steps. A first plain request to process is the same as the automatic job, because nothing is transcribed again.
 
 ### D4. The link is a page relation
 
-The core relation `transcript_of` points from the transcript to the recording. The recording's page holds it in the field `transcripts`, which the relation registry projects in reverse, as it does for `superseded_by`. The transcript's page does not change. The media pipeline already owns and commits the recording's page, so the link and the text land in one guarded write.
+The core relation `transcript_of` points from the transcript to the recording. The recording's page holds it in the field `transcripts`, which the relation registry projects in reverse, as it does for `superseded_by`. The page-field registry marks the field as a pointer, so a person's agent can edit it on a Source page. The transcript's page does not change.
 
-Removing the entry from `transcripts` removes the link. A person can also add one by hand.
+In step 1, the link travels in the extraction result with the transcript's content hash. The parent checks both again and commits the text and the link in one write.
+
+A present but empty `transcripts` list is a person's decision that the recording has no transcript. Neither step adds a link to such a page.
 
 ### D5. When the transcript's text is used
 
-The recording takes the text only when the transcript is timed, the offset is at most a few seconds, and its cues reach both ends of the recording within a tolerance. The text then goes through the existing speech attachment write, so all readers of a recording's text work unchanged. The page names `subtitles` as what extracted it, and the link names the source.
+The recording takes the text only when all of these hold:
 
-A transcript without times, an excerpt or an offset gives a link only, and the recording is transcribed, so it has searchable times.
+- The transcript is timed, and the offset is at most a few seconds.
+- Its first cue and its last cue start near the two ends of the recording.
+- No gap between cues is longer than a set bound. A longer gap may hide speech, which only speech recognition can rule out.
+- Nothing asks for speaker labels or separate microphones for this recording, by its page or by the deployment.
 
-Reading the transcript back as a reference on each access was the alternative. It would need a second disclosure check in every reader of recording text, so this design copies the text once.
+In every other case the recording gets the link and is transcribed. The page names `subtitles` as what supplied its text.
+
+Reading the transcript as a reference on each access was the alternative. Every reader of recording text would then need a second disclosure check, so this design copies the text once.
 
 ### D6. Disclosure
 
-The worker uses a transcript for a recording only when the recording's page is at least as restricted: the same access tier and folder rules let in no reader that the transcript keeps out, and the recording holds every sensitivity class that the transcript holds. Otherwise it neither copies text nor adds a link, and the recording is transcribed.
+The worker uses or links a transcript only when both pages resolve to the same set of governance scopes and the same access tier. The parent checks this again at commit. Comparing two sets is exact, while "every reader of one may read the other" cannot be computed from the policy's selectors and exclusions. When the sets differ, the recording is transcribed and no link is added.
 
-A later restriction of the transcript does not reach a copy that the recording already holds, as with any text that a person copied between pages. The link itself follows the existing relation rules: a reader who may not see one end sees no link.
+The field `transcripts` joins the reference fields that disclosure removes for a reader who may not see the target. So a transcript that is restricted later is no longer named. Text that the recording already holds stays, as with any text that was copied between pages.
 
 ### D7. Failure
 
-Any failure of a sample, a search or a read ends the comparison, and the recording is transcribed. The comparison has one time budget and no retry. The worker records why a recording was not matched in its log, without page text.
+A failed sample, search or read ends the comparison, and the recording is transcribed. The signals that the engine is busy or out of memory are not failures of the comparison: they return the job, as they do during transcription. The comparison has one time budget.
 
 ## Scale
 
-The store target is 20,000 pages, and the Cloud target is 10,000 tenants. One comparison reads two 30-second windows, runs one bounded search per window and scores at most eight pages. It runs in the background media worker, never in a request. Its cost is about one minute of speech recognition for a recording of at least four minutes, and only in a vault that holds transcripts.
+The store target is 20,000 pages, and the Cloud target is 10,000 tenants. One comparison reads two 30-second windows, runs one bounded search for each and scores at most eight pages. It runs in the background media worker, never in a request. Step 1 costs about one minute of speech recognition for a recording of at least four minutes, and only in a vault with subtitles that belong to no recording yet.
 
 ## Risks
 
-- **A wrong transcript replaces real speech recognition.** Both samples, their order and one offset must agree. The page shows where its text came from, the recording's bytes never change, and an explicit request transcribes it.
-- **Two transcripts fit one recording**, such as two versions of the same subtitles. Both are linked, and the one that covers most of the recording gives the text.
+- **A wrong transcript replaces speech recognition.** Both samples, their order, one offset, both ends and the gap bound must agree. The page shows where its text came from, the recording's bytes never change, and a request transcribes it again.
+- **Two transcripts fit one recording**, such as two versions of the same subtitles. Both are linked, and the one with more cue text gives the text.
 - **The samples fall in music or silence.** Then nothing matches, the recording is transcribed, and step 2 of D3 can still link it.
+- **An excerpt holds neither sample.** It does not link. A person can add the link.

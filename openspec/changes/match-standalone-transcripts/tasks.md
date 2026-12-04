@@ -2,15 +2,17 @@
 
 ## 1. Comparison
 
-- [ ] 1.1 Score two samples against one transcript, with the word minimum, the share and the offset check. Verify on real speech: the right recording matches; the same intro with another episode, a same-length other recording, the same text read again, a translation and a short excerpt do not. Set the constants on one half of the cases and confirm them on the other half.
-- [ ] 1.2 Decode two bounded windows from a held original and transcribe them with the active engine. Verify with an audio file, a video and an unreadable file on each supported engine.
+- [ ] 1.1 Score two samples against one transcript, with the word minimum, the share and the offset check. Verify on real speech in several languages, one without spaces between words: the right recording matches; the same intro with another episode, a same-length other recording, the same text read again against timed subtitles, and a translation do not. Set the constants on one half of the cases and confirm them on the other half.
+- [ ] 1.2 Find candidates by quoted triples. Verify that the right page is among the eight in a vault of 20,000 pages with many long transcripts.
+- [ ] 1.3 Decode two bounded windows from a held original and transcribe them with the active engine. Verify with an audio file, a video and an unreadable file on each supported engine.
 
 ## 2. Link and text
 
-- [ ] 2.1 Add `transcript_of`, the `transcripts` field and the registry attribute for media transcripts. Verify that the relation reads from both pages and disappears when the field entry is removed.
-- [ ] 2.2 Compare in the worker before speech recognition, and publish the text and the link in one write. Verify in file mode and store mode: a timed transcript is used; an untimed one, an excerpt and an offset give a link and speech recognition; a vault without transcripts takes no sample.
-- [ ] 2.3 Compare after text is published for either side. Verify the transcript arriving after the recording, and that an explicit request to transcribe again adds no link.
-- [ ] 2.4 Apply the disclosure rule. Verify that a transcript in a more restricted folder, or with a class that the recording lacks, is neither copied nor linked.
+- [ ] 2.1 Add `transcript_of` and the pointer field `transcripts`. Verify that the relation reads from both pages, that an agent can remove it, and that an empty list stays empty.
+- [ ] 2.2 Compare before speech recognition, and carry the text, the link and the transcript's hash through the extraction result. Verify in file mode and store mode: timed subtitles are used; a cue gap, an offset, a speaker request or a transcript that changed before the commit gives speech recognition; a vault without unlinked subtitles takes no sample; a resumed recording is not sampled again.
+- [ ] 2.3 Hold speech claims while subtitles are being read. Verify both files arriving together, in both filing orders.
+- [ ] 2.4 Add the ledger stage after published text. Verify the transcript arriving later, a document as a transcript, a worker that stops during the stage, and that neither a link write nor a request to transcribe again queues it.
+- [ ] 2.5 Apply the disclosure rule at the comparison and at the commit, and remove `transcripts` for a reader who may not see the target. Verify a transcript in a folder with another policy, a scope added between the two checks, and a transcript restricted after the link.
 
 ## 3. Outcome
 

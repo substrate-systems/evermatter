@@ -8,7 +8,7 @@ A person may already have the transcript of a recording as a separate file. Toda
 
 - When a recording is about to be transcribed, Evermatter compares two short samples of its speech with the transcripts in the vault. If both samples fit the same transcript, the recording links to it.
 - When that transcript has times that fit the whole recording, the recording uses its text and is not transcribed.
-- When the transcript arrives after the recording was transcribed, Evermatter links the two and keeps the recording's own text.
+- When the transcript arrives after the recording was transcribed, or has no times, Evermatter links the two and keeps the recording's own text.
 
 Nobody has to confirm a match. A person can remove the link, and can still ask for the recording to be transcribed.
 
@@ -24,4 +24,4 @@ None. The recording keeps its existing extraction, and the link is an ordinary p
 
 ## Impact
 
-This change adds one relation, one step in the media worker before speech recognition, and one lookup after a transcript or a recording's text is published. Reading SubRip and WebVTT files ships separately and needs no change to a contract.
+This change adds one relation and its page field, one step in the media worker before speech recognition, and one ledger stage after text is published. Reading SubRip and WebVTT files ships separately and needs no change to a contract.
