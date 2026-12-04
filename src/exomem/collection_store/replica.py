@@ -1069,6 +1069,7 @@ class _Publisher:
                         cleanup=False,
                         workspace_identity=held_fs.StableIdentity(**pending["workspace_identity"]),
                         claimed=lambda token=pending["token"]: self.claimed == token,
+                        lease=self.check,
                     ))
                     head = self.install(pending, artifact, staging.close)
                     force = head is None
@@ -1368,7 +1369,7 @@ def _publisher(root, writer, authority_check, deadline, cancelled):
 
 
 def publish_replica_concurrently(
-    vault_root, *, step, deadline, cancelled=None, patience=5.0, stage_new=True,
+    vault_root, *, step, deadline, cancelled=None, lease=None, patience=5.0, stage_new=True,
 ) -> PublicationResult:
     """Coalesced publication (A9) with witnessed, optimistic boundary steps.
 
@@ -1381,6 +1382,7 @@ def publish_replica_concurrently(
     before effects. A changed observation leaves the v2 intent for recovery.
 
     With stage_new disabled, settle the recorded replica and verify filenames without building another copy.
+    ``lease`` asks the coordinator and raises once the lease is lost; an unclaimed stage is retired only after it passes.
 
     The result can carry a head older than the live one: the next window or orderly
     boundary publishes the newer head. Orderly publication in this process stops the
@@ -1417,6 +1419,7 @@ def publish_replica_concurrently(
                     cleanup=False,
                     workspace_identity=held_fs.StableIdentity(**pending["workspace_identity"]),
                     claimed=lambda: publisher.claimed == pending["token"],
+                    lease=lease,
                 ))
                 with ExitStack() as steps:
                     publisher.steps = steps

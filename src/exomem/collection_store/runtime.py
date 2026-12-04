@@ -980,6 +980,8 @@ class CollectionStoreRuntime:
             result = replica.publish_replica_concurrently(
                 self.root, step=step, deadline=deadline, patience=manager._mutation_timeout_seconds,
                 cancelled=lambda: manager._fencing_token != token or manager._store_closed,
+                # Asks the coordinator, so a stage this copy retires never outlives the lease.
+                lease=lambda: manager.validate_fencing_token(token),
                 stage_new=stage_new,
             )
         except connection.CollectionStoreError as error:

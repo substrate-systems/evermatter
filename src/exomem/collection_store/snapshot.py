@@ -320,6 +320,10 @@ def _unlink_proven_stage(filesystem, parent, leaf, identity, version, recheck) -
     return True
 
 
+class _LeaseLost(Exception):
+    """The caller's lease check refused a stage retirement."""
+
+
 class _HeldStage:
     """A stage allocation that this process could not retire yet.
 
@@ -423,6 +427,7 @@ def staged_collection_snapshot(
     cleanup: bool = True,
     workspace_identity: held_fs.StableIdentity | None = None,
     claimed: Callable[[], bool] | None = None,
+    lease: Callable[[], None] | None = None,
 ) -> Iterator[SnapshotArtifact]:
     """Stage the live vault store as the collection replica: its collection data without store mode's tables.
 
@@ -433,7 +438,7 @@ def staged_collection_snapshot(
     with _staged_copy(
         _collection_fill(connection.store_path(vault_root)), directory=directory, deadline=deadline,
         cancelled=cancelled, scratch_token=scratch_token, cleanup=cleanup, attaches_source=True,
-        vault_root=vault_root, workspace_identity=workspace_identity, claimed=claimed,
+        vault_root=vault_root, workspace_identity=workspace_identity, claimed=claimed, lease=lease,
     ) as artifact:
         yield artifact
 
@@ -452,6 +457,7 @@ def _staged_copy(
     vault_root: Path | None = None,
     workspace_identity: held_fs.StableIdentity | None = None,
     claimed: Callable[[], bool] | None = None,
+    lease: Callable[[], None] | None = None,
 ) -> Iterator[SnapshotArtifact]:
     """Yield a closed, fsynced copy in the caller's existing private directory.
 
@@ -469,7 +475,8 @@ def _staged_copy(
     Publication supplies the identity of its exclusive workspace and passes ``cleanup=False``.
     ``claimed`` returns True once publication has durably recorded the stage's digest. Until then,
     this context retires its still-held allocation when it exits. After the claim, publication
-    recovery owns retirement.
+    recovery owns retirement. ``lease`` asks the coordinator just before that unlink and raises once
+    the lease is lost; the stage then stays for the next owner's recovery.
     """
     checked_at = 0.0
 
@@ -534,6 +541,17 @@ def _staged_copy(
                 # Before validation, the open allocation's current version is the only witness.
                 return verified if verified is not None else owned_file.version()
 
+            def custody() -> None:
+                require_workspace()
+                if lease is None:
+                    return
+                try:
+                    lease()
+                except AssertionError:
+                    raise
+                except Exception as error:  # noqa: BLE001 - the caller's check names its own refusal types
+                    raise _LeaseLost from error
+
             def retire_partial_stage(version) -> None:
                 nonlocal owned_file
                 # The open allocation proves custody only in this process. A failed
@@ -545,7 +563,7 @@ def _staged_copy(
                     ),
                 ):
                     require_workspace()
-                    if not _unlink_proven_stage(filesystem, parent, path.name, identity, version, require_workspace):
+                    if not _unlink_proven_stage(filesystem, parent, path.name, identity, version, custody):
                         return
                     # Windows finishes deletion when the last handle closes.
                     owned_file.close()
@@ -694,6 +712,8 @@ def _staged_copy(
                                         _hold_stage(vault_root, _HeldStage(path.name, owned_file, version))
                             except (held_fs.HeldFsError, OSError):
                                 pass
+                            except _LeaseLost:
+                                pass  # the stage stays for the next owner's recovery; the original outcome stands
                     elif owned_file is not None and cleanup:
                         for suffix in ("", *(_COMPANIONS if owns_companions else ())):
                             current = filesystem.file(parent, path.name + suffix, access="mutate")
