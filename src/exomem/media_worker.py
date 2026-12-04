@@ -3835,7 +3835,8 @@ def _evict(vault_root: Path) -> None:
 def _claimable_job(vault_root: Path) -> _Job | None:
     """The job that the worker would claim now, or None: the oldest pending job, unless the GPU or the brakes hold it."""
     store = MediaJobStore(vault_root)
-    job = store.next_pending(skip_media_types=media_engines.SPEECH_KINDS if store.gpu_waiting() else ())
+    waits = store.gpu_waiting() or store.speech_waits_for_subtitles()
+    job = store.next_pending(skip_media_types=media_engines.SPEECH_KINDS if waits else ())
     if job is None or not media_brakes.enabled():
         return job
     cell = media_brakes.read_cell()
@@ -3943,7 +3944,9 @@ def run_child(
                 if settled
                 else store.claim_next(
                     admit if brakes else None,
-                    skip_media_types=media_engines.SPEECH_KINDS if gpu_busy else (),
+                    skip_media_types=(
+                        media_engines.SPEECH_KINDS if gpu_busy or store.speech_waits_for_subtitles() else ()
+                    ),
                 )
             )
             if refusal:

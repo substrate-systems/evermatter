@@ -788,6 +788,11 @@ def _drop_ocr_stage(conn: sqlite3.Connection, match: str, params: tuple) -> int:
     return int(deleted + kept)
 
 
+#: Seconds. A subtitles result younger than this that waits to be published holds back speech claims, so a
+#: recording filed with its subtitles is compared with them. An older one, and a blocked or failed subtitles
+#: job, holds nothing, so subtitles never stop speech for good (match-standalone-transcripts D3).
+SUBTITLES_RESULT_WAIT_SECONDS = 5 * 60
+
 # A returned job waits 1 minute, doubling with each return, up to 15 minutes (D3, M4).
 RETRY_FIRST_SECONDS = 60
 RETRY_LIMIT_SECONDS = 15 * 60
@@ -2405,6 +2410,29 @@ class MediaJobStore:
                     "AND claim_revision = ?",
                     (job.id, job.blocked_reason, job.claim_revision),
                 ) == 1
+        finally:
+            conn.close()
+
+    def speech_waits_for_subtitles(self) -> bool:
+        """Whether a subtitles job is claimable or running, or its fresh result waits to be published.
+
+        The worker then passes over speech work and claims everything else, so a recording that arrives
+        with its subtitles finds their text published when it is compared (`transcript_links`).
+        """
+        from . import media_types
+
+        now = time.time()
+        conn = self._connect(readonly=True)
+        try:
+            return conn.execute(
+                f"SELECT 1 FROM jobs WHERE media_type = ? AND do_ocr = 1 AND (state = 'running' OR {_CLAIMABLE}) "
+                "AND NOT EXISTS (SELECT 1 FROM media_job_results r WHERE r.job_id = jobs.id) "
+                "UNION ALL SELECT 1 FROM media_job_results r JOIN jobs j ON j.id = r.job_id "
+                "WHERE j.media_type = ? AND r.kind = 'extraction' AND r.created_at > ? LIMIT 1",
+                (media_types.SUBTITLES, now, media_types.SUBTITLES, now - SUBTITLES_RESULT_WAIT_SECONDS),
+            ).fetchone() is not None
+        except sqlite3.OperationalError:
+            return False  # a ledger without the result table yet holds no subtitles result
         finally:
             conn.close()
 
