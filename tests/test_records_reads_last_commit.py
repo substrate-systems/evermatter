@@ -1124,8 +1124,9 @@ def test_a_read_whose_units_keep_leaving_no_writer_answers_busy_at_its_acceptanc
         short.setattr(service.manager, "_mutation_timeout_seconds", 0.5)
         call(root, "record_memory", **QUERY)
 
+    # The wait that the deadline ends names itself: the unit's, or the lease lock's (D8).
     assert refused.value.code == "COLLECTION_STORE_BUSY"
-    assert "taking over its writer" in refused.value.message
+    assert "send the same read again" in refused.value.message
     assert units and all(units)
 
 
