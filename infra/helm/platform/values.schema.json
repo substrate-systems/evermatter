@@ -492,7 +492,7 @@
         "grantPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 2, "items": {"$ref": "#/$defs/ed25519PublicKeyPem"}},
         "proofPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 2, "items": {"$ref": "#/$defs/ed25519PublicKeyPem"}},
         "enforcePodTemplates": {"type": "boolean"},
-        "allowProtectedImportRegistration": {"type": "boolean"}
+        "allowProtectedImportRegistration": {"type": "boolean", "const": false, "description": "Refused until the protected executor serves the import registration route; true would point serving Pods at a route that answers nothing."}
       }
     },
     "artifactBroker": {

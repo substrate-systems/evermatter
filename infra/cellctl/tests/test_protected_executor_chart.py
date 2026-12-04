@@ -7,8 +7,14 @@ import json
 import re
 from typing import Any
 
+import prometheus_client
 import pytest
-from exomem import cloud_executor_service, cloud_node_observer_service, cloud_observer_directory
+from exomem import (
+    cloud_executor_service,
+    cloud_import_registration,
+    cloud_node_observer_service,
+    cloud_observer_directory,
+)
 
 from cellctl import manifests
 
@@ -40,6 +46,8 @@ CLOSED_TEMPLATES = (
     "--set", "cloudGateway.artifactTransportEnabled=true",
     "--set", "cellOperations.enforcePodTemplates=true",
     "--set", "cellOperations.allowProtectedImportRegistration=true",
+    # The schema refuses registration until the executor serves its route; these renders prove the wiring for then.
+    "--skip-schema-validation",
     "--set", "operatorDeploy.enabled=true",
     "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
     "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
@@ -132,6 +140,18 @@ def test_the_observer_has_only_the_host_access_it_needs_and_the_executor_stays_r
     assert ca_volume["items"][0]["key"] == cloud_observer_directory.CA_BUNDLE_KEY
     daemonset = _find(documents, "DaemonSet", cloud_observer_directory.OBSERVER_DAEMONSET)
     assert daemonset["spec"]["template"]["metadata"]["labels"]["app"] == cloud_observer_directory.OBSERVER_APP_LABEL
+
+
+def test_import_registration_is_refused_while_the_executor_does_not_serve_its_route() -> None:
+    """Defect: an operator enables registration, and every serving Pod registers against an executor route that
+    answers nothing, so protected imports wait forever with no error that names the cause."""
+    schema_checked = [arg for arg in (*EXECUTOR, *CLOSED_TEMPLATES) if arg != "--skip-schema-validation"]
+    result = _helm_template_result(*schema_checked)
+    assert result.returncode != 0
+    assert "/cellOperations/allowProtectedImportRegistration': value must be false" in result.stderr
+    # Lift the schema refusal in the release whose executor serves the route; this fails when the two disagree.
+    served = {route.path for route in cloud_executor_service.restore_app(None, prometheus_client.CollectorRegistry()).routes}
+    assert cloud_import_registration.REGISTRATION_PATH not in served
 
 
 def test_import_registration_needs_the_executor_and_names_its_address_and_namespace() -> None:

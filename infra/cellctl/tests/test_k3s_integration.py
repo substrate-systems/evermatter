@@ -4714,6 +4714,8 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         "--set-string", "operatorDeploy.minimumRelease=1.2.3",
         "--set", "cellOperations.enforcePodTemplates=true",
         "--set", "cellOperations.allowProtectedImportRegistration=true",
+        # The schema refuses registration until the executor serves its route; this proves the admission rules for then.
+        "--skip-schema-validation",
         # Registration requires the executor's chart; only the namespace and the address are read from it here.
         "--set", "protectedExecutor.enabled=true",
         "--set-string", "protectedExecutor.image=" + STANDIN_REPOSITORY + "@sha256:" + "b" * 64,
