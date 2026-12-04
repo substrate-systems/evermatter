@@ -225,7 +225,6 @@ def test_a_missing_dispatch_client_prevents_installing_the_stop_helper(tmp_path:
 @pytest.mark.parametrize("target", ["helper", "drop-in"])
 @pytest.mark.parametrize("kind", ["pipe", "oversize"])
 def test_helper_install_refuses_unsafe_previous_files(tmp_path, target, kind):
-    unit_file = tmp_path / "example.service"
     managed = tmp_path / "managed"
     managed.mkdir()
     helper = managed / "stop-reservation-helper.py"
