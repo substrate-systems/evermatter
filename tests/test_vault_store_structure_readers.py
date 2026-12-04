@@ -206,8 +206,48 @@ def test_scoped_overview_marker_reads_a_withheld_managed_tree_without_a_query_pe
 
     assert report["totals"]["files"] == 1
     assert report["kb"] == {"present": False}
-    folder_reads = [sql for sql in statements if "WITH RECURSIVE children" in sql and "Knowledge Base/" in sql]
-    assert folder_reads == []
+    # Batched reads may name every folder at once; a read for each folder would name them one by one.
+    folder_reads = [sql for sql in statements if any(folder in sql for folder in folders)]
+    assert len(folder_reads) < len(folders), folder_reads
+
+
+def test_scoped_overview_marker_stops_at_the_first_admitted_loose_file(stored, writer, monkeypatch):  # noqa: F811
+    """Loose files are decided one at a time, so the marker must not decide every one of them."""
+    from exomem import published_admission
+    from exomem.governance import egress
+
+    restrict_external(stored, 'paths: ["Knowledge Base/**"]')
+    settle(stored, writer)
+    extras = stored / "Knowledge Base" / "Extras"
+    extras.mkdir()
+    loose = [f"Knowledge Base/Extras/File {index:02d}.txt" for index in range(20)]
+    for path in loose:
+        (stored / path).write_text("A loose file", encoding="utf-8")
+    (stored / "Loose").mkdir()
+    (stored / "Loose" / "Visible.txt").write_text("A visible file", encoding="utf-8")
+    decided = []
+    original = egress.release_walk_filter
+
+    def loose_extras_admitted(*arguments, **keywords):
+        keep = original(*arguments, **keywords)
+
+        def decide(path, _publish):
+            if path in loose:
+                decided.append(path)
+                return True, False
+            return keep is None or keep(path), False
+
+        # A real filter offers a set decision too; deciding a set decides every path in it.
+        return published_admission.AdmittedPredicate(published_admission.Admission(
+            lambda: None, decide, lambda paths, publish: {path: decide(path, publish) for path in paths},
+        ))
+
+    monkeypatch.setattr(egress, "release_walk_filter", loose_extras_admitted)
+    with request_scope(EXTERNAL):
+        report = overview.overview(stored, path="Loose")
+
+    assert report["kb"] == {"present": True, "path": "Knowledge Base"}
+    assert len(decided) == 1, decided
 
 
 def test_restricted_overview_respects_a_skipped_managed_root(stored, writer, monkeypatch):  # noqa: F811

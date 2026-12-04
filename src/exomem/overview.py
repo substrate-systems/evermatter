@@ -344,7 +344,20 @@ def _managed_has_file(root: Path, kb_path: str, include_hidden: bool, release_ke
                 batch.clear()
     if any_admitted(batch):
         return True
-    return any_admitted(list(_loose_managed_files(root, kb_path, include_hidden)))
+    # Loose files have no admission facts, so each is decided alone; stop at the first admitted one.
+    keep = release_keep if release_keep is not None else (lambda _path: True)
+    return any(keep(path) for path in _loose_managed_files(root, kb_path, include_hidden))
+
+
+def _walk_enters(root: Path, kb_path: str, rel: str, include_hidden: bool) -> bool:
+    """Whether the managed root's walk reaches the folder `rel` below it, under the walk's folder rules."""
+    if not rel.startswith(f"{kb_path}/"):
+        return rel == kb_path
+    parts = rel.split("/")
+    depth = kb_path.count("/") + 1
+    return all(
+        _directory_kept(root, "/".join(parts[:end]), include_hidden, None) for end in range(depth + 1, len(parts) + 1)
+    )
 
 
 def _loose_managed_files(root: Path, kb_path: str, include_hidden: bool) -> Iterator[str]:
@@ -568,7 +581,13 @@ def overview(
     kb_stat = dirstats.get(kb_path)
     kb_files = kb_stat.files_rec if kb_stat is not None else 0
     if restricted_store_read:
-        kb_present = kb_files > 0 if not rel else _managed_has_file(root, kb_path, include_hidden, release_keep)
+        if not rel:
+            kb_present = kb_files > 0
+        else:
+            # A scope inside the managed root that the walk would enter and that counted a file proves the marker.
+            kb_present = (
+                _walk_enters(root, kb_path, rel, include_hidden) and dirstats[""].files_rec > 0
+            ) or _managed_has_file(root, kb_path, include_hidden, release_keep)
     else:
         kb_present = store_directory.is_dir(root, kb_path)
     kb: dict = {"present": False}
