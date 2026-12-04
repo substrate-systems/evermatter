@@ -41,7 +41,7 @@ def _snapshot_id(value: object) -> str:
     raise ValueError("the permission contains an invalid snapshot ID")
 
 
-_CanonicalId = Annotated[str, BeforeValidator(_canonical_id)]
+CanonicalId = Annotated[str, BeforeValidator(_canonical_id)]
 _SnapshotId = Annotated[str, BeforeValidator(_snapshot_id)]
 _StorageIdentity = Annotated[str, Field(min_length=1, max_length=512)]
 
@@ -51,10 +51,10 @@ class _PermissionShape(BaseModel):
 
 
 class BoundMount(_PermissionShape):
-    storage_binding_id: _CanonicalId
-    namespace_uid: _CanonicalId
-    claim_uid: _CanonicalId
-    volume_uid: _CanonicalId
+    storage_binding_id: CanonicalId
+    namespace_uid: CanonicalId
+    claim_uid: CanonicalId
+    volume_uid: CanonicalId
     csi_handle: _StorageIdentity
     physical_device_id: _StorageIdentity
     fingerprint: MountFingerprint
@@ -69,7 +69,7 @@ class ResticSource(_PermissionShape):
 
 class CloneSource(_PermissionShape):
     kind: Literal["clone"]
-    snapshot_uid: _CanonicalId
+    snapshot_uid: CanonicalId
     physical_snapshot_id: _StorageIdentity
     physical_source_volume_id: _StorageIdentity
     mount: BoundMount
@@ -79,14 +79,14 @@ class RestorePermission(_PermissionShape):
     aud: str
     iat: int
     exp: int
-    jti: _CanonicalId
-    tenant_id: _CanonicalId
+    jti: CanonicalId
+    tenant_id: CanonicalId
     cell_id: str
     operation: Literal["restore"]
-    operation_id: _CanonicalId
-    pod_uid: _CanonicalId
+    operation_id: CanonicalId
+    pod_uid: CanonicalId
     fence_generation: Annotated[int, Field(gt=0)]
-    process_nonce: _CanonicalId
+    process_nonce: CanonicalId
     source: Annotated[ResticSource | CloneSource, Field(discriminator="kind")]
     destination: BoundMount
 
@@ -112,12 +112,13 @@ def verify_permission(
 
 
 async def _exchange(
-    client: httpx.AsyncClient, url: httpx.URL, *, token: str, operation_id: str, pod_uid: str, process_nonce: str,
+    client: httpx.AsyncClient, url: httpx.URL, *, token: str, cell_id: str, operation_id: str, pod_uid: str,
+    process_nonce: str,
 ) -> object:
     reply = bytearray()
     async with asyncio.timeout(_EXCHANGE_TIMEOUT), client.stream(
         "POST", url, headers={"Authorization": f"Bearer {token}"},
-        json={"operation_id": operation_id, "pod_uid": pod_uid, "process_nonce": process_nonce},
+        json={"cell_id": cell_id, "operation_id": operation_id, "pod_uid": pod_uid, "process_nonce": process_nonce},
         follow_redirects=False,
     ) as response:
         response.raise_for_status()
@@ -144,8 +145,8 @@ async def request_permission(cell_id: str, operation_id: str) -> RestorePermissi
     if len(token) > TOKEN_MAX_BYTES or not token.isascii() or not cloud_grant.valid_token_shape(token.decode("ascii")):
         raise ValueError("the restore worker credential is unavailable")
     tls = ssl.create_default_context(cafile=str(_CREDENTIAL_PATH / "ca.pem"))
-    request = {"token": token.decode("ascii"), "operation_id": operation_id, "pod_uid": pod_uid,
-               "process_nonce": process_nonce}
+    request = {"token": token.decode("ascii"), "cell_id": cell_id, "operation_id": operation_id,
+               "pod_uid": pod_uid, "process_nonce": process_nonce}
     async with httpx.AsyncClient(verify=tls, timeout=_EXCHANGE_TIMEOUT, trust_env=False) as client:
         try:
             signed = await _exchange(client, url, **request)
