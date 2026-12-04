@@ -424,7 +424,7 @@ In store mode, once stage 2 ships, every stored file SHALL carry a canonicity re
 - **THEN** it sees the file's origin, hash, size, format and derivation
 
 ### Requirement: Migration into the store is verified and reversible
-Until file mode retires (design D15), a migration SHALL be reversible by rollback; after that, a backup restore is the undo. Exomem SHALL migrate a file-mode vault into store mode offline. The migration SHALL load every page's exact bytes, copy the lexical and reference rows, and stage the graph rows from one fresh derivation of the files, in the derivation's row order and with its row ids. It SHALL verify before activation that every staged row equals that derivation, that a projection of every page reproduces the original bytes, and that no loaded file changed since it was loaded. It SHALL report how many graph rows were present in only one of the graph sidecar and the derivation, with the first differing keys, and SHALL NOT refuse for that difference. Reverting to file mode SHALL first project every queued intent, including a full projection when projection was off. It SHALL refuse while held corrections or held deletions remain, unless they are exported for review. Exporting a held item SHALL move the person's held bytes into the export and project the store's version of that file, so the rebuild does not apply the held edit. It SHALL export the audit trail, the canonicity records and the stored relationships' history, which file mode has no tables for. After those steps, stopping the store and rebuilding the file-mode sidecars from the projected Markdown SHALL restore file mode with the same pages.
+Until file mode retires (design D15), a migration SHALL be reversible by rollback; after that, a backup restore is the undo. Exomem SHALL migrate a file-mode vault into store mode offline. The migration SHALL load every page's exact bytes, copy the lexical rows, and stage the graph and reference rows from one fresh derivation of the files, in the derivation's row order and with its row ids. It SHALL verify before activation that every staged row equals that derivation, that a projection of every page reproduces the original bytes, and that no loaded file changed since it was loaded. It SHALL report how many graph rows were present in only one of the graph sidecar and the derivation, with the first differing keys, and SHALL NOT refuse for that difference. It SHALL report the same for the reference rows and the reference sidecar, and SHALL NOT refuse for that difference. It SHALL neither refuse nor fail when the reference sidecar is absent, at another schema version or unreadable, and its result SHALL then say that the reference sidecar was not checked and why. Reverting to file mode SHALL first project every queued intent, including a full projection when projection was off. It SHALL refuse while held corrections or held deletions remain, unless they are exported for review. Exporting a held item SHALL move the person's held bytes into the export and project the store's version of that file, so the rebuild does not apply the held edit. It SHALL export the audit trail, the canonicity records and the stored relationships' history, which file mode has no tables for. After those steps, stopping the store and rebuilding the file-mode sidecars from the projected Markdown SHALL restore file mode with the same pages.
 
 #### Scenario: Migration preserves every page byte
 - **WHEN** a vault is migrated and then fully projected to an empty directory
@@ -435,6 +435,17 @@ Until file mode retires (design D15), a migration SHALL be reversible by rollbac
 - **THEN** the migration installs, and the store's graph rows equal a fresh derivation from the files
 - **AND** the result reports how many graph rows were present in only one of the sidecar and the derivation, with the first differing keys
 - **AND** a dry run says that it did not check the sidecar against the files, and the apply will
+
+#### Scenario: A stale reference sidecar does not refuse the migration
+- **WHEN** an operator migrates a file-mode vault whose reference sidecar holds an identity row that its page no longer gives
+- **THEN** the migration installs, and the store's reference rows equal a fresh derivation from the files
+- **AND** the result reports how many reference rows were present in only one of the sidecar and the derivation, with the first differing keys
+- **AND** a dry run says that it did not check the sidecar against the files, and the apply will
+
+#### Scenario: An absent reference sidecar neither refuses nor fails the migration
+- **WHEN** an operator migrates a file-mode vault whose reference sidecar is absent or at another schema version
+- **THEN** the migration installs, and the store's reference rows equal a fresh derivation from the files
+- **AND** the result says that the reference sidecar was not checked, and why
 
 #### Scenario: Reverting rebuilds file mode from the projection
 - **WHEN** an operator reverts a store-mode vault with no queued intents and no held items to file mode
