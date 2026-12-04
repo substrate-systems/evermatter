@@ -205,6 +205,17 @@ media = [
 media-mlx = [
   "mlx-whisper>=0.4; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
+# A second OCR reader for Japanese and Cyrillic picture text on personal installs
+# (EXOMEM_OCR_SECOND_READER). RapidOCR runs PaddlePaddle's OCR models on ONNX Runtime without
+# Torch. Both pins are the builds the proofs ran: the reader's values were measured on this
+# RapidOCR and its detector and recogniser files, and it refuses another RapidOCR version. The
+# Cloud image installs only `media-cpu`, `frame-codecs` and `embeddings`, so it never carries
+# this extra. Install with `uv sync --extra ocr-second-reader`.
+ocr-second-reader = [
+    "rapidocr==3.10.0",
+    "opencv-python-headless==4.13.0.92",  # RapidOCR's image preprocessing, as the proofs ran it
+    "onnxruntime>=1.20",
+]
 # Opt-in ASR speaker diarization (KB_MCP_DIARIZE). The pyannote who-spoke-when pipeline does NOT
 # live here: it runs in an ISOLATED sidecar venv (src/exomem/_sidecars/diarizer/, built via
 # python -m exomem.diarizer_sidecar) as a subprocess, because pyannote/torchaudio are fundamentally
