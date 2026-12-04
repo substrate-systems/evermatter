@@ -2256,8 +2256,18 @@ class StoreServer:
                             acceptance = min(acceptance, until)
                             if answer.open_writer:
                                 if opening_writer:
-                                    # The store thread's checkout ran and still admitted no writer:
-                                    # the takeover is pending, which is unavailable, not busy (D8).
+                                    # The store thread's checkout ran and still admitted no writer.
+                                    # A collection that a fresh proof does not admit answers the
+                                    # store's own refusal, as its read body does on the queue (D8).
+                                    if initial is not None and collection is not None:
+                                        from . import ownership
+
+                                        proof = ownership.fresh_proof(self.root)
+                                        entry = proof.selected(self.root, collection)
+                                        cid = None if entry is None else entry["collection_id"]
+                                        if cid is not None and cid not in proof.admitted:
+                                            raise ownership.unavailable()
+                                    # Otherwise the takeover is pending: unavailable, not busy (D8).
                                     raise connection.CollectionStoreError(
                                         "COLLECTION_STORE_LEASE_REQUIRED",
                                         "the takeover of the store's writer is still pending; "
