@@ -18,6 +18,7 @@
 
 ## 4. Delivery
 
-- [ ] 4.1 Rerun the governed and ungoverned fixtures on the same instrument, then get an independent review and required CI, and confirm on the installed release.
+- [x] 4.1 Rerun the governed and ungoverned fixtures on the same instrument, then get an independent review and required CI, and confirm on the installed release.
+  - Installed release: v0.217.0 release Full qualification run 46770916017 passed the 13 selected cases for served large paging, stale approval, long receipt history, stopped previews, zero referrer byte reads and changed dependencies. The published v0.210.2 wheel passed the same container and bridge cases on disposable data. A released 0.225.0 installation, which contains the merge, answered a read-only governed preview for a Source and returned a complete report. No installed run reached the 10,000-referrer target. The target proof is the CI and wheel evidence above.
   - Governed runs on Linux with Python 3.11 and 10,000 referrers. Frozen tree `f8b1288ce` built in 170.1 s with a raised budget. Paging stopped on repeated WARMING responses. The bounded-publication candidate at `6af00770` built in 41.7 s and served all 79 pages, median 99 ms, max 349 ms. All 39 concurrent Records reads returned a row, median 88 ms, max 281 ms.
   - Ungoverned runs on the same fixture. Main `ccb788663` built in 31.8 s after 280.9 s of setup. The bounded-publication candidate at `6af00770` built in 11.5 s after 52.8 s of setup. Both served all 79 pages. The candidate's pages took a median of 43 ms and a max of 61 ms. All eleven concurrent Records reads returned a row.
