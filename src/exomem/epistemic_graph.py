@@ -11991,12 +11991,15 @@ class EpistemicGraphIndex:
             )
             def prepare_menu_scope(scope: str | None) -> None:
                 vocabulary_topics.prime_menu_metadata(
-                    self.vault_root, relation_registry.SPEC.name, scope, semantic_index.INTERPRETATION_SUBJECTS,
+                    self.vault_root, relation_registry.SPEC.name, scope,
+                    semantic_index.INTERPRETATION_SUBJECTS,
                 )
 
             view = GraphView(
                 self.vault_root, conn,
-                interpretations=semantic_index.Interpretations(self.vault_root, prepare_scope=prepare_menu_scope),
+                interpretations=semantic_index.Interpretations(
+                    self.vault_root, prepare_scope=prepare_menu_scope
+                ),
             )
             source_rows: list[tuple[Any, ...]] = []
             rows = conn.execute(
