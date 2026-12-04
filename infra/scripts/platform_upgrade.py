@@ -71,6 +71,7 @@ SECRET_CONTRACT_RE = re.compile(
     r"|active-secret-registries/.+\.json)$")
 # kubectl wait's bound for cellctl and the gateway after a successful upgrade.
 VERIFY_TIMEOUT = "180s"
+CSI_NODE = f"daemonset/{RELEASE}-hcloud-csi-node"
 SCHEMA_DSN_ENV = "EXOMEM_CELLCTL_DSN"
 # The scheduler CronJobs the verify step proves unsuspended, and the
 # StorageClass the platform's volumes need.
@@ -189,6 +190,45 @@ def pod_template(document: dict) -> dict | None:
         spec = ((spec.get("jobTemplate") or {}).get("spec") or {})
     template = ((spec.get("template") or {}).get("spec"))
     return template if isinstance(template, dict) else None
+
+
+def check_csi_manifest(runner: Runner, manifest: str, checkout: Path) -> None:
+    """Run the release's policy on the CSI workloads in the effective render."""
+    objects = manifest_objects(manifest)
+    workloads = []
+    for kind, component in (("Deployment", "controller"), ("DaemonSet", "node")):
+        name = f"{RELEASE}-hcloud-csi-{component}"
+        document = objects.get((kind, PLATFORM_NAMESPACE, name))
+        if document is None:
+            raise Stop("render", f"{kind}/{name} is missing; restore the CSI workload in the Helm values")
+        workloads.append(document)
+    chart = helm_chart(checkout)
+    try:
+        run(runner, "render", [
+            "conftest", "test", "--parser", "yaml", "--no-color", "--show-builtin-errors",
+            "--policy", str(checkout / "infra/policy"),
+            "--data", str(chart / "Chart.yaml"),
+            "--data", str(chart / "values.yaml"), "-",
+        ], stdin=yaml.safe_dump_all(workloads))
+    except FileNotFoundError as error:
+        raise Stop("render", "install the Conftest version in infra/tool-versions.env "
+                   "on the upgrade machine") from error
+
+
+def verify_csi_node_rollout(runner: Runner) -> None:
+    kubectl = ["kubectl", "--namespace", PLATFORM_NAMESPACE]
+    run(runner, "verify", [*kubectl, "rollout", "status", CSI_NODE, "--timeout", VERIFY_TIMEOUT])
+    try:
+        status = json.loads(run(runner, "verify", [*kubectl, "get", CSI_NODE, "-o", "json"]).stdout)["status"]
+        # The API omits a count that is zero, so a missing count reads as zero.
+        desired, updated, ready = (int(status.get(field, 0)) for field in
+                                   ("desiredNumberScheduled", "updatedNumberScheduled", "numberReady"))
+    except (ValueError, KeyError, TypeError) as error:
+        raise Stop("verify", "CSI node rollout status is incomplete; read the DaemonSet status again") from error
+    if desired == 0:
+        raise Stop("verify", "CSI node driver has no scheduled pods; check its node selector and affinity")
+    if updated != desired or ready != desired:
+        raise Stop("verify", "CSI node driver is not ready on all scheduled nodes")
 
 
 def diff_manifests(live: str, new: str) -> list[str]:
@@ -434,6 +474,7 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
 
     print("review: rendering the release")
     new_manifest = render(runner, "render", settings, checkout, ["--no-hooks"])
+    check_csi_manifest(runner, new_manifest, checkout)
     (settings.upgrade_dir / "new.yaml").write_text(new_manifest, encoding="utf-8")
 
     print("review: diffing against the live release")
@@ -550,6 +591,8 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
     print(f"upgrade: {' '.join(upgrade_argv[:3])} ... ({rollback_mode})")
     try:
         run(runner, "upgrade", upgrade_argv)
+        print("verify: waiting for the CSI node driver rollout")
+        verify_csi_node_rollout(runner)
         print("verify: waiting for cellctl and the gateway")
         run(runner, "verify",
             ["kubectl", "--namespace", CLOUD_NAMESPACE, "wait", "--for=condition=Available",
