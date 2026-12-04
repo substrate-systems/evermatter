@@ -7,7 +7,9 @@ any of them derives its own pages with the previous overlay, so the rows of ever
 overlay touches may be behind. That commit records its revision in ``store_meta`` and returns at
 once. This job then derives each stored page again, one bounded transaction at a time, and records
 the revision that the derived rows now reflect. Status reads both revisions: the gap between them
-is the ``rebuilding`` state.
+is the ``rebuilding`` state. A save of the semantic-language registry that changes only kind or label
+heading data records nothing and starts no pass: the rows derive with the shipped language registry,
+and reads apply the vault's kinds and labels (``changes_rows``).
 
 The revisions and the pass cursor are ``store_meta`` keys, so no collection-store schema carries
 them. A batch and its cursor commit together: a kill leaves the rows behind the store and never
@@ -21,7 +23,7 @@ import functools
 import json
 import logging
 import sqlite3
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from sqlite3 import Connection
@@ -141,13 +143,13 @@ def is_overlay_source(
     return bound is None or rel in bound
 
 
-def configured_overlays(root: Path) -> frozenset[str] | None:
-    """The overlay file of every registry in every instance binding, as `instances.match_overlay`
-    selects them, or None when the bindings cannot be read."""
+def configured_overlays(root: Path, specs: Iterable[object] | None = None) -> frozenset[str] | None:
+    """The overlay file of every registry (or of each of ``specs``) in every instance binding, as
+    `instances.match_overlay` selects them, or None when the bindings cannot be read."""
     from ..governance import connector_boundary
     from ..vocabulary import instances, registry_specs
 
-    specs = registry_specs().values()
+    specs = tuple(registry_specs().values() if specs is None else specs)
     try:
         document = instances.configuration(root)
     except instances.AssignmentRequired:
@@ -165,6 +167,40 @@ def changes_overlay(root: Path, paths: Iterable[str]) -> bool:
     """Whether a change of ``paths`` changes an overlay source (`is_overlay_source`)."""
     overlays = functools.cache(lambda: configured_overlays(root))
     return any(is_overlay_source(root, rel, overlays=overlays) for rel in paths)
+
+
+def changes_rows(tx: Connection, root: Path, paths: Iterable[str], puts: Mapping[str, bytes]) -> bool:
+    """Whether the overlay sources among ``paths`` can change a derived row, so that the pass must run.
+
+    The store derives every row with the shipped semantic-language registry; reads apply the vault's
+    kinds and labels when they interpret the stored headings (`semantic_index.current_parent_index_state`,
+    `semantic_contract.enrich_page_state`). So a put of a semantic-language overlay that changes only
+    kind or label heading data (`semantic_language_registry.overlay_heading_change`) leaves every row
+    as a full pass would derive it. Any other overlay source, a delete or move of a language overlay,
+    unreadable bindings, and a language change beside the headings keep the pass. Call it inside the
+    commit's transaction before the puts land: it reads each overlay's stored bytes as the old version.
+    """
+    from .. import semantic_language_registry
+
+    overlays = functools.cache(lambda: configured_overlays(root))
+    sources = [rel for rel in dict.fromkeys(paths) if is_overlay_source(root, rel, overlays=overlays)]
+    if not sources:
+        return False
+    languages = configured_overlays(root, (semantic_language_registry.CATEGORY_SPEC,))
+    if languages is None:
+        return True
+    for rel in sources:
+        if rel not in languages or rel not in puts:
+            return True
+        row = tx.execute("SELECT body FROM store_pages WHERE path = ?", (rel,)).fetchone()
+        try:
+            before = None if row is None else bytes(row[0]).decode("utf-8")
+            after = puts[rel].decode("utf-8")
+        except UnicodeDecodeError:
+            return True
+        if semantic_language_registry.overlay_heading_change(before, after) is None:
+            return True
+    return False
 
 
 def record_overlay_change(tx: Connection, revision: int) -> None:

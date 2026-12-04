@@ -30,6 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import weakref
 from collections import deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
@@ -92,6 +93,7 @@ from .privacy_log import content_private_logging_enabled
 
 if TYPE_CHECKING:
     from .collection_store.runtime import StoreServer
+    from .vocabulary.registry import RegistrySpec
 
 _COORDINATOR_USER_AGENT = (
     "Mozilla/5.0 (compatible; Exomem-Coordinator/1.0; +https://github.com/substrate-systems/evermatter)"
@@ -9858,6 +9860,62 @@ _WORKER_WRITE_ROUTE: ContextVar[_WorkerWriteRoute | None] = ContextVar(
 )
 
 
+_HEADING_WRITE_DOORS: weakref.WeakValueDictionary[tuple[int, Path], Any] = weakref.WeakValueDictionary()
+_HEADING_WRITE_DOORS_LOCK = threading.Lock()
+
+
+@contextmanager
+def _heading_write_turn(root: Path) -> Iterator[None]:
+    """Keep one preparation per vault without parking other request workers."""
+    key = (os.getpid(), root.resolve())
+    with _HEADING_WRITE_DOORS_LOCK:
+        lock = _HEADING_WRITE_DOORS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _HEADING_WRITE_DOORS[key] = lock
+    if not lock.acquire(blocking=False):
+        raise OpError("MUTATION_BUSY", "another vocabulary save is in progress; retry this save")
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def _prepare_heading_registry(
+    root: Path, subject: RegistrySpec, arguments: Mapping[str, Any], server: StoreServer,
+) -> None:
+    """Spend a bounded allowance interpreting the store's prospective registry."""
+    from . import foreground_priority, kind_takeover, semantic_contract
+    from .collection_store import connection
+    from .vocabulary.registry import RegistryError
+
+    # Give the detached pass time to yield through load. Keep at least half the
+    # remaining intake and the connector delivery reserve for the guarded write.
+    parent_budget = request_budget.current()
+    allowance = 20.0
+    if parent_budget is not None:
+        intake = parent_budget.remaining() - request_budget.DELIVERY_RESERVE_SECONDS
+        if intake <= 0:
+            return
+        allowance = min(allowance, intake / 2)
+    checkpoint = request_budget.ReadCheckpoint(
+        request_budget.RequestBudget(seconds=allowance), bound_store_reads=True,
+    )
+    inspect = partial(kind_takeover.prospective_change, root, subject, arguments)
+    try:
+        with foreground_priority.outside_foreground(), request_budget.checking(checkpoint):
+            checkpoint()
+            change = server.read_beside(inspect, initial=None, progress=False, queue=False)
+            # The reader is released before expensive work. The canonical dependencies are
+            # checked again when the ordinary lookup selects a prepared interpretation.
+            if change is not None:
+                semantic_contract.prepare_heading_enrichment(root, change)
+    except (OpError, OSError, sqlite3.Error, RegistryError, connection.CollectionStoreError,
+            request_budget.ReadBudgetExhausted):
+        # An unavailable or exhausted read leaves the existing guarded write responsible for the outcome.
+        pass
+
+
 def _collection_store_thread(func):
     """Run a store-routed collection request on the store thread of the service serving its
     vault, in the caller's context (``collection_store.runtime.route``)."""
@@ -9888,7 +9946,7 @@ def _collection_store_thread(func):
                              and isinstance(import_request, Mapping) and import_request.get("mode") == "status")
             read_only = _invocation_reads_only(command, kwargs)
             # Keep demand visible between the routing proof and queue insertion.
-            with foreground_priority.foreground():
+            with foreground_priority.foreground(), ExitStack() as heading_turn:
                 # A title names a collection that the store may own; the request routes by the one it names.
                 entry = time.monotonic()
                 try:
@@ -9919,6 +9977,23 @@ def _collection_store_thread(func):
                             return func(command, *injected, **kwargs)
                         finally:
                             _WORKER_WRITE_ROUTE.reset(token)
+                if command.name == "schema_memory" and write and not store_runtime.worker_writes_enabled():
+                    from . import kind_takeover
+                    from .governance.principal import effective_principal
+                    from .governance.raw_protection import is_owner
+
+                    subject = kind_takeover.heading_registry_for_preparation(kwargs)
+                    if subject is not None and is_owner(effective_principal()):
+                        if routing is None:
+                            routing = store_runtime.route_with_proof(command.name, injected[0], kwargs, write=True)
+                        if routing.server is not None:
+                            root = Path(injected[0]).resolve()
+                            try:
+                                heading_turn.enter_context(_heading_write_turn(root))
+                            except OpError as error:
+                                _record_store_queue_refusal(command, kwargs, root, error, time.monotonic() - entry)
+                                raise
+                            _prepare_heading_registry(root, subject, kwargs, routing.server)
                 if write and _writes_absorb_contention():
                     routed = (
                         routing.server

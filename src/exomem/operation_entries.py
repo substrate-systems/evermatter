@@ -852,18 +852,23 @@ _REMAINING = {
 
 
 def _schema_rows():
+    from .semantic_language_registry import CATEGORY_SPEC
     from .vocabulary import registry_specs
 
     rows = []
     # The generic vocabulary operations come from the registry contract. Their subjects
     # come from registered specs, so a new registry needs no vocabulary list here.
-    for subject in registry_specs():
+    for subject, spec in registry_specs().items():
+        # A registry whose saves can take over stored headings answers the first save with a preview.
+        review = ("review",) if hasattr(spec.adapter, "takeover") else ()
+        # A restore writes the whole shared file, whatever registry selected it.
+        restore_review = ("review",) if spec.stem == CATEGORY_SPEC.stem else ()
         for action, fields, required in (
             ("inspect", ("subject", "registry_scope", "limit", "continuation"), ()),
             ("propose", ("subject", "proposal", "registry_scope"), ("proposal",)),
-            ("save", ("subject", "proposal", "expected_hash", "why", "vocabulary_ref", "vocabulary_fingerprint", "registry_scope"), ("proposal", "why")),
+            ("save", ("subject", "proposal", "expected_hash", "why", "vocabulary_ref", "vocabulary_fingerprint", "registry_scope", *review), ("proposal", "why")),
             ("history", ("subject", "registry_scope"), ()),
-            ("restore", ("subject", "version", "expected_hash", "why", "registry_scope"), ("version", "why")),
+            ("restore", ("subject", "version", "expected_hash", "why", "registry_scope", *restore_review), ("version", "why")),
         ):
             rows.append(_row(action, "change_schema" if action in {"save", "restore"} else "read_schema",
                              fields, required, kind="preview" if action == "propose" else None,
@@ -879,7 +884,9 @@ def _schema_rows():
             kind = "validate-document" if action == "validate" and subject in registry_specs() else None
             rows.append(_row(action, "read_schema", fields, ("name",) if subject == "contract" else (), kind=kind, constraints=constraints))
             if action == "infer":
-                rows.append(_row(action, "change_schema", fields, ("name",) if subject == "contract" else ("proposal",),
+                # The categories route saves kinds too, so it takes the same takeover preview.
+                rows.append(_row(action, "change_schema", (*fields, "review") if subject == "categories" else fields,
+                                 ("name",) if subject == "contract" else ("proposal",),
                                  kind="infer-and-save", constraints=(subject_constraint, _literal("save", True, implied=True)), destructive=True,
                                  verb="saved"))
     for action, fields, required in (

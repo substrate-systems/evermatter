@@ -973,6 +973,7 @@ def commit(
     before_hash: str,
     previous: str | None,
     added: tuple[str, ...] = (),
+    also_added: tuple[tuple[RegistrySpec, tuple[str, ...]], ...] = (),
     required_guards: tuple[Any, ...] = (),
 ) -> dict[str, Any]:
     """Write one overlay with its snapshot and `log.md` entry as one batch."""
@@ -988,6 +989,7 @@ def commit(
     admission = contract.capture_admission(
         root, spec, previous.encode("utf-8") if previous is not None else None,
     )
+    additions = ((spec, added), *also_added)
     try:
         history = registry_history.commit(
             root,
@@ -999,15 +1001,16 @@ def commit(
             before_hash=before_hash,
             previous=previous,
             after_hash=content_hash(rendered),
-            added={spec.name: added},
+            added={changed.name: keys for changed, keys in additions},
             private=spec.instance_id != PUBLIC_INSTANCE,
             validate_bindings=admission.recheck,
             required_guards=required_guards,
         )
     finally:
         invalidate(root, path=path)
-    if added:
-        from .. import promotions
+    from .. import promotions
 
-        promotions.record_registry(root, spec, added, rendered, version=history["version"])
+    for changed, keys in additions:
+        if keys:
+            promotions.record_registry(root, changed, keys, rendered, version=history["version"])
     return history
