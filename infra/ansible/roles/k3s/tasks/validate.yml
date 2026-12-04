@@ -20,7 +20,10 @@
          and k3s_agent_shared_profile is match('^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'))
     fail_msg: A shared profile requires a non-dedicated agent and a DNS label.
 
+# Both facts are tagged always: a run limited to a tag (cellctl_seccomp) still needs the server
+# that applies a node label.
 - name: Resolve the one K3s server in the inventory
+  tags: [always]
   ansible.builtin.set_fact:
     k3s_server_hosts: >-
       {{ groups['hosted_nodes'] | default([]) | difference(groups['k3s_agents'] | default([])) }}
@@ -145,6 +148,7 @@
 # Recorded on every node: Ansible templates delegate_to before it evaluates
 # `when`, so even skipped agent tasks on the server need these defined.
 - name: Record the one K3s server
+  tags: [always]
   ansible.builtin.set_fact:
     k3s_server_host: "{{ k3s_server_hosts[0] }}"
     k3s_server_private_ip: "{{ hostvars[k3s_server_hosts[0]]['private_node_ip'] }}"
