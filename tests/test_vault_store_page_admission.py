@@ -455,6 +455,31 @@ def test_one_batch_does_not_query_each_ordinary_page(stored, writer, monkeypatch
     assert counts[0] > 0 and counts[0] == counts[1], counts
 
 
+def test_a_restricted_graph_read_answers_alike_while_the_owner_pass_backfills_admission(stored, writer):  # noqa: F811
+    """Defect: after an upgrade, the owner pass backfills the admission rows that the governed views join, and a
+    restricted caller's graph context or inbound list fails with an SQL error in that window."""
+    from exomem import commands
+
+    restrict_external(stored, 'tags: ["secret"]')
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "ready links", puts=(
+        write.PagePut(CLAIM, PAGES[CLAIM].encode()), write.PagePut(EVIDENCE, PAGES[EVIDENCE].encode()),
+    )))
+
+    def answers():
+        with request_scope(EXTERNAL):
+            return (
+                commands.op_graph_context(stored, path=CLAIM)["edges"],
+                commands.op_list_inbound_links(stored, target=CLAIM)["inbound"],
+            )
+
+    current = answers()
+    with writer.handle.transaction() as tx:
+        tx.execute("DROP TABLE page_admission")
+        rederive._set(tx, rederive.OWNER_SCHEMA, "1")
+
+    assert current[1] and answers() == current
+
+
 def test_a_facts_only_upgrade_keeps_complete_inbound_rows_available(stored, writer, monkeypatch):  # noqa: F811
     """Backfilling a new owner must not disable ready link reads or the inbound checks of moves and deletes."""
     from test_vault_store_graph_readers import inbound

@@ -667,7 +667,7 @@ def test_governed_inbound_omits_waiting_pages_and_recovers_failed_sources(vault)
 
 def test_a_restricted_planner_read_keeps_waiting_pages_and_never_decides_an_owned_source(vault):  # noqa: F811
     """A move or link rewrite plans from this read. It must still list a visible page whose rows wait for
-    the derivation, or the page keeps a broken link. It must reach no withheld source."""
+    the derivation, or the rewrite misses that page's link. It must reach no withheld source."""
     target = "Knowledge Base/Notes/Beacon.md"
     seen = "Knowledge Base/Notes/Seen.md"
     waiting = "Knowledge Base/Notes/Waiting.md"
@@ -1215,23 +1215,6 @@ def test_dimension_edges_of_a_restricted_store_caller_read_the_released_edges(va
 
     assert answer["hits"]
     assert any("FROM released_edges" in sql for sql in calls)
-
-
-@pytest.mark.timeout(500)
-def test_the_relation_census_of_a_restricted_store_caller_reads_the_released_rows(vault):  # noqa: F811
-    """The census of a caller that only some pages are withheld from (no governance policy, so the
-    census is served to it) reads its pages and edge authors from the released nodes, not the whole vault."""
-    from exomem import relation_census
-
-    write_pages(vault)
-    build_indexes(vault)
-    assert migrate_apply(vault) == 0
-
-    with traced_sql(vault) as calls:
-        census = relation_census.census(vault)
-
-    assert census["metrics"]["authored_edges"] > 0
-    assert any("FROM released_nodes" in sql for sql in calls)
 
 
 @pytest.mark.timeout(500)

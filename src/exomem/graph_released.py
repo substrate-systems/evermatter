@@ -109,6 +109,9 @@ def governed_reads(vault_root: Path, *, purpose: str | None = None) -> Iterator[
         if governed:
             scope.enter_context(store_read.request_snapshot(root))
             snapshot = scope.enter_context(store_read.snapshot(root))
-            conn = scope.enter_context(snapshot.governed(principal=effective_principal(), purpose=purpose))
-            governed = governed_views.decides_by_page(conn)
+            # Binding builds the admitted view, which reads the admission rows, so their state is checked first.
+            governed = not governed_views.admission_rows_behind(snapshot.connection)
+            if governed:
+                conn = scope.enter_context(snapshot.governed(principal=effective_principal(), purpose=purpose))
+                governed = governed_views.decides_by_page(conn)
         yield governed

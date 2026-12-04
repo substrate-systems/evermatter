@@ -2962,7 +2962,7 @@ def test_owner_session_closure_rechecks_raw_admission_before_ranking(tmp_path: P
 
     from test_authorization_session_lifecycle import NOW, _custody, _file_connection
 
-    from exomem import freshness, lexstore, relation_census
+    from exomem import freshness, lexstore, relation_census, viewer_map
     from exomem.governance import authorization_session_lifecycle as lifecycle
     from exomem.governance import raw_protection
 
@@ -3003,6 +3003,7 @@ def test_owner_session_closure_rechecks_raw_admission_before_ranking(tmp_path: P
         valid_session = commands.op_ask_memory(root, **args)
         valid_audit = commands.op_review_memory(root, mode="audit", detail="full")
         valid_census = relation_census.census(root)
+        valid_map = viewer_map.op_viewer_map(root)
         assert egress.redact_withheld_references(root, reference, purpose="recall") == reference
     assert valid_audit.get("available") is not False
     assert isinstance(valid_census["graph_generation"], int)
@@ -3019,10 +3020,12 @@ def test_owner_session_closure_rechecks_raw_admission_before_ranking(tmp_path: P
                 assert [hit["path"] for hit in result["hits"]] == [f"{NOTES}/alpha.md"]
             audit = commands.op_review_memory(root, mode="audit", detail="full")
             census = relation_census.census(root)
+            mapped = viewer_map.op_viewer_map(root)
             assert "__exomem_raw_v1__" not in egress.redact_withheld_references(root, reference, purpose="recall")
         assert audit["available"] is False
         assert census["graph_generation"] is None
         assert census["cohort"]["eligible_pages"] == valid_census["cohort"]["eligible_pages"] - 1
+        assert mapped["counts"]["observed_nodes"] == valid_map["counts"]["observed_nodes"] - 1, mapped
     connection.close()
 
 

@@ -18104,7 +18104,7 @@ class GraphView:
         return frozenset(replaced)
 
     def node_row(self, row: tuple[Any, ...]) -> dict[str, Any] | None:
-        """Serve one row selected as `NODE_SELECT`."""
+        """Serve one row selected as `node_select`."""
         return self.serve(_node_row_to_dict(row))
 
     def register_relation_functions(self) -> None:

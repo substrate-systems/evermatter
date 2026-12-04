@@ -119,6 +119,17 @@ def op_viewer_map(
         return _viewer_map(vault_root, max_nodes, max_edges, purpose, started)
 
 
+def _decides_by_page(vault_root: Path, purpose: str | None) -> bool:
+    """Whether the request's caller reads the map through its released views (`governed_views.decides_by_page`)."""
+    from .vault_store import governed_views
+
+    with store_read.snapshot(vault_root) as snapshot:
+        if governed_views.admission_rows_behind(snapshot.connection):
+            return False
+        with snapshot.governed(principal=effective_principal(), purpose=purpose) as governed:
+            return governed_views.decides_by_page(governed)
+
+
 def _viewer_map(
     vault_root: Path, max_nodes: int, max_edges: int, purpose: str | None, started: float,
 ) -> ViewerMap | ToolFailureEnvelope:
@@ -222,8 +233,12 @@ def _viewer_map(
         owned_paths: set[str] = set()
         inspected_pages = 0
         after = ""
-        store_nodes = getattr(conn, "governed_slot", None) is not None
-        node_source = trusted_views.source(conn, "graph_nodes") if store_nodes else "graph_nodes"
+        store_conn = getattr(conn, "governed_slot", None) is not None
+        node_source = trusted_views.source(conn, "graph_nodes") if store_conn else "graph_nodes"
+        edge_table = trusted_views.source(conn, "graph_edges") if store_conn else "graph_edges"
+        # The released views serve the map only where the caller's view decides each page; otherwise the map reads
+        # the trusted sources and `view.allowed` decides each page, as in file mode.
+        store_nodes = store_conn and _decides_by_page(vault_root, purpose)
         while not expired("inspection_pages"):
             if store_nodes:
                 with store_read.snapshot(vault_root) as snapshot, snapshot.governed(
@@ -250,7 +265,7 @@ def _viewer_map(
                     view.admit(path for path in unowned_paths if not owned_as_pages[path])
             else:
                 rows = conn.execute(
-                    "SELECT node_key, path, 0 FROM graph_nodes WHERE kind = 'file' "
+                    f"SELECT node_key, path, 0 FROM {node_source} WHERE kind = 'file' "
                     "AND node_key > ? ORDER BY node_key LIMIT ?", (after, _BATCH),
                 ).fetchall()
             if not rows:
@@ -398,7 +413,7 @@ def _viewer_map(
                     rows = store_edge_rows(edge_after, endpoints=endpoints, authors=admitted_authors)
                 else:
                     rows = conn.execute(
-                        f"SELECT source_path, rowid, {graph.edge_columns('')} FROM graph_edges "
+                        f"SELECT source_path, rowid, {graph.edge_columns('')} FROM {edge_table} "
                         "WHERE source_path IN (SELECT value FROM json_each(?)) "
                         "AND (source_path, rowid) > (?, ?) ORDER BY source_path, rowid LIMIT ?",
                         (admitted_authors, *edge_after, _BATCH),
@@ -502,9 +517,9 @@ def _viewer_map(
                     )
                 else:
                     rows = conn.execute(
-                        f"SELECT e.source_path, e.rowid, {graph.EDGE_COLUMNS} FROM graph_edges e "
-                        "JOIN graph_nodes s ON s.node_key = e.src_key "
-                        "JOIN graph_nodes d ON d.node_key = e.dst_key "
+                        f"SELECT e.source_path, e.rowid, {graph.EDGE_COLUMNS} FROM {edge_table} e "
+                        f"JOIN {node_source} s ON s.node_key = e.src_key "
+                        f"JOIN {node_source} d ON d.node_key = e.dst_key "
                         "WHERE s.path IN (SELECT value FROM json_each(?)) "
                         "AND d.path IN (SELECT value FROM json_each(?)) "
                         "AND e.source_path IN (SELECT value FROM json_each(?)) "

@@ -277,14 +277,25 @@ def bound(conn: sqlite3.Connection) -> Admitted | None:
     return None if slot is None else slot.admitted
 
 
+def admission_rows_behind(conn: sqlite3.Connection) -> bool:
+    """Whether the owner pass has yet to write the scope-set and admission rows that the views and the admitted view's
+    build read: it backfills them after an upgrade, and until then no governed statement can run."""
+    from . import rederive
+
+    return rederive.owner_schema_behind(conn, required_version=rederive.SCOPE_SETS_OWNER_VERSION)
+
+
 def decides_by_page(conn: sqlite3.Connection) -> bool:
     """Whether `conn`'s bound view decides its pages one by one, built if it was not.
 
-    A view that withholds every page at once (a caller that it cannot decide, tombstones that it cannot read, scope
-    sets that are not current) gives a governed reader no page-by-page answer, so that reader keeps its own filter.
+    A view that withholds every page at once (a caller that it cannot decide, tombstones or a connector boundary that
+    it cannot read) gives a governed reader no page-by-page answer, so that reader keeps its own filter. So does a
+    store whose admission rows are behind (`admission_rows_behind`).
     """
     from ..governance.egress import DISCLOSURE_MIN
 
+    if admission_rows_behind(conn):
+        return False
     return ready(conn).governed_slot.admitted.fill() != DISCLOSURE_MIN  # type: ignore[attr-defined]
 
 
