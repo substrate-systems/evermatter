@@ -163,6 +163,23 @@ def test_broker_refuses_altered_authority_before_fetch(broker_authority, changed
     assert not app.active_cells
 
 
+def test_broker_accepts_both_gateway_keys_during_rotation(broker_authority):
+    from exomem.artifact_broker import ArtifactBroker
+
+    _, current, claims, body = broker_authority
+    upcoming = Ed25519PrivateKey.generate()
+    current_pem, next_pem = [
+        key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+        for key in (current, upcoming)
+    ]
+    app = ArtifactBroker(current_pem, next_pem)
+    now = int(time.time() * 1000)
+    for key in (current, upcoming):
+        granted = {**claims, "jti": str(uuid.uuid4()), "issued_ms": now, "exp": now // 1000 + 60}
+        assert app.claim(jwt.encode(granted, key, algorithm="EdDSA"), body) is not None
+        app.release(body["cell"])
+
+
 def test_broker_consumes_attempts_and_shares_budget_without_live_nonce_eviction(broker_authority):
     """Catch failed-attempt replay, per-file aggregate reset, or slot/cache overflow."""
     app, key, claims, body = broker_authority

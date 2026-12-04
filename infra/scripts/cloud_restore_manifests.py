@@ -60,8 +60,8 @@ from cellctl.manifests import (  # noqa: E402
     SNAPSHOT_ID_RE,
     CellManifestSpec,
     _container_security_context,
-    _pod_security_context,
-    backup_store,
+    _pod_security_fields,
+    backup_job_store,
     is_restic_verification_pod_spec,
     namespace_name,
     render_cell_manifests,
@@ -94,7 +94,7 @@ WORKLOAD_COMMAND_SECONDS = 12
 @dataclass(frozen=True)
 class PlatformSettings:
     """What the live cellctl Deployment hands its own backup and restore Jobs. The field names
-    are cellctl's own, so cellctl's `backup_store` picks a cell's store from them."""
+    are cellctl's own, so cellctl's `backup_job_store` picks a cell's store from them."""
 
     object_storage_bucket: str
     object_storage_endpoint: str
@@ -215,7 +215,7 @@ def scratch_documents(
                          "labels": {"exomem.io/scratch-of": cell_id}},
             "data": object_store_key["data"],
         })
-    job = render_restore_job(spec, **backup_store(settings, stored_key=bool(spec.b2_key_id)), snapshot_id=snapshot)
+    job = render_restore_job(spec, **backup_job_store(settings, stored_key=bool(spec.b2_key_id)), snapshot_id=snapshot)
     job["metadata"]["namespace"] = scratch
     return [*documents, job]
 
@@ -233,7 +233,7 @@ def in_place_job(
         cell_id=cell_id, image=image, replicas=0, read_only=False, placement=placement,
         hold_kind="restore", hold_started_at=started_at, b2_key_id=stored_key_id,
     )
-    return render_restore_job(spec, **backup_store(settings, stored_key=bool(stored_key_id)), snapshot_id=snapshot)
+    return render_restore_job(spec, **backup_job_store(settings, stored_key=bool(stored_key_id)), snapshot_id=snapshot)
 
 
 def helper_pod(*, cell_id: str, statefulset: dict, name: str, scratch: str | None = None) -> dict:
@@ -263,11 +263,10 @@ def helper_pod(*, cell_id: str, statefulset: dict, name: str, scratch: str | Non
         "spec": {
             **({} if read_only else placement),
             "restartPolicy": "Never",
-            "automountServiceAccountToken": False,
+            **_pod_security_fields(),
             # The helper keeps no state; its python3 runs as PID 1 and ignores
             # SIGTERM, so the default 30 s grace would add to every delete.
             "terminationGracePeriodSeconds": 1,
-            "securityContext": _pod_security_context(),
             "containers": [
                 {
                     "name": "helper",

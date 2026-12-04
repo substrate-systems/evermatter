@@ -11,6 +11,8 @@ on:
       - "infra/ansible/roles/k3s/files/audit-policy.yaml"
       - "src/exomem/cloud_import*.py"
       - "src/exomem/cloud_export*.py"
+      - "src/exomem/cell_backup.py"
+      - "src/exomem/cloud_grant.py"
       - "Dockerfile"
       - "pyproject.toml"
       - "uv.lock"
@@ -28,6 +30,8 @@ on:
       - "infra/ansible/roles/k3s/files/audit-policy.yaml"
       - "src/exomem/cloud_import*.py"
       - "src/exomem/cloud_export*.py"
+      - "src/exomem/cell_backup.py"
+      - "src/exomem/cloud_grant.py"
       - "Dockerfile"
       - "pyproject.toml"
       - "uv.lock"
@@ -175,7 +179,7 @@ jobs:
           # is left out because release bumps touch it; chart tests pin the
           # invariants it carries. Git quotes a path with special or
           # non-ASCII characters, hence the optional leading quote.
-          LIVE_K3S_PATTERN: '^"?(infra/helm/platform/(templates/|values\.schema\.json$|values\.validation\.yaml$|Chart\.(yaml|lock)$)|infra/cellctl/src/cellctl/manifests\.py$|infra/cellctl/src/cellctl/k8s_client\.py$|infra/key-custodian/src/keycustodian/cells\.py$|infra/ansible/roles/k3s/files/audit-policy\.yaml$|infra/cellctl/tests/test_k3s_integration\.py$|infra/cellctl/tests/test_export_storage\.py$|infra/cellctl/src/cellctl/exports\.py$|infra/cellctl/src/cellctl/export_layout\.py$|src/exomem/cloud_(import[^/]*|export[^/]*)\.py$|Dockerfile$|pyproject\.toml$|uv\.lock$|\.github/workflows/cloud-cellctl\.yml$|\.github/actions/free-runner-disk/)'
+          LIVE_K3S_PATTERN: '^"?(infra/helm/platform/(templates/|values\.schema\.json$|values\.validation\.yaml$|Chart\.(yaml|lock)$)|infra/cellctl/src/cellctl/manifests\.py$|infra/cellctl/src/cellctl/k8s_client\.py$|infra/key-custodian/src/keycustodian/cells\.py$|infra/ansible/roles/k3s/files/audit-policy\.yaml$|infra/cellctl/tests/test_k3s_integration\.py$|infra/cellctl/tests/test_export_storage\.py$|infra/cellctl/src/cellctl/exports\.py$|infra/cellctl/src/cellctl/export_layout\.py$|src/exomem/cloud_(import[^/]*|export[^/]*|grant)\.py$|src/exomem/cell_backup\.py$|Dockerfile$|pyproject\.toml$|uv\.lock$|\.github/workflows/cloud-cellctl\.yml$|\.github/actions/free-runner-disk/)'
         run: |
           case "$EVENT" in
             # Reusable workflows retain the full-CI caller's scheduled event.
@@ -317,12 +321,14 @@ jobs:
           SUITE_SHARD: ${{ matrix.shard }}
           SUITE_SHARDS: ${{ matrix.shards }}
           # These fixed test identities partition the existing suite, including all their parameters.
-          # Both run the product's own commands from the source-built image, so both belong to the
-          # protected-import group; the platform group runs every other case.
-          IMPORT_TEST: test_protected_import_waits_for_real_cleanup_pod_gc
-          EXPORT_TEST: test_owner_export_packs_the_real_volume_and_serves_one_verified_archive
+          # These tests run the product's own commands from the source-built image and belong to the
+          # protected-import group. The platform group runs every other case.
+          PROTECTED_IMPORT_SELECTION: >-
+            test_protected_import_waits_for_real_cleanup_pod_gc or
+            test_owner_export_packs_the_real_volume_and_serves_one_verified_archive or
+            test_source_cell_subcommands_back_up_prune_and_restore
         run: |
-          selection="$IMPORT_TEST or $EXPORT_TEST"
+          selection="$PROTECTED_IMPORT_SELECTION"
           if test "$SUITE_GROUP" = platform; then
             selection="not ($selection)"
           fi

@@ -151,6 +151,7 @@ def warm_retrieval_catalog(vault_root: Path) -> bool:
         lexstore.request_lag_repair(vault_root)
         log.info("managed retrieval catalog delegated to background repair")
         if os.environ.get("EXOMEM_EAGER_BOOT"):
+            lexstore.retry_pending_repair(vault_root.resolve())
             if not lexstore.await_repairs_idle(vault_root):
                 raise RuntimeError("managed retrieval catalog repair timed out")
             if not _prove_and_admit():

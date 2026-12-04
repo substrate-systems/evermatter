@@ -85,6 +85,12 @@ RELATION_BEHAVIOURS = frozenset(
 )
 
 
+#: The one behaviour an extension does not inherit. `fallback` says a core relation is the weakest
+#: for its pages, and an extension names a more specific meaning than its parent, so it ranks and
+#: commits like any specific relation.
+NOT_INHERITED_BEHAVIOUR = "fallback"
+
+
 def has_behaviour(behaviours: Container[str], behaviour: str) -> bool:
     """Whether `behaviours`, what one relation does, holds `behaviour`.
 
@@ -110,6 +116,9 @@ FRONTMATTER_DIRECTIONS = frozenset(  # nosemgrep: ep-word-set -- closed set of t
 CORE_PREFIX = "core."
 #: Fields a vault extension may set. `generic` is deliberately absent: only the
 #: shipped core pack marks the generic relation, so an extension cannot claim it.
+# Existing overlays could carry an ignored `behaviours` field. Only a declaration in the new
+# storage field has meaning, so an upgrade cannot change the effects of those existing edges.
+_STORED_BEHAVIOURS = "declared_behaviours"
 _DEFINITION_FIELDS = {
     "description",
     "parent",
@@ -126,7 +135,9 @@ _DEFINITION_FIELDS = {
     "presentation_role",
     "label",
     "endpoints",
+    _STORED_BEHAVIOURS,
 }
+_DELTA_FIELDS = (_DEFINITION_FIELDS - {_STORED_BEHAVIOURS}) | {"behaviours"}
 #: Fields a shipped core relation may carry. This closed set is the pack's own schema
 #: (field names, not vocabulary); a pack with another field is a build defect.
 _CORE_FIELDS = frozenset(
@@ -135,8 +146,8 @@ _CORE_FIELDS = frozenset(
         "endpoints", "behaviours", "frontmatter_fields", "teach",
     }
 )
-#: Core-only fields. An extension inherits their meaning through its parent and cannot set them.
-_CORE_ONLY_FIELDS = ("behaviours", "frontmatter_fields")
+#: Frontmatter bindings interpret page fields across a vault, so only the shipped pack binds them.
+_CORE_ONLY_FIELDS = ("frontmatter_fields",)
 
 
 class FrontmatterBinding(NamedTuple):
@@ -173,8 +184,8 @@ class RelationDefinition:
     # The pages this relation joins, as declared. An extension without a declaration takes its
     # parent's (see `RelationRegistry.endpoints_of`); a relation with neither is undeclared.
     endpoints: relation_endpoints.Endpoints | None = None
-    # What code does with this edge, from `RELATION_BEHAVIOURS`. Only a core entry sets it; an
-    # extension reads its parent's through `RelationRegistry.behaviours_of`.
+    # What this relation declares, from `RELATION_BEHAVIOURS`.
+    # Use `RelationRegistry.behaviours_of` to include inherited behaviours.
     behaviours: frozenset[str] = frozenset()
     # Page frontmatter fields that state this relation, as (field, direction) pairs. Core only.
     frontmatter_fields: tuple[tuple[str, str], ...] = ()
@@ -203,6 +214,8 @@ class RelationDefinition:
             out["generic"] = True
         if self.endpoints is not None:
             out["endpoints"] = self.endpoints.as_dict()
+        if self.behaviours and not self.core:
+            out["behaviours"] = sorted(self.behaviours)
         for key, collection_value in (
             ("aliases", self.aliases),
             ("source_kinds", self.source_kinds),
@@ -302,22 +315,35 @@ class RelationRegistry:
         definition = self.definition(key)
         return definition is not None and definition.generic
 
+    def is_bare(self, key: str) -> bool:
+        """True for a relation that says only that two pages are connected: the generic relation
+        or the plain link. A candidate that carries one names no relation to write."""
+        return self.is_generic(key) or self.has(key, "plain_link")
+
     def is_specific(self, key: str) -> bool:
-        """True for a registered relation that is not the generic one."""
-        definition = self.definition(key)
-        return definition is not None and not definition.generic
+        """True for a registered relation that says how two pages relate: not bare."""
+        return self.definition(key) is not None and not self.is_bare(key)
 
     def behaviours_of(self, key: str) -> frozenset[str]:
-        """What code does with edges of `key`: a core key's own behaviours, an extension's
-        parent's. Never read through a saved family, so a grandfathered extension whose family
-        differs from its parent's still follows the parent. An unregistered key has none."""
+        """Read an edge's declared and inherited behaviours from its relation definition.
+
+        A vault relation retired without replacement keeps only the behaviours it inherits.
+        Inheritance comes from the parent and excludes `fallback`.
+        """
         definition = self.definition(key)
         if definition is None:
             return frozenset()
         if definition.core:
             return definition.behaviours
-        parent = self.core.get(definition.parent or "")
-        return parent.behaviours if parent is not None else frozenset()
+        inherited = self.inherited_behaviours(definition.parent)
+        if definition.status == "deprecated" and definition.replaced_by is None:
+            return inherited
+        return inherited | definition.behaviours
+
+    def inherited_behaviours(self, parent_key: str | None) -> frozenset[str]:
+        """Behaviours an extension takes from its shipped parent."""
+        parent = self.core.get(parent_key or "")
+        return parent.behaviours - {NOT_INHERITED_BEHAVIOUR} if parent is not None else frozenset()
 
     def has(self, key: str, behaviour: str) -> bool:
         """Whether edges of `key` have `behaviour`. A name outside `RELATION_BEHAVIOURS` is a
@@ -561,17 +587,20 @@ def _core_from_pack(text: str) -> RelationRegistry:
     return RelationRegistry(version, "none", definitions)
 
 
-def _pack_behaviours(key: str, raw: Any) -> frozenset[str]:
-    """The behaviours a core entry declares; one outside `RELATION_BEHAVIOURS` fails the build."""
+def _declared_behaviours(raw: Any) -> frozenset[str]:
     if not isinstance(raw, list) or any(not isinstance(item, str) for item in raw):
-        raise RuntimeError(f"shipped relations pack: {key!r} behaviours: must be a list of strings")
+        raise ValueError("must be a list of strings")
     undeclared = sorted(set(raw) - RELATION_BEHAVIOURS)
     if undeclared:
-        raise RuntimeError(
-            f"shipped relations pack: {key!r} behaviours: {undeclared} are not declared; "
-            f"use {sorted(RELATION_BEHAVIOURS)}"
-        )
+        raise ValueError(f"{undeclared} are not declared; use {sorted(RELATION_BEHAVIOURS)}")
     return frozenset(raw)
+
+
+def _pack_behaviours(key: str, raw: Any) -> frozenset[str]:
+    try:
+        return _declared_behaviours(raw)
+    except ValueError as error:
+        raise RuntimeError(f"shipped relations pack: {key!r} behaviours: {error}") from error
 
 
 def _pack_frontmatter_fields(key: str, raw: Any) -> tuple[tuple[str, str], ...]:
@@ -595,7 +624,7 @@ def generic_relation_key() -> str:
 
 
 def link_relation_key() -> str:
-    """The core pack's plain link, the relation a writer keeps when no specific one fits."""
+    """The core pack's plain link: an edge that says two pages are connected and not how."""
     return core_registry().link_key
 
 
@@ -840,6 +869,7 @@ def propose_extension(
     projects: Iterable[str] | None = None,
     page_types: Iterable[str] | None = None,
     endpoints: Mapping[str, Any] | None = None,
+    behaviours: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """Build a read-only, reviewed extension delta without inferring meaning."""
     label = normalize_relation(requested_label)
@@ -885,6 +915,7 @@ def propose_extension(
         ("origins", origins),
         ("source_kinds", source_kinds),
         ("target_kinds", target_kinds),
+        ("behaviours", behaviours),
     ):
         if supplied is not None:
             value[field_name] = supplied if field_name == "inverse" else list(supplied)
@@ -898,16 +929,8 @@ def propose_extension(
     if scope:
         value["scope"] = scope
 
-    candidate = {
-        "schema_version": EXTENSION_SCHEMA_VERSION,
-        "extensions": {
-            **{
-                existing_key: _definition_document(existing)
-                for existing_key, existing in registry.extensions.items()
-            },
-            key: value,
-        },
-    }
+    candidate = relation_registry_proposal(registry)
+    candidate["extensions"][key] = _extension_document_row(value)
     if not missing:
         findings.extend(
             finding
@@ -927,36 +950,55 @@ def propose_extension(
     }
 
 
-def _definition_document(definition: RelationDefinition) -> dict[str, Any]:
-    value: dict[str, Any] = {
-        "parent": definition.parent,
-        "description": definition.description,
-        "family": definition.family,
-        "direction": definition.direction,
-        "origins": sorted(definition.origins),
-        "aliases": list(definition.aliases),
-        "source_kinds": sorted(definition.source_kinds),
-        "target_kinds": sorted(definition.target_kinds),
-        "status": definition.status,
+def relation_registry_proposal(registry: RelationRegistry) -> dict[str, Any]:
+    """Read the typed vault extensions back in the overlay grammar."""
+    extensions: dict[str, Any] = {}
+    for key, item in registry.extensions.items():
+        value: dict[str, Any] = {
+            "parent": item.parent,
+            "description": item.description,
+        }
+        if item.family and item.parent and item.family != registry.core[item.parent].family:
+            value["family"] = item.family
+        for name, candidate in (
+            ("inverse", item.inverse),
+            ("origins", sorted(item.origins)),
+            ("aliases", list(item.aliases)),
+            ("source_kinds", sorted(item.source_kinds)),
+            ("target_kinds", sorted(item.target_kinds)),
+            (_STORED_BEHAVIOURS, sorted(item.behaviours)),
+            ("status", item.status),
+            ("replaced_by", item.replaced_by),
+        ):
+            if candidate not in (None, [], "active", "directed", ["semantic_relation"]):
+                value[name] = candidate
+        # Direction is meaning-bearing. Omitting the format default is unsafe
+        # when a directed extension refines a symmetric parent relation: loading
+        # the emitted proposal would silently inherit the parent's direction.
+        value["direction"] = item.direction
+        if item.presentation_role is not None:
+            value["presentation_role"] = item.presentation_role
+        if item.label is not None:
+            value["label"] = item.label
+        if item.endpoints is not None:
+            value["endpoints"] = item.endpoints.as_dict()
+        scope = {}
+        if item.projects:
+            scope["projects"] = sorted(item.projects)
+        if item.page_types:
+            scope["page_types"] = sorted(item.page_types)
+        if scope:
+            value["scope"] = scope
+        extensions[key] = value
+    return {"schema_version": EXTENSION_SCHEMA_VERSION, "extensions": extensions}
+
+
+def _extension_document_row(fields: Mapping[str, Any]) -> dict[str, Any]:
+    """Translate the governed write's attributes to the overlay's fields."""
+    return {
+        _STORED_BEHAVIOURS if name == "behaviours" else name: value
+        for name, value in fields.items()
     }
-    if definition.inverse is not None:
-        value["inverse"] = definition.inverse
-    if definition.replaced_by is not None:
-        value["replaced_by"] = definition.replaced_by
-    if definition.presentation_role is not None:
-        value["presentation_role"] = definition.presentation_role
-    if definition.label is not None:
-        value["label"] = definition.label
-    if definition.endpoints is not None:
-        value["endpoints"] = definition.endpoints.as_dict()
-    scope: dict[str, list[str]] = {}
-    if definition.projects:
-        scope["projects"] = sorted(definition.projects)
-    if definition.page_types:
-        scope["page_types"] = sorted(definition.page_types)
-    if scope:
-        value["scope"] = scope
-    return value
 
 
 def merge_extension_delta(current: dict[str, Any], delta: dict[str, Any]) -> dict[str, Any]:
@@ -973,12 +1015,13 @@ def merge_extension_delta(current: dict[str, Any], delta: dict[str, Any]) -> dic
     for key, patch in upserts.items():
         if not isinstance(patch, dict):
             raise ValueError("INVALID_RELATION_DELTA: extension patch must be an object")
-        unknown = sorted(set(patch) - _DEFINITION_FIELDS)
+        unknown = sorted(set(patch) - _DELTA_FIELDS)
         if unknown:
             raise ValueError(
                 f"INVALID_RELATION_DELTA: extension {key!r} patch has unknown fields {unknown}"
                 + (f"; {_core_only_detail()}" if set(unknown) & set(_CORE_ONLY_FIELDS) else "")
             )
+        patch = _extension_document_row(patch)
         old = extensions.get(key)
         if old is None:
             extensions[key] = deepcopy(patch)
@@ -1010,6 +1053,12 @@ def merge_extension_delta(current: dict[str, Any], delta: dict[str, Any]) -> dic
     blocking = vocabulary_registry.new_findings(before.findings, registry.findings)
     if blocking:
         raise ValueError(f"INVALID_RELATION_REGISTRY: {blocking!r}")
+    # Only a revert deprecates a root relation with no replacement; this route keeps one.
+    vocabulary_registry.validate_replacements(
+        SPEC,
+        SPEC.adapter.entries(registry),
+        unreplaced=vocabulary_registry.unreplaced(SPEC.adapter.entries(before)),
+    )
     return result
 
 
@@ -1028,6 +1077,7 @@ def _merge_existing_extension(old: dict[str, Any], patch: dict[str, Any]) -> Non
         "target_kinds",
         "scope",
         "endpoints",
+        _STORED_BEHAVIOURS,
     }
     for field_name in immutable:
         if field_name in patch and patch[field_name] != old.get(field_name):
@@ -1075,6 +1125,7 @@ def _semantic_continuity_findings(
         "source_kinds",
         "target_kinds",
         "endpoints",
+        "behaviours",
         "projects",
         "page_types",
     )
@@ -1161,6 +1212,12 @@ def save_registry(
     )
     if blocking:
         raise ValueError(f"INVALID_RELATION_REGISTRY: {blocking!r}")
+    # Only a revert deprecates a root relation with no replacement; this route keeps one.
+    vocabulary_registry.validate_replacements(
+        SPEC,
+        SPEC.adapter.entries(registry),
+        unreplaced=vocabulary_registry.unreplaced(inspected.entries),
+    )
     proposed_keys = set(registry.extensions) | set(registry.aliases)
     removed = sorted(set(observed_keys) - proposed_keys - set(registry.core))
     if removed:
@@ -1431,6 +1488,14 @@ def _parse_extension_data(
                         severity="warning" if key in grandfathered else "error",
                     )
                 )
+        behaviours: frozenset[str] = frozenset()
+        try:
+            behaviours = _declared_behaviours(value.get(_STORED_BEHAVIOURS, []))
+        except ValueError as error:
+            findings.append(_finding(
+                "invalid_behaviours", f"{span}.{_STORED_BEHAVIOURS}", str(error),
+                relation=key, severity=unknown_severity,
+            ))
         definition = RelationDefinition(
             key=key,
             description=description,
@@ -1486,6 +1551,7 @@ def _parse_extension_data(
             presentation_role=presentation_role,
             label=label,
             endpoints=endpoints,
+            behaviours=behaviours,
         )
         extensions[key] = definition
     canonical = set(core.core) | set(extensions)
@@ -1552,7 +1618,11 @@ def _parse_extension_data(
                     relation=key,
                 )
             )
-        if definition.status == "deprecated" and not definition.replaced_by:
+        if (
+            definition.status == "deprecated"
+            and not definition.replaced_by
+            and not _is_root(definition.parent)
+        ):
             findings.append(
                 _finding(
                     "missing_replacement",
@@ -1627,9 +1697,8 @@ def _parse_extension_data(
 def _core_only_detail() -> str:
     """What to change when an extension sets a field only the shipped core pack sets."""
     return (
-        f"only the shipped core pack sets {' and '.join(_CORE_ONLY_FIELDS)}; an extension takes "
-        "its parent's behaviours and binds no frontmatter field; remove the field from the "
-        "extension"
+        "only the shipped core pack binds frontmatter fields; "
+        "remove the field from the extension"
     )
 
 
@@ -1772,8 +1841,18 @@ def _replacement_closure(
 #: Generic attributes a relation entry carries, in overlay field order.
 _MEANING_ATTRIBUTES = (
     "family", "direction", "inverse", "origins", "source_kinds", "target_kinds", "endpoints",
+    "behaviours",
 )
 _ATTRIBUTE_FIELDS = (*_MEANING_ATTRIBUTES, "presentation_role")
+
+
+def _is_root(parent: str | None) -> bool:
+    """True for a relation with no specific parent: none, or the generic relation.
+
+    A revert deprecates such a relation with no replacement, because naming the generic
+    relation would turn its typed edges into plain links; its edges stay readable as they are.
+    """
+    return not parent or core_registry().is_generic(parent)
 
 
 class _Adapter:
@@ -1808,7 +1887,6 @@ class _Adapter:
                     attributes[name] = sorted(getattr(definition, name))
             if definition.endpoints is not None:
                 attributes["endpoints"] = definition.endpoints.as_dict()
-            # Read-only like `generic`: only the shipped pack sets them, so no delta can.
             if definition.behaviours:
                 attributes["behaviours"] = sorted(definition.behaviours)
             if definition.frontmatter_fields:
@@ -1900,7 +1978,7 @@ class _Adapter:
         row["status"] = entry.status
         if entry.replaced_by:
             row["replaced_by"] = entry.replaced_by
-        extensions[key] = row
+        extensions[key] = _extension_document_row(row)
 
     def remove(self, document: dict[str, Any], key: str) -> None:
         document["extensions"].pop(key, None)
@@ -1954,6 +2032,8 @@ SPEC = vocabulary_registry.RegistrySpec(
         }
     ),
     replacement_required=True,
+    root_revert=lambda entry: _is_root(entry.parent),
+    revert_replacement=lambda entry: None if _is_root(entry.parent) else entry.parent,
     family="relation-type/v1",
     cap=512,
     usage=_usage,

@@ -242,7 +242,10 @@ _UNLINKED = Field(
 )
 _PREVIEW = Field(default=None)
 _DETAIL = Field(default=None)
-_REVIEW = Field(default=None, description="Writing a profile page needs a preview first: pass its review value.")
+_REVIEW = Field(
+    default=None,
+    description="A profile page or a weak relation needs a preview first: pass its review value.",
+)
 _SENSITIVITY = Field(
     default=None,
     description="Sensitivity classes you judge this holds, such as identity or health.",
@@ -1354,9 +1357,9 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           claims=(("episode_memory", "record"),),
           captures=True),
     _tool("upload_files", "Upload files",
-          "Keep attached files, or get a way to send a file too large to attach. With `files`, evidence "
-          "with scope and category is saved as save_evidence saves it; other files go to save_source or "
-          "save_evidence. Without `files`, follow the reply's next step.",
+          "For a Source or Evidence file on disk, give `expected_sha256`, `size_bytes`, and `filename`. "
+          "Follow the reply to send it. Attached evidence with scope and category saves on arrival. "
+          "Use save_source or save_evidence for other attachments.",
           UploadFiles, "write", _upload_files,
           [Route("transfer_artifact", when={"operation": "upload"}, inverse={"response_detail": "detail"}),
            Route("preserve_artifacts", inverse={"response_detail": "detail"})],

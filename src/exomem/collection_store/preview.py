@@ -462,7 +462,7 @@ def _request(server, decisions, work):
     The decisions read the store's last commit beside the store thread (``StoreServer.read_beside``),
     so a write or view pass that holds the thread does not make them wait out the mutation timeout.
     The snapshot writer refuses every write, and the work reads no import progress. Where this
-    process holds no admitted writer, the request queues on the store thread as before.
+    process holds no admitted writer, an empty admission unit on the store thread opens one first.
     """
     from ..cli_ops import OpError
 
@@ -669,8 +669,16 @@ def released_summary(vault_root, path, principal, *, include_raw=False):
             "SELECT collection_id FROM projection_state WHERE path=? AND kind='summary'", (path,)).fetchone()
         if row is None:
             return False, None
-        if selected_writer(vault_root, row[0]) is None or selected_projection_writer(vault_root, path) is None:
-            return False, None
+        try:
+            if selected_writer(vault_root, row[0]) is None:
+                return True, None
+            if selected_projection_writer(vault_root, path) is None:
+                return True, None
+        except collections.CollectionError as error:
+            if error.code != "COLLECTION_NOT_FOUND":
+                raise
+            # The summary still owns the path, so egress withholds the page.
+            return True, None
         manifest = operation.field_manifest(row[0])
         plan = operation.field_plan(manifest)
         if plan.owner:

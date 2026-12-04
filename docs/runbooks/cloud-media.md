@@ -244,7 +244,7 @@ The brakes above see one cell. Two cells that start an engine child at the same 
 | `mediaSlotLease.maxJobSeconds` | 900 | The longest job timeout a cell may state. It matches the default `EXOMEM_MEDIA_JOB_TIMEOUT_SECONDS`. A larger value also lengthens the grant-free wait after a service restart. |
 | `mediaSlotLease.leaseMarginSeconds` | 60 | Time for the watchdog to stop a child and for the supervisor to release the slot. The schema requires at least 15 s. |
 
-If a cell raises `EXOMEM_MEDIA_JOB_TIMEOUT_SECONDS` above `maxJobSeconds` through its model environment, raise `maxJobSeconds` first, or that cell's media waits.
+A Cloud cell keeps the image's `EXOMEM_MEDIA_JOB_TIMEOUT_SECONDS`: the variable is not in the closed `cellctl.modelEnvironment` set, so `cellctl` refuses it at startup. If a later image raises its default above `maxJobSeconds`, raise `maxJobSeconds` first, or media waits.
 
 1. Choose a time outside 02:00-05:00 UTC. Expect no overlap with the nightly backup window.
 2. Deploy the service with `mediaSlotLease.enabled`, `image` and a free private Service address as `endpoint` (port 8768). Leave `cellIds` empty and `allCells` off. Expect one ready pod and no cell change.

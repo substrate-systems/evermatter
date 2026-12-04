@@ -32,11 +32,11 @@ import sqlite3
 import stat
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import yaml
 
@@ -1213,17 +1213,12 @@ def _signature(root: Path) -> _Signature:
             stat = p.stat()
         except OSError:
             continue
-        entries.append(
-            (
-                p.relative_to(root).as_posix(),
-                stat.st_mtime_ns,
-                stat.st_ctime_ns,
-                stat.st_size,
-                stat.st_dev,
-                stat.st_ino,
-            )
-        )
+        entries.append(_file_stamp(p.relative_to(root).as_posix(), stat))
     return tuple(entries)
+
+
+def _file_stamp(relative: str, info: os.stat_result) -> tuple[str, int, int, int, int, int]:
+    return relative, info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_dev, info.st_ino
 
 
 def _content_fingerprint(root: Path, files: list[tuple[str, Path]]) -> str:
@@ -1363,6 +1358,27 @@ def _guarded_policy(vault_root: Path, code: str, detail: str) -> Policy:
 _REQUEST_POLICIES: ContextVar[dict[str, Policy] | None] = ContextVar(
     "exomem_request_policies", default=None
 )
+_T = TypeVar("_T")
+
+#: Answers the same read request decides once; see `request_snapshot_memo`.
+_REQUEST_DERIVED: ContextVar[dict[tuple[Any, ...], Any] | None] = ContextVar(
+    "exomem_request_policy_derived", default=None
+)
+
+
+def request_snapshot_memo(key: tuple[Any, ...], compute: Callable[[], _T]) -> _T:
+    """`compute()` once per key inside one read request's policy snapshot, and every time outside one.
+
+    Only a read opens the snapshot, and it decides as if served a moment earlier, so an answer
+    that the key's caller and the vault's governed state decide is kept for the rest of the read.
+    A write runs `outside_request_policy_snapshot` and recomputes.
+    """
+    memo = _REQUEST_DERIVED.get()
+    if memo is None or _REQUEST_POLICIES.get() is None:
+        return compute()
+    if key not in memo:
+        memo[key] = compute()
+    return memo[key]
 
 
 @contextmanager
@@ -1378,9 +1394,11 @@ def request_policy_snapshot() -> Iterator[None]:
         yield
         return
     token = _REQUEST_POLICIES.set({})
+    derived = _REQUEST_DERIVED.set({})
     try:
         yield
     finally:
+        _REQUEST_DERIVED.reset(derived)
         _REQUEST_POLICIES.reset(token)
 
 
@@ -1392,9 +1410,11 @@ def outside_request_policy_snapshot() -> Iterator[None]:
     not on the one a scope read before the wait. Without an open snapshot this does nothing.
     """
     token = _REQUEST_POLICIES.set(None)
+    derived = _REQUEST_DERIVED.set(None)
     try:
         yield
     finally:
+        _REQUEST_DERIVED.reset(derived)
         _REQUEST_POLICIES.reset(token)
 
 
@@ -1424,28 +1444,35 @@ def _empty_release_guard(vault_root: Path):
     return False
 
 
+# The receipt's SQLite write lock must not depend on the size of the workspace.
+_RELEASE_POLICY_ENTRY_LIMIT = 256
+# Title ambiguity uses a single larger, still bounded recheck for legacy policy files at receipt admission.
+_TITLE_RELEASE_POLICY_ENTRY_LIMIT = 512
+
+
+def _directory_stamp(path: Path):
+    status = path.lstat()
+    if not stat.S_ISDIR(status.st_mode):
+        return None
+    return status.st_dev, status.st_ino, status.st_mtime_ns, status.st_ctime_ns
+
+
 def _bounded_empty_policy_tree(root: Path) -> bool | None:
     """Prove emptiness without opening a policy file or sorting the workspace."""
     from .. import request_budget
 
-    def directory_stamp(path: Path):
-        status = path.lstat()
-        if not stat.S_ISDIR(status.st_mode):
-            return None
-        return status.st_dev, status.st_ino, status.st_mtime_ns, status.st_ctime_ns
-
     try:
-        directory_stamp(root)
+        _directory_stamp(root)
     except FileNotFoundError:
         return True
     pruned = _OPERATIONAL_DIRECTORIES | {_CURATION_DIRECTORY}
     pending = [root]
     scanned = {}
     uncertain = False
-    remaining = 256  # An empty policy needs only a small, bounded name census.
+    remaining = _RELEASE_POLICY_ENTRY_LIMIT
     while pending:
         current = pending.pop()
-        stamp = directory_stamp(current)
+        stamp = _directory_stamp(current)
         if stamp is None:
             return None
         scanned[current] = stamp
@@ -1473,9 +1500,53 @@ def _bounded_empty_policy_tree(root: Path) -> bool | None:
         return None
     for directory, stamp in scanned.items():
         request_budget.checkpoint()
-        if directory_stamp(directory) != stamp:
+        if _directory_stamp(directory) != stamp:
             return None
     return True
+
+
+def _bounded_policy_signature(root: Path, *, max_entries: int = _RELEASE_POLICY_ENTRY_LIMIT) -> _Signature | None:
+    """Prove legacy policy inputs within the entry cap and the read's deadline."""
+    from .. import request_budget
+
+    try:
+        _directory_stamp(root)
+    except FileNotFoundError:
+        return ()
+    pending = [root]
+    scanned = {}
+    signature = []
+    remaining = max_entries
+    pruned = _OPERATIONAL_DIRECTORIES | {_CURATION_DIRECTORY}
+    while pending:
+        directory = pending.pop()
+        stamp = _directory_stamp(directory)
+        if stamp is None:
+            return None
+        scanned[directory] = stamp
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                request_budget.checkpoint()
+                if remaining == 0:
+                    return None
+                remaining -= 1
+                if directory == root and entry.name in pruned:
+                    continue
+                if directory == root and entry.name in _DOCUMENT_KINDS and entry.is_symlink():
+                    # The compiler follows a linked document directory that this walk cannot prove.
+                    return None
+                path = Path(entry.path)
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(path)
+                elif entry.is_file() and not _is_operational_state(root, path):
+                    signature.append(_file_stamp(path.relative_to(root).as_posix(), entry.stat()))
+    for directory, stamp in scanned.items():
+        request_budget.checkpoint()
+        if _directory_stamp(directory) != stamp:
+            return None
+    witness = tuple(sorted(signature))
+    request_budget.checkpoint()
+    return witness
 
 
 @contextmanager
@@ -1500,9 +1571,11 @@ def bounded_empty_release_policy(vault_root: Path) -> Iterator[bool | None]:
         yield empty
         return
     token = _REQUEST_POLICIES.set({str(root): EMPTY_POLICY})
+    derived = _REQUEST_DERIVED.set({})
     try:
         yield True
     finally:
+        _REQUEST_DERIVED.reset(derived)
         _REQUEST_POLICIES.reset(token)
 
 
@@ -1516,6 +1589,79 @@ def load(vault_root: Path) -> Policy:
     if policy is None:
         policy = snapshot[key] = _load_guarded(vault_root)
     return policy
+
+
+def disclosure_authority_stamp(
+    vault_root: Path, who, *, connection: sqlite3.Connection | None = None, title_release: bool = False,
+    walk: bool = True,
+):
+    """Name the active policy and session dependencies at a restricted disclosure cutoff.
+
+    The receipt passes its own transaction so the witness never reopens a store it holds.
+    Legacy receipt bootstrap can create a sidecar without changing any policy input.
+    Title ambiguity uses a larger fixed entry cap for its single legacy cutoff check.
+    ``walk=False`` leaves out that walk over the legacy policy files, for a recheck in the same
+    receipt transaction after a walk: it keeps the pending marker, the guard and session reads.
+    """
+    from . import authorization_custody, authorization_session_authority, schema_v4
+
+    root = Path(vault_root)
+    custody_configured = (os.environ.get(authorization_custody.KEYRING_FILE_ENV)
+                          or os.environ.get(authorization_custody.CONTROL_FILE_ENV))
+    try:
+        policy_root = governance_root(root)
+        try:
+            (policy_root / ".policy-mutation.pending.json").lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            return None
+        now = int(time.time())
+        control = (authorization_custody.load_authorization_custody(root, now=now).control
+                   if custody_configured else None)
+
+        def legacy_stamp():
+            if not walk:
+                # A walked stamp never holds None: it is None as a whole instead.
+                return None, control
+            limit = _TITLE_RELEASE_POLICY_ENTRY_LIMIT if title_release else _RELEASE_POLICY_ENTRY_LIMIT
+            signature = _bounded_policy_signature(policy_root, max_entries=limit)
+            return (signature, control) if signature is not None else None
+
+        def from_connection(conn):
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if version == 4:
+                pointer = schema_v4.load_active_tuple_pointer(conn)
+                if (control is None or not control.governance_enrolled
+                        or (control.logical_vault_id, control.activation_store_id, control.activation_epoch,
+                            control.activation_state_digest)
+                        != (pointer.logical_vault_id, pointer.activation_store_id, pointer.activation_epoch,
+                            pointer.activation_state_digest)):
+                    return None
+                session = who.verified_authorization_session
+                authority = authorization_session_authority.session_release_stamp(
+                    conn, context=session, audience=who.audience_id, now=now,
+                ) if session is not None else None
+                return control, pointer, authority
+            if control is not None and control.governance_enrolled:
+                return None
+            observed = store_module._guard_generation_observation(conn, version, require_clear=True)
+            return legacy_stamp() if observed["state"] == "clear" else None
+
+        if connection is not None:
+            return from_connection(connection)
+        initial = store_module._initial_policy_read(root)
+        if initial.connection is not None:
+            with closing(initial.connection) as conn:
+                conn.execute("BEGIN")
+                return from_connection(conn)
+        if control is not None and control.governance_enrolled:
+            return None
+        if initial.observation is None or initial.observation["state"] == "clear":
+            return legacy_stamp()
+    except (OSError, sqlite3.Error, RuntimeError, ValueError):
+        return None
+    return None
 
 
 def _load_guarded(vault_root: Path) -> Policy:

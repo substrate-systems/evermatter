@@ -8,7 +8,7 @@ A vault entity type with a parent SHALL inherit the parent's data that this chan
 
 #### Scenario: A promoted child type behaves like its parent
 
-- **WHEN** an agent promotes the entity type `design_decision` with parent `decision`, and creates a `design_decision` entity with a project and a decision status
+- **WHEN** an agent promotes the entity type `design-decision` with parent `decision`, and creates a `design-decision` entity with a project and a decision status
 - **THEN** the page validates the decision status, names the project in its log entry and keeps its conclusion under `## Decision`, as a `decision` page does
 
 ### Requirement: Entity-type behaviour is registry data

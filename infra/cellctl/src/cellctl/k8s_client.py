@@ -24,8 +24,13 @@ from kubernetes import client as k8s
 from kubernetes.client.rest import ApiException
 from kubernetes.dynamic import DynamicClient
 
-from .backup_source import FAILURE_CODES as BACKUP_FAILURE_CODES
-from .backup_source import parse_media_census, parse_media_collection, parse_media_storage
+from .backup_source import (
+    SNAPSHOT_ID_RE,
+    parse_backup_failure,
+    parse_media_census,
+    parse_media_collection,
+    parse_media_storage,
+)
 from .break_glass import OpeningBinding
 from .capacity import (
     AttachmentReservation,
@@ -56,6 +61,7 @@ from .manifests import (
     HOLD_ANNOTATION,
     # re-exported for reconcile.py convenience
     HOLD_STARTED_ANNOTATION,
+    IMPORT_REGISTRATION_LABEL,
     INIT_CONTAINER_NAME,
     JOB_KIND_LABEL,
     JOB_KIND_RESTIC_VERIFY,
@@ -71,7 +77,6 @@ from .manifests import (
     RESTORE_JOB_NAME,
     RESTORED_SNAPSHOT_ANNOTATION,
     ROW_GENERATION_ANNOTATION,
-    SNAPSHOT_ID_RE,
     SNAPSHOT_NAME,
     TARGET_APPLIED_ANNOTATION,
     UPGRADE_PHASE_ANNOTATION,
@@ -262,6 +267,13 @@ class ClusterClient:
     def apply_all(self, manifests: list[dict]) -> None:
         for manifest in manifests:
             self.apply(manifest)
+
+    def qualified_cell_images(self) -> frozenset[str]:
+        record = self._custom.get_namespaced_custom_object(
+            "release.exomem.io", "v1alpha1", "exomem-release-policy", "cellimagequalifications", "current",
+            _request_timeout=(1, 2),
+        )
+        return frozenset(record["spec"]["images"])
 
     def delete_namespace(self, name: str) -> None:
         try:
@@ -1093,7 +1105,7 @@ class ClusterClient:
                 backup_media_collection = _media_collection(report)
             elif backup_job is not None and bool(backup_job.status.failed):
                 message = self._job_pod_termination_message(namespace, backup_name, succeeded=False)
-                backup_failure_code = message if message in BACKUP_FAILURE_CODES else None
+                backup_failure_code, backup_snapshot_id = parse_backup_failure(message)
 
         secret_referenced = False
         if backup_family_request:
@@ -1108,6 +1120,7 @@ class ClusterClient:
             catalogue_build_cancelled=(statefulset.metadata.annotations or {}).get(CATALOGUE_BUILD_CANCELLED_ANNOTATION) if statefulset else None,
             namespace_exists=True,
             namespace_cell_label=namespace_cell_label,
+            namespace_import_registration=namespace_labels.get(IMPORT_REGISTRATION_LABEL) == "true",
             namespace_media_edge_access=namespace_labels.get(MEDIA_EDGE_ACCESS_LABEL) == "true",
             pvc_bound=pvc_bound,
             pvc_volume_id=pvc_volume_id,
@@ -1226,8 +1239,7 @@ class ClusterClient:
         termination message; this reads it back from the pod status rather
         than trusting a hardcoded "latest". Scoped to this Job's own pods, so
         a lingering pod from an earlier hold's backup cannot answer. With
-        `succeeded` False it reads a failed container's message instead, for
-        the D5 vault check's code."""
+        `succeeded` False it reads a failed container's message instead."""
 
         terminated = self._job_pod_terminated(namespace, job_name, succeeded=succeeded)
         return terminated.message if terminated and terminated.message else None
@@ -1715,7 +1727,9 @@ def _init_rerun(pod) -> tuple[bool, datetime | None]:
 # D10: a backup that measured its filesystem appends "<used> <total>" bytes to
 # the snapshot id. Anything else is the snapshot id alone, which decide.py
 # still checks is a real one.
-_BACKUP_REPORT = re.compile(r"(?P<snapshot>[0-9a-f]{64}) (?P<used>[0-9]{1,19}) (?P<total>[0-9]{1,19})")
+_BACKUP_REPORT = re.compile(
+    rf"(?P<snapshot>{SNAPSHOT_ID_RE.pattern}) (?P<used>[0-9]{{1,19}}) (?P<total>[0-9]{{1,19}})"
+)
 
 
 def _backup_report(message: str | None) -> tuple[str | None, int | None, int | None]:
@@ -1911,7 +1925,7 @@ def _job_observation(job, *, prefix: str, snapshot_id: str | None = None) -> dic
         # D8 amendment: this is the real restic snapshot id, read from the
         # Job pod's termination message by the caller (observe()), never a
         # hardcoded placeholder.
-        result["backup_job_snapshot_id"] = snapshot_id if succeeded else None
+        result["backup_job_snapshot_id"] = snapshot_id
         result["backup_job_started_at"] = job.status.start_time
     return result
 

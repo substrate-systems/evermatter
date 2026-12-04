@@ -21,7 +21,7 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1562,6 +1562,7 @@ def append_event(
     timestamp: str | None = None,
     critical: bool = False,
     admit: Callable[[], None] | None = None,
+    admit_connection: Callable[[sqlite3.Connection], None] | None = None,
     on_commit: Callable[[], None] | None = None,
     bounded_evidence: bool = False,
 ) -> dict[str, Any]:
@@ -1578,6 +1579,8 @@ def append_event(
         if not critical and event_type in ("disclosure", "credential_block")
         else None
     )
+    if admit_connection is not None and (check is None or admit is not None or event_type != "disclosure"):
+        raise ValueError("a connection-bound disclosure requires its own bounded receipt admission")
     prepare_check = _bounded_evidence_check(check) if bounded_evidence and check is not None else check
 
     def admit_append(conn: sqlite3.Connection) -> None:
@@ -1587,6 +1590,8 @@ def append_event(
             # The existing exclusive transaction reads the policy guard, including in rollback journal mode.
             with store.receipt_policy_guard(vault_root, conn):
                 admit()
+        elif admit_connection is not None:
+            admit_connection(conn)
         if check is not None:
             # Both receipts share the cutoff. Only the page receipt can keep the caller waiting.
             check.begin_receipt_append(releases_result=event_type == "disclosure")
@@ -1735,33 +1740,62 @@ def critical_event_id(operation_identity: Any) -> str:
 
 def label_digest(vault_root: Path, label: str) -> str:
     """Digest a human label with a machine-local secret, never the raw label."""
+    return _local_receipt_mac(vault_root, "label_hmac", label.encode("utf-8"))
+
+
+_HEADING_PREVIEW_SECRET = "heading_preview_hmac"
+
+
+def heading_preview_digest(vault_root: Path, binding: bytes) -> str:
+    """Authenticate a heading review receipt with its own local vault key."""
+    return _local_receipt_mac(vault_root, _HEADING_PREVIEW_SECRET, binding)
+
+
+def heading_preview_matches(vault_root: Path, binding: bytes, digest: str) -> bool:
+    """Check a previously issued heading receipt through the existing read-only sidecar."""
+    check = request_budget.current_checkpoint()
+    deadline = None if check is None else check.budget.deadline
+    try:
+        with closing(store.open_receipt_read_connection(vault_root, deadline=deadline)) as connection:
+            row = connection.execute(
+                "SELECT value FROM receipt_secrets WHERE name = ?", (_HEADING_PREVIEW_SECRET,),
+            ).fetchone()
+    except RuntimeError:
+        # An unsupported store or an unavailable identity family cannot prove this optional receipt.
+        return False
+    return row is not None and hmac.compare_digest(
+        hmac.new(bytes(row[0]), binding, hashlib.sha256).hexdigest().encode("ascii"), digest.encode("utf-8"),
+    )
+
+
+def _local_receipt_mac(vault_root: Path, name: str, message: bytes) -> str:
     check = _disclosure_checkpoint()
     with _receipt_lock(vault_root):
         with _receipt_connection(vault_root, check=check) as conn:
             try:
                 row = conn.execute(
-                    "SELECT value FROM receipt_secrets WHERE name = 'label_hmac'"
+                    "SELECT value FROM receipt_secrets WHERE name = ?", (name,),
                 ).fetchone()
                 if row is None:
                     if check is not None:
                         _admit_disclosure_write(conn, check)
                     conn.execute(
-                        "INSERT INTO receipt_secrets (name, value) VALUES ('label_hmac', ?) "
+                        "INSERT INTO receipt_secrets (name, value) VALUES (?, ?) "
                         "ON CONFLICT(name) DO NOTHING",
-                        (os.urandom(32),),
+                        (name, os.urandom(32)),
                     )
                     conn.commit()
                     row = conn.execute(
-                        "SELECT value FROM receipt_secrets WHERE name = 'label_hmac'"
+                        "SELECT value FROM receipt_secrets WHERE name = ?", (name,),
                     ).fetchone()
             except sqlite3.Error as exc:
                 if check is not None:
                     store._stop_contended_read(exc, check.budget.deadline)
                 raise
             if row is None:
-                raise ReceiptError("label digest secret initialization failed")
+                raise ReceiptError("receipt signing key initialization failed")
             secret = bytes(row[0])
-            return hmac.new(secret, label.encode("utf-8"), hashlib.sha256).hexdigest()
+            return hmac.new(secret, message, hashlib.sha256).hexdigest()
 
 
 def begin_event(

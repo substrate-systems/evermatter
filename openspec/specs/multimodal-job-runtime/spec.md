@@ -1,7 +1,7 @@
 # multimodal-job-runtime Specification
 
 ## Purpose
-Define how multimodal extraction runs: capabilities are on by default without startup model residency, every operation is a durable idempotent job in a rebuildable SQLite ledger, and heavy work runs in one serialized disposable worker per vault. Job status is observable without loading heavy models, and captioning and diarization stay opt-in.
+Define how multimodal extraction runs. Capabilities are on by default without loading models at startup. A rebuildable SQLite ledger records each durable, idempotent job. One disposable worker per vault runs heavy work in sequence. Job status is available without loading models.
 
 ## Requirements
 
@@ -63,14 +63,14 @@ queued, loading/processing, blocked, failed, and idle-exit states.
 - **AND** collecting status does not import torch, MLX, CTranslate2, or model modules
 
 ### Requirement: Multimodal advanced enrichments remain opt-in
-Generated image captioning and speaker diarization SHALL remain default-off optional
-enrichments. Their absence MUST NOT make the standard profile non-multimodal or prevent OCR,
-ASR, CLIP, PDF, and Office processing.
+
+Speaker diarization SHALL remain off unless an operator enables it. A standard profile SHALL process OCR, ASR, CLIP, PDF, and Office without diarization.
 
 #### Scenario: Standard profile without advanced enrichments
-- **WHEN** a standard installation processes image, audio, and video evidence
-- **THEN** baseline OCR/ASR/CLIP processing is available
-- **AND** no captioning or diarization model is loaded unless explicitly enabled
+
+- **WHEN** a standard installation processes image, audio, and video evidence with diarization off
+- **THEN** baseline OCR, ASR, and CLIP processing is available
+- **AND** the worker loads no diarization model
 
 ### Requirement: Disposable media compute uses a healthy accelerator when available
 Normal and performance modes SHALL permit a disposable media worker to use a supported accelerator after an ASR-engine-specific capability check because the worker exits after its bounded idle interval. ASR admission MUST NOT depend on torch capability. Quiet mode SHALL remain CPU-only unless explicitly overridden. CPU-only and accelerator-declined execution SHALL use the active compute budget.

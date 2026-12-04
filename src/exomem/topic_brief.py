@@ -39,6 +39,7 @@ from . import (
     page_names,
     recall_policy,
     relation_registry,
+    request_budget,
     semantic_contract,
     semantic_language_registry,
     semantic_units,
@@ -375,6 +376,23 @@ class _Walk:
     ranked_by: str
 
 
+def _resolve_subject(root: Path, subject: str) -> str:
+    """Resolve the same titles within the request's remaining time."""
+    from .find import shared_resolver
+
+    check = request_budget.current_checkpoint()
+    if check is None and (budget := request_budget.current()) is not None:
+        check = request_budget.ReadCheckpoint(budget)
+    with request_budget.checking(check):
+        request_budget.checkpoint()
+        path = page_names.resolve_page(
+            root, subject, serve_stale=True,
+            resolver_for=functools.partial(shared_resolver, root, bound_wait=True),
+        )
+        request_budget.checkpoint()
+        return path
+
+
 def _find_seed(
     root: Path, graph: _Graph, subject: str, purpose: str | None
 ) -> tuple[_Node | None, list[_Node] | None, bool]:
@@ -388,12 +406,12 @@ def _find_seed(
         exomem_id = memory_refs.normalize_id(target.key)
         if exomem_id is None:
             raise context_views.not_found()
-        path = page_names.resolve_page(root, memory_refs.memory_ref(exomem_id), serve_stale=True)
+        path = _resolve_subject(root, memory_refs.memory_ref(exomem_id))
         seed = graph.nodes([path]).get(path)
         if seed is None or not graph.sees(path):
             raise context_views.not_found()
         return seed, None, False
-    path = page_names.resolve_page(root, subject, serve_stale=True)
+    path = _resolve_subject(root, subject)
     named = graph.nodes([path]).get(path)
     if named is not None and graph.sees(path):
         return named, None, False
@@ -1020,7 +1038,15 @@ def _serve(root: Path, subject: str, continuation: str | None, purpose: str | No
             target = context_views.parse_view_ref(subject)
             named = subject if target is not None and target.kind == context_views.VIEW_BRIEF else None
             return _abstain(root, caller, named, INDEX_WARMING)
-        seed, related, lagging = _find_seed(root, graph, subject, purpose)
+        try:
+            seed, related, lagging = _find_seed(root, graph, subject, purpose)
+        except request_budget.ReadBudgetExhausted:
+            budget = request_budget.current()
+            if budget is None or budget.remaining() > 0:
+                raise
+            budget.note_truncated("topic_brief.subject")
+            response = _abstain(root, caller, None, UNAVAILABLE)
+            return {**response, "budget": budget.as_response_block()}
         if seed is None:
             if lagging:
                 return _abstain(root, caller, None, INDEX_WARMING)

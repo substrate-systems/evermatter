@@ -8,6 +8,7 @@
 - [x] 2.1 Bound derived bytes by the export's bytes plus 64 MiB, and entries by `EXOMEM_IMPORT_MAX_MEMBERS`, counting neither skipped nor failed items. Map a full disk during expansion to the `free_space` stop. Verify: a lowered limit stops with `IMPORT_EXPANSION_CAP`; skipped items do not count; an `ENOSPC` during a write parks with a `free_space` need.
 - [x] 2.2 Split the expansion record into `rows.jsonl` (appended, each row with its export's resume position) and `state.json` (states and counts), written in the design's order. Resume from the last complete row; discard a torn line; deduplicate rows by path. Count readers read `state.json`; the path map is read once per call. One item is one row listing every path it derived. Verify: crashes between each write step, including between an item's attachment files, file each item once with its attachments and count it once.
 - [x] 2.3 Write attachments under `<export stem> files/<item file stem>/`, named by the design's rule (keep extension, NFC, at most 255 bytes, no leading dot, unique case-insensitively). Verify: an attachment's Source kind is decided like a staged file's; `Счёт.jpg`, a name with no extension, two `image001.png` in one message, a leading-dot name.
+- [x] 2.4 Write the expansion journal in bounded groups. Verify recovery after a torn group, a failed final sync, and simultaneous journal and state errors. Reuse the staged-file free-space test. Compare expansion time on identical synthetic mailboxes.
 
 ## 3. Readers
 

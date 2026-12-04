@@ -287,8 +287,12 @@ def projection_decisions(monkeypatch):
     """The paths whose release the store decided afresh, rather than reading a kept decision."""
     made = []
     subjects = store_governance.OperationAuthorization.projection_subjects
-    monkeypatch.setattr(store_governance.OperationAuthorization, "projection_subjects",
-                        lambda operation, path: made.append(path) or subjects(operation, path))
+
+    def deciding(operation, path, **options):
+        made.append(path)
+        return subjects(operation, path, **options)
+
+    monkeypatch.setattr(store_governance.OperationAuthorization, "projection_subjects", deciding)
     return made
 
 
@@ -433,8 +437,8 @@ def test_a_view_decision_is_not_kept_past_another_connections_commit(served, wri
             other.execute("UPDATE store_mode SET revision = revision + 1 WHERE id = 1")
             other.execute("UPDATE store_mode SET revision = revision - 1 WHERE id = 1")
 
-    def subjects_then_commit(operation, path):
-        targets = subjects(operation, path)
+    def subjects_then_commit(operation, path, **options):
+        targets = subjects(operation, path, **options)
         if commit_during:
             another_connection_commits()
             operation.cache.check()  # A later read in the same decision, such as a history page's, notices it.
@@ -476,10 +480,10 @@ def test_a_request_that_fails_its_ownership_proof_keeps_no_view_decision(served,
     writer.handle.release_cache.clear()
     with pytest.MonkeyPatch.context() as coordinator:
 
-        def export_meanwhile(operation, path):
+        def export_meanwhile(operation, path, **options):
             if not made:
                 complete_an_export(coordinator)
-            return subjects(operation, path)
+            return subjects(operation, path, **options)
 
         monkeypatch.setattr(store_governance.OperationAuthorization, "projection_subjects", export_meanwhile)
         made.clear()

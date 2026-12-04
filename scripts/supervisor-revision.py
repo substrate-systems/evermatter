@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Read a venv's supervisor revision, and order two release versions, for `upgrade.sh --unattended`.
 
-Run it under the interpreter of the venv it reads. It uses the standard library alone and imports no
-exomem module, so a venv of any age answers: the modules are read as files, never run.
+Run it under the interpreter of the venv it reads. Use isolated mode for the launcher receipt so the
+operator's environment cannot change the package readback. The modules are read as files, never run.
 
     supervisor-revision.py digest            print a digest of the supervisor and operator modules
     supervisor-revision.py newer A B         exit 0 when release A is newer than release B, 1 when not
@@ -29,6 +29,8 @@ SUPERVISOR_MODULES = (
     "local_ingress.py",
     "artifact_lifecycle.py",
 )
+# Older installations made no stop-reservation claim. Their digest keeps the prior module set.
+OPTIONAL_SUPERVISOR_MODULES = ("managed_stop.py",)
 #: The leading numeric release of a version, such as `0.214.0`. A field format, not a reading of free text.
 _RELEASE = re.compile(r"\d+(?:\.\d+)*")
 
@@ -53,9 +55,13 @@ def package_directory() -> Path:
 def digest() -> str:
     root = package_directory()
     hasher = hashlib.sha256()
-    for name in SUPERVISOR_MODULES:
+    for name in (*SUPERVISOR_MODULES, *OPTIONAL_SUPERVISOR_MODULES):
         try:
             content = (root / name).read_bytes()
+        except FileNotFoundError as error:
+            if name in OPTIONAL_SUPERVISOR_MODULES:
+                continue
+            raise fail(f"cannot read {name}: {error}") from error
         except OSError as error:
             raise fail(f"cannot read {name}: {error}") from error
         hasher.update(f"{name}\0{len(content)}\0".encode())

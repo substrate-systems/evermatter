@@ -112,6 +112,10 @@ def test_every_env_file_loader_reads_only_the_working_directory_env() -> None:
                 # Map the names of a path that their caller has already guarded;
                 # each caller is checked here, because both are loader names.
                 continue
+            if (name, function.name) == ("managed_stop.py", "_file_placement"):
+                # Decodes the loaded unit's EnvironmentFile text only to compare its placement
+                # with the binding. It sets nothing, so a planted file can only make that check refuse.
+                continue
             source = ast.unparse(function)
             if any(f"{helper}(" in source for helper in _GUARD_HELPERS):
                 continue

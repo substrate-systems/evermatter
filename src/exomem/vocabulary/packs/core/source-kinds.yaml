@@ -1,6 +1,12 @@
 # The source kinds Evermatter ships: what a captured artifact IS. The set is a
 # useful default, never the permitted set; a vault adds kinds in
 # `_Schema/source-taxonomy.yaml` and new keys auto-register on first use.
+#
+# `path_label` is the kind's directory under `Sources/`; `requires_url` marks a kind whose capture
+# names where it came from. Two attributes are pack-only: `reserved_path` marks a kind that only the
+# server files, so its `path_label` folder belongs to it alone and nothing is moved or reclassified
+# into or out of it; `working_context` marks a kind whose pages are the agent's own working record
+# rather than captured material, which the write-burst count of working-set heat skips.
 schema_version: 1
 registry: source-kinds
 entries:
@@ -72,7 +78,7 @@ entries:
     label: Episode
     description: agent-authored conversation recaps with bounded verbatim excerpts
     aliases: [episodes]
-    attributes: {path_label: Episodes}
+    attributes: {path_label: Episodes, reserved_path: true, working_context: true}
   webpage-snapshot:
     label: Webpage snapshot
     description: point-in-time captures of a web page

@@ -11942,7 +11942,14 @@ class EpistemicGraphIndex:
         """
         from types import SimpleNamespace
 
-        from . import activation, context_refs, relation_queue, review_state, semantic_contract
+        from . import (
+            activation,
+            context_refs,
+            relation_queue,
+            review_state,
+            semantic_contract,
+            vocabulary_topics,
+        )
 
         status_basis = status_basis or lifecycle_statuses.Basis(self.vault_root)
         type_basis = note_types.Basis(self.vault_root)
@@ -11982,7 +11989,18 @@ class EpistemicGraphIndex:
                 ),
                 0,
             )
-            view = GraphView(self.vault_root, conn)
+            def prepare_menu_scope(scope: str | None) -> None:
+                vocabulary_topics.prime_menu_metadata(
+                    self.vault_root, relation_registry.SPEC.name, scope,
+                    semantic_index.INTERPRETATION_SUBJECTS,
+                )
+
+            view = GraphView(
+                self.vault_root, conn,
+                interpretations=semantic_index.Interpretations(
+                    self.vault_root, prepare_scope=prepare_menu_scope
+                ),
+            )
             source_rows: list[tuple[Any, ...]] = []
             rows = conn.execute(
                 "SELECT n.path, n.title, n.source_hash, n.activation_signal_version, "
@@ -12722,10 +12740,10 @@ class EpistemicGraphIndex:
             for candidate in ordered:
                 target = str(candidate["to"])
                 relation_type = str(candidate["relation_type"])
-                # A generic candidate is settled once a specific authored relation joins the
-                # two pages.
+                # A generic or plain-link candidate is settled once a specific authored relation
+                # joins the two pages.
                 if bool(candidate.get("_authored")) or (
-                    selected_registries[source].is_generic(relation_type)
+                    selected_registries[source].is_bare(relation_type)
                     and frozenset((source, target)) in specific_pairs
                 ):
                     filtered["authored_edge"] += 1
@@ -12786,13 +12804,15 @@ class EpistemicGraphIndex:
                     "signal_version": signal_version,
                     "source_path": source,
                 }
-                # A generic candidate names no relation: it carries the ranked options and the
-                # plain link, and accept refuses without a choice.
+                if len(visible) >= item_cap:
+                    # The page shows `item_cap` items; this one is dropped below and only marks
+                    # the page truncated, so it takes no menu.
+                    visible.append(item)
+                    continue
+                # A generic candidate names no relation: it carries the ranked options, and accept
+                # refuses without a choice.
                 generic = relation_queue.generic_choice(
-                    selected_registries[source],
-                    candidate,
-                    fit.options(candidate, registry=selected_registries[source]),
-                    plain_link=lambda candidate=candidate: fit.plain_link_allowed(candidate),
+                    fit, selected_registries[source], candidate
                 )
                 if generic is not None:
                     item.update({**generic, "relation_label": None})
@@ -13076,13 +13096,25 @@ def _relation_labels(
     return frozenset(labels)
 
 
+def family_relation_keys(
+    registry: relation_registry.RelationRegistry, families: Collection[str],
+    behaviours: Collection[str] = (),
+) -> list[str]:
+    """Every key, core or vault, whose family is one of `families` or that has one of `behaviours`.
+
+    A vault relation can declare a behaviour that its parent lacks, so selection reads each key's
+    own behaviours instead of relying on an extension rolling up to its parent.
+    """
+    return sorted(key for key in registry.keys
+                  if registry.family_of(registry.terminal_replacement(key) or key) in families
+                  or not registry.behaviours_of(key).isdisjoint(behaviours))
+
+
 def _family_relation_predicate(
     registry: relation_registry.RelationRegistry, families: Collection[str],
     interpretations: semantic_index.Interpretations, behaviours: Collection[str] = (),
 ) -> tuple[str, list[Any]]:
-    keys = sorted(key for key in registry.keys
-                  if registry.family_of(registry.terminal_replacement(key) or key) in families
-                  or not registry.behaviours_of(key).isdisjoint(behaviours))
+    keys = family_relation_keys(registry, families, behaviours)
     plan = traversal_profiles.relation_query_plan(registry, keys)
     labels = _relation_labels(
         plan,
@@ -14102,7 +14134,7 @@ def _without_settled_generics(
     The same rule as the batch read in `relation_review_batch`. An unavailable snapshot keeps
     every candidate, as the graph-backed generators return none then.
     """
-    if not any(registry.is_generic(str(item.get("relation_type") or "")) for item in candidates):
+    if not any(registry.is_bare(str(item.get("relation_type") or "")) for item in candidates):
         return candidates
     conn = EpistemicGraphIndex(vault_root)._open_read_snapshot()
     if conn is None:
@@ -14117,7 +14149,7 @@ def _without_settled_generics(
         item
         for item in candidates
         if not (
-            registry.is_generic(str(item.get("relation_type") or ""))
+            registry.is_bare(str(item.get("relation_type") or ""))
             and frozenset((rel, _page_rel(str(item.get("to") or "")))) in pairs
         )
     ]
@@ -14133,9 +14165,12 @@ def suggest_relations(
     limit: int = 10,
 ) -> dict[str, Any]:
     """Return proposed relation candidates without mutating files or sidecars."""
+    from . import relation_queue
+
     candidates: list[dict[str, Any]] = []
     warnings: list[str] = []
     page = None
+    fit = relation_queue.RelationFit(vault_root)
     # A draft has no page instance yet; its wikilink candidates read as core meanings.
     registry = relation_registry.core_registry()
     if path:
@@ -14146,7 +14181,7 @@ def suggest_relations(
             else None
         )
         if page is not None:
-            registry = relation_registry.load_for_page(vault_root, rel, page.frontmatter)
+            registry = fit.registry(page)
             # Structural candidates go FIRST, ahead of the unbounded wikilink
             # generator. The truncation below is at `limit` (10 by default in
             # the acceptance queue), so ordering is a budget, not a cosmetic:
@@ -14178,11 +14213,8 @@ def suggest_relations(
         candidates = _without_settled_generics(vault_root, _page_rel(path), registry, candidates)
     if include_model_suggestions:
         warnings.append("model-backed graph relation suggestions unavailable")
-    from . import relation_queue
-
-    # A generic proposal names no relation: it carries the ranked specific relations and the
-    # plain link, so the agent chooses one instead of taking the generic as the answer.
-    fit = relation_queue.RelationFit(vault_root)
+    # A generic proposal names no relation: it carries the ranked specific relations, so the agent
+    # chooses one instead of taking the generic as the answer.
     proposed = _dedupe_candidates(candidates)[: max(0, limit)]
     from .vault_store import read as store_read
 
@@ -14222,12 +14254,7 @@ def suggest_relations(
                 registry, str(candidate.get("relation_type") or "")
             ),
         }
-        generic = relation_queue.generic_choice(
-            registry,
-            candidate,
-            fit.options(candidate),
-            plain_link=lambda candidate=candidate: fit.plain_link_allowed(candidate),
-        )
+        generic = relation_queue.generic_choice(fit, registry, candidate)
         if generic is not None:
             entry.update({**generic, "relation_label": None})
         review = reviews.get(relation_queue.candidate_identity(candidate))
@@ -18133,8 +18160,11 @@ class GraphView:
             if any(self.allowed(source) for source in pending_paths):
                 raise GraphSnapshotUnavailable("the unit link index has pending pages")
         if incoming:
+            from .governance import trusted_views
+
+            prior_paths = trusted_views.source(self.conn, "prior_paths")
             names = {path, *(prior for (prior,) in self.conn.execute(
-                "SELECT prior_path FROM prior_paths WHERE path = ?", (path,),
+                f"SELECT prior_path FROM {prior_paths} WHERE path = ?", (path,),  # noqa: S608
             ))}
             keys = sorted(_dependency_changed_keys(names, shared))
             # An existence proof can stop in either indexed branch. A page needs both in order.
