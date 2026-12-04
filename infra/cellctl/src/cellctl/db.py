@@ -8,8 +8,11 @@ dataclasses are the shape; decide.py is the only decision logic.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime
 
 import asyncpg
@@ -21,6 +24,18 @@ from .imports import ImportRow
 from .state import CellRow, RolloutRow
 
 logger = logging.getLogger("cellctl")
+
+
+@asynccontextmanager
+async def bounded_connection(pool: asyncpg.Pool, timeout: float) -> AsyncIterator[asyncpg.Connection]:
+    async with asyncio.timeout(timeout), pool.acquire(timeout=timeout) as connection:
+        try:
+            yield connection
+        except (asyncio.CancelledError, TimeoutError):
+            # A stalled connection can also stall cancellation and rollback.
+            connection.terminate()
+            raise
+
 
 OBSERVED_COLUMNS = (
     "observed_generation",
