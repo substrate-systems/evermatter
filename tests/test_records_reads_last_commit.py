@@ -975,7 +975,9 @@ def test_a_read_deadline_ends_while_its_empty_admission_unit_is_still_opening_th
             assert entered.wait(2)
             with pytest.raises(OpError) as refused:
                 answer.result(timeout=2)
-            assert refused.value.code == "QUERY_TIMEOUT"
+            # The deadline ended the read's wait for a writer, not its query (design D8).
+            assert refused.value.code == "COLLECTION_STORE_BUSY"
+            assert "no writer ready" in refused.value.message
         finally:
             finish.set()
 
@@ -1182,9 +1184,14 @@ def test_a_read_whose_unit_ran_and_left_no_writer_sends_the_next_unit(service, m
     """Defect: a read whose empty admission unit ran and left no writer to read beside queued on
     the store thread, when the lease was released while idle or its token had no open writer."""
     root, server = service.root, runtime._server(service.root)
-    # No maintenance tick starts, so only the read's units open a writer. A writer that a tick
-    # opened would serve the read with no unit, or make its first unit needless.
+    # No maintenance tick, views pass or row derivation runs, so only the read's units open a
+    # writer. A writer that one of them opened would serve the read with no unit, or make its
+    # first unit needless. A views pass also runs after a request once views starve.
     monkeypatch.setattr(server, "_tick_may_start", lambda name, now: False)
+    monkeypatch.setattr(server, "_views_tick", lambda: 3600.0)
+    monkeypatch.setattr(server, "_derive_owed", lambda: None)
+    # A pass that started before these holds can open a writer again between its checkouts.
+    _until(lambda: not server._maintenance_running)
     leave_no_writer(server, cause)
     send_unit, units = server._open_snapshot_writer, []
 
