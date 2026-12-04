@@ -923,41 +923,42 @@ def test_each_graph_and_link_statement_finds_its_rows_through_an_index(
     if DRILL_REPORT:
         Path(DRILL_REPORT).write_text(json.dumps({"pages": GENERATED, **drill_figures(stored)}))
     find.reset_page_and_result_caches()
-    statements = []
+    from test_vault_store_readers import full_reads
+
+    owned = ("graph_", "inbound_", "page_admission")
+    selects: set[str] = set()
+    scans = {}
+    plans = {}
     real = connection.store_reader
 
     @contextlib.contextmanager
     def tracing(*arguments, **keywords):
         with real(*arguments, **keywords) as reader:
+            statements = []
             reader.set_trace_callback(statements.append)
             try:
                 yield reader
             finally:
                 reader.set_trace_callback(None)
+                # A statement may name this connection's trusted views, which exist on no other connection, so its
+                # plan is read here, on the connection that ran it.
+                for sql in {
+                    sql for sql in statements
+                    if sql.lstrip().upper().startswith(("SELECT", "WITH")) and any(t in sql for t in owned)
+                }:
+                    selects.add(sql)
+                    if found := {t for t in full_reads(reader, sql) if t and t.startswith(owned)}:
+                        scans[sql] = found
+                    if PLAN_REPORT:
+                        plans[sql] = [row[-1] for row in reader.execute(f"EXPLAIN QUERY PLAN {sql}")]
 
     with monkeypatch.context() as patch:
         patch.setattr(connection, "store_reader", tracing)
         graph_and_link_reads(stored)
 
-    owned = ("graph_", "inbound_", "page_admission")
-    selects = sorted({
-        sql for sql in statements
-        if sql.lstrip().upper().startswith(("SELECT", "WITH")) and any(t in sql for t in owned)
-    })
     assert any("inbound_links" in sql for sql in selects) and any("graph_edges" in sql for sql in selects)
-    with closing(connection.open_reader(connection.store_path(stored))) as reader:
-        from test_vault_store_readers import full_reads
-
-        if PLAN_REPORT:
-            plans = {
-                sql: [row[-1] for row in reader.execute(f"EXPLAIN QUERY PLAN {sql}")]
-                for sql in selects
-            }
-            Path(PLAN_REPORT).write_text(json.dumps({"pages": GENERATED, "plans": plans}, indent=1))
-        scans = {
-            sql: found for sql in selects
-            if (found := {t for t in full_reads(reader, sql) if t and t.startswith(owned)})
-        }
+    if PLAN_REPORT:
+        Path(PLAN_REPORT).write_text(json.dumps({"pages": GENERATED, "plans": plans}, indent=1))
     assert scans == {}
 
 
