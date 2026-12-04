@@ -288,10 +288,10 @@ def waiting_component() -> str | None:
     return None
 
 
-def readiness_payload() -> dict[str, Any]:
+def readiness_payload(vault_root: Path | None = None) -> dict[str, Any]:
     """The ``cutover`` block published beside the serving readiness status."""
     components = cutover_components()
-    return {
+    payload = {
         "components": components,
         "cutover_ready": all(state == "ready" for state in components.values()),
         "standby": in_standby(),
@@ -304,6 +304,14 @@ def readiness_payload() -> dict[str, Any]:
         # are not.
         "carried_from_standby": sorted(carried_warm_components()),
     }
+    if vault_root is not None:
+        from . import reserved_paths
+
+        # Serving stays ready during the proof; this names what waits and whether the walk keeps failing.
+        proof = reserved_paths.identity_proof_state(vault_root)
+        if proof is not None:
+            payload["identity_proof"] = proof
+    return payload
 
 
 def snapshot_token(vault_root: Path) -> str | None:

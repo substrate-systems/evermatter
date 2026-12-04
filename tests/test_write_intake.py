@@ -942,6 +942,40 @@ def test_a_resent_save_during_the_managed_identity_warm_still_reports_its_commit
     assert len(_pages_titled(vault, "Queued save 42")) == 1
 
 
+def test_a_resent_save_that_committed_and_then_failed_is_not_queued_during_the_identity_warm(
+    vault, managers, drainer, monkeypatch,
+):
+    """Defect: the resend heard `committed: false`, so intake queued it, and the queue runs a save again under
+    its own key, which would save the committed page a second time."""
+    from exomem import readiness, reserved_paths
+
+    writer, _holder = managers
+    remember = _command("remember")
+    arguments = _remember_kwargs(vault, 43)
+    assert _send(remember, vault, arguments)["user_summary"].startswith("Saved")
+    with writer.idempotency._connect() as conn:
+        # The first attempt committed and then failed after its commit.
+        assert conn.execute("UPDATE mutations SET state = 'committed_failure' WHERE state = 'completed'").rowcount == 1
+    reserved_paths.invalidate_identity_catalogue(vault)
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    warm = reserved_paths.schedule_identity_catalogue_warm
+    monkeypatch.setattr(reserved_paths, "schedule_identity_catalogue_warm", lambda *_args, **_kwargs: None)
+
+    token = request_budget.set_current(request_budget.RequestBudget(seconds=3))
+    try:
+        with pytest.raises(OpError) as warming:
+            _send(remember, vault, arguments)
+    finally:
+        request_budget.reset_current(token)
+
+    assert warming.value.code == "MUTATION_WARMING"
+    assert warming.value.details["committed"] is True
+    assert write_intake.read(vault)["items"] == []
+    warm(vault)
+    assert reserved_paths.await_identity_catalogue_warm(vault, _LAND_SECONDS)
+    assert len(_pages_titled(vault, "Queued save 43")) == 1
+
+
 def test_a_queued_edit_whose_page_changed_fails_visibly_with_its_arguments(
     vault: Path, managers, drainer
 ) -> None:

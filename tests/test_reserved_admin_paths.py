@@ -931,14 +931,15 @@ def test_baseline_identity_scan_does_not_hold_every_owner_domain(
     assert scan_entered.wait(2)
 
     try:
-        with reserved_paths._subsystem_authority_scope("epistemic_graph"):
+        # An owner of names in the KB, so its scope moves the generation and the scan repeats.
+        with reserved_paths._subsystem_authority_scope("original_pool"):
             with reserved_paths._identity_coordination_scope(
                 vault_root,
-                descriptor_ids=("graph-store",),
+                descriptor_ids=("original-pool",),
             ):
                 assert reserved_paths._identity_coordination_active(
                     vault_root,
-                    "graph-store",
+                    "original-pool",
                 )
     finally:
         release_scan.set()

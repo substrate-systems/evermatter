@@ -67,12 +67,12 @@ def _current_token(
 
 
 def _bump_generation(vault_root: Path) -> None:
-    """Advance the shared token the way an exact owner does before publishing."""
+    """Advance the shared token the way an exact owner of in-vault names does before publishing."""
 
-    with reserved_paths._subsystem_authority_scope("embedding_index"):
+    with reserved_paths._subsystem_authority_scope("original_pool"):
         with reserved_paths._identity_coordination_scope(
             vault_root,
-            descriptor_ids=("embeddings-store",),
+            descriptor_ids=("original-pool",),
         ):
             pass
 
@@ -274,9 +274,9 @@ def test_cold_read_handles_a_name_retired_during_identity_enumeration(
             parent.st_dev, parent.st_ino
         ):
             if coordinated:
-                with reserved_paths._subsystem_authority_scope("embedding_index"):
+                with reserved_paths._subsystem_authority_scope("original_pool"):
                     with reserved_paths._identity_coordination_scope(
-                        vault_root, descriptor_ids=("embeddings-store",)
+                        vault_root, descriptor_ids=("original-pool",)
                     ):
                         transient.unlink()
             else:
@@ -913,31 +913,39 @@ def test_a_managed_caller_without_a_request_budget_follows_the_warm(tmp_path: Pa
     assert refused == [] and served[0].generation is not None
 
 
-def test_promotion_keeps_publication_paused_when_a_programming_error_stops_the_warm(
+def test_a_promotion_proof_keeps_retrying_after_a_programming_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     vault_root = _vault(tmp_path)
     _manager(tmp_path, monkeypatch)
-    fail_walk = threading.Event()
+    monkeypatch.setattr(reserved_paths, "_WARM_FAILURE_RETRY_SECONDS", 0.01)
+    walk = reserved_paths.IdentityCatalogue.from_vault
+    first_walk = threading.Event()
+    walks = []
 
-    def broken_walk(cls, root, **options):
-        assert fail_walk.wait(20)
-        raise TypeError("incompatible catalogue walk signature")
+    def broken_twice(cls, root, **options):
+        walks.append(root)
+        if len(walks) == 1:
+            assert first_walk.wait(20)
+        if len(walks) <= 2:
+            raise TypeError("incompatible catalogue walk signature")
+        return walk(root, **options)
 
-    with monkeypatch.context() as patched:
-        patched.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(broken_walk))
-        reserved_paths.schedule_identity_catalogue_warm(vault_root, defer_projections=True)
-        warm = _warm_thread()
-        assert warm is not None
-        fail_walk.set()
-        warm.join(5)
-        assert not warm.is_alive()
-        assert reserved_paths.identity_projection_wait(vault_root) > 0
-        assert not reserved_paths.identity_catalogue_ready(vault_root)
+    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(broken_twice))
+    reserved_paths.schedule_identity_catalogue_warm(vault_root, defer_projections=True)
+    warm = _warm_thread()
+    assert warm is not None
+    # Promotion discarded the inventory, so saves answer warming until the proof installs.
+    assert reserved_paths.identity_proof_state(vault_root)["state"] == reserved_paths.IDENTITY_PROOF_REBUILDING
+    first_walk.set()
 
-    reserved_paths.schedule_identity_catalogue_warm(vault_root)
-    assert reserved_paths.await_identity_catalogue_warm(vault_root, 20)
+    # No reader reschedules the walk: the one owner retries until it installs.
+    warm.join(20)
+    assert not warm.is_alive()
+    assert len(walks) == 3
     assert reserved_paths.identity_projection_wait(vault_root) == 0
+    assert reserved_paths.identity_catalogue_ready(vault_root)
+    assert reserved_paths.identity_proof_state(vault_root) is None
 
 
 def test_f1_an_unreadable_generation_refuses_the_inventory_instead_of_raising(

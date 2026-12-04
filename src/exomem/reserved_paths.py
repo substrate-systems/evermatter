@@ -451,6 +451,9 @@ def _identity_coordination_scope(
     domains, exclusive = _identity_coordination_domains(descriptor_ids)
     if not domains:
         raise RuntimeError("private identity coordination has no registered domain")
+    # Advancing the shared token for an external store would make every other process, and a
+    # standby's promotion, discard an inventory that the write left exact.
+    identity_may_change = identity_may_change and not domains <= _EXTERNAL_DESCRIPTOR_IDS
     from .writer_lease import active_manager
 
     active = _ACTIVE_IDENTITY_COORDINATION.get()
@@ -467,7 +470,9 @@ def _identity_coordination_scope(
             if not any(scope.key == key and scope.exclusive for scope in active):
                 raise RuntimeError("private identity coordination cannot advance while held for reading")
             # The exclusive scope already holds the generation gate and every domain.
-            _advance_identity_generation(active_manager().config.state_dir, vault_root)
+            from .writer_lease import _bump_reserved_identity_generation
+
+            _bump_reserved_identity_generation(active_manager().config.state_dir, vault_root)
             token = _ACTIVE_IDENTITY_COORDINATION.set((*active, _IdentityScope(key, domains, True, False)))
             try:
                 yield None
@@ -518,7 +523,7 @@ def _owner_name_change(
         try:
             yield generation
         except BaseException:
-            kept = not identity_may_change
+            kept = not identity_may_change or descriptor_id in _EXTERNAL_DESCRIPTOR_IDS
             try:
                 kept = kept or unchanged()
             except Exception:  # noqa: BLE001 - a name that cannot be observed counts as changed
@@ -1038,6 +1043,13 @@ _REGISTRY = (
 )
 
 _DESCRIPTOR_BY_ID = MappingProxyType({descriptor.id: descriptor for descriptor in _REGISTRY})
+#: Families whose files live under the external state root. Owner I/O refuses an in-vault target for one
+#: (`_require_owner_placement`) and the inventory walks only the KB, so their writes change no KB name.
+_EXTERNAL_DESCRIPTOR_IDS = frozenset(
+    descriptor.id
+    for descriptor in _REGISTRY
+    if descriptor.placement in (StatePlacement.EXTERNAL_STATE, StatePlacement.EXTERNAL_CANONICAL)
+)
 
 
 def _roles(*values: tuple[str, str, str]) -> tuple[PathRole, ...]:
@@ -3916,8 +3928,6 @@ _SCHEDULED_IDENTITY_WARMS: set[str] = set()
 _PROMOTION_IDENTITY_PROOFS: dict[str, object] = {}
 #: A standby's inventory that serves after promotion until the promoted worker's own proof replaces it.
 _CARRIED_IDENTITY_CATALOGUES: dict[str, IdentityCatalogue] = {}
-#: The token that an installed inventory still matches after this process's own advances.
-_FOLLOWED_IDENTITY_GENERATIONS: dict[str, tuple[IdentityCatalogue, str]] = {}
 _SKIP_IDENTITY_CATALOGUE_WAIT: ContextVar[bool] = ContextVar("skip_identity_catalogue_wait", default=False)
 
 
@@ -4043,44 +4053,9 @@ def invalidate_identity_catalogue(vault_root: Path) -> None:
 
 
 def _drop_identity_catalogue(vault_key: str) -> None:
-    """Forget the installed inventory and its promotion and generation state. Hold the lock."""
+    """Forget the installed inventory and its promotion state. Hold the lock."""
     _BASELINE_IDENTITY_CATALOGUES.pop(vault_key, None)
     _CARRIED_IDENTITY_CATALOGUES.pop(vault_key, None)
-    _FOLLOWED_IDENTITY_GENERATIONS.pop(vault_key, None)
-
-
-def _identity_catalogue_generation(vault_key: str, catalogue: IdentityCatalogue) -> str | None:
-    """The token ``catalogue`` matches, counting this process's own advances. Hold the lock."""
-    followed = _FOLLOWED_IDENTITY_GENERATIONS.get(vault_key)
-    return followed[1] if followed is not None and followed[0] is catalogue else catalogue.generation
-
-
-def _advance_identity_generation(state_dir: Path, vault_root: Path) -> str:
-    """Advance the shared token; the caller holds the generation gate.
-
-    This process's own name changes reach its inventory through live publication, so its own
-    advance keeps the inventory current when the token still matched it. Without this, a standby's
-    own warm-time writes would make its promotion discard the inventory it just built. A token that
-    another process advanced stays a mismatch.
-    """
-    from .writer_lease import _bump_reserved_identity_generation, _read_reserved_identity_generation
-
-    vault_key = _vault_identity_key(vault_root)
-    with _PUBLISHED_IDENTITY_LOCK:
-        cached = _BASELINE_IDENTITY_CATALOGUES.get(vault_key)
-    before = None
-    if cached is not None:
-        try:
-            before = _read_reserved_identity_generation(state_dir, vault_root)
-        except RuntimeError:
-            pass  # An unreadable token is no evidence; the bump below replaces it.
-    after = _bump_reserved_identity_generation(state_dir, vault_root)
-    if before is not None:
-        with _PUBLISHED_IDENTITY_LOCK:
-            if (_BASELINE_IDENTITY_CATALOGUES.get(vault_key) is cached
-                    and _identity_catalogue_generation(vault_key, cached) == before):
-                _FOLLOWED_IDENTITY_GENERATIONS[vault_key] = (cached, after)
-    return after
 
 
 def _proved_identity_catalogue(vault_key: str) -> IdentityCatalogue | None:
@@ -4219,8 +4194,7 @@ def identity_catalogue_refusal(vault_root: Path) -> str | None:
         cause = "gate-busy"
 
     if cause is None:
-        with _PUBLISHED_IDENTITY_LOCK:
-            generation = _identity_catalogue_generation(vault_key, cached)
+        generation = cached.generation
         if generation is None:
             cause = "unproved"
         elif current is None or generation != current:
@@ -4288,6 +4262,29 @@ def identity_projection_wait(vault_root: Path) -> float:
         return float("inf") if vault_key in _PROMOTION_IDENTITY_PROOFS else 0.0
 
 
+#: A promoted worker serves the standby's inventory while its own walk proves it again.
+IDENTITY_PROOF_CARRIED = "carried-unproved"
+#: A promoted worker holds no inventory until its walk finishes, so its writes answer warming.
+IDENTITY_PROOF_REBUILDING = "rebuilding"
+
+
+def identity_proof_state(vault_root: Path) -> dict[str, object] | None:
+    """The promoted worker's owed inventory proof, or None when this process owes none.
+
+    While a proof is owed, Markdown projection, bulk view publication and replica staging wait. ``walk``
+    is the build record: whether the walk runs and how often it failed since its last success.
+    """
+    vault_key = _vault_identity_key(vault_root)
+    with _PUBLISHED_IDENTITY_LOCK:
+        if vault_key not in _PROMOTION_IDENTITY_PROOFS:
+            return None
+        carried = vault_key in _CARRIED_IDENTITY_CATALOGUES
+    return {
+        "state": IDENTITY_PROOF_CARRIED if carried else IDENTITY_PROOF_REBUILDING,
+        "walk": _IDENTITY_BUILDS.state(vault_key, ready=False),
+    }
+
+
 def schedule_identity_catalogue_warm(vault_root: Path, *, defer_projections: bool = False) -> None:
     """Single-flight a cold inventory build away from the request thread.
 
@@ -4326,6 +4323,12 @@ def _schedule_identity_catalogue_warm(vault_root: Path, *, defer_projections: bo
             return
         _SCHEDULED_IDENTITY_WARMS.add(vault_key)
 
+    def proof_owed() -> bool:
+        # Only this thread ends a promotion's pause: no reader reschedules while a carried
+        # inventory serves, and a dropped one would leave every write warming.
+        with _PUBLISHED_IDENTITY_LOCK:
+            return vault_key in _PROMOTION_IDENTITY_PROOFS
+
     def _warm() -> None:
         released = False
         last_failure = None
@@ -4343,11 +4346,15 @@ def _schedule_identity_catalogue_warm(vault_root: Path, *, defer_projections: bo
                         if error.code == "MUTATION_BUSY":
                             foreground_priority.wait_for_retry(_WARM_FLIGHT_POLL_SECONDS)
                             continue
-                        if error.code != "MUTATION_LOCK_UNAVAILABLE":
+                        if error.code != "MUTATION_LOCK_UNAVAILABLE" and not proof_owed():
                             raise
                         failure = error.code
                     except (OSError, RuntimeError) as error:
                         # The held filesystem and generation reads can recover on another attempt.
+                        failure = type(error).__name__
+                    except Exception as error:
+                        if not proof_owed():
+                            raise
                         failure = type(error).__name__
                     with _PUBLISHED_IDENTITY_LOCK:
                         # Promotion can arm after a standby flight publishes and before it returns.

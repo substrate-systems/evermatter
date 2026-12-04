@@ -3583,6 +3583,59 @@ def _check_probe_traffic(port: int = 8765) -> DoctorCheck:
     return _check_silent_traffic_payload(body)
 
 
+def _check_identity_proof_payload(body: object) -> DoctorCheck:
+    """Whether a promoted worker still owes the private path check, which holds some publication back."""
+    from . import reserved_paths
+
+    cutover = body.get("cutover") if isinstance(body, Mapping) else None
+    if not isinstance(cutover, Mapping):
+        return _check(
+            "probe.identity_proof",
+            "warn",
+            "The origin readiness payload does not report its promotion state.",
+            "Upgrade and restart the origin, then re-run doctor --probe.",
+        )
+    proof = cutover.get("identity_proof")
+    if not isinstance(proof, Mapping):
+        return _check("probe.identity_proof", "pass", "No promotion is waiting on the private path check.")
+    walk = proof.get("walk") if isinstance(proof.get("walk"), Mapping) else {}
+    failure = walk.get("last_failure") if isinstance(walk.get("last_failure"), Mapping) else None
+    waits = (
+        "Saves answer warming until it finishes."
+        if proof.get("state") == reserved_paths.IDENTITY_PROOF_REBUILDING
+        else "Saves land, but Markdown pages, collection views and the collection replica wait for it."
+    )
+    if failure is None:
+        return _check(
+            "probe.identity_proof", "warn",
+            f"The promoted worker is still checking private paths. {waits}",
+            "Re-run doctor --probe in a minute; the check runs once per promotion.",
+            details=dict(proof),
+        )
+    return _check(
+        "probe.identity_proof", "fail",
+        f"The promoted worker's private path check has failed {failure.get('failures')} times "
+        f"({failure.get('error')}). {waits}",
+        "Read the service log for 'identity catalogue background warm failed' and fix that cause; "
+        "the check retries at least every 30 seconds.",
+        details=dict(proof),
+    )
+
+
+def _check_probe_identity_proof(port: int = 8765) -> DoctorCheck:
+    url = f"http://127.0.0.1:{port}/health/ready"
+    try:
+        _status, body = _probe_get(url)
+    except Exception as e:  # noqa: BLE001 - transport failure is diagnostic state
+        return _check(
+            "probe.identity_proof",
+            "fail",
+            f"Could not read the origin's promotion state at {url}: {e}",
+            "Start the server or installed service, then re-run doctor --probe.",
+        )
+    return _check_identity_proof_payload(body)
+
+
 def _check_probe_oauth_discovery(base_url: str) -> DoctorCheck:
     url = f"{base_url}/.well-known/oauth-authorization-server"
     try:
@@ -3651,7 +3704,7 @@ def _check_probe_protected_resource(base_url: str) -> DoctorCheck:
 
 
 def _check_remote_probes() -> list[DoctorCheck]:
-    checks = [_check_probe_local(), _check_probe_traffic()]
+    checks = [_check_probe_local(), _check_probe_traffic(), _check_probe_identity_proof()]
     base_url = os.environ.get("EXOMEM_BASE_URL", "").strip().rstrip("/")
     if base_url:
         checks.append(_check_probe_oauth_discovery(base_url))

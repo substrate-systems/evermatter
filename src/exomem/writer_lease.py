@@ -3750,6 +3750,32 @@ class IdempotencyStore:
             return None
         return terminal if isinstance(terminal, Mapping) else None
 
+    def earlier_attempt_committed(self, key: str | None, digest: str) -> bool | None:
+        """Whether an earlier attempt of this exact mutation committed, read before any claim.
+
+        False when none exists or it was refused, so a refusal before the claim lets write intake queue, and
+        run again under its own key, only a save that no earlier attempt saved. None when an attempt is
+        unsettled, unreadable or holds the key for another digest.
+        """
+        if not key:
+            return False
+        with self._connect() as conn:
+            row = conn.execute("SELECT digest, state FROM mutations WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            return False
+        if row[0] != digest:
+            return None
+        # The table's own closed state set: these record a commit, `refused` records none. A legacy
+        # `graph_pending` row can still be outcome-unknown, so it falls through to None.
+        if row[1] in ("committed_failure", "canonically_committed"):
+            return True
+        if row[1] == "refused":
+            return False
+        if row[1] == "completed":
+            terminal = self.completed_terminal(key, digest)
+            return None if terminal is None else terminal.get("state") == "committed"
+        return None
+
     def has_identity(self, key: str) -> bool:
         """Choose an existing replay namespace without reserving or decoding it."""
         with self._connect() as conn:
@@ -6493,9 +6519,7 @@ class LeaseManager:
                         domains_stack.close()
                     yield generation
                     return
-                from . import reserved_paths
-
-                generation = reserved_paths._advance_identity_generation(self.config.state_dir, vault_root)
+                generation = _bump_reserved_identity_generation(self.config.state_dir, vault_root)
                 gate_stack.close()
             yield generation
 
@@ -7027,14 +7051,14 @@ class LeaseManager:
                 outcome="admitted" if warming is None else warm_cause,
             )
         if warming is not None:
-            # A replayed terminal already committed; the refusal only withholds its reply.
-            replay_committed = (
-                isinstance(vocabulary_replay_terminal, Mapping)
-                and vocabulary_replay_terminal.get("state") == "committed"
-            )
+            # An earlier attempt may have saved it; the refusal only withholds that attempt's reply.
+            if isinstance(vocabulary_replay_terminal, Mapping):
+                earlier_committed: bool | None = vocabulary_replay_terminal.get("state") == "committed"
+            else:
+                earlier_committed = self.idempotency.earlier_attempt_committed(key, digest)
             details: dict[str, Any] = {
                 "status": "retryable",
-                "committed": replay_committed,
+                "committed": earlier_committed,
                 "retry_after_ms": 750,
                 "request_id": request_id,
                 "receipt_id": receipt,
@@ -7077,7 +7101,7 @@ class LeaseManager:
                 ),
                 (
                     "The write already committed. Retry the same mutation after warm-up completes to get its result."
-                    if replay_committed
+                    if earlier_committed
                     else "Retry the same mutation after warm-up completes."
                 ),
                 details=details,
