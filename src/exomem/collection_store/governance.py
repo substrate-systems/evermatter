@@ -2302,10 +2302,11 @@ class OperationAuthorization:
         if head is not None:  # Its manifest is withheld from this caller.
             self.refuse_manifest(head[0])
         if not complete:
-            from ..query_engine.runtime import current_queued_checkpoint
+            from ..query_engine.runtime import records_deadline
 
-            if current_queued_checkpoint() is not None:
-                # Admit the manifest by point read. The adapter pays for the catalog when it reads rows.
+            if records_deadline() is not None:
+                # Admit the manifest by point read. The adapter pays for the catalog when it reads rows,
+                # under the Records row-visit allowance (design D11).
                 manifest = self.manifest_subject(cid)
                 if self.decision(manifest).level < 6:
                     self.refuse()
@@ -3337,7 +3338,7 @@ class OperationAuthorization:
             QueryLimits,
             charge_queued_record_visits,
             current_deadline,
-            current_queued_checkpoint,
+            records_deadline,
             records_refusal,
         )
         limits = QueryLimits()
@@ -3370,7 +3371,7 @@ class OperationAuthorization:
         if release.released:
             charge_queued_record_visits(release.rows)
             uniform = release.released == release.rows
-            batch_subjects = not uniform and query is not None and current_queued_checkpoint() is not None
+            batch_subjects = not uniform and records_deadline() is not None
             if batch_subjects:
                 # The filtered payload pass revisits canonical policy metadata for each row.
                 charge_queued_record_visits(release.rows)
@@ -3390,7 +3391,7 @@ class OperationAuthorization:
                     rows.extend(batch)
         rows.sort(key=_key_order)
         held = {subject.row_id for subject, decision in release.held if decision.level >= 6}
-        if current_queued_checkpoint() is not None:
+        if records_deadline() is not None:
             from . import typed_storage
 
             charge_queued_record_visits(sum(row["encoding"] != typed_storage.JSON_V1 for row in rows))

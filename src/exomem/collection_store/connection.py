@@ -154,6 +154,13 @@ def copying_busy():
                         "send the same read again shortly")
 
 
+def governance_store_busy():
+    """The refusal of a read that the lock of another write on the governance store kept out: retryable, nothing
+    committed."""
+    return readers_busy("another write held the governance store's lock, which this read's release checks; "
+                        "send the same read again shortly")
+
+
 def read_allowance_spent(message: str):
     """The refusal of a read whose policy or Access check outran its read allowance: retryable, nothing committed."""
     from ..cli_ops import OpError

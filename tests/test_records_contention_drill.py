@@ -2,7 +2,8 @@
 
 OpenSpec serve-records-reads-from-the-last-commit, design Proof. One service holds a Records collection at each
 size while a synthetic maintenance job runs units back to back, some longer than the mutation timeout. The
-saver targets the vault's rate in each collection and the report measures the rate it commits. Several
+saver targets the vault's rate in the linked collection, which the inspection and the title lookup read again,
+and the report measures the rate it commits; the page's collection keeps its stated size. Several
 clients read without pause, one of them restricted. The owners rotate a filtered page, a title lookup and an
 inspection of link counts: a page
 read joins the outer snapshot and never compares commits, so the other two are the reads that read again.
@@ -176,21 +177,19 @@ class Cell:
         interval, next_at, number = 1 / self.rate, time.monotonic(), 0
         while not self.stop.is_set():
             number += 1
-            # Each collection that the reads query takes a save per tick, the case that moves a commit on a read's
-            # collection most often.
-            for collection, extra in ((CID, {"count": self.rows + number}), (LINKED, {})):
-                started = time.monotonic()
-                try:
-                    reply = call(self.root, "record_memory", action="append", collection=collection, why="drill save",
-                                 item={"title": f"Drill save {id(self)}-{number}", **extra})
-                    code = reply["outcome"]
-                except Exception as error:  # noqa: BLE001 - every outcome is a measurement
-                    code = outcome(error)
-                finished = time.monotonic()
-                with self.lock:
-                    self.saves.append({"ms": (finished - started) * 1000, "outcome": code, "finished_at": finished,
-                                       "collection": collection})
-                    self.wal_frames_held = max(self.wal_frames_held, self.server._wal_pending)
+            # A save into the page's collection would grow it past its stated size, and past the Records row
+            # allowance at the largest size. The linked collection moves a commit under both reads that read again.
+            started = time.monotonic()
+            try:
+                reply = call(self.root, "record_memory", action="append", collection=LINKED, why="drill save",
+                             item={"title": f"Drill save {id(self)}-{number}"})
+                code = reply["outcome"]
+            except Exception as error:  # noqa: BLE001 - every outcome is a measurement
+                code = outcome(error)
+            finished = time.monotonic()
+            with self.lock:
+                self.saves.append({"ms": (finished - started) * 1000, "outcome": code, "finished_at": finished})
+                self.wal_frames_held = max(self.wal_frames_held, self.server._wal_pending)
             next_at += interval
             self.stop.wait(max(0.0, next_at - time.monotonic()))
 
@@ -272,15 +271,9 @@ class Cell:
         def save_rate(start, end):
             """Count saves acknowledged as committed during this window."""
             seconds = end - start
-            committed = Counter(save["collection"] for save in self.saves
-                                if save["outcome"] == "committed" and start <= save["finished_at"] < end)
-            return {
-                "seconds": seconds, "committed": committed.total(),
-                "committed_per_second": committed.total() / seconds,
-                "by_collection": {collection: {
-                    "committed": committed[collection], "committed_per_second": committed[collection] / seconds,
-                } for collection in (CID, LINKED)},
-            }
+            committed = sum(save["outcome"] == "committed" and start <= save["finished_at"] < end
+                            for save in self.saves)
+            return {"seconds": seconds, "committed": committed, "committed_per_second": committed / seconds}
 
         def routes_by_client(reads):
             """Count the reads of each client by route."""
@@ -334,7 +327,7 @@ class Cell:
             "filtered_page_ms": latency("page"),
             "read_ms_by_kind": {kind: latency(kind) for kind in sorted({read["kind"] for read in self.reads})},
             "saves": len(self.saves), "saves_by_outcome": dict(Counter(save["outcome"] for save in self.saves)),
-            "target_saves_per_second_per_collection": self.rate if self.contended else 0,
+            "target_saves_per_second": self.rate if self.contended else 0,
             "acknowledged_commit_rates": save_rates,
             "save_ms": {"p50": percentile([s["ms"] for s in self.saves], 0.5),
                         "p95": percentile([s["ms"] for s in self.saves], 0.95)},
@@ -401,7 +394,6 @@ def test_records_contention_drill(service, monkeypatch):  # noqa: F811
                 cell.run()
                 report["cells"].append(cell.summary())
                 arms.append([save["ms"] for save in cell.saves])
-                have += sum(save["collection"] == CID and save["outcome"] == "committed" for save in cell.saves)
             paired.append(tuple(arms))
         report["paired_save_latency"][str(rows)] = paired_interval(paired)
         for _ in range(repeats):

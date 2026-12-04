@@ -41,7 +41,7 @@ None.
 
 - `read-records-during-store-contention` built the snapshot route that this change generalises. Its open tasks 1.2 and 2.1 prove the slice that shipped. It closes and archives first. This change then modifies its requirement, because that requirement keeps named rows, aggregates and history on the store route.
 - `keep-saves-off-the-store-thread` runs a save's terminal filter and advice in a served snapshot bound as the writer. Both changes rest on one invariant: a snapshot writer decides as the live writer at the same commit. While both differential tests exist they can share one harness. Each change keeps its own proof.
-- The fix in progress that makes a maintenance job give the store thread back after each unit bounds a queued read's wait to one unit. This change removes the wait for reads. Neither depends on the other.
+- #3545 makes a maintenance job give the store thread back after each unit, which bounds a queued read's wait to one unit. This change removes the wait for reads. Neither depends on the other.
 - `yield-boundary-to-interactive-writes` and `busy-write-intake` keep their contracts for writes. Reads leave the store queue, so they no longer count as waiters there.
 
 ## Impact

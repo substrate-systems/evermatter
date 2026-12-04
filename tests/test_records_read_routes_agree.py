@@ -9,8 +9,13 @@ The curation preview, the curation status and the episode coverage run on a migr
 holds a Records step. A work item names no run, so no store serves it. The queries of collections
 migrated from Markdown items and from a log run there too: the store holds such a collection
 whole, not as a summary. `uniform_release_unproved` has no case: for the owner it needs a grant,
-a tombstone or a scope rule, and each leaves the snapshot route first (`release_policy`,
-`lifecycle_markers`) until S2.
+a tombstone or a scope rule. A release rule now reads by the ordinary release path on the read's
+own snapshot (`restricted_release`), and a tombstone still leaves the snapshot route
+(`lifecycle_markers`, task 4.4).
+
+The restricted classes compare one read of each caller whose release branches: an owner and a
+guest under a release rule, an owner under an Access exclusion, a delegated session and a vault
+with a lifecycle marker. The last two still read on the queue (tasks 4.3 and 4.4).
 """
 
 from __future__ import annotations
@@ -38,6 +43,7 @@ from test_collection_store_writer import manifest_path, manifest_text
 from test_records_reads_last_commit import (
     a_client,
     hold_a_candidate,
+    read_as,
     store_read_slots_held,
     store_thread_held,
     with_spans,
@@ -277,6 +283,197 @@ def test_a_projected_link_rechecks_its_target_holds_at_release(service, monkeypa
     assert len(attempts) == 2
     assert reply["rows"][0]["related"]
     assert not reply.get("links_without_page")
+
+
+#: The row that the fixture's release rule withholds from the guest audience.
+PRIVATE = "a2565079-bb38-4040-9aba-07cc972b5855"
+SCOPE = "Knowledge Base/_Governance/scopes/patterns.yaml"
+
+
+def a_rule_that_withholds_one_row(root):
+    """A release policy whose scope names one row of the store collection, at ceiling 0 for the guest audience."""
+    from test_collection_field_admission import GUEST
+    from test_governance_egress import write_rule, write_scope
+
+    call(root, "record_memory", action="append", collection=CID, item_key=PRIVATE, item={"title": "Private row"},
+         why="a row that the rule withholds")
+    write_scope(root, paths="Unrelated/**")
+    scope = root / SCOPE
+    scope.write_text(scope.read_text(encoding="utf-8") + f"refs: [exomem://record/{CID}/{PRIVATE}]\n",
+                     encoding="utf-8")
+    write_rule(root, ceiling=0, audience=GUEST.audience_id)
+
+
+def compare_routes(root, server, monkeypatch, read):
+    """One read on the queue route, then on the snapshot route: both replies, the snapshot's route, exits and inside
+    labels, and the disclosures of each."""
+    start, _ = disclosure_outcomes(root, 0)
+    queued, queue_route, _, _ = read_on(server, monkeypatch, "queue", read)
+    after_queue, queue_disclosures = disclosure_outcomes(root, start)
+    beside, route, exits, inside = read_on(server, monkeypatch, "snapshot", read)
+    _, snapshot_disclosures = disclosure_outcomes(root, after_queue)
+    assert queue_route == "queue"
+    return queued, beside, (route, exits, inside), (queue_disclosures, snapshot_disclosures)
+
+
+@pytest.mark.parametrize("guest, titles", [(False, ["Canonical", "Private row"]), (True, ["Canonical"])],
+                         ids=["owner", "guest"])
+def test_a_release_rule_keeps_each_callers_rows_on_both_routes(service, monkeypatch, guest, titles):
+    """An owner read under a release rule and a guest read that the rule withholds a row from both read by the
+    ordinary release path on the read's own snapshot (task 4.2), neither on the queue (task 2.4)."""
+    from test_collection_field_admission import GUEST
+    from test_collection_store_service import OWNER
+
+    root, server = service.root, runtime._server(service.root)
+    a_rule_that_withholds_one_row(root)
+    who = GUEST if guest else OWNER
+    queued, beside, route, disclosures = compare_routes(root, server, monkeypatch, lambda: read_as(root, who, QUERY))
+
+    assert sorted(row["title"] for row in queued["rows"]) == titles
+    assert queued["returned"] == queued["total_matched"] == len(titles)
+    assert normalised(beside) == normalised(queued)
+    assert disclosures[1] == disclosures[0]
+    assert route == ("snapshot", [], ["restricted_release"])
+
+
+def test_an_access_exclusion_keeps_the_owners_reads_on_the_snapshot_route(service, monkeypatch):
+    """An Access exclusion that withholds a store collection leaves the owner's inventory on the snapshot route and
+    the collection withheld on both routes. The owner's query of another collection reads by the ordinary release
+    path on its snapshot (tasks 2.4 and 4.2)."""
+    from test_collection_store_service import KEY
+
+    from exomem import access
+    from exomem.cli_ops import OpError
+    from exomem.kbdir import managed_split
+
+    root, server = service.root, runtime._server(service.root)
+    call(root, "record_memory", action="append", collection=KEY, item={"title": "Filed row"}, why="a visible row")
+    access.access_config_path(root).write_text(f"excluded: ['{managed_split(manifest_path())}']\n", encoding="utf-8")
+    queued, beside, route, disclosures = compare_routes(
+        root, server, monkeypatch, lambda: call(root, "record_memory", action="inspect"))
+
+    assert {row["collection_id"]: row["committed"] for row in queued["collections"]} == {KEY: 1}
+    assert normalised(beside) == normalised(queued)
+    assert disclosures[1] == disclosures[0]
+    assert route == ("snapshot", [], [])
+    for forced in ("queue", "snapshot"):
+        with pytest.raises(OpError) as withheld:
+            read_on(server, monkeypatch, forced, lambda: call(root, "record_memory", **QUERY))
+        assert withheld.value.code == "COLLECTION_NOT_FOUND", forced
+    a_collection_with_a_link(root)
+    rows, beside_rows, query_route, _ = compare_routes(root, server, monkeypatch, lambda: call(
+        root, "record_memory", action="query", collection=LINKED, columns=["title"], limit=10))
+    assert [row["title"] for row in rows["rows"]] == ["Lead"]
+    assert normalised(beside_rows) == normalised(rows)
+    assert query_route == ("snapshot", [], ["restricted_release"])
+
+
+@pytest.mark.parametrize("delegated, route", [
+    (True, ("queue", ["delegated_session"], [])), (False, ("snapshot", [], ["restricted_release"]))],
+    ids=["delegated session", "guest"])
+def test_enrolled_governance_releases_the_same_rows_on_both_routes(service, monkeypatch, tmp_path, delegated, route):
+    """Under enrolled governance a guest read compares its policy stamp through the receipt's own transaction and
+    reads on its snapshot. A delegated session is not yet served (task 4.3): it keeps the queue and names its exit."""
+    from test_collection_field_admission import GUEST
+    from test_collection_store_governance import session
+
+    from exomem.governance import authorization_custody
+
+    root, server = service.root, runtime._server(service.root)
+    who = session(service, monkeypatch, paths="Unrelated/**")
+    # A host that enrols governance configures its custody, which names the governance as known, not unproven.
+    monkeypatch.setenv(authorization_custody.CONTROL_FILE_ENV, str(tmp_path / "control.json"))
+    caller = who if delegated else GUEST
+    queued, beside, taken, disclosures = compare_routes(
+        root, server, monkeypatch, lambda: read_as(root, caller, QUERY))
+
+    assert [row["title"] for row in queued["rows"]] == ["Canonical"]
+    assert normalised(beside) == normalised(queued)
+    assert disclosures[1] == disclosures[0] == [[]]
+    assert taken == route
+
+
+def test_a_lifecycle_marker_keeps_the_owners_rows_on_the_queue_until_receipt_history_is_read_from_the_snapshot(
+        service, monkeypatch):
+    """Not yet served (task 4.4): a vault with a lifecycle marker keeps the queue route and names its exit."""
+    from test_collection_store_service import OWNER
+    from test_governance_egress import write_scope
+
+    from exomem.governance import lifecycle
+    from exomem.governance.principal import request_scope
+
+    root, server = service.root, runtime._server(service.root)
+    unrelated = "Knowledge Base/Reference/Unrelated.md"
+    (root / unrelated).parent.mkdir(exist_ok=True)
+    (root / unrelated).write_text("# Unrelated\n", encoding="utf-8")
+    write_scope(root, paths="Reference/Unrelated.md", default_deny=True)
+    with request_scope(OWNER):
+        lifecycle.begin_deletion(root, source_rel=unrelated, trash_rel="Knowledge Base/trash/Unrelated.md")
+    (root / SCOPE).unlink()
+    assert lifecycle.is_tombstoned(root, unrelated)
+    queued, beside, route, disclosures = compare_routes(root, server, monkeypatch, lambda: read_as(root, OWNER, QUERY))
+
+    assert [row["title"] for row in queued["rows"]] == ["Canonical"]
+    assert normalised(beside) == normalised(queued)
+    assert disclosures[1] == disclosures[0]
+    assert route == ("queue", ["lifecycle_markers"], [])
+
+
+def test_a_release_rule_tightened_before_the_release_withholds_the_page_it_decided(service, monkeypatch):
+    """The release compares the policy stamp of its decision again under the receipt (task 4.2). A rule that
+    names one more row before then withholds the page, and one fresh snapshot decides under the new rule."""
+    from test_collection_field_admission import GUEST
+    from test_collection_store_s1_gate import ROW
+
+    root = service.root
+    a_rule_that_withholds_one_row(root)
+    assert [row["title"] for row in read_as(root, GUEST, QUERY)["rows"]] == ["Canonical"]
+
+    def name_the_canonical_row():
+        scope = root / SCOPE
+        scope.write_text(scope.read_text(encoding="utf-8").replace(
+            f"refs: [exomem://record/{CID}/{PRIVATE}]",
+            f"refs: [exomem://record/{CID}/{PRIVATE}, exomem://record/{CID}/{ROW}]"), encoding="utf-8")
+
+    attempts = change_before_disclosure(monkeypatch, name_the_canonical_row)
+    start, _ = disclosure_outcomes(root, 0)
+    reply = read_as(root, GUEST, QUERY)
+    _, disclosed = disclosure_outcomes(root, start)
+
+    assert len(attempts) == 2, "the first page was withheld and one fresh snapshot decided"
+    assert reply["rows"] == [] and reply["returned"] == 0
+    assert disclosed == [[]], "only the fresh snapshot's release committed a receipt"
+
+
+def test_a_receipt_store_that_refuses_the_append_withholds_a_restricted_page(service, monkeypatch):
+    """The disclosure receipt commits under the release pin (task 4.5): a refused append releases no rows."""
+    from test_collection_field_admission import GUEST
+
+    from exomem.governance import egress
+
+    root = service.root
+    a_rule_that_withholds_one_row(root)
+    append = receipts.append_event
+
+    def refuse_disclosures(vault_root, **event):
+        if event["event_type"] == "disclosure":
+            raise receipts.ReceiptError("the receipt store refused the append")
+        return append(vault_root, **event)
+
+    def refused_read():
+        with pytest.raises(egress.ReceiptUnavailableError) as refused:
+            read_as(root, GUEST, QUERY)
+        return refused.value
+
+    start, _ = disclosure_outcomes(root, 0)
+    with monkeypatch.context() as refusing:
+        refusing.setattr(receipts, "append_event", refuse_disclosures)
+        refusal, spans = with_spans(refused_read)
+    _, disclosed = disclosure_outcomes(root, start)
+
+    names = {span["name"].split("@", 1)[0]: span for span in spans}
+    assert "retry the request" in str(refusal) and disclosed == []
+    assert "store.call" not in names and "store.read_inside.restricted_release" in names, "the read ran on its snapshot"
 
 
 def test_a_curation_preview_status_and_episode_coverage_answer_the_same_on_both_routes(env, capsys, monkeypatch):  # noqa: F811

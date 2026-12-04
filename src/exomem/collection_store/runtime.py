@@ -2289,9 +2289,11 @@ class StoreServer:
                         and (inherited is None or not inherited.bound_disclosure)):
                     if inherited is not None:
                         until = min(until, time.monotonic() + inherited.remaining())
+                    # This read runs on its caller's thread, so a coordinator sample waits within the read's own
+                    # allowance for the sole slot that another read holds; only the store thread fails at once.
                     check = request_budget.ReadCheckpoint(
                         request_budget.RequestBudget(seconds=until - time.monotonic()), bound_disclosure=True,
-                        bound_store_reads=True,
+                        bound_store_reads=True, wait_for_coordinator_slot=True,
                     )
                     bounds.enter_context(request_budget.checking(check))
                 refreshed = []
@@ -2404,8 +2406,12 @@ class StoreServer:
                         raise
                 fields["served"] = int(not exits)
                 return answer
-            except (request_budget.ReadBudgetExhausted, _AuditBudgetExhausted):
+            except (request_budget.ReadBudgetExhausted, _AuditBudgetExhausted) as error:
                 fields["refused"] = 1
+                from ..governance import store as governance_store
+
+                if isinstance(error, governance_store.GovernanceStoreBusy):
+                    raise connection.governance_store_busy() from None
                 if deadline is not None:
                     error = deadline.expired() or query_runtime.QueryError("QUERY_TIMEOUT")
                     refusal = query_runtime.records_refusal(error, deadline)
@@ -2563,8 +2569,8 @@ class StoreServer:
                 return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
 
         def read_inside(scope, reason):
-            # The owner's query needs the ordinary release path, which reads the same commit on
-            # this thread as it would on the store thread. The read keeps one Records deadline,
+            # A query that the Records snapshot proof does not cover needs the ordinary release path, which
+            # reads the same commit on this thread as it would on the store thread. The read keeps one Records deadline,
             # row visits included (design D11): what the first attempt visited stays charged to
             # the rerun.
             connection.note_read_inside(reason)
@@ -2577,20 +2583,16 @@ class StoreServer:
 
         # The snapshot route takes no checkout and no reader of the writer handle (design D2).
         borrow = borrow and not records_query
-        owner_snapshot = not borrow and not records_query and title_preflight is None
+        snapshot_release = not borrow and not records_query and title_preflight is None
         with ExitStack() as scope:
             scope.enter_context(state_paths.resolution_scope())
             if not borrow and not title_preflight:
                 from .. import access
+                from ..governance.authorization_request import current_records_release
+                from ..governance.principal import effective_principal
 
                 access_state = access.bounded_policy_state(self.root)
-                if access_state is not None and access_state[1]["excluded"]:
-                    return ordinary(scope, "access_exclusions",
-                                    rules_changed="an Access exclusion took effect while this read ran")
                 empty_policy = scope.enter_context(policy.bounded_empty_release_policy(self.root))
-                if empty_policy is False:
-                    return ordinary(scope, "release_policy",
-                                    rules_changed="the release policy changed while this read ran")
                 # A check that ran out of time raises from its own checkpoint. One that could
                 # not prove the policy, such as past its entry cap or at an unfamiliar entry,
                 # fails the same way on every try, so the read queues, where the store thread
@@ -2601,13 +2603,28 @@ class StoreServer:
                 if access_state is None:
                     return ordinary(scope, "access_policy_unproven",
                                     rules_changed="the Access rules changed while this read ran")
-                scope.enter_context(access.bind_bounded_policy(self.root, access_state))
-                if not self.permits_records_snapshot():
-                    # The queued allowance serves only the owner's snapshot proof, so another caller keeps the plain queue.
-                    return ordinary(scope, self.restricted_reason() or "restricted_caller",
+                who = effective_principal()
+                if (queued := self.queued_reason(who)) is not None:
+                    return ordinary(scope, queued,
                                     rules_changed="the release rules for this caller changed while this read ran")
-                if owner_snapshot:
+                wire = current_records_release() if records_query else None
+                # A release that can differ by row, by path or by connector reads by the ordinary release path,
+                # on the read's own snapshot (design D5): the Records snapshot proof covers only the owner's
+                # uniform release.
+                if records_query and (empty_policy is False or access_state[1]["excluded"]
+                                      or not self.permits_records_snapshot()
+                                      or wire is not None and not wire.before[1]):
+                    return read_inside(scope, "restricted_release")
+                scope.enter_context(access.bind_bounded_policy(self.root, access_state))
+                if snapshot_release:
                     connector_stamp = connector_boundary.release_stamp(self.root)
+                    # A release policy is part of what the release decided: its stamp is compared again
+                    # under the receipt's transaction (design D4).
+                    policy_stamp = policy.disclosure_authority_stamp(self.root, who) if empty_policy is False \
+                        else None
+                    if empty_policy is False and policy_stamp is None:
+                        return ordinary(scope, "release_policy_unproven",
+                                        rules_changed="the release policy changed while this read ran")
             checkout = scope.enter_context(ExitStack())
             handle = None
             # A runtime that is not yet reporting resolves its takeover in a checkout on the store
@@ -2834,13 +2851,25 @@ class StoreServer:
                     if not current_query_writer() or manager.config.enabled and not manager._grant_fresh():
                         raise refusal()
 
-            owner_released = False
+            snapshot_released = False
 
-            def recheck_owner_snapshot():
+            def release_policy_current():
+                """Whether the release policy is the one this read decided under: the empty policy, or the
+                same stamp read through the receipt's own transaction when the receipt holds one."""
+                if policy_stamp is None:
+                    with policy.bounded_empty_release_policy(self.root) as empty:
+                        return bool(empty)
+                from ..governance import store as governance_store
+
+                return policy.disclosure_authority_stamp(
+                    self.root, who, connection=governance_store.receipt_policy_connection(self.root),
+                ) == policy_stamp
+
+            def recheck_snapshot_release():
                 with (state_paths.outside_resolution_scope(), state_paths.resolution_scope(),
                       policy.outside_request_policy_snapshot()):
-                    with policy.bounded_empty_release_policy(self.root) as empty:
-                        current_access = access.publication_policy_snapshot(self.root) if empty else None
+                    current_access = access.publication_policy_snapshot(self.root) if release_policy_current() \
+                        else None
                     if (current_access is None or current_access.fingerprint != access_state[0]
                             or connector_boundary.release_stamp(self.root) != connector_stamp
                             or not lifecycle.receipt_markers_absent(self.root, request_budget.checkpoint)):
@@ -2852,8 +2881,8 @@ class StoreServer:
                     admit_release()
 
             @contextmanager
-            def admit_owner_snapshot(read_scope):
-                nonlocal owner_released
+            def admit_snapshot_release(read_scope):
+                nonlocal snapshot_released
                 with pin_release():
                     request_budget.checkpoint()
                     # The login lookup may wait while the local policy, lease or store advances,
@@ -2861,10 +2890,10 @@ class StoreServer:
                     # proves the release.
                     require_current_wire_origin()
                     read_scope.finish()
-                    recheck_owner_snapshot()
+                    recheck_snapshot_release()
                     request_budget.checkpoint()
                     yield
-                    owner_released = True
+                    snapshot_released = True
 
             snapshot.refreshing = bool(refreshed)
             if records_query:
@@ -2879,7 +2908,7 @@ class StoreServer:
                     self.root, initial=initial,
                     verify=None if borrow else verify_query_authority,
                     records_snapshot=snapshot if records_query else None,
-                    snapshot_release=admit_owner_snapshot if owner_snapshot else None,
+                    snapshot_release=admit_snapshot_release if snapshot_release else None,
                     release_drain=None if borrow else release_drain,
                     own=not borrow,
                 ))
@@ -2907,7 +2936,7 @@ class StoreServer:
             if not borrow:
                 # Name the commit before the body opens a query session of its own (`connection.session_at_pin`).
                 snapshot.pinned_commit = connection.pin_commit(reader)
-            if owner_snapshot:
+            if snapshot_release:
                 pinned_identity = self._store_ids(reader)
                 scope.enter_context(snapshot.tracks_release())
 
@@ -2923,8 +2952,8 @@ class StoreServer:
                     if not borrow and page_scope.enter_context(vault_store_mode.read_mode_scope(self.root)):
                         page_scope.enter_context(vault_store_read.page_snapshot_at_pin(self.root, runtime.path, reader))
                     answer = work()
-                    if owner_snapshot and not owner_released:
-                        with admit_owner_snapshot(ownership_scope):
+                    if snapshot_release and not snapshot_released:
+                        with admit_snapshot_release(ownership_scope):
                             pass
                     if title_preflight:
                         verify_lease_held()  # The routed request proves its own binding before it releases content.
@@ -3138,24 +3167,28 @@ class StoreServer:
             return bool(self._requests)
 
     def permits_records_snapshot(self):
-        return self.restricted_reason() is None
-
-    def restricted_reason(self):
-        """The fixed label of what keeps this caller's Records read off the snapshot route, else None."""
+        """Whether this caller's release is the owner's whole release, which the Records snapshot proof covers."""
         from ..governance.authorization_request import records_snapshot_principal
         from ..governance.egress import unrestricted_source_access
-        from ..governance.lifecycle import receipt_markers_absent
         from ..governance.principal import effective_principal
 
         principal = effective_principal()
-        if not records_snapshot_principal(principal):
-            # Expired delegated authority can require import history during field resolution.
-            delegated = principal.authorization_session_id is not None or principal.verified_authorization_session
-            return "delegated_session" if delegated else "restricted_audience"
+        return (records_snapshot_principal(principal) and self.queued_reason(principal) is None
+                and unrestricted_source_access(self.root, purpose=principal.purpose, principal=principal))
+
+    def queued_reason(self, principal):
+        """The fixed label of what still keeps this caller's read on the store thread's queue, else None.
+
+        A delegated session can need import history during field resolution, and lifecycle evidence
+        can need receipt history (tasks 4.3 and 4.4); ordinary dispatch owns both checks.
+        """
+        from ..governance.lifecycle import receipt_markers_absent
+
+        if principal.authorization_session_id is not None or principal.verified_authorization_session is not None:
+            return "delegated_session"
         if not receipt_markers_absent(self.root, request_budget.checkpoint):
-            return "lifecycle_markers"  # Lifecycle evidence can require receipt history; ordinary dispatch owns that check.
-        return None if unrestricted_source_access(self.root, purpose=principal.purpose, principal=principal) \
-            else "source_access"
+            return "lifecycle_markers"
+        return None
 
     def _busy_refusal(self, message):
         """The retryable refusal for a request this store thread did not serve in time."""

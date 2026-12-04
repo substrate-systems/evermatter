@@ -10020,12 +10020,6 @@ def _collection_store_thread(func):
                     row_list, records_query, held_by = row_list_route(command, kwargs)
                     if held_by is not None:
                         queued_because = "unserved_shape"
-                    elif records_query:
-                        from .governance.authorization_request import current_records_release
-
-                        wire = current_records_release()
-                        if wire is not None and not wire.before[1]:
-                            queued_because = "restricted_caller"
                 if server is not None and read_only and queued_because is None:
                     from .governance.egress import disclosure_retry_scope
 

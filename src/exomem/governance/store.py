@@ -117,8 +117,7 @@ def _open_existing_read_connection(
                     create=False,
                 ) as retained_path:
                     connection = sqlite3.connect(
-                        f"{retained_path.as_uri()}?mode=ro", uri=True,
-                        timeout=0 if deadline is not None else 5,
+                        f"{retained_path.as_uri()}?mode=ro", uri=True, timeout=_lock_wait(deadline, 5),
                     )
                     _interrupt_at_deadline(connection, deadline)
                     connection.execute("PRAGMA query_only=ON")
@@ -287,6 +286,16 @@ def receipt_policy_guard(vault_root: Path, connection: sqlite3.Connection):
         _RECEIPT_POLICY_GUARD.reset(token)
 
 
+def receipt_policy_connection(vault_root: Path) -> sqlite3.Connection | None:
+    """The receipt's own transaction while it admits a disclosure of this vault, else None.
+
+    A release that compares its policy stamp at that cutoff reads it here, never through a second
+    connection to the store that the receipt holds.
+    """
+    guard = _RECEIPT_POLICY_GUARD.get()
+    return guard[1] if guard is not None and guard[0] == Path(vault_root).resolve() else None
+
+
 def _receipt_guard_observation(vault_root: Path, *, require_clear: bool = False) -> dict[str, object] | None:
     guard = _RECEIPT_POLICY_GUARD.get()
     if guard is None or guard[0] != Path(vault_root).resolve():
@@ -329,19 +338,33 @@ def _read_deadline() -> float | None:
     return check.budget.deadline
 
 
+class GovernanceStoreBusy(request_budget.ReadBudgetExhausted):
+    """A bounded read or receipt that the lock of another write on the governance store kept out."""
+
+
+def _lock_wait(deadline: float | None, unbounded: float) -> float:
+    """The seconds a read's open waits for a lock that a write holds: until the read's deadline, else ``unbounded``.
+
+    SQLite does not call the progress handler (`_interrupt_at_deadline`) during that wait, so the wait has a bound of
+    its own.
+    """
+    return unbounded if deadline is None else max(0.0, deadline - time.monotonic())
+
+
 def _stop_contended_read(error: BaseException, deadline: float | None) -> None:
     if deadline is None:
         return
     code = (getattr(error, "sqlite_errorcode", 0) & 0xFF) if isinstance(error, sqlite3.Error) else 0
-    if (time.monotonic() >= deadline or code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    if (code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
             or isinstance(error, reserved_paths.SqliteIdentityBusyError)
             or isinstance(error, OpError) and error.code == "MUTATION_BUSY"):
+        raise GovernanceStoreBusy() from None
+    if time.monotonic() >= deadline:
         raise request_budget.ReadBudgetExhausted() from None
 
 
 def _interrupt_at_deadline(connection: sqlite3.Connection, deadline: float | None) -> None:
     if deadline is not None:
-        # SQLite does not call the progress handler during a busy wait. Open with timeout=0 too.
         connection.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1_000)
 
 
@@ -370,7 +393,7 @@ def _acquire_policy_read(
                     connection = sqlite3.connect(
                         f"{retained_path.as_uri()}?mode=ro",
                         uri=True,
-                        timeout=0 if deadline is not None else 5,
+                        timeout=_lock_wait(deadline, 5),
                     )
                     _interrupt_at_deadline(connection, deadline)
                     from . import schema_v4
@@ -1336,7 +1359,7 @@ def _guard_generation_probe_retained(
     conn = sqlite3.connect(
         f"{retained_path.as_uri()}?mode=ro",
         uri=True,
-        timeout=0 if deadline is not None else 0.05,
+        timeout=_lock_wait(deadline, 0.05),
     )
     try:
         _interrupt_at_deadline(conn, deadline)

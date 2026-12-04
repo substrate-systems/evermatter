@@ -72,10 +72,14 @@ def with_spans(work):
 
 def test_a_read_that_leaves_the_snapshot_route_records_its_exit_reason(service):
     """The route and the reason of every store read are in its spans, so a drill counts queued reads by reason."""
-    from exomem import access
+    from exomem.governance import policy
 
     root, server = service.root, runtime._server(service.root)
-    access.access_config_path(root).write_text("excluded: ['Unrelated/**']\n", encoding="utf-8")
+    # More governance entries than the bounded release-policy check counts: the read queues to prove the policy.
+    plans = policy.governance_root(root) / "structured-files"
+    plans.mkdir(parents=True, exist_ok=True)
+    for number in range(300):
+        (plans / f"plan-{number}.json").write_text("{}", encoding="utf-8")
     with store_thread_held(server) as (_holder, release):
         threading.Timer(0.3, release.set).start()
         reply, spans = with_spans(lambda: call(root, "record_memory", **QUERY))
@@ -84,7 +88,7 @@ def test_a_read_that_leaves_the_snapshot_route_records_its_exit_reason(service):
     names = {span["name"].split("@", 1)[0]: span for span in spans}
     assert names["store.read_beside"]["fields"]["served"] == 0, "the read answered on the queue route"
     assert names["store.call"]["fields"]["read"] == 1
-    assert "store.read_exit.access_exclusions" in names
+    assert "store.read_exit.release_policy_unproven" in names
 
 
 def test_authority_that_changes_twice_during_a_read_answers_query_release_changed(service, monkeypatch):
@@ -157,6 +161,43 @@ def test_an_owner_read_answers_while_a_job_holds_the_store_thread_and_an_export_
     assert flushed and flushed[0], "the export flush finishes after the hold ends"
     assert held["rows"] == idle["rows"]
     assert held["snapshot"] == idle["snapshot"]
+
+
+def test_a_restricted_read_answers_while_a_job_holds_the_store_thread_and_an_export_flush_waits(service, monkeypatch):
+    """The restricted half of the acceptance test: a caller whose rules withhold a row, under an Access exclusion,
+    gets the rows, counts and withheld marks of an idle store, and its disclosure receipt commits."""
+    from test_collection_field_admission import GUEST
+    from test_records_read_routes_agree import (
+        a_rule_that_withholds_one_row,
+        disclosure_outcomes,
+        normalised,
+    )
+
+    from exomem import access
+
+    root, server = service.root, runtime._server(service.root)
+    a_rule_that_withholds_one_row(root)
+    access.access_config_path(root).write_text("excluded: ['Unrelated/**']\n", encoding="utf-8")
+    idle = read_as(root, GUEST, QUERY)
+    assert [row["title"] for row in idle["rows"]] == ["Canonical"] and idle["total_matched"] == 1
+    flushed = []
+    with monkeypatch.context() as short, store_thread_held(server) as (holder, _release):
+        short.setattr(service.manager, "_mutation_timeout_seconds", 0.25)
+        flush = threading.Thread(target=lambda: flushed.append(runtime.flush_for_export(root, timeout=20)))
+        flush.start()
+        _until(lambda: service.manager._store_handoff)
+        start, _ = disclosure_outcomes(root, 0)
+        started = time.monotonic()
+        held, spans = with_spans(lambda: read_as(root, GUEST, QUERY))
+        assert time.monotonic() - started < 3, "the read waited for the store thread or the flush"
+        _, disclosed = disclosure_outcomes(root, start)
+        names = {span["name"].split("@", 1)[0]: span for span in spans}
+        assert names["store.read_beside"]["fields"]["served"] == 1 and "store.call" not in names
+        assert not holder.done() and flush.is_alive(), "the hold and the flush still run when the read returns"
+    flush.join(20)
+    assert flushed and flushed[0], "the export flush finishes after the hold ends"
+    assert normalised(held) == normalised(idle)
+    assert disclosed == [[]], "the read's disclosure receipt committed before it returned"
 
 
 def test_a_held_row_whose_metadata_cannot_be_read_refuses_the_read_instead_of_failing(service):
@@ -548,6 +589,70 @@ def test_reads_that_open_no_row_snapshot_answer_while_an_export_flush_waits(serv
         short.setattr(manager, "_collection_store_checkout", checkout)
     flush.join(20)
     assert flushed and flushed[0], "the export flush finishes after the hold ends"
+
+
+def test_an_owner_read_waits_for_the_coordinator_slot_that_another_read_holds(service):
+    """A read on its caller's thread waits within its own budget for the sole coordinator slot; it never refuses at once."""
+    root = service.root
+    a_collection_with_title_lookup(root)
+    slot = writer_lease._PASSIVE_COORDINATOR_READ
+    for name, arguments in (("title lookup", dict(action="find_title", title="Lead")),
+                            ("inspection", dict(action="inspect", collection=CID))):
+        assert slot.acquire(timeout=5)
+        freed = threading.Timer(0.4, slot.release)  # another GET's brief hold, as on a busy service
+        freed.start()
+        try:
+            reply = call(root, "record_memory", **arguments)
+        except OpError as error:
+            reply = {"refused": error.code}
+        finally:
+            freed.join()
+        assert "refused" not in reply and reply.get("coverage") != "unavailable", (name, reply)
+
+
+@contextmanager
+def governance_store_locked(root, seconds):
+    """Another write holds the governance store's lock for ``seconds``."""
+    from exomem.governance import store as governance_store
+
+    governance_store.open_connection(root).close()  # the store exists, as on a vault that has kept a receipt
+    holder = sqlite3.connect(governance_store.sidecar_path(root), check_same_thread=False, isolation_level=None)
+    holder.execute("PRAGMA locking_mode=EXCLUSIVE")
+    holder.execute("BEGIN EXCLUSIVE")
+    freed = threading.Timer(seconds, holder.close)
+    freed.start()
+    try:
+        yield
+    finally:
+        freed.join()
+
+
+def test_an_owner_read_waits_for_the_governance_store_lock_within_its_deadline(service, monkeypatch):
+    """The lock outlasts the time an inspection takes to reach its policy check, and ends well within its budget."""
+    # A views tick's own policy read would hold the store's identity guard through the lock, so the
+    # inspection would wait at that guard, not at the lock.
+    monkeypatch.setattr(runtime._server(service.root), "_views_tick", lambda: 3600.0)
+    with governance_store_locked(service.root, 1.0):
+        try:
+            reply = call(service.root, "record_memory", action="inspect", collection=CID)
+        except OpError as error:
+            reply = {"refused": error.code, "message": str(error)}
+    assert "refused" not in reply, reply
+
+
+def test_a_read_that_the_governance_store_lock_outlasts_names_the_store(
+        service, monkeypatch, _query_deadline_off_the_runner_clock):
+    from exomem.query_engine import runtime as query_runtime
+
+    # The test suite extends every query profile. Exercise the service's own Records deadline here.
+    monkeypatch.setitem(query_runtime.PROFILES, "records", _query_deadline_off_the_runner_clock["records"])
+    started = time.monotonic()
+    with governance_store_locked(service.root, query_runtime.WALL_BACKSTOP_MS / 1000 + 1):
+        with pytest.raises(OpError) as refused:
+            call(service.root, "record_memory", **QUERY)
+        ended = time.monotonic() - started
+    assert refused.value.code == "QUERY_BUSY" and "governance store" in str(refused.value)
+    assert ended < 2 * query_runtime.WALL_BACKSTOP_MS / 1000, "the read waited past its own deadline"
 
 
 def test_a_restricted_caller_reads_a_file_collection_by_title_while_the_store_thread_is_held(service, monkeypatch):
@@ -1837,6 +1942,51 @@ def test_a_queued_records_read_waits_for_the_sole_coordinator_slot_within_its_de
     assert time.monotonic() - started < 3
 
 
+@pytest.mark.timeout(180)  # it seeds 100,000 rows, and the stop copies them to the replica
+def test_a_read_whose_release_differs_by_row_ends_with_its_page_or_the_allowance_on_a_large_collection(service):
+    """Task 2.7: the row-visit allowance binds a restricted read on the snapshot route as it binds the queue's. A
+    guest read of 100,000 rows, one of which a rule withholds, ends with its page or `QUERY_COST_LIMIT`, never by
+    running out its Records deadline."""
+    from test_collection_field_admission import GUEST
+    from test_query_engine_analytics import seed
+    from test_records_read_routes_agree import a_rule_that_withholds_one_row
+
+    from exomem.collection_store import preview
+    from exomem.query_engine import runtime as query_runtime
+
+    root, server = service.root, runtime._server(service.root)
+    a_rule_that_withholds_one_row(root)
+
+    def seed_rows():
+        # Earlier imports stand in for 99,998 more rows, written as canonical typed rows (`seed`).
+        with service.manager.mutation_guard(root), preview.source_metadata_phase(root).source_metadata():
+            writer = preview.bound_writer(root)
+            seed(writer, ({"title": f"Row {number}"} for number in range(99_998)))
+            return writer.connection.execute("SELECT COUNT(*) FROM items WHERE collection_id=?", (CID,)).fetchone()[0]
+
+    with request_scope(OWNER):
+        assert server.call(seed_rows, wake_maintenance=False) == 100_000
+
+    def read():
+        try:
+            return read_as(root, GUEST, QUERY)
+        except OpError as error:
+            return error
+
+    started = time.monotonic()
+    answer, spans = with_spans(read)
+    elapsed = time.monotonic() - started
+    names = {span["name"].split("@", 1)[0] for span in spans}
+    assert "store.read_inside.restricted_release" in names and "store.call" not in names
+    if isinstance(answer, OpError):
+        assert answer.code == "QUERY_COST_LIMIT", answer
+    else:
+        assert len(answer["rows"]) == QUERY["limit"] and "Private row" not in {row["title"] for row in answer["rows"]}
+    assert elapsed < 2 * query_runtime.WALL_BACKSTOP_MS / 1000, "the read outlasted its Records deadline"
+    # The stop copies these rows to the replica, which can outlast the default mutation timeout.
+    service.stop(deadline=time.monotonic() + 60)
+
+
 def test_attention_findings_answer_while_the_store_thread_is_held(service, monkeypatch):
     """The queue answered "unknown" once its wait ended; a held thread is not a store that cannot answer."""
     from exomem.collection_store import edit_back
@@ -2371,8 +2521,9 @@ def test_a_collection_that_changes_until_the_deadline_ends_the_read_as_release_c
     assert refused.value.details == {"status": "retryable", "committed": False}
 
 
-def test_an_access_exclusion_that_lands_between_two_tries_is_named_as_the_cause(service):
-    """A commit makes a read try again, and an Access exclusion takes effect before that try: the refusal says so."""
+def test_access_rules_that_turn_unreadable_between_two_tries_are_named_as_the_cause(service):
+    """A commit makes a read try again, and its Access rules can no longer be proved before that try: the refusal
+    says so. An exclusion that lands there instead reads on (`test_records_read_routes_agree`)."""
     from test_records_read_routes_agree import LINKED, a_collection_with_a_link
 
     from exomem import access
@@ -2385,19 +2536,19 @@ def test_an_access_exclusion_that_lands_between_two_tries_is_named_as_the_cause(
         saved_then_opened = query_runtime.read_session
 
         @contextmanager
-        def excluding(*args, **kwargs):
-            access.access_config_path(root).write_text("excluded: ['Unrelated/**']\n", encoding="utf-8")
+        def unreadable(*args, **kwargs):
+            access.access_config_path(root).write_text("excluded: [\n", encoding="utf-8")
             with saved_then_opened(*args, **kwargs) as session:
                 yield session
 
-        patched.setattr(query_runtime, "read_session", excluding)
+        patched.setattr(query_runtime, "read_session", unreadable)
         try:
             with pytest.raises(OpError) as refused:
                 call(root, "record_memory", **query)
         finally:
             access.access_config_path(root).unlink(missing_ok=True)
     assert refused.value.code == "QUERY_RELEASE_CHANGED"
-    assert "Access exclusion" in refused.value.message
+    assert "Access rules changed" in refused.value.message
 
 
 def test_reads_of_a_collection_that_keeps_changing_hold_no_slot_between_their_tries(service, monkeypatch):
@@ -2968,9 +3119,9 @@ def test_a_truncating_attempt_that_leaves_frames_is_not_retried_before_a_lifetim
     original, attempts = reader_gate.ReaderGate.closed_for_copy, []
 
     @contextmanager
-    def timed(self, max_wait):
+    def timed(self, max_wait, **options):
         started = time.monotonic()
-        with original(self, max_wait) as drained:
+        with original(self, max_wait, **options) as drained:
             yield drained
         attempts.append((started, time.monotonic()))
 
