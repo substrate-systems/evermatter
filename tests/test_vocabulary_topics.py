@@ -104,7 +104,7 @@ def test_a_promotion_receipt_names_the_tie_call_and_a_tie_receipt_does_not(world
 
     offers = [line for line in promoted["vocabulary_receipt"] if line.startswith("vocabulary-topics:")]
     assert len(offers) == 1 and "'key': 'x.soothes'" in offers[0], promoted["vocabulary_receipt"]
-    assert not [line for line in tied["vocabulary_receipt"] if line.startswith("vocabulary-topics: tie")]
+    assert not [line for line in tied["vocabulary_receipt"] if line.startswith("vocabulary-topics: next, tie")]
 
 
 def test_a_child_domain_lists_its_parents_ties_marked_inherited(world: Path) -> None:

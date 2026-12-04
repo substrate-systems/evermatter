@@ -382,9 +382,11 @@ def tie_offer(spec: registry.RegistrySpec, added: Sequence[str], bound: int) -> 
         }}},
         **scope,
     })
-    lead = f"{NAME}: tie a new key that belongs to one domain, so agents working there reuse it"
-    full = f"{lead}: read the hash with {inspect}, then {save}. Leave a term used across domains untied."
-    short = f"{lead}; {inspect} shows the entry format."
+    subject = added[0] if len(added) == 1 else "each new key"
+    lead = (f"{NAME}: next, tie {subject} to the domain of the notes you are working in, so agents there "
+            f"reuse it; skip this only for a term used across domains")
+    full = f"{lead}. Read the hash with {inspect}, then {save}."
+    short = f"{lead}. {inspect} shows the entry format."
     return next((line for line in (full, short) if len(line) <= bound), None)
 
 
