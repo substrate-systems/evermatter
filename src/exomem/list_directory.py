@@ -58,6 +58,8 @@ class ListDirectoryResult:
     entries: list[DirectoryEntry]
     #: More visible entries follow this page; always False for a whole listing.
     truncated: bool = False
+    #: False when the caller deferred the owner's terminal egress pass (`release_pass=False`) and owes it on `entries`.
+    released: bool = True
 
     def as_dict(self) -> dict:
         return {
@@ -121,6 +123,7 @@ def list_directory(
     limit: int | None = None,
     after: tuple[int, str, str] | None = None,
     exclude: Callable[[str], bool] | None = None,
+    release_pass: bool = True,
 ) -> ListDirectoryResult:
     """List a folder; with `limit`, one page after the `after` sort key.
 
@@ -128,6 +131,10 @@ def list_directory(
     It renders full entries only for the returned page. The folder's children
     are still each opened and stat'ed once to enumerate it. `exclude` drops
     vault paths before they can take a place on the page.
+
+    `release_pass=False` leaves the owner's terminal egress pass to a caller
+    that runs one pass over several listings at once; the result's `released`
+    says whether that pass is owed.
     """
     from .governance import egress
 
@@ -194,7 +201,7 @@ def list_directory(
         # egress pass still drops tombstoned pages, and every entry while
         # governance fails closed. A cursor names the page's last entry, so the
         # page holds only what that pass releases, decided by the pass itself.
-        if keep is not None or not batch:
+        if keep is not None or not batch or not release_pass:
             return batch
         payload = egress.filter_withheld_entries(
             vault_root, {"entries": [{"path": child_path(relative)} for relative in batch]}
@@ -251,7 +258,9 @@ def list_directory(
     ]
     entries.sort(key=lambda e: entry_sort_key(e.type, e.path))
 
-    return ListDirectoryResult(path=rel_path, entries=entries, truncated=truncated)
+    return ListDirectoryResult(
+        path=rel_path, entries=entries, truncated=truncated, released=release_pass or keep is not None or limit is None,
+    )
 
 
 def _resolve_folder(vault_root: Path, path: str, **options):

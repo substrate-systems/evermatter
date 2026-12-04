@@ -129,25 +129,56 @@ def test_a_page_edit_reaches_the_next_list_at_once_and_a_script_edit_once_the_of
     assert [uri for uri in before if after_page[uri] != after_script[uri]] == ["skill://plan-a-trip/scripts/book.py"]
 
 
-def test_a_list_then_a_get_and_reads_walk_no_folder_and_release_no_skill_again_while_nothing_changed(trip_vault, monkeypatch):
-    """A client lists once and then gets and reads one skill at a time: none of those may cost a walk per skill."""
-    walked: list[str] = []
+def test_a_list_then_a_get_and_reads_walk_the_offered_folders_once_and_release_them_in_one_pass(trip_vault, monkeypatch):
+    """A client lists once and then gets and reads one skill at a time: an offer walks and releases its folders once, together."""
+    walks: list[list[str]] = []
+    passes: list[list[str]] = []
     batches: list[int] = []
-    list_files, classify_units = skill_files.list_files, egress.classify_units
-    monkeypatch.setattr(skill_files, "list_files", lambda root, path, **kw: walked.append(path) or list_files(root, path, **kw))
+    walk_folders, release_folders, classify_units = skill_files.walk_folders, skill_files.release_folders, egress.classify_units
+    monkeypatch.setattr(skill_files, "walk_folders", lambda root, paths: walks.append(list(paths)) or walk_folders(root, paths))
+    monkeypatch.setattr(skill_files, "release_folders", lambda root, held: passes.append(sorted(held)) or release_folders(root, held))
     monkeypatch.setattr(egress, "classify_units", lambda root, units, **kw: batches.append(len(units)) or classify_units(root, units, **kw))
 
     listed = _list(trip_vault)["skills"]
-    first = list(walked)
     again = _list(trip_vault)["skills"]
     skills_extension.get_skill(trip_vault, _owner(), "skill://plan-a-trip/SKILL.md")
     _bytes(trip_vault, "skill://plan-a-trip/SKILL.md")
     _bytes(trip_vault, "skill://plan-a-trip/scripts/book.py")
 
     assert again == listed
-    assert sorted(first) == sorted(set(first)) and len(first) == len(listed)
-    assert walked == first
+    assert len(walks) == 1 and len(walks[0]) == len(listed)
+    assert len(passes) == 1 and len(passes[0]) == len(listed)
     assert len(batches) == 1
+
+
+def test_a_page_edit_releases_again_only_the_folders_whose_files_moved(trip_vault, monkeypatch):
+    passes: list[list[str]] = []
+    release_folders = skill_files.release_folders
+    monkeypatch.setattr(skill_files, "release_folders", lambda root, held: passes.append(sorted(held)) or release_folders(root, held))
+    _list(trip_vault)
+
+    _write(trip_vault, HOTEL, "---\nname: book-a-hotel\ndescription: Use when a room or a flat is needed.\n---\n\n# Book a hotel\n")
+    _write(trip_vault, f"{TRIP}/scripts/book.py", "print('book it all')\n")
+    _refresh(trip_vault)
+    hotel = _entry(trip_vault, "book-a-hotel")
+
+    assert len(passes) == 2 and passes[1] == [f"{TRIP}/SKILL.md"]
+    assert hotel["frontmatter"]["description"] == "Use when a room or a flat is needed."
+
+
+def test_a_file_edited_after_the_list_is_served_with_the_digest_a_list_now_gives(trip_vault, monkeypatch):
+    """Nothing moves the offer's token when a script changes, so the read itself must notice the file moved."""
+    clock = [1000.0]
+    monkeypatch.setattr(skills_extension, "_now", lambda: clock[0])
+    listed = {resource["uri"]: resource["digest"] for resource in _entry(trip_vault, "plan-a-trip")["resources"]}
+
+    _write(trip_vault, f"{TRIP}/scripts/book.py", "print('book it all')\n")
+    data = _bytes(trip_vault, "skill://plan-a-trip/scripts/book.py")
+    relisted = {resource["uri"]: resource["digest"] for resource in _entry(trip_vault, "plan-a-trip")["resources"]}
+
+    assert data == b"print('book it all')\n"
+    assert relisted["skill://plan-a-trip/scripts/book.py"] == "sha256:" + hashlib.sha256(data).hexdigest()
+    assert listed["skill://plan-a-trip/scripts/book.py"] != relisted["skill://plan-a-trip/scripts/book.py"]
 
 
 def test_a_credential_in_a_skill_file_is_scrubbed_and_the_digest_covers_the_scrubbed_bytes(trip_vault):

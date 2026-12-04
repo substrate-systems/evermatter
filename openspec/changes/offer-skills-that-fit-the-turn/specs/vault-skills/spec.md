@@ -2,7 +2,7 @@
 
 ### Requirement: Skills are served through the MCP skills extension
 
-To callers from whom egress can withhold nothing, the server SHALL declare the MCP skills extension and list each visible, live skill, 100 per page, with its `skill://<name>/SKILL.md` URI, frontmatter and folder-file manifest, each digest over the bytes served.
+To callers from whom egress can withhold nothing, the server SHALL declare the MCP skills extension and list each visible, live skill, 50 per page, with its `skill://<name>/SKILL.md` URI, frontmatter and folder-file manifest, each digest over the bytes served.
 The served `SKILL.md` SHALL be the page followed by a delimited trailer that renders its `skill` block. A restricted caller SHALL get an empty list; an unlisted skill or file SHALL read as not found.
 
 #### Scenario: A client lists an Evermatter skill

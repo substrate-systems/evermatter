@@ -54,8 +54,9 @@ IDENTIFIER = "io.modelcontextprotocol/skills"
 #: The base protocol revision the extension is defined for; an older connection never lists skills.
 PROTOCOL_VERSION = "2026-07-28"
 SCHEME = "skill://"
-#: A page of the list; an entry is atomic, so the count is of skills and never of their files.
-PAGE_SIZE = 100
+#: A page of the list; an entry is atomic, so the count is of skills and never of their files. A new offer walks and
+#: releases every folder on the page, so the size bounds a cold page's cost; the design's list budget sets it.
+PAGE_SIZE = 50
 
 #: What marks the trailer that a served `SKILL.md` carries beyond its page.
 TRAILER_BEGIN = "<!-- evermatter:skill-notes:begin -->"
@@ -66,7 +67,8 @@ _CACHE_MAX = 4096
 _LOCK = threading.Lock()
 
 #: How long an offer serves its folder listings. Every page edit moves the catalogue's token and ends the offer at once;
-#: in a file-mode vault nothing moves when a script or an image changes, so such an edit reaches the list within this.
+#: in a file-mode vault nothing moves when a script or an image changes, so such an edit reaches the list within this,
+#: and a read of the changed file at once (`read_skill_file`).
 RELIST_SECONDS = 30.0
 _now = time.monotonic
 
@@ -85,6 +87,8 @@ class _Offer:
     """What one caller is offered under one token: the skills by name, the digest of that set (the trailer of one skill
     depends on the others) and, built on first use, each skill as it is served."""
 
+    #: `(root, audience, purpose)`: whose offer this is.
+    key: tuple[str, str, str | None]
     token: tuple[Any, ...]
     listed_at: float
     view: context_views.CallerView
@@ -97,15 +101,30 @@ class _Offer:
 class _Served:
     """One skill as the caller is served it: the bytes of `SKILL.md`, its frontmatter and its manifest."""
 
-    stamp: tuple[Any, ...]
+    #: The page's catalogue signature and the offered set that its trailer was written for.
+    stamp: tuple[str, str]
     skill_md: bytes
     frontmatter: dict[str, Any]
     resources: tuple[dict[str, Any], ...]
-    #: The path of each supporting file, relative to the skill's folder, to its vault ref.
-    files: dict[str, str]
+    #: Each supporting file by its path relative to the skill's folder, with the size and modification time it was digested at.
+    files: dict[str, skill_files.FolderFile]
 
 
-_SERVED: dict[tuple[str, str], _Served] = {}
+@dataclass(frozen=True, slots=True)
+class _Held:
+    """A skill's folder as one caller was last served it, kept across offers.
+
+    `walk` is the folder's walk with the governance it was released under; while a new offer walks the same, the egress
+    pass is not run again for it, and while the page and the offered set are also unchanged, neither is the build.
+    """
+
+    walk: tuple[Any, ...]
+    files: skill_files.FolderFiles | None
+    served: _Served | None
+
+
+#: `(root, audience, purpose, skill page) -> what that caller was last served of the skill`.
+_HELD: dict[tuple[str, str, str | None, str], _Held] = {}
 #: `(root, audience, purpose) -> offer`: a list, a get and every read after them reuse one offer while its token holds.
 _OFFERS: dict[tuple[str, str, str | None], _Offer] = {}
 #: `(root, ref) -> (size on disk, modified, digest of the served bytes, length of the served bytes)`.
@@ -167,7 +186,7 @@ def _offered(root: Path, who: principal.RequestPrincipal) -> tuple[_Offer, conte
         if verdict == egress.UNIT_KEPT
     }
     skillset = hashlib.sha256(json.dumps(sorted((skill.path, skill.name) for skill in skills.values())).encode()).hexdigest()
-    offer = _Offer(token, _now(), view, skills, skillset, {})
+    offer = _Offer(key, token, _now(), view, skills, skillset, {})
     with _LOCK:
         if len(_OFFERS) >= _CACHE_MAX:
             _OFFERS.clear()
@@ -238,7 +257,7 @@ def _json_safe(value: Any) -> Any:
     return json.loads(json.dumps(value, default=lambda item: item.isoformat() if hasattr(item, "isoformat") else str(item)))
 
 
-def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderFiles, stamp: tuple[Any, ...]) -> _Served | None:
+def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderFiles) -> _Served | None:
     raw = _read(root, skill.path)
     page = None if raw is None else _text(raw)
     if page is None:
@@ -259,41 +278,61 @@ def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderF
         resources.append({"uri": uri(skill.name, file.path), "digest": digested[0], "size": digested[1]})
     if total > skill_files.SERVED_MAX_BYTES:
         return None
-    return _Served(stamp, data, _json_safe(frontmatter), tuple(resources), {file.path: file.ref for file in listed.files})
+    return _Served(
+        (skill.signature, offer.skillset), data, _json_safe(frontmatter), tuple(resources),
+        {file.path: file for file in listed.files},
+    )
 
 
-def _serve(root: Path, offer: _Offer, skill: _Skill) -> _Served | None:
-    """The skill as served, or None when it cannot be served whole: a manifest must list every file, so a skill past the limits is not offered.
+def _serve(root: Path, offer: _Offer, skills: list[_Skill]) -> dict[str, _Served | None]:
+    """Each skill as served, by name, or None for one that cannot be served whole: a manifest must list every file, so a
+    skill past the limits is not offered.
 
-    The offer keeps the answer, so the folder is listed once per offer. When a new offer lists it again, the digests
-    of files whose size and modification time have not moved, and the bytes of a page and its trailer whose catalogue
-    signature and offered set have not moved, are not read or hashed again.
+    The offer keeps each answer, so a list, a get and the reads after them walk a folder once per offer. The skills an
+    offer has not served yet are walked together and released in one egress pass (`_manifests`).
     """
     with _LOCK:
-        if skill.name in offer.served:
-            return offer.served[skill.name]
-    served = _listed(root, offer, skill)
-    with _LOCK:
-        offer.served[skill.name] = served
-    return served
-
-
-def _listed(root: Path, offer: _Offer, skill: _Skill) -> _Served | None:
-    listed = skill_files.served_files(root, skill.path)
-    if listed is None:
-        return None
-    stamp = (skill.signature, offer.skillset, tuple((file.path, file.size, file.modified) for file in listed.files))
-    key = (str(root), skill.path)
-    with _LOCK:
-        held = _SERVED.get(key)
-    if held is not None and held.stamp == stamp:
-        return held
-    built = _build(root, offer, skill, listed, stamp)
-    if built is not None:
+        known = {skill.name: offer.served[skill.name] for skill in skills if skill.name in offer.served}
+    missing = [skill for skill in skills if skill.name not in known]
+    if missing:
+        built = _manifests(root, offer, missing)
         with _LOCK:
-            if len(_SERVED) >= _CACHE_MAX:
-                _SERVED.clear()
-            _SERVED[key] = built
+            offer.served.update(built)
+        known.update(built)
+    return known
+
+
+def _manifests(root: Path, offer: _Offer, skills: list[_Skill]) -> dict[str, _Served | None]:
+    """The skills built for an offer: one walk of their folders and one egress pass over the folders whose walk moved.
+
+    A folder whose walk is unchanged under the same governance keeps the files it was released with, so a new offer
+    after a page edit or `RELIST_SECONDS` runs no egress pass for it. A skill whose files, page signature and offered set
+    are all unchanged keeps its built bytes and digests.
+    """
+    walks = skill_files.walk_folders(root, [skill.path for skill in skills])
+    # The policy, the tombstones and whether the view filters: what decides a file's release besides the walk.
+    governance = offer.token[2:]
+    with _LOCK:
+        held = {skill.name: _HELD.get((*offer.key, skill.path)) for skill in skills}
+    stamps = {skill.name: (governance, walks[skill.path]) for skill in skills}
+    moved = {
+        skill.path: walks[skill.path] for skill in skills
+        if held[skill.name] is None or held[skill.name].walk != stamps[skill.name]
+    }
+    released = skill_files.release_folders(root, moved) if moved else {}
+    built: dict[str, _Served | None] = {}
+    for skill in skills:
+        prior = held[skill.name]
+        files = released[skill.path] if skill.path in moved else prior.files
+        served = None
+        if files is not None:
+            reusable = prior is not None and prior.served is not None and prior.files == files
+            served = prior.served if reusable and prior.served.stamp == (skill.signature, offer.skillset) else _build(root, offer, skill, files)
+        built[skill.name] = served
+        with _LOCK:
+            if len(_HELD) >= _CACHE_MAX:
+                _HELD.clear()
+            _HELD[(*offer.key, skill.path)] = _Held(stamps[skill.name], files, served)
     return built
 
 
@@ -332,29 +371,21 @@ def list_skills(root: Path, who: principal.RequestPrincipal, cursor: str | None)
     with principal.request_scope(who):
         offered = _offered(root, who)
         offer = None if offered is None else offered[0]
-        entries: list[dict[str, Any]] = []
-        last = ""
-        more = False
-        for name in sorted(offer.skills) if offer is not None else ():
-            if name <= after:
-                continue
-            if len(entries) == PAGE_SIZE:
-                more = True
-                break
-            served = _serve(root, offer, offer.skills[name])
-            if served is not None:
-                entries.append(_entry(offer.skills[name], served))
-                last = name
-    return {**_RESULT, "skills": entries, **({"nextCursor": _cursor(last)} if more else {})}
+        names = [name for name in sorted(offer.skills) if name > after] if offer is not None else []
+        page = names[:PAGE_SIZE]
+        # A page holds fewer entries than its size when a skill on it cannot be served whole; the cursor still moves past it.
+        served = _serve(root, offer, [offer.skills[name] for name in page]) if offer is not None else {}
+        entries = [_entry(offer.skills[name], served[name]) for name in page if served[name] is not None]
+    return {**_RESULT, "skills": entries, **({"nextCursor": _cursor(page[-1])} if len(names) > PAGE_SIZE else {})}
 
 
-def _located(root: Path, who: principal.RequestPrincipal, name: str) -> tuple[context_views.CallerView, _Skill, _Served]:
+def _located(root: Path, who: principal.RequestPrincipal, name: str) -> tuple[_Offer, _Skill, _Served]:
     offered = _offered(root, who)
     skill = None if offered is None else offered[0].skills.get(name)
-    served = None if offered is None or skill is None else _serve(root, offered[0], skill)
+    served = None if offered is None or skill is None else _serve(root, offered[0], [skill])[skill.name]
     if offered is None or skill is None or served is None:
         raise NotFoundError(f"Skill not found: {name!r}")
-    return offered[1], skill, served
+    return offered[0], skill, served
 
 
 def get_skill(root: Path, who: principal.RequestPrincipal, target: str) -> dict[str, Any]:
@@ -364,7 +395,7 @@ def get_skill(root: Path, who: principal.RequestPrincipal, target: str) -> dict[
         raise _not_found(target)
     with principal.request_scope(who):
         try:
-            _view, skill, served = _located(root, who, name)
+            _offer, skill, served = _located(root, who, name)
         except NotFoundError:
             raise _not_found(target) from None
     return {**_RESULT, "skill": _entry(skill, served)}
@@ -376,20 +407,41 @@ def read_skill_file(root: Path, who: principal.RequestPrincipal, name: str, path
     `path` is the URI's path after the transport has decoded it, as the folder lists it.
 
     A read of the skill's `SKILL.md` records one invocation row (`served_context.record_invocation`).
+
+    Any other file is read from the vault, so it may have changed since the offer digested it. A file whose size or
+    modification time moved ends the caller's offer, and the read is answered from a new offer whose manifest digests the
+    current bytes; a second move during that read is a not-found, so no read serves bytes its listed digest does not cover.
     """
     with principal.request_scope(who):
-        view, skill, served = _located(root, who, name)
+        offer, skill, served = _located(root, who, name)
         if path == vault_skills.SKILL_FILE:
-            served_context.record_invocation(root, ref=skill.ref, audience=who.audience_id, binding=view.binding)
+            served_context.record_invocation(root, ref=skill.ref, audience=who.audience_id, binding=offer.view.binding)
             data, mime = served.skill_md, "text/markdown"
         else:
-            ref = served.files.get(path)
-            raw = None if ref is None else _read(root, ref)
-            if raw is None:
-                raise NotFoundError(f"Skill file not found: {uri(name, path)!r}")
-            data, mime = _served_bytes(raw), mimetypes.guess_type(path)[0] or "text/plain"
+            data = _current_file(root, who, name, path, offer, served)
+            mime = mimetypes.guess_type(path)[0] or "text/plain"
     text = _text(data)
     return ResourceResult([ResourceContent(data if text is None else text, mime_type=mime if text is not None else "application/octet-stream")])
+
+
+def _current_file(root: Path, who: principal.RequestPrincipal, name: str, path: str, offer: _Offer, served: _Served) -> bytes:
+    """The served bytes of a supporting file, as the manifest of the caller's current offer digests them."""
+    for attempt in range(2):
+        file = served.files.get(path)
+        try:
+            snapshot = None if file is None else reserved_paths.read_generic_bytes(root, file.ref)
+        except reserved_paths.ReservedPathLeafError:
+            snapshot = None
+        if file is None or snapshot is None:
+            break
+        if (len(snapshot.data), snapshot.mtime) == (file.size, file.modified):
+            return _served_bytes(snapshot.data)
+        if attempt == 0:
+            with _LOCK:
+                if _OFFERS.get(offer.key) is offer:
+                    del _OFFERS[offer.key]
+            offer, _skill, served = _located(root, who, name)
+    raise NotFoundError(f"Skill file not found: {uri(name, path)!r}")
 
 
 class _GetParams(RequestParams):
