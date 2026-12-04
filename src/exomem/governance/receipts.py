@@ -27,8 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .. import held_fs, memory_refs, mutation_lock, request_budget, reserved_paths
-from ..cli_ops import OpError
+from .. import memory_refs, mutation_lock, request_budget
 from ..mutation_lock import (
     VaultMutationCoordinator,
     _open_secure_directory,
@@ -1505,62 +1504,13 @@ def _fsync_durable_directories(vault_root: Path, instance_dir: Path) -> None:
         _fsync_directory(directory)
 
 
-@contextmanager
-def _receipt_name_creation(vault_root: Path, path: Path, check: request_budget.ReadCheckpoint | None):
-    """Keep a new receipt name within the KB identity generation proof."""
-    if check is not None:
-        check()
-    try:
-        path.lstat()
-    except FileNotFoundError:
-        deadline = None if check is None else check.budget.deadline
-        # An instance creates its events and governance directories too; a refusal leaves each absent one absent.
-        absent = [name for name in (path.parent.parent, path.parent, path) if not os.path.lexists(name)]
-        with reserved_paths._owner_authority_scope("govern_memory"), ExitStack() as coordination:
-            try:
-                coordination.enter_context(reserved_paths._owner_name_change(
-                    vault_root, "governance-tree", lambda: not any(map(os.path.lexists, absent)), deadline=deadline,
-                ))
-            except OpError as error:
-                store._stop_contended_read(error, deadline)
-                raise
-            if check is not None:
-                check()
-            yield True
-    else:
-        yield False
-
-
-def _publish_receipt_identity(vault_root: Path, path: Path, *, descriptor: int | None = None) -> None:
-    """Record new receipt identities while their owner still holds the domain."""
-    try:
-        published = {}
-        with held_fs.acquire(vault_root).require() as filesystem:
-            if descriptor is None:
-                # Creating an instance can also create the events and governance directories.
-                for directory in (path.parent.parent, path.parent, path):
-                    relative = _relative_locator(vault_root, directory)
-                    with filesystem.parent(relative).require() as held:
-                        published[relative] = held.identity
-            else:
-                relative = _relative_locator(vault_root, path)
-                with filesystem.parent(Path(relative).parent.as_posix()).require() as parent:
-                    with filesystem.file(parent, path.name, access="identity").require() as held:
-                        if not os.path.samestat(os.fstat(descriptor), os.fstat(held.descriptor)):
-                            raise ReceiptError("the receipt file changed before its identity was recorded")
-                        published[relative] = held.identity
-        reserved_paths._publish_owner_identity_delta(vault_root, "governance-tree", put=published, remove={})
-    except (OSError, RuntimeError, held_fs.HeldFsError, ReceiptError) as error:
-        raise ReceiptError("the receipt identity could not be recorded") from error
-
-
-def _ensure_receipt_instance_directory(instance_dir: Path, *, create: bool) -> None:
+def _ensure_receipt_instance_directory(instance_dir: Path) -> None:
     """Create the lexical receipt hierarchy only through retained secure handles."""
     try:
         if _is_windows():
-            with _open_secure_directory(instance_dir, create=create):
+            with _open_secure_directory(instance_dir, create=True):
                 pass
-        elif create:
+        else:
             instance_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise ReceiptError("receipt instance path is not a real directory") from exc
@@ -1654,10 +1604,7 @@ def append_event(
             if check is not None:
                 _admit_disclosure_write(conn, check)
             instance_dir = _instance_dir(vault_root, instance_id)
-            with _receipt_name_creation(vault_root, instance_dir, check) as create:
-                _ensure_receipt_instance_directory(instance_dir, create=create)
-                if create:
-                    _publish_receipt_identity(vault_root, instance_dir)
+            _ensure_receipt_instance_directory(instance_dir)
             instance_dir = _instance_dir(vault_root, instance_id)
             if _conflicted_evidence(instance_dir, checkpoint=prepare_check):
                 raise ReceiptError("conflicted receipt evidence must be resolved")
@@ -1750,17 +1697,13 @@ def append_event(
             if len(encoded) + 1 > MAX_RECORD_BYTES:
                 raise ReceiptError("receipt record exceeds the bounded tail window")
             path = _receipt_append_target(path, sequence=actual_seq + 1, bytes_to_append=len(encoded) + 1)
-            with ExitStack() as append:
-                with _receipt_name_creation(vault_root, path, check) as create:
-                    fd = append.enter_context(_open_month_fd(instance_dir, path.name, write=True, create=create))
-                    if create:
-                        _publish_receipt_identity(vault_root, path, descriptor=fd)
+            admit_append(conn)
+            with _open_month_fd(instance_dir, path.name, write=True, create=True) as fd:
                 output = os.fdopen(fd, "ab", closefd=False)
                 try:
                     offset = output.tell()
                     if offset + len(encoded) + 1 > _RECEIPT_PART_BYTES:
                         raise ReceiptError("receipt part grew before the append")
-                    admit_append(conn)
                     output.write(encoded + b"\n")
                     _crash_point("after_jsonl_write")
                     output.flush()

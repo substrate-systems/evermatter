@@ -1132,8 +1132,7 @@ def ensure_index(
     """Return a usable, current index — or say why there is not one yet.
 
     `warm_wait` gives the seconds a cold process may wait for its identity inventory before it
-    answers warming. Only the recall turn passes one. A pinned store request can use the
-    index during promotion, with the regular freshness and disclosure checks still in force.
+    answers warming. Only the recall turn passes one; it is called only when the inventory is cold.
 
     The third element is `index_stale`: True when the catalogue is behind the
     request's freshness key and this runtime could not bring it forward inside
@@ -1155,16 +1154,18 @@ def ensure_index(
     if not index.available():
         return DISABLED, None, False
     if _managed():
+        # Imported here: the unmanaged CLI starts a process per call and never
+        # reaches this gate, so it should not pay for the module at import.
         from . import reserved_paths
-        from .vault_store import read as store_read
 
         if not reserved_paths.identity_catalogue_ready(root):
+            # A cold private-identity inventory is built by a whole-vault walk
+            # under the all-domain identity gate, and every governed read below
+            # needs it. The walk runs in the background. A caller that passes
+            # `warm_wait` (the recall turn) waits that long for it, since a small
+            # vault warms in seconds; every other caller abstains at once.
             reserved_paths.schedule_identity_catalogue_warm(root)
-            store_serves = (reserved_paths.identity_projection_wait(root) > 0
-                            and store_read.request_memo(root) is not None)
-            if not store_serves and (
-                warm_wait is None or not reserved_paths.await_identity_catalogue_warm(root, warm_wait())
-            ):
+            if warm_wait is None or not reserved_paths.await_identity_catalogue_warm(root, warm_wait()):
                 build_record.note_warming(
                     build_record.WAITING_ON_IDENTITY_INVENTORY, reserved_paths.identity_catalogue_warm_state(root)
                 )

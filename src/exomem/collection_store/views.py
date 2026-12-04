@@ -7,6 +7,8 @@ import json
 import os
 import secrets
 import sqlite3
+import threading
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
@@ -125,10 +127,9 @@ class _AliasInput:
 class PublicationBatch:
     """Stage in one canonical transaction, then install after its COMMIT."""
 
-    def __init__(self, writer, *, stop: Callable[[], bool] | None = None, defer_physical=False):
+    def __init__(self, writer, *, stop: Callable[[], bool] | None = None):
         self.writer = writer
         self.stop = stop
-        self.defer_physical = defer_physical
         self.identity = store_identity(writer.connection)
         self.stack = ExitStack()
         self.filesystem = None
@@ -526,9 +527,6 @@ class PublicationBatch:
         return True
 
     def stage_all(self):
-        if self.defer_physical:
-            self.pending |= bool(self.publications or self.pair_cleanup)
-            return
         publications = [publication for publication in self.publications.values()
                         if publication.projection is not None and self.eligible(publication.projection)]
         pairs = {path: pair for path, pair in self.pair_cleanup.items()
@@ -711,10 +709,7 @@ class PublicationBatch:
     def publish(self):
         publications = [publication for publication in self.publications.values()
                         if self.eligible(publication.projection or self.previous(publication.path))]
-        work = self.cleanup or self.alias_cleanup or publications
-        if self.defer_physical:
-            self.pending |= bool(work)
-        elif work:
+        if self.cleanup or self.alias_cleanup or publications:
             with self._boundary():
                 for projection, parent, leaf, destination, digest in self.alias_cleanup:
                     if self.stopped():
@@ -864,7 +859,7 @@ class PublicationBatch:
         return witness
 
     def rollback(self):
-        if self.defer_physical or not any(publication.parent is not None for publication in self.publications.values()):
+        if not any(publication.parent is not None for publication in self.publications.values()):
             return
         with self._boundary():
             for publication in self.publications.values():
@@ -953,8 +948,51 @@ def stamp(identity: Mapping[str, str], version: int, payload_hash: str) -> dict[
     }
 
 
+class _RenderedViews:
+    """Views kept by everything they are rendered from, least recently used first, within a character budget."""
+
+    def __init__(self, budget: int) -> None:
+        self._lock = threading.Lock()
+        self._views: OrderedDict[object, str] = OrderedDict()
+        self._characters = 0
+        self._budget = budget
+
+    def get(self, key: object) -> str | None:
+        with self._lock:
+            view = self._views.get(key)
+            if view is not None:
+                self._views.move_to_end(key)
+            return view
+
+    def put(self, key: object, view: str) -> None:
+        with self._lock:
+            if key in self._views or len(view) > self._budget:
+                return
+            self._views[key] = view
+            self._characters += len(view)
+            while self._characters > self._budget:
+                _key, dropped = self._views.popitem(last=False)
+                self._characters -= len(dropped)
+
+
+#: Manifest views by the digest of the manifest text and the view stamp, in its order. A view reads nothing
+#: else, so an edited manifest or a new stamp reads another key. Each recall decides every store-owned manifest
+#: against its current render, so without this each one parses and dumps its YAML again on every request. The
+#: budget holds thousands of typical manifest views; past it the least recently used are rendered again.
+_MANIFEST_VIEWS = _RenderedViews(8 * 1024 * 1024)
+
+
 def manifest_view(text: str, view_stamp: Mapping[str, str | int]) -> str:
     """Normalize the manifest's properties, preserving its authored body."""
+    key = (hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest(), tuple(view_stamp.items()))
+    if (kept := _MANIFEST_VIEWS.get(key)) is not None:
+        return kept
+    view = _manifest_view(text, view_stamp)
+    _MANIFEST_VIEWS.put(key, view)
+    return view
+
+
+def _manifest_view(text: str, view_stamp: Mapping[str, str | int]) -> str:
     frontmatter, body, _ = vault.parse_frontmatter(text, strict=True)
     for name in ("record_audit", "plan_audit"):
         frontmatter.pop(name, None)
