@@ -9,7 +9,7 @@ import hashlib
 import json
 import time
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import anyio
@@ -185,23 +185,21 @@ def protected_import_registration_route(
         return JSONResponse({"code": "IMPORT_REGISTRATION_REFUSED"}, status_code=401, headers=headers)
 
     async def verify_and_store(request: Request, token: str, deadline: float) -> JSONResponse:
-        with ExitStack() as node_lease:
-            with _reserve_capacity(verification_capacity):
-                body, pod_uid = await _registration_body(request)
-                # Read the platform's indexed Pod observation here. The node I/O follows TokenReview.
-                target = target_for_pod(pod_uid)
-                if target is None or target.worker.pod_uid != pod_uid or not target.node_uid:
-                    return unavailable()
-                node_lease.enter_context(_reserve_for_key(in_flight_by_node, target.node_uid, per_source_limit))
-                verified = await verify_registration_request(
-                    api=api, token=token, body=body, expected=target.worker, audience=audience, deadline=deadline,
-                )
-            # A stalled mount must leave the verification pool free.
-            with _reserve_capacity(mount_capacity):
-                if not await mount_is_current(target):
-                    return unavailable()
-                receipt = await store_key(target, verified)
-                return JSONResponse(receipt, headers=headers) if receipt is not None else unavailable()
+        with _reserve_capacity(verification_capacity):
+            body, pod_uid = await _registration_body(request)
+            # Read the platform's indexed Pod observation here. The node I/O follows TokenReview.
+            target = target_for_pod(pod_uid)
+            if target is None or target.worker.pod_uid != pod_uid or not target.node_uid:
+                return unavailable()
+            verified = await verify_registration_request(
+                api=api, token=token, body=body, expected=target.worker, audience=audience, deadline=deadline,
+            )
+        # A stalled mount leaves verification capacity free. Only authenticated work uses a node's quota.
+        with _reserve_for_key(in_flight_by_node, target.node_uid, per_source_limit), _reserve_capacity(mount_capacity):
+            if not await mount_is_current(target):
+                return unavailable()
+            receipt = await store_key(target, verified)
+            return JSONResponse(receipt, headers=headers) if receipt is not None else unavailable()
 
     async def register(request: Request) -> JSONResponse:
         values = request.headers.getlist("authorization")

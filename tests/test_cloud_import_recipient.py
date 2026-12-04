@@ -264,27 +264,25 @@ def test_slow_node_cannot_take_all_import_registration_slots():
                     return await client.post(REGISTRATION_PATH, json=body, headers={"Authorization": f"Bearer {token}"})
 
             first = asyncio.create_task(submit(targets[0], "192.0.2.1"))
-            sibling = sibling_review = None
+            sibling = None
             try:
                 async with asyncio.timeout(2):
                     await checking_slow_node.wait()
                     same_peer = await submit(targets[2], "192.0.2.1")
                     sibling = asyncio.create_task(submit(targets[1], "192.0.2.2"))
-                    sibling_review = asyncio.create_task(sibling_in_review.wait())
-                    await asyncio.wait((sibling, sibling_review), return_when=asyncio.FIRST_COMPLETED)
+                    await sibling_in_review.wait()
                     other_node = await submit(targets[2], "192.0.2.3")
+                    release_sibling_review.set()
+                    same_node = await sibling
                 assert other_node.status_code == 200
-                assert not sibling_in_review.is_set()
-                for busy in (same_peer, sibling.result()):
+                for busy in (same_peer, same_node):
                     assert busy.status_code == 429
                     assert busy.headers["Retry-After"] == "1"
             finally:
                 release_slow_node.set()
                 release_sibling_review.set()
-                if sibling_review is not None:
-                    sibling_review.cancel()
-                await asyncio.gather(*(task for task in (sibling, sibling_review) if task is not None),
-                                     return_exceptions=True)
+                if sibling is not None:
+                    await asyncio.gather(sibling, return_exceptions=True)
                 assert (await first).status_code == 200
             assert (await submit(targets[1], "192.0.2.2")).status_code == 200
 
