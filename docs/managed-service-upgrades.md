@@ -177,7 +177,11 @@ Keep the unit stopped if any proof fails. The backups preserve `service.env`'s
 owner-only permissions. Replace a reviewed `service.env` only now, using
 `install -m 600 PATH_TO_REVIEWED_ENV "$env_file"`; use
 `systemctl --user edit --full exomem.service` for
-unit changes. For a supervisor package update, install into the stopped
+unit changes. Keep the vault and state root of the reviewed `service.env`
+unchanged after a worker handoff. The supervisor records the placement that
+the handoff proved and refuses to start a worker on any other placement. The
+journal then reports that the replacement uses a different vault or state
+directory; restore `$env_file.before-maintenance` to start the unit again. For a supervisor package update, install into the stopped
 launcher interpreter with `./.uvbin/uv pip install --refresh-package exomem --python "$launcher" "exomem==VERSION"`; worker releases continue to use
 `scripts/upgrade.sh`. Validate the edited unit with
 `systemd-analyze verify "$unit"`, then run `systemctl --user daemon-reload`
