@@ -6490,7 +6490,9 @@ class LeaseManager:
                         domains_stack.close()
                     yield generation
                     return
-                generation = _bump_reserved_identity_generation(self.config.state_dir, vault_root)
+                from . import reserved_paths
+
+                generation = reserved_paths._advance_identity_generation(self.config.state_dir, vault_root)
                 gate_stack.close()
             yield generation
 

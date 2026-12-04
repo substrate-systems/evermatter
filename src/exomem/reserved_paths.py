@@ -451,7 +451,7 @@ def _identity_coordination_scope(
     domains, exclusive = _identity_coordination_domains(descriptor_ids)
     if not domains:
         raise RuntimeError("private identity coordination has no registered domain")
-    from .writer_lease import _bump_reserved_identity_generation, active_manager
+    from .writer_lease import active_manager
 
     active = _ACTIVE_IDENTITY_COORDINATION.get()
     held_domains = frozenset(
@@ -467,7 +467,7 @@ def _identity_coordination_scope(
             if not any(scope.key == key and scope.exclusive for scope in active):
                 raise RuntimeError("private identity coordination cannot advance while held for reading")
             # The exclusive scope already holds the generation gate and every domain.
-            _bump_reserved_identity_generation(active_manager().config.state_dir, vault_root)
+            _advance_identity_generation(active_manager().config.state_dir, vault_root)
             token = _ACTIVE_IDENTITY_COORDINATION.set((*active, _IdentityScope(key, domains, True, False)))
             try:
                 yield None
@@ -3914,6 +3914,10 @@ _PUBLISHED_OWNER_IDENTITIES: dict[str, _PublicationIndex] = {}
 _BASELINE_IDENTITY_CATALOGUES: dict[str, IdentityCatalogue] = {}
 _SCHEDULED_IDENTITY_WARMS: set[str] = set()
 _PROMOTION_IDENTITY_PROOFS: dict[str, object] = {}
+#: A standby's inventory that serves after promotion until the promoted worker's own proof replaces it.
+_CARRIED_IDENTITY_CATALOGUES: dict[str, IdentityCatalogue] = {}
+#: The token that an installed inventory still matches after this process's own advances.
+_FOLLOWED_IDENTITY_GENERATIONS: dict[str, tuple[IdentityCatalogue, str]] = {}
 _SKIP_IDENTITY_CATALOGUE_WAIT: ContextVar[bool] = ContextVar("skip_identity_catalogue_wait", default=False)
 
 
@@ -4035,7 +4039,57 @@ def invalidate_identity_catalogue(vault_root: Path) -> None:
     """Discard a warm inventory when an owner cannot register a completed file effect."""
     key = _vault_identity_key(vault_root)
     with _PUBLISHED_IDENTITY_LOCK:
-        _BASELINE_IDENTITY_CATALOGUES.pop(key, None)
+        _drop_identity_catalogue(key)
+
+
+def _drop_identity_catalogue(vault_key: str) -> None:
+    """Forget the installed inventory and its promotion and generation state. Hold the lock."""
+    _BASELINE_IDENTITY_CATALOGUES.pop(vault_key, None)
+    _CARRIED_IDENTITY_CATALOGUES.pop(vault_key, None)
+    _FOLLOWED_IDENTITY_GENERATIONS.pop(vault_key, None)
+
+
+def _identity_catalogue_generation(vault_key: str, catalogue: IdentityCatalogue) -> str | None:
+    """The token ``catalogue`` matches, counting this process's own advances. Hold the lock."""
+    followed = _FOLLOWED_IDENTITY_GENERATIONS.get(vault_key)
+    return followed[1] if followed is not None and followed[0] is catalogue else catalogue.generation
+
+
+def _advance_identity_generation(state_dir: Path, vault_root: Path) -> str:
+    """Advance the shared token; the caller holds the generation gate.
+
+    This process's own name changes reach its inventory through live publication, so its own
+    advance keeps the inventory current when the token still matched it. Without this, a standby's
+    own warm-time writes would make its promotion discard the inventory it just built. A token that
+    another process advanced stays a mismatch.
+    """
+    from .writer_lease import _bump_reserved_identity_generation, _read_reserved_identity_generation
+
+    vault_key = _vault_identity_key(vault_root)
+    with _PUBLISHED_IDENTITY_LOCK:
+        cached = _BASELINE_IDENTITY_CATALOGUES.get(vault_key)
+    before = None
+    if cached is not None:
+        try:
+            before = _read_reserved_identity_generation(state_dir, vault_root)
+        except RuntimeError:
+            pass  # An unreadable token is no evidence; the bump below replaces it.
+    after = _bump_reserved_identity_generation(state_dir, vault_root)
+    if before is not None:
+        with _PUBLISHED_IDENTITY_LOCK:
+            if (_BASELINE_IDENTITY_CATALOGUES.get(vault_key) is cached
+                    and _identity_catalogue_generation(vault_key, cached) == before):
+                _FOLLOWED_IDENTITY_GENERATIONS[vault_key] = (cached, after)
+    return after
+
+
+def _proved_identity_catalogue(vault_key: str) -> IdentityCatalogue | None:
+    """The installed inventory, unless it is a carried one that awaits this worker's proof.
+
+    The caller holds ``_PUBLISHED_IDENTITY_LOCK``. Readers use a carried inventory; the proof build does not.
+    """
+    cached = _BASELINE_IDENTITY_CATALOGUES.get(vault_key)
+    return None if cached is not None and _CARRIED_IDENTITY_CATALOGUES.get(vault_key) is cached else cached
 
 
 def identity_catalogue_warm_state(vault_root: Path) -> dict[str, object]:
@@ -4165,16 +4219,18 @@ def identity_catalogue_refusal(vault_root: Path) -> str | None:
         cause = "gate-busy"
 
     if cause is None:
-        if cached.generation is None:
+        with _PUBLISHED_IDENTITY_LOCK:
+            generation = _identity_catalogue_generation(vault_key, cached)
+        if generation is None:
             cause = "unproved"
-        elif current is None or cached.generation != current:
+        elif current is None or generation != current:
             cause = "generation-moved"
         else:
             return None
 
     with _PUBLISHED_IDENTITY_LOCK:
         if _BASELINE_IDENTITY_CATALOGUES.get(vault_key) is cached:
-            del _BASELINE_IDENTITY_CATALOGUES[vault_key]
+            _drop_identity_catalogue(vault_key)
     return cause
 
 
@@ -4239,13 +4295,30 @@ def schedule_identity_catalogue_warm(vault_root: Path, *, defer_projections: boo
     When a build is in flight, the scheduled warm follows it before taking a fresh sample.
     The flight registry allows only one walk at a time.
     """
+    _schedule_identity_catalogue_warm(vault_root, defer_projections=defer_projections, keep_carried=False)
 
+
+def prove_carried_identity_catalogue(vault_root: Path) -> None:
+    """Arm the promotion pause and prove the carried inventory again, which serves meanwhile.
+
+    A previous release can change a private name without advancing the token, so an equal
+    generation does not prove the inventory. The proof replaces it once a sample taken after
+    arming installs.
+    """
+    _schedule_identity_catalogue_warm(vault_root, defer_projections=True, keep_carried=True)
+
+
+def _schedule_identity_catalogue_warm(vault_root: Path, *, defer_projections: bool, keep_carried: bool) -> None:
     vault_key = _vault_identity_key(vault_root)
     with _PUBLISHED_IDENTITY_LOCK:
         if defer_projections:
             _PROMOTION_IDENTITY_PROOFS[vault_key] = object()
-            _BASELINE_IDENTITY_CATALOGUES.pop(vault_key, None)
-        if vault_key in _BASELINE_IDENTITY_CATALOGUES:
+            carried = _BASELINE_IDENTITY_CATALOGUES.get(vault_key) if keep_carried else None
+            if carried is None:
+                _drop_identity_catalogue(vault_key)
+            else:
+                _CARRIED_IDENTITY_CATALOGUES[vault_key] = carried
+        if _proved_identity_catalogue(vault_key) is not None:
             return
         if vault_key in _SCHEDULED_IDENTITY_WARMS:
             return
@@ -4315,15 +4388,19 @@ def _install_baseline_identity_catalogue(
     *,
     promotion: object | None,
 ) -> IdentityCatalogue:
-    """Publish one built inventory, keeping whatever a racing build installed."""
+    """Publish one built inventory, keeping whatever a racing build installed.
+
+    Only the promoted worker's proof replaces a carried inventory.
+    """
 
     with _PUBLISHED_IDENTITY_LOCK:
-        existing = _BASELINE_IDENTITY_CATALOGUES.get(vault_key)
+        existing = _proved_identity_catalogue(vault_key)
         if existing is not None:
             return existing
         required = _PROMOTION_IDENTITY_PROOFS.get(vault_key)
         if required is not None and (promotion is not required or candidate.generation is None):
             raise _IdentityBuildDeferred()
+        _drop_identity_catalogue(vault_key)
         _BASELINE_IDENTITY_CATALOGUES[vault_key] = candidate
         if required is not None:
             del _PROMOTION_IDENTITY_PROOFS[vault_key]
@@ -4359,7 +4436,8 @@ def _baseline_identity_catalogue(vault_root: Path, *, background: bool = False) 
 
     vault_key = _vault_identity_key(vault_root)
     with _PUBLISHED_IDENTITY_LOCK:
-        cached = _BASELINE_IDENTITY_CATALOGUES.get(vault_key)
+        # The background build proves a carried inventory; every other caller reads it.
+        cached = _proved_identity_catalogue(vault_key) if background else _BASELINE_IDENTITY_CATALOGUES.get(vault_key)
     if cached is not None:
         return cached
 
@@ -4409,7 +4487,8 @@ def _baseline_identity_catalogue(vault_root: Path, *, background: bool = False) 
         leading = False
         try:
             with _PUBLISHED_IDENTITY_LOCK:
-                cached = _BASELINE_IDENTITY_CATALOGUES.get(vault_key)
+                cached = (_proved_identity_catalogue(vault_key) if background
+                          else _BASELINE_IDENTITY_CATALOGUES.get(vault_key))
                 if cached is not None:
                     return cached
                 running = _BASELINE_IDENTITY_FLIGHTS.get(vault_key)
@@ -4499,7 +4578,8 @@ def _walk_baseline_identity_catalogue(vault_root: Path, *, background: bool = Fa
             continue
         with _identity_coordination_scope(vault_root) as after:
             with _PUBLISHED_IDENTITY_LOCK:
-                cached = _BASELINE_IDENTITY_CATALOGUES.get(vault_key)
+                cached = (_proved_identity_catalogue(vault_key) if background
+                          else _BASELINE_IDENTITY_CATALOGUES.get(vault_key))
             if cached is not None:
                 return cached
             if before == after:

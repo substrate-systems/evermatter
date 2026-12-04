@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import replace as dataclass_replace
 from pathlib import Path
 from typing import Any
@@ -1240,7 +1241,10 @@ def _promotion_vault(tmp_path: Path, monkeypatch) -> Path:
 def test_promotion_rebuilds_an_equal_generation_without_producer_proof(
     monkeypatch, tmp_path: Path
 ) -> None:
-    """An older worker's untracked private publication need not change its generation."""
+    """An older worker's untracked private publication need not change its generation.
+
+    The carried inventory serves while the promoted worker proves it again, and the proof finds the name.
+    """
     from exomem import reserved_paths
 
     vault_root = _promotion_vault(tmp_path, monkeypatch)
@@ -1260,7 +1264,7 @@ def test_promotion_rebuilds_an_equal_generation_without_producer_proof(
     def start_store():
         nonlocal store_started
         assert reserved_paths.identity_projection_wait(vault_root) > 0
-        assert not reserved_paths.identity_catalogue_ready(vault_root)
+        assert reserved_paths.identity_catalogue_ready(vault_root)
         store_started = True
 
     monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(blocked_scan))
@@ -1271,9 +1275,10 @@ def test_promotion_rebuilds_an_equal_generation_without_producer_proof(
     finally:
         finish_walk.set()
 
-    assert reserved_paths.await_identity_catalogue_warm(vault_root, 20)
-    assert record["identity_catalogue"] == "rebuild-after-promotion"
-    assert record["identity_catalogue_cause"] == "producer-coverage-unverified"
+    deadline = time.monotonic() + 20
+    while reserved_paths.identity_projection_wait(vault_root) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert record["identity_catalogue"] == "carried-until-proved"
     assert reserved_paths.identity_projection_wait(vault_root) == 0
     inventory = reserved_paths._baseline_identity_catalogue(vault_root)
     assert any(
@@ -1286,15 +1291,12 @@ def test_promotion_drops_a_carried_inventory_whose_generation_moved(
     monkeypatch, tmp_path: Path
 ) -> None:
     """(b) The outgoing worker published, so the carried inventory is not reusable."""
-    from exomem import reserved_paths
+    from exomem import reserved_paths, writer_lease
 
     vault_root = _promotion_vault(tmp_path, monkeypatch)
     reserved_paths._baseline_identity_catalogue(vault_root)
-    with reserved_paths._subsystem_authority_scope("embedding_index"):
-        with reserved_paths._identity_coordination_scope(
-            vault_root, descriptor_ids=("embeddings-store",)
-        ):
-            pass
+    # Another process's advance: this process's own advances keep its inventory in step.
+    writer_lease._bump_reserved_identity_generation(writer_lease.active_manager().config.state_dir, vault_root)
     scheduled: list[tuple[Path, bool]] = []
     monkeypatch.setattr(
         reserved_paths, "schedule_identity_catalogue_warm",
