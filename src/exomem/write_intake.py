@@ -3835,8 +3835,9 @@ class _ReceiptUnavailable(OpError):
 def _receipt_unavailable(*, write: bool = False) -> _ReceiptUnavailable:
     return _ReceiptUnavailable(
         "QUEUED_WRITE_NOT_FOUND", "this queued save is unavailable",
-        "Check the reference. Only the login that sent a save can read it, and signing in again does not "
-        "restore access. The local owner can also check it.",
+        "If the save was sent moments ago, retry shortly. Otherwise check the reference. Only "
+        "the login that sent a save can read it, and signing in again does not restore access. "
+        "The local owner can also check it.",
         details={"committed": None} if write else None,
     )
 
@@ -3858,6 +3859,13 @@ def authoritative_receipt_read_request(command: str, arguments: Mapping[str, Any
 def reference_unavailable(started_at: float | None) -> _ReceiptUnavailable:
     _pad_reference_refusal(started_at)
     return _receipt_unavailable()
+
+
+def _unchecked_reference(delivery: ReceiptDelivery | None) -> _StatusUnavailable:
+    """Refuse an exact lookup retryably when its login or store check ran out of time."""
+    if delivery is not None:
+        delivery.unchecked = True
+    return status_unavailable()
 
 
 def _pad_reference_refusal(started_at: float | None) -> None:
@@ -4176,12 +4184,13 @@ def read(
                 sequence = _exact_reference_sequence(vault_root, intake_id)
             except _ScopedRetryUnavailable:
                 # The store did not open within its allowance, so no row was read.
-                if verified_at_transport:
-                    delivery.unchecked = True
-                raise status_unavailable() from None
+                raise _unchecked_reference(delivery if verified_at_transport else None) from None
             # Present and missing references get the same current-login check. Release
             # the metadata reader before issuer I/O and load payload only after approval.
-            if not write_intake_access.can_release(principal, exact=True):
+            login = write_intake_access.release_state(principal, exact=True)
+            if login is auth_sessions.OriginLogin.UNREADABLE:
+                raise _unchecked_reference(delivery if verified_at_transport else None)
+            if login is not auth_sessions.OriginLogin.VALID:
                 raise reference_unavailable(started_at)
         details = _stored_details_admitted(vault_root, principal)
         row, position = None, None
@@ -4200,8 +4209,11 @@ def read(
                     row = conn.execute(f"SELECT {columns} FROM intake WHERE id = ?", (intake_id,)).fetchone()
                     if row is not None and row["state"] in _OPEN_STATES and write_intake_access.row_matches(row, scopes):
                         position = _position(conn, row["seq"], scopes)
-        except (FileNotFoundError, _ScopedRetryUnavailable):
+        except FileNotFoundError:
             row = None
+        except _ScopedRetryUnavailable:
+            # Foreign and missing references make the same reads, so this refusal reveals no row.
+            raise _unchecked_reference(delivery if verified_at_transport else None) from None
         if row is None:
             raise reference_unavailable(started_at if signed else None)
         local_recovery = principal is None or principal.administrative_ingress

@@ -53,8 +53,11 @@ _ACTIVE_RELEASE_LOGINS: dict[tuple[tuple[str, ...], bool], _IssuerReleaseSlot] =
 _ACTIVE_ADMISSION_LOGINS: dict[tuple[tuple[str, ...], bool], _IssuerReleaseSlot] = {}
 _REFERENCE_TASKS: set[asyncio.Task[Any]] = set()
 # Covers the usual exact lookup: two snapshots, three issuer reads, the reply and the host check.
-# A slower lookup refuses retryably until it can read a row, and as missing after that.
+# A slower lookup refuses retryably until it can read a row.
 _REFERENCE_RESPONSE_SECONDS = 0.95
+# A lookup that has read its row by the cutoff runs on: its later stages carry their own allowances.
+# A worker that stalls past this extra time refuses as missing.
+_REFERENCE_LATE_SECONDS = 2.0
 _REFERENCE_SLOT_POLL_SECONDS = 0.01
 
 
@@ -257,8 +260,10 @@ async def bounded_reference_response(
 ) -> Any:
     """Release a prepared exact receipt, or hold all refusals to the same cutoff.
 
-    Return None to refuse the receipt as missing. Raise `StatusUnavailable` at the cutoff when the
-    login or the store could not be checked before the lookup could read a row.
+    Return None to refuse the receipt as missing. Raise `StatusUnavailable` when the login or the
+    store could not be checked in time, at the cutoff when the lookup had not read a row by then.
+    A lookup that read its row by the cutoff releases its receipt when it finishes, within the late
+    allowance.
     """
     from .governance.projection_timing import surface_refusal_floor
 
@@ -276,13 +281,15 @@ async def bounded_reference_response(
         await asyncio.sleep(min(_REFERENCE_SLOT_POLL_SECONDS, deadline - loop.time()))
     if acquired:
         reservation = _ReferenceIssuerReservation(slot)
+        # The cutoff cancels a lookup that has not read its row. The late allowance bounds the rest.
+        scope = anyio.CancelScope(deadline=deadline + _REFERENCE_LATE_SECONDS)
 
         async def prepare_before_cutoff():
             binding = _REFERENCE_ISSUER.set(reservation)
             try:
                 # Absorb the ordinary padding request. The common cutoff floors these replies.
                 async with surface_refusal_floor(wait=False):
-                    with anyio.CancelScope(deadline=deadline):
+                    with scope:
                         return await prepare()
                 return None
             finally:
@@ -307,14 +314,23 @@ async def bounded_reference_response(
                 done.exception()
 
         task.add_done_callback(finish)
-        done, _ = await asyncio.wait({task}, timeout=max(0, deadline - loop.time()))
-        if done and not task.cancelled() and loop.time() < deadline:
+        try:
+            done, _ = await asyncio.wait({task}, timeout=max(0, deadline - loop.time()))
+            if not done and reservation.rows_read:
+                # Past the last refusal that could differ from a missing receipt, so only the
+                # sender's own receipt can come back. Refusals stay floored at the cutoff.
+                done, _ = await asyncio.wait({task}, timeout=max(0, scope.deadline - loop.time()))
+        except BaseException:
+            scope.cancel()
+            raise
+        if done and not task.cancelled():
             error = task.exception()
             if error is None and (response := task.result()) is not None:
                 reservation.close()
                 return response
             unchecked = isinstance(error, StatusUnavailable)
         else:
+            scope.cancel()
             unchecked = not reservation.rows_read
     await asyncio.sleep(max(0, deadline - loop.time()))
     if unchecked:
