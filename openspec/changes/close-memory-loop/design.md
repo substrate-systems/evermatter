@@ -1816,18 +1816,34 @@ coordination scope after ownership is taken: every owner publish advances the
 generation, so revalidating on each reuse would cost a whole-vault walk after
 every write, and within one process role the live publication layer already
 covers cooperative churn. After the lease is held nothing may escape promotion,
-so a moved generation, an unproved inventory, an unreadable token and a busy
-gate all discard the inventory. The worker schedules a background rebuild and
+so a moved generation that the change log below does not explain, an unproved
+inventory, an unreadable token and a busy gate all discard the inventory. The worker schedules a background rebuild and
 the promotion record names the cause. At an equal generation the worker carries
 the standby's inventory and records `carried-until-proved`. The carried
 inventory serves reads and writes until the promoted worker's background proof
 replaces it, so the first write after promotion does not wait for a whole-vault
 walk. Only a change to a KB name advances the generation. A write to a store
 under the external state root, such as claims or the reference index, changes
-no KB name and leaves the generation alone, so the outgoing worker's last saves
-keep the standby's inventory. Discarding staging with nothing staged changes no
-name either. Every advance moves the shared token, a process's own included, so
-an equal generation means that no process advanced it after the walk. A
+no KB name and leaves the generation alone. Discarding staging with nothing
+staged changes no name either. The outgoing worker still changes KB names after
+the standby's walk: release publishes the collection replica, the relationship
+projector writes relations files, and governance writes receipts. So each
+advance leaves a record in a change log beside the shared token. The advance
+links the token that it replaced to the new one. A scope that ends normally
+then logs the private names that its owner published. At promotion, under the
+gate and every owner domain, the worker follows the links from its inventory's
+token to the current one. It reads each logged name again, and every name that
+it carries for an owner that replaced its whole family. It then carries the
+updated inventory, stamped with the current token. A gap in the chain discards
+the inventory: a previous release advances without a record, and a scope that
+fails or crashes logs no names. More than 4,096 names, a logged name that its
+owner cannot hold, or a file that two owners claim also discard it. The log
+restarts after 1 MiB, so a standby stamped before the restart walks again. The
+carry rests on the premise of the in-process publication layer: an owner
+publishes every name that it changes before it releases its domain. The first
+promotion from a release without the log still discards the inventory. Every
+advance moves the shared token, a process's own included, so an equal
+generation means that no process advanced it after the walk. A
 previous release can change a private name without advancing the generation,
 so an equal generation alone does not prove the inventory. Until the proof
 installs, an alias check can miss such a name. The miss lets a read, write or
@@ -1846,7 +1862,10 @@ while it runs. The readiness payload names the
 owed proof in `cutover.identity_proof`: `carried-unproved` while the carried
 inventory serves, `rebuilding` after promotion discarded it, each with the
 walk's last failure. `doctor --probe` warns while the proof is owed and fails
-once the walk has failed. A walk that keeps failing keeps the pause below, and
+once the walk has failed. A busy identity gate is not a walk failure. The
+payload's `busy` part counts the attempts in a row that found the gate busy and
+the seconds since the first. Doctor fails once the gate has stayed busy for 300
+seconds. A walk that keeps failing keeps the pause below, and
 in the `rebuilding` state keeps saves warming, until the owner fixes its cause.
 Both optimistic samples take the gate and every owner
 domain. The final sample also bounds publication. The task walks outside those
@@ -1916,13 +1935,20 @@ the stage only when all three match, no SQLite companion exists, and the name
 still holds the same unchanged file. It then removes the empty workspace. Keep
 any other workspace, including an older SQLite journal, a substituted leaf, or a
 stage that does not open, for inspection. A copy cut short by a hard death is
-such a stage: it holds no committed metadata, and only its inode could tie it to
-the dead process. A new process never removes a stage by identity alone,
-because the filesystem reuses an inode after a deletion, and a removal by a
-reused inode destroys a file that another program put at that name. The
-staging intent still retires, so the next copy uses a new workspace. Each kept
-workspace costs at most one copy of the store on disk. The local service log
-names it, and the owner deletes it by hand. Until the ready phase records
+such a stage: it holds no committed metadata. The intent records the
+workspace's identity before the first scratch byte, and the stage's name
+carries the intent token. That tie does not prove the stage either. The
+workspace's name shows the token to any program that lists the vault, so a
+sync tool or a restore can create the same names again, and the filesystem can
+give the new directory the recorded inode after a deletion. A new process
+therefore never removes a stage by identity and name alone: such a removal
+destroys a file that another program put at that name. The staging intent
+still retires, so the next copy uses a new workspace, and each interrupted
+publication keeps at most one workspace. A kept workspace that holds only its
+stage, with or without the stage's SQLite journal, costs at most two copies of
+the store. A workspace with unknown contents holds whatever another program put
+there. The local service log names each kept workspace, and the owner deletes
+it by hand. Until the ready phase records
 the stage's digest, the copy retires its own stage when it ends, while it still
 holds the exact allocation and can take the name-change gate. When the gate is
 busy, the process keeps that allocation open, and its next staging recovery
@@ -1959,9 +1985,13 @@ carried inventory counts as warm, so the gate does not hold the first write
 after a promotion. Reads do not wait at this gate. The gate checks only at
 admission. An owner whose name change fails, and who cannot show that the
 name still holds what it registered, drops the inventory. A write admitted
-before that drop can meet the cold inventory in its reply. That reply reports
-`MUTATION_ACKNOWLEDGEMENT_PENDING` with `committed: null`. A resend with the
-same key replays the stored outcome; an unkeyed write reconciles first.
+before that drop can meet the cold inventory in its reply. When the refusal
+comes from a check after the leaf returned, the reply reports
+`MUTATION_ACKNOWLEDGEMENT_PENDING` with `committed: null`. When the leaf meets
+the cold inventory after its commit marker, the reply reports
+`MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN` with `committed: true`. A resend
+with the same key replays the stored outcome; an unkeyed write reconciles
+first.
 
 The gate prevents a write that changes the vault and then meets the cold
 inventory in its own reply. That reply cannot say whether the write landed,

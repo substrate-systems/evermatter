@@ -101,8 +101,10 @@ or bounded crash recovery, and SHALL NOT be treated as migratable persistent
 state. The exception is an interrupted collection replica stage that neither
 its content nor a held allocation proves as the service's own, such as a copy
 cut short by a hard death. A new process cannot prove that it is scratch, so it
-SHALL stay in its workspace, which holds at most one copy of the store. The
-service log SHALL name that workspace, and the owner deletes it by hand. Collection replica staging and retirement SHALL use an exclusively
+SHALL stay in its workspace. Each interrupted publication SHALL keep at most one
+such workspace; one that holds only the stage costs at most two copies of the
+store, and one with unknown contents holds whatever another program put there.
+The service log SHALL name that workspace, and the owner deletes it by hand. Collection replica staging and retirement SHALL use an exclusively
 owned child workspace under that destination parent, excluded from incoming
 and outgoing file replication before use. Shared replica names SHALL remain
 external inputs; cleanup SHALL NOT unlink them. After migration completes, no persistent machine-local state SHALL
