@@ -326,10 +326,10 @@ def access(principal: Any) -> Access:
 
     started_at = time.perf_counter()
     if principal is not None:
-        # One issuer check. An invalid login reads as a missing row; an unconfirmed one is
-        # retryable, and nothing was sent yet, so it says the save was not committed.
+        # One issuer check, before the row is read. A repeat of an applied redeem lands here too,
+        # so a refusal leaves the save's outcome unknown rather than claiming nothing was saved.
         write_intake._require_login(  # noqa: SLF001
-            write_intake_access.release_state(principal, exact=True), write=True, accepted=False,
+            write_intake_access.release_state(principal, exact=True), write=True,
         )
     return Access(
         started_at,
