@@ -229,7 +229,7 @@ When the terminal filter of a committed store-mode save cannot run, the reply SH
 
 ### Requirement: Advice That Cannot Run Is Marked, Never Dropped
 
-Where no writer is admitted, an advice step SHALL run on the store thread, as the terminal filter does. If it still cannot run, the reply and the stored outcome SHALL mark the advice `sync: unavailable` with a reason, and a replay MUST return that mark and never present the omission as the whole advice. Steps that record review state, the due-state and observation deltas and the capture-sweep ledger need no snapshot and SHALL run regardless.
+Where no writer is admitted, an advice step SHALL run on the store thread, as the terminal filter does. If it still cannot run, the reply and the stored outcome SHALL mark the advice `sync: unavailable` with a reason, and a replay MUST return that mark and never present the omission as the whole advice. Review-state steps and the capture-sweep ledger need no snapshot and SHALL run regardless; the due-state deltas SHALL be queued regardless.
 
 #### Scenario: No writer is admitted
 
@@ -251,7 +251,9 @@ Where no writer is admitted, an advice step SHALL run on the store thread, as th
 
 - **WHEN** no snapshot can open for a committed save
 - **THEN** the steps that record review state still run under their own review-state lock
-- **AND** the due-state delta, the observation delta and the capture-sweep ledger record still run
+- **AND** the capture-sweep ledger record still runs
+- **AND** the due-state delta and the observation delta are still appended to the projection queue
+- **AND** they apply when the drainer's snapshot opens, and the save's due block meanwhile carries the `projection_behind` mark
 
 ### Requirement: Records Routing Reads The Committed Revision And Decides Release As Before
 
@@ -295,7 +297,8 @@ With `EXOMEM_STORE_WRITE_WORKER` on, the store thread SHALL append each due-stat
 #### Scenario: A save's deltas do not apply in time
 
 - **WHEN** a save's due-state items are not applied within their allowance
-- **THEN** the reply leaves the due block out and marks it `sync: unavailable`
+- **THEN** the reply leaves the due block out and marks it `sync: unavailable` with the reason `projection_behind`
+- **AND** the items still apply when the drainer's snapshot opens
 - **AND** a replay returns the same mark
 
 #### Scenario: The switch is off

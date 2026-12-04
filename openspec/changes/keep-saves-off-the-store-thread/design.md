@@ -156,7 +156,7 @@ It never answers busy with `committed: false`, because an unkeyed retry would th
 
 **Advice that still cannot run is marked, never dropped.** If the queued advice is refused too (the store closes, or the handoff outlasts the deadline), the reply carries `sync: unavailable` with a reason, in the shape of `vocabulary_delivery._sync`, which marks an unreadable projection the same way. The stored outcome carries the same mark. A replay then never presents the omission as the whole advice. Empty advice means "nothing to say", never "could not run".
 
-**Steps that need no snapshot.** `promotions.record_page_write`, `take_advisory` and the capture-sweep ledger record need no bound writer. They run on the worker beside the review-state writes, outside the served snapshot, and are never skipped (`semantic_writes.py` names them as fail-open steps that cannot break a commit). The due-state deltas need no snapshot either: the page delta, the observation delta and the Records deltas. On the S1 arm the store thread appends them to the projection queue, the drainer applies them, and the worker waits for its own items before it opens the snapshot (D8). `due_state.block_for_write` splits to match. Its delta goes to the queue. `_affected_block`, which counts the affected pages, is an egress decision, so it runs inside the bound snapshot, inside its own `due_state_advisory` disclosure boundary, with the other advice. The due-state and recurrence blocks of a Records write move into the snapshot in the same way.
+**Steps that need no snapshot.** `promotions.record_page_write`, `take_advisory` and the capture-sweep ledger record need no bound writer. They run on the worker beside the review-state writes, outside the served snapshot, and are never skipped (`semantic_writes.py` names them as fail-open steps that cannot break a commit). The due-state deltas (the page delta, the observation delta and the Records deltas) never wait for the reply's snapshot. On the S1 arm the store thread appends them to the projection queue regardless. They apply when the drainer's own snapshot opens, and until then the save's due block is left out and marked `projection_behind` (D8). `due_state.block_for_write` splits to match. Its delta goes to the queue. `_affected_block`, which counts the affected pages, is an egress decision, so it runs inside the bound snapshot, inside its own `due_state_advisory` disclosure boundary, with the other advice. The due-state and recurrence blocks of a Records write move into the snapshot in the same way.
 
 If one of these steps cannot run, its state heals itself:
 
@@ -279,13 +279,14 @@ Such a save runs its whole leaf on the store thread. It never loops on `BASIS_MO
 
 1. A save answers within W = 1000 ms at p95. Its time is queue wait, plus store-thread service, plus worker-side time: the terminal filter, the disclosure receipt, the advice blocks and GIL contention. For these independent, light-tailed times the p95 of the sum is below the sum of the p95s. The harness also measures the sum directly.
 2. Give worker-side time its own share: 250 ms at p95. This is an allowance, not a measurement. S0's sub-spans measure the filter and advice time today. The allowance changes only on that evidence, and the derivation is then redone. The store thread keeps the other 750 ms.
-3. The interpreter is the shared resource. The store thread and the request workers run in one process under one GIL, so their CPU adds. Let c_s be the mean store-thread CPU per save, c_w the mean worker CPU per save, and U the interpreter's utilisation, in process CPU seconds per wall-clock second. At λ saves per second, U = λ·(c_s + c_w). Half load is U = 0.5.
+3. The interpreter is the shared resource. The store thread and the request workers run in one process under one GIL, so their CPU adds. Let c_s be the mean store-thread CPU per save, c_w the mean CPU per save off the store thread (the request worker and the projection drainer of D8), and U the interpreter's utilisation, in process CPU seconds per wall-clock second. At λ saves per second, U = λ·(c_s + c_w). Half load is U = 0.5.
 4. The rate fixes the CPU budget per save across both threads: c_s + c_w = 0.5 / 2.4 = 208 ms.
 5. Split it. A worker-side p95 of 250 ms implies a mean near 250 / 3.0 = 83 ms, so budget c_w = 80 ms. That leaves c_s = 128 ms. Treat the store thread as CPU-bound, so its mean service time is m = c_s = 128 ms.
 6. Model the store thread as one server. Saves arrive at random, and service times have an exponential spread. The service p95 is m·ln 20, about 3.0 m = 384 ms. The utilisation is ρ = λ·m = 0.31. The wait p95 is m·ln(20ρ)/(1−ρ) = 335 ms.
 7. Check the store thread's share: 384 + 335 = 719 ms, at or under 750 ms.
 8. The bars follow, rounded up: service p95 at or under 385 ms, wait p95 at or under 340 ms, worker-side p95 at or under 250 ms, and contended latency p95 at or under 1000 ms (385 + 340 + 250 = 975 ms). The CPU budget is c_s at or under 128 ms and c_w at or under 80 ms per save.
 9. The drill runs open-loop at 2.4 saves per second over 8 clients. U = 2.4 × 0.208 = 0.50.
+10. The projection saver of D8 is the one thread whose CPU does not follow the save rate: its saves coalesce and keep a minimum interval. Give it its own share, 0.05 process CPU seconds per wall-clock second, inside the 0.1 band of the process CPU bar below.
 
 The exponential spread is an assumption. The harness reports the measured mean, spread, store-thread utilisation, and process CPU per wall-clock second. If the measured coefficient of variation is above 1.5, redo steps 6 to 8 with it before judging a queue bar. The wait scales with (1 + c²) / 2.
 
@@ -302,8 +303,9 @@ The exponential spread is an assumption. The harness reports the measured mean, 
 - Request queue wait at or under 340 ms at p95 in the contended cell. After S2 it is the unit's queue wait.
 - Worker-side time per save (the terminal filter, the disclosure receipt, the advice blocks, GIL contention), measured from the leaf's return to the reply, at or under 250 ms at p95 in the contended cell.
 - Contended save latency at or under 1000 ms at p95.
-- CPU per save: the store thread's at or under 128 ms and the workers' at or under 80 ms, in each cell.
-- Process CPU per wall-clock second in the contended cell, within 0.1 of 0.5. A run above 0.6 has a saturated interpreter and counts as a run whose load was not as designed (D7).
+- CPU per save: the store thread's at or under 128 ms, and the CPU off the store thread (the request workers and the drainer) at or under 80 ms, in each cell.
+- The projection saver's CPU per wall-clock second at or under 0.05 in the contended cell.
+- Process CPU per wall-clock second in the contended cell, within 0.1 of 0.5. A run above 0.6 has a saturated interpreter and counts as a run whose load was not as designed (D7). When the saver is above its bar in that run, the saturation is the saver's (D7).
 - Measured store-thread utilisation in the contended cell, reported. The design gives 0.31.
 - `ordinary-write-warm` p95 under 1000 ms, read in the uncontended cell.
 - `COLLECTION_STORE_BASIS_MOVED`, busy and `MUTATION_WARMING` answers at or under 1% of the saves outside the overlay change window.
@@ -322,7 +324,7 @@ The exponential spread is an assumption. The harness reports the measured mean, 
 ### D7. Staging
 
 - **S0:** the instrument, the harness and the bars. Measure the "before".
-- **S1, the cheap slice, no new concurrency model:**
+- **S1, the cheap slice, no new concurrency model for the commit:**
   - the records-routing fix (its own branch);
   - the corpus key on the audit log and the delta advance;
   - the background builder, and the refusal of a build or reconcile on the store thread;
@@ -335,10 +337,10 @@ The exponential spread is an assumption. The harness reports the measured mean, 
 
 **The S1-to-S2 rule.** Bars alone never start S2, and neither does the queueing arithmetic. S2 starts only when both hold:
 
-1. A bar of task 1.6 fails in a cell whose load was as designed. In the contended cell, the process CPU per wall-clock second must be within 0.1 of 0.5. A run above 0.6 has a saturated interpreter, so its load was not as designed, and a bar that fails in it is not evidence for S2. The wait bar counts only when both service bars hold, because the derivation makes it follow from them. A wait bar that fails while store-thread utilisation is above its derived value is the arithmetic of a slow service time, not evidence for S2. The contended-latency bar counts only when the occupancy records place its excess in store-thread wait or service, not in worker-side time.
+1. A bar of task 1.6 fails in a cell whose load was as designed. In the contended cell, the process CPU per wall-clock second must be within 0.1 of 0.5. A run above 0.6 has a saturated interpreter, so its load was not as designed, and a bar that fails in it is not evidence for S2. When the projection saver is above its bar in that run, the saturation is the saver's. It is a defect of S1 with its own fix, such as a longer interval between saves. The wait bar counts only when both service bars hold, because the derivation makes it follow from them. A wait bar that fails while store-thread utilisation is above its derived value is the arithmetic of a slow service time, not evidence for S2. The contended-latency bar counts only when the occupancy records place its excess in store-thread wait or service, not in worker-side time.
 2. The occupancy records show that more than half of the store-thread seconds per save are preflight work that S2 moves to the worker.
 
-A failure whose seconds sit in the commit transaction, in derivation ticks, in an O(N) step, in worker-side filter or advice time, or in CPU per save above its budget on either thread is a defect of S1 or of the commit, and it gets its own fix. S2 moves CPU between threads under one GIL, so it cannot cure a worker-side miss or a CPU budget miss.
+A failure whose seconds sit in the commit transaction, in derivation ticks, in an O(N) step, in worker-side filter or advice time, in the projection saver's CPU above its bar, or in CPU per save above its budget on either thread is a defect of S1 or of the commit, and it gets its own fix. S2 moves CPU between threads under one GIL, so it cannot cure a worker-side miss or a CPU budget miss.
 
 ### D8. Due-state deltas and their recovery on the S1 arm
 
@@ -365,14 +367,17 @@ The move needs rules for the stored route, the order of the deltas, the recovery
 
 **The drainer.** One background thread per vault applies the projection queue. Each append wakes it.
 
-- Each round takes every pending item. It opens one owner-local served snapshot, bound as the writer. A delta's reads, such as the Planning read of the Records delta, then see the store as they did on the store thread. Then the drainer applies the items in queue order.
+- Each round opens one owner-local served snapshot, bound as the writer. A delta's reads, such as the Planning read of the Records delta, then see the store as they did on the store thread. Then the drainer applies pending items in queue order.
+- A round applies at most 64 items, and it ends after the item that takes its apply time past 50 ms. The rest wait for the next round, which opens a new snapshot. So a round holds its snapshot, and the WAL frames that it pins, for a bounded time, and a reply waits behind at most one round. Both limits are allowances, not measurements. The drill reports the items and the time per round (task 1.4).
 - Each delta splits into a pure apply step over the payload and the snapshot, and the save. The drainer is the only thread that applies, so it takes no `_LOCK`. The off arm runs the same apply step under `_LOCK` and saves as before the change.
 - Each apply step is idempotent: applying an item twice leaves the payload that one apply leaves.
 - After each round the drainer publishes its payload to the in-process readers, then hands it to the projection saver. In-process reads read that payload.
-- The projection saver is a second background thread. It writes the newest payload it holds, one save at a time, so saves coalesce: their number follows the time that one save takes, not the save rate. `save` streams the payload through `json.dump`, so a save shares the CPU and does not hold the interpreter for its whole length.
+- The projection saver is a second background thread. It writes the newest payload it holds, one save at a time, so saves coalesce. It also waits at least 10 s after one save ends before it starts the next. So its CPU per wall-clock second has a bound that the save rate does not move, and D6 gives it a bar. The interval is an allowance, not a measurement, and it changes only on the drill's evidence. `save` streams the payload through `json.dump`, so a save shares the CPU and does not hold the interpreter for its whole length.
+- A crash inside the interval loses only saves. The covered points and the start check find the lost items and rebuild (below).
 - If the snapshot cannot open, the round waits and tries again, and its items stay in the queue.
-- On the S1 arm the drainer runs the Source half itself, because it is already off the store thread. The deferred Source worker serves the off arm only.
+- The Source half of a page delta keeps its deferred worker on both arms, because its disk-built resolver walk can take seconds on a large vault. On the S1 arm the page delta's apply hands the Source half to that worker. The worker reads the store's point pair before its walk, then appends its Source rows to the queue as one merge-only item that carries that pair. Its apply replaces only the Source rows it computed, as the off arm's merge does. It is not a commit: the order check skips it, and it does not move the covered points. A crash loses a pending Source walk on both arms, as before the change.
 - The store thread takes no due-state lock that the drainer, the saver or the rebuild holds across an apply, a save or a build. The emission ledger, the unpersisted copy and the rebuild's schedule each get their own short lock.
+- The emission ledger counts each governed write once. The drainer bumps it once per item, when it first takes the item, outside the pure apply step. A replay, and an item that a round applies to two payloads, do not bump it again. The bump writes the ledger's sidecar under the ledger's own lock, which a delivery on a request worker also takes. So the bump does not run at the append, on the store thread.
 
 **The reply waits only for its own items.**
 
@@ -386,7 +391,7 @@ The move needs rules for the stored route, the order of the deltas, the recovery
 - The payload carries its covered points: the store identity and the point pair of the last item that the drainer applied. Each save writes them.
 - A failed save does not move the file's covered points. On the S1 arm `save` reports the failure to the saver, which keeps the payload and writes it at its next save. `save` still never raises to a delta's caller.
 - After a crash, the file's covered points are those of the last save that landed, so they are before the commits whose items it lost.
-- A clean stop, with an empty queue and the last save written, stamps the store's point pair at the stop.
+- A clean stop drains the queue. Then the saver writes the last payload at once, without the interval, stamped with the store's point pair at the stop. The store's close runs the stop, and so does the interpreter's exit, so a one-shot process such as the command line keeps its last delta.
 - An off-arm process ignores the covered points and drops them at its next save. A projection without covered points covers nothing, so the next S1 start rebuilds it. The first S1 start after the switch turns on also rebuilds once.
 
 **Finding a lost update.** An update is lost when its item fails to apply, when it arrives out of commit order, or when its process exits before a save holds it.
@@ -394,6 +399,7 @@ The move needs rules for the stored route, the order of the deltas, the recovery
 - When an item fails to apply, or an item is before the covered points, the drainer records a lost update in the payload. It pins the covered points before that item. Every save keeps the mark and the pin until the rebuild publishes, so a crash before the publish still leaves the gap for the next start. Then the drainer starts the due-state rebuild.
 - When the store opens on the S1 arm, before it serves a write, it reads the store's point pair. The drainer then loads the file and runs one check against that pair. It uses the existing bounded read of the audit rows after the covered audit point (at most 1024 rows).
 - The check starts the rebuild when the file carries the lost-update mark or no covered points, or the store identity differs. It also starts it when a row names a Markdown page or has no path, when the rows exceed the bound, when the covered point is past the log's end, or when the Records transaction point moved. A row without a path is a migration, a rollback or a restore. Rows that name only other files need no rebuild.
+- Before the check starts the rebuild, it records the lost-update mark and pins the covered points it read, as the drainer does for a failed apply. Every later save keeps them until the rebuild publishes. So a second crash before the publish still leaves the gap for the next start.
 - Items that this process appends after the open carry later points and wait in the queue.
 - A commit by another process while this one runs is outside the check. Before the change, a lost update of the projection between processes was accepted too. The next start of this process finds it.
 
@@ -402,7 +408,7 @@ The move needs rules for the stored route, the order of the deltas, the recovery
 - When a rebuild is scheduled, the drainer starts to keep every item that it takes. One rebuild runs at a time.
 - The rebuild reads its point pair P_r before it reads any page, then builds off the store thread. Every page that it reads is at or after P_r, and the replay below makes later reads harmless.
 - It hands the built payload, stamped P_r, to the drainer. Nothing discards a build.
-- Between two rounds, the drainer replays onto the built payload each kept item that is not before P_r, in queue order. Commit order makes those items the newest ones, so the result holds every commit up to the last item. Then the drainer publishes, clears the lost-update mark unless a new one arrived, and stops keeping items.
+- The drainer replays onto the built payload each kept item that is not before P_r, in queue order. A kept Source item is replayed when its pair is not before P_r. The replay runs in the drainer's rounds, inside each round's snapshot, and counts toward each round's bound. Until the replay reaches the end of the queue, a round applies its new items to both payloads. Commit order makes the replayed items the newest ones, so the result holds every commit up to the last item. Then the drainer publishes, clears the lost-update mark unless a new one arrived, and stops keeping items.
 - While the rebuild runs and a projection exists, the drainer keeps applying items to it, so reads stay as current as before. When the projection is missing, the drainer only keeps the items, and reads find no projection, as before the change.
 - The kept items grow with the saves during one build, not with the vault.
 - A rebuild that fails starts again after a backoff, and the mark stays.
@@ -419,7 +425,7 @@ With the switch off, `reconcile` and its scheduling stay as before the change. T
 
 - The store thread adds one queue append and one point read per committing unit. It never waits for an apply, a save or a build.
 - The drainer opens one snapshot per round. Each apply costs what its delta cost on the store thread before the change, without the save. The owner-level route is an in-memory match over the maintained claims projection. A Records delta reads the rows it read before the change, and no read or delta reads every Records collection.
-- The saver writes at most one whole file at a time, and saves coalesce.
+- The saver writes at most one whole file at a time, saves coalesce, and they keep the minimum interval. A reader in another process reads the file, so its view can lag the commits by the interval and one save. In-process readers read the drainer's payload.
 - The start check is one bounded read. The due-state rebuild is the one O(N) step. It runs in the background and publishes once, and its replay costs the items kept during the build.
 - Not changed: each save still writes the whole file, and a served read and a Records delta scan the observation family (Known gaps).
 
@@ -488,6 +494,7 @@ The off arm's inline routing, `routing_targets`, `reconcile` and `_check_unrefle
 - **The soundness gate (task 2.1) fails for an input.** Cover that input with its own revision in the stamp, or read it only at a revision that derivation has reached.
 - **Saves without a stamp are a large share of the drill.** Give restricted callers a stamp in a later change.
 - **Due blocks marked `projection_behind` exceed 1% of saves in a cell.** Size the allowance from the drill's wait, or give the projection a store that updates one row at a time.
+- **The projection saver misses its CPU bar at the 10 s interval.** Lengthen the interval if readers in other processes can bear the lag, or give the projection a store that updates one row at a time.
 
 ## Evidence: the soundness check (task 2.1)
 
@@ -571,6 +578,8 @@ The start check of D8 shares this gap for the due-state projection only when the
 
 **Cost that grows with the observation family.** The due-state projection is one JSON file that grows with the vault. Each save rewrites the whole file, and a served read and a Records delta scan the observation family. That cost grows with the stored observations, before and after this change. S1 moves it off the store thread, coalesces the saves and adds no read of every Records collection. A bounded cost needs a store for the projection that updates one row at a time, which is a change of its own.
 
+**Readers in other processes see a lagging projection on the S1 arm.** The saver keeps a minimum interval between saves, so the file can lag the commits by the interval and one save. In-process readers read the drainer's payload and do not lag. Before the change, each delta saved the file at once.
+
 **The off arm keeps a lost update of a cold rebuild.** With the switch off, a delta finds no projection during a cold rebuild and does nothing, as before the change. If the build read the page before that commit, the publish misses it, and nothing rebuilds a projection that exists.
 
 **The off arm's quiet routing fault.** With the switch off, a routing fault costs the routing advice without a mark, as before the change. A mark there would change what the rollback returns.
@@ -586,6 +595,6 @@ The start check of D8 shares this gap for the due-state projection only when the
 - Answered for the corpus context: the audit-log key is sound (task 2.1, "Evidence: the soundness check"). Open: the inputs of the contract verdict, which S2's stamp needs (tasks 2.1 and 3.6).
 - Where the outcome record lives, and whether the advice attach is one short store-thread unit (task 2.10). The commit unit of S2 also needs it (task 3.5).
 - Which callers of a due-state delta read its result on the store thread, and where each reads it once the delta is queued (task 2.18).
-- Where the clean stop of the store runs, so that it can stamp the covered points (task 2.19).
+- Where the clean stop of the store runs, so that it can drain the queue, flush the saver and stamp the covered points (task 2.19).
 - Why the `config_changed` and `registry_not_live` corpus-cache misses that the diagnosis saw fire. The labels are fixed on the S1 arm; the cause is not found (task 2.12).
 - Whether S2 runs, by the rule in D7 (task 2.15).
