@@ -127,12 +127,12 @@ async def verify_registration_request(
             raise WorkerNotAuthenticated
         if claims["token_sha256"] != hashlib.sha256(token.encode("ascii")).hexdigest():
             raise WorkerNotAuthenticated
-    except (binascii.Error, ValueError, TypeError, jwt.PyJWTError, RecursionError):
+    except (binascii.Error, ValueError, TypeError, OverflowError, jwt.PyJWTError, RecursionError):
         raise WorkerNotAuthenticated from None
     await authenticate_worker(api, token, expected, audience=audience, deadline=deadline)
     try:
         expires_at = jwt.decode(token, options={"verify_signature": False})["exp"]
-    except (KeyError, jwt.PyJWTError, ValueError, RecursionError):
+    except (KeyError, jwt.PyJWTError, ValueError, OverflowError, RecursionError):
         raise WorkerNotAuthenticated from None
     if type(expires_at) is not int or expires_at <= time.time() or asyncio.get_running_loop().time() >= deadline:
         raise WorkerNotAuthenticated
