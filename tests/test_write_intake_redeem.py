@@ -13,7 +13,7 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from functools import wraps
 from pathlib import Path
 from textwrap import dedent
@@ -565,6 +565,57 @@ def test_an_experiment_redeem_that_needs_a_vocabulary_decision_keeps_the_input(
 
     kept = write_intake.read(vault, ref)["queued_write"]
     assert kept["state"] == "kept" and kept["arguments"] == before
+    assert not _pages_titled(vault, title)
+
+
+def test_a_redeem_retries_a_failed_release_after_a_vocabulary_preparation(
+    vault: Path, monkeypatch,
+) -> None:
+    mcp = _mcp(monkeypatch)
+    title = "Prepared neighbouring trial"
+    with pytest.raises((OpError, ValueError)) as refused:
+        _send(_command("remember"), vault,
+              {"title": title, "content": "# Trial\n\n## Hypothesis\n\nA bounded trial.\n",
+               "note_type": "no-such-type"})
+    ref = refused.value.kept["ref"]
+    before = write_intake.read(vault, ref)["queued_write"]
+    correction = {"note_type": "experiment", "domain": "wealth", "started": "2026-05-18",
+                  "duration": "one day", "status": "draft"}
+    invoke = writer_lease.invoke_command
+    prepared = []
+
+    @wraps(invoke)
+    def observe_preparation(command, *args, **kwargs):
+        result = invoke(command, *args, **kwargs)
+        if command.name == "remember":
+            prepared.append((result["mutated"], result["vocabulary_decision"]))
+        return result
+
+    release = write_intake_redeem._release
+
+    def busy_at_release(*args, **kwargs):
+        with closing(sqlite3.connect(write_intake.store_path(vault))) as blocker, blocker:
+            blocker.execute("BEGIN IMMEDIATE")
+            with monkeypatch.context() as fault:
+                fault.setattr(write_intake, "_STORE_TIMEOUT_SECONDS", 0)
+                return release(*args, **kwargs)
+
+    monkeypatch.setattr(writer_lease, "invoke_command", observe_preparation)
+    with monkeypatch.context() as fault:
+        fault.setattr(write_intake_redeem, "_release", busy_at_release)
+        interrupted = _mcp_call(mcp, "manage_memory", _redeem(ref, correction))["error"]
+
+    assert interrupted["code"] == "MUTATION_BUSY"
+    assert _rows(vault) == [("redeeming", 1, 1)]
+    another = _mcp_call(mcp, "manage_memory", _redeem(ref, {"note_type": None}))
+    assert another["error"]["code"] == "MUTATION_BUSY"
+
+    recovered = _mcp_call(mcp, "manage_memory", _redeem(ref, correction))
+
+    assert recovered["redeemed"] == {"ref": ref, "state": before["state"]}
+    assert recovered["mutated"] is False
+    assert write_intake.read(vault, ref)["queued_write"]["arguments"] == before["arguments"]
+    assert prepared == [(False, "required")]
     assert not _pages_titled(vault, title)
 
 
