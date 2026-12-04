@@ -2,7 +2,7 @@
 
 ### Requirement: A Store Read Answers Beside The Store Thread
 
-A read-only invocation that the service routes to a vault's collection store, such as a Records, Planning or curation read, SHALL run on the request's own thread over one snapshot of the store's last commit, unless an interim exit, such as a pending writer takeover, queues it. It MUST NOT queue behind other store-thread work nor wait for derivation; it MAY wait, within its deadline, for a writer after an idle release or a save of its connection. Routing SHALL use only the read classification.
+A read-only invocation that the service routes to a vault's collection store, such as a Records, Planning or curation read, SHALL run on the request's own thread over one snapshot of the store's last commit, unless an interim exit queues it. It MUST NOT queue behind other store-thread work nor wait for derivation; it MAY wait, within its deadline, for a writer while none is open or a takeover's recheck is due, or for a save of its connection. Routing SHALL use only the read classification.
 
 #### Scenario: A maintenance job holds the store thread
 
@@ -48,11 +48,39 @@ A read-only invocation that the service routes to a vault's collection store, su
 
 #### Scenario: The takeover of the writer stays pending
 
-- **WHEN** the read's empty admission unit ran and the takeover of the writer is still pending
+- **WHEN** the takeover of the writer is pending, and its recheck is not due or the read's empty admission unit rechecked it
 - **AND** the takeover lets reads of the store's local copy continue
-- **THEN** the read queues on the store thread until the snapshot route reads beside a writer admitted for reads
-- **AND** it answers as the queue does: a read that names by its path a collection the store does not admit answers the store's own refusal
+- **AND** no settlement refusal stands for the lease token
+- **THEN** the read answers from the snapshot route, beside the writer that the takeover admitted for reads
+- **AND** it sends no admission unit while that writer stays open and the recheck is not due
+- **AND** a write is still refused
+- **AND** a read that names by its path a collection the store does not admit answers the store's own refusal
 - **AND** a query by that collection's title answers `INVALID_COLLECTION_PATH`, which design D5 records as old debt
+
+#### Scenario: The vault replica arrives while reads run beside the pending takeover
+
+- **WHEN** reads run beside the writer of a pending takeover and the vault replica arrives
+- **THEN** the next write settles the takeover and commits
+- **AND** settlement waits within a bound for the release steps of those reads to end, and holds new ones until then
+
+#### Scenario: A settlement refusal stands for the takeover
+
+- **WHEN** the settlement of a pending takeover refused, and the refusal stands for the lease token
+- **THEN** a read answers that refusal on either route
+- **AND** so does a read whose empty admission unit ran before the refusal was recorded
+
+#### Scenario: The admission units keep leaving no writer
+
+- **WHEN** each empty admission unit of a read runs and leaves no writer to read beside, because the lease was released again or its token has no open writer
+- **THEN** the read sends the next unit after a pause that doubles up to a cap
+- **AND** by its acceptance deadline, or its Records wall when that ends first, it answers `COLLECTION_STORE_BUSY` with a message that names the missing writer
+- **AND** it answers neither `QUERY_TIMEOUT` nor `QUERY_BUSY` for a wait that the deadline ended while no writer was open
+
+#### Scenario: The read's unit opens a writer and every reader slot stays held
+
+- **WHEN** a read's empty admission unit opens a writer
+- **AND** no slot of the reader gate frees by the read's acceptance deadline
+- **THEN** the read answers `QUERY_BUSY` with a retry hint, not the missing writer
 
 #### Scenario: The first save after an idle release holds the store thread
 
@@ -116,7 +144,7 @@ A store read SHALL read one commit through each reader that its body opens besid
 
 ### Requirement: A Store Read Refuses With Its Own Codes
 
-A snapshot read SHALL answer `COLLECTION_STORE_BUSY` only when it cannot confirm the lease in time (a lease move, a held lease lock, an unrun admission unit); one that an interim exit queues answers as the queue does. A release, rules or collection that kept changing answer `QUERY_RELEASE_CHANGED`; no free reader, a locked release read or its connection's save past the deadline `QUERY_BUSY`; a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each names the next step.
+A snapshot read SHALL answer `COLLECTION_STORE_BUSY` only when it cannot confirm the lease or a writer in time (a lease move, a held lease lock, no writer after its units); one that an interim exit queues answers as the queue does. A release, rules or collection that kept changing answer `QUERY_RELEASE_CHANGED`; no free reader, a locked release read or its connection's save past the deadline `QUERY_BUSY`; a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each names the next step.
 
 #### Scenario: A fresh snapshot cannot be served
 
