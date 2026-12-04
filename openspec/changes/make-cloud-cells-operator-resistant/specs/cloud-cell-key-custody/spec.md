@@ -121,12 +121,13 @@ Database retirement SHALL precede Kubernetes and provider probes. The controller
 A tenant SHALL be able to opt in to a tenant-locked mode, in which the tenant's key wraps the cell root key.
 
 - **No platform copy of a content key.** For a tenant-locked cell, no copy of its cell root key or of any content key SHALL be written to the cluster datastore (including Secrets), the control database (except the tenant's own wraps), a log, or any platform backup. A mount mechanism that passes a content key through a Kubernetes Secret does not meet this requirement. The cell's infrastructure key MAY be held as in standard mode, because it alone yields only inner-layer ciphertext. The cell's content-bearing scratch SHALL sit inside the inner layer or in memory-backed storage.
-- **Keys.** The tenant's key SHALL come from a recovery code that is always issued, and MAY also come from a passkey. The platform-wrapped copy SHALL be destroyed only after the tenant confirms that the recovery code was saved. Before the tenant enables the lock, the product SHALL state that losing both the recovery code and every passkey loses the vault, and that the operator cannot recover it.
+- **Keys.** The client's final tenant root SHALL have only tenant-controlled wraps. The client SHALL generate a recovery code with at least 128 random bits and verify a local unwrap from the saved code before enrolment. Existing platform keys SHALL remain in place until the saved-code check and verified conversion succeed. The product SHALL warn the owner that losing all unlock methods loses access and that the operator cannot recover the cell.
+- **Passkey enrolment.** Passkey enrolment SHALL be disabled by default. When enabled, it SHALL add an optional wrap while preserving the verified recovery-code wrap.
 - **Conversion.** Enabling the lock on an existing cell SHALL replace its cell root key, every content key and its infrastructure key. Its data, backups and stored media SHALL move under the new keys, and the old backup repository and media objects SHALL be deleted once the new ones verify.
-- **Completion.** Every tenant-locked cell's status SHALL show `lock_complete_at`: the time the last platform copy of its cell root key or content keys was destroyed, plus the longest platform backup retention. Earlier keys left in platform backups expire with that retention. A new cell counts the platform-wrapped copy that exists until its tenant confirms the recovery code.
-- **Unlock and handover.** An unlock or handover SHALL be bound to the cell, the operation, a one-use attempt and an expiry. A handover SHALL be bound to the replacement instance's ephemeral key, and only one SHALL run per cell at a time. A handover that expires or fails SHALL leave the cell locked.
-- **Planned restarts.** An upgrade, rollout or stopping hold SHALL hand the key from the running cell to its replacement without the tenant.
-- **Unplanned stops.** After a crash, eviction or node failure, the cell SHALL be locked until the tenant unlocks it.
+- **Completion.** Status SHALL show `lock_complete_at` for prior platform-readable data using the observed retention and retirement of every store, including retained rollback volumes. Missing evidence SHALL leave the date unknown. Status SHALL report the old copies expired only after the date and verified absence. Owner exports retain their separate disclosure and expiry.
+- **Unlock and handover.** A fresh owner session SHALL authorise an unlock or custody change. Each transfer SHALL bind the cell, operation, one-use attempt, expiry, current placement and authenticated recipient instance. A handover that expires or loses its agent SHALL leave the cell locked.
+- **Planned restarts.** An upgrade, rollout or stopping hold SHALL give a bounded in-memory grant to one exact consumer sequence, including any backup, verified restore and prior runtime needed by that hold.
+- **Unplanned stops.** After a crash, eviction, node failure or a restart of the node's unlock agent (including its upgrade), the cell SHALL be locked until the tenant unlocks it. Until its inner mapping is closed, the cell SHALL report `locking`: the gateway answers `CELL_LOCKED`, the unlock route answers busy with a retry hint, and the owner status shows that locking is in progress.
 - **While locked.** The gateway SHALL answer requests from the recorded cell state with a coded `CELL_LOCKED` state that names the unlock route. `CELL_LOCKED` SHALL be distinct from any retryable waking state. Backups, indexing and media jobs SHALL NOT run, and SHALL report `locked`, not `failed`. Content-free health, resource and lifecycle status SHALL remain available to the operator. A restore or relocation SHALL wait for the tenant's unlock.
 - **Sleep.** A tenant-locked cell SHALL NOT sleep.
 - **Leaving the lock.** While the cell is unlocked, the tenant MAY return to standard mode.
@@ -140,17 +141,26 @@ A tenant SHALL be able to opt in to a tenant-locked mode, in which the tenant's 
 #### Scenario: Converting an existing cell
 
 - **WHEN** a tenant enables the lock on an existing cell
-- **THEN** the cell serves under a new cell root key and new content keys, its old backup repository is deleted after the new one verifies, and its status shows `lock_complete_at`
+- **THEN** the cell serves under a new cell root key and new content keys, and its old backup repository is deleted after the new one verifies
+- **AND** if observed retirement evidence is missing, its status shows the completion date as unknown
 
 #### Scenario: Crash while tenant-locked
 
 - **WHEN** a tenant-locked cell's pod crashes
 - **THEN** the gateway answers its next requests with `CELL_LOCKED` and the unlock route, its backup reports `locked`, and its pod health and resource use stay visible to the operator's routine identity
+- **AND** a replacement process and a previously scheduled content job cannot read content until a fresh authorised unlock
+
+#### Scenario: Consumer that will not stop
+
+- **WHEN** a tenant-locked cell's runtime ends unplanned and one of its consumers does not stop
+- **THEN** the cell reports `locking`, the gateway answers `CELL_LOCKED`, the unlock route answers busy with a retry hint, and the operator is alerted
+- **AND** the cell reports `locked` only after its inner mapping is closed
 
 #### Scenario: Upgrade while tenant-locked
 
 - **WHEN** cellctl upgrades a running, unlocked, tenant-locked cell
-- **THEN** the new pod serves without the tenant unlocking again
+- **THEN** the backup and new runtime each receive their purpose key and the new pod serves without a second unlock
+- **AND** if the candidate fails during the grant, the authorised restore and prior runtime can finish recovery
 
 #### Scenario: Handover expires
 
