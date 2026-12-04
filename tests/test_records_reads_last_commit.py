@@ -1204,13 +1204,14 @@ def test_a_read_whose_unit_ran_and_left_no_writer_sends_the_next_unit(service, m
     assert names["store.read_beside"]["fields"]["served"] == 1
 
 
+@pytest.mark.query_deadline
 @pytest.mark.parametrize("finds_no_writer", ["the look after a unit", "the next try"])
 def test_a_read_whose_units_keep_leaving_no_writer_answers_that_no_writer_was_ready(
         service, monkeypatch, finds_no_writer):
-    """Defect: at the default timeouts, a Records query whose every empty admission unit ran and
-    left no writer answered for whichever wait its deadline ended: QUERY_TIMEOUT, whose repair asks
-    for a narrower query, a busy coordinator or a store still opening. Its units also ran back to
-    back on the store thread until that deadline."""
+    """Defect: under the shipped Records deadline, which then also ends the read's units, a Records
+    query whose every empty admission unit ran and left no writer answered for whichever wait that
+    deadline ended: QUERY_TIMEOUT, whose repair asks for a narrower query, a busy coordinator or a
+    store still opening. Its units also ran back to back on the store thread until that deadline."""
     from exomem.collection_store import reader_gate
 
     root, server, manager = service.root, runtime._server(service.root), service.manager
@@ -1231,7 +1232,8 @@ def test_a_read_whose_units_keep_leaving_no_writer_answers_that_no_writer_was_re
 
     assert refused.value.code == "COLLECTION_STORE_BUSY"
     assert "no writer ready" in refused.value.message
-    assert len(units) > 1 and all(units), "the read did not keep sending units"
+    # A unit that a look made needless is withdrawn once; every other unit runs.
+    assert sum(units) > 1 and units.count(False) <= 1, "the read did not keep sending units"
     # The pause before each next unit doubles from 5 ms up to 100 ms, so the two-second Records
     # deadline leaves room for about two dozen units.
     assert len(units) <= 30, "the read sent its units back to back"
