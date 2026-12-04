@@ -19,7 +19,7 @@ import enum
 from dataclasses import dataclass
 from pathlib import Path
 
-#: The refusal code of a ``PAGES`` command on a store-mode vault.
+#: The refusal code of a ``PAGES`` or ``RETIRED`` command on a store-mode vault.
 REFUSED = "VAULT_STORE_CLI_REFUSED"
 
 

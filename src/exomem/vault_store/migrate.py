@@ -742,7 +742,7 @@ def _cutover(root: Path, session, token, writer, *, why: str, aliases_from: Path
                 ),
                 (
                     "The search index is behind the files, as a service that "
-                    "stopped early leaves it. Run `evermatter maintain --reconcile` to bring them up "
+                    "stopped early leaves it. Run `evermatter maintain --reconcile` to bring it up "
                     "to date, then run this command again."
                     if comparison.differences
                     else "The store cannot reproduce the named pages' bytes, so keep this vault "

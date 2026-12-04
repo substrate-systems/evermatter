@@ -361,7 +361,7 @@ These do not gate the owner's switch:
   - The owner vault migrated to store mode on 28 November 2026. The settled read and search checks reproduced the file-mode results.
   - Done (gate lift, #3000): the release enables explicit migration and serving. A generated vault migrated, served a write, and rolled back on an installed wheel.
   - Note: the CLI fence refuses the `PAGES` and `RETIRED` entries on store mode itself (`VAULT_STORE_CLI_REFUSED`), not through `availability.require_servable`, so opening the rollout gate does not open it. An entry opens only when its own code serves a store-mode vault and its declaration in `cli_fence.ACCESS` changes to `STORE`; the fence then still refuses it on a root whose store claim was displaced or cannot be read.
-- [ ] 7.5 Migrate Cloud cells after the owner's vault.
+- [ ] 7.5 Migrate Cloud cells after the owner's vault. Before a Cloud cell enters store mode, serve or retire the six `cell-*` entries of `cli_fence.ACCESS` (10.7).
 
 ## 8. Retire file-mode sync machinery
 
