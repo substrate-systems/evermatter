@@ -211,7 +211,7 @@ def signed_claims(
             break
         else:
             return None
-    except (jwt.PyJWTError, ValueError, TypeError):
+    except (jwt.PyJWTError, ValueError, TypeError, OverflowError, RecursionError):
         return None
     if (set(claims) != fields or claims["aud"] != audience
             or type(claims["iat"]) is not int or type(claims["exp"]) is not int
