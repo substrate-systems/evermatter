@@ -20,8 +20,12 @@ Terms used in this change, each with one meaning:
 - **Context point C:** the audit point that a corpus context stands at.
 - **The S1 switch:** `EXOMEM_STORE_WRITE_WORKER`. It is on by default, and off is the rollback. One process reads it once and runs one arm for its whole life (task 2.13).
 - **Due-state projection:** `.due-state.json`, the derived state that due-state reads, observation coverage and the claims projection read. It holds the observation family `unreflected_observations`.
-- **Projection queue:** the per-vault queue of projection deltas on the S1 arm (D8).
-- **Covered points:** the store identity, audit point and Records transaction point that the due-state projection covers (D8).
+- **Projection queue:** the per-vault queue of due-state deltas on the S1 arm (D8).
+- **The drainer:** the one background thread per vault that applies the projection queue in commit order (D8).
+- **The projection saver:** the background thread that writes the drainer's newest payload to the projection file (D8).
+- **Point pair:** a commit's audit point and Records transaction point. One pair is before another when neither of its points is greater and at least one is smaller (D8).
+- **Covered points:** the store identity and the point pair that the due-state projection covers (D8).
+- **Lost update:** a delta that the due-state projection should hold and does not (D8).
 - **The due-state rebuild:** the full recompute of the due-state projection (`due_state.reconcile`). "The background builder" names only the corpus builder of D2.
 - **Revision R:** the store revision that one preflight pins.
 - **Answer budget W:** the time a save has to answer, measured from its entry. `keep-every-write-attempt` sets W to 1000 ms behind `EXOMEM_SYNCHRONOUS_SAVE_ANSWER`. While that switch is off, W is the save's request budget less its delivery reserve. This change adds no budget constant.
@@ -152,25 +156,25 @@ It never answers busy with `committed: false`, because an unkeyed retry would th
 
 **Advice that still cannot run is marked, never dropped.** If the queued advice is refused too (the store closes, or the handoff outlasts the deadline), the reply carries `sync: unavailable` with a reason, in the shape of `vocabulary_delivery._sync`, which marks an unreadable projection the same way. The stored outcome carries the same mark. A replay then never presents the omission as the whole advice. Empty advice means "nothing to say", never "could not run".
 
-**Steps that need no snapshot.** `promotions.record_page_write`, `take_advisory` and the capture-sweep ledger record need no bound writer. They run on the worker beside the review-state writes, outside the served snapshot, and are never skipped (`semantic_writes.py` names them as fail-open steps that cannot break a commit). The projection deltas need no snapshot either: the due-state page delta, the observation delta and the Records deltas. On the S1 arm the leaf queues them on the store thread, and the worker applies the queue before it opens the snapshot (D8). `due_state.block_for_write` splits to match. Its delta goes to the queue. `_affected_block`, which counts the affected pages, is an egress decision, so it runs inside the bound snapshot, inside its own `due_state_advisory` disclosure boundary, with the other advice. The due-state and recurrence blocks of a Records write move into the snapshot in the same way.
+**Steps that need no snapshot.** `promotions.record_page_write`, `take_advisory` and the capture-sweep ledger record need no bound writer. They run on the worker beside the review-state writes, outside the served snapshot, and are never skipped (`semantic_writes.py` names them as fail-open steps that cannot break a commit). The due-state deltas need no snapshot either: the page delta, the observation delta and the Records deltas. On the S1 arm the store thread appends them to the projection queue, the drainer applies them, and the worker waits for its own items before it opens the snapshot (D8). `due_state.block_for_write` splits to match. Its delta goes to the queue. `_affected_block`, which counts the affected pages, is an egress decision, so it runs inside the bound snapshot, inside its own `due_state_advisory` disclosure boundary, with the other advice. The due-state and recurrence blocks of a Records write move into the snapshot in the same way.
 
 If one of these steps cannot run, its state heals itself:
 
-- A projection delta that a process exit loses, or that fails, is a lost update. D8 finds it and runs the due-state rebuild.
+- A due-state delta that fails, arrives out of order or dies with its process is a lost update. D8 finds it and runs the due-state rebuild.
 - The capture-sweep ledger is in memory and records writes, not deliveries. A missed record costs at most one early advisory, and the next write records itself. A restart re-arms each caller once (`capture_sweep.py`).
 
 The filter and the advice add CPU on the worker, which shares the GIL with the store thread (inferred). D6 budgets the CPU of both threads together and gives worker-side time its own bar.
 
-S1 changes no reply content, except in the three cut cases above, and each advice block passes the same filter as the rest of the reply. A replay keeps its advice: the worker attaches the advice blocks to the stored outcome before it replies, and a replay returns what was stored, through the filter. A crash between the commit and the attach loses only advice, which cannot change a committed outcome. Where the outcome record is written, and whether the attach is one short store-thread unit, is open for evidence (task 2.10).
+S1 changes no reply content, except in the three cut cases above and three cases of D8. A restricted caller does not see its own pending observation when the owner's best collection for it is hidden from that caller. A due block whose items missed their allowance is left out and marked. A due block served while a lost update waits for its rebuild carries the incomplete mark. Each advice block passes the same filter as the rest of the reply. A replay keeps its advice: the worker attaches the advice blocks to the stored outcome before it replies, and a replay returns what was stored, through the filter. A crash between the commit and the attach loses only advice, which cannot change a committed outcome. Where the outcome record is written, and whether the attach is one short store-thread unit, is open for evidence (task 2.10).
 
 **Must finish before the reply:**
 
 - The commit transaction. Its durable follow-ups (audit, projection, derivation) are already atomic with it.
 - The outcome record that an idempotent replay reads, with its advice.
-- On the S1 arm, the drain of the projection queue up to this save's items (D8). The reply's due-state counts read them.
+- On the S1 arm, the drainer's apply of this save's due-state items, within the allowance of D8. The reply's due-state counts read them.
 - Read-your-writes already holds without more work: a read waits up to 1 s for the derivation of saves acknowledged before it began (`_caught_up` in `vault_store/read.py`).
 
-**On the worker, after the leaf returns:** the projection queue drain, structure suggestion, records routing, due state, capture sweep, entity candidate, undeclared referents, relation context and the vocabulary advice. All of it is advisory, and the code states that it cannot change a committed outcome (`vocabulary_delivery.py`).
+**On the worker, after the leaf returns:** the wait for the save's due-state items, structure suggestion, records routing, due state, capture sweep, entity candidate, undeclared referents, relation context and the vocabulary advice. All of it is advisory, and the code states that it cannot change a committed outcome (`vocabulary_delivery.py`).
 
 **Steps that write.** `take_advisory` reserves a notice, and `promotions.record_page_write` records an entity creation. Both write review state, not the store. They run on the worker under their own review-state lock, as they do today. They are never skipped when the store is busy, because a skipped reservation or record is lost advice. This change adds no unit for them.
 
@@ -181,7 +185,7 @@ S1 changes no reply content, except in the three cut cases above, and each advic
 - With a writer bound, `due_state.routing_targets` recomputes the claims of every Records collection per save (`_recompute_claims`), and filters through the bound writer. That is the cost the diagnosis found, and it runs on the store thread.
 - After this change routing runs on the worker after the commit, in the served snapshot bound as the writer, which is opened after the commit and so sees the saved page. It decides release as the store-thread path does (`routing_visibility`, with the bound operation of this caller).
 - The routing advice, the rest of the reply and its filter read the one served snapshot. Release cannot change between the advice and the reply, so nothing rechecks it. A replay returns the stored advice through the terminal filter, as before the change.
-- The routing advice is caller-scoped. The route that the observation family stores is owner-level and is computed apart from the advice (D8).
+- The routing advice is caller-scoped. The route that the observation family stores is owner-level and is computed apart from the advice (D8). So a restricted caller's due-state counts can leave out its own observation, and name no hidden collection (D8, the restricted-caller exception).
 - A routing fault costs only the routing advice. On the S1 arm the reply leaves it out and marks `sync: unavailable` with the reason `records_routing_unverified`, and the page's other advice blocks still return. A replay returns the same mark. With the switch off, routing runs inline as before the change, and a fault costs the advice without a mark (Known gaps).
 - Its data source is the maintained claims projection (`_load_shared`), which keeps each collection's row. The branch `perf/cheaper-saves-on-store-thread` carries that change. With no projection, routing is quiet.
 - Disclosure is the risk of the move. A caller must see no item that an ordinary Records read hides. Tasks 2.9 and 2.10 prove it with the owner and a restricted caller against every advice block.
@@ -248,11 +252,11 @@ Such a save runs its whole leaf on the store thread. It never loops on `BASIS_MO
 - The move of the store-thread call inward, so that the terminal filter, the disclosure receipt and the advice leave the store thread and run in a served snapshot bound as the writer, and the attach of advice to the stored outcome.
 - A background builder that reads in bounded snapshots, then advances by delta. It is a new job with its own wake rule.
 - The refusal on the store thread.
-- The projection queue with its drain, the covered points and the start check (D8). The closest mechanism is the deferred Source half of a page delta (`_defer_source_half`), which already hands projection work to a background worker. It keeps no commit order, and the observation family needs one.
+- The projection queue with its drainer and saver, the covered points and the start check (D8). The closest mechanism is the deferred Source half of a page delta (`_defer_source_half`), which already hands projection work to a background worker. It keeps no commit order, and the Records deltas need one. On the S1 arm the drainer takes over its work.
 - For S2 only: leaves write their commit as a closure (`commit_existing` and `commit_creation` come first, and the plan function of `one-write-pipeline` later gives every leaf one seam), and the one-reader snapshot.
 - For S2 only: `_attempt_store_write` chooses the split or the whole path from a flag that the leaf declares on its `Command`, beside `busy_intake`. It never chooses from a list of command names (registry rule C6). `_NARROW_BOUNDARY_COMMANDS` in `writer_lease.py` is such a list. It is old debt, and the new flag does not copy it.
 
-**Maintenance cost.** S1 adds no write to a commit. It adds two audit-log reads, a builder, a refusal, a changed place for the store-thread call, a projection queue with a start check, and a switch that keeps the pre-change path alive in the same code until S4 removes it. S2 adds a second execution path, a retry loop with its own tests for a stale stamp and the livelock bound, and the whole-leaf path stays for saves without a stamp.
+**Maintenance cost.** S1 adds no write to a commit. It adds two audit-log reads, a builder, a refusal, a changed place for the store-thread call, a projection queue with its drainer, saver and start check, and a switch that keeps the pre-change path alive in the same code until S4 removes it. S2 adds a second execution path, a retry loop with its own tests for a stale stamp and the livelock bound, and the whole-leaf path stays for saves without a stamp.
 
 ### D6. Proof
 
@@ -324,7 +328,7 @@ The exponential spread is an assumption. The harness reports the measured mean, 
   - the background builder, and the refusal of a build or reconcile on the store thread;
   - the store-thread call moved inward, so that the reply is built on the worker;
   - advice computed outside the store-thread call at the commit seam, advice probes instead of waiting, and the resolver prime out of the call;
-  - the projection queue, the owner-level stored route and a due-state rebuild that always publishes (D8).
+  - the projection queue with its drainer and saver, the owner-level stored route, and a due-state rebuild that always publishes and replays what landed during it (D8).
 - **S2, only by the rule below:** the preflight split, the stamp, the unit and the end of both revalidation paths for a split save.
 - **S3:** advice past the budget delivered by reference, if the operator agrees, with a real-model proof.
 - **S4:** the other leaves through the plan function, if S2 shipped.
@@ -336,63 +340,92 @@ The exponential spread is an assumption. The harness reports the measured mean, 
 
 A failure whose seconds sit in the commit transaction, in derivation ticks, in an O(N) step, in worker-side filter or advice time, or in CPU per save above its budget on either thread is a defect of S1 or of the commit, and it gets its own fix. S2 moves CPU between threads under one GIL, so it cannot cure a worker-side miss or a CPU budget miss.
 
-### D8. Projection deltas and their recovery on the S1 arm
+### D8. Due-state deltas and their recovery on the S1 arm
 
-Before this change, every projection delta of a save ran in its leaf on the store thread, in commit order, under `_LOCK`. A delta does nothing when the projection is missing. The due-state rebuild runs only then, and it always publishes. S1 moves the deltas off the store thread. Three things then need a rule: the order of the deltas, the route that the observation family stores, and the recovery of a lost delta. With the switch off, all three stay as before the change.
+Before this change, each due-state delta ran in its leaf under `_LOCK`, and each delta that changed the projection rewrote the whole file. A delta does nothing when the projection is missing. The due-state rebuild runs only then, and it always publishes. On the S1 arm the deltas leave the store thread for two reasons:
+
+- Each delta rewrites the whole projection file, so its cost on the store thread grows with the vault.
+- Background work already holds `_LOCK` across a whole-file write (the deferred Source half and the rebuild's publish). A store thread that takes `_LOCK` waits for that work.
+
+The move needs rules for the stored route, the order of the deltas, the recovery of a lost update and the marks. With the switch off, all four stay as before the change, and the deltas run in the leaf under `_LOCK`.
 
 **The stored route is owner-level.**
 
-- The observation delta stores the route that the vault owner gets. It matches the observation's terms and facets against the maintained claims projection, under an owner-local scope, with no caller snapshot. The due-state rebuild routes the same way, so a delta and a rebuild store the same row.
-- A reader re-filters each stored row under its own visible claims (`_survivors_only`), as before the change. It drops a row whose route under its claims is not the stored collection. So a restricted reader never sees an observation that routes to a collection it cannot read.
-- A restricted reader also does not see an observation whose best route under its narrower claims differs from the owner's. Before the change a rebuild stored these same owner-level rows. Only a delta stored the saving caller's route.
+- The observation delta stores the route that the vault owner gets. It matches the observation's terms and facets against the maintained claims projection, under an owner-local scope, with no caller snapshot. The due-state rebuild routes the same way (`_check_unreflected_observations` under `_owner_local`), so a delta and a rebuild store the same row.
+- A reader re-filters each stored row under its own visible claims (`_survivors_only`), as before the change. It drops a row whose route under its claims is not the stored collection. On the S1 arm the re-filter reads the maintained claims projection (`routing_targets` with `projected`), not a recompute of every collection.
+- **The restricted-caller exception.** A restricted caller does not see its own pending observation when the owner's best collection for it is hidden from that caller. Its due-state counts and its coverage leave that observation out and name no hidden collection. Before the change, a delta stored the saving caller's route, so that caller saw the observation until the next rebuild stored the owner's route. Storing the caller's route again would bring back the first shape (Alternatives considered).
 - The routing advice in the save's reply stays caller-scoped (D3).
 
-**The projection queue.** On the S1 arm the store thread never takes `_LOCK`:
+**The projection queue.**
 
-- A delta called on the store thread goes to the vault's projection queue, in commit order. The item carries the covered points of its commit. The append takes no lock that another thread holds. Reading the points costs one seek on each key.
-- The request worker drains the queue in its `before` step, outside any snapshot. A drain holds the queue's drain lock and applies each item in order through the existing delta functions. Those take `_LOCK` as before. A worker whose items another drain applied finds the queue empty and continues.
-- The collector's exit drains too, so a worker that leaves early still applies its items. A store-thread caller without a collector wakes one background drain.
-- A delta called off the store thread joins the same queue, and its caller drains it. So all deltas of a store-mode vault apply in one order.
-- A block that reads a delta's result is computed in the reply snapshot after the drain. These are the page's due block and the due-state and recurrence blocks of a Records write. On the store thread such a call returns no block.
-- A read that finds the projection missing schedules the rebuild under its own small lock, never `_LOCK`. So a read that falls back to the store thread never waits for a drain.
+- The store thread appends each delta to the vault's projection queue inside the unit that commits it, after the commit. The item carries the points of that commit, read with one seek on each key, and the inputs of the delta. The append takes one short lock that no apply and no save holds.
+- Every in-process writer of the projection hands its work to the queue on the S1 arm. These are the page delta with its Source half, the observation, Records, recurrence, plan, manifest and ownership deltas, and the name-drift refresh. Task 2.18 lists each call site.
+- A delta's effects on its caller's context run at the append, on the calling thread. `_track_batch_path` is one of them, so a batch scope still collects its paths.
+- An append that cannot happen inside its commit's unit is a defect. The drainer's order check (below) turns it into a rebuild, not a silent gap.
 
-Commit order keeps the observation family correct without a registry of pending observations. A Record committed after a save is queued after the save's observation. Its delta then finds the observation's row and records the reflection, as before the change.
+**The drainer.** One background thread per vault applies the projection queue. Each append wakes it.
 
-**Covered points.**
+- Each round takes every pending item. It opens one owner-local served snapshot, bound as the writer. A delta's reads, such as the Planning read of the Records delta, then see the store as they did on the store thread. Then the drainer applies the items in queue order.
+- Each delta splits into a pure apply step over the payload and the snapshot, and the save. The drainer is the only thread that applies, so it takes no `_LOCK`. The off arm runs the same apply step under `_LOCK` and saves as before the change.
+- Each apply step is idempotent: applying an item twice leaves the payload that one apply leaves.
+- After each round the drainer publishes its payload to the in-process readers, then hands it to the projection saver. In-process reads read that payload.
+- The projection saver is a second background thread. It writes the newest payload it holds, one save at a time, so saves coalesce: their number follows the time that one save takes, not the save rate. `save` streams the payload through `json.dump`, so a save shares the CPU and does not hold the interpreter for its whole length.
+- If the snapshot cannot open, the round waits and tries again, and its items stay in the queue.
+- On the S1 arm the drainer runs the Source half itself, because it is already off the store thread. The deferred Source worker serves the off arm only.
+- The store thread takes no due-state lock that the drainer, the saver or the rebuild holds across an apply, a save or a build. The emission ledger, the unpersisted copy and the rebuild's schedule each get their own short lock.
 
-- The projection stores its covered points. A drain keeps the points of its last applied item in memory, and every projection save writes them.
-- A clean stop, with the queue empty, writes the store's current points. After a crash the stored points lag.
-- An off-arm process does not write covered points, and its saves drop them. A projection without covered points covers nothing, so the next S1 start rebuilds it. The first S1 start after the switch turns on also rebuilds once.
+**The reply waits only for its own items.**
 
-**Finding a lost update.** A delta is lost when its process exits between the commit and the drain, or when its drain fails.
+- The worker's `before` step waits until the drainer has applied the items of its save, up to an allowance of 100 ms. This is an allowance, not a measurement, and the drill reports how often it runs out (task 1.6). The wait holds no lock and no snapshot.
+- Then the worker computes the due-state blocks in the reply snapshot: the page's due block, and the due-state and recurrence blocks of a Records write. When the allowance runs out, the reply leaves those blocks out and marks them `sync: unavailable` with the reason `projection_behind`. A replay returns the same mark.
+- A batch scope and a Source capture keep the rest of their advice in the leaf (`write_advice.current`). Their due block moves to the worker in the same way. The leaf hands over the paths that the scope tracked, and the worker computes `block_for_batch` after its items apply. Where no worker builds the reply, the block is left out and marked.
+- A leaf that finishes after its worker answered still appends its items, and the append wakes the drainer.
 
-- A failed drain logs the failure and starts the due-state rebuild.
-- When the store starts on the S1 arm (where `StoreServer` opens it), one check compares the covered points with the store. It reads the audit rows after the covered audit point, with the existing bounded read of at most 1024 rows. It also reads the Records transaction point.
-- The check starts the due-state rebuild when the store identity differs, when a row names a Markdown page or has no path, when the rows exceed the bound, when the covered point is past the log's end, or when the Records transaction point moved. A row without a path is a migration, a rollback or a restore. Rows that name only other files need no rebuild.
+**Points and covered points.** A point pair is a commit's audit point and Records transaction point. Both grow with each commit, so the pairs follow commit order. One pair is before another when neither of its points is greater and at least one is smaller.
+
+- The payload carries its covered points: the store identity and the point pair of the last item that the drainer applied. Each save writes them.
+- A failed save does not move the file's covered points. On the S1 arm `save` reports the failure to the saver, which keeps the payload and writes it at its next save. `save` still never raises to a delta's caller.
+- After a crash, the file's covered points are those of the last save that landed, so they are before the commits whose items it lost.
+- A clean stop, with an empty queue and the last save written, stamps the store's point pair at the stop.
+- An off-arm process ignores the covered points and drops them at its next save. A projection without covered points covers nothing, so the next S1 start rebuilds it. The first S1 start after the switch turns on also rebuilds once.
+
+**Finding a lost update.** An update is lost when its item fails to apply, when it arrives out of commit order, or when its process exits before a save holds it.
+
+- When an item fails to apply, or an item is before the covered points, the drainer records a lost update in the payload. It pins the covered points before that item. Every save keeps the mark and the pin until the rebuild publishes, so a crash before the publish still leaves the gap for the next start. Then the drainer starts the due-state rebuild.
+- When the store opens on the S1 arm, before it serves a write, it reads the store's point pair. The drainer then loads the file and runs one check against that pair. It uses the existing bounded read of the audit rows after the covered audit point (at most 1024 rows).
+- The check starts the rebuild when the file carries the lost-update mark or no covered points, or the store identity differs. It also starts it when a row names a Markdown page or has no path, when the rows exceed the bound, when the covered point is past the log's end, or when the Records transaction point moved. A row without a path is a migration, a rollback or a restore. Rows that name only other files need no rebuild.
+- Items that this process appends after the open carry later points and wait in the queue.
 - A commit by another process while this one runs is outside the check. Before the change, a lost update of the projection between processes was accepted too. The next start of this process finds it.
 
-**The due-state rebuild.** It is the existing full recompute (`reconcile`). On the S1 arm it reads the covered points in one snapshot before it builds. It builds off the store thread, and it always publishes, stamped with those points. Drains continue while it builds:
+**The due-state rebuild.** It is the existing full recompute (`reconcile`). On the S1 arm it runs as follows:
 
-- When the projection exists (a warm rebuild), each drain applies to it as usual, and its save records which entries it changed. At publish, under `_LOCK`, the rebuild takes the current entry for each of those keys. So a delta that drained during the build survives the publish.
-- When the projection is missing (a cold rebuild), a drain cannot apply, as before the change. The drain notes that it dropped an item. A cold rebuild that finds the note at publish starts one warm rebuild, which reads every page after those commits.
-- Nothing discards a build. The lineage repair, which published only while its basis matched, is deleted. A changed lineage is a lost update that the start check finds, and the ordinary rebuild repairs it.
-- While a lost update waits for its rebuild, coverage reads `complete: false`.
+- When a rebuild is scheduled, the drainer starts to keep every item that it takes. One rebuild runs at a time.
+- The rebuild reads its point pair P_r before it reads any page, then builds off the store thread. Every page that it reads is at or after P_r, and the replay below makes later reads harmless.
+- It hands the built payload, stamped P_r, to the drainer. Nothing discards a build.
+- Between two rounds, the drainer replays onto the built payload each kept item that is not before P_r, in queue order. Commit order makes those items the newest ones, so the result holds every commit up to the last item. Then the drainer publishes, clears the lost-update mark unless a new one arrived, and stops keeping items.
+- While the rebuild runs and a projection exists, the drainer keeps applying items to it, so reads stay as current as before. When the projection is missing, the drainer only keeps the items, and reads find no projection, as before the change.
+- The kept items grow with the saves during one build, not with the vault.
+- A rebuild that fails starts again after a backoff, and the mark stays.
 
 With the switch off, `reconcile` and its scheduling stay as before the change. The projection is rebuilt only when it is missing, and the build always publishes.
 
-**Coverage and marks.** Coverage reads `complete: false`, never `complete: true`, in four cases: the projection is missing, the collection's claims row is incomplete, the read fails, or a lost update waits for its rebuild. On the S1 arm, a save whose own delta failed, or whose projection is missing, leaves its due block out and marks it `sync: unavailable` with a reason.
+**Coverage and marks.**
+
+- Coverage reads `complete: false`, never `complete: true`, when the projection is missing, the collection's claims row is incomplete, the read fails, or a lost update waits for its rebuild.
+- While a lost update waits for its rebuild, a due-state read and a save's due block carry the incomplete mark with the reason `projection_rebuilding`. Their shape follows the existing shape of each block (task 2.21).
+- On the S1 arm, a save's due block is left out and marked `sync: unavailable` when its items missed the allowance, when its own item failed to apply, or when the projection is missing.
 
 **Cost at the load target.**
 
-- The store thread adds one queue append and one point read per committing leaf. It never waits on `_LOCK`.
-- Each item costs on the worker what its delta cost on the store thread before the change. The owner-level route is an in-memory match over the maintained claims projection.
-- A read and a Record delta read no Records rows.
-- The start check is one bounded read. The due-state rebuild is the one O(N) step. It runs in the background and publishes once, or twice after a cold rebuild that commits overtook.
-- Not changed: each delta rewrites the whole projection file, and a served read and a Record delta scan the observation family (Known gaps).
+- The store thread adds one queue append and one point read per committing unit. It never waits for an apply, a save or a build.
+- The drainer opens one snapshot per round. Each apply costs what its delta cost on the store thread before the change, without the save. The owner-level route is an in-memory match over the maintained claims projection. A Records delta reads the rows it read before the change, and no read or delta reads every Records collection.
+- The saver writes at most one whole file at a time, and saves coalesce.
+- The start check is one bounded read. The due-state rebuild is the one O(N) step. It runs in the background and publishes once, and its replay costs the items kept during the build.
+- Not changed: each save still writes the whole file, and a served read and a Records delta scan the observation family (Known gaps).
 
 **Deleted.** The first S1 shape stored a route that the saving caller's snapshot decided. When that snapshot could not route, it stored an unrouted signal and left every reader to route it. Its own bookkeeping recovered lost rows. All of that goes:
 
-- in `due_state.py`: the unrouted-observation family and its read-time resolution, the pending-observation registry, the audit checkpoint and its witness, the no-match and move maps, the audit-window repair and its seed, the route memo, the recovery-target cache, the claims reflection index and its row limit, the page version checks, the lineage repair, and the discard of an overtaken build;
+- in `due_state.py`: the unrouted-observation family and its read-time resolution, the pending-observation registry, the audit checkpoint and its witness, the no-match and move maps, the audit-window repair and its seed, the route memo, the recovery-target cache, the claims reflection index and its row limit, the page version checks, the lineage repair, the discard of an overtaken build, and the catch-up rebuild after an overtaken cold build;
 - in `audit.py`: the rebuild's keep rule for unrouted signals and its census skip on the S1 arm;
 - in `collection_store/governance.py`: the reflection and item-view helpers that only the read-time census used;
 - in `semantic_writes.py`, `mutation_terminal.py` and `writer_lease.py`: the release proof of routing advice, the second served snapshot and the advice's `between` step;
@@ -400,21 +433,34 @@ With the switch off, `reconcile` and its scheduling stay as before the change. T
 
 The off arm's inline routing, `routing_targets`, `reconcile` and `_check_unreflected_observations` return to their form before the change.
 
-**Kept from the first shape:** the advice collector and its marks, the one served snapshot of the reply, the routing-fault mark on the S1 arm, the withheld-reply record with its replay mark, and the one warm rebuild after an overtaken cold rebuild.
+**Kept from the first shape:** the advice collector and its marks, the one served snapshot of the reply, the routing-fault mark on the S1 arm, and the withheld-reply record with its replay mark.
 
-**Review findings on the first shape, and where each ends.**
+**Findings of the review of the first shape, and where each ends.**
 
-- **Unrouted signals became the normal path (F1).** Fixed by deletion. Each stored row has an owner-level route. A rebuild routes and counts reflection as before the change, and Record deltas keep reflection current. No read routes a signal or reads Records rows. The reproduction `test_an_unreflected_observation_stays_pending_in_a_large_collection_after_rebuilds` must pass.
-- **The cold rebuild and the lineage repair never published under writes (F2).** Fixed. Every rebuild publishes, stamped with the points it read before it built. A warm rebuild keeps the deltas that drained during it. A cold rebuild that commits overtook starts one warm rebuild. The lineage repair is deleted. The reproduction `test_a_missing_projection_publishes_while_pages_keep_landing` must still pass on both arms.
-- **Unproved routing advice was dropped without a mark (F3).** Obsolete. The release proof is deleted. One snapshot serves the advice and the reply, and a replay follows the path from before the change.
-- **The switch did not roll back (F4).** Fixed. Off, the inline routing, `routing_targets`, the reply's presentation, the rebuild and its keep rule are as before the change. The covered points are the only S1 state that an off-arm process meets, and it drops them.
-- **One routing fault removed all advice (F5).** Fixed on the S1 arm: a fault costs only the routing advice, with a mark. The off arm keeps its quiet fault (Known gaps).
-- **Coverage read complete where it was not (F6).** Two cases came from the audit-window repair's check and its backlog window. Both are deleted, so those cases are obsolete. In the third, a save's due block that could not be computed read as empty. That is fixed: the block is left out and marked.
-- **Worker deltas held a lock that the store thread needed (F7).** Fixed. On the S1 arm the store thread only appends to the projection queue, and no delta opens a snapshot under `_LOCK`.
-- **The reflection index was dead weight (F8).** Fixed by deletion.
-- **Text and debt (F9).** "The background builder" now names only the corpus builder. The capture-sweep bullet is under its own heading. Task 2.10 no longer says that a read surface recomputes the projection. The second copy of the Notes and Evidence rule, the import of a private constant and the repair that one undecodable page stalled are deleted.
-- **A Record committed after the worker exits (earlier finding).** Fixed by commit order in the queue, with no registry.
+- **F1. Unrouted signals became the normal path.** Fixed by deletion. Each stored row has an owner-level route. A rebuild routes and counts reflection as before the change, and Records deltas keep reflection current. No read routes a signal or reads every Records collection. The reproduction `test_an_unreflected_observation_stays_pending_in_a_large_collection_after_rebuilds` must pass.
+- **F2. The cold rebuild and the lineage repair never published under writes.** Fixed. Every rebuild publishes, then the drainer replays the items that are not before its points. The lineage repair is deleted. The reproduction `test_a_missing_projection_publishes_while_pages_keep_landing` must still pass on both arms.
+- **F3. Unproved routing advice was dropped without a mark.** Obsolete. The release proof is deleted. One snapshot serves the advice and the reply, and a replay follows the path from before the change.
+- **F4. The switch did not roll back.** Fixed. Off, the inline routing, `routing_targets`, the reply's presentation, the deltas, the rebuild and its keep rule are as before the change. The covered points are the only S1 state that an off-arm process meets, and it drops them.
+- **F5. One routing fault removed all advice.** Fixed on the S1 arm: a fault costs only the routing advice, with a mark. The off arm keeps its quiet fault (Known gaps).
+- **F6. Coverage read complete where it was not.** Two cases came from the audit-window repair's check and its backlog window. Both are deleted, so those cases are obsolete. In the third, a save's due block that could not be computed read as empty. That is fixed: the block is left out and marked.
+- **F7. Worker deltas held a lock that the store thread needed.** Fixed. On the S1 arm the store thread only appends to the projection queue, and no delta takes `_LOCK` or opens a snapshot under it.
+- **F8. The reflection index was dead weight.** Fixed by deletion.
+- **F9. Text and debt.** "The background builder" now names only the corpus builder. The capture-sweep bullet is under its own heading. Task 2.10 no longer says that a read surface recomputes the projection. The second copy of the Notes and Evidence rule, the import of a private constant and the repair that one undecodable page stalled are deleted.
+- **A Records write committed after the worker exits (earlier finding).** Fixed by commit order in the queue, with no registry.
 - **A rebuild erased a restricted caller's route (earlier finding).** Obsolete, because every stored route is owner-level.
+
+**Findings of the review of the first draft of this decision, and where each ends.** That draft let each worker drain under a drain lock, and merged a rebuild with the drained deltas by key.
+
+- **F1. The merge by key brought back the lost update.** Fixed. A Records delta updates the old claims row, recurrence group and outcome joins in place, so a row from the old projection can lack a lost Record. The rebuild now replays items onto the built payload and never takes a row from the old projection. Task 2.20 tests a lost delta and a later delta into the same collection during the rebuild.
+- **F2. Covered points could cover a lost delta.** Fixed. Each item is appended in its commit's unit, on the store thread. An item before the covered points starts a rebuild instead of being applied. A failed save no longer moves the file's points, and the lost-update mark is saved with its pin. As the code reads, the record-acquisition path commits in a store unit that the store thread serves (`call_store_unit`, run in `_serve`), and its Records delta runs in the leaf after the commit inside that unit (`records.py`, the due-state carrier). Task 2.18 tests that path.
+- **F3. Batch and Source-capture replies lost their due block.** Fixed. Their due block moves to the worker after their items apply, and `_track_batch_path` runs at the append.
+- **F4. Restricted-caller replies differ from the store-thread path.** Accepted and stated. The exception follows from the owner-level route. D3, task 2.10, the proposal and the spec now state it.
+- **F5. The drain was an unmeasured serial section.** Fixed. Saves coalesce on the saver, the reply waits only for its own items' apply, up to its allowance, and the drill reports the projection's size, the time per round and the wait (tasks 1.4 and 1.6). The drill script now runs a Records write.
+- **F6. The drain's read context was unspecified.** Fixed. Each round opens one owner-local served snapshot bound as the writer. The S1 re-filter reads the maintained claims projection.
+- **F7. Drain triggers missed two cases.** Fixed. Every append wakes the drainer.
+- **F8. The store-thread fallback took `_LOCK`.** Fixed. The emission ledger gets its own lock, and on the S1 arm no delta takes `_LOCK`.
+- **F9. The proposal and the spec did not carry D8.** Fixed. The proposal names the drainer and the restricted-caller exception. The `hosted-mutation-safety` delta adds two requirements: "Due-State Deltas Apply Off The Store Thread In Commit Order" and "A Lost Due-State Delta Is Rebuilt Without Losing Later Ones".
+- **F10. Due-state reads were not marked while a rebuild waited.** Fixed. They carry the incomplete mark.
 
 ## Alternatives considered
 
@@ -425,7 +471,9 @@ The off arm's inline routing, `routing_targets`, `reconcile` and `_check_unrefle
 - **Store the route that the saving caller's snapshot decides, and let each reader route what it could not.** Built first and rejected. A rebuild turned most recent rows into signals that only a reader could route. That reader then needed a Records census per read, and its row bound dropped rows in any large collection. Recovering the caller-scoped rows took a registry, an audit checkpoint and a repair of its own. The reader's re-filter already makes an owner-level route enough (D8).
 - **Hold `_LOCK` only for an in-memory merge, and write the file outside it.** Rejected. The store thread would still wait for a worker's merge, and two deltas of the same Record could still apply out of commit order.
 - **Let each worker apply its own deltas.** Rejected. Workers finish in any order, and a Record delta that applies before an earlier delta of the same Record leaves the older values.
-- **Find a lost update on every read, by comparing the covered points with the store.** Rejected. The store's points run ahead of the covered points on every save until its drain, and on each commit that queues no delta. A read cannot tell that lag from a loss without tracking each delta in flight. Inside one process a failed drain is known where it fails, and a process exit is found at the next start.
+- **Let each worker drain the queue under a drain lock, and merge a rebuild with the drained deltas by key.** Drafted first and rejected. A Records delta updates its row in place, so a merged row from the old projection can lack a lost Record, and the publish then covers the loss. A leaf that finished after its worker left its items for the next save. Every reply waited on one serial section that saved the whole file per item.
+- **One drainer thread that also saves.** Rejected. Items that arrive during a save would wait for it, so on a large projection most replies would miss their allowance.
+- **Find a lost update on every read, by comparing the covered points with the store.** Rejected. The store's points run ahead of the covered points on every save until the drainer applies its item, and on each commit that queues no delta. A read cannot tell that lag from a loss without tracking each delta in flight. Inside one process the drainer knows a failed apply where it fails, and the next start finds a process exit.
 - **Keep the terminal filter and the advice on the store thread.** Rejected. They cost time on the store thread and need none of its authority.
 - **Key S2's stamp on the store revision.** Rejected for S2, because every derivation batch moves it and a split save would return to its worker after each one. S1 keeps the revision in its stamp, because an S1 save does not return to a worker.
 - **Queue saves.** Rejected. `keep-every-write-attempt` rules it out: a covered save answers with its own outcome, never with a queued receipt.
@@ -439,6 +487,7 @@ The off arm's inline routing, `routing_targets`, `reconcile` and `_check_unrefle
 - **GIL contention pushes the unit past the bar.** Cap concurrent preflights, or move them to a process pool.
 - **The soundness gate (task 2.1) fails for an input.** Cover that input with its own revision in the stamp, or read it only at a revision that derivation has reached.
 - **Saves without a stamp are a large share of the drill.** Give restricted callers a stamp in a later change.
+- **Due blocks marked `projection_behind` exceed 1% of saves in a cell.** Size the allowance from the drill's wait, or give the projection a store that updates one row at a time.
 
 ## Evidence: the soundness check (task 2.1)
 
@@ -501,7 +550,7 @@ Off, a save runs as before the change:
 - every projection delta runs in the leaf, and the observation family stores the route that the save's routing returned;
 - `reconcile` rebuilds only a missing projection, always publishes, and keeps no unrouted signal.
 
-On, every S1 behaviour runs: the reply built on the worker, the corpus key on the audit log, the commit hook's and the reader's advance by the log, the builder, the refusal on the store thread, the withheld-reply record of a cut reply, the revision of a borrowed corpus from the store's snapshot, the store-mode miss labels, the routing-fault mark, the projection queue, the owner-level stored route, the covered points with the start check, and the rebuild's publish rule (D8).
+On, every S1 behaviour runs: the reply built on the worker, the corpus key on the audit log, the commit hook's and the reader's advance by the log, the builder, the refusal on the store thread, the withheld-reply record of a cut reply, the revision of a borrowed corpus from the store's snapshot, the store-mode miss labels, the routing-fault mark, the projection queue with its drainer and saver, the owner-level stored route, the covered points with the start check, the rebuild's replay, and the marks of D8.
 
 Not switched, each because it does not change what the off arm does:
 
@@ -520,11 +569,11 @@ Tests on the off arm: `test_the_corpus_a_commit_advances_equals_a_build_from_not
 
 The start check of D8 shares this gap for the due-state projection only when the commits after the restore name no Markdown page and move no Records transaction. Not fixed here.
 
-**Cost that grows with the observation family.** The due-state projection is one JSON file that grows with the vault. Each delta rewrites the whole file, and a served read and a Record delta scan the observation family. That cost grows with the stored observations, before and after this change. S1 moves it off the store thread and adds no read of Records rows. A drain could apply several items with one save; that is not built. A bounded cost needs a store for the projection that updates one row at a time, which is a change of its own.
+**Cost that grows with the observation family.** The due-state projection is one JSON file that grows with the vault. Each save rewrites the whole file, and a served read and a Records delta scan the observation family. That cost grows with the stored observations, before and after this change. S1 moves it off the store thread, coalesces the saves and adds no read of every Records collection. A bounded cost needs a store for the projection that updates one row at a time, which is a change of its own.
+
+**The off arm keeps a lost update of a cold rebuild.** With the switch off, a delta finds no projection during a cold rebuild and does nothing, as before the change. If the build read the page before that commit, the publish misses it, and nothing rebuilds a projection that exists.
 
 **The off arm's quiet routing fault.** With the switch off, a routing fault costs the routing advice without a mark, as before the change. A mark there would change what the rollback returns.
-
-**Due-state reads during a warm rebuild.** While a lost update waits for its rebuild, only coverage reads incomplete. A due-state read serves the projection as it stands, with no partial mark, as during any rebuild before the change.
 
 **Old debt, not fixed here.** After a derivation slice is cut, the store thread serves its queued requests before the next slice (`_derive_owed` in `collection_store/runtime.py`). A whole-leaf save served then can read `graph_unit_links` that lag the current commit. S1 does not change this. The pin rule of S2 avoids it for a split save.
 
@@ -536,6 +585,7 @@ The start check of D8 shares this gap for the due-state projection only when the
 
 - Answered for the corpus context: the audit-log key is sound (task 2.1, "Evidence: the soundness check"). Open: the inputs of the contract verdict, which S2's stamp needs (tasks 2.1 and 3.6).
 - Where the outcome record lives, and whether the advice attach is one short store-thread unit (task 2.10). The commit unit of S2 also needs it (task 3.5).
-- Which callers of a projection delta read its result on the store thread, and where each reads it once the delta is queued (task 2.18).
+- Which callers of a due-state delta read its result on the store thread, and where each reads it once the delta is queued (task 2.18).
+- Where the clean stop of the store runs, so that it can stamp the covered points (task 2.19).
 - Why the `config_changed` and `registry_not_live` corpus-cache misses that the diagnosis saw fire. The labels are fixed on the S1 arm; the cause is not found (task 2.12).
 - Whether S2 runs, by the rule in D7 (task 2.15).

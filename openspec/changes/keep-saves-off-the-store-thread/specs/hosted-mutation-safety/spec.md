@@ -272,6 +272,60 @@ Records routing for a save's advice SHALL run on the request worker, in the serv
 - **WHEN** the claims projection is absent
 - **THEN** routing advice is empty and the save's committed outcome is unchanged
 
+### Requirement: Due-State Deltas Apply Off The Store Thread In Commit Order
+
+With `EXOMEM_STORE_WRITE_WORKER` on, the store thread SHALL append each due-state delta to a per-vault queue inside the unit that commits it, and it MUST NOT wait for an apply, a save or a rebuild of the due-state projection. One drainer per vault SHALL apply the queue in commit order. The observation family SHALL store the route that the vault owner gets, and each reader SHALL filter it under its own claims. With the switch off, the deltas SHALL run in the leaf as before the change.
+
+#### Scenario: A save does not wait for projection work
+
+- **WHEN** the drainer applies items or a save of the projection file runs
+- **THEN** a save commits on the store thread without waiting for either
+
+#### Scenario: Deltas apply in commit order
+
+- **WHEN** a Records write that reflects an observation commits after the observation's save
+- **THEN** the projection records the reflection, whichever request worker finishes first
+
+#### Scenario: A restricted caller's own observation routes to a hidden collection
+
+- **WHEN** a restricted caller saves an observation whose owner-level route is a collection hidden from that caller
+- **THEN** that caller's due-state counts and coverage leave the observation out
+- **AND** the reply names no hidden collection
+
+#### Scenario: A save's deltas do not apply in time
+
+- **WHEN** a save's due-state items are not applied within their allowance
+- **THEN** the reply leaves the due block out and marks it `sync: unavailable`
+- **AND** a replay returns the same mark
+
+#### Scenario: The switch is off
+
+- **WHEN** `EXOMEM_STORE_WRITE_WORKER` is off
+- **THEN** each due-state delta runs in its leaf as before the change
+- **AND** the due-state rebuild runs only when the projection is missing
+
+### Requirement: A Lost Due-State Delta Is Rebuilt Without Losing Later Ones
+
+With `EXOMEM_STORE_WRITE_WORKER` on, the due-state projection SHALL record the commits that it covers. A lost delta SHALL start the due-state rebuild. The rebuild SHALL publish while saves keep arriving, and it SHALL keep every delta that landed during it. Until it publishes, coverage and due-state reads SHALL say that they are incomplete.
+
+#### Scenario: A lost delta is found at the next start
+
+- **WHEN** the process stops after a commit and before a save holds that commit's delta
+- **THEN** the next start runs the due-state rebuild
+- **AND** the rebuilt projection reflects that commit
+
+#### Scenario: The rebuild keeps what landed during it
+
+- **WHEN** saves commit while the due-state rebuild builds
+- **THEN** the rebuild publishes
+- **AND** every delta of those saves is present after the publish, including a delta into a collection whose earlier delta was lost
+
+#### Scenario: A lost delta waits for its rebuild
+
+- **WHEN** a lost delta waits for its rebuild
+- **THEN** coverage reads `complete: false`
+- **AND** due-state reads carry the incomplete mark
+
 ### Requirement: Store-Thread Occupancy Is Recorded Per Take
 
 The collection store SHALL record each request it takes and each background tick: request id, execution mode, call site, seconds on the store thread and the thread's CPU seconds. Timing SHALL start at the take, so queue wait stays separate. It SHALL also export the WAL frames that open snapshots hold and the publications it refused. A record SHALL hold no vault content.
