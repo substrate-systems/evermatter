@@ -451,8 +451,11 @@ def test_warm_restricted_duplicates_keep_baseline_tokens_and_last_eligible_occur
 def test_a_ranked_category_query_never_reads_the_text_of_units_outside_its_categories(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Every unit holds the query token, but only one is in the named category: the scan reads that one alone."""
+    """Every unit holds the query token, but only one is in the named category: the scan reads that one alone,
+    and runs its full-text match once rather than once for each unit it reads."""
+    import sqlite3
     import uuid
+    from contextlib import closing
 
     from exomem import bm25, working_set_runtime
 
@@ -484,6 +487,7 @@ def test_a_ranked_category_query_never_reads_the_text_of_units_outside_its_categ
     assert len(ranked(())) == 5
     original_connect = store._connect
     fetched_text = []
+    executed: list[str] = []
 
     def counted_connect(*args, **kwargs):
         connection = original_connect(*args, **kwargs)
@@ -494,13 +498,22 @@ def test_a_ranked_category_query_never_reads_the_text_of_units_outside_its_categ
             return row
 
         connection.row_factory = row_factory
+        connection.set_trace_callback(executed.append)
         return connection
 
     with monkeypatch.context() as counted:
         counted.setattr(store, "_connect", counted_connect)
+        # Matches that fit one transport batch take the plain scan; a smaller batch puts these 25 past it.
+        counted.setattr(lexstore, "_OCCURRENCE_TRANSPORT_BATCH", 8)
         hits = ranked(("config",))
     assert [hit.parent_path for hit in hits] == [setting]
     assert len(fetched_text) == 2  # The config unit's ranking tokens and its row, not the 24 observations'.
+    with closing(sqlite3.connect(store.path)) as reader:
+        steps = [step for sql in executed if "unit_fts MATCH" in sql and not sql.startswith("--")
+                 for *_ids, step in reader.execute("EXPLAIN QUERY PLAN " + sql)]
+    full_text = [step for step in steps if "unit_fts VIRTUAL TABLE" in step]
+    # FTS5 marks a row id test pushed into its cursor with "=": the match would run again for each listed row.
+    assert full_text and not any("=" in step.rpartition(":")[2] for step in full_text), full_text
 
 
 def test_index_sync_parses_each_changed_parent_once_for_all_unit_sidecars(

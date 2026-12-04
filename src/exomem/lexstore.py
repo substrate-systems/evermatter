@@ -4013,7 +4013,9 @@ class _AdmittedStatisticsEntry:
     occurrences: Mapping[str, tuple[tuple[int, str, str], ...]] | None = None
     #: Page lengths and word postings over the same rows as `statistics`; page corpora only.
     postings: Any = None
-    #: Each occurrence's row id -> its ref: `occurrences` read the other way; unit corpora only.
+    #: Each occurrence's row id -> its ref: `occurrences` read the other way; unit corpora only. About 40 bytes an
+    #: occurrence, one dictionary slot, as its row ids and refs are `occurrences`' own objects (synthetic data,
+    #: 2026-12-04); `_ADMITTED_STATISTICS_MAX` bounds it with the entry.
     occurrence_refs: Mapping[int, str] | None = None
 
 
@@ -15485,17 +15487,32 @@ class LexicalStore:
             checked: set[str] = set()
             scan, scan_params = "SELECT rowid, stemmed FROM unit_fts WHERE unit_fts MATCH ?", [match]
             refs_by_rowid = statistics.occurrence_refs
-            if plans is not None and refs_by_rowid is not None:
-                # A ref wins only through an occurrence that the candidate SQL admits, and named categories
-                # and kinds are indexed. So the scan reads only those refs' representatives, each a ref's
-                # first occurrence (`representatives`), instead of every unit that holds a query token.
-                proposed_refs = {
-                    ref for (rowid,) in conn.execute(f"SELECT u.rowid FROM semantic_units u{page_join} WHERE {where}", params)
-                    if (ref := refs_by_rowid.get(rowid)) is not None
-                    and (allowed_unit_refs is None or ref in allowed_unit_refs)
-                }
-                scan += " AND rowid IN (SELECT value FROM json_each(?))"
-                scan_params.append(json.dumps(sorted(occurrences[ref][0][0] for ref in proposed_refs)))
+            corpus = statistics.statistics
+            matched = min(corpus.pages, sum(corpus.document_frequency.get(token, 0) for token in set(tokens)))
+            # A ref wins only through an occurrence that the candidate SQL admits, and named categories and
+            # kinds are indexed. So the scan may read only those refs' representatives, each a ref's first
+            # occurrence (`representatives`), instead of every unit that holds a query token. Reading a
+            # candidate costs about what scanning a matched row costs, so the candidates are read first only
+            # while they number fewer than the matched rows outside them that the scan then skips:
+            # c < m(n - c)/n, that is c < mn/(n + m), where the document frequencies bound the m rows that
+            # match. Past that bound the plain token scan is cheaper. While the m rows fit one transport batch,
+            # the plain scan reads their occurrences in one statement, so the candidate read, a statement of
+            # its own over the same filter, cannot pay.
+            if plans is not None and refs_by_rowid is not None and matched > _OCCURRENCE_TRANSPORT_BATCH:
+                bound = matched * corpus.pages // (corpus.pages + matched)
+                candidates_first = conn.execute(
+                    f"SELECT u.rowid FROM semantic_units u{page_join} WHERE {where} LIMIT ?", [*params, bound + 1],
+                ).fetchall()
+                if len(candidates_first) <= bound:
+                    proposed_refs = {
+                        ref for (rowid,) in candidates_first
+                        if (ref := refs_by_rowid.get(rowid)) is not None
+                        and (allowed_unit_refs is None or ref in allowed_unit_refs)
+                    }
+                    # On `+rowid`, which keeps the test out of the full-text cursor: pushed into it, each
+                    # representative runs the MATCH again.
+                    scan += " AND +rowid IN (SELECT value FROM json_each(?))"
+                    scan_params.append(json.dumps(sorted(occurrences[ref][0][0] for ref in proposed_refs)))
             matching = iter(conn.execute(scan, scan_params))
             while batch := list(itertools.islice(matching, _OCCURRENCE_TRANSPORT_BATCH)):
                 selected = [(representative, str(stemmed), representatives.get(representative))
