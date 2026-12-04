@@ -9866,23 +9866,19 @@ _HEADING_WRITE_DOORS_LOCK = threading.Lock()
 
 @contextmanager
 def _heading_write_turn(root: Path) -> Iterator[None]:
-    """Keep another schema save from publishing ahead of a prepared change for this vault."""
-    from . import foreground_priority
-
+    """Keep one preparation per vault without parking other request workers."""
     key = (os.getpid(), root.resolve())
     with _HEADING_WRITE_DOORS_LOCK:
         lock = _HEADING_WRITE_DOORS.get(key)
         if lock is None:
             lock = threading.Lock()
             _HEADING_WRITE_DOORS[key] = lock
-    budget = request_budget.current() or request_budget.RequestBudget(seconds=request_budget.budget_seconds())
-    with ExitStack() as release:
-        try:
-            with foreground_priority.outside_foreground(), request_budget.checking(request_budget.ReadCheckpoint(budget)):
-                release.enter_context(request_budget.locked(lock))
-        except request_budget.ReadBudgetExhausted:
-            raise OpError("MUTATION_BUSY", "another vocabulary save is in progress; retry this save") from None
+    if not lock.acquire(blocking=False):
+        raise OpError("MUTATION_BUSY", "another vocabulary save is in progress; retry this save")
+    try:
         yield
+    finally:
+        lock.release()
 
 
 def _prepare_heading_registry(

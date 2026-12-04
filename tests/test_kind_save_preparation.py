@@ -11,6 +11,7 @@ from test_vault_store_read_write import stored as stored
 from test_vault_store_served import call, commit, store_thread
 
 from exomem import semantic_contract, semantic_units
+from exomem.cli_ops import OpError
 from exomem.vault_store import write
 
 
@@ -57,6 +58,12 @@ def test_a_store_save_can_finish_while_a_reviewed_kind_is_prepared(
         changing_schema = requests.submit(call, stored, "schema_memory", **arguments, review=preview["review_token"])
         try:
             assert entered.wait(10), "the reviewed save did not prepare a new heading interpretation"
+            overlapping = requests.submit(
+                call, stored, "schema_memory", **arguments, review=preview["review_token"],
+            )
+            with pytest.raises(OpError) as busy:
+                overlapping.result(timeout=5)
+            assert busy.value.code == "MUTATION_BUSY"
             ordinary = requests.submit(
                 call, stored, "remember", title="An independent write", summary="The tide came in.",
                 content="## Observations\n\n- [finding] The tide came in.", status="draft",
