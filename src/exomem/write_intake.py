@@ -4111,6 +4111,21 @@ def _stored_files(outcome: Any) -> tuple[int, int] | None:
     return sum(1 for file in files if file.get("outcome") in STORED_OUTCOMES), len(files)
 
 
+def _records_row_lead(outcome: Any) -> str | None:
+    """The lead of an applied Records row save, as its own outcome states it, else None.
+
+    The replay ran the save through the same release step as a direct save, so the outcome's
+    `user_summary` already names the row and its collection as that caller may read them.
+    The receipt shows that outcome only to a caller that reads its details.
+    """
+    if not isinstance(outcome, Mapping):
+        return None
+    keys = ("collection_id", "item_key", "user_summary")
+    if not all(isinstance(outcome.get(key), str) for key in keys):
+        return None
+    return outcome["user_summary"] or None
+
+
 def _summary_line(state_counts: Mapping[str, int]) -> str:
     queued = state_counts.get(QUEUED, 0) + state_counts.get(APPLYING, 0)
     failed = state_counts.get(FAILED, 0)
@@ -4607,6 +4622,8 @@ def read(
             summary = (f"Partly saved: {progress[0]} of {progress[1]} files are stored. "
                        "Send the failed files again; dismiss this receipt to free the copies it keeps.")
         outcome = view.get("outcome")
+        if view["state"] == APPLIED and (lead := _records_row_lead(outcome)) is not None:
+            summary = lead
         unresolved = outcome.get("links_without_page") if view["state"] == APPLIED and isinstance(outcome, dict) else None
         if isinstance(unresolved, list) and unresolved and isinstance(unresolved[0], str):
             # The agent repeats the lead to the user, so a link value that is not yet a link comes first.

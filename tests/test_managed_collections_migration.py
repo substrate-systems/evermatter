@@ -20,7 +20,7 @@ import sqlite3
 import sys
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -875,15 +875,14 @@ def test_a_migrator_the_supervisor_stopped_before_it_published_completes_in_file
     assert authority.read_marker(root) is None and not connection.store_path(root).exists()
 
 
-def test_a_migrator_the_supervisor_stopped_after_it_published_leaves_the_vault_serving(
-        service, tmp_path, monkeypatch):
-    """A migrator the supervisor's wait stopped while its published store finished, as on a store
-    larger than the finishing reserve, that fails the upgrade into recovery; every resume then meets
-    the same wall until the owner applies offline."""
-    root = service
-    note = root / "Knowledge Base/Notes/Independent.md"
-    note.parent.mkdir(parents=True, exist_ok=True)
-    note.write_text("---\ntitle: Independent\n---\nIndependent knowledge\n")
+@contextmanager
+def serving_after_a_stopped_migrator_published(root, tmp_path, monkeypatch):
+    """The vault served after the supervisor's wait stopped a migrator while its published store
+    finished, on both attempts, as on a store larger than the finishing reserve.
+
+    The store's takeover then stays pending (`sync_pending`): the store thread serves reads and
+    refuses every write.
+    """
     operator_file(tmp_path)
     # Short, so the lease each stopped migrator keeps expires within the test.
     monkeypatch.setenv("EXOMEM_WRITER_LEASE_TTL", "3")
@@ -921,6 +920,21 @@ def test_a_migrator_the_supervisor_stopped_after_it_published_leaves_the_vault_s
         time.sleep(0.05)
     serving = Service(root, writer_lease.start_server_lifecycle())
     try:
+        yield serving
+    finally:
+        serving.stop()
+
+
+def test_a_migrator_the_supervisor_stopped_after_it_published_leaves_the_vault_serving(
+        service, tmp_path, monkeypatch):
+    """A migrator the supervisor's wait stopped while its published store finished, as on a store
+    larger than the finishing reserve, that fails the upgrade into recovery; every resume then meets
+    the same wall until the owner applies offline."""
+    root = service
+    note = root / "Knowledge Base/Notes/Independent.md"
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("---\ntitle: Independent\n---\nIndependent knowledge\n")
+    with serving_after_a_stopped_migrator_published(root, tmp_path, monkeypatch) as serving:
         with pytest.raises(OpError, match="COLLECTION_STORE_UNAVAILABLE"):
             rows(root, WORK)
         assert serving.manager.status()["collection_store"]["status"] == "sync_pending"
@@ -928,8 +942,6 @@ def test_a_migrator_the_supervisor_stopped_after_it_published_leaves_the_vault_s
             call(root, "record_memory", action="append", collection=CID,
                  item={"title": "While pending"}, why="an unadmitted write")
         assert "Independent knowledge" in call(root, "read_memory", path="Knowledge Base/Notes/Independent.md")["body"]
-    finally:
-        serving.stop()
     assert lease().holder is None
     result = upgrade(tmp_path, Handoff(tmp_path, root), candidate(tmp_path, MIGRATE))
     assert result["ok"], result
@@ -940,3 +952,16 @@ def test_a_migrator_the_supervisor_stopped_after_it_published_leaves_the_vault_s
         assert OTHER in rows(root, WORK)
     finally:
         serving.stop()
+
+
+def test_a_query_by_title_while_the_takeover_is_pending_answers_as_the_queue_does(
+        service, tmp_path, monkeypatch):
+    """A query that names its collection by title, told to send the same read again for as long
+    as the takeover stays pending, although the store thread answers it meanwhile."""
+    root = service
+    with serving_after_a_stopped_migrator_published(root, tmp_path, monkeypatch) as serving:
+        with pytest.raises(OpError) as refused:
+            call(root, "record_memory", action="query", collection="Work")
+        assert serving.manager.status()["collection_store"]["status"] == "sync_pending"
+    # The store thread's title resolution sees no admitted collection with this title.
+    assert refused.value.code == "INVALID_COLLECTION_PATH"
