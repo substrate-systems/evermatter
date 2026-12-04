@@ -67,7 +67,8 @@ def tree(root):
 
 
 def store_rows(root, sql, *arguments):
-    with closing(connection.open_reader(connection.store_path(root))) as reader:
+    """Rows of the store's tables, read whole: an unguarded reader, which the store guard would deny these tables."""
+    with closing(connection.open_reader(connection.store_path(root), governed=False)) as reader:
         return reader.execute(sql, arguments).fetchall()
 
 

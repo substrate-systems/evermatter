@@ -160,7 +160,21 @@ def test_a_denied_table_refuses_a_direct_read_and_the_views_still_read_it(stored
         assert views.execute(f'SELECT count(*) FROM "{trusted}"').fetchone()[0] >= 1
 
 
+def test_each_denied_family_refuses_a_direct_read_and_its_trusted_source_reads(stored, writer):  # noqa: F811
+    """Defect: a graph, unit or relationship table that a restricted caller's request reads outside a governed view or a
+    trusted source, or a trusted source that cannot read the table it stands for."""
+    commit(writer, {OPEN: page("title: Open\ntype: note\n")})
+    settle(stored, writer)
+
+    with request_scope(EXTERNAL), read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        views = snapshot.governed()
+        for table in sorted(store_guard.DENIED):
+            with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+                views.execute(f"SELECT count(*) FROM {table}").fetchall()
+            views.execute(f'SELECT count(*) FROM "{trusted_views.name(views, table)}"').fetchall()
+
+
 def test_no_trusted_view_exists_for_a_table_that_no_reader_needs_whole(empty_store):
     """Defect: a name that is handed out for a view that the connection never created."""
     with closing(connection.open_reader(empty_store)) as reader, pytest.raises(trusted_views.TrustedViewMissing):
-        trusted_views.name(reader, "graph_unit_links")
+        trusted_views.name(reader, "pages")

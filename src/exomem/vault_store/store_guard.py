@@ -54,6 +54,16 @@ def _excluded(reason: str, *tables: str) -> dict[str, Excluded]:
 
 #: The inbound index's two tables. Its owned readers use governed views and its integrity checks use trusted views.
 _INBOUND_TABLES = ("inbound_links", "inbound_sources")
+#: The tables of the units, the typed relationships, the graph and its link rows, read through a governed view or a
+#: trusted source (`governance.trusted_views`).
+_UNIT_TABLES = ("store_unit_ids", "store_unit_block_names", "store_unit_block_conflicts")
+_EDGE_TABLES = (
+    "store_relationships", "store_relationship_history", "store_unit_referrer_reviews", "graph_edges",
+    "graph_unit_links",
+)
+_NODE_TABLES = ("graph_nodes",)
+_PARENT_TABLES = ("graph_parent_refs",)
+_LINK_TABLES = ("graph_dependencies", "graph_dependency_coverage")
 
 
 #: Every table of the store file. A mapped table becomes protected with the batch that converts its readers (D9).
@@ -65,16 +75,11 @@ REGISTRY: dict[str, Mapped | Excluded] = {
               protected=True),
     **_mapped("the inner views of the page views", "page_scope_set", "scope_set", "scope_set_queue", protected=True),
     # Batch 4: units, edges, the graph and the inbound index.
-    **_mapped(
-        "released_units", "store_unit_ids", "store_unit_block_names", "store_unit_block_conflicts",
-    ),
-    **_mapped(
-        "released_edges", "store_relationships", "store_relationship_history", "store_unit_referrer_reviews",
-        "graph_edges", "graph_unit_links",
-    ),
-    **_mapped("released_nodes", "graph_nodes"),
-    **_mapped("released_unit_parents", "graph_parent_refs"),
-    **_mapped("released_links", "graph_dependencies", "graph_dependency_coverage"),
+    **_mapped("released_units", *_UNIT_TABLES, protected=True),
+    **_mapped("released_edges", *_EDGE_TABLES, protected=True),
+    **_mapped("released_nodes", *_NODE_TABLES, protected=True),
+    **_mapped("released_unit_parents", *_PARENT_TABLES, protected=True),
+    **_mapped("released_links", *_LINK_TABLES, protected=True),
     **_mapped("released_inbound", *_INBOUND_TABLES, protected=True),
     # Batch 5: the lexical catalogue.
     **_mapped("named_pages and released_pages", "pages"),
@@ -108,8 +113,11 @@ REGISTRY: dict[str, Mapped | Excluded] = {
 }
 
 PROTECTED = frozenset(name for name, entry in REGISTRY.items() if isinstance(entry, Mapped) and entry.protected)
-#: The protected tables whose reads outside a governed view are refused, not only recorded.
-DENIED = frozenset(_INBOUND_TABLES)
+#: The protected tables whose reads outside a governed view are refused, not only recorded: the inbound index and the
+#: graph, unit and relationship tables of batch 4, whose readers all read through a governed or a trusted source.
+DENIED = frozenset(
+    _INBOUND_TABLES + _UNIT_TABLES + _EDGE_TABLES + _NODE_TABLES + _PARENT_TABLES + _LINK_TABLES
+)
 
 # nosemgrep: ep-word-set -- SQLite's FTS5 documentation fixes these shadow-table suffixes; no vocabulary of ours.
 _FTS5_SHADOW_SUFFIXES = ("data", "idx", "content", "docsize", "config")
