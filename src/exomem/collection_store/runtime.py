@@ -1541,9 +1541,10 @@ _WORKER_WRITES: bool | None = None
 
 
 def worker_writes_enabled() -> bool:
-    """Whether this process runs the S1 path of ``keep-saves-off-the-store-thread``; off by default.
+    """Whether this process runs the S1 path of ``keep-saves-off-the-store-thread``; on by default.
 
     The first call reads ``EXOMEM_STORE_WRITE_WORKER`` and pins the answer for the process's life.
+    Setting it to ``0`` or ``false`` is the rollback.
     In a service that call is the store's start, which starts the background builder on the S1 arm.
     One process holds one resident corpus, one builder and one queue, so it cannot serve both arms.
     On, a store-mode save runs only its leaf on the store thread and filters its reply on the
@@ -1553,8 +1554,9 @@ def worker_writes_enabled() -> bool:
     global _WORKER_WRITES
     pinned = _WORKER_WRITES
     if pinned is None:
-        value = os.environ.get("EXOMEM_STORE_WRITE_WORKER", "")
-        pinned = _WORKER_WRITES = value.strip().lower() in ("1", "true", "yes", "on")
+        value = os.environ.get("EXOMEM_STORE_WRITE_WORKER", "1")
+        # The switch's closed off spellings, as the other default-on switches read them.
+        pinned = _WORKER_WRITES = value.strip().lower() not in ("0", "false", "no", "off")
     return pinned
 
 

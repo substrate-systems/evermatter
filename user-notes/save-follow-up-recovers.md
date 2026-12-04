@@ -1,4 +1,4 @@
 ---
-title: Follow-up after a save recovers
+title: Save follow-ups stay correct after a restart
 ---
-When a saved note needs a follow-up that the save reply could not show, Evermatter can show it on a later read.
+After a restart or a busy moment, the notes still waiting to be logged in your records stay correct, and a save reply says when it could not show a follow-up.

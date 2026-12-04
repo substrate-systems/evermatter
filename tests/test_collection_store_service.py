@@ -4718,16 +4718,17 @@ def test_a_store_routed_write_refused_at_a_held_boundary_is_journaled_and_counte
             assert release.wait(10)
 
     holder = threading.Thread(target=hold)
-    route = runtime.route
+    route = runtime.route_with_proof
 
+    # Both arms of the S1 switch route a write here (``runtime.route`` calls it too).
     def route_then_hold(*args, **keywords):
-        server = route(*args, **keywords)
-        if server is not None and not holding.is_set():
+        routing = route(*args, **keywords)
+        if routing.server is not None and not holding.is_set():
             holder.start()
             assert holding.wait(5)
-        return server
+        return routing
 
-    monkeypatch.setattr(runtime, "route", route_then_hold)
+    monkeypatch.setattr(runtime, "route_with_proof", route_then_hold)
     busy_before = busy_total()
     try:
         with monkeypatch.context() as short, pytest.raises(OpError) as refused:
