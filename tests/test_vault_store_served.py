@@ -2328,7 +2328,9 @@ def test_a_missing_projection_publishes_while_pages_keep_landing(stored, monkeyp
             _until(lambda: str(stored) not in due_state._WARMING, seconds=60)
         published = due_state.state_path(stored).exists()
         assert published, f"the projection stayed missing through {rebuilds} rebuilds that each raced one commit"
-        assert read_coverage()["complete"] is True
+        # The commits that overtook the build are reported as unreflected until a catch-up or the
+        # observation repair reflects them, so coverage is complete a moment after the publish.
+        _until(lambda: due_state.state_path(stored).exists() and read_coverage()["complete"] is True, seconds=60)
 
 
 def test_a_worker_save_reserves_its_carrier_notice_while_the_store_thread_is_busy(

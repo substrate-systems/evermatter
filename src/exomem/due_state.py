@@ -2404,10 +2404,14 @@ def reconcile(
             else:
                 previous = _load_shared(vault_root) or existing or {}
                 payload.update((key, previous[key]) for key in _OBSERVATION_RECOVERY_KEYS if key in previous)
-                # A write that found the projection missing could not apply its delta, and commits
-                # that keep landing would discard every missing-only build. Publish it, and reflect
-                # the commits that overtook it in one ordinary reconcile.
-                overtaken = missing_only
+                if missing_only:
+                    # A write that found the projection missing could not apply its delta, and commits
+                    # that keep landing would discard every missing-only build. Publish it at the point
+                    # it began from, so reads report the commits that overtook it as unreflected until
+                    # one ordinary reconcile (or the observation repair) reflects them.
+                    overtaken = True
+                    if recovery:
+                        payload[_OBSERVATION_AUDIT_POINT] = revision[0]
         payload["emission"] = _ledger_section(vault_root, existing)
         save(vault_root, payload)
     _remember_unpersisted(vault_root, payload)
