@@ -636,6 +636,8 @@ def _neighborhood(
                 _touch(target, page.rel_path, "out")
         if deadline_reached is not None and deadline_reached():
             return [], 0, incomplete
+        # No `governed`: `visible` is built under the call's declared purpose, which the request's bound
+        # admitted view lacks, so the governed reader would admit a page that the purpose rule withholds.
         with egress.proven_withheld_scope(reuse=True):
             try:
                 inbound = (

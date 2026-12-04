@@ -259,8 +259,9 @@ def record_refused(
     if reader is None:
         return True
     paths = sorted({str(row["page"]) for row in refused})
+    visible = egress.visible_page_filter(root)
     inbound = vault.find_inbound_wikilinks_many(
-        root, paths, visible=egress.visible_page_filter(root)
+        root, paths, visible=visible, governed=visible is not None
     )
     wanted = {*paths, *(link.path for links in inbound.values() for link in links)}
     hashes = {

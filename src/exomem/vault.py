@@ -9739,15 +9739,19 @@ def derive_inbound_rows(
 
 def store_inbound_wikilinks(
     conn, targets: Iterable[str], visible: Callable[[str], bool] | None = None,
-    *, governed_root: Path | None = None,
+    *, governed_root: Path | None = None, omit_waiting: bool = False,
 ) -> dict[str, list[InboundLink]]:
     """`find_inbound_wikilinks` for each target, from the inbound rows that ``conn`` sees.
 
-    The governed reader fetches admitted owned links and basename competitors in one statement.
-    It checks keyed unowned candidates separately. The legacy route reads links and competitors per
-    target chunk. Both use the file index's selection rule. A page whose rows trail its stored bytes
-    gives its links from those bytes (``_underived_inbound``). A restricted governed read does that
-    only for a failed derivation. It omits ordinary waiting pages. The links come in path order,
+    The governed reader (``governed_root``) admits owned sources through ``released_inbound`` for the
+    request's own caller: it fetches admitted owned links and basename competitors in one statement and
+    never calls ``visible`` for an owned source. ``visible`` still decides keyed unowned candidates and
+    pages read from their bytes. The legacy route reads every row of the target chunk and leaves
+    ``visible`` to the file index's selection rule, for an owner's full read and for a view that is not the
+    request's own. Both routes select links by that rule. A page whose rows trail its stored bytes
+    gives its links from those bytes (``_underived_inbound``). With ``omit_waiting``, a restricted
+    governed read does that only for a failed derivation and omits ordinary waiting pages, so a hub read
+    never refuses for a backlog. The links come in path order,
     then scan order, which is deterministic across runs. A store that an older build
     set up raises ``VAULT_STORE_DERIVED_BEHIND`` until its pass has derived every page's rows: a
     partial or empty answer would say that fewer pages, or none, link to the page. For a check
@@ -9762,7 +9766,7 @@ def store_inbound_wikilinks(
         return {}
     store_read.require_link_rows(conn)
     restricted = governed_root is not None and egress.caller_restricted(governed_root)
-    underived = _underived_inbound(conn, failed_only=restricted)
+    underived = _underived_inbound(conn, failed_only=restricted and omit_waiting)
     forms = {target: _inbound_target_forms(target) for target in wanted}
     keys = list(dict.fromkeys(key for form in forms.values() for key in form[1:]))
     stems = list(dict.fromkeys(form[3] for form in forms.values()))
@@ -9941,12 +9945,13 @@ def _underived_inbound(
 
 def _store_inbound(
     vault_root: Path, targets: Iterable[str], visible: Callable[[str], bool] | None,
-    *, governed: bool = False,
+    *, governed: bool = False, omit_waiting: bool = False,
 ) -> dict[str, list[InboundLink]] | None:
     """`store_inbound_wikilinks` at this request's snapshot, or None when the vault reads files."""
     return _at_store_snapshot(
         vault_root, lambda conn: store_inbound_wikilinks(
             conn, targets, visible, governed_root=vault_root if governed else None,
+            omit_waiting=omit_waiting,
         ),
     )
 
@@ -10090,6 +10095,7 @@ def find_inbound_wikilinks(
     target_has_no_file: bool = False,
     lineage: bool = True,
     governed: bool = False,
+    omit_waiting: bool = False,
 ) -> list[InboundLink]:
     """Return every wikilink in the vault that resolves to `target_rel_path`.
 
@@ -10118,13 +10124,20 @@ def find_inbound_wikilinks(
 
     A store-mode vault answers from its inbound rows at the request's snapshot. There every stored
     page counts toward its basename whether or not it has a file, so `target_has_no_file` is moot.
+    `governed` takes the owned sources from the released views for the request's own caller, instead of
+    calling `visible` for each: pass it only when `visible` is that caller's release view, never a view
+    approved for another principal. File mode ignores it. `omit_waiting` (with `governed`) leaves out the
+    sources whose rows wait for the derivation, which a restricted display read may do and a planner
+    that rewrites or guards links may not.
 
     With `lineage`, links to the target's prior paths count too (`lineage_link_targets`), because
     they resolve to it. A move or reclassification that plans rewrites of links to the old path
     passes `lineage=False`: the page keeps its lineage, so its prior paths keep resolving.
     """
     priors = lineage_link_targets(vault_root, target_rel_path) if lineage else ()
-    stored = _store_inbound(vault_root, (target_rel_path, *priors), visible, governed=governed)
+    stored = _store_inbound(
+        vault_root, (target_rel_path, *priors), visible, governed=governed, omit_waiting=omit_waiting,
+    )
     if stored is not None:
         if not priors:
             return stored[target_rel_path]
@@ -10158,6 +10171,7 @@ def find_inbound_wikilinks_many(
     *,
     held: bool = False,
     visible: Callable[[str], bool] | None = None,
+    governed: bool = False,
 ) -> dict[str, list[InboundLink]]:
     """`find_inbound_wikilinks` without lineage for several targets over one index read.
 
@@ -10165,10 +10179,11 @@ def find_inbound_wikilinks_many(
     yet: a target that the index did not read counts toward its basename, as `target_has_no_file`
     does for one target, and the index answers which ones those are without a look at the disk.
     A store-mode vault answers from its inbound rows, where `held` is moot. `visible` is a
-    reader's view, as for `find_inbound_wikilinks`; `None` is the owner's.
+    reader's view, as for `find_inbound_wikilinks`, which also says what `governed` means; `None` is the
+    owner's.
     """
     targets = list(targets)
-    stored = _store_inbound(vault_root, targets, visible)
+    stored = _store_inbound(vault_root, targets, visible, governed=governed)
     if stored is not None:
         return stored
     data = _inbound_index(vault_root)
@@ -10192,6 +10207,7 @@ def cached_inbound_wikilinks(
     visible: Callable[[str], bool] | None = None,
     read_hashes: Mapping[str, str | None] | None = None,
     candidate_limit: int | None = None,
+    governed: bool = False,
 ) -> list[InboundLink] | None:
     """Borrow complete current evidence without a walk, build or cache wait.
 
@@ -10202,13 +10218,13 @@ def cached_inbound_wikilinks(
     A file-mode planner can require the cache to have seen the same guarded bytes.
 
     A store-mode vault's rows are current at the request's snapshot, so the
-    answer is the complete read, never `None`.
+    answer is the complete read, never `None`. `governed` is as for `find_inbound_wikilinks`.
 
     A candidate limit applies to file-mode reads with a current index. The
     bound covers possible candidates before the caller's view reads them.
     """
     if candidate_limit is None:
-        stored = _store_inbound(vault_root, (target_rel_path,), visible)
+        stored = _store_inbound(vault_root, (target_rel_path,), visible, governed=governed)
         if stored is not None:
             return stored[target_rel_path]
     elif _store_inbound_mode(vault_root):
