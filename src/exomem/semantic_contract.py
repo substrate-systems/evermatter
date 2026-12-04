@@ -5063,9 +5063,10 @@ def prepare_heading_enrichment(root: Path, change: instances.ProspectiveDefiniti
     # The canonical reader still proves the current structural context before using the candidate.
     # Ordinary reads and unrelated saves never wait for the candidate prepared here.
     checkpoint = request_budget.current_checkpoint()
+    # Leave time for parsing and assembling the candidate when foreground work never clears.
     budget = foreground_priority.PassBudget(
         independent=True, wait_share=0.85,
-        max_waited=checkpoint.remaining() if checkpoint is not None else None,
+        max_waited=checkpoint.remaining() * 0.8 if checkpoint is not None else None,
     )
     with (call_spans.span("preflight.heading_enrichment", {}) as measured,
           foreground_priority.bulk(budget=budget), foreground_priority.recording_waits(measured)):
