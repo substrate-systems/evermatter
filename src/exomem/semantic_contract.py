@@ -1559,9 +1559,9 @@ class _HeadingReuse:
 
     After a save that changes only kind or label heading data, a page parses the same under the
     new registry unless one of its headings spells a changed form
-    (`semantic_language_registry.changed_heading_forms`). The lexical store's rich-heading rows
-    name the pages that hold one; every other page keeps the document of its earlier enrichment,
-    with the new registry's stamps and definitions. A page the catalogue does not hold at the same
+    (`semantic_language_registry.changed_heading_forms`). The heading forms that each page's parse
+    state keeps name the pages that hold one; every other page keeps the document of its earlier
+    enrichment, with the new registry's stamps and definitions. A page the catalogue does not hold at the same
     bytes, a stale catalogue, or any other registry change re-parses as before. So does a page whose
     diagnostics list the kinds that carry a trait, when the save changes those kinds.
     """
