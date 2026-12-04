@@ -118,18 +118,21 @@ def service(stored, monkeypatch):
 
 
 @contextmanager
-def store_thread(root):
+def store_thread(root, *, startup_seconds=60, shutdown_seconds=None):
     """The service's store thread on ``root``, as a service starts it, but with no projector."""
     manager = writer_lease.start_server_lifecycle()
     server = None
     try:
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + startup_seconds
         while (server := runtime._SERVERS.get(root.resolve())) is None or server.runtime is None:
             assert time.monotonic() < deadline, "the store thread did not open the store"
             time.sleep(0.05)
         yield
     finally:
-        manager.close()
+        if shutdown_seconds is None:
+            manager.close()
+        else:
+            manager.close(deadline=time.monotonic() + shutdown_seconds)
         if server is not None:
             server.thread.join(10)
         writer_lease._MANAGERS.pop(manager.config, None)

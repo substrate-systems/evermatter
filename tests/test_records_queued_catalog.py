@@ -51,30 +51,16 @@ def test_queued_items_bounds_the_cold_catalog_before_building_subjects(store, mo
     assert complete.rows == expected.rows and complete.snapshot == expected.snapshot
 
 
-@pytest.mark.parametrize(("summary", "same_collection"), [
-    (True, False), (True, True), (False, False),
-], ids=["summary-unrelated", "summary-same", "items-unrelated"])
-def test_queued_records_bounds_held_candidate_discovery(store, monkeypatch, summary, same_collection):
-    from test_collection_store_summary import COPY_CID, COPY_PATH, summary_text
-    from test_collection_store_writer import manifest_text
-
-    make(store, summary=summary, items=rows(1))
-    held_collection = CID
-    if not same_collection:
-        other = summary_text(manifest_text()).replace(CID, COPY_CID).replace("title: Work", "title: Daily")
-        store.create_collection(COPY_PATH, other, why="create another collection", scaffold=False)
-        held_collection = COPY_CID
-    else:
-        (key,) = store.connection.execute("SELECT item_key FROM items WHERE collection_id=?", (CID,)).fetchone()
-        container, version = store.current_guards(CID, key)
+def test_queued_records_bounds_held_candidate_discovery(store, monkeypatch):
+    make(store, summary=True, items=rows(1))
+    (key,) = store.connection.execute(
+        "SELECT item_key FROM items WHERE collection_id=?", (CID,)).fetchone()
+    container, version = store.current_guards(CID, key)
     for i in range(4):
         with pytest.raises(collections.CollectionError):
-            candidate = {"title": f"Invalid {i}", "count": "not an integer"}
-            if same_collection:
-                store.update_record(CID, item_key=key, changes=candidate, why="record a refused update",
-                                    expected_container_hash=container, expected_item_version=version)
-            else:
-                store.append_record(held_collection, item=candidate, why="record a refused append")
+            store.update_record(CID, item_key=key, why="record a refused update",
+                                changes={"title": f"Invalid {i}", "count": "not an integer"},
+                                expected_container_hash=container, expected_item_version=version)
     assert store.connection.execute("SELECT COUNT(*) FROM held_candidates").fetchone() == (4,)
 
     arguments = {"columns": ["title"], "limit": 1, "sort_by": "item_version"}
@@ -84,19 +70,12 @@ def test_queued_records_bounds_held_candidate_discovery(store, monkeypatch, summ
     store.handle.release_cache.states.clear()
     with monkeypatch.context() as short:
         short.setitem(runtime.PROFILES["records"], "max_row_visits", 3)  # fewer than the four held candidates
-        if not same_collection:
-            # The census reads only the queried collection's held rows (design D14), so the holds of
-            # another collection cost this query nothing.
-            with queued_records_allowance():
-                assert query(store, **arguments).rows == expected.rows
-        else:
-            with queued_records_allowance():
-                with pytest.raises(collections.CollectionError) as failure:
-                    query(store, **arguments)
-            assert failure.value.code == "QUERY_COST_LIMIT"
-            # The one row fits; only the busy route's census of the holds passes the allowance.
-            assert collections.collection_remediation(failure.value) == (
-                "Retry once the collection store is not busy.")
+        with queued_records_allowance():
+            with pytest.raises(collections.CollectionError) as failure:
+                query(store, **arguments)
+        assert failure.value.code == "QUERY_COST_LIMIT"
+        # The one row fits; only the busy route's census of the holds passes the allowance.
+        assert collections.collection_remediation(failure.value) == "Retry once the collection store is not busy."
 
     store.handle.release_cache.states.clear()
     queries = []
@@ -107,10 +86,39 @@ def test_queued_records_bounds_held_candidate_discovery(store, monkeypatch, summ
     finally:
         store.connection.set_trace_callback(None)
     assert complete.rows == expected.rows and complete.snapshot == expected.snapshot
-    if same_collection:
-        # One read of the held candidates and one of the rows they name, never one query per hold.
-        assert sum("candidate_json" in sql and "FROM held_candidates" in sql for sql in queries) == 1
-        assert sum("FROM item_rows" in sql and "item_key IN" in sql for sql in queries) == 1
+    # One read of the held candidates and one of the rows they name, never one query per hold.
+    assert sum("candidate_json" in sql and "FROM held_candidates" in sql for sql in queries) == 1
+    assert sum("FROM item_rows" in sql and "item_key IN" in sql for sql in queries) == 1
+
+
+@pytest.mark.parametrize("summary", [True, False], ids=["summary", "items"])
+def test_queued_records_census_reads_only_the_queried_collections_holds(
+        store, monkeypatch, summary):
+    """A queued query refused as busy because another collection holds candidates (design D14)."""
+    from test_collection_store_summary import COPY_CID, COPY_PATH, summary_text
+    from test_collection_store_writer import manifest_text
+
+    make(store, summary=summary, items=rows(1))
+    other = summary_text(manifest_text()).replace(CID, COPY_CID)
+    store.create_collection(COPY_PATH, other.replace("title: Work", "title: Daily"),
+                            why="create another collection", scaffold=False)
+    for i in range(4):
+        with pytest.raises(collections.CollectionError):
+            store.append_record(COPY_CID, item={"title": f"Invalid {i}", "count": "not an integer"},
+                                why="record a refused append")
+    assert store.connection.execute("SELECT COUNT(*) FROM held_candidates").fetchone() == (4,)
+
+    arguments = {"columns": ["title"], "limit": 1, "sort_by": "item_version"}
+    expected = query(store, **arguments)
+    assert [row["title"] for row in expected.rows] == ["Row 00"]
+
+    store.handle.release_cache.states.clear()
+    with monkeypatch.context() as short:
+        # Fewer than the four held candidates of the other collection.
+        short.setitem(runtime.PROFILES["records"], "max_row_visits", 3)
+        with queued_records_allowance():
+            answer = query(store, **arguments)
+    assert answer.rows == expected.rows and answer.snapshot == expected.snapshot
 
 
 def test_queued_partial_summary_stays_bounded_and_returns_only_visible_rows(store, monkeypatch):

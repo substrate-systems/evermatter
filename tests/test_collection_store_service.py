@@ -2225,13 +2225,8 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
                     call(root, "record_memory", **query)
                 assert busy.value.code == "QUERY_RELEASE_CHANGED"
                 assert not receipts
-            elif cut == "no-detached-writer":
-                # A takeover that is still pending admits no reader: the read refuses and says why, never queues.
-                with pytest.raises(CollectionStoreError) as pending:
-                    call(root, "record_memory", **query)
-                assert pending.value.code == "COLLECTION_STORE_LEASE_REQUIRED"
-                assert not receipts
             else:
+                # A takeover still pending after the read's admission unit ran also queues the read.
                 result = call(root, "record_memory", **query)
                 assert result["rows"] == expected["rows"] and result["snapshot"] == expected["snapshot"]
                 assert receipts == [True]
@@ -3588,6 +3583,32 @@ def test_pending_create_cannot_publish_over_an_arriving_file_declaration(service
     assert call(root, "record_memory", action="append", collection=DAILY, item={"title": "Recovered C row"},
                 item_key=LATER, why="recovered publication")["outcome"] == "committed"
     assert titles(root, late_id) == ["File during interruption"]
+
+
+def test_a_read_that_names_no_collection_answers_while_the_takeover_stays_pending(
+        service, monkeypatch):
+    """Inventory and the Records contract, told to send the same read again for as long as the
+    takeover of the store's writer stays pending, although the store thread serves reads
+    meanwhile."""
+    from exomem import request_budget
+
+    root, server = service.root, runtime._server(service.root)
+    described = call(root, "record_memory", action="describe")
+    inventory = [(row["collection_id"], row["committed"])
+                 for row in call(root, "record_memory", action="inspect")["collections"]]
+    ready = server.runtime.reporting_ready
+
+    def reporting_ready(token):
+        if threading.current_thread() is server.thread:
+            return True
+        # A read beside the store thread finds the takeover still pending after its unit ran.
+        return False if request_budget.store_read_checkpoint() is not None else ready(token)
+
+    monkeypatch.setattr(server.runtime, "_bootstrap", True)
+    monkeypatch.setattr(server.runtime, "reporting_ready", reporting_ready)
+    assert call(root, "record_memory", action="describe") == described
+    assert [(row["collection_id"], row["committed"])
+            for row in call(root, "record_memory", action="inspect")["collections"]] == inventory
 
 
 @pytest.mark.parametrize("action", ["append", "bulk_upsert"])
