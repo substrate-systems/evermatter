@@ -58,6 +58,23 @@ int64 keeps Helm from printing a large JSON number as 1.073741824e+09.
 {{- if eq .Values.cellData.stagingBucketName .Values.cellData.backupBucketName }}
 {{- fail "cellData.stagingBucketName must differ from cellData.backupBucketName" }}
 {{- end }}
+{{- /*
+cellctl refuses a model environment name outside its closed set when it starts, which would crash the controller
+after the release. Refuse it here instead. files/cell-model-environment-v1.json is the chart's copy of that set,
+which cellctl.manifests holds; a chart test keeps the two equal.
+*/ -}}
+{{- $modelNames := .Files.Get "files/cell-model-environment-v1.json" | required "files/cell-model-environment-v1.json is required" | fromJson }}
+{{- range $name, $_ := .Values.cellctl.modelEnvironment }}
+{{- $canonical := $name }}
+{{- range $prefix := $modelNames.aliasPrefixes }}
+{{- if hasPrefix $prefix $name }}
+{{- $canonical = printf "%s%s" $modelNames.canonicalPrefix (trimPrefix $prefix $name) }}
+{{- end }}
+{{- end }}
+{{- if not (has $canonical $modelNames.names) }}
+{{- fail (printf "cellctl.modelEnvironment may not set %s. Use one of %s, or one of them with %s in place of %s." $name (join ", " $modelNames.names) (join " or " $modelNames.aliasPrefixes) $modelNames.canonicalPrefix) }}
+{{- end }}
+{{- end }}
 {{- /* The schema fixes canonical Ed25519 PEM and permits one trailing newline. Trim before comparing identities. */ -}}
 {{- $proofKeys := .Values.cellOperations.proofPublicKeys }}
 {{- $grantKeys := .Values.cellOperations.grantPublicKeys }}

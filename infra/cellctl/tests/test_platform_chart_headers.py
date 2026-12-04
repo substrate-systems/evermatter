@@ -1649,6 +1649,46 @@ def test_closed_workloads_drop_every_clip_alias_that_cellctl_drops() -> None:
     assert variable["expression"].count("_DISABLE_CLIP'") == len(expected), variable["expression"]
 
 
+def test_the_chart_copy_of_the_model_environment_set_equals_cellctls() -> None:
+    """The failure: cellctl gains or drops a model setting and the chart's copy keeps the old set, so the chart
+    refuses a name cellctl accepts or renders one that cellctl refuses when it starts."""
+    from cellctl.manifests import MODEL_ENV_KEYS
+    from cellctl.setting_alias import ALIAS_PREFIXES, CANONICAL_PREFIX
+
+    copy = json.loads((PLATFORM_CHART / "files/cell-model-environment-v1.json").read_text(encoding="utf-8"))
+    assert set(copy["names"]) == MODEL_ENV_KEYS and len(copy["names"]) == len(MODEL_ENV_KEYS)
+    assert copy["canonicalPrefix"] == CANONICAL_PREFIX
+    assert tuple(copy["aliasPrefixes"]) == ALIAS_PREFIXES
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_chart_renders_every_model_environment_name_cellctl_accepts() -> None:
+    from cellctl.manifests import MODEL_ENV_KEYS, check_model_env
+    from cellctl.setting_alias import ALIAS_PREFIXES, CANONICAL_PREFIX
+
+    # Each setting appears once, under each accepted prefix in turn: a repeat under an alias is refused elsewhere.
+    prefixes = (CANONICAL_PREFIX, *ALIAS_PREFIXES)
+    model_env = {prefixes[index % len(prefixes)] + name.removeprefix(CANONICAL_PREFIX): "1"
+                 for index, name in enumerate(sorted(MODEL_ENV_KEYS))}
+    assert {prefix for name in model_env for prefix in prefixes if name.startswith(prefix)} == set(prefixes)
+    check_model_env(model_env)
+    documents = _helm_template("--set-json", f"cellctl.modelEnvironment={json.dumps(model_env)}")
+    assert json.loads(_cellctl_env(documents)["CELLCTL_CELL_MODEL_ENV"]) == model_env
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+@pytest.mark.parametrize("name", ["EXOMEM_UNKNOWN_SETTING", "KB_MCP_UNKNOWN_SETTING", "EXOMEM_CLOUD_CELL", "exomem_whisper_model"])
+def test_the_chart_refuses_a_model_environment_name_cellctl_would_not_start_on(name: str) -> None:
+    from cellctl.manifests import check_model_env
+
+    with pytest.raises(ValueError, match="model environment"):
+        check_model_env({name: "1"})
+    result = _helm_template_result("--set-json", f"cellctl.modelEnvironment={json.dumps({name: '1'})}")
+    assert result.returncode != 0
+    assert f"cellctl.modelEnvironment may not set {name}." in result.stderr, result.stderr
+    assert "EXOMEM_WHISPER_MODEL" in result.stderr, "the message must name the names to use"
+
+
 # The cell Job roles that closed pod templates admit whatever the values are: the controller's manifest contract.
 ALWAYS_ADMITTED_JOB_ROLES = {
     "backup", "restore", "restic-verify", "prepare", "import", "export", "export-pause", "export-pack",
