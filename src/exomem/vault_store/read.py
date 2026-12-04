@@ -1575,6 +1575,11 @@ def held_lookup(vault_root: Path, rels: Iterable[str]) -> Callable[[str], bool |
     return lookup
 
 
+def in_request(vault_root: Path) -> bool:
+    """Whether this thread reads inside a request snapshot of this vault, which binds the request's caller."""
+    return request_memo(vault_root) is not None
+
+
 def request_memo(vault_root: Path) -> dict | None:
     """The current thread's pinned store request memo, or None outside that request."""
     scope = _REQUEST.get()

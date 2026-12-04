@@ -9973,13 +9973,25 @@ def _store_inbound(
     vault_root: Path, targets: Iterable[str], visible: Callable[[str], bool] | None,
     *, governed: bool = False, omit_waiting: bool = False,
 ) -> dict[str, list[InboundLink]] | None:
-    """`store_inbound_wikilinks` at this request's snapshot, or None when the vault reads files."""
-    return _at_store_snapshot(
-        vault_root, lambda conn: store_inbound_wikilinks(
-            conn, targets, visible, governed_root=vault_root if governed else None,
-            omit_waiting=omit_waiting,
-        ),
-    )
+    """`store_inbound_wikilinks` at this request's snapshot, or None when the vault reads files.
+
+    A request snapshot binds its caller's admitted view. A write path that asks for a governed read outside
+    one (a reclassify, a revert) binds it here (`governed_reads`); where that binding does not apply (a bound
+    writer) the read keeps the legacy route, which `visible` filters.
+    """
+    from .graph_released import governed_reads
+    from .vault_store import read as store_read
+
+    with ExitStack() as scope:
+        bound = governed
+        if governed and not store_read.in_request(vault_root):
+            bound = scope.enter_context(governed_reads(vault_root))
+        return _at_store_snapshot(
+            vault_root, lambda conn: store_inbound_wikilinks(
+                conn, targets, visible, governed_root=vault_root if bound else None,
+                omit_waiting=omit_waiting,
+            ),
+        )
 
 
 def store_pages_named(vault_root: Path, stem: str) -> list[str] | None:
