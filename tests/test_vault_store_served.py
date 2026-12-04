@@ -1259,6 +1259,9 @@ def test_scoped_save_withholds_advice_built_from_stale_claim_values(stored, tmp_
         work = claimed_work(stored)
         appended = call(stored, "record_memory", action="append", collection=work, item_key=LATER,
                         item={"title": "Earlier sample"}, why="record the sample")
+        server = runtime._SERVERS[stored.resolve()]
+        with request_scope(owner_principal(surface="mcp")):
+            server.call(lambda: due_state.reconcile(stored))
         with monkeypatch.context() as interrupted:
             interrupted.setattr(due_state, "apply_record_write_delta", lambda *_args, **_kw: None)
             update = call(stored, "record_memory", action="update", collection=work, item_key=LATER,
