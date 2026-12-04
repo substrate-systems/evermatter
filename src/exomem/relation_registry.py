@@ -995,7 +995,10 @@ def relation_registry_proposal(registry: RelationRegistry) -> dict[str, Any]:
 
 def _extension_document_row(fields: Mapping[str, Any]) -> dict[str, Any]:
     """Translate the governed write's attributes to the overlay's fields."""
-    return {_STORED_BEHAVIOURS if name == "behaviours" else name: value for name, value in fields.items()}
+    return {
+        _STORED_BEHAVIOURS if name == "behaviours" else name: value
+        for name, value in fields.items()
+    }
 
 
 def merge_extension_delta(current: dict[str, Any], delta: dict[str, Any]) -> dict[str, Any]:
@@ -1693,7 +1696,10 @@ def _parse_extension_data(
 
 def _core_only_detail() -> str:
     """What to change when an extension sets a field only the shipped core pack sets."""
-    return "only the shipped core pack binds frontmatter fields; remove the field from the extension"
+    return (
+        "only the shipped core pack binds frontmatter fields; "
+        "remove the field from the extension"
+    )
 
 
 def _strings(
@@ -1834,7 +1840,8 @@ def _replacement_closure(
 
 #: Generic attributes a relation entry carries, in overlay field order.
 _MEANING_ATTRIBUTES = (
-    "family", "direction", "inverse", "origins", "source_kinds", "target_kinds", "endpoints", "behaviours",
+    "family", "direction", "inverse", "origins", "source_kinds", "target_kinds", "endpoints",
+    "behaviours",
 )
 _ATTRIBUTE_FIELDS = (*_MEANING_ATTRIBUTES, "presentation_role")
 

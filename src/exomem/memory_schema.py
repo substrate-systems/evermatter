@@ -1624,7 +1624,9 @@ def stored_heading_counts(
 
     if usage.restricted(vault_root, checkpoint=request_budget.current_checkpoint()) is not None:
         return "this caller may not count headings across the whole vault"
-    counts = lexstore.get_store(Path(vault_root)).heading_unit_counts(forms, example_limit=example_limit)
+    counts = lexstore.get_store(Path(vault_root)).heading_unit_counts(
+        forms, example_limit=example_limit
+    )
     return "the lexical store is not current" if counts is None else counts
 
 
@@ -1660,7 +1662,10 @@ def _kind_label_sentence(
     if count is None:
         return f"{head}: no stored heading spells {text!r}, so no unit changes."
     # The store keeps every heading in its spelling, so each count is an upper bound.
-    stored = f"{_count(count.headings, 'stored heading')} {text!r} on up to {_count(count.pages, 'page')}"
+    stored = (
+        f"{_count(count.headings, 'stored heading')} {text!r} "
+        f"on up to {_count(count.pages, 'page')}"
+    )
     sentence = (
         f"{head}: up to {stored} {effect}. Each count is an upper bound: a heading nested in "
         "another unit, or on a page outside the kind's scope, is no unit of its own."
