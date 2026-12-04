@@ -20,14 +20,23 @@ The cell already verifies gateway-signed Ed25519 proofs (`cloud_origin.py`), for
 ## Goals / Non-Goals
 
 **Goals**
-- A compromised `cellctl` cannot read any tenant's content or backups, cannot send cell data to a destination that it chose, and cannot impersonate a request to a cell.
+- A compromised `cellctl` cannot read, forge or destroy tenant data:
+  - **Read.** It cannot read any tenant's content or backups, and cannot send cell data to a destination that it chose.
+  - **Forge.** It cannot impersonate a request to a cell, forge an operation grant, publish an export that the cell did not produce, or restore from a source or onto a volume that nobody confirmed.
+  - **Destroy.** It cannot replace or delete an enrolled cell's namespace, claim, volume or credentials, and cannot delete a locked backup.
 - Every check holds against an attacker who has read the source code.
-- Each check sits in a component that `cellctl` cannot change: the cell image, the chart-rendered admission policy, or Substrate.
+- Each check sits in a component that `cellctl` cannot change:
+  - the cell image;
+  - the chart-rendered admission policy;
+  - the protected executor, with its database role and its journal;
+  - the cert-manager CA that issues the executor's certificates;
+  - the live-fence admission webhook, once it is built;
+  - Substrate.
 - Each attack signal reaches the operator through a path that does not pass through `cellctl`.
 
 **Non-Goals**
 - **Operator-blind cells.** The operator still holds the volume key and the escrow key. `make-cloud-cells-operator-resistant` owns operator access.
-- **Availability against `cellctl`.** A compromised controller can still stop, restart or delete cells. Backup retention against deletion is `lock-cloud-backups-against-deletion`.
+- **Availability against `cellctl`.** A compromised controller can still stop or restart any cell, and can delete a cell that has not enrolled. After enrolment only the executor replaces or deletes a cell's storage (D4, task 3.5). Backup retention against deletion is `lock-cloud-backups-against-deletion`.
 - **A compromised Substrate or gateway.** Each holds a signing key, and its compromise is stated as a limit.
 - **A malicious release that passes the required checks.** It is public and permanent.
 
@@ -37,7 +46,10 @@ The adversary has code execution inside the `cellctl` pod, with its environment,
 - the gateway's request-signing key;
 - Substrate's grant-signing key;
 - the operator's offline escrow identity;
-- write access to the chart's admission policy.
+- write access to the chart's admission policy;
+- the protected executor's HMAC secret for Substrate's restore-permission route;
+- the executor's database credential;
+- the key of the executor's cert-manager CA.
 
 | Mechanism | Stops | Does not stop |
 |---|---|---|
@@ -45,6 +57,7 @@ The adversary has code execution inside the `cellctl` pod, with its environment,
 | Pinned trust anchors (D2) | Swapping a verifying key, endpoint or escrow recipient to forge proofs or grants, or to redirect data | A chart change, which is admin-tier under `make-cloud-cells-operator-resistant` D6 |
 | Closed pod template (D3) | Running any command, hook or probe against a cell's volume or Secret; planting a CA or a DNS override | A cell subcommand that is itself exploitable |
 | Signed grants, destination checks and recipients (D4) | Exporting, importing or restoring without a Substrate grant; sending data to an address that `cellctl` chose; reading an owner export or an import upload in transit | A compromised Substrate |
+| Protected executor (D4) | Opening a restore writer, a write permission or a storage binding with `cellctl`'s authority; a restore onto a volume other than the confirmed destination | A compromised executor. It can record any volume as a cell's first binding, because `StorageBindings.bind` takes the first binding on trust. It can open fences. It can obtain signatures for confirmed restores with mount evidence that it chooses |
 | Cell-held backup keys (D5) | Decrypting any backup with what `cellctl` holds | The operator opening the escrow copy with their presence |
 | Key custodian and key watcher (D9) | Creating an object-store key with any capability; changing the backup bucket's lock settings unnoticed | A compromised custodian or node, within the cell-data account |
 | Independent attack alerts (D7) | A compromise that stays unnoticed | Root on the node suppressing events before they leave it |
@@ -173,14 +186,14 @@ Why pin the environment names? An unpinned environment could set `PYTHONPATH`, `
 - for a restore, the exact source and destination, bound to the restore attempt;
 - `iat`, `exp` and `jti`.
 
-`cellctl` relays the grant from the request row to the Job, as an argument. For exports and imports the relay is in place. Substrate writes the grant to the nullable column `operation_grant` of `exomem_cloud_exports` at creation and of `exomem_cloud_imports` when the upload completes. `cellctl`'s role can read the column and cannot write it. When the column is non-NULL, `cellctl` passes `--grant=<token>` to the export Job (including its `--verify` form) and to the `import` phase of the import Job. The token is one argument that the Job's `exec "$@"` receives as a positional, never part of the `sh -c` string. `cellctl` checks only that the token is printable ASCII within the cell's length limit, and it never logs the token. Restore grants wait for a Substrate restore request flow and the authorization decision of task 3.5.
+`cellctl` relays the grant from the request row to the Job, as an argument. For exports and imports the relay is in place. Substrate writes the grant to the nullable column `operation_grant` of `exomem_cloud_exports` at creation and of `exomem_cloud_imports` when the upload completes. `cellctl`'s role can read the column and cannot write it. When the column is non-NULL, `cellctl` passes `--grant=<token>` to the export Job (including its `--verify` form) and to the `import` phase of the import Job. The token is one argument that the Job's `exec "$@"` receives as a positional, never part of the `sh -c` string. `cellctl` checks only that the token is printable ASCII within the cell's length limit, and it never logs the token. Restore permissions do not use this relay. The executor obtains each one from Substrate for one admitted worker (Restore execution).
 
 **The cell checks before it moves data.**
 1. It verifies the grant against the pinned grant key (D2).
 2. It checks that the grant's `cell_id` equals its own.
 3. It checks that the operation and ID match the subcommand's.
 4. For export and import, it parses each presigned URL. The host must equal the pinned endpoint. The path must be the pinned bucket, then the exact object key for the operation and cell that the grant names.
-5. For restore, it checks that the actual source and destination match the grant before any write. For `--snapshot`, bind the snapshot ID and the repository generation. For `--from-clone`, bind the clone to the physical snapshot and volume that produced it. The restore check uses no presigned URL. Its repository follows the backup-store rule below.
+5. For restore, it verifies the executor's consumed permission before any write (`cloud_restore_permission.py`). It compares the kernel mount fingerprint of each directory that it opens with the signed one (`cloud_mount.open_verified_mount`). For `--snapshot`, it checks the snapshot ID. It also checks that the signed repository is the path that its pinned endpoint, bucket and cell ID give for the signed generation. For `--from-clone`, it checks that the clone is read-only and on another device than the destination. The cell does not check the destination's namespace, claim or volume UIDs or its CSI handle. Substrate binds those before it signs (Restore execution). The restore check uses no presigned URL. Its repository follows the backup-store rule below.
 
 A mismatch refuses the operation and logs a cataloged, content-free event (D7).
 
@@ -202,9 +215,17 @@ The pack supervisor feeds the existing canonical ZIP stream into the pinned `age
 
 New encrypted objects use `exports/<cell_id>/<export_id>.age` in the existing staging bucket. Keep imports under `cells/`. Give the executor mutation rights to `exports/` and limit the controller's staging mutation key to `cells/`. A separate read-only capability can serve controller observations of encrypted exports. Revoke the old bucket-wide mutation authority before enrolment and qualify these provider scopes. The executor also owns incomplete-upload cleanup, supersession, expiry and account-deletion cleanup for protected exports. Check the tenant's export prefix before deleting. [Backblaze provider capabilities](https://www.backblaze.com/docs/cloud-storage-s3-compatible-app-keys)
 
+**The readback defends against no `cellctl` attack.** Other controls stop a forged export:
+- the pack worker's authenticated size and digest;
+- the executor's check of the exact stored version;
+- the executor's sole write rights on `exports/`;
+- Substrate's binding of the version, digest and length, which the client checks.
+
+The readback is the publication check that `hosted-vault-portability` requires: an export is "published only after all manifest entries have been verified against the completed archive". It is also a reliability control. It catches a fault in the `age` helper or a library before publication: a ciphertext that is not a complete `age` stream, or a plaintext that fails the canonical verifier.
+
 Before publication, check the exact version's ciphertext length and full SHA-256 against the pack worker's authenticated receipt. The canonical reader verifies the ZIP structure, manifest, every entry and the manifest's export ID using authenticated plaintext ranges from that same ciphertext. Use the pinned `age` reader for those ranges. The pack worker obtains encrypted ranges through the protected attempt, with no general object-store credentials or public egress. Keep the existing staging bound and use a bounded cache for range reads. Reuse ordered read coverage for digest and canonical checks, and qualify extra reads against the transfer deadline. The pack process keeps the transient key out of files, credentials and receipts. If the process ends before verification, a new attempt must pack and verify again.
 
-The executor relays those reads over its private endpoint. It checks the pack Pod's bound workload identity when it opens a short-lived readback session for the attempt and exact version. The relay admits each request only from that session's pack identity and only for one bounded range of its version. The relay authenticates provider requests in HTTP headers. It checks the version, range, total length and attempt deadline before returning ciphertext. A pack Pod cannot contact the object store. The existing canonical verifier receives only decrypted ranges and checks the planned total and per-file bounds plus the expected cell, vault and export identities. It must finish within the existing transfer deadline. Qualify cache size and read amplification against that deadline using a representative archive.
+The executor relays those reads over its private endpoint, so the pack Pod needs no object-store credential. It checks the pack Pod's bound workload identity when it opens a short-lived readback session for the attempt and exact version. The relay admits each request only from that session's pack identity and only for one bounded range of its version. The relay authenticates provider requests in HTTP headers. It checks the version, range, total length and attempt deadline before returning ciphertext. A pack Pod cannot contact the object store. The existing canonical verifier receives only decrypted ranges and checks the planned total and per-file bounds plus the expected cell, vault and export identities. It must finish within the existing transfer deadline. Qualify cache size and read amplification against that deadline using a representative archive.
 
 The executor authenticates the result to the gateway. Substrate accepts only that evidence and atomically binds the current request to the exact version, digest and length. It answers link requests from this binding and does no archive read on that route. A superseded or expired attempt cannot make an archive ready or renew a link. Home and the CLI stream to a temporary output and commit the ZIP only after decryption finishes and its ciphertext digest matches. An unavailable receipt leaves the download unavailable. An export never starts a stopped cell. After the capture unmounts, a separate authorised start can proceed while verification continues.
 
@@ -258,7 +279,18 @@ A planned move starts from an operator or node-removal request in the executor's
 
 Before enabling restore enforcement for a cell, record a verified recovery point through this path. A controller-recorded legacy point needs independent repository verification and an operator's exact confirmation before it can restore a cell. An already stopped cell can enter through the operator path after a volume-loss or node-loss declaration. The operator must meet the existing custody requirements for the repository.
 
-**Restore execution.** A platform-owned executor reuses the cell's restore command and admitted volume templates. Only its identity can create an authorised restore writer. `cellctl` proposes operations and reads results. Until the attempt closes, admission protects the actual Pods, claims, volumes, snapshot lineage, and credentials from other writers and replacement. The executor and the cell check the signed storage identity against the mount of the one admitted worker Pod. For a clone, follow the mounted clone to its physical snapshot and source volume. For restic, bind the full snapshot ID and pinned endpoint, bucket, path and generation. Legacy repositories also need an independently assigned store for the exact cell. A missing assignment keeps those restores in report mode. For the destination, bind the namespace, claim and volume UIDs and CSI identity. On TopoLVM include the physical UUID. A rebuilt clone needs a new binding and execution permission.
+**Restore execution.** A platform-owned executor reuses the cell's restore command and admitted volume templates. Only its identity can create an authorised restore writer. `cellctl` proposes operations and reads results. Until the attempt closes, admission protects the actual Pods, claims, volumes, snapshot lineage, and credentials from other writers and replacement.
+
+The destination binding has three checks, each by a different component:
+- **Substrate** signs only when the fence's storage binding is current, and its namespace, claim and volume UIDs and CSI handle equal the destination that the operator confirmed.
+- **The executor** verifies that the one admitted worker Pod mounts that binding, through the node observer's evidence.
+- **The worker** checks only the kernel mount fingerprint of the directory that it opens: mount ID, device number, mount-root inode and mode (`cloud_mount.open_verified_mount`).
+
+For a clone, follow the mounted clone to its physical snapshot and source volume. For restic, bind the full snapshot ID and pinned endpoint, bucket, path and generation. Legacy repositories also need an independently assigned store for the exact cell. A missing assignment keeps those restores in report mode. For the destination, bind the namespace, claim and volume UIDs and CSI identity. On TopoLVM include the physical UUID. A rebuilt clone needs a new binding and execution permission.
+
+**What the current slice ships.** Enabling `protectedExecutor` today deploys the executor with one route, the restore permission. No production code yet opens a fence, creates a restore worker or creates a storage binding. Substrate's permission route signs only restic sources in a generation repository. The executor does not serve import registration or export routes. Enabling the executor therefore adds no containment yet.
+
+<!-- pending observer decision -->
 
 **Mounted storage evidence.** A platform-owned observer on the assigned node matches the Kubernetes Pod UID and container ID to the local runtime and its current process. The Linux observer reads the process's exact mount with `findmnt --task --mountpoint`. It rechecks the runtime identity and process start before returning evidence. The executor authenticates the assigned node over mutually authenticated transport and applies the same check to any guest observer. The response binds the executor's fresh challenge, node identity and boot, Pod UID, sandbox, container incarnation, mount identity, and storage binding. The worker's service account and `cellctl` have no access to this interface.
 
@@ -280,15 +312,32 @@ The worker compares the signed mount instance and mode to its open descriptors b
 
 The executor verifies current serving mounts before installing or renewing an import registration. A replacement serving process verifies its own runtime and mount through that exchange before signing replies, even if it reopens the same Pod key. Before it completes registration, the route reports that the recipient is pending. An accepted import recipient still follows the separate same-storage restart rules.
 
-To clear a fence, verify that the old sandbox and its writer processes have ended and that their kubelet and CSI publications have gone. Check guest mounts as well for a guest runtime. Use independent stop or provider fencing evidence for a lost node. A missing or ambiguous observation keeps the fence or the protected import waiting.
+To clear a fence, verify that the old sandbox and its writer processes have ended and that their kubelet and CSI publications have gone. Check guest mounts as well for a guest runtime. Use independent stop or provider fencing evidence for a lost node. A missing or ambiguous observation keeps the fence or the protected import waiting. When the wait outlasts the attempt's Job deadline, the executor raises a platform alert through the existing receiver. The operator owns that alert and clears the fence only through the recorded close (live fence, below).
 
 The executor serialises one writer per cell using a protected control database attempt record outside the restored etcd state. Bind and consume each write permission for one Pod UID before moving any data. Preserve admission denial of other writers and storage replacement from before drain until the executor proves that the worker and its writable mount have ended. A service restart reloads the attempt and keeps the denial. After etcd recovery, reconcile live mounts and the durable attempt record before starting a writer. If either record is unknown, the platform maintains the fence until it verifies the writer and attachment state. An expired permission prevents a new start and leaves the fence in force until unmount is proved.
 
-The executor creates the fixed worker with its mount bound but with no write permission. The command starts by authenticating to the executor over pinned TLS. It presents a short-lived projected service account token whose audience names the executor and whose bound object is the worker Pod. The executor uses TokenReview, checks the returned Pod UID and service account against the attempt, and verifies the actual mount. The worker's service account has no Kubernetes API permissions. Substrate signs after these checks. The executor asks Substrate over a route that requires an HMAC-SHA256 of the exact body under an executor secret that `cellctl` never holds, as the access-record receipts route already does. Substrate reads the admitted attempt through a narrow database function and signs only for an active, confirmed, unexpired and unconsumed manual restore that names the same writer, fence generation, Pod, account and storage binding. It takes the source and destination from the confirmed request, never from the caller. The journal, not the secret, is the authority: a leaked secret can request only a permission that the journal already admits. The executor durably consumes the grant for that Pod before returning it. A retry of the same exchange can return the same receipt but cannot authorise another Pod. The pinned command verifies the receipt and mount before any destination write. [Kubernetes bound service-account tokens](https://kubernetes.io/docs/concepts/security/service-accounts/#authenticating-service-account-credentials-in-your-own-code)
+The executor creates the fixed worker with its mount bound but with no write permission. The command starts by authenticating to the executor over pinned TLS. It presents a short-lived projected service account token whose audience names the executor and whose bound object is the worker Pod. The executor uses TokenReview, checks the returned Pod UID and service account against the attempt, and verifies the actual mount. The worker's service account has no Kubernetes API permissions. Substrate signs after these checks. The executor asks Substrate over a route that requires an HMAC-SHA256 of the exact body under an executor secret that `cellctl` never holds, as the access-record receipts route already does. Substrate reads the admitted attempt through a narrow database function and signs only for an active, confirmed, unexpired and unconsumed manual restore that names the same writer, fence generation, Pod, account and storage binding. That binding must be current, and its namespace, claim and volume UIDs and CSI handle must equal the confirmed destination. Substrate takes the source and those destination identities from the confirmed request. It takes the physical device ID and the mount fingerprint from the executor's request.
 
-Retain the static D3 checks and use a validating admission webhook for the live fence. Its protected scope covers the affected cell's Pod and parent workload writes, mount and claim changes, and storage replacement and deletion. It reads the current fenced state by indexed cell identity from the executor's protected journal. It makes no storage-provider call on admission. The namespace and ownership rules keep `cellctl` from leaving this scope. Fail closed for those mutations if the fence is unavailable. At the fleet load target, test healthy and unavailable fence reads and keep the request within the existing API admission timeout.
+The executor durably consumes the grant for that Pod before returning it. A retry of the same exchange can return the same receipt but cannot authorise another Pod. The pinned command verifies the receipt and mount before any destination write. [Kubernetes bound service-account tokens](https://kubernetes.io/docs/concepts/security/service-accounts/#authenticating-service-account-credentials-in-your-own-code)
 
-Enrol a cell under the protected policy while its old storage lifecycle work is drained. After enrolment, only the platform executor can replace or delete its namespace, claim, volume, snapshot lineage or bound credentials, whether a restore is active or idle. `cellctl` reads those objects and submits lifecycle requests. API-managed status and ordinary controller annotations remain available where they cannot change the binding. Enrolment proves that no old controller request can still commit a lifecycle change before restore grants are enabled.
+The journal bounds which writer, attempt and storage binding a request can name. Nothing but the secret protects the rest of the request. A holder of a leaked secret sets the physical device ID and the mount fingerprint freely. It can also probe journal state, because Substrate answers a request that the journal does not hold differently from one that it signs. The route is on Substrate's public origin. There is one secret, with no current-plus-next pair.
+
+**Rotating the HMAC secret.** No production path uses the route yet.
+1. Write the new secret to Substrate's and the executor's configuration together.
+2. Until both sides hold the same value, expect restore permission requests to fail as unavailable.
+3. Let each worker retry within its exchange budget.
+4. Confirm one permission request succeeds after both sides restart.
+
+Retain the static D3 checks and use a validating admission webhook for the live fence. Its protected scope covers the affected cell's Pod and parent workload writes, mount and claim changes, and storage replacement and deletion. It reads the current fenced state by indexed cell identity from the executor's protected journal. It makes no storage-provider call on admission. The namespace and ownership rules keep `cellctl` from leaving this scope. The webhook is not built yet.
+
+**Live fence failure.** When the journal or the executor is unavailable, the webhook fails closed only for writes by `cellctl`'s and the executor's own service accounts. Other identities keep the static D3 checks.
+- **What it prevents.** `cellctl` replacing a fenced cell's storage or starting a second writer while nobody can read the fence.
+- **What a wrong firing costs.** Enrolled cells that stop stay stopped, and `cellctl`'s and the executor's writes to them are refused, until the journal and the executor return. The tenants of those cells pay in downtime. The webhook slice adds an executor availability alert to the existing receiver, so the operator learns of the outage.
+- **A fence that never clears.** The operator clears it through the executor's recorded close, after the executor verifies that the writer and its writable mount are gone. The webhook slice defines that procedure (task 3.5).
+
+At the fleet load target, test healthy and unavailable fence reads and keep the request within the existing API admission timeout.
+
+Enrol a cell under the protected policy while its old storage lifecycle work is drained. After enrolment, only the platform executor can replace or delete its namespace, claim, volume, snapshot lineage or bound credentials, whether a restore is active or idle. `cellctl` reads those objects and submits lifecycle requests. API-managed status and ordinary controller annotations remain available where they cannot change the binding. Enrolment proves that no old controller request can still commit a lifecycle change before restore grants are enabled. Today `cellctl` deletes a cell's namespace (`automate-cell-storage-deletion`, "Keys first"). Task 3.5 moves enrolled-cell deletion to the executor. That changes the `automate-cell-storage-deletion` contract: for an enrolled cell, the executor removes the namespace after `cellctl` retires the content keys.
 
 Commit the new fence generation before draining. Every qualified serving and maintenance image checks the current generation before its first write or serving process starts, including writes from init. This catches a Pod admitted before the fence was committed. A previous writer must be gone and the restore worker must hold the single-Pod mount before the executor grants restore permission. Enable this fence only after the floor excludes workloads that can write without the startup check. The staged data is available to serving code after the executor verifies the result, retires the grant and proves the writer and its writable mount are gone.
 
@@ -580,10 +629,10 @@ Trust anchors. `cellctl` renders them as literal values into the import, export 
 
 Today `cellctl` renders these anchors, so a compromised `cellctl` can change them and the cell's checks report without yet protecting. Once task 4.2 pins them in the admission policy (D2), `cellctl` can change none of them.
 
-Grant claims, as `cloud_grant.py` verifies them. The token is an `EdDSA` JWT with header `typ` `JWT`.
+Grant claims, as `cloud_grant.py` verifies them for exports and imports and `cloud_restore_permission.py` verifies them for restores. The token is an `EdDSA` JWT with header `typ` `JWT`.
 - All grants carry `aud` (`exomem-cell-operation`), `iat`, `exp`, `jti`, `tenant_id`, `cell_id`, `operation` and `operation_id`.
 - Export and import grants carry `object_key`. An import grant also carries `ciphertext_bytes` and `ciphertext_sha256`.
-- A restore grant carries `pod_uid`, `fence_generation`, `process_nonce`, `source` and `destination`. `operation_id` names the restore attempt. `source.kind` selects the restic snapshot, CSI clone lineage, or exact recorded prior copy for undo. The source and destination carry the D4 mounted identity for each local volume. The executor consumes the grant's `jti` under its protected attempt before the cell writes.
+- A restore permission carries `pod_uid`, `fence_generation`, `process_nonce`, `source` and `destination`. `operation_id` names the restore attempt. `source.kind` selects a restic snapshot or a CSI clone. Substrate signs only restic sources today. An undo source for the exact recorded prior copy is a later task (3.5): neither the verifier nor Substrate's signer accepts one yet. The source and destination carry the D4 mounted identity for each local volume. The executor consumes the grant's `jti` under its protected attempt before the cell writes.
 - Task 4.3 adds a `recipient` claim to the export and import grants. That changes the exact claim set, so the cell's verifier and Substrate's signer (task 3.3) change in the same release.
 - There is no `v` or `iss` claim. For transfers, `exp - iat` is at most 72 hours. Substrate signs an import grant when it records the completed upload. The transfer grant binds one operation ID and object key, and the import grant also binds the digest. After the restore eligibility cutoff, only the separately issued undo grant may open a new writer. A restore or undo grant's lifetime cannot exceed its Job deadline. A running writer remains fenced until its mount ends.
 - The cell checks the claims with the same function as the gateway proof (`cloud_origin.signed_claims`), then checks the operation and ID. It checks the presigned URLs for a transfer. For a restore it checks the active consumed permission and mounted identities before any write.

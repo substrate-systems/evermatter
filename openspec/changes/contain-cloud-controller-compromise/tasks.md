@@ -24,6 +24,10 @@
   - Execution: prove per-Pod exclusivity and bind actual mount and unmount evidence to the worker for each supported runtime and storage class. Enrol a disposable cell under D3 and prove the fence through mount, cleanup and etcd recovery.
   - Authority: issue and consume the grant for the mounted Pod. Exercise restic and clone recovery, manual undo, failed upgrade rollback, node loss and planned moves.
   - Compatibility: prove the enforcing restore-worker image against the supported serving rollback images. Retain report mode for catalogue-prewarm cells until their serving workflow can share the fence.
+  - Undo: add the undo source for the exact recorded prior copy to the permission verifier and to Substrate's signer.
+  - Live fence: build the admission webhook (design, "Live fence failure"). Define the operator's recorded close for a fence that never clears, and the executor availability alert.
+  - Deletion: move enrolled-cell storage deletion from `cellctl` to the executor. Amend `automate-cell-storage-deletion` so that, for an enrolled cell, the executor removes the namespace after the content keys retire.
+  - Built so far, not complete: the executor serves only the restore permission route. Substrate's route signs only restic sources in a generation repository, onto the confirmed destination. The node observer answers unavailable on a TopoLVM node, so only Hetzner volumes can produce mount evidence. No production code opens a fence, creates a restore worker or creates a storage binding.
 
 ## 4. Command pin
 
