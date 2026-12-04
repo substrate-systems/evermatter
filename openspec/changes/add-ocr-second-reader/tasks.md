@@ -1,0 +1,74 @@
+# Tasks
+
+The tasks run in this order. No task reads a held-out page before task 1 records its values. Nothing is published before tasks 3 and 4 pass.
+
+## 1. Fix the entry's values before any held-out run
+
+- [ ] 1.1 Record the pinned RapidOCR version, its wheel hash from the lock file, and the SHA-256 of the wheel's detector and Japanese-capable recogniser. Fetch PaddlePaddle's official ONNX export of the Cyrillic recogniser, pinned by revision. Record its source, revision, SHA-256, licence page and the character list from its `inference.yml`. Every later task uses these bytes.
+  Outcome: (record whether each file holds the same bytes as the file that the screens ran.)
+- [ ] 1.2 Re-run the shared reader on the cost check's read-only copy, on the pictures that pass the gate at the top of the threshold grid. Use the side limit, the region floor, two threads and the classifier off. Record privately, as numbers only, for each picture:
+  - Tesseract's kept share and main script;
+  - each recogniser's confident letter count by script, kana share and length-weighted score;
+  - the read time.
+  Then a vision-model agent lane on the owner's own model subscription views each picture whose text a recogniser would replace, without the readers' output. It records each picture's main visible script privately.
+  Outcome: (record that the record and the labels exist and hold no picture text.)
+- [ ] 1.3 Apply the selection rules of design decisions 1 to 5 to the tuning pages and the record of 1.2. Set each recogniser's threshold, guard values and replaceable scripts, and the kana share and the timeout. Record the values in this file, and commit them before task 3 starts.
+  Outcome: (record the values, the commit that records them, and that no held-out page was read. Say whether a guard took its ceiling. Keep the gate rates and the replacements that the guard removes in the private record.)
+
+## 2. Build behind the off switch
+
+- [ ] 2.1 In `text_scripts`, give each declared block its ISO 15924 code, and add a letter count for each script with the Japanese grouping by kana share. Make `find_policy._letter_script` read the same table. Verify:
+  - the existing `dominant_script` and reranker gate tests pass unchanged;
+  - a test covers Japanese text, Han with one stray kana, and punctuation from the CJK blocks.
+- [ ] 2.2 Add the `ocr-second-reader` entry to `media_models.json` with the values from task 1. Build the Cyrillic artifact with `scripts/build-media-artifacts.py` into the local artifact directory, and do not publish it. Verify:
+  - `media_models.check_entry` passes;
+  - the version token changes when an entry value, the enabled scripts or the word floor changes.
+- [ ] 2.3 Add the `ocr-second-reader` extra with RapidOCR pinned. Verify that `uv lock` resolves it together with the `media` and `embeddings` extras on every supported Python version, and that the Cloud image build does not install it.
+- [ ] 2.4 Run the reader in one reader process for the life of the media child. It loads every model by explicit path, with the classifier off, the side limit and the entry's thread count. The media child bounds the reply's size and checks its shape. Verify:
+  - two gated pictures in one media child load the models once;
+  - a wheel model file whose SHA-256 differs from the entry, or another RapidOCR version, keeps the reader off and the label `tesseract`;
+  - with the Cyrillic artifact missing and the served-models release out of reach, the Cyrillic recogniser does not run and RapidOCR downloads no model.
+- [ ] 2.5 Apply the gate and the replace decision after the always-read pass. Verify with tests:
+  - a gated picture whose Japanese text passes the guard, and that Tesseract read mostly as Latin letters, is replaced when the entry lets that recogniser replace Latin, and `## Low-confidence OCR` holds Tesseract's whole text;
+  - only the recognisers whose threshold is above the kept share read;
+  - a well read picture, a picture with no word, a scene frame whose sidecar carries `parent_media`, a scanned PDF page and a picture under script routing do not start the reader process;
+  - these keep Tesseract's text: text under the guard's minimum letters, Han with kana below the share, mostly Latin output, Cyrillic output over a Japanese reading, Cyrillic output over a Latin reading when Latin is not replaceable for it, and a Tesseract reading that is mostly Devanagari or Thai.
+- [ ] 2.6 Stop a read at each limit. Use a stand-in reader process, not the model, on each platform that CI runs. Verify that each case completes the picture with Tesseract's text and the `-stopped` label, queues no new job, and that the next gated picture starts a new reader process:
+  - a reader process that runs past the timeout;
+  - a reader process that exits with an error;
+  - a malformed reply.
+- [ ] 2.7 Record the three label forms. Verify `ocr_text_available` for each form, that `OcrFacts.from_payload` reads the payload unchanged, and that the longest label fits 256 bytes.
+- [ ] 2.8 Keep the off switch. Verify that:
+  - with the setting unset, image OCR text and labels match the always-read pass alone;
+  - a Cloud cell ignores the setting;
+  - a list that names only `cyrillic` runs no Japanese-capable recogniser;
+  - an install without the extra keeps the label `tesseract`.
+- [ ] 2.9 Add the `ocr.second_reader` doctor check. Verify each result: pass, a missing extra, another RapidOCR version, a missing artifact, a model file whose SHA-256 differs, a script name that the entry does not ship, an always-read list that does not apply, and a Cloud cell.
+- [ ] 2.10 Replay the tuning pages through the product. Verify that its replace decisions and texts match the result of the selection in task 1.3.
+- [ ] 2.11 Document the extra, the setting and the reread in `docs/deployment.md`, and add a user note.
+
+## 3. Held-out check
+
+- [ ] 3.1 Run the held-out check in the design with the local artifact, its protocol fixed and recorded before the run. Judge rules 5 and 6 on each script's own arm and rule 7 on the arm with every passing script. Narrow the entry to the scripts that pass. Record the verdicts here and the run files privately.
+  Outcome: (record pass or fail for each script on each rule, the arm that judged rule 7, the short-text strata used or stated as unmeasured, and the shipped scripts. Keep the counts and differences in the private record.)
+
+## 4. Load proof
+
+- [ ] 4.1 Run the load budget in the design on a read-only copy of a real picture set, with the local artifact, the values from task 1 and the scripts that passed task 3. Record the peak resident memory after each model load and after the detector and each recogniser read a picture. Reuse the labels of task 1.2, and have the vision-model agent lane label any replaced picture that they do not cover. When rule 1, 2, 3 or 4 fails, drop the script that the design names for that rule, and run task 4 again. When rule 3 fails and the detector set the peak, stop: the reader fails as a whole. Record the verdict here. Record the numbers privately: the added time, the latency ratio interval, the peak memory by stage, the stops by cause, the Latin replacements and the gate and replace rates.
+  Outcome: (record pass or fail for rules 1 to 4 and any script that left the entry. Keep the numbers, the stage that set the memory peak and the Latin replay in the private record.)
+
+## 5. Publish the served artifact
+
+- [ ] 5.1 When Cyrillic passed tasks 3 and 4, publish the Cyrillic artifact that they measured on the served-models release, and pin its digest and asset digest. Verify that `media_models.check_entry` passes and that an empty artifact directory acquires the artifact through `media_models.ensure_media_model`. When Cyrillic did not pass, remove the artifact from the entry.
+
+The pull request merges only after tasks 3, 4 and 5 are done.
+
+## 6. Installed acceptance
+
+- [ ] 6.1 After the release, on a personal install that uses the always-read list, install the extra, set `EXOMEM_OCR_SECOND_READER=on` and restart. Confirm that `evermatter doctor` passes `ocr.second_reader` and names the shipped scripts.
+- [ ] 6.2 In a disposable vault, process at least three public pictures for each shipped script whose text the second reader replaces. For each picture, choose a word that the stored text holds and the always-read pass's kept text lacks. Verify that `search_memory` finds the picture by that word, and that its label names the second reader.
+
+## 7. Existing pictures
+
+- [ ] 7.1 When the always-read reread of `add-multilingual-ocr` has not run, combine the two rereads into one preview and one reread. Select completed pictures that are not scene frames, that hold stored OCR text, and whose label does not name the current version token or ends in `-stopped`. Read a seeded random sample of at most 300 of them read-only. Show the owner the estimated number of pictures whose stored text would change, which is also the number of prior extraction pages, with its interval. Show samples of the text before and after, and the estimated worker time.
+- [ ] 7.2 After the owner's yes, read every selected picture read-only, and reprocess in batches with the `reprocess` media operation only the pictures whose stored text would change. Verify that no unchanged picture gains a prior extraction page, and that `search_memory` finds a sample of the changed pictures by a word that the new text holds and the earlier text lacked.
