@@ -35,6 +35,7 @@ from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, 
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
+from enum import Enum, auto
 from functools import cache, cached_property, partial, wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, get_args
@@ -272,6 +273,29 @@ def lease_lock_waits(holding: Callable[[Any], Any]) -> Iterator[None]:
         yield
     finally:
         _LEASE_LOCK_HOLDING.reset(reset)
+
+
+class WriteEffect(Enum):
+    UNKNOWN = auto()
+    NO_WRITE = auto()
+    PARTIAL = auto()
+    COMPLETE = auto()
+
+
+def _write_effect(result: Any) -> WriteEffect:
+    """Classify a dispatcher terminal before projection can drop its commit or its unapplied parts."""
+    if not isinstance(result, Mapping):
+        return WriteEffect.UNKNOWN
+    if is_canonical_terminal(result) and (
+        result.get("state") == "committed" or result.get("status") == "replayed"
+    ):
+        leaf = result["leaf_result"]
+        if isinstance(leaf, Mapping) and unapplied_projection(leaf.get("unapplied")) is not None:
+            return WriteEffect.PARTIAL
+        return WriteEffect.COMPLETE
+    if result.get("mutated") is False or result.get("committed") is False:
+        return WriteEffect.NO_WRITE
+    return WriteEffect.UNKNOWN
 
 
 @dataclass(slots=True)
@@ -4471,8 +4495,8 @@ class IdempotencyStore:
         """How the claim `key` of a redeem whose process is gone stands, without running anything.
 
         "missing" when no claim exists, "open" while its owner may still run it, "applied" after a
-        success or verified commit evidence, and "unknown" for any other end. An open claim whose
-        owner is gone first takes the retry path's transition (`_abandon_if_dead`).
+        complete save, "uncommitted" after a known no-write, and "unknown" otherwise. An open claim
+        whose owner is gone first takes the retry path's transition (`_abandon_if_dead`).
         """
         if not self.path.exists():
             return "missing"
@@ -4496,12 +4520,16 @@ class IdempotencyStore:
             return "unknown"
         if disposition == "pending":
             return "open"
-        evidence = getattr(stored, "evidence", None)
-        if disposition == "completed" or (
-            disposition == "canonical_resume"
-            and getattr(evidence, "canonical_disposition", None) != "committed_failure"
-        ):
-            return "applied"
+        if disposition in {"completed", "canonical_resume"}:  # nosemgrep: ep-word-membership -- closed claim dispositions
+            if isinstance(stored, _CanonicalResume):
+                if getattr(stored.evidence, "canonical_disposition", None) == "success":
+                    return "applied"
+            else:
+                effect = _write_effect(stored)
+                if effect is WriteEffect.COMPLETE:
+                    return "applied"
+                if effect is WriteEffect.NO_WRITE:
+                    return "uncommitted"
         return "unknown"
 
     def dead_claims_with_input(
@@ -7670,6 +7698,12 @@ class LeaseManager:
                 projection["result_sha256"] = _receipt_result_sha256(result)
                 if not projection:
                     projection = {"status": "committed", "mutated": True}
+                redeeming = write_intake._REDEEM.get()  # noqa: SLF001 - the intake owns the redeem claim
+                if (redeeming is not None and redeeming.claim == key and redeeming.vault_root == root
+                        and _write_effect(result) is WriteEffect.PARTIAL):
+                    # The portable receipt omits the unapplied parts. Its signed disposition
+                    # must not let recovery mistake a partial redeem for a completed save.
+                    canonical_disposition = "committed_failure"
                 evidence = graph_sync.GraphCommitReceipt.create(
                     idempotency_key_digest=receipt_key_digest or "0" * 64,
                     command_digest=digest,
@@ -8357,20 +8391,20 @@ class LeaseManager:
             projected,
         )
         resend_commit = _RESEND_COMMIT.get()
-        if not worker_terminal and resend_commit is None:
+        redeeming = write_intake._REDEEM.get()  # noqa: SLF001 - the intake owns the redeem claim
+        if not worker_terminal and resend_commit is None and redeeming is None:
             return public
         # A legacy result and a Records replay can omit commit evidence from their public
         # projection.
-        committed = is_canonical_terminal(result) and (
-            result.get("state") == "committed" or result.get("status") == "replayed"
-        )
-        if resend_commit is not None and committed:
-            leaf = result["leaf_result"]
-            resend_commit.complete = (
-                not isinstance(leaf, Mapping) or unapplied_projection(leaf.get("unapplied")) is None
-            )
+        effect = _write_effect(result)
+        if resend_commit is not None:
+            resend_commit.complete = effect is WriteEffect.COMPLETE
+        if (redeeming is not None and key is not None and redeeming.claim == key
+                and redeeming.vault_root == receipt_vault_root):
+            redeeming.effect = effect
         if not worker_terminal:
             return public
+        committed = effect in (WriteEffect.COMPLETE, WriteEffect.PARTIAL)
         canonical_request = result.get("request_id") if committed else None
         return _WorkerTerminal(
             public, committed, result.get("advisory_result_ref") if committed else None,

@@ -398,6 +398,7 @@ def test_an_entry_whose_outcome_nobody_knows_is_not_sent_again(vault: Path) -> N
 
 _REDEEM_THEN_DIE = dedent(
     """
+    import json
     import os
     import sys
     from pathlib import Path
@@ -405,13 +406,15 @@ _REDEEM_THEN_DIE = dedent(
     from exomem import commands, graph_sync, write_intake_redeem, writer_lease
     from exomem.governance.principal import local_owner_principal, request_scope
 
-    root, cut, ref = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+    root, cut, ref, overrides = Path(sys.argv[1]), sys.argv[2], sys.argv[3], json.loads(sys.argv[4])
 
     def die(*_args, **_kwargs):
         os._exit(70)
 
     if cut == "before_claim":
         write_intake_redeem._merged_call = die
+    elif cut == "terminal_persisted":
+        writer_lease.IdempotencyStore._after_terminal_persisted = die
     elif cut == "commit_receipt_written":
         write_receipt = graph_sync.write_graph_commit_receipt
         def die_after_the_receipt(vault_root, receipt):
@@ -429,7 +432,7 @@ _REDEEM_THEN_DIE = dedent(
                   if command.name == "triage_memory")
     with request_scope(local_owner_principal(surface="mcp")):
         writer_lease.invoke_command(triage, root, ref=ref, action="redeem-save",
-                                    overrides={"note_type": None})
+                                    overrides=overrides)
     """
 )
 
@@ -462,10 +465,40 @@ def test_a_preview_override_leaves_the_original_save_available_to_redeem(vault: 
     assert len(_pages_titled(vault, before["title"])) == 1
 
 
-def _redeem_and_die(vault: Path, cut: str, ref: str) -> None:
+@pytest.mark.parametrize("crash", [False, True], ids=["live", "cached"])
+def test_an_experiment_redeem_that_needs_a_vocabulary_decision_keeps_the_input(
+    vault: Path, monkeypatch, crash: bool,
+) -> None:
+    mcp = _mcp(monkeypatch)
+    title = "Prepared neighbouring trial"
+    sent = {"title": title, "content": "# Trial\n\n## Hypothesis\n\nA bounded trial.\n",
+            "note_type": "no-such-type"}
+    with pytest.raises((OpError, ValueError)) as refused:
+        _send(_command("remember"), vault, sent)
+    ref = refused.value.kept["ref"]
+    before = write_intake.read(vault, ref)["queued_write"]["arguments"]
+    correction = {"note_type": "experiment", "domain": "wealth", "started": "2026-05-18",
+                  "duration": "one day", "status": "draft"}
+
+    if crash:
+        _redeem_and_die(vault, "terminal_persisted", ref, correction)
+        assert write_intake_sweep.sweep(vault) == 1
+    else:
+        prepared = _mcp_call(mcp, "manage_memory", _redeem(ref, correction))
+        assert prepared["mutated"] is False
+        assert prepared["vocabulary_decision"] == "required"
+        assert prepared["redeemed"] == {"ref": ref, "state": "kept"}
+
+    kept = write_intake.read(vault, ref)["queued_write"]
+    assert kept["state"] == "kept" and kept["arguments"] == before
+    assert not _pages_titled(vault, title)
+
+
+def _redeem_and_die(vault: Path, cut: str, ref: str, overrides: dict | None = None) -> None:
     """Redeem `ref` in its own process, which exits at `cut` without answering."""
     stopped = subprocess.run(
-        [sys.executable, "-c", _REDEEM_THEN_DIE, str(vault), cut, ref],
+        [sys.executable, "-c", _REDEEM_THEN_DIE, str(vault), cut, ref,
+         json.dumps({"note_type": None} if overrides is None else overrides)],
         capture_output=True, text=True, check=False, timeout=120,
         env={**os.environ, "PYTHONPATH": str(Path.cwd() / "src")},
     )

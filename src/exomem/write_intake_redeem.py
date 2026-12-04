@@ -17,10 +17,13 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from threading import get_ident
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import write_intake_pins
 from .cli_ops import OpError
+
+if TYPE_CHECKING:
+    from .writer_lease import WriteEffect
 
 #: The `triage_memory` action that redeems a kept save; the door renders it as `review.redeem_save`.
 ACTION = "redeem-save"
@@ -48,6 +51,7 @@ class Running:
     caller_thread: int
     phase: str = CLAIMED
     detached: bool = False
+    effect: WriteEffect | None = None
 
 
 def merge(stored: Any, overrides: Any) -> Any:
@@ -203,10 +207,22 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         write_intake._REDEEM.reset(token)  # noqa: SLF001
         if not same_row and not running.detached:
             _release(vault_root, intake_id, running.claim, taken.state)
-    if not same_row:
+    if not same_row or running.effect is writer_lease.WriteEffect.NO_WRITE:
+        if same_row:
+            _release(vault_root, intake_id, claim, taken.state)
         if isinstance(result, Mapping):
             return {**result, "redeemed": {"ref": ref, "state": taken.state}}
         return result
+    if running.effect is writer_lease.WriteEffect.PARTIAL:
+        incomplete = write_intake._incomplete_save(leaf, result)  # noqa: SLF001 - share the intake's partial receipt
+        if incomplete is not None:
+            _end(vault_root, intake_id, claim, (write_intake.FAILED, write_intake.INCOMPLETE_SAVE, incomplete, None))
+            return {**result, "redeemed": {"ref": ref, "state": write_intake.FAILED},
+                    **({"saved_before": taken.saved} if taken.saved else {})}
+    if running.effect is not writer_lease.WriteEffect.COMPLETE:
+        unknown = write_intake._unproved_replay_effect("redeemed save")  # noqa: SLF001 - the same receipt refusal
+        _end(vault_root, intake_id, claim, _unknown(unknown))
+        raise unknown
     if isinstance(result, Mapping):
         result = {
             **result,
@@ -632,7 +648,7 @@ def sweep_dead(vault_root: Path, manager: Any, limit: int) -> int:
             continue  # its claim's owner may still run: the next pass reads it again
         if (state := _other_target_state(phase)) is not None:
             _release(vault_root, intake_id, claim, state)
-        elif stands == "missing" and phase == BEFORE_CLAIM:
+        elif stands == "uncommitted" or (stands == "missing" and phase == BEFORE_CLAIM):
             _release(vault_root, intake_id, claim)
         elif stands == "applied":
             outcome = {"swept": True, "committed": True}

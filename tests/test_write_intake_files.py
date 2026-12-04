@@ -28,6 +28,7 @@ from test_write_no_loss import _command, _mcp, _mcp_call
 from exomem import (
     agent_refusal,
     cli_ops,
+    client_artifacts,
     evidence_reuse,
     held_uploads,
     local_ingress,
@@ -271,6 +272,43 @@ def test_a_plain_retry_of_a_refused_file_save_lands_and_closes_its_kept_row(
     assert saved["files"][0]["state"] == "stored"
     assert _kept_row(vault, ref)["state"] == "applied"
     assert _pinned_files(vault) == []
+
+
+@pytest.mark.usefixtures("ready_intake")
+def test_a_partial_redeem_keeps_the_original_input_and_pins(vault: Path, managers, monkeypatch) -> None:
+    _writer, holder = managers
+    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    with _local_session("session-a"):
+        files = [
+            held_uploads.hold(vault, io.BytesIO(_PHOTO + bytes([index])), lane="evidence",
+                              filename=f"card-{index}.png", content_type="image/png",
+                              max_bytes=1024 * 1024)["file"]
+            for index in range(2)
+        ]
+        sent = {"scope": "Clinic", "category": "Appointments", "files": files}
+        with _Hold(holder, vault), pytest.raises(OpError) as busy:
+            _send(_command("preserve_artifacts"), vault, sent, principal=_OWNER)
+    ref = busy.value.kept["ref"]
+    before = _kept_row(vault, ref)
+    pinned = _pinned_files(vault)
+    assert len(pinned) == 2
+    reuse = evidence_reuse.reuse
+
+    def refuse_second_file(*args, **kwargs):
+        if kwargs["filename"] == "card-1.png":
+            raise client_artifacts.SafeFetchError("INVALID_FILE", "the second file was refused")
+        return reuse(*args, **kwargs)
+
+    monkeypatch.setattr(evidence_reuse, "reuse", refuse_second_file)
+    result = _send(_command("triage_memory"), vault, {"ref": ref, "action": "redeem-save"}, principal=_OWNER)
+
+    assert result["unapplied"] == {"count": 1, "positions": [1]}
+    assert result["redeemed"] == {"ref": ref, "state": "failed"}
+    after = _kept_row(vault, ref)
+    assert after["state"] == "failed"
+    assert after["arguments"] == before["arguments"] and _pinned_files(vault) == pinned
+    stored = result["files"][0]["stored_path"]
+    assert (vault / stored).read_bytes() == _PHOTO + b"\x00"
 
 
 @pytest.mark.usefixtures("ready_intake")

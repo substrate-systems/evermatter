@@ -1584,7 +1584,7 @@ def _progress(row: sqlite3.Row) -> dict[str, Any] | None:
     return progress if isinstance(progress, dict) else None
 
 
-def _unproved_replay_effect() -> OpError:
+def _unproved_replay_effect(save: str = "queued save") -> OpError:
     from . import write_intake_kept
 
     help_text = (
@@ -1592,7 +1592,7 @@ def _unproved_replay_effect() -> OpError:
         if write_intake_kept.person_parts_on() else write_intake_kept.cloud_unknown_help(listed=False)
     )
     return OpError(
-        write_intake_access.UNKNOWN_EFFECT, "the service could not prove the queued save's commit outcome",
+        write_intake_access.UNKNOWN_EFFECT, f"the service could not prove the {save}'s commit outcome",
         help_text,
         details={"status": "uncertain", "committed": None},
     )
@@ -1727,7 +1727,9 @@ def _apply_in_context(
         if not _with_store_retry(lambda: _requeue_source_rest(vault_root, claim, progress, head_wait=head_wait)):
             cause = outcome[1]["files"][busy[0]].get("code") or "MUTATION_BUSY"
             _with_store_retry(lambda: _give_up_source_rest(vault_root, claim, outcome[1], busy, cause))
-    elif outcome[0] == APPLIED and (incomplete := _incomplete_save(claim, outcome[1])) is not None:
+    elif outcome[0] == APPLIED and (incomplete := _incomplete_save(
+        claim.arguments, outcome[1], attached_source=claim.inputs is not None,
+    )) is not None:
         _with_store_retry(lambda: _finish_failed(vault_root, claim, INCOMPLETE_SAVE, incomplete, effect_proved=True))
     elif outcome[0] == APPLIED:
         _with_store_retry(lambda: _finish_applied(vault_root, claim, outcome[1]))
@@ -1821,7 +1823,9 @@ def _requeue_source_rest(
     return True
 
 
-def _incomplete_save(claim: _Claim, result: Any) -> dict[str, Any] | None:
+def _incomplete_save(
+    arguments: Mapping[str, Any], result: Any, *, attached_source: bool = False,
+) -> dict[str, Any] | None:
     """The failure of an applied save whose reply names rows or files it did not apply, else None.
 
     Such a save fails with its arguments kept; settling it `applied` would drop the content it did not save.
@@ -1832,16 +1836,16 @@ def _incomplete_save(claim: _Claim, result: Any) -> dict[str, Any] | None:
     unapplied = unapplied_projection(result.get("unapplied")) if isinstance(result, Mapping) else None
     if unapplied is None:
         return None
-    outcome = _bounded_outcome(result, attached_source=claim.inputs is not None)
+    outcome = _bounded_outcome(result, attached_source=attached_source)
     lost = unapplied["count"]
     if (files := _stored_files(result)) is not None:
         stored, total = files
-        kept = " Dismiss this receipt to free the copies it keeps." if claim.inputs is not None else ""
+        kept = " Dismiss this receipt to free the copies it keeps." if attached_source else ""
         return {**outcome, "code": INCOMPLETE_SAVE,
                 "message": f"the service stored {stored} of {total} files; {lost} failed",
                 "remediation": f"Fix what each failed file's refusal names and send only those files again.{kept}",
                 "committed": stored > 0, "unapplied": unapplied}
-    rows = claim.arguments.get("rows")
+    rows = arguments.get("rows")
     total = len(rows) if isinstance(rows, list) else lost
     left_out = f"{lost} of {total} rows {'was' if lost == 1 else 'were'} not saved"
     if result.get("committed") is True:
