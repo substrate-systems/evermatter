@@ -23,7 +23,7 @@ from . import (
     vault,
 )
 from .cli_ops import OpError
-from .governance import egress
+from .governance import egress, trusted_views
 from .unit_edges import StoredPlan
 from .vault_store import mode, read, relationships, unit_anchors
 from .vault_store.write import Expect
@@ -167,7 +167,7 @@ def _slice_rows(
         "SELECT wanted.key, substr(CAST(substr("
         "replace(replace(CAST(p.body AS TEXT), char(13)||char(10), char(10)), char(13), char(10)),"
         "json_extract(wanted.value, '$[1]') + 1, json_extract(wanted.value, '$[2]')) AS BLOB), 1, ?) "
-        "FROM json_each(?) AS wanted CROSS JOIN store_pages AS p "
+        f"FROM json_each(?) AS wanted CROSS JOIN {trusted_views.source(tx, 'store_pages')} AS p "  # noqa: S608
         "ON p.path = json_extract(wanted.value, '$[0]') "
         "AND p.sha256 = json_extract(wanted.value, '$[3]')",
         (EXPANSION_BYTES + 1, json.dumps(list(ranges.values()))),

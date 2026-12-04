@@ -22,6 +22,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Literal
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from . import cloud_cell, cloud_containment, cloud_origin
@@ -29,13 +30,18 @@ from . import cloud_cell, cloud_containment, cloud_origin
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 GRANT_AUDIENCE = "exomem-cell-operation"
 GRANT_PUBLIC_KEY_ENV = "EXOMEM_CLOUD_GRANT_PUBLIC_KEY"
+GRANT_NEXT_PUBLIC_KEY_ENV = "EXOMEM_CLOUD_GRANT_NEXT_PUBLIC_KEY"
 GRANT_KEY_INVALID = "CLOUD_GRANT_KEY_INVALID"
 OBJECT_STORE_ENDPOINT_ENV = "EXOMEM_CLOUD_OBJECT_STORE_ENDPOINT"
 OBJECT_STORE_BUCKET_ENV = "EXOMEM_CLOUD_OBJECT_STORE_BUCKET"
+BACKUP_ENDPOINT_ENV = "EXOMEM_CLOUD_BACKUP_ENDPOINT"
+BACKUP_BUCKET_ENV = "EXOMEM_CLOUD_BACKUP_BUCKET"
 # A grant is signed before its Job runs. A replay still names one operation ID, one key and, for an import, one
 # digest, and an import is idempotent per import ID, so a long window adds no new capability.
 GRANT_MAX_LIFETIME = 72 * 3600
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+# RFC 7515 compact serialization for a signed JWT: three unpadded base64url segments.
+_COMPACT_GRANT = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 _DEFAULT_PORT = {"https": 443, "http": 80}  # nosemgrep: ep-word-set -- the URL schemes' default ports.
 # The query names that cellctl's S3 clients put in a presigned URL (checked with botocore 1.43.111), in the
 # case botocore emits: the SigV4 presign names, the multipart names of an upload part, and the version and
@@ -190,15 +196,17 @@ def _canonical_sha256(value: object) -> bool:
 
 
 def _grant_reason(
-    token: str, *, key_pem: str, cell_id: str, operation: Operation, operation_id: str,
+    token: str, *, key_pem: str, cell_id: str, operation: Operation, operation_id: str, next_key_pem: str = "",
 ) -> tuple[dict | None, Reason | None]:
     """The grant's claims, or the reason they cannot be used for this operation."""
     try:
-        key = cloud_origin.load_public_key(key_pem, GRANT_PUBLIC_KEY_ENV, GRANT_KEY_INVALID)
+        keys = [cloud_origin.load_public_key(key_pem, GRANT_PUBLIC_KEY_ENV, GRANT_KEY_INVALID)]
+        if next_key_pem:
+            keys.append(cloud_origin.load_public_key(next_key_pem, GRANT_NEXT_PUBLIC_KEY_ENV, GRANT_KEY_INVALID))
     except cloud_cell.CloudConfigError:
         return None, Reason.GRANT_UNCONFIGURED
     claims = cloud_origin.signed_claims(
-        token, key=key, cell_id=cell_id, audience=GRANT_AUDIENCE,
+        token, keys=keys, cell_id=cell_id, audience=GRANT_AUDIENCE,
         fields=_COMMON_CLAIMS | _PAYLOAD_CLAIMS[operation], lifetime=GRANT_MAX_LIFETIME,
     )
     if (claims is None or not _key_is_own(claims["object_key"], cell_id)
@@ -233,7 +241,9 @@ def reasons_for(
         reasons[Reason.GRANT_MISSING] = None
     if key_pem and grant:
         claims, problem = _grant_reason(
-            grant, key_pem=key_pem, cell_id=cell_id, operation=operation, operation_id=operation_id)
+            grant, key_pem=key_pem, cell_id=cell_id, operation=operation, operation_id=operation_id,
+            next_key_pem=values.get(GRANT_NEXT_PUBLIC_KEY_ENV, "").strip(),
+        )
         if problem is not None:
             reasons[problem] = None
         elif any(claims[name] != value for name, value in (bound or {}).items()):
@@ -276,3 +286,64 @@ def authorize_operation(
                                operation_id=operation_id, cell_id=cell_id, reason=reason)
     if reasons and enforce:
         raise OperationRefused(reasons[0])
+
+
+def valid_token_shape(token: str) -> bool:
+    """Check compact JWT syntax without interpreting or verifying any segment."""
+    return len(token) <= cloud_origin.MAX_TOKEN_CHARS and _COMPACT_GRANT.fullmatch(token) is not None
+
+
+def _repository_reason(env: Mapping[str, str], cell_id: str) -> Reason:
+    if not isinstance(cell_id, str) or not re.fullmatch(cloud_cell.CELL_ID_PATTERN, cell_id):
+        return Reason.DESTINATION_UNCONFIGURED
+    endpoint, bucket = env.get(BACKUP_ENDPOINT_ENV, ""), env.get(BACKUP_BUCKET_ENV, "")
+    destination = Destination.parse(endpoint, bucket)
+    if destination is None:
+        return Reason.DESTINATION_UNCONFIGURED
+    repository = env.get("RESTIC_REPOSITORY", "")
+    if any(ord(char) <= 0x20 or ord(char) >= 0x7F or char == "\\" for char in repository):
+        return Reason.URL_MALFORMED
+    if not repository.startswith("s3:"):
+        return Reason.URL_SCHEME
+    try:
+        parts = urlsplit(repository.removeprefix("s3:"))
+        port = parts.port
+    except ValueError:
+        return Reason.URL_MALFORMED
+    if "#" in repository:
+        return Reason.URL_MALFORMED
+    if "?" in repository:
+        return Reason.URL_QUERY
+    if parts.scheme != destination.scheme:
+        return Reason.URL_SCHEME
+    if "@" in parts.netloc:
+        return Reason.URL_USERINFO
+    if (parts.hostname != destination.host
+            or (_DEFAULT_PORT[parts.scheme] if port is None else port) != destination.port):
+        return Reason.URL_HOST
+    if parts.path != f"/{bucket}/{_own_prefix(cell_id).removesuffix('/')}":
+        return Reason.URL_PATH
+    return Reason.NONE
+
+
+def check_repository(
+    *, operation: Literal["backup", "restore"], cell_id: str, operation_id: str | None = None,
+    env: Mapping[str, str] | None = None, enforce: bool = False,
+) -> None:
+    """Report where restic would send data. The per-cell derivation in D4 replaces this report-only check."""
+    try:
+        reason = _repository_reason(os.environ if env is None else env, cell_id)
+    except Exception:  # noqa: BLE001 -- report mode must leave the backup or restore running.
+        reason = Reason.CHECK_FAILED
+    verdict = (cloud_containment.Verdict.PASS if reason is Reason.NONE
+               else cloud_containment.refusal_verdict(enforce))
+    try:
+        cloud_containment.log_to_stderr()
+        cloud_containment.emit(cloud_containment.OPERATION_EVENT, verdict, operation=operation,
+                               operation_id=operation_id if operation == "restore" else None,
+                               cell_id=cell_id, reason=reason)
+    except Exception:  # noqa: BLE001 -- a report that cannot be logged must also leave the Job running.
+        if enforce:
+            raise
+    if enforce and reason is not Reason.NONE:
+        raise OperationRefused(reason)

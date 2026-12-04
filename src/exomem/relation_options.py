@@ -6,20 +6,23 @@ when it is active, is not the generic relation, the caller's scope allows it, an
 pages fit its endpoints where it has any. A relation with no endpoints of its own or
 from its parent joins any two pages, so it is admissible for every pair.
 
-Admissible relations rank by four keys, so the same edge always gets the same menu:
+Admissible relations use this order:
 
-1. a relation whose own endpoints name both pages by type comes first, then one whose
+1. all specific relations come before fallback relations;
+2. a relation whose own endpoints name both pages by type comes first, then one whose
    endpoints admit them through `entity:*` or that inherits its parent's, then one with none;
-2. a relation the vault already authors between pages of the same note types comes first,
+3. a relation tied to the subject page's domains or their ancestors comes first
+   (`vocabulary_topics.PageTieSelection.keys`); a tie never removes a relation from the menu;
+4. a relation the vault already authors between pages of the same note types comes first,
    most used first (`pair_usage`; a surface without a corpus passes no usage);
-3. an extension (the vault's own vocabulary) comes before a core relation;
-4. the registry's own order.
+5. an extension (the vault's own vocabulary) comes before a core relation;
+6. the registry's own order.
 """
 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from typing import Any
 
 from . import relation_endpoints, relation_registry
@@ -42,6 +45,7 @@ def ranked_options(
     *,
     accepts: Callable[[str], bool] | None = None,
     usage: Mapping[str, int] | None = None,
+    tied: Collection[str] = frozenset(),
     limit: int = MAX_OPTIONS,
 ) -> list[dict[str, Any]]:
     """Up to `limit` admissible relations, best first.
@@ -50,6 +54,7 @@ def ranked_options(
     use it) never fits a declared endpoint, so a relation with endpoints is left out.
     `accepts` lets a caller drop a relation its scope does not allow for the page; `usage`
     counts, by key, how often the vault authors each relation between pages like these.
+    `tied` holds the keys tied to the subject page's domains (`vocabulary_topics.PageTieSelection.keys`).
     An option carries `write` when the page must spell the relation another way, because a
     saved alias of the vault takes the bare key.
     """
@@ -60,6 +65,7 @@ def ranked_options(
             # meets the named relations first and finds it only on the full list.
             registry.has(definition.key, "fallback"),
             tier,
+            definition.key not in tied,
             -usage.get(definition.key, 0),
             rank,
             order,
@@ -81,17 +87,24 @@ def ranked_options(
     return options
 
 
-def plain_link_allowed(
+def plain_link_allowed(subject: object | None, target: object | None) -> bool:
+    """Whether the plain link is an answer for an edge between these two pages.
+
+    A plain link says two pages are connected and not how, so no pair of pages the caller can
+    resolve takes one: the writer names a relation, proposes one, or keeps the link in prose.
+    A side that is None (absent, or withheld, which the writer cannot tell apart) keeps it, so a
+    forward reference to a page that does not exist yet still commits and a withheld page is
+    never told apart from an absent one.
+    """
+    return subject is None or target is None
+
+
+def between_entities(
     subject: relation_endpoints.PageKind | None,
     target: relation_endpoints.PageKind | None,
 ) -> bool:
-    """Whether the plain link is an answer for an edge between these two pages.
-
-    Between two entities a relation says how they relate, so the plain link is never the answer
-    there: the writer names a relation, proposes one, or leaves the edge out. Any other pair, and
-    an end whose kind is unknown, keeps it as the last resort.
-    """
-    return not (
+    """Whether both pages are entities, where the refusal names how they relate and offers no prose link."""
+    return (
         subject is not None
         and target is not None
         and subject.role == relation_endpoints.ENTITY_ROLE

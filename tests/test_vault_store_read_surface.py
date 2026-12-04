@@ -56,6 +56,7 @@ from exomem.collection_store import import_modes
 from exomem.collection_store.connection import CollectionStoreError
 from exomem.governance import egress, operations
 from exomem.governance.principal import request_scope
+from exomem.governance.transaction import GovernanceError
 from exomem.vault_store import mode, ownership, read
 from exomem.writer_lease import invoke_command
 
@@ -474,8 +475,8 @@ def answer(command, root, arguments, source_schema, *, store=False):
     injected = (root, source_schema) if command.needs_schema else (root,)
     try:
         value = invoke_command(command, *injected, **arguments)
-    # A store refusal carries a stable code, as a protocol error does.
-    except (ValueError, OpError, CollectionStoreError) as error:
+    # A store refusal carries a stable code, as a protocol error and a governance refusal do.
+    except (ValueError, OpError, CollectionStoreError, GovernanceError) as error:
         return {"refusal": type(error).__name__, "reason": str(error)}
     except Exception as error:
         if not store:
@@ -635,6 +636,11 @@ def prepare_sample(root, monkeypatch, request, sample):
     return command, arguments, source_schema
 
 
+#: The violation of a read that reads a protected table of the store outside a governed or trusted view (D9,
+#: `store_guard`).
+PROTECTED_READ = "protected read outside a governed or trusted view"
+
+
 #: Each registered read that still breaks the store-mode read contract, why, and the only violations
 #: it may show. Its marker is strict, so a fix that makes the read pass fails here until its entry
 #: goes, and any other violation fails it as a regression.
@@ -699,6 +705,26 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
                 with scope():
                     before[caller] = comparable(answer(command, vault, arguments, source_schema), inbound_links=links)
     expected = copy.deepcopy(before)
+    # These store-mode refusals are named in the governance-kernel delta. The owner and every other response
+    # still use the file-mode baseline, and all samples must pass the same store access checks.
+    if sample in ("govern_memory:explain", "govern_memory:simulate"):
+        expected["external"] = {"refusal": "GovernanceError", "reason": "INVALID_INSPECTION_PATH: path must be canonical"}
+    elif sample in ("maintain_memory:fix", "maintain_memory:backfill-ids"):
+        expected["external"] = {"available": False, "reason": "audience_restricted"}
+    elif sample == "adopt_vault:scan-only":
+        expected["external"]["semantic_census"] = {"available": False, "reason": "audience_restricted"}
+    if sample in ("overview", "adopt_vault:scan-only"):
+        external = expected["external"]
+        structure = external if sample == "overview" else external["overview"]
+        # This fixture fits in the whole file-mode tree. Its displayed rows give
+        # the folders with admitted files, without counting empty directories.
+        assert all(row["children_omitted"] == 0 for row in structure["tree"])
+        shown = [row for row in structure["tree"] if row["files_recursive"]]
+        structure["skipped"]["dirs"] = []
+        structure["totals"]["dirs"] = sum(bool(row["path"]) for row in shown)
+        structure["totals"]["max_depth_seen"] = max((row["depth"] for row in shown), default=0)
+        if sample == "adopt_vault:scan-only":
+            external["summary"]["totals"] = copy.deepcopy(structure["totals"])
     if sample == "observe_memory:supersede":
         # The store preview binds a stored relationship to its transition token.
         for caller, scope in callers.items():
@@ -780,6 +806,8 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
                 violations.append("file-mode machinery")
             if events["checkpoints"]:
                 violations.append("file-mode graph checkpoint read")
+            if events["protected_reads"]:
+                violations.append(PROTECTED_READ)
             observations.append({
                 "caller": caller, "damage": damage, "violations": violations,
                 "events": events, "file_answer": before[caller], "expected_answer": expected[caller],

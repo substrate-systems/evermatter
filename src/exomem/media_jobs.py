@@ -275,6 +275,37 @@ def _validated_scene_frames(payload: dict[str, object]) -> dict[str, object] | N
     return {"frames": clean_frames, "clip_samples": clean_samples}
 
 
+_CAPTURE_DETAILS = "capture_details"
+
+
+def _json_digest(value: object) -> str:
+    return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
+
+
+def extraction_capture_fields(capture: CaptureFacts) -> dict[str, object]:
+    """Keep the original capture payload readable by the previous publisher."""
+    legacy = capture.as_legacy_payload()
+    full = capture.as_payload()
+    fields: dict[str, object] = {"capture": legacy}
+    if full != legacy:
+        fields[_CAPTURE_DETAILS] = {"fields": full, "sha256": _json_digest(full)}
+    return fields
+
+
+def extraction_capture(payload: dict[str, object]) -> CaptureFacts | None:
+    """Read capture facts from a validated extraction result."""
+    details = payload.get(_CAPTURE_DETAILS)
+    capture = details["fields"] if isinstance(details, dict) else payload.get("capture")
+    return CaptureFacts.from_payload(capture) if capture is not None else None
+
+
+def _result_payload_digest(payload: dict[str, object], *, encoded: str | None = None) -> str:
+    if _CAPTURE_DETAILS in payload:
+        # Older publishers discard unknown keys before checking the digest. The extension has its own digest.
+        return _json_digest({key: value for key, value in payload.items() if key != _CAPTURE_DETAILS})
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest() if encoded is not None else _json_digest(payload)
+
+
 def _validated_result_payload(kind: str, payload: object) -> dict[str, object] | None:
     if not isinstance(payload, dict):
         return None
@@ -302,9 +333,23 @@ def _validated_result_payload(kind: str, payload: object) -> dict[str, object] |
         capture = payload.get("capture")
         if capture is not None:
             try:
-                result["capture"] = CaptureFacts.from_payload(capture).as_payload()
+                facts = CaptureFacts.from_payload(capture)
             except ValueError:
                 return None
+            if facts.as_legacy_payload() != capture:
+                return None
+            result["capture"] = facts.as_payload()
+        details = payload.get(_CAPTURE_DETAILS)
+        if details is not None:
+            if not isinstance(details, dict):
+                return None
+            try:
+                projections = extraction_capture_fields(CaptureFacts.from_payload(details.get("fields")))
+            except ValueError:
+                return None
+            if projections.get(_CAPTURE_DETAILS) != details or projections["capture"] != result.get("capture"):
+                return None
+            result[_CAPTURE_DETAILS] = details
         replaces = payload.get("replaces")
         if replaces is not None:
             if not _is_sha256(replaces):
@@ -1968,7 +2013,7 @@ class MediaJobStore:
         identity_json = _canonical_json(identity)
         if len(payload_json.encode("utf-8")) > _MAX_RESULT_PAYLOAD_BYTES:
             return False
-        digest = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
+        digest = _result_payload_digest(validated, encoded=payload_json)
         now = time.time()
         conn = self._connect()
         try:
@@ -3447,8 +3492,7 @@ class MediaJobStore:
                 payload is None
                 or identity is None
                 or not _is_sha256(payload_hash)
-                or hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
-                != payload_hash
+                or _result_payload_digest(payload) != payload_hash
             ):
                 return None
             sidecar_before_evidence_version = row["sidecar_before_evidence_version"]

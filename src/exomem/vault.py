@@ -246,12 +246,14 @@ def governed_frontmatter_reason(
     page_type: Any,
     *,
     page: tuple[Path, str, Mapping[str, Any]] | None = None,
+    kept: Any = None,
 ) -> str | None:
     """A refusal reason if `field` breaks a governed enum contract, else None.
 
     `page` is the vault root, vault-relative path and frontmatter of the page written. The
     verdict registry of that page's instance checks an `outcome`, so a verdict the instance
-    added is accepted; without `page` only the shipped verdicts are.
+    added is accepted; without `page` only the shipped verdicts are. `kept` is the `outcome`
+    the page already stores: a deprecated verdict in it stays, but a write cannot add one.
 
     This lives beside `excluded_frontmatter_reason` deliberately. `confidence`
     is refused by that function at every governed write boundary, and
@@ -277,13 +279,20 @@ def governed_frontmatter_reason(
             "conclusion turned out with a semantic unit's `verdict:` metadata "
             "instead."
         )
-    keys = (
+    registry = (
         semantic_language_registry.load_for_page(*page)
         if page is not None
         else semantic_language_registry.core_registry()
-    ).label_keys(semantic_labels.VERDICTS)
+    )
+    keys = registry.label_keys(semantic_labels.VERDICTS)
+    outcome = canonical_outcome(value) if isinstance(value, str) else None
+    retained = (
+        isinstance(kept, str)
+        and canonical_outcome(kept) == outcome
+        and registry.resolve_label(semantic_labels.VERDICTS, outcome) == outcome
+    )
     # An outcome takes a key only; a unit verdict also takes a label.
-    if not isinstance(value, str) or canonical_outcome(value) not in keys:
+    if outcome is None or (outcome not in keys and not retained):
         return (
             f"`outcome:` must be exactly one of {', '.join(keys)}. "
             f"{semantic_units.NO_CONFIDENCE_RULE}"
@@ -498,23 +507,39 @@ _BYTE_ORDER_MARK = b"\xef\xbb\xbf"
 _FM_CLOSE_BYTES = re.compile(_FM_CLOSE.encode("utf-8"))
 # The grammar above allows one byte-order mark, so a fence behind several never matches it.
 # Such a page opens a fence all the same: its metadata is ambiguous, never proof of none.
-_FM_FENCE_OPENING = re.compile(r"^\ufeff*---\r?\n")
-_FM_FENCE_OPENING_BYTES = re.compile(rb"^(?:\xef\xbb\xbf)*---\r?\n")
+_FM_FENCE_PREFIX = re.compile(r"^\ufeff*---")
+_FM_FENCE_PREFIX_BYTES = re.compile(rb"^(?:\xef\xbb\xbf)*---")
 _REPEATED_MARKS_MESSAGE = (
     "frontmatter fence sits behind more than one byte-order mark: "
     "remove the extra byte-order marks before the opening fence"
 )
 
 
-def opens_frontmatter_fence(data: str | bytes) -> bool:
+def opens_frontmatter_fence(data: str | bytes, *, custody: bool = False) -> bool:
     """Whether a page opens a frontmatter fence behind any run of byte-order marks.
 
     A caller asks it only after the grammar (`_FM_PATTERN`, `_FM_OPEN_BYTES`) refused the page: then a
-    fence that is still there means unreadable metadata (an unclosed block, or marks beyond the one
-    the grammar skips), which no caller may take as a page without metadata.
+    fence that is still there means unreadable metadata. Custody readers also recognise a fence with a
+    lone carriage return so an unsupported line ending cannot make them miss possible metadata.
     """
-    pattern = _FM_FENCE_OPENING_BYTES if isinstance(data, bytes) else _FM_FENCE_OPENING
-    return pattern.match(data) is not None
+    if isinstance(data, bytes):
+        prefix = _FM_FENCE_PREFIX_BYTES.match(data)
+        return prefix is not None and data.startswith((b"\n", b"\r" if custody else b"\r\n"), prefix.end())
+    prefix = _FM_FENCE_PREFIX.match(data)
+    return prefix is not None and data.startswith(("\n", "\r" if custody else "\r\n"), prefix.end())
+
+
+def _unreadable_custody_frontmatter(data: str | bytes) -> FrontmatterError:
+    mark = _BYTE_ORDER_MARK if isinstance(data, bytes) else "\ufeff"
+    if data.startswith(mark * 2):
+        reason = _REPEATED_MARKS_MESSAGE
+    elif not opens_frontmatter_fence(data):
+        reason = "frontmatter opening fence must use LF or CRLF line endings"
+    else:
+        reason = "frontmatter block is not terminated"
+    return FrontmatterError("INVALID_FRONTMATTER", reason)
+
+
 _LOCK_NAMESPACES = frozenset(
     {"activation-manifest", "semantic-creation", "lexical-catalog-publication"}
 )
@@ -549,6 +574,23 @@ def resolve_vault(env_var: str = "EXOMEM_VAULT_PATH") -> Path:
             f"(no schema contract in .exomem/schema/ or {managed_join('_Schema/')})"
         )
     return path
+
+
+def resolve_local_vault(explicit: str | None = None) -> Path | None:
+    """The vault a local command reads: `explicit`, EXOMEM_VAULT_PATH, then the managed service's.
+
+    The managed service gets EXOMEM_VAULT_PATH from its own environment file, so a login shell often
+    lacks it; the installer records the same vault in the managed-install manifest. Return None when
+    no source names a vault. Raise like `resolve_vault` when EXOMEM_VAULT_PATH is not a vault.
+    """
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    if os.environ.get("EXOMEM_VAULT_PATH"):
+        return resolve_vault()
+    from .install_info import managed_vault_root
+
+    recorded = managed_vault_root()
+    return recorded if recorded is not None and _is_vault(recorded) else None
 
 
 def shipped_schema_target(vault_root: Path) -> Path:
@@ -7690,6 +7732,7 @@ def _validate_batch_write_access(
                         content=write.content.encode("utf-8") if isinstance(write.content, str) else None,
                         proposed=proposed_by_path,
                         granted=rel in registry_storage and registry_primary in granted_paths,
+                        registry_authoring=rel in registry_storage,
                     )
             reason = access.writable_reason(vault_root, rel)
             if reason is not None:
@@ -8687,7 +8730,7 @@ def read_frontmatter_header(
             reserve(min(max_bytes, len(header) + size))
         return stream.readline(size) if line else stream.read(size)
 
-    # A failed opener is ordinary prose, including an arbitrarily long first line.
+    # Read the opening fence without reading a potentially long line of prose.
     header = bytearray()
     header.extend(read(3))
     while header and len(header) % 3 == 0 and header == _BYTE_ORDER_MARK * (len(header) // 3):
@@ -8704,8 +8747,9 @@ def read_frontmatter_header(
         header.extend(read(1))
     opening = _FM_OPEN_BYTES.fullmatch(header)
     if opening is None:
-        if opens_frontmatter_fence(bytes(header)):
-            raise FrontmatterError("INVALID_FRONTMATTER", _REPEATED_MARKS_MESSAGE)
+        raw = bytes(header)
+        if opens_frontmatter_fence(raw, custody=True):
+            raise _unreadable_custody_frontmatter(raw)
         return b""
     start = len(header)
     while True:
@@ -8749,12 +8793,8 @@ def parse_frontmatter(
     m = _FM_PATTERN.match(text)
     if not m:
         # These delimiters are the fixed frontmatter format, not a rule about prose meaning.
-        if custody and opens_frontmatter_fence(text):
-            repeated = text.startswith("\ufeff\ufeff")
-            raise FrontmatterError(
-                "INVALID_FRONTMATTER",
-                _REPEATED_MARKS_MESSAGE if repeated else "frontmatter block is not terminated",
-            )
+        if custody and opens_frontmatter_fence(text, custody=True):
+            raise _unreadable_custody_frontmatter(text)
         return {}, text, None
     fm_text = m.group(1)
     body = m.group(2)

@@ -111,7 +111,7 @@ def _is_cli_only_invocation(raw: list[str]) -> bool:
 # runtime: each bounds itself in seconds on one CPU.
 # nosemgrep: ep-word-set -- This CLI's own parser registers these subcommand names.
 _LEAN_COMMANDS: frozenset[str] = frozenset(
-    {"cell-media-census", "cell-media-storage", "cell-media-manifest", "cell-media-collect"}
+    {"cell-backup", "cell-restore", "cell-media-census", "cell-media-storage", "cell-media-manifest", "cell-media-collect"}
 )
 
 
@@ -905,7 +905,11 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt) -> int:
         root = root.absolute()
         source = source if source.is_absolute() else root / source
         relative = source.relative_to(root)
-        name = args.filename or relative.name
+        declared = descriptor.get("filename")
+        if declared is not None and (not isinstance(declared, str) or not declared):
+            raise ValueError("invalid upload handoff descriptor")
+        # A ticket that declared its file's name accepts only that name.
+        name = declared or args.filename or relative.name
         with held_fs.acquire(root).require() as filesystem:
             with filesystem.parent(relative.parent.as_posix()).require() as parent:
                 with filesystem.file(parent, relative.name).require() as handle:
@@ -950,7 +954,8 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt) -> int:
             response = client.post(
                 endpoint, headers={"Authorization": f"Bearer {token}"},
                 files={"file": (name, data, mimetypes.guess_type(name)[0] or "application/octet-stream")},
-                data={"hold": "1", "lane": descriptor["lane"]},
+                data={"hold": "1", "lane": descriptor["lane"],
+                      **({"filename": name} if "filename" in descriptor else {})},
             )
     except httpx.HTTPError:
         print("attach: upload acknowledgement unavailable; prepare a new handoff before retrying", file=sys.stderr)
@@ -2027,6 +2032,7 @@ def _relations_main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     from . import relation_census
+    from .cli_ops import OpError
     from .governance.principal import library_scope
 
     try:
@@ -2089,6 +2095,9 @@ def _relations_main(argv: list[str]) -> int:
                         json.dumps(sample, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
                     )
                 ownership_scope.finish()
+    except OpError as error:
+        print(f"Error [{error.code}]: {error.message} {error.remediation}", file=sys.stderr)
+        return 1
     except (OSError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 2
@@ -2983,7 +2992,9 @@ def _intake_main(argv: list[str]) -> int:
             "dismissal of a failed one. The service applies queued saves by itself."
         ),
     )
-    parser.add_argument("--vault", help="vault root; defaults to the configured vault")
+    parser.add_argument(
+        "--vault", help="vault root (default: $EXOMEM_VAULT_PATH, then the service's vault)",
+    )
     subcommands = parser.add_subparsers(dest="command", required=True)
     list_parser = subcommands.add_parser("list", help="list queued, applying and failed saves")
     list_parser.add_argument("--limit", type=int, default=50, help="most saves to list, at most 50")
@@ -3000,9 +3011,17 @@ def _intake_main(argv: list[str]) -> int:
 
     from . import context_refs, write_intake
     from .cli_ops import OpError
-    from .vault import resolve_vault
+    from .vault import resolve_local_vault
 
-    root = Path(args.vault).expanduser().resolve() if args.vault else resolve_vault()
+    try:
+        root = resolve_local_vault(args.vault)
+    except RuntimeError as e:
+        print(f"evermatter intake: {e}", file=sys.stderr)
+        return 1
+    if root is None:
+        print("evermatter intake: no vault found; pass --vault <vault root> or set "
+              "EXOMEM_VAULT_PATH to the vault the service uses", file=sys.stderr)
+        return 1
     try:
         if args.command == "list":
             result = write_intake.read(root, limit=args.limit, continuation=args.continuation)
@@ -3579,6 +3598,7 @@ def _reclaim_schema_main(argv: list[str]) -> int:
 
     from . import init as init_module
     from .cli_ops import OpError
+    from .collection_store.connection import CollectionStoreError
     from .vault_store import cli_fence
 
     vault = Path(args.vault or os.environ.get("EXOMEM_VAULT_PATH") or ".")
@@ -3588,17 +3608,26 @@ def _reclaim_schema_main(argv: list[str]) -> int:
     except OpError as error:
         print(f"evermatter reclaim-schema: {error.message}\n{error.remediation}", file=sys.stderr)
         return 1
+    except CollectionStoreError as error:
+        print(f"evermatter reclaim-schema: {error}", file=sys.stderr)
+        return 1
 
     if not report["removed"] and not report["declined"]:
         print(f"Nothing to reclaim: {vault} has no superseded schema copy.")
         return 0
 
     verb = "Removed" if report["applied"] else "Would remove"
-    print(f"{verb} {len(report['removed'])} file(s), {report['reclaimed_kb']} KB:")
+    if report.get("in_store"):
+        # The store holds the copies, and the service's projector deletes their files afterwards.
+        copies = len(report["removed"])
+        print(f"{verb} {copies} stored {'copy' if copies == 1 else 'copies'}, {report['reclaimed_kb']} KB:")
+    else:
+        print(f"{verb} {len(report['removed'])} file(s), {report['reclaimed_kb']} KB:")
     for relative in report["removed"]:
         print(f"  {managed_join(f'_Schema/{relative}')}")
     if report["declined"]:
-        print(f"Kept {len(report['declined'])} file(s):")
+        kept = len(report["declined"])
+        print(f"Kept {kept} stored {'copy' if kept == 1 else 'copies'}:" if report.get("in_store") else f"Kept {kept} file(s):")
         for entry in report["declined"]:
             print(f"  {managed_join('_Schema/')}{entry['path']} — {entry['reason']}")
     if not report["applied"]:
@@ -3828,7 +3857,8 @@ def _package_skills_main(argv: list[str]) -> int:
         help="Vault root whose real project-keys.yaml to overlay into the core skill. "
         "This is an explicit personalized build; omit for a generic, shareable archive. "
         "Personalized output defaults inside the supplied vault and cannot target public "
-        "repository or release paths.",
+        "repository or release paths. A vault that keeps its pages in the store needs --out, "
+        "because the default folder holds pages that the store owns.",
     )
     parser.add_argument(
         "--plugin-root",
@@ -3852,12 +3882,14 @@ def _package_skills_main(argv: list[str]) -> int:
         from .vault_store import cli_fence
 
         cli_fence.require("package-skills", vault)
+    from .collection_store.connection import CollectionStoreError
+
     try:
         report = package_module.package_skills(
             Path(args.out) if args.out else None,
             vault=vault,
         )
-    except (FileNotFoundError, OSError, ValueError) as e:
+    except (FileNotFoundError, OSError, ValueError, CollectionStoreError) as e:
         print(f"evermatter package-skills: {e}", file=sys.stderr)
         return 1
 
@@ -5734,6 +5766,18 @@ def _media_replicas_main(argv: list[str]) -> int:
     return 0
 
 
+def _cell_backup_main(argv: list[str]) -> int:
+    from .cell_backup import backup_main
+
+    return backup_main(argv)
+
+
+def _cell_restore_main(argv: list[str]) -> int:
+    from .cell_backup import restore_main
+
+    return restore_main(argv)
+
+
 def _cell_media_census_main(argv: list[str]) -> int:
     # It reads one file, so it loads no CLI, server framework or native runtime.
     from .cell_media_census import main as census_main
@@ -5804,6 +5848,8 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "cell-import": _cell_import_main,
     "cell-export": _cell_export_main,
     "cell-init": _cell_init_main,
+    "cell-backup": _cell_backup_main,
+    "cell-restore": _cell_restore_main,
     "media-replicas": _media_replicas_main,
     "cell-media-census": _cell_media_census_main,
     "cell-media-storage": _cell_media_storage_main,
@@ -5824,6 +5870,8 @@ _WITHOUT_CLI_LOG: frozenset[str] = frozenset(
         "cell-import",
         "cell-export",
         "cell-init",
+        "cell-backup",
+        "cell-restore",
         "cell-media-census",
         "cell-media-storage",
         "cell-media-manifest",

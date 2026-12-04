@@ -61,7 +61,12 @@ class StoreAdapter:
             with self._deadline_scope(), self.writer.read_collection(self.manifest) as manifest:
                 return self._read(manifest)
         except runtime.RecordVisitLimit as error:
-            raise runtime.records_refusal(error, self.deadline, rows_fit=self.rows_fit_records_query()) from error
+            # A whole-collection read, as Planning makes before its query, never began a query of its own: the
+            # request's Records deadline is the one that it spent.
+            deadline = self.deadline or runtime.records_deadline()
+            if deadline is None:
+                raise
+            raise runtime.records_refusal(error, deadline, rows_fit=self.rows_fit_records_query()) from error
 
     def rows_fit_records_query(self) -> bool | None:
         """Whether this collection's stored rows fit one Records query's row visits, or None when unknown.
@@ -85,12 +90,12 @@ class StoreAdapter:
     def _uniform_snapshot(self, manifest: collections.CollectionManifest) -> str:
         snapshot = self.writer._operation.uniform_summary_snapshot(manifest.collection_id)
         if snapshot is None:
-            raise connection.RecordsSnapshotIneligible
+            raise connection.RecordsSnapshotIneligible("uniform_release_unproved", beside=True)
         return snapshot
 
     def _read(self, manifest: collections.CollectionManifest) -> record_formats.AdapterSnapshot:
         if self.detached_records_snapshot:
-            raise connection.RecordsSnapshotIneligible
+            raise connection.RecordsSnapshotIneligible("whole_collection_read", beside=True)
         with call_spans.span("store.authorized_rows"):
             items, snapshot, _ = self.writer._operation.authorized_rows(manifest.collection_id)
         items.sort(key=governance.input_order(manifest))
@@ -143,29 +148,42 @@ class StoreAdapter:
             if manifest.derived or not operation.field_plan(manifest).owner:
                 yield None
                 return
-            query_snapshot = getattr(self.writer.handle, "query_snapshot", None)
-            if query_snapshot is not None:
-                snapshot = None
-            elif runtime.current_queued_checkpoint() is not None:
-                # A whole read handles partial and non-summary snapshots under the same allowance.
+            handle = self.writer.handle
+            query_snapshot = getattr(handle, "query_snapshot", None)
+            queued = query_snapshot is None and runtime.current_queued_checkpoint() is not None
+            if queued:
+                # A whole read handles partial and non-summary snapshots under the same allowance. It runs on the
+                # store thread, which pins nothing, so nothing here can land between a pin and the session.
                 snapshot = operation.uniform_summary_snapshot(manifest.collection_id)
                 if snapshot is None:
                     yield None
                     return
-            else:
-                snapshot = operation.row_release(manifest.collection_id)[1]
             try:
-                with runtime.read_session(
-                    self.writer.root, self.writer.handle.path, limits=runtime.QueryLimits(profile="records"),
+                # The second reader opens first, so the commit it reads is the one this read pinned unless a commit
+                # of this collection lands in the little that runs between the pin and here (design D6). The release
+                # work below runs on the pinned reader and no longer widens that window.
+                with connection.session_at_pin(
+                    handle, self.writer.root, limits=runtime.QueryLimits(profile="records"),
                     deadline=runtime.current_deadline(), snapshot=query_snapshot,
+                    collections=(manifest.collection_id,),
                 ) as session:
                     if query_snapshot is not None:
                         snapshot = self._uniform_snapshot(manifest)
+                    elif not queued:
+                        snapshot = None
+                        if (runtime.records_deadline() is not None
+                                and isinstance(handle, connection.SnapshotHandle) and handle.own_reader):
+                            # A complete summary has the same token without counting all rows before admission.
+                            snapshot = operation.uniform_summary_snapshot(manifest.collection_id)
+                        if snapshot is None:
+                            snapshot = operation.row_release(manifest.collection_id)[1]
                     admitted = session.admit(manifest.collection_id)
-                    if admitted.layout is not None and admitted.layout.encoding != typed_storage.TYPED_V2:
-                        yield None
+                    if admitted.layout is None or admitted.layout.encoding == typed_storage.TYPED_V2:
+                        yield _Selecting(self, manifest, snapshot, admitted)
                         return
-                    yield _Selecting(self, manifest, snapshot, admitted)
+                # The whole read answers rows kept in an older layout and uses none of this session, so the session
+                # ends, and its commit is compared, before that read runs: it never opens a second one beside it.
+                yield None
             except RecordVisitLimit as error:
                 if query_snapshot is not None:
                     raise runtime.records_refusal(error, self.deadline, rows_fit=self.rows_fit_records_query()) \

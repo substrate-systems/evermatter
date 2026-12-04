@@ -599,21 +599,45 @@ cellctl emails `break-glass-overdue` while a break-glass binding stays more than
 deletes each binding within one of its periods (`breakGlass.reaperPeriodSeconds`),
 so the alert means that the reaper has stopped, crashes or is refused. Until it
 runs again, every session that the opening started in that namespace stays open.
-The email names no binding. cellctl's log names each one as `<namespace>/<name>`.
+The email names no binding, and cellctl logs the overdue list only when it changes,
+so a log read can show nothing while the alert stands. Step 1 lists them through the API.
 [cloud-operator-access.md](cloud-operator-access.md#break-glass-mint-a-one-hour-identity)
-says how an opening ends.
+says how an opening ends. Run this procedure on the node with its admin kubeconfig.
 
-1. List the bindings: `kubectl -n exomem-cloud logs deployment/cellctl --since=1h | grep 'past their TTL'`.
-2. Check the reaper: `kubectl -n exomem-cloud get deployment exomem-break-glass-reaper`.
-3. Read why it does not end them: `kubectl -n exomem-cloud logs deployment/exomem-break-glass-reaper --since=1h`.
-4. If the Deployment shows no ready pod, fix the reason that `kubectl -n exomem-cloud describe deployment exomem-break-glass-reaper` shows.
+1. List the deployed break-glass bindings with their creation times and TTLs.
+
+   ```bash
+   admin() { k3s kubectl --kubeconfig "${ADMIN_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}" "$@"; }
+   settings=$(admin -n exomem-platform get configmap exomem-break-glass -o json) &&
+   ttl_label=$(jq -er '.data.ttlLabel | select(length > 0)' <<< "$settings") &&
+   role=$(jq -er '.data.role | select(length > 0)' <<< "$settings") &&
+   max_ttl=$(jq -er '.data.maxTtlSeconds | tonumber' <<< "$settings") &&
+   bindings=$(admin get rolebindings --all-namespaces --selector="$ttl_label" -o json) &&
+   printf 'Maximum TTL is %s seconds.\n' "$max_ttl" &&
+   jq -r --arg label "$ttl_label" --arg role "$role" '
+     .items[] | select(.roleRef.kind == "ClusterRole" and .roleRef.name == $role) |
+     [.metadata.namespace, .metadata.name, .metadata.creationTimestamp, .metadata.labels[$label]] | @tsv
+   ' <<< "$bindings"
+   ```
+
+   A binding expires at its creation time plus the lower of its TTL and the printed maximum.
+   It is overdue after `breakGlass.overdueAfterMinutes` more minutes.
+2. Check the reaper: `admin -n exomem-cloud get deployment exomem-break-glass-reaper`.
+3. Read why it does not end them: `admin -n exomem-cloud logs deployment/exomem-break-glass-reaper --since=1h`.
+4. If the Deployment shows no ready pod, fix the reason that `admin -n exomem-cloud describe deployment exomem-break-glass-reaper` shows.
 5. If the reaper runs and logs `was not fully ended`, fix the API error that the line names.
-6. If the reaper cannot run soon, end each listed opening's sessions as the admin: `kubectl -n <namespace> delete pods --all`.
-   Admission lets only the reaper delete the binding, so it stays until the reaper runs.
-   Its certificate expires within the hour after its mint, and grants no new exec after that.
+6. If the reaper cannot run soon, agree a restart window with the recovery operator for each affected namespace.
+   Finish or pause recovery safely. Keep new openings paused in that namespace until steps 7 and 8 are done.
+7. Immediately before each restart, repeat step 1 and check every opening in the namespace.
+   Proceed only if the list still shows an overdue binding and every binding there has expired.
+   Run `admin -n <namespace> delete pods --all` to end the sessions.
+   Admission lets only the reaper delete the bindings, so they stay until the reaper runs.
+8. If the restart happened before the last affected certificate expired, repeat step 7 after that expiry.
+   Check certificate expiry against the fresh binding list before deleting pods again.
+   Use the `notAfter` time printed by the mint for each opening. If the time is unavailable, wait 61 minutes from that binding's creation time. The mint checks the certificate's maximum lifetime before creating its bindings.
 
-Expected result: the reaper logs `deleted <n> binding(s)`, step 1 lists nothing
-new, and a `RESOLVED: break-glass-overdue` email follows within a few minutes.
+Expected result: the reaper logs `deleted <n> binding(s)`, step 1 lists no overdue binding,
+and a `RESOLVED: break-glass-overdue` email follows within a few minutes.
 
 ## Move a cell to a new claim
 

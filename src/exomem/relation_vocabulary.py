@@ -81,10 +81,10 @@ def resolve_relation(
             "extension_hash": registry.extension_hash,
         },
         "honest_outcomes": {
-            "plain_link": (
-                "last resort when no specific or proposed relation fits: write "
-                f"`{registry.link_key}`; between two entities it is "
-                "refused"
+            "prose_link": (
+                "last resort when no specific or proposed relation fits: keep the link in the body "
+                f"as a prose link; a `{registry.link_key}` bullet or `related:` entry between "
+                "two pages that exist is refused"
             ),
             "no_edge": "available when no durable relationship is established",
         },
@@ -109,6 +109,7 @@ def propose_relation(
     projects: Iterable[str] | None = None,
     page_types: Iterable[str] | None = None,
     endpoints: Mapping[str, Any] | None = None,
+    behaviours: Iterable[str] | None = None,
     query: str | None = None,
     limit: int = 20,
     observations: Iterable[Mapping[str, Any]] | Mapping[str, Any] = (),
@@ -131,6 +132,7 @@ def propose_relation(
         projects=projects,
         page_types=page_types,
         endpoints=endpoints,
+        behaviours=behaviours,
     )
     evidence = resolve_relation(
         registry,

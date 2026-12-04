@@ -531,6 +531,7 @@ def _reclaim_in_store(vault_root: Path, *, apply: bool) -> dict:
             )
         report.update(
             applied=apply,
+            in_store=True,
             removed=removed,
             declined=declined,
             reclaimed_kb=round(reclaimed / 1024, 1),

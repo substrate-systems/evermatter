@@ -16,8 +16,8 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
-from collections import Counter
-from collections.abc import Iterable
+from collections import Counter, deque
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from functools import cached_property, partial
 from html.parser import HTMLParser
@@ -59,6 +59,18 @@ def _may_have_code(text: str) -> bool:
     return any(marker in text for marker in ("`", "~", "\t", "    "))
 
 
+@dataclass
+class _InlineView:
+    load_offsets: Callable[[], tuple[Span | None, ...]]
+
+    @cached_property
+    def offsets(self) -> tuple[Span | None, ...]:
+        return self.load_offsets()
+
+    def slice(self, start: int, length: int) -> _InlineView:
+        return _InlineView(lambda: self.offsets[start : start + length])
+
+
 class _Locations:
     def __init__(self, text: str, *, every_inline: bool = False) -> None:
         self.text = text
@@ -69,9 +81,9 @@ class _Locations:
         self.inert: list[Span] = []
         self.headings: list[Span] = []
         self.html_tags: list[Span] = []
-        self.offsets: tuple[Span | None, ...] | None = None
-        self.inline_views = iter(())
-        self.images: list[tuple[str, int, tuple[Span | None, ...] | None]] = []
+        self.inline_view: _InlineView | None = None
+        self.inline_views: deque[_InlineView | None] = deque()
+        self.images: list[tuple[str, int, _InlineView | None]] = []
 
     def content_offsets(self, content: str, lines: list[int]) -> tuple[Span | None, ...]:
         """Align positions that have a unique match on their original physical line."""
@@ -113,9 +125,10 @@ class _Locations:
         return tuple(offsets)
 
     def span(self, start: int, end: int) -> Span:
-        if self.offsets is None or not 0 <= start < end <= len(self.offsets):
+        offsets = self.inline_view.offsets if self.inline_view is not None else ()
+        if not 0 <= start < end <= len(offsets):
             raise MarkdownPositionError("inline region has no original position")
-        first, last = self.offsets[start], self.offsets[end - 1]
+        first, last = offsets[start], offsets[end - 1]
         if first is None or last is None:
             raise MarkdownPositionError("inline region endpoints have no unique original position")
         return first[0], last[1]
@@ -141,7 +154,7 @@ _record_code = partial(_recorded, token_types=frozenset({"code_inline"}), sink="
 def _record_image(state, silent):
     locations = state.env["locations"]
     start = state.pos
-    locations.images.append((state.src, state.pos + 2, locations.offsets))
+    locations.images.append((state.src, state.pos + 2, locations.inline_view))
     try:
         matched = image(state, silent)
     finally:
@@ -154,21 +167,26 @@ def _record_image(state, silent):
 class _RegionInline(ParserInline):
     def parse(self, src, md, env, tokens):
         locations = env["locations"]
-        previous = locations.offsets
+        previous = locations.inline_view
         if locations.images:
-            parent, start, offsets = locations.images[-1]
+            parent, start, view = locations.images[-1]
             if parent[start : start + len(src)] != src:
                 raise MarkdownPositionError("image label has no exact parent source")
-            locations.offsets = None if offsets is None else offsets[start : start + len(src)]
+            locations.inline_view = None if view is None else view.slice(start, len(src))
         else:
             try:
-                locations.offsets = next(locations.inline_views)
-            except StopIteration as error:
+                locations.inline_view = locations.inline_views.popleft()
+            except IndexError as error:
                 raise MarkdownPositionError("inline content has no captured source") from error
         try:
-            return super().parse(src, md, env, tokens)
+            # Only recorded regions matter to these parsers. CommonMark links and
+            # images require a destination or a reference from the block parser.
+            link_candidate = "[" in src and ("](" in src or env.get("references"))
+            if "`" in src or (locations.every_inline and ("<" in src or link_candidate)):
+                return super().parse(src, md, env, tokens)
+            return tokens
         finally:
-            locations.offsets = previous
+            locations.inline_view = previous
 
 
 def _block_span(locations: _Locations, token) -> Span:
@@ -205,7 +223,7 @@ class _InlineHtmlSpans(HTMLParser):
 
 def _prepare_regions(state) -> None:
     locations = state.env["locations"]
-    views = []
+    views: deque[_InlineView | None] = deque()
     for token in state.tokens:
         if token.type in {"code_block", "fence"}:
             locations.code.append(_block_span(locations, token))
@@ -218,10 +236,12 @@ def _prepare_regions(state) -> None:
             if "`" in token.content or (locations.every_inline and ("[" in token.content or "<" in token.content)):
                 if token.map is None:
                     raise MarkdownPositionError("inline content has no source lines")
-                views.append(locations.content_offsets(token.content, token.map))
+                # Literal brackets, including bare wikilinks, may produce no CommonMark span.
+                # Bind character offsets only when a rule actually records one.
+                views.append(_InlineView(partial(locations.content_offsets, token.content, token.map)))
             else:
                 views.append(None)
-    locations.inline_views = iter(views)
+    locations.inline_views = views
 
 
 def _parser(*, links: bool = False) -> MarkdownIt:

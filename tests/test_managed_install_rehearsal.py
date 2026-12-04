@@ -308,6 +308,19 @@ def test_a_path_inside_the_live_install_is_refused(world, capsys, flag):
     assert world.calls("uv") == [] and not inside.exists()
 
 
+def test_a_unit_that_this_release_installs_is_read_as_a_managed_unit(world):
+    """The shipped unit starts its launcher with `-I`. Fails when the rehearsal refuses every unit that this
+    release installs as not managed."""
+    text = world.live_unit.read_text(encoding="utf-8")
+    world.live_unit.write_text(text.replace('" -m exomem.service_manager', '" -I -m exomem.service_manager'),
+                               encoding="utf-8")
+
+    live = rehearsal.read_live(world.live_unit)
+
+    assert live.launcher_python == world.live_unit.parent / "launcher" / "bin" / "python"
+    assert (live.runtime_dir, live.port) == (world.live_unit.parent / "runtime", 8765)
+
+
 # --- The copy goes with a pass and stays with a failure ---------------------------------------
 
 

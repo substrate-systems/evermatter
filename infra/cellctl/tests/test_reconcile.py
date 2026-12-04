@@ -1472,6 +1472,57 @@ async def test_a_bearer_rotation_reaches_every_healthy_cell_past_a_broken_one(ce
         await connection.close()
 
 
+async def test_import_registration_reapplies_the_selected_serving_cell_only(cell_db: CellDatabase) -> None:
+    from cellctl.manifests import IMPORT_REGISTRATION_LABEL, RENDER_DIGEST_ANNOTATION
+
+    selected, ordinary = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
+    for cell_id in (selected, ordinary):
+        await _seed_cell(cell_db, cell_id, f"tenant-{cell_id[0]}")
+    cluster = FakeClusterGateway()
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    url = "https://exomem-protected-executor.exomem-cloud.svc:8770/internal/v1/import-recipient/register"
+    configuration = dataclasses.replace(_cluster_config(), enforce_pod_templates=True, import_registration_url=url)
+    now = _NOW_DIGEST
+
+    async def reconcile_cells() -> None:
+        await reconcile.reconcile_once(
+            connection, cluster, FakeHetznerVolumeProvider(), _secrets_config(), configuration, now=now
+        )
+
+    def serving(cell_id: str) -> dict:
+        return cluster.applied[(namespace_name(cell_id), "StatefulSet", "cell")]
+
+    try:
+        for _ in range(3):
+            await reconcile_cells()
+            for cell_id in (selected, ordinary):
+                cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id)
+        previous = {cell_id: serving(cell_id)["metadata"]["annotations"][RENDER_DIGEST_ANNOTATION]
+                    for cell_id in (selected, ordinary)}
+        cluster.observations[selected] = _observed_from_applied(cluster, selected, namespace_import_registration=True)
+        now += timedelta(seconds=5)
+        await reconcile_cells()
+
+        assert serving(selected)["metadata"]["annotations"][RENDER_DIGEST_ANNOTATION] != previous[selected]
+        pod = serving(selected)["spec"]["template"]["spec"]
+        registration = next(e["value"] for e in pod["containers"][0]["env"]
+                            if e["name"] == "EXOMEM_CLOUD_IMPORT_REGISTRATION_URL")
+        assert registration == url
+        route = cluster.applied[(namespace_name(selected), "NetworkPolicy", "import-registration")]
+        assert IMPORT_REGISTRATION_LABEL not in cluster.applied[("", "Namespace", namespace_name(selected))]["metadata"]["labels"]
+        assert serving(ordinary)["metadata"]["annotations"][RENDER_DIGEST_ANNOTATION] == previous[ordinary]
+        assert (namespace_name(ordinary), "NetworkPolicy", "import-registration") not in cluster.applied
+
+        cluster.observations[selected] = _observed_from_applied(cluster, selected)
+        now += timedelta(seconds=5)
+        await reconcile_cells()
+        template = serving(selected)["spec"]["template"]
+        assert IMPORT_REGISTRATION_LABEL not in template["metadata"]["labels"]
+        assert route["spec"]["podSelector"]["matchLabels"][IMPORT_REGISTRATION_LABEL] == "true"
+    finally:
+        await connection.close()
+
+
 # --- D4 refusals ---------------------------------------------------------------
 
 from kubernetes.client.rest import ApiException  # noqa: E402
@@ -1682,9 +1733,13 @@ def test_a_refused_row_starts_no_upgrade_but_is_backed_up_unless_its_statefulset
     assert parked not in reconcile._select_backup_candidates(rows, observations, now, config, frozenset({parked}))
 
 
-async def test_a_failed_backups_own_code_is_logged_with_its_cell(cell_db: CellDatabase, caplog) -> None:
-    # D5: the vault check's code is the operator's only clue to why a backup
-    # failed, and cellctl deletes the failed Job a pass later.
+@pytest.mark.parametrize(("code", "snapshot"), [
+    ("BACKUP_SOURCE_NOT_A_VAULT", None),
+    ("BACKUP_PRUNE_FAILED", "a" * 64),
+])
+async def test_a_failed_backup_logs_its_code_and_keeps_any_restore_point(cell_db: CellDatabase, caplog, code, snapshot) -> None:
+    # A failed prune already stored a snapshot. Reconcile records it before deleting the Job
+    # but leaves backup freshness unchanged, so repeated failures still alert.
     cell_id = "aaaaaaaaaaaaaaaa"
     await _seed_cell(cell_db, cell_id, "tenant-a")
     connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
@@ -1698,14 +1753,18 @@ async def test_a_failed_backups_own_code_is_logged_with_its_cell(cell_db: CellDa
         assert (await db.select_all_rows(connection))[0].hold_kind == "backup"
         cluster.observations[cell_id] = _observed_from_applied(
             cluster, cell_id, pod_exists=False, pod_uses_volume=False, pod_ready=False,
-            backup_job_failed=True, backup_job_failure_code="BACKUP_SOURCE_NOT_A_VAULT",
+            backup_job_failed=True, backup_job_failure_code=code, backup_job_snapshot_id=snapshot,
         )
 
         with caplog.at_level(logging.WARNING, logger="cellctl"):
             await _pass(connection, cluster, window + timedelta(minutes=1))
 
-        assert (await db.select_all_rows(connection))[0].last_error_code == "BACKUP_FAILED"
-        assert f"cell {cell_id}'s backup failed: BACKUP_SOURCE_NOT_A_VAULT" in caplog.text
+        finished = (await db.select_all_rows(connection))[0]
+        assert finished.last_error_code == "BACKUP_FAILED"
+        assert finished.last_backup_snapshot == snapshot
+        assert finished.last_backup_at is None
+        assert f"cell {cell_id}'s backup failed: {code}" in caplog.text
+        assert snapshot is None or snapshot not in caplog.text
     finally:
         await connection.close()
 
@@ -2091,6 +2150,51 @@ async def test_a_parked_canary_holds_the_rollout_visibly_and_clears_once_it_unpa
         assert (rollout.error_code, rollout.held_cell_id) == (None, None)
         rows = {row.cell_id: row for row in await db.select_all_rows(connection)}
         assert rows[owner].hold_kind == "upgrade"
+    finally:
+        await connection.close()
+
+
+async def test_an_unqualified_image_leaves_the_canary_serving_until_publication(cell_db: CellDatabase) -> None:
+    cell = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell, "tenant-a")
+
+    class QualificationGateway(FakeClusterGateway):
+        qualified = frozenset({IMAGE_A})
+        reads = 0
+
+        def qualified_cell_images(self) -> frozenset[str]:
+            self.reads += 1
+            return self.qualified
+
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = QualificationGateway()
+    memory = reconcile.LoopMemory()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    config = dataclasses.replace(_cluster_config(), require_qualified_images=True)
+    try:
+        await _converge_all(connection, cluster, [cell], now, memory)
+        await _set_cell_image(cell_db, IMAGE_B)
+        await reconcile.reconcile_once(
+            connection, cluster, FakeHetznerVolumeProvider(), _secrets_config(), config,
+            now=now + timedelta(seconds=5), memory=memory,
+        )
+        assert cluster.reads == 1
+        rollout = await db.read_rollout(connection)
+        assert (rollout.error_code, rollout.held_cell_id) == ("CANARY_IMAGE_UNQUALIFIED", cell)
+        row = await db.select_row(connection, cell)
+        assert row.hold_kind is None and row.observed_image == IMAGE_A and row.ready
+        live = _observed_from_applied(cluster, cell)
+        assert live.statefulset_replicas == 1 and live.statefulset_image == IMAGE_A
+
+        cluster.qualified |= {IMAGE_B}
+        await reconcile.reconcile_once(
+            connection, cluster, FakeHetznerVolumeProvider(), _secrets_config(), config,
+            now=now + timedelta(seconds=10), memory=memory,
+        )
+        assert cluster.reads == 2
+        rollout = await db.read_rollout(connection)
+        assert (rollout.error_code, rollout.held_cell_id) == (None, None)
+        assert (await db.select_row(connection, cell)).hold_kind == "upgrade"
     finally:
         await connection.close()
 

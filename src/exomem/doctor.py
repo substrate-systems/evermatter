@@ -2916,6 +2916,65 @@ def _check_tesseract(*, required: bool = True) -> DoctorCheck:
     )
 
 
+def _check_ocr_always_langs() -> DoctorCheck | None:
+    """When an always-read OCR model list is configured, say what OCR actually does with it.
+
+    It reads `ocr_models.always_read`, the decision `read_image` follows, so it never reports a
+    combined pass that OCR is not running. Unset, there is nothing to report.
+    """
+    from . import env_compat, extract, ocr_models
+
+    variable = env_compat.emitted_name(ocr_models.ALWAYS_LANGS_ENV)
+    if ocr_models.always_read(()).ignored == "unset":  # the read path's own test of "unset"
+        return None
+    cmd = extract.resolve_tesseract_cmd()
+    if cmd is None:
+        return _check("ocr.always_langs", "warn", f"{variable} is set, but no Tesseract was found, so pictures get no OCR.",
+                      "Install Tesseract (see tool.tesseract), then rerun doctor.")
+    try:
+        models = ocr_models.installed_models(cmd)
+        tessdata = ocr_models.tessdata_dir(cmd) if models is not None else None
+    except (ocr_models.OcrUnavailable, ocr_models.OcrFailed, OSError, subprocess.SubprocessError) as error:
+        return _check("ocr.always_langs", "warn", f"{variable} is set, but Tesseract could not list its models: {error}.",
+                      "Fix the Tesseract install (see tool.tesseract), then rerun doctor.")
+    always = ocr_models.always_read(models)
+    install = (
+        f"Install them: the distribution's Tesseract script or language packages, or "
+        f"{', '.join(f'{name}.traineddata' for name in always.missing)} from tessdata_fast in {tessdata}. "
+        f"Or remove them from {variable}."
+    )
+    details = {"reading": list(always.reading), "missing": list(always.missing), "unlisted": list(always.unlisted)}
+    if always.ignored == "cloud":
+        return _check("ocr.always_langs", "warn", f"{variable} is set on a Cloud cell, which ignores it.",
+                      f"Remove {variable} from the cell's environment.")
+    if always.ignored == "no-inventory":
+        return _check("ocr.always_langs", "warn",
+                      f"{variable} is set, but this Tesseract does not name its tessdata directory, so the list is ignored.",
+                      "Install Tesseract 5, which names it, then rerun doctor.")
+    if always.ignored is not None:
+        missing = f" Not installed: {', '.join(always.missing)}." if always.missing else ""
+        return _check("ocr.always_langs", "warn",
+                      f"None of the models in {variable} can read pictures (each is vertical or not installed), "
+                      f"so OCR routes each picture by its script.{missing}",
+                      install if always.missing else f"List at least one installed horizontal model in {variable}.",
+                      details=details)
+    unlisted = (
+        f" Installed but not listed, so pictures are not read with them: {', '.join(always.unlisted)}."
+        if always.unlisted else ""
+    )
+    if not always.missing:
+        return _check("ocr.always_langs", "pass", f"OCR reads every picture with {'+'.join(always.reading)}.{unlisted}",
+                      details=details)
+    return _check(
+        "ocr.always_langs",
+        "warn",
+        f"OCR reads every picture with {'+'.join(always.reading)} and skips {', '.join(always.missing)}: "
+        f"not installed.{unlisted}",
+        install,
+        details=details,
+    )
+
+
 def _check_remote_env() -> list[DoctorCheck]:
     required = {
         "EXOMEM_BASE_URL": "Set the public HTTPS base URL, e.g. https://kb.example.com.",
@@ -4219,13 +4278,15 @@ def _check_unattended_upgrade() -> DoctorCheck:
     Read-only, like `upgrade.hook_refresh`. The script keeps one report in the managed runtime directory
     and replaces it on each run, so a failure shows here until the next run succeeds.
     """
-    from . import managed_runtime
+    from . import managed_runtime, managed_stop
 
-    runtime = managed_runtime.runtime_dir()
+    unit = managed_runtime.default_unit_path()
+    runtime = managed_runtime.runtime_dir(unit)
     if runtime is None:
         return _check("upgrade.unattended", "pass", "no managed service unit is installed for an unattended install")
     try:
         report = managed_runtime.read_unattended_report(runtime)
+        launcher_recovery = managed_runtime.launcher_recovery_required(runtime)
     except (OSError, ValueError) as exc:
         return _check(
             "upgrade.unattended",
@@ -4245,14 +4306,43 @@ def _check_unattended_upgrade() -> DoctorCheck:
         )
     step = report.get("step") or "an unnamed step"
     if report.get("outcome") == "running":
-        # The run writes this first and replaces it at its end, so it stays only while the run lives or after it was killed.
+        message = (
+            f"an unattended install started at {report.get('started_at') or 'an unrecorded time'} has not finished. "
+            f"It is running or was killed at {step}."
+        )
+        journal = "Follow the run with `journalctl` for the unit in the report's `run_unit`."
+        next_step = (
+            "If it was killed, check whether the service is running, "
+            "then run `bash scripts/upgrade.sh --unattended` again."
+        )
+        if launcher_recovery:
+            next_step = "If the run ended, finish the refresh with `bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`."
+        recorded_step = report.get("next_step")
+        if isinstance(recorded_step, str) and recorded_step:
+            if report.get("unit_state") == "stopped":
+                next_step = f"If the run ended and the unit is still stopped, {recorded_step}."
+            else:
+                next_step = f"If the run ended, {recorded_step}."
+        try:
+            intent = managed_stop.read_intent(runtime)
+        except (OSError, ValueError) as exc:
+            message += f" The managed stop intent cannot be read: {exc}"
+            next_step = f"If the run ended, inspect {runtime / managed_stop.INTENT_NAME} before retrying."
+        else:
+            if (
+                intent is not None
+                and intent.unit == unit.name.removesuffix(".service")
+                and intent.phase is managed_stop.StopPhase.DISPATCH_POSSIBLE
+            ):
+                next_step = (
+                    "If the run ended, finish the refresh with "
+                    "`bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`."
+                )
         return _check(
             "upgrade.unattended",
             "warn",
-            f"an unattended install started at {report.get('started_at') or 'an unrecorded time'} has not finished; "
-            f"it is running or was killed at {step}",
-            "Follow it with `journalctl --user -u <the unit in the report's run_unit>`; if it was killed, check "
-            "whether the service is running, then run `bash scripts/upgrade.sh --unattended` again.",
+            message,
+            f"{journal} {next_step}",
             details=report,
         )
     unit_state = report.get("unit_state")
@@ -4261,6 +4351,7 @@ def _check_unattended_upgrade() -> DoctorCheck:
     state = {
         "stopped": "left the service stopped",
         "unknown": "could not confirm that the service is running",
+        "serving": "left the service serving",
         "serving_new_release": "switched to the new release, which serves, then failed",
     }.get(unit_state, "stopped without changing the serving release")
     return _check(
@@ -4546,6 +4637,7 @@ def _doctor_report(vault_root, vault_check, *, profile, probe, replica_urls):
             *(_check_dependency(module, "media") for module in media_types.PDF_READERS),
             _check_dependency("markitdown", "media"),
             _check_tesseract(required=profile == "media"),
+            *filter(None, [_check_ocr_always_langs()]),
             _check_asr_backend(),
             _check_asr_prewarm(),
         ])

@@ -137,7 +137,7 @@ def test_new_edges_follow_real_writes_not_page_age_or_reindex(
     path = created.path
     _, body, _ = vault_module.parse_frontmatter((vault / path).read_text())
     extra = "Knowledge Base/Notes/Insights/rrf-fusion-beats-score-normalization"
-    changed_body = body + f"\n- links_to [[{extra}]]\n"
+    changed_body = body + f"\n- supports [[{extra}]]\n"
     manager = writer_lease.LeaseManager(
         writer_lease.LeaseConfig(state_dir=vault.parent / "receipts")
     )
@@ -183,9 +183,9 @@ def test_new_edges_follow_real_writes_not_page_age_or_reindex(
     assert cohort["endpoint_classes"]["note_to_entity"]["raw_generic_share"]["numerator"] == 0
     assert cohort["endpoint_classes"]["note_to_note"]["raw_generic_share"]["denominator"] == 1
     assert (cohort["raw_generic_share"]["numerator"], cohort["raw_generic_share"]["denominator"]) == (0, 2)
-    # One edge names a specific relation and the other is a plain link.
-    assert (cohort["specific_share"]["numerator"], cohort["specific_share"]["denominator"]) == (1, 2)
-    assert (cohort["plain_link_share"]["numerator"], cohort["plain_link_share"]["denominator"]) == (1, 2)
+    # Both edges name a specific relation: no real write adds a plain link between two pages.
+    assert (cohort["specific_share"]["numerator"], cohort["specific_share"]["denominator"]) == (2, 2)
+    assert (cohort["plain_link_share"]["numerator"], cohort["plain_link_share"]["denominator"]) == (0, 2)
     assert cohort["referents"]["acted"]["numerator"] is None
     assert cohort["placement_by_basis"]["numerator"] == 1
     assert cohort["coverage"]["status"] == "partial"

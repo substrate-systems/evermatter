@@ -196,7 +196,7 @@ The image model SHALL be selected under the selection rule of the `shared-model-
 
 ### Requirement: Image captions are optional and have their own switch
 
-A Cloud cell MAY add one caption per image, written by a pinned-weight, frozen captioner that is chosen by the same selection rule as the image model. An instruction-following model SHALL NOT write captions. Captioning SHALL have its own engine switch. A caption SHALL be machine-owned extracted text in the image's sidecar, and search SHALL read it as it reads the image's OCR text. With captioning off, an image's extracted text SHALL be unchanged: its OCR text plus any enabled image tags.
+A Cloud cell MAY add one caption per image, written by a pinned-weight, frozen captioner that is chosen by the same selection rule as the image model. An instruction-following model SHALL NOT write captions. Captioning SHALL have its own engine switch. A caption SHALL be machine-owned extracted text in the image's sidecar, and search SHALL read it as it reads the image's OCR text. With captioning off, a new extraction SHALL use the image's OCR text.
 
 #### Scenario: A caption makes a photo without text findable
 
@@ -208,7 +208,7 @@ A Cloud cell MAY add one caption per image, written by a pinned-weight, frozen c
 
 - **WHEN** the caption switch is off
 - **THEN** no caption model is loaded
-- **AND** each image's extracted text is its OCR text plus any enabled image tags, as before
+- **AND** the new extraction contains the image's OCR text
 
 ### Requirement: The Cloud speech model is selected by the shared rule with speech terms
 

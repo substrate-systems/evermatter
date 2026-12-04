@@ -697,6 +697,58 @@ def test_source_destination_change_is_bound_to_the_resolved_source_folder(
     assert result["files"][0]["code"] == "ADOPTION_KEY_REUSED"
 
 
+@pytest.mark.parametrize(
+    ("kinds", "folder"),
+    [
+        (
+            "  field-notebook:\n    path_label: Notebooks\n    status: deprecated\n",
+            "Notebooks",
+        ),
+        (
+            "  field-notebook:\n    path_label: Notebooks\n    status: deprecated\n"
+            "    replaced_by: field-journal\n"
+            "  field-journal:\n    path_label: Journals\n",
+            "Journals",
+        ),
+    ],
+    ids=["reverted-kind", "renamed-kind"],
+)
+def test_a_capture_under_a_deprecated_kind_lands_where_its_receipt_says(
+    vault: Path,
+    source_schema,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kinds: str,
+    folder: str,
+) -> None:
+    """Catches a reverted kind losing its stored folder, and a receipt that resolves the kind
+    differently from the writer, so it names a folder the capture never reached."""
+    from exomem import client_artifacts, source_taxonomy
+
+    overlay = source_taxonomy.registry_path(vault)
+    overlay.parent.mkdir(parents=True, exist_ok=True)
+    overlay.write_text(
+        f"schema_version: 1\nsource_kinds:\n{kinds}domains: {{}}\n", encoding="utf-8"
+    )
+    payloads = {"file-b": ("scan.bin", "application/octet-stream", b"notebook scan")}
+    calls: list[str] = []
+    monkeypatch.setattr(client_artifacts, "stage_artifact", _stage_factory(tmp_path, payloads, calls))
+
+    result = client_artifacts.capture_source_artifacts(
+        vault,
+        source_schema=source_schema,
+        title="Notebook scan",
+        source_type="field-notebook",
+        files=[_handle("file-b", "scan.bin", "application/octet-stream")],
+        adoption=_adoption("deprecated-kind"),
+    )
+
+    receipt = _receipt_from_result(result)
+    assert result["files"][0]["outcome"] == "stored", result["files"][0]
+    assert receipt["destination"] == f"Knowledge Base/Sources/{folder}"
+    assert receipt["stored_path"].rsplit("/", 1)[0] == receipt["destination"]
+
+
 def test_source_taxonomy_change_during_staging_fails_closed_then_retries_and_replays(
     vault: Path,
     source_schema,

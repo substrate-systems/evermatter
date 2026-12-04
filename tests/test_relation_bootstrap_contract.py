@@ -168,8 +168,8 @@ def test_generic_scaffold_and_workflow_skills_teach_relation_governance() -> Non
     assert "connections.resolve_relation" in combined
     assert "schema.propose_relation" in combined
     assert "schema.save_relations" in combined
-    assert "plain link" in combined
-    assert "last resort" in combined
+    assert "keep the link in prose" in combined
+    assert "last resort" not in combined
     assert "relates_to" not in combined
     assert "no edge" in combined.lower()
     assert "hash" in combined.lower()

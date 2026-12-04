@@ -34,3 +34,12 @@
 
 - [ ] 6.1 Run a full blind review of the exact batch, because it touches live systems and guards. Resolve the findings and merge with green PR checks.
 - [ ] 6.2 Release, and verify that the next unattended install refreshes the launcher when a trigger fires and completes the handoff. Synchronize the delta and archive with `openspec archive`; run the strict gate before and after.
+
+## 7. Reserve a stop before dispatch (D13)
+
+- [ ] 7.1 Prove that workers and both stop paths contend on one private lock. Include a replacement and each supported version pairing.
+- [ ] 7.2 Reserve matrix warm and full lexical work at admission. Prove that targeted escalation stays pending and restarts without losing the work.
+- [ ] 7.3 Reserve the stop in both managed paths. Prove the worker keeps serving when work wins, and new work defers when the stop wins.
+- [ ] 7.4 Prove cancellation before dispatch and recovery after an interruption during dispatch. Verify the stopped process tree or cgroup before proceeding.
+- [ ] 7.5 Deploy the helper to an already-running isolated unit and verify its loaded binding. Prove the helper preserves late requests and a lost launcher cannot restart the unit.
+- [ ] 7.6 Measure the reservation within the stop budget under the store load target. Verify deferred work publishes in file mode and qualify the released workflow before closure.

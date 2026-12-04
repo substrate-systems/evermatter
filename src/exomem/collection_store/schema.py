@@ -1511,6 +1511,10 @@ def divergence_reason(conn: sqlite3.Connection) -> str | None:
     return None
 
 
+HELD_BY_COLLECTION_INDEX = (
+    "CREATE INDEX IF NOT EXISTS held_candidates_by_collection ON held_candidates(collection_id, held_id)")
+
+
 def ensure_schema(conn: Connection) -> int:
     """Apply packaged revisions in one writer-owned immediate transaction."""
     # Store libraries load with the first store, not with every CLI import.
@@ -1546,6 +1550,10 @@ def ensure_schema(conn: Connection) -> int:
                               *(_TRIGGERS_V18 if target >= 18 else ()),
                               *(_TRIGGERS_TIMELINE if target >= TIMELINE_SCHEMA_VERSION else ())):
                 raw.execute(statement)
+            # An index, not a revision: it serves one collection's held rows without a table scan, and a
+            # release without it reads and writes the same rows (design D14). It lives with the idempotent
+            # statements, so a writer of any release that opens the store may create it.
+            raw.execute(HELD_BY_COLLECTION_INDEX)
             if target >= 5:
                 from . import typed_storage
 

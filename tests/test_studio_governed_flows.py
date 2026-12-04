@@ -77,7 +77,9 @@ def test_relation_proposal_never_mutates_and_confirmation_uses_audited_edit(
     assert target.read_bytes() == before
     candidate = proposal["candidates"][0]
     current = _post(client, "read_memory", {"path": target_rel})
-    relation = candidate["relation_type"]
+    # A prose link names no relation: the candidate carries the relations that fit, and the user picks one.
+    assert candidate["relation_type"] is None
+    relation = candidate["options"][0]["key"]
     destination = str(candidate["to"]).removesuffix(".md")
     _post(
         client,
@@ -334,6 +336,8 @@ def test_relation_queue_accept_round_trip_writes_canonical_bullet(
     acorn_rel = _seed_relation_queue(vault)
     client = _client(vault, monkeypatch)
     item, _content_hash = _acorn_item(client, acorn_rel)
+    # A prose link names no relation: the item carries the relations that fit, and the user picks one.
+    relation = item["options"][0]["key"]
 
     accepted = _post(
         client,
@@ -345,12 +349,13 @@ def test_relation_queue_accept_round_trip_writes_canonical_bullet(
             "expected_hash": item["source_content_hash"],
             "why": "Accepted reviewed relation from the Studio queue",
             "expected_fingerprint": item["fingerprint"],
+            "requested_relation": relation,
         },
     )
 
     assert accepted["accepted"] is True
     page = (vault / acorn_rel).read_text(encoding="utf-8")
-    assert "- links_to [[Knowledge Base/Notes/Insights/studio-queue-birch]]" in page
+    assert f"- {relation} [[Knowledge Base/Notes/Insights/studio-queue-birch]]" in page
     assert "Accepted reviewed relation from the Studio queue" in (
         vault / "Knowledge Base/log.md"
     ).read_text(encoding="utf-8")
@@ -378,6 +383,7 @@ def test_relation_queue_accept_refuses_on_target_drift(
             "expected_hash": "0" * 64,
             "why": "Accepted reviewed relation from the Studio queue",
             "expected_fingerprint": item["fingerprint"],
+            "requested_relation": item["options"][0]["key"],
         },
         headers={"Authorization": "Bearer studio-key"},
     )

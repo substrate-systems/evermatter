@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any
 
+from .. import state_paths
 from ..kbdir import managed_root_rel
 from .registry import PUBLIC_INSTANCE, RegistryError, RegistrySpec, Snapshot
 
@@ -50,6 +51,23 @@ class PageDefinitions:
         return True
 
 
+@dataclass(frozen=True)
+class ProspectiveDefinition:
+    """The validated replacement for one overlay, usable only at its original binding and preimage."""
+
+    spec: RegistrySpec
+    before: Snapshot
+    after: Snapshot
+
+    def select(self, root: Path, spec: RegistrySpec, before: Snapshot) -> Snapshot:
+        if (spec.name == self.spec.name and spec.instance_id == self.spec.instance_id
+                and spec.binding_revision == self.spec.binding_revision
+                and spec.overlay(root) == self.spec.overlay(root)
+                and before.content_hash == self.before.content_hash):
+            return self.after
+        return before
+
+
 class DefinitionsSelection:
     """`page_definitions` for many pages, each subject and instance selected and loaded once.
 
@@ -61,11 +79,14 @@ class DefinitionsSelection:
     def __init__(
         self, root: Path, subjects: tuple[str, ...], *,
         configured: Callable[[], dict[str, Any] | None] | None = None,
+        prospective: ProspectiveDefinition | None = None,
     ) -> None:
         self._root = Path(root)
         self._subjects = subjects
         self._selected: dict[tuple[str, str | None], tuple[RegistrySpec, Snapshot] | RegistryError] = {}
         self._configured = configured
+        self._prospective = prospective
+        self.applied_prospective = False
 
     def configuration(self) -> dict[str, Any] | None:
         """Read the binding configuration, or join an interpretation's request-local read."""
@@ -80,7 +101,10 @@ class DefinitionsSelection:
                 spec = select(
                     self._root, registry_spec(subject), scope, configured=self.configuration,
                 )
-                outcome = (spec, registry.load(spec, self._root, configured=self.configuration))
+                before = registry.load(spec, self._root, configured=self.configuration)
+                after = self._prospective.select(self._root, spec, before) if self._prospective is not None else before
+                self.applied_prospective |= after is not before
+                outcome = (spec, after)
             except RegistryError as error:
                 outcome = error
             self._selected[(subject, scope)] = outcome
@@ -261,6 +285,12 @@ def revision(document: dict[str, Any]) -> str:
 
 def _legacy_storage(root: Path, spec: RegistrySpec) -> bool:
     """Whether an unassigned overlay or history for this subject exists at its default path."""
+    return state_paths.pinned_lookup(
+        "instances.legacy storage", (str(root), spec.stem), lambda: _legacy_storage_on_disk(root, spec)
+    )
+
+
+def _legacy_storage_on_disk(root: Path, spec: RegistrySpec) -> bool:
     from .. import registry_history
 
     return spec.overlay(root).exists() or registry_history.history_dir(root, spec.stem).exists()
@@ -362,6 +392,8 @@ def _bound_storage(
     from . import registry_specs
 
     memo = read.request_memo(root)
+    if memo is None:
+        memo = state_paths.pinned_memo()  # a worker thread of a request takes its admitted view's memo
     folder = managed_root_rel()
     if memo is not None:
         kept = memo.get((__name__, "bound storage"))
@@ -379,6 +411,32 @@ def _bound_storage(
     if memo is not None:
         memo[(__name__, "bound storage")] = (document, folder, tuple(prepared))
     return tuple(prepared)
+
+
+def cross_registry_storage(root: Path, path: str, *, moving_tree: bool = False) -> RegistrySpec | None:
+    """The cross-registry source or history a request names or would move as part of a tree."""
+    if not moving_tree and Path(path).suffix.casefold() != ".yaml":
+        return None
+    from .. import registry_history
+    from . import registry_specs
+
+    try:
+        document = configuration(root)
+    except RegistryError:
+        document = None  # The independent connector floor handles an unreadable active binding.
+    bindings = () if document is None else (document["public"], *document["private"].values())
+    for spec in registry_specs().values():
+        if not spec.cross_registry:
+            continue
+        locations = [(spec.overlay(root).relative_to(root).as_posix(), spec.stem)]
+        locations.extend(storage(spec, binding) for binding in bindings)
+        for overlay, stem in locations:
+            history = registry_history.history_dir(root, stem).relative_to(root).as_posix()
+            overlay_matches = _contains(overlay, path) and _contains(path, overlay)
+            moves_storage = moving_tree and (_contains(path, overlay) or _contains(path, history))
+            if overlay_matches or moves_storage or _contains(history, path):
+                return spec
+    return None
 
 
 def public_storage(root: Path, path: str) -> bool:
@@ -405,7 +463,8 @@ def public_storage(root: Path, path: str) -> bool:
 
 def page_scope(root: Path, path: str, frontmatter: dict, *, registry_scope: str | None = None,
                prospective: bool = False,
-               configured: Callable[[], dict[str, Any] | None] | None = None) -> str | None:
+               configured: Callable[[], dict[str, Any] | None] | None = None,
+               compiled_policy: Any | None = None) -> str | None:
     """Resolve canonical page membership before looking up any definition or folder."""
     from .. import find_types, semantic_contract
     from ..governance import membership, policy
@@ -423,7 +482,7 @@ def page_scope(root: Path, path: str, frontmatter: dict, *, registry_scope: str 
         if registry_scope not in (None, PUBLIC_INSTANCE):
             raise RegistryError("REGISTRY_UNAVAILABLE: selected instance is unavailable")
         return None
-    compiled = policy.load(root)
+    compiled = policy.load(root) if compiled_policy is None else compiled_policy
     page = find_types.ParsedPage(path=Path(root) / path, rel_path=path,
                                 frontmatter=semantic_contract._thaw(frontmatter), body="", title="", mtime=0)
     scopes = membership._evaluate_markdown_scopes(membership.markdown_subject(page), compiled)

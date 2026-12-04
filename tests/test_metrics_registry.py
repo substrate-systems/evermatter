@@ -98,6 +98,19 @@ def test_snapshot_and_restore_round_trip(tmp_path: Path) -> None:
     assert counters[("exomem_mutation_busy_total", (("code", "MUTATION_BUSY"),))] == 3
 
 
+def test_restoring_metrics_does_not_report_a_closed_processs_live_sample(tmp_path: Path) -> None:
+    before = time.time()
+    metrics.set_gauge("exomem_store_wal_frames_last_copy", 50)
+    [sample] = metrics.snapshot()["gauges"]
+    assert sample["value"] == 50 and before <= sample["observed_at"] <= time.time()
+    metrics.save_snapshot(tmp_path)
+
+    metrics.reset()
+    metrics.load_snapshot(tmp_path)
+
+    assert metrics.snapshot()["gauges"] == []
+
+
 def test_save_snapshot_is_atomic_no_partial_file_left_behind(tmp_path: Path) -> None:
     metrics.inc_counter("exomem_http_requests_total", {"status": "200"})
     metrics.save_snapshot(tmp_path)

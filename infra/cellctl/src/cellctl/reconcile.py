@@ -45,7 +45,7 @@ from .decide import (
     ReconcileConfig,
     StorageRoom,
     _identity_conflict,
-    can_relocate,
+    backup_restore_point,
     claim_missing,
     decide,
     hourly_backup_due,
@@ -85,16 +85,14 @@ from .exports import (
 )
 from .exports import HOLD as EXPORT_HOLD
 from .imports import StagedObjects
-from .key_expiry import key_expiry, retained_inventory
+from .key_expiry import backup_expiry, key_expiry, retained_inventory
 from .manifests import (
     BACKUP_JOB_NAME,
     CANDIDATE_SINCE_ANNOTATION,
     CLONE_CLAIM_NAME,
     GATEWAY_NAMESPACE,
-    HOURLY_RETENTION_ARGS,
     JOB_EGRESS_POLICY,
     RENDER_VERSION,
-    RETENTION_ARGS,
     SNAPSHOT_ID_RE,
     SNAPSHOT_NAME,
     STORAGE_CLASS,
@@ -102,11 +100,11 @@ from .manifests import (
     UPGRADE_WINDOW_AT_ANNOTATION,
     CellManifestSpec,
     ResourceSettings,
+    backup_job_store,
     backup_store,
     check_artifact_broker_url,
-    check_grant_public_key,
     check_media_slot_url,
-    check_upload_public_key,
+    check_operation_key_rotation,
     clone_claim_name,
     dedicated_placement,
     hold_job_name,
@@ -152,6 +150,7 @@ from .restic_verification import (
     sync_verifications,
 )
 from .rollout import (
+    ImageQualification,
     current_image,
     initial_image,
     is_candidate,
@@ -579,9 +578,14 @@ class ClusterConfig:
     # only a listed cell also receives it as its upload key, which is the upload switch.
     upload_cell_ids: tuple[str, ...] = ()
     upload_public_key: str = ""
+    proof_next_public_key: str = ""
     # contain-cloud-controller-compromise D4: the PEM public key that verifies the signed grants of an
     # import and an export, for every cell. "" until Substrate signs them; the Jobs then log a missing grant.
     grant_public_key: str = ""
+    grant_next_public_key: str = ""
+    enforce_pod_templates: bool = False
+    require_qualified_images: bool = False
+    import_registration_url: str = ""
     dedicated_cell_ids: tuple[str, ...] = ()
     # cloud-multimodal-processing D7: engine name -> the cells it is switched on in.
     # A selection, not a chart-wide value, so an engine can canary in one cell.
@@ -660,8 +664,10 @@ class ClusterConfig:
             or (cell_ids and not self.upload_public_key.strip())
         ):
             raise ValueError("upload activation requires a public key and at most 1024 unique base32 cell IDs")
-        check_upload_public_key(self.upload_public_key)
-        check_grant_public_key(self.grant_public_key)
+        check_operation_key_rotation(
+            proof=self.upload_public_key, proof_next=self.proof_next_public_key,
+            grant=self.grant_public_key, grant_next=self.grant_next_public_key,
+        )
         for engine, cell_ids in self.media_engine_cell_ids.items():
             if (
                 not isinstance(engine, str)
@@ -722,6 +728,9 @@ class ClusterConfig:
         selected = self.artifact_broker_all_cells or cell_id in self.artifact_broker_cell_ids
         return self.artifact_broker_url if selected else ""
 
+    def import_registration_for(self, observation: ClusterObservation) -> str:
+        return self.import_registration_url if observation.namespace_import_registration else ""
+
     def media_slot_for_cell(self, cell_id: str) -> str:
         selected = self.media_slot_all_cells or cell_id in self.media_slot_cell_ids
         return self.media_slot_url if selected else ""
@@ -755,6 +764,7 @@ class ClusterGateway:
         self, cells: dict[str, str]
     ) -> dict[str, ClusterObservation | Exception]: ...  # pragma: no cover
     def apply_all(self, manifests: list[dict]) -> None: ...  # pragma: no cover
+    def qualified_cell_images(self) -> frozenset[str]: ...  # pragma: no cover
     def delete_namespace(self, name: str) -> None: ...  # pragma: no cover
     def delete_cell_secrets(self, namespace: str, *, cell_id: str) -> bool: ...  # pragma: no cover
     def delete_secret(self, namespace: str, name: str, *, cell_id: str) -> bool: ...  # pragma: no cover
@@ -1041,17 +1051,13 @@ def _stored_object_storage_key(row: CellRow, secrets_config: SecretsConfig) -> t
     return row.b2_key_id, secret
 
 
-# The passage matrix budget that the renderer hard-coded into every cell before the chart set it.
-# Remove it, and the exclusion in `_compute_render_digest`, at the next RENDER_VERSION bump.
-_HARD_CODED_PASSAGE_MATRIX_BUDGET = "512Mi"
-
-
 def _compute_render_digest(
     row: CellRow,
     cluster_config: ClusterConfig,
     secrets_config: SecretsConfig,
     storage_class: str = STORAGE_CLASS,
     media_credential_version: int | None = None,
+    import_registration_url: str = "",
 ) -> str:
     """D4: a SHA-256 over the non-secret render inputs -- the renderer
     version, chart-level cell settings, the set of cell_token_key versions
@@ -1060,14 +1066,9 @@ def _compute_render_digest(
     into the PVC and the quota, and it is part of the refusal park key."""
 
     resources, placement = cluster_config.workload_for_cell(row.cell_id)
-    resources_material = asdict(resources)
-    if resources.passage_matrix_budget == _HARD_CODED_PASSAGE_MATRIX_BUDGET:
-        # Left out at the value cells already run with, so the release that adds the budget
-        # restarts no cell; any other budget moves the digest, whatever the current default is.
-        del resources_material["passage_matrix_budget"]
     material = {
         "render_version": RENDER_VERSION,
-        "resources": resources_material,
+        "resources": asdict(resources),
         "model_env": cluster_config.model_env or {},
         "job_egress_except": sorted(cluster_config.job_egress_except),
         "cell_token_key_version": secrets_config.cell_token_key_version,
@@ -1086,9 +1087,13 @@ def _compute_render_digest(
     slot_url = cluster_config.media_slot_for_cell(row.cell_id)
     if slot_url:
         material["media_slot_url"] = slot_url
+    if import_registration_url:
+        material["import_registration_url"] = import_registration_url
     if cluster_config.upload_public_key:
         # Every cell sees its digest move when the key is first configured, and a changed signing pair restarts it.
         material["proof_public_key"] = cluster_config.upload_public_key
+    if cluster_config.proof_next_public_key:
+        material["proof_next_public_key"] = cluster_config.proof_next_public_key
     upload_key = cluster_config.upload_public_key_for_cell(row.cell_id)
     if upload_key:
         material["upload_public_key"] = upload_key
@@ -1181,6 +1186,7 @@ def _run_prepare_jobs(
     cell_image: str | None,
     now: datetime,
     config: ReconcileConfig,
+    qualification: ImageQualification | None = None,
 ) -> None:
     """automate-cloud-releases D9: one pull-only prepare Job per node per
     target image, applied before the node's first upgrade window for it, so
@@ -1202,6 +1208,8 @@ def _run_prepare_jobs(
         observation = observations[row.cell_id]
         target = target_image(row, cell_image)
         if target is None or current_image(row, observation) == target:
+            continue
+        if qualification is not None and not qualification.permits(target):
             continue
         node = observation.pv_node
         if node is None or node in seen_nodes or target in node_images.get(node, frozenset()):
@@ -1319,7 +1327,8 @@ def _select_relocation_candidates(
         )
 
     due = sorted(
-        (row for row in rows if relocation_volume(row, observations[row.cell_id], storage) and can_relocate(row)),
+        (row for row in rows if relocation_volume(row, observations[row.cell_id], storage)
+         and backup_restore_point(row, observations[row.cell_id]) is not None),
         key=lambda row: (row.rollout_priority, row.cell_id),
     )
     owner = owner_cell(rows)
@@ -2140,6 +2149,7 @@ async def reconcile_once(
         row.cell_id: _compute_render_digest(
             row, cluster_config, secrets_config, _claim_class(cluster_config, observations[row.cell_id]),
             _media_credential_version(cluster_config, media_active, row),
+            cluster_config.import_registration_for(observations[row.cell_id]),
         )
         for row in rows
     }
@@ -2212,6 +2222,15 @@ async def reconcile_once(
     else:
         due = await _due_cells(cluster, non_deleted_rows, observations, cell_image, render_digests, now,
                                window_config)
+        qualification: ImageQualification | None = None
+        if cluster_config.require_qualified_images and any(
+            is_candidate(row, observations[row.cell_id], cell_image) for row in non_deleted_rows
+        ):
+            try:
+                qualification = ImageQualification(await asyncio.to_thread(cluster.qualified_cell_images))
+            except Exception as error:  # noqa: BLE001 - a failed read blocks new image changes only.
+                logger.error("cellctl could not read the current image qualification: %s", _describe_error(error))
+                qualification = ImageQualification()
         # D4: an upgrade hold counts against the concurrency of the node its
         # cell's PV is pinned to; a restore hold still blocks every start.
         upgrading_per_node: dict[str | None, int] = {}
@@ -2231,10 +2250,12 @@ async def reconcile_once(
             refused=refused,
             due=due,
             exporting=frozenset(packing_cells),
+            qualification=qualification,
         )
-        _run_prepare_jobs(cluster, non_deleted_rows, observations, due, cell_image, now, config)
+        _run_prepare_jobs(cluster, non_deleted_rows, observations, due, cell_image, now, config, qualification)
         await _publish_canary_wait(
-            connection, rollout, non_deleted_rows, observations, cell_image, refused, frozenset(packing_cells)
+            connection, rollout, non_deleted_rows, observations, cell_image, refused, frozenset(packing_cells),
+            qualification,
         )
         render_digest_candidate = _select_render_digest_candidate(
             non_deleted_rows, observations, render_digests, now, config, parked, statefulset_blocked, due=due
@@ -2929,7 +2950,21 @@ async def _record_backup_evidence(connection: asyncpg.Connection, evidence: dict
             # A date once recorded is never replaced by an unknown one.
             if expiry is not None and expiry != row.keys_expire_at:
                 updates["keys_expire_at"] = expiry
+            updates.update(_backup_expiry_observation(row, inventory, row.last_live_key_destroyed_at))
         await db.write_observed(connection, cell_id, updates)
+
+
+def _backup_expiry_observation(row: CellRow, inventory: list, last_live_key: datetime) -> dict[str, str]:
+    expiry = backup_expiry(inventory, last_live_key=last_live_key, legacy_store=row.backs_up_to_founder_bucket,
+                           hidden_at=row.backup_hidden_at)
+    if expiry is None:
+        return {}
+    recorded = expiry.isoformat()
+    custody = json.loads(row.custody_observation or "{}")
+    if not isinstance(custody, dict) or custody.get("backup_expires_at") == recorded:
+        return {}
+    custody["backup_expires_at"] = recorded
+    return {"custody_observation": json.dumps(custody, sort_keys=True)}
 
 
 def _retained_inventory_of(row: CellRow) -> list | None:
@@ -2990,12 +3025,13 @@ async def _publish_canary_wait(
     cell_image: str | None,
     refused: frozenset[str],
     exporting: frozenset[str],
+    qualification: ImageQualification | None = None,
 ) -> None:
     """D6: a rollout waiting on its owner cell says why on the rollout row, without pausing: the owner's last
     apply was refused, or its export is packing. Written before the rows run, and cleared only while it is
     still one of those codes, so it never overwrites a real pause."""
 
-    wait = waiting_canary(rows, observations, cell_image, refused, exporting)
+    wait = waiting_canary(rows, observations, cell_image, refused, exporting, qualification)
     if wait is not None:
         code, canary = wait
         # Only a real pause is never overwritten. A resumed rollout may still
@@ -3381,6 +3417,7 @@ async def _reconcile_row(
                            "keys_expire_at": key_expiry(
                                inventory, last_live_key=now, legacy_store=row.backs_up_to_founder_bucket,
                                hidden_at=row.backup_hidden_at, absent_at=row.backup_absent_at)}
+                updates.update(_backup_expiry_observation(row, inventory, now))
                 await db.write_observed(connection, row.cell_id, updates)
                 row = dataclass_replace(row, **updates)
 
@@ -3401,6 +3438,14 @@ async def _reconcile_row(
         crossing=crossing,
         canary=canary,
     )
+    prune_snapshot = decision.row_updates.get("last_backup_snapshot")
+    prune_snapshot_changed = (prune_snapshot is not None and "last_backup_at" not in decision.row_updates
+                              and prune_snapshot != row.last_backup_snapshot)
+    if prune_snapshot_changed:
+        # Record the failed prune's restore point before the Job or hold that reported it can go.
+        await _write_observed(connection, row, {"last_backup_snapshot": prune_snapshot}, now)
+        row = dataclass_replace(row, last_backup_snapshot=prune_snapshot, observed_at=now)
+
     if import_decision or export_decision or transfer_run or decision.apply_manifests:
         managed_work.add(row.cell_id)
     # Only an apply that stops or replaces the serving pod needs the builder's claim released.
@@ -3426,7 +3471,7 @@ async def _reconcile_row(
                                     upgrade_start_annotations(decision.hold_started_at.isoformat(),
                                                               decision.previous_image, decision.upgrade_target))
             return await _write_observed(connection, row, decision.row_updates, now)
-        return await _write_observed(connection, row, {}, now)
+        return await _write_observed(connection, row, {}, now) or prune_snapshot_changed
     local = cluster_config.storage.local
     guarded = local is not None and local.reservations and (
         cluster_config.storage.is_local(observation.pvc_storage_class or observation.pv_storage_class
@@ -3517,6 +3562,7 @@ async def _reconcile_row(
     if decision.row_updates.get("last_error_code") == BACKUP_FAILED and observation.backup_job_failure_code:
         # D5: the failed Job's own code, value-free; the Job goes a pass later.
         logger.warning("cellctl: cell %s's backup failed: %s", row.cell_id, observation.backup_job_failure_code)
+
     collection = observation.backup_job_media_collection
     if collection is not None and "last_backup_at" in decision.row_updates:
         # collect-released-media D5: the pass that ends the hold reads the Job last, before its pod's TTL deletes it.
@@ -3633,6 +3679,7 @@ async def _reconcile_row(
         # the digest on the next pass and restart the pod for nothing.
         storage_class = _claim_class(cluster_config, observation, relocating=decision.relocation_volume is not None,
                                      target=row.relocation_target_storage_class)
+        registration_url = cluster_config.import_registration_for(observation)
         render_digest = _compute_render_digest(
             dataclass_replace(row, backup_key_version=backup_key_version,
                               media_key_version=secret_material.get("media_key_version", row.media_key_version)),
@@ -3640,6 +3687,7 @@ async def _reconcile_row(
             secrets_config,
             storage_class,
             media_version,
+            registration_url,
         )
         # D6/D8: the backup-retry-after backoff must survive a hold ending,
         # so unless this decision explicitly changes it, the currently
@@ -3694,9 +3742,9 @@ async def _reconcile_row(
             placement=placement,
             storage_class=storage_class,
             local_volume=local_volume,
-            # D5: a backup this decision records counts at once, so the hold's
-            # own exit writes the key.
-            backed_up=row.last_backup_at is not None or "last_backup_at" in decision.row_updates,
+            # D5: an existing restore point prevents initialise-on-empty, even after a failed prune.
+            backed_up=(row.last_backup_at is not None or "last_backup_at" in decision.row_updates
+                       or SNAPSHOT_ID_RE.fullmatch(row.last_backup_snapshot or "") is not None),
             hold_kind=decision.hold_kind,
             hold_started_at=decision.hold_started_at.isoformat() if decision.hold_started_at else None,
             previous_image=decision.previous_image,
@@ -3722,10 +3770,14 @@ async def _reconcile_row(
             media_slot_url=cluster_config.media_slot_for_cell(row.cell_id),
             upload_public_key=cluster_config.upload_public_key_for_cell(row.cell_id),
             proof_public_key=cluster_config.upload_public_key,
+            proof_next_public_key=cluster_config.proof_next_public_key,
             # D9: exports and imports are presigned in the staging bucket, so a Job checks its URLs there.
             object_store_endpoint=cluster_config.cell_data_endpoint,
             object_store_bucket=cluster_config.cell_data_staging_bucket,
             grant_public_key=cluster_config.grant_public_key,
+            grant_next_public_key=cluster_config.grant_next_public_key,
+            enforce_pod_templates=cluster_config.enforce_pod_templates,
+            import_registration_url=registration_url,
             media_engines=cluster_config.media_engines_for_cell(row.cell_id),
             source_erasure_policy=cluster_config.source_erasure_policy_for_cell(row.cell_id),
             faces_hosted=cluster_config.faces_hosted_for_cell(row.cell_id),
@@ -3875,7 +3927,7 @@ async def _reconcile_row(
                     row.cell_id,
                     render_backup_job(
                         spec,
-                        **backup_store(cluster_config, stored_key=bool(spec.b2_key_id)),
+                        **backup_job_store(cluster_config, stored_key=bool(spec.b2_key_id)),
                         **_backup_source(decision, spec),
                     ),
                     job_refused,
@@ -3886,7 +3938,7 @@ async def _reconcile_row(
                     row.cell_id,
                     render_restore_job(
                         spec,
-                        **backup_store(cluster_config, stored_key=bool(spec.b2_key_id)),
+                        **backup_job_store(cluster_config, stored_key=bool(spec.b2_key_id)),
                         snapshot_id=decision.run_restore_job_snapshot,
                     ),
                     job_refused,
@@ -3899,7 +3951,10 @@ async def _reconcile_row(
                 _run_cell_job(
                     cluster,
                     row.cell_id,
-                    render_clone_restore_job(spec, snapshot_claim=clone_name),
+                    render_clone_restore_job(
+                        spec, snapshot_claim=clone_name, backup_endpoint=cluster_config.cell_data_endpoint,
+                        backup_bucket=cluster_config.cell_data_backup_bucket,
+                    ),
                     job_refused,
                 )
         refused = refused + job_refused
@@ -3934,7 +3989,7 @@ async def _reconcile_row(
     # Bounded writes: a column whose value is unchanged is not written again.
     row_updates = {column: value for column, value in row_updates.items() if getattr(row, column) != value}
     changed = await _write_observed(connection, row, row_updates, now)
-    if cluster_config.media_usage_columns and "last_backup_snapshot" in decision.row_updates:
+    if cluster_config.media_usage_columns and "last_backup_at" in decision.row_updates:
         # Every recorded backup also publishes the storage figures its Job copied from the cell. They are written
         # apart from the observed columns: the row type does not carry them and nothing reads them back.
         edge = cluster_config.media_edge
@@ -3955,7 +4010,7 @@ async def _reconcile_row(
                                row.cell_id, _describe_error(error))
     if decision.rollout_updates and not pause_first:
         await db.write_rollout(connection, decision.rollout_updates)
-    return changed or decision.apply_manifests
+    return changed or prune_snapshot_changed or decision.apply_manifests
 
 
 def _staging_s3_client(cluster_config: ClusterConfig, key_id: str, key_secret: str):
@@ -4223,17 +4278,17 @@ def _backup_source(decision, spec: CellManifestSpec) -> dict[str, object]:
         return {
             "claim_name": snapshot_backup_name(CLONE_CLAIM_NAME, spec.cell_id, spec.hold_started_at,
                 FamilyRequest.parse(spec.backup_family_request) if spec.backup_family_request else None),
-            "retention": HOURLY_RETENTION_ARGS if decision.backup_prune else None,
+            "retention": "hourly" if decision.backup_prune else "none",
         }
     if decision.hold_kind == "upgrade":
         # Only a snapshot-backed attempt reads a clone. Old and reservation-backed
         # local attempts still run a stopped restic backup on the live claim.
         if spec.pre_upgrade_volume_snapshot is not None:
-            return {"claim_name": clone_claim_name(spec.pre_upgrade_volume_snapshot), "retention": None}
-        return {"retention": None}
+            return {"claim_name": clone_claim_name(spec.pre_upgrade_volume_snapshot), "retention": "none"}
+        return {"retention": "none"}
     if decision.hold_kind == MOVE:
-        return {"retention": None}
-    return {"retention": RETENTION_ARGS}
+        return {"retention": "none"}
+    return {"retention": "daily"}
 
 
 def _touch_heartbeat(path: str) -> None:

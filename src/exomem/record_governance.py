@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import stat
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
@@ -251,16 +252,23 @@ def _inspection_declared_capture(value: Any) -> dict[str, str] | None:
     return {"method": method}
 
 
+def declared_claims(claims: Mapping[str, Iterable[str]] | None) -> frozenset[str]:
+    """The claim terms a manifest's `claims` lists declare, compared as `effective_claims` compares them."""
+    terms: set[str] = set()
+    for values in (claims or {}).values():
+        terms.update(collection_claims.normalize_terms(values))
+    return frozenset(terms - structure_promotion.BREADTH_TAGS - _GENERIC_CLAIM_TERMS)
+
+
 def effective_claims(
     manifest: collections.CollectionManifest,
     observed: Mapping[str, Mapping[Any, Any]] | None,
 ) -> frozenset[str]:
     """Return declared plus recurring observed claim terms from complete values."""
-    terms: set[str] = set()
-    for values in (manifest.claims or {}).values():
-        terms.update(collection_claims.normalize_terms(values))
+    declared = declared_claims(manifest.claims)
     if observed is None:
-        return frozenset(terms - structure_promotion.BREADTH_TAGS - _GENERIC_CLAIM_TERMS)
+        return declared
+    terms = set(declared)
 
     for name, spec in manifest.schema.fields.items():
         counts = observed.get(name)
@@ -1148,15 +1156,15 @@ def _items_under(manifest: collections.CollectionManifest) -> str | None:
     A markdown-log collection's source is its one log file, which every path check would match as "inside" it;
     only a markdown-items collection has item files that the item reader may keep for their owner.
     """
-    # "markdown-items" is a storage strategy the adapters implement, not a vocabulary entry.
-    return manifest.storage.source if manifest.storage.strategy == "markdown-items" else None
+    return manifest.storage.source if manifest.storage.strategy == collections.MARKDOWN_ITEMS_STORAGE else None
 
 
 def _within(relative: str, folder: str | None) -> bool:
     """Whether vault-relative `relative` lies inside vault-relative `folder`.
 
     A path that steps through `..` is outside: the text of `<folder>/../../Notes/X.md` starts in the folder,
-    but the file it names does not, and a path the reader would never build gets the plain verdict.
+    but the file it names does not, and a path the reader would never build gets the plain verdict. A path
+    routed through a link is not resolved here: `content_permits` withholds it before the owner's keep.
     """
     if folder is None:
         return False
@@ -1341,7 +1349,7 @@ class _LinkProjector:
         writer = bound_writer(self.root)
         if writer is not None and getattr(writer.handle, "query_snapshot", None) is not None:
             # Global link candidates can come from a later publication or a live disk walk.
-            raise connection.RecordsSnapshotIneligible
+            raise connection.RecordsSnapshotIneligible("link_index_borrow", beside=True)
         self.borrow_settled = True
         # Lazy: `semantic_contract` imports a module that imports this one.
         from . import semantic_contract
@@ -1372,7 +1380,9 @@ class _LinkProjector:
         if self.candidate_index_complete is None:
             self._borrow_index()
         if self.candidate_index_complete is None:
-            with call_spans.span("records.link_walk", {}) as measured:
+            from .collection_store import connection
+
+            with call_spans.span("records.link_walk", {}) as measured, connection.preparing_link_index():
                 complete = self._walk_candidate_index()
                 measured["walk" if complete else "incomplete"] = 1
             self.candidate_index_complete, self.walk_stopped_short = complete, not complete
@@ -1814,6 +1824,14 @@ class _LinkProjector:
                     self.authorize_path(relative) if self.authorize_path is not None
                     else _authorize(self.root, relative, receipt=True, policy=self.policy)))
         if allowed:
+            # A cold resolver can cache candidate admission before we know which link it serves.
+            # Bind the actual target to its store contributor at the egress cutoff.
+            writer = bound_writer(self.root)
+            if writer is not None and connection.tracks_release(conn := writer.connection):
+                with writer.read_snapshot():
+                    entry = writer._operation.projection_ownership().owner(self.root, relative)
+                if entry is not None:
+                    connection.track_release_held(conn, entry["collection_id"])
             self.named_pages[raw] = relative
         return allowed
 
@@ -2014,7 +2032,7 @@ def query_collection_and_links(
             else:
                 if (getattr(writer.handle, "query_snapshot", None) is not None
                         and not writer._operation.permits_records_snapshot()):
-                    raise connection.RecordsSnapshotIneligible
+                    raise connection.RecordsSnapshotIneligible("restricted_caller")
                 manifest = writer._collection(collection, facade_profile=semantic_profile)[1]
                 policy = writer._operation.policy
                 authorize_path = writer._operation.allows_file
@@ -2594,6 +2612,40 @@ def _diagnostics_summary(diagnostics: Sequence[Mapping[str, Any]]) -> str:
     return f"{summary} (+{remaining} more)" if remaining > 0 else summary
 
 
+def _file_collection_proof(
+    root: Path, manifest: collections.CollectionManifest,
+) -> Callable[[], bool]:
+    """A check that the manifest the read loaded and the storage it reads are still the same.
+
+    The manifest compares by hash. The storage compares by the inode, size and modification time
+    of each file in it, so the check costs one stat per file, as the read costs one read per file.
+    """
+    storage = root / manifest.storage.source
+
+    def signature() -> tuple[tuple[str, int, int, int], ...]:
+        paths = [storage] if not storage.is_dir() else [
+            Path(folder, name) for folder, _, names in os.walk(storage) for name in names]
+        stats = []
+        for path in paths:
+            try:
+                status = path.stat()
+            except OSError:
+                continue  # a missing file is absent from the signature, so it compares as changed
+            stats.append((str(path), status.st_ino, status.st_size, status.st_mtime_ns))
+        return tuple(sorted(stats))
+
+    before = signature()
+
+    def unchanged() -> bool:
+        try:
+            current = collections.source_version(root / manifest.path)
+        except collections.CollectionError:
+            return False
+        return current.hash == manifest.manifest_version.hash and signature() == before
+
+    return unchanged
+
+
 @call_spans.timed("records.inventory_coverage")
 def _inventory_coverage(
     root: Path,
@@ -2639,7 +2691,7 @@ def _inventory_coverage(
     # sweep need not open again.
     accounted = (
         frozenset(record.source.path for record in snapshot.records)
-        if snapshot is not None and manifest.storage.strategy == "markdown-items"
+        if snapshot is not None and manifest.storage.strategy == collections.MARKDOWN_ITEMS_STORAGE
         else frozenset()
     )
     return {
@@ -2723,6 +2775,60 @@ def released_manifest_paths(vault_root: Path, paths: Iterable[str]) -> tuple[str
     root = Path(vault_root)
     with authorization_pass(root):
         return tuple(path for path in paths if _authorize(root, path, receipt=True))
+
+
+@canonical_read
+def require_current_title_candidates(
+    vault_root: Path, paths: Sequence[str], *, selector: str, profile: str,
+) -> tuple[tuple[str, str | None, str], ...]:
+    """Record visible title candidates and name the exact manifests the receipt covers."""
+    root = Path(vault_root)
+    key = vault.title_key(selector)
+    bound = bound_writer(root)
+    candidates = []
+    with authorization_pass(root), bound.read_snapshot() if bound is not None else nullcontext():
+        try:
+            for path in paths:
+                request_budget.checkpoint()
+                if not _authorize(root, path, receipt=True):
+                    break
+                writer = selected_writer(root, path)
+                if writer is None:
+                    manifest = collections.load_manifest(root, path)
+                else:
+                    cid = ownership.current(root).selected(root, path)["collection_id"]
+                    if not writer._shown(cid, path, None):
+                        break
+                    manifest = writer._operation.field_manifest(cid)
+                if manifest.path != path or manifest.semantic_profile != profile or vault.title_key(manifest.title) != key:
+                    break
+                candidates.append((path, None if writer is None else manifest.collection_id,
+                                   manifest.manifest_version.hash))
+            else:
+                if len(paths) > 1:
+                    return tuple(candidates)
+        except collections.CollectionError:
+            pass
+    raise connection.release_changed("the collection title candidates changed before the read could be released")
+
+
+def title_candidate_manifests_current(root: Path, conn, candidates: Sequence[tuple[str, str | None, str]]) -> bool:
+    """Check only the prepared manifest images, without reopening policy under the receipt transaction."""
+    stored = {path: (cid, digest) for path, cid, digest in candidates if cid is not None}
+    rows = conn.execute(
+        "SELECT c.manifest_path, c.collection_id, m.manifest_hash FROM collections AS c "
+        "JOIN collection_manifests AS m ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version "
+        "WHERE c.manifest_path IN (SELECT value FROM json_each(?))", (json.dumps([path for path, _cid, _ in candidates]),),
+    )
+    if stored != {path: (cid, digest) for path, cid, digest in rows}:
+        return False
+    try:
+        for path, cid, digest in candidates:
+            if cid is None:
+                vault.read_bounded_guarded_bytes(root, path, limit=collections._MAX_MANIFEST_BYTES, expected_hash=digest)
+    except (OSError, vault.PathGuardError):
+        return False
+    return True
 
 
 @canonical_read(receipt_boundary="record_inspection")
@@ -2811,6 +2917,12 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
         return True if manifest.collection_id in ids else (False if complete else None)
 
     for manifest, store_writer in released:
+        if store_writer is None:
+            from .collection_store import connection as store_connection
+
+            # A snapshot read releases later than it reads, and a file collection's writer does
+            # not wait for it; taken before the read, the proof sees a change during it too.
+            store_connection.track_release_files(_file_collection_proof(root, manifest))
         coverage, selection, items = _inventory_coverage(
             root, manifest, authorize, observations=observations[str(manifest.path)],
             writer=store_writer)
@@ -2834,16 +2946,21 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
     if semantic_profile == "records":
         from .collection_store.views import owned_view_paths
 
-        owned_views = frozenset()
         writer = bound_writer(root)
-        if writer is not None:
+
+        def find_owned_paths(candidates: tuple[str, ...]) -> frozenset[str]:
             with writer.read_snapshot():
-                owned_views = owned_view_paths(writer._operation)
+                conn = writer.connection
+                owned = owned_view_paths(conn, candidates)
+                connection.track_inventory_views(conn, candidates, owned)
+                return owned
+
         with call_spans.span("records.inventory_legacy"):
             # The sweep runs after coverage so it can skip the files a collection's adapter
             # already read as items in this call; a non-item page beside them is still inspected.
             legacy, legacy_truncated = collections.discover_legacy_trackers(
-                root, authorize_path=authorize, accounted_paths=owned_views | accounted, listing=listing
+                root, authorize_path=authorize, accounted_paths=accounted, listing=listing,
+                owned_paths=find_owned_paths if writer is not None else None,
             )
     describe_route = capabilities.active_call_route("record_memory", {"action": "describe"})
     payload = {
@@ -3345,11 +3462,11 @@ def _valid_source_versions(
                 return None
             found_manifest = True
         elif (
-            manifest.storage.strategy != "markdown-items"
+            manifest.storage.strategy != collections.MARKDOWN_ITEMS_STORAGE
             and version.path != manifest.storage.source
         ):
             return None
-        elif manifest.storage.strategy == "markdown-items" and not version.path.startswith(
+        elif manifest.storage.strategy == collections.MARKDOWN_ITEMS_STORAGE and not version.path.startswith(
             source_prefix
         ):
             return None
@@ -4042,7 +4159,7 @@ def _require_mutation_visibility(
     item_allowed = full_release_filter(root, items_under=_items_under(manifest))
     if not all(allowed(path) for path in (manifest.path, manifest.storage.source, *planned_paths)):
         raise collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
-    if manifest.storage.strategy != "markdown-items":
+    if manifest.storage.strategy != collections.MARKDOWN_ITEMS_STORAGE:
         return
     check = request_budget.current_checkpoint()
     if census is not None and _census_covers_collection(census, manifest.storage.source):
