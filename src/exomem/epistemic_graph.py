@@ -18278,6 +18278,8 @@ class GraphView:
         if not self.allowed(path):
             return
         shared = self._shared_resolver()
+        # Left uncut for a governed view: a page that waits for derivation is absent from the released pages
+        # until it is derived (D1), so a cut would turn this lag check off. Its rows follow the lag, not the vault.
         pending = self.conn.execute("SELECT path FROM store_derivation_queue ORDER BY path")
         while pending_paths := [row[0] for row in pending.fetchmany(_SQL_PARAMETER_BATCH)]:
             if self.keep is None or path in pending_paths:
@@ -18297,17 +18299,22 @@ class GraphView:
             # An existence proof can stop in either indexed branch. A page needs both in order.
             combine = " UNION " if ordered else " UNION ALL "
             order = " ORDER BY l.source_path, l.occurrence" if ordered else ""
-            # Use the name and destination indexes even when statistics are skewed by hubs.
+            released = self.released
+            by_target, by_name = ("", "") if released is None else (
+                f" AND {released.page('graph_unit_links.source_path')}", f" AND {released.page('l.source_path')}",
+            )
+            # Use the name and destination indexes even when statistics are skewed by hubs. Each branch is cut to
+            # the released pages before the combined rows are ordered or fetched.
             candidates = self.conn.execute(
                 "WITH candidates AS ("
                 " SELECT source_path, occurrence FROM graph_unit_links"
-                " INDEXED BY idx_graph_unit_links_target WHERE target_path = ?" + combine +
+                " INDEXED BY idx_graph_unit_links_target WHERE target_path = ?" + by_target + combine +
                 " SELECT l.source_path, l.occurrence FROM graph_dependencies AS d"
                 " INDEXED BY idx_graph_fragment_dependencies"
                 " CROSS JOIN graph_unit_links AS l INDEXED BY idx_graph_unit_links_authored"
                 " ON l.source_path = d.source_path AND l.raw_target = d.raw_target"
                 " WHERE d.lookup_key IN (SELECT value FROM json_each(?))"
-                " AND instr(d.raw_target, '#') > 0"
+                " AND instr(d.raw_target, '#') > 0" + by_name +
                 ") SELECT l.* FROM candidates AS c"
                 " CROSS JOIN graph_unit_links AS l USING(source_path, occurrence)" + order,
                 (path, json.dumps(keys)),
@@ -18405,7 +18412,7 @@ class GraphView:
     ) -> None:
         from .vault_store import unit_anchors
 
-        aliases = unit_anchors.lookup_many(self.conn, references)
+        aliases = unit_anchors.lookup_many(self.conn, references, governed=self.released is not None)
         paths = {identity.parent_path for identity in aliases.values()}
         self.parents.admit(paths)
         self.parents.prefetch(path for path in paths if self.allowed(path))
