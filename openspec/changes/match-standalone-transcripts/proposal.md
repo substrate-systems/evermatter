@@ -2,27 +2,26 @@
 
 ## Why
 
-A transcript may arrive separately from its recording. The owner should be able to keep both, review a likely match, and use the transcript they already have.
+A person may already have the transcript of a recording as a separate file. Today Evermatter keeps the two apart, and transcribes the recording again, less well and at a cost.
 
 ## What Changes
 
-- File standalone SubRip, WebVTT and explicitly identified plain-text media transcripts as Sources. Keep their original bytes and show the readable text.
-- Register further audio, video and image extensions when the existing decoders prove support.
-- Offer a review item when an admitted, bounded comparison finds a likely match. The owner or an authorised agent confirms it.
-- Use a confirmed whole-recording transcript through a governed reference. A completed transcript or an explicit speech request keeps priority.
+- When a recording is about to be transcribed, Evermatter compares two short samples of its speech with the transcripts in the vault. If both samples fit the same transcript, the recording links to it.
+- When that transcript has times that fit the whole recording, the recording uses its text and is not transcribed.
+- When the transcript arrives after the recording was transcribed, Evermatter links the two and keeps the recording's own text.
 
-The comparison is optional and off by default. It uses the existing instrument role to report a bounded label for an input pair. Unavailable comparison leaves ordinary filing and media processing available.
+Nobody has to confirm a match. A person can remove the link, and can still ask for the recording to be transcribed.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `standalone-media-transcripts` covers transcript intake, reviewable matching and governed attachment to a recording.
+- `standalone-media-transcripts` covers the link between a recording and a transcript that arrived as its own file, and the use of that transcript's text.
 
 ### Modified Capabilities
 
-The existing attachment, media processing and review surfaces provide the intake, processing and decision paths.
+None. The recording keeps its existing extraction, and the link is an ordinary page relation.
 
 ## Impact
 
-This change adds a timed-text reader, source and relation registry entries, a bounded upkeep family, and a typed acceptance through the existing review command.
+This change adds one relation, one step in the media worker before speech recognition, and one lookup after a transcript or a recording's text is published. Reading SubRip and WebVTT files ships separately and needs no change to a contract.

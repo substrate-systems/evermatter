@@ -1,24 +1,18 @@
 # Tasks
 
-## 1. Transcript intake
+## 1. Comparison
 
-- [ ] 1.1 Check the timed-text parser against malformed input and cue ordering. Verify file size bounds and exact original custody.
-- [ ] 1.2 File timed and declared plain-text transcripts through the same Source path. Verify a Source stays addressable when extraction is partial.
-- [ ] 1.3 Add decoder-proven media extensions to the canonical dispatch. Verify the attachment and reconciler paths use the same classification.
+- [ ] 1.1 Score two samples against one transcript, with the word minimum, the share and the offset check. Verify on real speech: the right recording matches; the same intro with another episode, a same-length other recording, the same text read again, a translation and a short excerpt do not. Set the constants on one half of the cases and confirm them on the other half.
+- [ ] 1.2 Decode two bounded windows from a held original and transcribe them with the active engine. Verify with an audio file, a video and an unreadable file on each supported engine.
 
-## 2. Bounded match evidence
+## 2. Link and text
 
-- [ ] 2.1 Prove bounded, disclosure-filtered candidate lookup with either arrival order and at the store target. Verify unknown dates and times stay unknown.
-- [ ] 2.2 Admit the frozen instrument for the speech-agreement question. Route capped samples through it and page current readings without model calls.
-- [ ] 2.3 Add the deployment setting for the maximum wait, off when unset and documented as 24 hours. Verify that disagreement, abstention, rejection, expiry and an explicit request each release the job, and that restart and expiry keep unrelated automatic jobs eligible.
+- [ ] 2.1 Add `transcript_of`, the `transcripts` field and the registry attribute for media transcripts. Verify that the relation reads from both pages and disappears when the field entry is removed.
+- [ ] 2.2 Compare in the worker before speech recognition, and publish the text and the link in one write. Verify in file mode and store mode: a timed transcript is used; an untimed one, an excerpt and an offset give a link and speech recognition; a vault without transcripts takes no sample.
+- [ ] 2.3 Compare after text is published for either side. Verify the transcript arriving after the recording, and that an explicit request to transcribe again adds no link.
+- [ ] 2.4 Apply the disclosure rule. Verify that a transcript in a more restricted folder, or with a class that the recording lacks, is neither copied nor linked.
 
-## 3. Governed confirmation
+## 3. Outcome
 
-- [ ] 3.1 Bind the decision to both inputs and their current authority. Verify that a stale or withheld counterpart cannot be attached.
-- [ ] 3.2 Publish the relation and eligible reference in one guarded batch. Verify retry, later disclosure changes, explicit speech and concurrent worker publication.
-
-## 4. Outcome checks
-
-- [ ] 4.1 Run the installed workflow with a transcript and its recording arriving on different days. Verify confirmation, then restart with an intact and a lost reference.
-- [ ] 4.2 Check the candidate on the approved real model and independently keyed cases. Record adverse input and outage results before release.
-- [ ] 4.3 Run the review and release checks, update the user note, and verify the shipped capability.
+- [ ] 3.1 On the installed release, file a transcript and its recording in both orders, on real files. Verify the link, the text used, a restart, the removed link and the repeated transcription.
+- [ ] 3.2 Add the user note, then synchronise the spec and archive this change.

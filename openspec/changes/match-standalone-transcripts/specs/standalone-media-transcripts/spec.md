@@ -1,111 +1,62 @@
 ## Purpose
 
-Let an owner keep a transcript separately from its recording and confirm when the two belong together.
+Link a recording to a transcript that arrived as its own file, and use that transcript's text when it fits the whole recording.
 
 ## ADDED Requirements
 
-### Requirement: Standalone media transcripts are Sources
+### Requirement: Matching wording links a recording and its transcript
 
-The system SHALL keep the exact original bytes of a SubRip, WebVTT or explicitly identified plain-text media transcript. Each original SHALL have an addressable Source and an extraction status. Readable cues SHALL retain their text and known times. The system SHALL leave unknown cue times unknown.
+The system SHALL compare the speech of a recording with the transcripts in its vault, whichever arrives first. It SHALL link the two only when two separate parts of the recording fit the same transcript in the same order. For a timed transcript, both parts SHALL also fit at the same time offset. The comparison SHALL read a bounded number of candidates and SHALL NOT delay a request.
 
-#### Scenario: A timed transcript arrives on its own
+#### Scenario: The transcript arrives first
 
-- **WHEN** a caller files a supported timed transcript
-- **THEN** the Source retains its original bytes and makes its readable cues searchable
+- **WHEN** a recording arrives after its transcript
+- **THEN** the recording's page links to the transcript
 
-#### Scenario: A plain-text transcript has no cue times
+#### Scenario: The recording arrives first
 
-- **WHEN** a caller identifies a plain-text file as a media transcript
-- **THEN** the Source contains its readable text and reports cue times as unknown
+- **WHEN** a transcript arrives after its recording was transcribed
+- **THEN** the recording's page links to the transcript and keeps its own text
 
-#### Scenario: A malformed transcript is preserved
+#### Scenario: Only an introduction is shared
 
-- **WHEN** the timed-text reader cannot read a transcript fully
-- **THEN** the system preserves its original and reports the incomplete extraction
-- **AND** the incomplete extraction does not supply a recording's transcript
+- **WHEN** a recording shares its opening words with a transcript of another recording
+- **THEN** the system adds no link
 
-### Requirement: Transcript match proposals are bounded and reviewable
+#### Scenario: The comparison fails
 
-When matching is enabled, arrival of either input SHALL allow a bounded search for a counterpart. The system SHALL consider known cue bounds, capture dates and evidence from a bounded speech sample. A proposal SHALL bind both input revisions and require both inputs to be visible to its reader. Only a governed confirmation MAY persist a relationship or attach a transcript.
+- **WHEN** the recording cannot be sampled or the search fails
+- **THEN** the recording is transcribed as if no transcript existed
 
-#### Scenario: A matching recording arrives later
+### Requirement: A timed transcript of the whole recording supplies its text
 
-- **WHEN** a recording arrives after its standalone transcript and enabled comparison supports the match
-- **THEN** the owner can review the matching pair
-- **AND** the review item names the evidence used for the match
+The system SHALL publish a linked transcript's text as the recording's text when its times fit the recording from start to end and no finished text exists. It SHALL then not transcribe the recording. In every other case the recording SHALL be transcribed. The recording's page SHALL state that its text came from subtitles.
 
-#### Scenario: Timing is similar but speech disagrees
+#### Scenario: Subtitles cover the whole recording
 
-- **WHEN** a candidate has a similar duration but the comparison finds different speech
-- **THEN** the system offers no match for that pair
+- **WHEN** a recording matches timed subtitles that reach both of its ends
+- **THEN** the recording's page holds the subtitles' lines with their times
+- **AND** no speech recognition runs for the whole recording
 
-### Requirement: A likely match delays automatic speech for a bounded time
+#### Scenario: The transcript has no times or covers a part
 
-A likely match MAY delay automatic speech work for a recording only when the deployment configures a maximum wait. Only an unfinished comparison or a live proposal SHALL keep the delay. An explicit speech request SHALL NOT wait.
+- **WHEN** a recording matches a transcript without times or an excerpt
+- **THEN** the recording links to it and is transcribed
 
-#### Scenario: A proposal expires or cannot be evaluated
+### Requirement: A person's choice about a recording stands
 
-- **WHEN** the comparison is unavailable or the configured wait expires
-- **THEN** ordinary media processing can proceed
-- **AND** automatic speech work for unrelated recordings remains eligible
+The system SHALL NOT compare a recording when a person explicitly asks to transcribe it again. A person SHALL be able to remove or add a link by editing the recording's page.
 
-#### Scenario: The comparison reaches no proposal
+#### Scenario: A person replaces supplied text
 
-- **WHEN** the comparison disagrees or abstains, or the owner rejects the proposal
-- **THEN** automatic speech work for that recording becomes eligible at once
+- **WHEN** a person removes a recording's link and asks to transcribe it again
+- **THEN** the recording gets its own transcription and no link returns
 
-#### Scenario: An explicit speech request arrives during the wait
+### Requirement: Matching does not widen who can read a transcript
 
-- **WHEN** a caller explicitly requests speech extraction for a held recording
-- **THEN** the extraction does not wait for the match
+The system SHALL use or link a transcript only when every reader of the recording may also read the transcript. It SHALL NOT change the sensitivity classes of either page.
 
-### Requirement: Confirmation uses the supplied transcript with current authority
+#### Scenario: The transcript is more restricted
 
-Confirmation SHALL recheck both input revisions and disclosure, then add `transcript_of` if authorised. Repeating a committed decision SHALL return the existing result under current disclosure.
-
-#### Scenario: An excerpt belongs to the recording
-
-- **WHEN** an authorised caller confirms a match whose transcript covers only an excerpt
-- **THEN** the relationship appears and automatic speech remains eligible
-
-#### Scenario: The proposal or authority changed
-
-- **WHEN** an input changes or its disclosure no longer permits confirmation
-- **THEN** the decision reports that it cannot apply
-- **AND** it publishes neither a relationship nor a replacement extraction
-
-### Requirement: Supplied text can satisfy automatic speech extraction
-
-The recording MAY use the supplied text when confirmation attests whole-recording coverage in the spoken language and its known times fit the recording. Every read of that text SHALL enforce both Sources' current disclosure rules. A completed extraction or an explicit speech request SHALL keep priority.
-
-#### Scenario: Confirmation comes before automatic speech extraction
-
-- **WHEN** an authorised caller confirms a current, whole-recording transcript for use before automatic speech extraction begins
-- **THEN** the recording links to the transcript and uses its supplied text
-- **AND** the original recording and transcript remain available
-
-#### Scenario: Transcript disclosure changes after confirmation
-
-- **WHEN** the recording is visible to a reader and the supplied transcript later becomes restricted to that reader
-- **THEN** the recording serves none of the restricted text or reference to that reader
-- **AND** the reader's access change leaves the speech job's eligibility unchanged
-
-#### Scenario: The worker restarts after confirmation
-
-- **WHEN** the worker reconciles a recording whose bound transcript revision and text remain available
-- **THEN** the supplied transcript satisfies the recording's automatic speech job
-
-#### Scenario: A bound transcript disappears
-
-- **WHEN** reconciliation confirms that the bound revision or text is gone
-- **THEN** ordinary automatic speech work becomes eligible again
-
-#### Scenario: Confirmation comes after the wait ends
-
-- **WHEN** the owner confirms a match after the configured wait ended and automatic speech extraction published
-- **THEN** the relationship appears and the automatic transcript remains current
-
-#### Scenario: The recording already has a transcript
-
-- **WHEN** an authorised caller confirms a match after speech extraction published
-- **THEN** the relationship appears and the completed extraction remains current
+- **WHEN** a recording matches a transcript that some of the recording's readers may not read
+- **THEN** the recording is transcribed, and its page neither holds the transcript's text nor names it

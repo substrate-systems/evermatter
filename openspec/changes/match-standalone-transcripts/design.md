@@ -1,57 +1,74 @@
-# Design for standalone transcripts and recording matches
+# Design for matching transcripts to recordings
 
 ## Context
 
-The attachment path already keeps exact originals. The speech attachment path already publishes an extraction under the recording's write guard. Reviews can show evidence from the upkeep store, and the media worker already checks for a completed transcript before ASR and again before publication.
+Subtitle files are Sources with the media type `subtitles`, and their readable cues are timed lines. The speech worker publishes the same kind of timed lines on a recording's page. The speech attachment path can already publish supplied segments on a recording's page, with checks on the original, the page and the duration.
 
 ## Goals
 
-- Keep exact transcript input, one searchable Source and clear extraction state.
-- Use a confirmed match to avoid duplicate automatic transcription when possible.
-- Deliver matching, decision and retry through the existing review and media surfaces.
+- A person drops in both files, in either order, and gets one linked pair with no further step.
+- A wrong link is practically impossible, visible and easy to undo.
+- The comparison is cheap, uses no model beyond the speech engine that would run anyway, and works the same on a personal install and in Cloud.
+
+Out of scope: translations, a transcript that covers only part of a recording beyond a link, and speaker identity.
 
 ## Decisions
 
-### Intake and extraction
+### D1. Two samples decide, at a constant offset
 
-Read timed text with a maintained parser that supports both formats. [webvtt-py](https://github.com/glut23/webvtt-py/releases/tag/0.8.0) is the candidate because it reads SubRip and WebVTT from a buffer. The optional publisher-caption reader covers WebVTT in the link extra. `pysubs2` also reads both and adapts WebVTT through SubRip. Verify cue text, order, fractional times and malformed input before pinning the dependency.
+A sample is 30 seconds of speech. The worker takes one at one third and one at two thirds of the recording. Both lie past an intro that other episodes share. PyAV seeks to the place, decodes only that window, and gives it to the engine that would transcribe the recording.
 
-Use the import and attachment paths to keep the original and publish text. Reuse the text decoder for plain text and the speech renderer for timed lines. The caller declares the media transcript kind for plain text. Put that kind and its capability in the registry so ordinary session transcripts retain their existing meaning. Cap input before a whole-file parser runs. Preserve an unreadable original with its extraction status.
+Each sample becomes word triples through the tokeniser that full-text search uses. A sample fits a transcript when at least a set share of its triples occurs in one stretch of that transcript. A sample with too few words fits nothing.
 
-Check additional media extensions against the existing sound, video and image decoders before registering them. The file registry remains the point of dispatch for both attachment and filesystem intake.
+The recording and the transcript match only when both samples fit the same transcript in the same order. For a timed transcript, the times of both stretches must also differ from the samples' own times by the same offset. The threshold, the minimum word count and the offset tolerance are constants, set from the model check in the tasks. They are properties of the method and do not change by customer or vault.
 
-### Match evidence and work ordering
+This compares wording, so a translation or a different talk on the same subject does not match. A different recording of the same read text does not fit at one offset. A missed match costs only the transcription that would have happened anyway.
 
-Use source or media intake events to enqueue a bounded match check when either side arrives. Query up to eight released counterparts through indexed capture and intake dates. Cue bounds narrow the timed search. A bounded recent-intake lookup also lets plain text and absent capture dates reach comparison. Filing time orders this lookup and supplies no match evidence.
+### D2. Full-text search proposes the candidates
 
-Use the existing PyAV audio iterator and ONNX Whisper worker for a sample. Acquire a held local original, use at most 32 MiB of decoder input, and retain at most 12 seconds of audio. The sampler declines an evicted original when the store cannot provide a bounded read. One recording revision shares one sample across its pairs. Give the sampler and comparison one attempt and at most one retry within the original time budget. Bound in-flight work through the existing worker queue. Record the input revisions, sample limits and method.
+The samples' words are the query. The existing index returns up to eight pages that are transcripts: media type `subtitles`, or a Source whose kind the source registry marks as a media transcript. The marker is a closed attribute on the registry entry, so code names no kind. Only these eight are read and scored, whatever the size of the vault.
 
-Add a versioned question in the instrument registry for speech agreement. Start with the repository-pinned multilingual mDeBERTa verifier in `claims.VERIFIER_PINS` and the existing frozen runtime. Its admission for speech agreement needs its own fixture proof before release. The question reports agreement, disagreement or abstention. Comparison of two excerpts does not establish whole-recording coverage. The deterministic upkeep family can expose a current reading as a proposal. Review reads validate stored evidence and exact versions. Apply disclosure before sampling, before instrument input and when serving the review item.
+A vault that holds no transcript skips the samples. Filing time and capture dates play no part, because recordings often have none when the worker starts.
 
-Before the worker can claim an automatic job for a recording, run the bounded structural lookup and store any hold in the same enqueue transaction. If a transcript arrives later, add a hold by compare-and-swap only while the matching automatic job is pending. Share the deadline predicate between the scheduler's peek, worker wake and claim. The first deadline covers sampling and review. Later proposals and restarts keep that deadline. Only a live proposal keeps the hold after the comparison finishes. Disagreement, abstention, a withdrawn proposal, rejection, capability failure and expiry each reopen the ordinary processing path at once. A held combined job can defer other automatic work for that recording during the same window.
+### D3. The comparison runs where the work already is
 
-Store whether the speech request is automatic or explicit, including explicit process, reprocess and speaker-label requests. Existing rows without a verified automatic origin keep their normal eligibility. Eligibility holds stay disabled until a deployment sets its maximum wait for a plausible match. The documented value is 24 hours. It gives a person a day to confirm before automatic speech runs. Its cost is that the speech of a held recording, and any work in the same combined job, can be up to 24 hours late. A confirmation after the deadline adds the relation and keeps the automatic transcript. The deployment owner decides whether and where the optional matching instrument runs on Cloud.
+1. **A recording is about to be transcribed.** The worker has claimed an automatic job, and no finished text exists. It compares, then either publishes the transcript's text or goes on to transcribe in the same claim. No job waits, so no hold, deadline or queue state exists.
+2. **Text was just published** for a recording or for a transcript. The same comparison runs on the published text instead of samples: two stretches of the recording's text, searched among transcripts, or two stretches of the transcript, searched among recordings. It can only add a link.
 
-### Confirmation
+A recording shorter than four minutes skips step 1, because the samples would cost a large share of the transcription. Step 2 still links it.
 
-Add a typed acceptance to the existing review decision. Its fingerprint binds the two admitted Sources, the original recording revision, and the transcript payload digest. Both must still pass disclosure and the recording must still admit the write.
+An explicit request to transcribe again skips both steps. So a person who removes a link and asks for a new transcription is not overruled.
 
-Use the guarded speech attachment write to publish a recording-side binding. A reverse registry projection publishes `transcript_of` without changing the transcript Source. To supply an extraction, store a versioned reference to the transcript. Resolve its excerpts and parts through both Sources' current disclosure rules on every read. Search keeps the text in the transcript's own index and resolves the recording through the same two-source check. A restricted audience receives the same response as a reader for whom the reference is absent. A relation-only decision remains available when the two-source read path cannot serve supplied text. The sidecar batch binds the transcript read guard with the recording write guard.
+### D4. The link is a page relation
 
-A single confirmation can attest whole-recording, same-language coverage and request that the recording use the supplied text. A short sample and cue bounds support review of that decision. An excerpt, a translation or uncertain coverage gets a relation and keeps automatic speech eligible. Timed input must fit the current recording. For qualifying plain text, expose the source text with unknown timestamps. If the bound transcript revision disappears, the recording's state reports its supplied text as unavailable to callers who can see that decision and the ordinary processing path can recover.
+The core relation `transcript_of` points from the transcript to the recording. The recording's page holds it in the field `transcripts`, which the relation registry projects in reverse, as it does for `superseded_by`. The transcript's page does not change. The media pipeline already owns and commits the recording's page, so the link and the text land in one guarded write.
 
-Record the decision's replay identity in the same commit, then retire only pending automatic speech work that the supplied text satisfies. Resolve a review ID directly against the current candidate or its accepted receipt. Apply both-input disclosure before returning either. Page the transcript family from an index on its queue keys and bound the read to the requested window.
+Removing the entry from `transcripts` removes the link. A person can also add one by hand.
 
-Use one bounded speech-satisfaction check across reconciliation, pre-ASR, publication and retirement. It accepts a live supplied reference only when the exact bound revision and its usable text still exist. A missing or changed reference restores eligibility for ordinary speech work. A transient lookup failure stays unknown. Reader disclosure governs presentation and leaves the job's satisfaction evidence independent of the requesting reader.
+### D5. When the transcript's text is used
 
-If automatic ASR already published, or the owner explicitly requested speech extraction, confirm the relation and keep that extraction choice. If a running automatic result arrives after a supplied transcript commits, the stale-result and speech-satisfaction checks preserve the supplied text.
+The recording takes the text only when the transcript is timed, the offset is at most a few seconds, and its cues reach both ends of the recording within a tolerance. The text then goes through the existing speech attachment write, so all readers of a recording's text work unchanged. The page names `subtitles` as what extracted it, and the link names the source.
 
-## Proof and scale
+A transcript without times, an excerpt or an offset gives a link only, and the recording is transcribed, so it has searchable times.
 
-Use the store target of 20,000 pages, 100,000 units and 120,000 edges and the Cloud target of 10,000 tenants. Bound the candidate query, sample acquisition and comparison per vault. Keep review listing and exact-item reads inside the existing interactive deadline. Those requests read one bounded page or one pair and open no model call or corpus scan.
+Reading the transcript back as a reference on each access was the alternative. It would need a second disclosure check in every reader of recording text, so this design copies the text once.
 
-Prove file and store custody, two arrival orders, the day-later match and unrelated speech claiming while a review waits. Test the first claim racing admission and an explicit request racing a decision. Race confirmation with a changed original, later disclosure changes, lost acknowledgement and automatic publication. Restart the installed worker with a live reference, a lost reference and an expired hold. Use a separate key owner for the model cases and run the approved real-model check. Include multilingual negative twins, a same-length unrelated recording, an excerpt from the right recording, hostile file content and provider failure. Keep the model case selection and spend in the evaluation record.
+### D6. Disclosure
+
+The worker uses a transcript for a recording only when the recording's page is at least as restricted: the same access tier and folder rules let in no reader that the transcript keeps out, and the recording holds every sensitivity class that the transcript holds. Otherwise it neither copies text nor adds a link, and the recording is transcribed.
+
+A later restriction of the transcript does not reach a copy that the recording already holds, as with any text that a person copied between pages. The link itself follows the existing relation rules: a reader who may not see one end sees no link.
+
+### D7. Failure
+
+Any failure of a sample, a search or a read ends the comparison, and the recording is transcribed. The comparison has one time budget and no retry. The worker records why a recording was not matched in its log, without page text.
+
+## Scale
+
+The store target is 20,000 pages, and the Cloud target is 10,000 tenants. One comparison reads two 30-second windows, runs one bounded search per window and scores at most eight pages. It runs in the background media worker, never in a request. Its cost is about one minute of speech recognition for a recording of at least four minutes, and only in a vault that holds transcripts.
 
 ## Risks
 
-The wrong match exposes unrelated text and can waste the original extraction opportunity. Confirmation checks the evidence and publishes one guarded decision. Missing or partial evidence leaves the files available and the ordinary processing route usable.
+- **A wrong transcript replaces real speech recognition.** Both samples, their order and one offset must agree. The page shows where its text came from, the recording's bytes never change, and an explicit request transcribes it.
+- **Two transcripts fit one recording**, such as two versions of the same subtitles. Both are linked, and the one that covers most of the recording gives the text.
+- **The samples fall in music or silence.** Then nothing matches, the recording is transcribed, and step 2 of D3 can still link it.
