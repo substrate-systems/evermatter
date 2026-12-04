@@ -2,15 +2,11 @@
 
 ### Requirement: Case-Insensitive Collision Detection
 
-Because `title` style preserves capitals, two distinct titles can differ only by
-case and collide on a case-insensitive filesystem. Exomem SHALL detect a
-case-insensitive collision with an existing file before writing, and SHALL
-disambiguate through the same mechanism the `slug` style already uses, so a write
-never silently overwrites an unrelated note. In a `root` vault, a name derived
-under `title` style SHALL follow the `vault-layout` requirement "Derived names are
-unique across the vault" instead: uniqueness across the whole vault and a ` (2)`
-suffix. A slug name, and a `title` name in a `nested` vault, SHALL keep the
-mechanism of this requirement.
+Exomem SHALL detect a case-insensitive collision with an existing file before
+writing, and SHALL disambiguate through the mechanism the `slug` style uses, so a
+write never silently overwrites an unrelated note. A `title` name in a `root`
+vault instead follows the `vault-layout` requirement "Derived names are unique
+across the vault".
 
 #### Scenario: Titles differing only by case do not overwrite each other
 
@@ -29,15 +25,11 @@ mechanism of this requirement.
 ### Requirement: No Existing File Is Renamed
 
 This capability SHALL govern the derivation of new filenames only, in both
-layouts. Changing a vault's filename style SHALL NOT rename, move, or rewrite any
-file already on disk, and SHALL NOT alter any wikilink already written, so no link
-that resolves before the change stops resolving after it. A retitle SHALL NOT
-rename a file: after a governed write or an outside edit changes a page's title,
-the page SHALL keep its name and no link SHALL be repointed. This requirement is
-the single statement of the retitle rule; the `vault-layout` requirement "A page
-name is derived or fixed" refers to it. The single exception is the relayout of
-the `vault-layout` capability, which gives each existing derived name the form of
-the vault's resolved filename style when it moves a vault to the `root` layout.
+layouts. Changing a vault's filename style SHALL NOT rename, move or rewrite any
+file already on disk, and SHALL NOT alter a wikilink already written. A retitle
+SHALL NOT rename a file or repoint a link. This requirement is the single
+statement of the retitle rule. The one exception is the relayout of the
+`vault-layout` capability, which moves a vault to the `root` layout.
 
 #### Scenario: Switching style leaves the vault untouched
 
