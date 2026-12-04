@@ -6457,7 +6457,7 @@ def paths_of_file_type(vault_root: Path, file_type: str, *, after: str = "", lim
     None (absent, unusable, unreadable or mid-rebuild) is not "no such pages": a caller that must
     see every page waits for a catalogue that can answer.
     """
-    if not _page_catalogue_answers(vault_root):
+    if not _custody_catalogue_live(vault_root):
         return None
     return get_store(vault_root).paths_of_file_type(file_type, after=after, limit=limit)
 

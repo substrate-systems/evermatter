@@ -173,8 +173,9 @@ def _released(
                 break
             if not _candidate(path, held, file_types):
                 continue
-            # The stat-checked read, never the memory copy: a page edited outside Evermatter is read as it is now,
-            # so its pin matches its bytes and the release check below can pass. At most one read per slot.
+            # The file-checked read, never the memory copy: a page edited outside Evermatter is read as it is now,
+            # so its pin matches its bytes and the release check below can pass. Only links the cache or the
+            # catalogue marks as pictures are read, and the reads stop when the slots run out.
             picture = find_corpus.CACHE.get(root / path, root)
             if picture is None or not picture_terms.is_picture(picture.frontmatter) or not picture.media_file:
                 continue
