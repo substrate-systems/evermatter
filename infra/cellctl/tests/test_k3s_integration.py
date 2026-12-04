@@ -4953,8 +4953,15 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     forged_pod["containers"][0].setdefault("env", []).append({"name": "PYTHONPATH", "value": "/run/forged"})
     forged_pod["containers"][0].setdefault("volumeMounts", []).append({"name": "forged", "mountPath": "/run/forged"})
     forged_pod.setdefault("volumes", []).append({"name": "forged", "secret": {"secretName": f"export-{'0' * 32}-verify-get"}})
-    result = dry_run(forged_build)
-    assert result.returncode != 0 and "must name the same operation" in result.stderr, result.stderr
+
+    # Admission picks up a policy change asynchronously after its status settles, so the old
+    # prewarm rule can refuse this first. Wait until the role rule is the one refusing.
+    def refused_by_role():
+        result = dry_run(forged_build)
+        assert result.returncode != 0 and "must name the same operation" in result.stderr, result.stderr
+        return True
+
+    _wait_for(refused_by_role, timeout=30, description="the role rule to refuse a catalogue build without prewarm")
     assert dry_run(backup).returncode == 0
 
     # A previous SSA apply can leave this separate policy in place across a chart rollback.
