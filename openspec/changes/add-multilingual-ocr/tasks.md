@@ -12,7 +12,8 @@ The pull request merges only after 2.1 and 2.2 pass.
 
 - [x] 2.1 Run the held-out check in the design, with its protocol fixed and recorded before the run. Record the verdict here and the run files privately.
   Outcome: the held-out check passed.
-- [ ] 2.2 Check the load budget in the design on a copy of a real picture set. Record the verdict here and the numbers privately.
+- [x] 2.2 Check the load budget in the design on a copy of a real picture set. Record the verdict here and the numbers privately.
+  Outcome: the per-picture worker time passed. The search-latency rule did not pass as written, for a cause outside this change. The owner accepted the result and ruled to merge on 2026-12-04.
 
 ## 3. Installed acceptance
 
