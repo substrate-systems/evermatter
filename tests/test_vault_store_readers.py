@@ -638,32 +638,36 @@ def test_a_store_mode_reader_finds_its_rows_through_an_index_once_its_admitted_s
     find_module.clear_cache()
     read_through_each_reader()
     find_module.reset_page_and_result_caches()
-    statements = []
+    selects: set[str] = set()
+    scans = {}
+    plans = {}
     real = connection.store_reader
 
     @contextlib.contextmanager
     def tracing(*arguments, **keywords):
         with real(*arguments, **keywords) as reader:
+            statements = []
             reader.set_trace_callback(statements.append)
             try:
                 yield reader
             finally:
                 reader.set_trace_callback(None)
+                # A statement may name this connection's trusted views, so its plan is read here, not on another
+                # connection, where those views do not exist.
+                for sql in {sql for sql in statements if sql.lstrip().upper().startswith(("SELECT", "WITH"))}:
+                    selects.add(sql)
+                    if found := full_reads(reader, sql):
+                        scans[sql] = found
+                    if PLAN_REPORT:
+                        plans[sql] = [row[-1] for row in reader.execute(f"EXPLAIN QUERY PLAN {sql}")]
 
     with monkeypatch.context() as patch:
         patch.setattr(connection, "store_reader", tracing)
         read_through_each_reader()
 
-    selects = sorted({sql for sql in statements if sql.lstrip().upper().startswith(("SELECT", "WITH"))})
     assert selects, "the readers must have read the store"
-    with contextlib.closing(connection.open_reader(connection.store_path(stored))) as reader:
-        if PLAN_REPORT:
-            plans = {
-                sql: [row[-1] for row in reader.execute(f"EXPLAIN QUERY PLAN {sql}")]
-                for sql in selects
-            }
-            Path(PLAN_REPORT).write_text(json.dumps({"pages": GENERATED, "plans": plans}, indent=1))
-        scans = {sql: found for sql in selects if (found := full_reads(reader, sql))}
+    if PLAN_REPORT:
+        Path(PLAN_REPORT).write_text(json.dumps({"pages": GENERATED, "plans": plans}, indent=1))
     assert scans == {}
 
 
