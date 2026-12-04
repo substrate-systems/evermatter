@@ -2105,6 +2105,7 @@ def read_connections(
         relation_registry,
     )
     from .governance import egress
+    from .graph_released import governed_reads
 
     # A request never stacks the O(corpus) cold proof of an inherited sidecar (#1454), as in the find graph lane.
     index = epistemic_graph.EpistemicGraphIndex(vault_root, prove_cold_snapshots=epistemic_graph.SINGLE_FLIGHT)
@@ -2131,11 +2132,14 @@ def read_connections(
         # this caller may see, with room for the edges that ranking then folds into one per target.
         # The caller's release level decides, not `visible`: a bound store filters the owner's reads too.
         marks = truncated if truncated is not None and not egress.caller_restricted(vault_root) else None
-        neighbors = index.neighbors_for(
-            list(seeds), keep=visible, refuse_unavailable=True, unread=unread,
-            derived_per_seed=per_seed * epistemic_graph.EDGE_INSPECTION_MULTIPLIER, truncated=marks,
-            admits=by_path.__contains__,
-        )
+        # A restricted store caller's read takes only the rows it is released, so a withheld page's mentions
+        # spend none of the derived read's bound.
+        with governed_reads(vault_root, purpose=purpose) as governed:
+            neighbors = index.neighbors_for(
+                list(seeds), keep=visible, refuse_unavailable=True, unread=unread,
+                derived_per_seed=per_seed * epistemic_graph.EDGE_INSPECTION_MULTIPLIER, truncated=marks,
+                admits=by_path.__contains__, governed=governed,
+            )
     except epistemic_graph.GraphSnapshotUnavailable:
         # The availability check passed, then the snapshot refused: the graph cannot answer, as when it is unavailable.
         return None

@@ -71,6 +71,7 @@ from . import find as find_module
 from . import vault as vault_module
 from .cli_ops import OpError
 from .find_types import ParsedPage
+from .graph_released import Released
 from .kbdir import (
     managed_form,
     managed_join,
@@ -10993,6 +10994,7 @@ class EpistemicGraphIndex:
         derived_per_seed: int = 0,
         truncated: set[str] | None = None,
         admits: Callable[[str], bool] | None = None,
+        governed: bool = False,
     ) -> list[GraphNeighbor]:
         """Typed edges touching `seeds` in both directions, batched over SQL.
 
@@ -11042,6 +11044,12 @@ class EpistemicGraphIndex:
         ranking, find's graph hits and referent corroboration read only what
         pages wrote, so they keep the default; a reader that serves each edge
         with its origin asks for as many as it can serve.
+
+        `governed` is for a restricted store caller (`graph_released.governed_reads`): every statement
+        then takes only the rows that caller is released, so a withheld page's rows spend none of the
+        derived seek's page. A caller that has not bound the caller's views gets an error, never an
+        unfiltered read. Only a reader that serves each neighbour to its caller sets it; the
+        callers named above keep the keyed read.
         """
         from .vault_store import read as store_read
 
@@ -11071,9 +11079,16 @@ class EpistemicGraphIndex:
             return []
         rows: list[tuple[int, tuple[str, int], GraphNeighbor]] = []
         try:
+            released = Released.of(conn) if governed else None
+            nodes = "graph_nodes" if released is None else released.nodes
+            edges = "graph_edges" if released is None else released.edges
+            rowid = "rowid" if released is None else "edge_rowid"
+            seed_cut = "" if released is None else f" AND {released.node('n.node_key')}"
+            edge_cut = "" if released is None else f" AND {released.edge('e')}"
             path_placeholders = ",".join("?" for _ in seed_paths)
             node_rows = conn.execute(
-                f"SELECT node_key, path FROM graph_nodes WHERE path IN ({path_placeholders})",
+                f"SELECT n.node_key, n.path FROM {nodes} AS n "
+                f"WHERE n.path IN ({path_placeholders}){seed_cut}",
                 seed_paths,
             ).fetchall()
             seed_rel_by_key: dict[str, str] = {node_key: path for node_key, path in node_rows}
@@ -11111,17 +11126,17 @@ class EpistemicGraphIndex:
 
             # These reads only bound the fetch. The checks below hold for every row served, a row
             # that the reader's view re-derived too.
-            written = f" AND NOT {derived_edge_sql('e')}"
+            written = f" AND NOT {derived_edge_sql('e')}{edge_cut}"
             batches = {
                 "outbound": conn.execute(
-                    f"SELECT e.source_path, e.rowid, e.src_key, n.path, {EDGE_COLUMNS} "
-                    "FROM graph_edges e JOIN graph_nodes n ON n.node_key = e.dst_key "
+                    f"SELECT e.source_path, e.{rowid}, e.src_key, n.path, {EDGE_COLUMNS} "
+                    f"FROM {edges} e JOIN {nodes} n ON n.node_key = e.dst_key "
                     f"WHERE e.src_key IN ({key_placeholders}){written}",
                     keys,
                 ).fetchall(),
                 "inbound": conn.execute(
-                    f"SELECT e.source_path, e.rowid, e.dst_key, n.path, {EDGE_COLUMNS} "
-                    "FROM graph_edges e JOIN graph_nodes n ON n.node_key = e.src_key "
+                    f"SELECT e.source_path, e.{rowid}, e.dst_key, n.path, {EDGE_COLUMNS} "
+                    f"FROM {edges} e JOIN {nodes} n ON n.node_key = e.src_key "
                     f"WHERE e.dst_key IN ({key_placeholders}){written}",
                     keys,
                 ).fetchall(),
@@ -11142,6 +11157,7 @@ class EpistemicGraphIndex:
                     found, stopped = _seek_admitted(
                         functools.partial(
                             _derived_neighbour_pages, conn, direction, size=size, pin=pin,
+                            released=released,
                         ),
                         functools.partial(
                             _derived_neighbours_seen, seed_of, _serves, admits,
@@ -13568,7 +13584,7 @@ def graph_context(
     registry_scope: str | None = None,
     include_lag: bool = True,
     refuse_deadline: bool = False,
-    governed_unit_parents: bool = False,
+    governed: bool = False,
 ) -> dict[str, Any]:
     """Return a bounded, read-only graph neighborhood for a path or query.
 
@@ -13583,7 +13599,8 @@ def graph_context(
     `include_lag` controls the unavailable-graph explanation; activation does
     not consume it and must not wait for its queue reads.
     `refuse_deadline` makes a budget cut discard the result for a filtering store caller.
-    `governed_unit_parents` reads owned parent candidates through the caller's bound store view.
+    `governed` reads owned rows through the caller's bound store views, so a page the caller is not released
+    spends no limit or count (`graph_released.governed_reads` binds them and says when to).
     """
 
     def _allowed(rel_path: str) -> bool:
@@ -13639,7 +13656,7 @@ def graph_context(
         view = GraphView(
             vault_root, conn, keep=keep, seed_keep=seed_keep, parent_records=parent_records,
             check=check_deadline if budget is not None else None,
-            governed_unit_parents=governed_unit_parents,
+            governed=governed,
         )
         query_instance, query_definitions = _query_meaning(
             view, registry_scope=registry_scope, path=path, unit_ref=unit_ref
@@ -16805,10 +16822,15 @@ def _seed_nodes(
     path: str | None,
     query: str | None,
 ) -> list[dict[str, Any]]:
-    """Seeds for a path or a text query, as the operation's view serves them."""
+    """Seeds for a path or a text query, as the operation's view serves them.
+
+    A governed view takes only nodes its caller is released, so a withheld page's text spends none
+    of the query's transport batches.
+    """
+    cut = "" if view.released is None else f" AND {view.released.node('graph_nodes.node_key')}"
     if path:
         rows = conn.execute(
-            NODE_SELECT + " WHERE path = ? ORDER BY node_key", (_page_rel(path),)
+            NODE_SELECT + " WHERE path = ?" + cut + " ORDER BY node_key", (_page_rel(path),)
         ).fetchall()
         served = [
             node for node in (view.serve(_node_row_to_dict(row)) for row in rows)
@@ -16823,7 +16845,7 @@ def _seed_nodes(
     while len(seeds) < _QUERY_SEED_LIMIT:
         cursor = "" if after is None else " AND (kind, path, node_key) > (?, ?, ?)"
         rows = conn.execute(
-            NODE_SELECT + " WHERE (title LIKE ? OR text LIKE ?)" + cursor
+            NODE_SELECT + " WHERE (title LIKE ? OR text LIKE ?)" + cut + cursor
             + " ORDER BY kind, path, node_key LIMIT ?",
             (like, like, *(after or ()), _SEED_TRANSPORT_BATCH),
         ).fetchall()
@@ -16863,6 +16885,8 @@ def _planned_unit_rows(
     predicate, labels = plan.predicate("unit_category", "unit_kind")
     clauses.append(predicate)
     params.extend(labels)
+    if view.released is not None:
+        clauses.append(view.released.node("graph_nodes.node_key"))
     after: tuple[str, str] | None = None
     while True:
         cursor = [] if after is None else ["(path, node_key) > (?, ?)"]
@@ -17121,16 +17145,17 @@ def _neighbor_edges(
     limit: int,
     end_types: frozenset[str] = frozenset(),
     beyond: frozenset[str] = frozenset(),
+    released: Released | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Up to `limit` edges touching `frontier` in edge-key order, and whether more remain.
 
     With `end_types` a row counts only when the page at its far end has one of those page types
     and is none of the pages in `beyond`, so rows that cannot reach a new page of the wanted kind
-    spend none of the limit.
+    spend none of the limit. With `released` a row counts only when its caller is released it.
     """
     if not frontier:
         return [], False
-    sql, params = _neighbor_edges_query(frontier, relation_filter, end_types, beyond)
+    sql, params = _neighbor_edges_query(frontier, relation_filter, end_types, beyond, released)
     rows = conn.execute(sql + " LIMIT ?", (*params, limit + 1)).fetchall()
     overflow = len(rows) > limit
     return [_edge_row_to_dict(row) for row in rows[:limit]], overflow
@@ -17141,21 +17166,23 @@ def _neighbor_edges_query(
     relation_filter: set[str],
     end_types: frozenset[str],
     beyond: frozenset[str] = frozenset(),
+    released: Released | None = None,
 ) -> tuple[str, list[Any]]:
-    """The statement and parameters of `_neighbor_edges`, in edge-key order and without a limit."""
-    select = (
-        "SELECT edge_key, src_key, dst_key, relation_type, raw_relation, "
-        "parent_relation, registry_status, registry_version, registry_hash, "
-        "origin, source_path, source_anchor, metadata FROM graph_edges"
-    )
+    """The statement and parameters of `_neighbor_edges`, in edge-key order and without a limit.
+
+    With `released` the rows are cut to what the caller is released in the statement itself, so
+    the caller's limit counts released rows alone.
+    """
+    source = "graph_edges" if released is None else released.edges
+    select = f"SELECT {EDGE_COLUMNS} FROM {source} AS e"
     keys = sorted(frontier)
     placeholders = ",".join("?" for _ in keys)
-    where = f" WHERE (src_key IN ({placeholders}) OR dst_key IN ({placeholders}))"
+    where = f" WHERE (e.src_key IN ({placeholders}) OR e.dst_key IN ({placeholders}))"
     params: list[Any] = [*keys, *keys]
     if relation_filter:
         relations = sorted(relation_filter)
         relation_placeholders = ",".join("?" for _ in relations)
-        where += f" AND relation_type IN ({relation_placeholders})"
+        where += f" AND e.relation_type IN ({relation_placeholders})"
         params.extend(relations)
     if end_types:
         kinds = sorted(end_types)
@@ -17171,24 +17198,33 @@ def _neighbor_edges_query(
         )
         far_kind = f"far.page_type IN ({kind_placeholders}){near}"
         where += (
-            f" AND ((src_key IN ({placeholders}) AND EXISTS (SELECT 1 FROM graph_nodes AS far"
-            f" WHERE far.node_key = graph_edges.dst_page_key AND {far_kind}))"
-            f" OR (dst_key IN ({placeholders}) AND EXISTS (SELECT 1 FROM graph_nodes AS far"
-            f" WHERE far.node_key = 'file:' || graph_edges.source_path AND {far_kind})))"
+            f" AND ((e.src_key IN ({placeholders}) AND EXISTS (SELECT 1 FROM graph_nodes AS far"
+            f" WHERE far.node_key = e.dst_page_key AND {far_kind}))"
+            f" OR (e.dst_key IN ({placeholders}) AND EXISTS (SELECT 1 FROM graph_nodes AS far"
+            f" WHERE far.node_key = 'file:' || e.source_path AND {far_kind})))"
         )
         params.extend([*keys, *kinds, *pages, *keys, *kinds, *pages])
-    return select + where + " ORDER BY edge_key", params
+    if released is not None:
+        where += f" AND {released.edge('e')}"
+    return select + where + " ORDER BY e.edge_key", params
 
 
-def _rows_within(conn: sqlite3.Connection, frontier: set[str], limit: int) -> bool:
-    """Whether at most `limit` rows touch `frontier`: an indexed read that stops at one more."""
+def _rows_within(
+    conn: sqlite3.Connection, frontier: set[str], limit: int, released: Released | None = None,
+) -> bool:
+    """Whether at most `limit` rows touch `frontier`: an indexed read that stops at one more.
+
+    With `released` it counts only the rows its caller is released.
+    """
     if not frontier:
         return True
     keys = sorted(frontier)
     placeholders = ",".join("?" for _ in keys)
+    source = "graph_edges" if released is None else released.edges
+    cut = "" if released is None else f" AND {released.edge('e')}"
     found = conn.execute(
-        "SELECT 1 FROM graph_edges"
-        f" WHERE src_key IN ({placeholders}) OR dst_key IN ({placeholders}) LIMIT ?",
+        f"SELECT 1 FROM {source} AS e"
+        f" WHERE (e.src_key IN ({placeholders}) OR e.dst_key IN ({placeholders})){cut} LIMIT ?",
         (*keys, *keys, limit + 1),
     ).fetchall()
     return len(found) <= limit
@@ -17425,14 +17461,16 @@ class GraphView:
         summary_limit: int | None = None,
         preparation_limit: int | None = None,
         parent_records: semantic_index.StoredParentRecords | None = None,
-        governed_unit_parents: bool = False,
+        governed: bool = False,
     ) -> None:
         self.vault_root = Path(vault_root)
         self.conn = conn
         self.parent_records = parent_records
         self.keep = keep
         self.seed_keep = seed_keep if seed_keep is not None else keep
-        self.governed_unit_parents = governed_unit_parents
+        #: For a restricted store caller (`graph_released.governed_reads`): each read of owned rows is cut
+        #: to what the caller is released before any limit or count. An unbound connection raises here.
+        self.released = Released.of(conn) if governed else None
         self._unit_parents: dict[str, tuple[list[str], bool]] = {}
         self.interpretations = interpretations or semantic_index.Interpretations(vault_root)
 
@@ -17722,7 +17760,7 @@ class GraphView:
         from .governance import trusted_views
 
         source = trusted_views.source(self.conn, "graph_parent_refs")
-        if not self.governed_unit_parents:
+        if self.released is None:
             return self.conn.execute(
                 f"SELECT path FROM {source} WHERE parent_ref = ? ORDER BY path", (parent_ref,),  # noqa: S608
             )
@@ -18651,7 +18689,7 @@ class GraphView:
         rows: list[dict[str, Any]] = []
         if not frontier:
             return rows, False
-        sql, params = _neighbor_edges_query(frontier, set(), end_types, beyond)
+        sql, params = _neighbor_edges_query(frontier, set(), end_types, beyond, self.released)
         # One statement, read in batches: the rows are sorted once, so a frontier whose rows are
         # mostly withheld costs one pass over them, not one sorted query per batch.
         cursor = self.conn.execute(sql, params)
@@ -18719,7 +18757,7 @@ class GraphView:
         A bounded read of such a frontier cuts nothing, so a caller that splits its reads by
         `end_types` to keep one kind from crowding out another has nothing to split.
         """
-        return _rows_within(self.conn, frontier, row_limit)
+        return _rows_within(self.conn, frontier, row_limit, self.released)
 
     def neighbor_edges(
         self, frontier: set[str], *, limit: int,
@@ -18750,7 +18788,7 @@ class GraphView:
         if row_limit is None:
             # `_serve_edges` stops after `limit` live rows, so the stored rows are read as it takes
             # them and a hub's rows are not all read.
-            rows = _read_edges(self.conn, frontier, limit=_VIEW_ROW_LIMIT)
+            rows = _read_edges(self.conn, frontier, limit=_VIEW_ROW_LIMIT, released=self.released)
             if (rederived := self._rederived_rows(frontier)) is not None:
                 rows = _merge_rederived(rows, *rederived)
             return self._serve_edges(rows, limit=limit, accept=accept)
@@ -18758,6 +18796,7 @@ class GraphView:
         if self.keep is None:
             found, overflow = _neighbor_edges(
                 self.conn, frontier, set(), limit=row_limit, end_types=end_types, beyond=beyond,
+                released=self.released,
             )
         else:
             found, overflow = self._visible_rows(frontier, row_limit, end_types, beyond)
@@ -18825,15 +18864,16 @@ class GraphView:
 
 
 def _read_edges(
-    conn: sqlite3.Connection, frontier: set[str], *, limit: int,
+    conn: sqlite3.Connection, frontier: set[str], *, limit: int, released: Released | None = None,
 ) -> Generator[dict[str, Any], None, bool]:
     """Up to `limit` edges touching `frontier` in edge-key order, one batch of rows at a time.
 
-    The generator returns whether more edges remain beyond `limit`.
+    The generator returns whether more edges remain beyond `limit`. With `released` it counts only
+    the rows its caller is released.
     """
     if not frontier:
         return False
-    sql, params = _neighbor_edges_query(frontier, set(), frozenset())
+    sql, params = _neighbor_edges_query(frontier, set(), frozenset(), released=released)
     cursor = conn.execute(sql + " LIMIT ?", (*params, limit + 1))
     try:
         taken = 0
@@ -18903,9 +18943,14 @@ def _derived_neighbour_pages(
     *,
     size: int,
     pin: bool,
+    released: Released | None = None,
 ) -> dict[str, list[tuple[Any, ...]]]:
     """Each seed's next `size` derived edges in one direction after the last row read for it, in
     neighbour order.
+
+    With `released` the page holds only edges its caller is released, so a withheld page's mentions
+    spend none of `size`. The page-key and partial indexes are named on the bare table, which a
+    trusted source cannot take, so the page reads the bare table keyed to the released rows.
 
     An edge derives from its own page's text and lands on its target's page key, so each seed reads
     one index range. A row is `neighbors_for`'s (source path, rowid, seed key, other path, edge
@@ -18924,6 +18969,7 @@ def _derived_neighbour_pages(
     # statement fails with "no query solution".
     indexed = f" INDEXED BY {_NAME_MENTIONS_INDEX}" if direction == "inbound" and pin else ""
     seeks = [[key, *(("", 0) if row is None else row[:2])] for key, row in last.items()]
+    cut = "" if released is None else f" AND {released.edge('d')}"
     pages: dict[str, list[tuple[Any, ...]]] = {}
     for seek_key, *row in conn.execute(
         "SELECT json_extract(seek.value, '$[0]'), e.source_path, e.rowid, "
@@ -18932,7 +18978,7 @@ def _derived_neighbour_pages(
         f"(SELECT d.rowid FROM graph_edges d{indexed} "
         f"WHERE d.{column} = json_extract(seek.value, '$[0]') AND {derived_edge_sql('d')} "
         "AND (d.source_path, d.rowid) > "
-        "(json_extract(seek.value, '$[1]'), json_extract(seek.value, '$[2]')) "
+        f"(json_extract(seek.value, '$[1]'), json_extract(seek.value, '$[2]')){cut} "
         "ORDER BY d.source_path, d.rowid LIMIT ?) "
         f"LEFT JOIN graph_nodes n ON n.node_key = e.{other_end}",
         (json.dumps(seeks), size),

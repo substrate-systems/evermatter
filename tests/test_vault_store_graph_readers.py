@@ -20,6 +20,7 @@ import threading
 from contextlib import closing
 from functools import cache
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 
 import pytest
 from test_connector_boundary import SCOPE
@@ -61,6 +62,7 @@ from exomem import (
     semantic_index,
     semantic_units,
     warmup,
+    working_set,
     writer_lease,
 )
 from exomem import vault as vaults
@@ -1062,6 +1064,77 @@ def test_store_unit_parent_seed_filters_owned_twins_before_the_candidate_cap(vau
     assert answer["unit_status"] == "found"
     assert {node["path"] for node in answer["seeds"]} == {visible}
     assert any("FROM released_unit_parents" in sql for sql in calls)
+
+
+@pytest.mark.timeout(500)
+def test_graph_context_counts_only_released_edges_toward_its_inspection_cap(vault, monkeypatch):  # noqa: F811
+    """A hub's withheld rows spend none of the edge inspection cap that a restricted caller can see
+    the effect of: the cap is the caller's own, and the read takes its rows from the released view."""
+    hub = "Knowledge Base/Notes/Hub.md"
+    visible = "Knowledge Base/Notes/Visible Spoke.md"
+    pages = {
+        hub: "---\ntitle: Hub\ntype: note\n---\n# Hub\n\nThe hub.\n",
+        visible: "---\ntitle: Visible Spoke\ntype: note\n---\n# Visible Spoke\n\nCites [[Hub]].\n",
+        **{
+            f"Knowledge Base/Notes/Hidden/Spoke {number}.md": (
+                f"---\ntitle: Hidden Spoke {number}\ntype: note\ntags: [secret]\n---\n"
+                f"# Hidden Spoke {number}\n\nCites [[Hub]].\n"
+            )
+            for number in range(12)
+        },
+    }
+    write_pages(vault, pages)
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    monkeypatch.setattr(epistemic_graph, "EDGE_INSPECTION_MULTIPLIER", 1)
+    calls = []
+
+    with request_scope(EXTERNAL), read.request_snapshot(vault), read.snapshot(vault) as snapshot:
+        snapshot.connection.set_trace_callback(calls.append)
+        try:
+            answer = commands.op_graph_context(vault, path=hub, max_nodes=2, max_edges=2)
+        finally:
+            snapshot.connection.set_trace_callback(None)
+
+    assert {edge["source_path"] for edge in answer["edges"]} == {visible}
+    assert not any("edge inspection capped" in entry for entry in answer["truncation"])
+    assert any("FROM released_edges" in sql for sql in calls)
+
+
+@pytest.mark.timeout(500)
+def test_connections_of_a_restricted_store_caller_read_the_released_edges(vault):  # noqa: F811
+    """The connections that activation serves come from the released edges: a hub's withheld
+    spokes are cut in the statement, before the derived read's page, and the visible spoke is served."""
+    hub = "Knowledge Base/Notes/Hub.md"
+    visible = "Knowledge Base/Notes/Visible Spoke.md"
+    pages = {
+        hub: "---\ntitle: Hub\ntype: note\n---\n# Hub\n\nThe hub.\n",
+        visible: "---\ntitle: Visible Spoke\ntype: note\n---\n# Visible Spoke\n\nCites [[Hub]].\n",
+        "Knowledge Base/Notes/Hidden/Spoke.md": (
+            "---\ntitle: Hidden Spoke\ntype: note\ntags: [secret]\n---\n# Hidden Spoke\n\nCites [[Hub]].\n"
+        ),
+    }
+    write_pages(vault, pages)
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    calls = []
+
+    with request_scope(EXTERNAL), read.request_snapshot(vault), read.snapshot(vault) as snapshot:
+        snapshot.connection.set_trace_callback(calls.append)
+        try:
+            served = working_set.read_connections(
+                vault, [hub], by_path={path: SimpleNamespace(status="active", ref=path, title=path) for path in (hub, visible)},
+                visible=egress.restricted_release_filter(vault), per_seed=5,
+            )
+        finally:
+            snapshot.connection.set_trace_callback(None)
+
+    assert {seed: [item.target_path for item in listed] for seed, (listed, _omitted) in served.items()} == {
+        hub: [visible],
+    }
+    assert any("FROM released_edges" in sql for sql in calls)
 
 
 @pytest.mark.timeout(500)

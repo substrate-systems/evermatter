@@ -4042,22 +4042,13 @@ def op_graph_context(
         {available, reason, seeds, nodes, edges, truncation}. Nodes and edges
         carry source path/anchor/hash provenance and relation metadata.
     """
-    from .vault_store import read as store_read
-    from .vault_store.mode import store_mode_for_reads
+    from .graph_released import governed_reads
 
     if path:
         # A memory ref is resolved over the pages this caller may see for the purpose it declares.
         with principal_module.declared_purpose_scope(purpose):
             path = _resolve_memory_identifier(vault_root, path)
-    restricted_store = store_mode_for_reads(vault_root) and egress_module.caller_restricted(
-        vault_root, purpose=purpose,
-    )
-    with ExitStack() as scope:
-        governed_unit_parents = restricted_store and unit_ref is not None
-        if governed_unit_parents:
-            scope.enter_context(store_read.request_snapshot(vault_root))
-            snapshot = scope.enter_context(store_read.snapshot(vault_root))
-            scope.enter_context(snapshot.governed(principal=principal_module.effective_principal(), purpose=purpose))
+    with governed_reads(vault_root, purpose=purpose) as restricted_store:
         context = epistemic_graph_module.graph_context(
             vault_root,
             path=path,
@@ -4075,7 +4066,7 @@ def op_graph_context(
             keep=egress_module.restricted_release_filter(vault_root, purpose=purpose),
             seed_keep=egress_module.unit_seed_parent_filter(vault_root, purpose=purpose),
             refuse_deadline=restricted_store,
-            governed_unit_parents=governed_unit_parents,
+            governed=restricted_store,
         )
     # A neighborhood is provenance: a sub-notice page must not appear as a
     # seed, a node, or an edge endpoint (design D4 / graph-find-ranking).
