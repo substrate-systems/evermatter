@@ -8,10 +8,11 @@ then what in-process readers read. One saver thread writes the newest payload, a
 interval, and after it the covered points beside it.
 
 A lost update starts the due-state rebuild: an item that fails to apply, an item before the
-covered points, or a process that stopped before a save held its item (the start check finds
-it). The rebuild reads its point pair, builds, and hands the build to the drainer. The drainer
-replays onto the build every item that it kept since the rebuild started and that is not before
-that pair, then publishes the build.
+covered points, a process that stopped before a save held its item (the start check finds it),
+or a projection file that another process replaced, such as a command-line write while this
+service held no lease (the saver finds it). The rebuild reads its point pair, builds, and hands
+the build to the drainer. The drainer replays onto the build every item that it kept since the
+rebuild started and that is not before that pair, then publishes the build.
 
 Everything here is advisory. A failure costs a rebuild, never a save.
 """
@@ -21,7 +22,6 @@ from __future__ import annotations
 import atexit
 import json
 import logging
-import os
 import threading
 import time
 from collections import deque
@@ -144,6 +144,7 @@ def payload(vault_root: Path | str) -> Any:
     projection = _held(vault_root)
     if projection is None:
         return NOT_HELD
+    projection.notice_replacement()
     with projection.lock:
         if not projection.loaded:
             return NOT_HELD
@@ -274,13 +275,15 @@ def _save_interval() -> float:
 
 
 def _read_points(conn: Any) -> Points:
+    from .collection_store.connection import pin_commit
     from .collection_store.views import store_identity
+    from .vault_store.read import audit_point
 
     identity = store_identity(conn)
-    audit = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM store_audit").fetchone()[0]
-    txn = conn.execute("SELECT COALESCE(MAX(txn_id), 0) FROM txns").fetchone()[0]
     return Points(
-        f"{identity.get('store_id', '')}:{identity.get('instance_id', '')}", int(audit), int(txn)
+        f"{identity.get('store_id', '')}:{identity.get('instance_id', '')}",
+        int(audit_point(conn)),
+        int(pin_commit(conn)),
     )
 
 
@@ -340,14 +343,14 @@ def _read_covered(root: Path) -> dict[str, Any] | None:
 
 
 def _write_covered(root: Path, points: Points | None, lost: bool) -> bool:
+    """Write the stamp. The caller holds the projection's ``stamp_lock``, so a stale decision never lands last."""
+    from . import due_state
+
     stamp: dict[str, Any] = {"lost": lost}
     if points is not None:
         stamp.update({"store": points.store, "audit": points.audit, "txn": points.txn})
-    path = _covered_path(root)
-    temp = path.with_name(f".{COVERED_FILENAME}.{os.getpid()}.tmp")
     try:
-        temp.write_text(json.dumps(stamp, sort_keys=True), encoding="utf-8")
-        os.replace(temp, path)
+        due_state._replace_json(_covered_path(root), stamp)
     except OSError:
         log.debug("due-state queue could not write the covered points", exc_info=True)
         return False
@@ -411,6 +414,8 @@ class _Projection:
         self.keeping: list[_Item] | None = None
         self.build: tuple[dict[str, Any], Points | None, int] | None = None
         self.replayed = 0
+        #: The projection file's identity when this process last read or wrote it (``_replaced``).
+        self.file_token: Any = None
         # Shared under `lock`.
         self.lost = False
         #: The covered points before the first lost item, which saves keep until a rebuild publishes.
@@ -421,11 +426,18 @@ class _Projection:
         self.rebuilding = False
         #: Builds that run and have not been handed to the drainer: items are kept while any runs.
         self.building = 0
+        #: Kept items up to this sequence number committed before a build's snapshot opened.
+        self.trim_to = 0
+        #: Set by a reader that found the projection file changed; the saver checks it.
+        self.recheck = False
         self.publishes = 0
         self.to_save: tuple[dict[str, Any], Points | None, bool, int] | None = None
         self.saved = 0
         #: The last item that the start check cannot see, which a save must hold before the stamp is clean.
         self.unstamped = 0
+        #: Held while a thread decides a stamp and writes it, so the drainer's lost stamp and the
+        #: saver's clean one never cross. Taken before ``lock``, never inside it.
+        self.stamp_lock = threading.Lock()
         #: The payload that the last save wrote, so a save that changes nothing writes only the stamp.
         self.saved_payload: dict[str, Any] | None = None
         self.save_after = 0.0
@@ -466,6 +478,23 @@ class _Projection:
                 return due_state.REBUILDING
         return None
 
+    # -- readers -----------------------------------------------------------------------
+
+    def notice_replacement(self) -> None:
+        """Wake the saver when the projection file is not the one this process last read or wrote.
+
+        One stat, as each read on the off arm takes. The saver decides, because it is the only
+        thread here that writes the file.
+        """
+        from . import due_state
+
+        if not self.loaded or self.recheck:
+            return
+        if due_state._file_token(due_state.state_path(self.root)) != self.file_token:
+            with self.lock:
+                self.recheck = True
+                self.lock.notify_all()
+
     # -- the drainer -------------------------------------------------------------------
 
     def run(self) -> None:
@@ -480,6 +509,8 @@ class _Projection:
         from .governance.principal import library_scope
 
         with background_scope(self.root), library_scope():
+            # Before the load: a file replaced in between reads as replaced, which costs a rebuild.
+            self.file_token = due_state._file_token(due_state.state_path(self.root))
             payload = due_state.load(self.root)
             covered, gap = self.check
             with self.lock:
@@ -528,6 +559,13 @@ class _Projection:
     def _round(self) -> None:
         started = time.monotonic()
         applied = 0
+        with self.lock:
+            trim = self.trim_to if self.handed is None and self.build is None else 0
+            if trim:
+                self.trim_to = 0
+        if trim and self.keeping:
+            # A build that started after these items were taken reads them all, so no replay needs them.
+            self.keeping = [item for item in self.keeping if item.seq > trim]
 
         def open_round() -> bool:
             return applied < ROUND_ITEMS and time.monotonic() - started < ROUND_SECONDS
@@ -579,12 +617,14 @@ class _Projection:
                 self._mark_lost(failed=item.seq)
         if self.keeping is not None:
             self.keeping.append(item)
-        if not item.merge and item.points is None and self.unstamped <= self.saved:
-            # Appended off the store thread, so the start check cannot see it in the audit log. Until
-            # a save holds it, the file reads as a lost update.
-            _write_covered(self.root, self.pin if self.lost else self.covered, True)
-        if not item.merge and item.points is None:
-            self.unstamped = item.seq
+        if item.merge or item.points is None:
+            # The start check reads the audit log, which shows neither a background job's merge nor
+            # an item appended off the store thread. Until a save holds it, the file reads as a lost
+            # update, and the next start rebuilds, which recomputes every family a merge refreshes.
+            with self.stamp_lock:
+                if self.unstamped <= self.saved:
+                    _write_covered(self.root, self.pin if self.lost else self.covered, True)
+                self.unstamped = item.seq
         if not item.merge and item.points is not None and (
             self.covered is None or self.covered.before(item.points)
         ):
@@ -727,6 +767,9 @@ class _Projection:
         with self.lock:
             # Kept from here: an item taken later may have committed after the points below.
             self.keep = True
+            if self.building == 0:
+                # No other build needs the items taken so far, and this one reads them all.
+                self.trim_to = self.taken
             self.building += 1
             lost_count = self.lost_count
             publishes = self.publishes
@@ -759,37 +802,70 @@ class _Projection:
     def _save(self) -> None:
         while True:
             with self.lock:
-                while not self.stopping and (
+                while not self.stopping and not self.recheck and (
                     self.to_save is None or time.monotonic() < self.save_after
                 ):
                     self.lock.wait(
                         None if self.to_save is None else max(0.0, self.save_after - time.monotonic())
                     )
-                if self.to_save is None:
-                    return
                 if self.stopping:
                     # The stop saves the last payload itself.
                     return
-                job, self.to_save = self.to_save, None
-            self._write(job)
+                self.recheck = False
+                job = None
+                if self.to_save is not None and time.monotonic() >= self.save_after:
+                    job, self.to_save = self.to_save, None
+            if job is not None:
+                self._write(job)
+            else:
+                self._replaced()
+
+    def _replaced(self) -> bool:
+        """Whether another process replaced the projection file since this one last read or wrote it.
+
+        That process committed, so its delta may be missing from this payload, and this payload's
+        deltas from its file. Either is a lost update: the rebuild reads both from the store. Only
+        the saver and the stop call it, so this process's own write never reads as another's. A
+        write that lands while this one writes is the last-replace-wins update that ``due_state.save``
+        already accepts between two writers.
+        """
+        from . import due_state
+
+        on_disk = due_state._file_token(due_state.state_path(self.root))
+        if on_disk == self.file_token:
+            return False
+        log.info("due-state projection of %s was replaced by another process; rebuilding", self.root)
+        self.file_token = on_disk
+        self._mark_lost()
+        with self.stamp_lock:
+            _write_covered(self.root, self.pin, True)
+        return True
 
     def _write(self, job: tuple[dict[str, Any], Points | None, bool, int]) -> None:
         from . import due_state
 
         payload, points, is_lost, taken = job
         with self.lock:
+            unchanged = payload is self.saved_payload
+        if self._replaced():
+            # The rebuild that it started publishes a payload, which the next save writes.
+            return
+        files = None if unchanged else due_state.write_projection(self.root, payload)
+        if files is not None:
+            self.file_token = files[0]
+        with self.stamp_lock:
+            # Decided after the file write: an item that the drainer took meanwhile keeps the stamp lost.
             is_lost = is_lost or self.unstamped > taken
-            written = payload is self.saved_payload
-        ok = (written or due_state.save(self.root, payload)) and _write_covered(self.root, points, is_lost)
-        with self.lock:
-            if not ok and self.to_save is None:
-                # The file keeps its covered points; the next save writes this payload.
-                self.to_save = job
-            elif ok:
-                self.saved = max(self.saved, taken)
-                self.saved_payload = payload
-            self.save_after = time.monotonic() + _save_interval()
-            self.lock.notify_all()
+            ok = (unchanged or files is not None) and _write_covered(self.root, points, is_lost)
+            with self.lock:
+                if not ok and self.to_save is None:
+                    # The file keeps its covered points; the next save writes this payload.
+                    self.to_save = job
+                elif ok:
+                    self.saved = max(self.saved, taken)
+                    self.saved_payload = payload
+                self.save_after = time.monotonic() + _save_interval()
+                self.lock.notify_all()
 
     # -- the stop ----------------------------------------------------------------------
 
@@ -813,6 +889,7 @@ class _Projection:
             unsaved = self.to_save is not None or self.saved < self.taken
         if unsaved:
             self._write(job)
-        else:
+        elif not self._replaced():
             # The file holds every item: only the stamp moves, to the store's points at the stop.
-            _write_covered(self.root, stamp, is_lost)
+            with self.stamp_lock:
+                _write_covered(self.root, stamp, is_lost)

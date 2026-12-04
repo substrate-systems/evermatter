@@ -386,6 +386,11 @@ def _projection_token(vault_root: Path) -> tuple[Any, Any] | None:
     if (held := due_state_queue.payload(vault_root)) is not due_state_queue.NOT_HELD:
         # The S1 arm: in-process readers read the queue's payload, which the saver writes later.
         return held[0] if held[1] is not None else None
+    return _file_projection_token(vault_root)
+
+
+def _file_projection_token(vault_root: Path) -> tuple[Any, Any] | None:
+    """Identity of the projection files' bytes, or None when the main file is absent."""
     main = _file_token(state_path(vault_root))
     if main is None:
         return None
@@ -546,7 +551,6 @@ def _replace_json(path: Path, payload: Any) -> tuple[tuple[int, int, int], int]:
     return (info.st_ino, info.st_mtime_ns, info.st_size), info.st_size
 
 
-@call_spans.timed("due_state.save")
 def save(vault_root: Path, payload: dict[str, Any]) -> bool:
     """Atomically replace the projection state. Best effort; never raises.
 
@@ -572,6 +576,15 @@ def save(vault_root: Path, payload: dict[str, Any]) -> bool:
     if (draining := due_state_queue.draining(vault_root)) is not None:
         draining.payload = payload
         return True
+    return write_projection(vault_root, payload) is not None
+
+
+@call_spans.timed("due_state.save")
+def write_projection(vault_root: Path, payload: dict[str, Any]) -> tuple[Any, Any] | None:
+    """`save`'s write: the identity of the files that it wrote, or None when it failed. Never raises.
+
+    The S1 saver keeps the identity, so it finds a projection that another process replaced since.
+    """
     call_spans.measure(call_spans.PROJECTION_SAVE_ATTEMPTS)
     path = state_path(vault_root)
     key = str(vault_root)
@@ -614,15 +627,16 @@ def save(vault_root: Path, payload: dict[str, Any]) -> bool:
         # it only if the destinations still show them; a concurrent replace
         # between the two leaves a different token, so the entry is dropped and
         # the next read parses the disk.
+        # The files' own identity: on the S1 arm `_projection_token` names the queue's payload.
         _remember_written(
-            vault_root, (main_written, side_written), _projection_token(vault_root), payload
+            vault_root, (main_written, side_written), _file_projection_token(vault_root), payload
         )
     except Exception:  # noqa: BLE001 — a projection write never breaks a caller
         with _SHARED_LOCK:
             _SHARED.pop(key, None)
         log.debug("could not persist the due-state projection", exc_info=True)
-        return False
-    return True
+        return None
+    return (main_written, side_written)
 
 
 #: The emission ledger lives beside the projection, not inside it. It changes

@@ -5906,29 +5906,26 @@ def op_preserve(
     routing_facets = {"type": ["source"], "tags": routing_tags}
 
     def observe(routing: Mapping[str, Any] | None) -> None:
-        try:
-            from . import due_state
+        from . import due_state
 
-            with (
-                call_spans_module.meter(*call_spans_module.PROJECTION_WRITE_FIELDS) as measured,
-                call_spans_module.span("post_commit.observation_delta", measured),
-            ):
-                due_state.apply_observation_write_delta(
-                    vault_root,
-                    path=str(result.sidecar_path or ""),
-                    observation_ref=str(result.ref or ""),
-                    terms=routing_terms,
-                    routing=routing,
-                    observation_aliases=(str(result.path or ""),),
-                    facets=routing_facets,
-                )
-        except Exception:  # noqa: BLE001 -- due-state advice never breaks Evidence custody
-            log.debug("Evidence observation due-state delta failed (non-fatal)", exc_info=True)
+        with (
+            call_spans_module.meter(*call_spans_module.PROJECTION_WRITE_FIELDS) as measured,
+            call_spans_module.span("post_commit.observation_delta", measured),
+        ):
+            due_state.apply_observation_write_delta(
+                vault_root,
+                path=str(result.sidecar_path or ""),
+                observation_ref=str(result.ref or ""),
+                terms=routing_terms,
+                routing=routing,
+                observation_aliases=(str(result.path or ""),),
+                facets=routing_facets,
+            )
 
     from . import due_state_queue, write_advice
 
     # On the S1 arm the drainer routes the observation as the owner, so its stored route is
-    # owner-level, as a rebuild stores it.
+    # owner-level, as a rebuild stores it. There a failure is a lost update, which starts the rebuild.
     queued = due_state_queue.offer(
         vault_root,
         lambda: observe(
@@ -5946,7 +5943,10 @@ def op_preserve(
             vault_root, routing_terms, routing_facets
         )
     if not queued:
-        observe(routing)
+        try:
+            observe(routing)
+        except Exception:  # noqa: BLE001 -- due-state advice never breaks Evidence custody
+            log.debug("Evidence observation due-state delta failed (non-fatal)", exc_info=True)
     delivered_routing = semantic_writes._records_routing_for_delivery(
         vault_root, routing
     )

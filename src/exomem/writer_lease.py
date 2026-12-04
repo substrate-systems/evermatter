@@ -10045,18 +10045,8 @@ def _collection_store_thread(func):
                     raise
                 write = not (read_only or import_status)
                 routing = None
-                if write and store_runtime.worker_writes_enabled():
-                    routing = store_runtime.route_with_proof(
-                        command.name, injected[0], kwargs, write=True
-                    )
-                    if routing.store_mode_write:
-                        assert routing.server is not None
-                        token = _WORKER_WRITE_ROUTE.set(_WorkerWriteRoute(routing.server, kwargs))
-                        try:
-                            return func(command, *injected, **kwargs)
-                        finally:
-                            _WORKER_WRITE_ROUTE.reset(token)
-                if command.name == "schema_memory" and write and not store_runtime.worker_writes_enabled():
+                # Both arms prepare a reviewed heading interpretation beside the store thread, before the write.
+                if command.name == "schema_memory" and write:
                     from . import kind_takeover
                     from .governance.principal import effective_principal
                     from .governance.raw_protection import is_owner
@@ -10073,6 +10063,18 @@ def _collection_store_thread(func):
                                 _record_store_queue_refusal(command, kwargs, root, error, time.monotonic() - entry)
                                 raise
                             _prepare_heading_registry(root, subject, kwargs, routing.server)
+                if write and store_runtime.worker_writes_enabled():
+                    if routing is None:
+                        routing = store_runtime.route_with_proof(
+                            command.name, injected[0], kwargs, write=True
+                        )
+                    if routing.store_mode_write:
+                        assert routing.server is not None
+                        token = _WORKER_WRITE_ROUTE.set(_WorkerWriteRoute(routing.server, kwargs))
+                        try:
+                            return func(command, *injected, **kwargs)
+                        finally:
+                            _WORKER_WRITE_ROUTE.reset(token)
                 if write and _writes_absorb_contention():
                     routed = (
                         routing.server
@@ -10268,7 +10270,9 @@ def _worker_write_reply(
             postfilter_error(command_name, leaf_error, vault_root, request_kwargs=kwargs)
             raise
         if isinstance(leaf_error, Exception) and collector.deferred():
-            # A commit before the failure still owes its review-state writes.
+            # A commit before the failure still owes its review-state writes. After a pending
+            # outcome the leaf may still run on the store thread, so the collector closes first.
+            collector.close()
             write_advice.Run(collector, {}).before()
         committed = leaf_error.details.get("committed") if isinstance(leaf_error, OpError) else None
         if getattr(leaf_error, "committed", None) is True or isinstance(

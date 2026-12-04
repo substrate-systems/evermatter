@@ -317,6 +317,12 @@ With `EXOMEM_STORE_WRITE_WORKER` on, the due-state projection SHALL record the c
 - **THEN** the next start runs the due-state rebuild
 - **AND** the rebuilt projection reflects that commit
 
+#### Scenario: A delta that another process saved is kept
+
+- **WHEN** another process commits and saves its delta to the projection file while this process holds the projection in memory
+- **THEN** this process does not replace that file with its own payload
+- **AND** the due-state rebuild runs, and the rebuilt projection reflects the commits of both processes
+
 #### Scenario: The rebuild keeps what landed during it
 
 - **WHEN** saves commit while the due-state rebuild builds

@@ -101,6 +101,16 @@ class _PageBatch:
     bodies: dict[str, bytes] = field(default_factory=dict)
 
 
+def audit_point(conn: Connection) -> int:
+    """The last audit row that ``conn``'s transaction sees: the store's canonical commit point.
+
+    Every commit that changes a page's bytes writes a row, and so do a migration and a
+    rollback, whichever process or release wrote them. The key is ``AUTOINCREMENT`` on an
+    append-only table, so the point never goes back within one store.
+    """
+    return conn.execute("SELECT COALESCE(MAX(seq), 0) FROM store_audit").fetchone()[0]
+
+
 @dataclass(frozen=True, slots=True)
 class StoreSnapshot:
     """One read-only view of the store at ``revision``; it ends when ``snapshot`` returns.
@@ -259,15 +269,8 @@ class StoreSnapshot:
         return tuple(PageMeta(*row) for row in rows)
 
     def audit_point(self) -> int:
-        """The last audit row that this snapshot sees: the store's canonical commit point.
-
-        Every commit that changes a page's bytes writes a row, and so do a migration and a
-        rollback, whichever process or release wrote them. The key is ``AUTOINCREMENT`` on an
-        append-only table, so the point never goes back within one store.
-        """
-        return self.connection.execute(
-            "SELECT COALESCE(MAX(seq), 0) FROM store_audit"
-        ).fetchone()[0]
+        """The last audit row that this snapshot sees: the store's canonical commit point (``audit_point``)."""
+        return audit_point(self.connection)
 
     def pages_changed_since(
         self, point: int, *, rows: int = AUDIT_ROWS_PER_READ,

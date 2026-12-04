@@ -1120,7 +1120,9 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
         with request_scope(principal):
             caller_owes = server.read_beside(owed_paths, initial=None, progress=False, queue=False)
 
-    assert (on_store, bound, seen) == (False, True, principal)
+    # The advice runs bound as the writer under the caller's principal, in the reply's snapshot or,
+    # where none opens in its allowance, on the store thread (``read_write_terminal``).
+    assert (bound, seen) == (True, principal), on_store
     assert "withheld" not in reply and "sync" not in reply, reply
     blocks = {
         slot: {name: value for name, value in advice.items() if value is not None}
@@ -1629,7 +1631,7 @@ def test_a_records_write_carries_recurrence_only_from_a_projection_that_holds_it
     from test_collection_store_s1_gate import _until
     from test_recurring_outcomes import INCIDENTS_PATH, incident_manifest
 
-    from exomem import due_state
+    from exomem import due_state, due_state_queue
     from exomem.collection_store import capability
 
     worker_writes(monkeypatch)
@@ -1645,7 +1647,7 @@ def test_a_records_write_carries_recurrence_only_from_a_projection_that_holds_it
     fail = [True] if projection == "failed" else []
 
     def drainer_apply(manifest, row):
-        if threading.current_thread().name == "exomem-due-state-drain":
+        if due_state_queue.draining(stored) is not None:
             if fail:
                 fail.clear()
                 raise OSError("the delta could not be applied")
@@ -1711,7 +1713,7 @@ def test_a_restart_holds_every_update_that_the_last_process_applied(stored, monk
     the whole projection although its file holds every update."""
     from test_collection_store_s1_gate import _until
 
-    from exomem import due_state
+    from exomem import due_state, due_state_queue
 
     worker_writes(monkeypatch)
     records_due_state(monkeypatch)
@@ -1725,7 +1727,7 @@ def test_a_restart_holds_every_update_that_the_last_process_applied(stored, monk
         return replace_json(path, payload)
 
     def fails_on_the_drainer(manifest, row):
-        if threading.current_thread().name == "exomem-due-state-drain":
+        if due_state_queue.draining(stored) is not None:
             raise OSError("the delta could not be applied")
         return values(manifest, row)
 
@@ -1800,6 +1802,75 @@ def test_a_restored_vault_rebuilds_its_projection_once(stored, monkeypatch):
     assert len(rebuilds) == 1, f"{len(rebuilds)} rebuilds after one commit that followed the restore"
 
 
+def test_a_save_keeps_the_projection_update_that_another_process_saved(stored, monkeypatch):
+    """Defect: on the S1 arm the service's next save overwrites a due-state update that another
+    process committed and saved to the projection file while the service held the projection in
+    memory, as a command-line write does after an idle release of the lease. The covered points
+    then move past that commit, so the next start does not find the loss either."""
+    from test_collection_store_s1_gate import _until
+
+    from exomem import due_state_queue
+
+    worker_writes(monkeypatch)
+    records_due_state(monkeypatch)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    offer = due_state_queue.offer
+    recount = {
+        **QUOKKA, "title": "Quokka census recount", "status": "active", "slug": "quokka-census-recount",
+        "content": "## Observations\n\n- [finding] The quokka census counted young.\n",
+        "relation_disposition": "reviewed_none", "relation_review_reason": "a census tally",
+    }
+
+    with store_thread(stored):
+        work = claimed_work(stored)
+        # The other process commits a page and saves its own update to the projection file.
+        monkeypatch.setattr(due_state_queue, "offer", lambda *_args, **_kwargs: False)
+        theirs = call(stored, "remember", **{**QUOKKA, "status": "active"})
+        monkeypatch.setattr(due_state_queue, "offer", offer)
+        ours = call(stored, "remember", **recount)
+        owed = sorted(page_ref(stored, saved["path"]) for saved in (theirs, ours))
+
+        def holds_both():
+            coverage = owner_coverage(stored, work)
+            return coverage["complete"] is True and sorted(coverage["pending"]) == owed
+
+        _until(holds_both, seconds=30)
+    # The file and its covered points hold both updates after a restart too.
+    with store_thread(stored):
+        _until(holds_both, seconds=30)
+
+
+def test_a_records_save_leaves_the_unchanged_candidates_file_alone(stored, monkeypatch):
+    """Defect: on the S1 arm each projection save also rewrote the collection candidates file,
+    most of a large vault's projection, although a Records save does not change it."""
+    from test_collection_store_s1_gate import _until
+
+    from exomem import due_state
+
+    worker_writes(monkeypatch)
+    records_due_state(monkeypatch)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    main, candidates = due_state.state_path(stored), due_state.side_path(stored)
+
+    def identity(path):
+        info = path.stat()
+        return info.st_ino, info.st_mtime_ns
+
+    with store_thread(stored), request_scope(owner_principal(surface="mcp")):
+        work = claimed_work(stored)
+        call(stored, "record_memory", action="append", collection=work,
+             item={"title": "First finding"}, why="record a finding")
+        _until(candidates.exists, seconds=30)
+        main_before, candidates_before = identity(main), identity(candidates)
+        for number in range(3):
+            receipt = call(stored, "record_memory", action="append", collection=work,
+                           item={"title": f"Later finding {number}"}, why="record a finding")
+            assert receipt["outcome"] == "committed"
+        _until(lambda: identity(main) != main_before, seconds=30)
+
+    assert identity(candidates) == candidates_before
+
+
 @pytest.mark.parametrize("start", ["cold", "lost_update"])
 def test_a_rebuild_publishes_every_write_that_lands_while_it_builds(stored, monkeypatch, start):
     """Defect: on the S1 arm a due-state rebuild that commits overtake never publishes, or
@@ -1832,7 +1903,7 @@ def test_a_rebuild_publishes_every_write_that_lands_while_it_builds(stored, monk
         return payload if payload is not None else recompute(*args, **kwargs)
 
     def fails_once_on_the_drainer(manifest, row):
-        if threading.current_thread().name == "exomem-due-state-drain" and not attempts:
+        if due_state_queue.draining(stored) is not None and not attempts:
             raise OSError("the delta could not be applied")
         return values(manifest, row)
 
@@ -1854,10 +1925,9 @@ def test_a_rebuild_publishes_every_write_that_lands_while_it_builds(stored, monk
             return due_state.served(stored)
 
     def owner_read(work_):
+        # Queued: before the store admits its writer, the read runs on the store thread.
         with request_scope(owner_principal(surface="mcp")):
-            return runtime._SERVERS[stored.resolve()].read_beside(
-                work_, initial=None, progress=False, queue=False
-            )
+            return runtime._SERVERS[stored.resolve()].read_beside(work_, initial=None, progress=False)
 
     def logged(payload):
         return {item["key"] for item in payload["claims"][work]["items"]}

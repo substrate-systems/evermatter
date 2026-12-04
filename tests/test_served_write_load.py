@@ -241,10 +241,6 @@ def save(root, case, index, scheduled, dispatched, client):
         "filter_fallback": sorted(
             spans.get("store.terminal_fallback", {}).get("fields", {}).keys() - call_spans.CPU_FIELDS
         ),
-        # The advice runs in the reply's one snapshot, so it falls back with the filter.
-        "advice_fallback": sorted(
-            spans.get("store.terminal_fallback", {}).get("fields", {}).keys() - call_spans.CPU_FIELDS
-        ),
         "advice_unavailable": advice_unavailable,
         "cut_reply": (result.get("withheld") or {}).get("reason") if committed is True else None,
     }
@@ -654,7 +650,6 @@ def arm_report(cell, halves, contract, *, stage, vault_at_target, baseline=None)
     cut_replies = Counter(row["cut_reply"] for row in rows if row["cut_reply"] is not None)
     filter_fallback = Counter(reason for row in tool_rows for reason in row["filter_fallback"])
     worker_advice_instrumented = all(half["worker_advice_instrumented"] for half in halves)
-    advice_fallback = Counter(reason for row in tool_rows for reason in row["advice_fallback"])
     advice_marked = [row for row in tool_rows if row["terminal_outcome_known"] and not row["cut_reply"]]
     advice_unavailable = Counter(
         row["advice_unavailable"] for row in advice_marked if row["advice_unavailable"] is not None
@@ -731,10 +726,6 @@ def arm_report(cell, halves, contract, *, stage, vault_at_target, baseline=None)
             "conflict_outcomes": {kind: sorted(row["outcome"] for row in conflict_rows if row["conflict"] == kind)
                                   for kind in CONFLICT_REFUSALS} if conflict_rows else None,
             "filter_fallback_by_reason": {reason: count / len(tool_rows) for reason, count in filter_fallback.items()},
-            "advice_fallback_by_reason": (
-                {reason: count / len(tool_rows) for reason, count in advice_fallback.items()}
-                if worker_advice_instrumented and tool_rows else None
-            ),
             "advice_unavailable_by_reason": (
                 {reason: count / len(advice_marked) for reason, count in advice_unavailable.items()}
                 if worker_advice_instrumented and advice_marked else None

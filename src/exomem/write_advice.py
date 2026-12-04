@@ -21,6 +21,7 @@ could not run is marked, never dropped (``mutation_terminal.with_unavailable_wor
 from __future__ import annotations
 
 import logging
+import threading
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -75,11 +76,28 @@ class Collector:
     vocabulary: bool = False
     #: The projection queue's items that the leaf appended, which the reply waits for.
     projection: list[int] = field(default_factory=list)
+    #: Set when the worker stops waiting for a leaf that may still run (``close``).
+    closed: bool = False
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def defer(self, advice: Advice) -> str:
         slot = uuid.uuid4().hex
-        self.entries[slot] = advice
+        with self._lock:
+            if not self.closed:
+                self.entries[slot] = advice
+                return slot
+        # No worker runs it: the leaf writes the review state itself, as the off arm does.
+        _guarded("advice before", advice.before)
         return slot
+
+    def close(self) -> None:
+        """Stop taking advice, before the worker reads a leaf that may still run on the store thread.
+
+        A commit after this computes its advice in the leaf (``current`` reads None), so the
+        worker's ``before`` reads entries that no longer change.
+        """
+        with self._lock:
+            self.closed = True
 
     def deferred(self) -> bool:
         return bool(self.entries or self.steps or self.vocabulary or self.projection)
@@ -118,7 +136,7 @@ def current(vault_root: Path, *, in_batch: bool = False) -> Collector | None:
     advice in the leaf, because its result carries the attribution of each Source it names.
     """
     collector = _COLLECTOR.get()
-    if collector is None or collector.vault_root != Path(vault_root).resolve():
+    if collector is None or collector.closed or collector.vault_root != Path(vault_root).resolve():
         return None
     from . import due_state, source_result_attribution
 

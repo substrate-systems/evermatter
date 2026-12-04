@@ -3270,40 +3270,49 @@ def _observation_delta(
     routing: Mapping[str, Any] | None,
 ) -> None:
     """Maintain claimed-observation state after a compiled write; fail open."""
+    try:
+        _apply_observation_delta(vault_root, state, routing)
+    except Exception:  # noqa: BLE001 -- observation advice never breaks a commit
+        log.debug("observation due-state delta failed (non-fatal)", exc_info=True)
+
+
+def _apply_observation_delta(
+    vault_root: Path,
+    state: Any,
+    routing: Mapping[str, Any] | None,
+) -> None:
     with (
         call_spans.meter(*call_spans.PROJECTION_WRITE_FIELDS) as measured,
         call_spans.span("post_commit.observation_delta", measured),
     ):
         if not getattr(state, "eligible_compiled", True):
             return
-        try:
-            from . import due_state, memory_refs
+        from . import due_state, memory_refs
 
-            identity = str(getattr(state, "identity", "") or "")
-            due_state.apply_observation_write_delta(
-                vault_root,
-                path=str(getattr(state, "path", "") or ""),
-                observation_ref=memory_refs.memory_ref(identity) if identity else "",
-                terms=_records_routing_terms(state),
-                routing=routing,
-                observation_aliases=(str(getattr(state, "path", "") or ""),),
-                facets=_records_routing_facets(state),
-            )
-        except Exception:  # noqa: BLE001 -- observation advice never breaks a commit
-            log.debug("observation due-state delta failed (non-fatal)", exc_info=True)
+        identity = str(getattr(state, "identity", "") or "")
+        due_state.apply_observation_write_delta(
+            vault_root,
+            path=str(getattr(state, "path", "") or ""),
+            observation_ref=memory_refs.memory_ref(identity) if identity else "",
+            terms=_records_routing_terms(state),
+            routing=routing,
+            observation_aliases=(str(getattr(state, "path", "") or ""),),
+            facets=_records_routing_facets(state),
+        )
 
 
 def _queue_observation_delta(vault_root: Path, state: Any) -> bool:
     """On the S1 arm, append the observation delta, which the drainer routes as the owner.
 
     So every stored route is owner-level, as a rebuild stores it (design D8). False where no
-    projection queue serves the vault: the caller then applies the delta with its own route.
+    projection queue serves the vault: the caller then applies the delta with its own route. On
+    the drainer a failure is not swallowed: it is a lost update, which starts the rebuild.
     """
     from . import due_state_queue
 
     root = Path(vault_root)
     return due_state_queue.offer(
-        root, lambda: _observation_delta(root, state, _records_routing(root, state))
+        root, lambda: _apply_observation_delta(root, state, _records_routing(root, state))
     )
 
 
