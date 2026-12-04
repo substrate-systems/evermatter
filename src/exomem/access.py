@@ -334,10 +334,14 @@ def matches_below(prefixes: list[str], folder: str) -> bool | None:
 
     A path below `folder`, which ends with ``/``, starts with it and ends with a file name.
     """
+    # layout imports modules that import access, so it waits for the first call.
+    from . import layout
+
     form = _kb_relative(folder + "x")[:-1]
     if form and _matches(prefixes, form.rstrip("/")):
         return True
-    inside = (prefix.replace("\\", "/").strip("/") for prefix in prefixes)
+    # A tier is authored against the wrapper: its prefixes are read in the served layout, as `_matches` reads them.
+    inside = (prefix.replace("\\", "/").strip("/") for prefix in layout.read_selectors(tuple(prefixes)))
     return None if any(prefix and prefix.startswith(form) for prefix in inside) else False
 
 

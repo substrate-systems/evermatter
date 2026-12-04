@@ -13,12 +13,15 @@ import shutil
 from pathlib import Path
 
 import pytest
+from test_collection_store_writer import CID, KEY, OTHER, manifest_text
+from test_collection_store_writer import store as store  # noqa: F401
 
 from exomem import access, commands, layout, recall_policy, topic_carriers
 from exomem import find as find_module
-from exomem.collection_store import history
+from exomem.collection_store import connection, history
 from exomem.governance import egress, membership, policy
-from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
+from exomem.governance.principal import RequestPrincipal, library_scope, owner_principal, request_scope
+from exomem.query_engine import runtime
 from exomem.vocabulary import instances, registry_specs
 from tests.conftest import FIXTURE_VAULT, bind_root_vault, initialize_vault_state_offline
 
@@ -269,6 +272,61 @@ def test_a_nested_vault_still_reads_the_selector_as_written(tmp_path: Path) -> N
     assert layout.read_selectors(patterns) is patterns
     assert membership.path_selector_matches(patterns, f"{KB}/Notes/Patterns/kill-switch-for-risky-releases.md")
     assert not membership.path_selector_matches(("Patterns/**",), f"{KB}/Notes/Patterns/kill-switch-for-risky-releases.md")
+
+
+def test_the_folder_helpers_read_a_wrapper_form_selector_as_the_matcher_does(root_vault: Path) -> None:
+    """A helper that skipped the translation said no page below the folder was selected, while the matcher selected some."""
+    folder = "Records/expenses/"
+    assert membership.path_selector_matches((f"{KB}/Records/expenses/private/**",), f"{folder}private/a.md")
+    assert membership.path_selector_below((f"{KB}/Records/expenses/private/**",), folder) is None
+    assert membership.path_selector_below(("Records/expenses/private/**",), folder) is None
+    assert membership.ref_selector_below((f"{KB}/Records/expenses/private/a.md",), folder) is None
+    assert membership.ref_selector_below(("Records/expenses/private/a.md",), folder) is None
+    assert access.matches_below([f"{KB}/Records/expenses/private"], folder) is None
+    assert access.matches_below(["Records/expenses/private"], folder) is None
+    assert access.matches_below([f"{KB}/Records/expenses"], folder) is True
+
+
+def test_a_wrapper_form_path_scope_withholds_the_row_it_selects_from_a_restricted_reader_in_a_root_vault(
+    store, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """An items-mode row is one view file, and a scope that selects part of the folder must tell the rows apart.
+
+    The helper that says which selectors need that test read the wrapper form as matching nothing, so every row
+    was decided as the first one, and a withheld row was released with its neighbour.
+    """
+    monkeypatch.setattr(connection, "store_path", lambda root: store.handle.path)
+    bind_root_vault(store.root, monkeypatch)
+    source = "Records/Work/Items"
+    store.create_collection(
+        "Records/Work/_collection.md",
+        manifest_text("records").replace("source: Items", f"source: {source}"),
+        why="declare",
+        scaffold=False,
+    )
+    with request_scope(owner_principal()):
+        for key in (KEY, OTHER):
+            store.append_record(CID, item={"title": key[:2]}, item_key=key, why="record")
+    # The scope is authored for a nested vault and selects the second row's view file by its name.
+    _write(
+        store.root,
+        "_Governance/scopes/second.yaml",
+        f'governance_version: 1\nid: {SCOPE_ID}\nname: Second\npaths: ["{KB}/{source}/{OTHER[:2]}*"]\n',
+    )
+    _write(
+        store.root,
+        "_Governance/rules/second-external.yaml",
+        f'governance_version: 1\nid: {RULE_ID}\nscope_ids: ["{SCOPE_ID}"]\naudience: external\nceiling: 0\n',
+    )
+    rows = dict(store.handle.connection.execute("SELECT item_key, row_id FROM items WHERE collection_id=?", (CID,)))
+
+    with request_scope(EXTERNAL), runtime.read_session(store.root, store.handle.path) as session:
+        operation = session._authorization
+        released = operation.released_rows(CID, rows.values())
+        tells_files_apart = bool(operation._path_tests(f"{source}/"))
+
+    assert released == {rows[KEY]}
+    assert tells_files_apart
 
 
 # --------------------------------------------------------------------------- #

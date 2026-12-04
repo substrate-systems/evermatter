@@ -182,8 +182,9 @@ def path_selector_below(patterns: tuple[str, ...], folder: str) -> bool | None:
     (False), or maybe for some (None).
 
     A path below `folder`, which ends with ``/``, starts with it and ends with a file name, so that no
-    normalization strips its end.
+    normalization strips its end. The patterns are read in the served layout, as the matcher reads them.
     """
+    patterns = layout.read_selectors(patterns)
     found = {_glob_below(pattern, form) for pattern in patterns for form in (folder, below_form(folder))}
     return True if True in found else None if None in found else False
 
@@ -192,7 +193,7 @@ def ref_selector_below(values: tuple[str, ...], folder: str) -> bool | None:
     """False when no path form in `values` names a path below `folder` (as `path_selector_below` reads it),
     else None: a ref names one path, so it may name some of them."""
     forms = (folder, below_form(folder))
-    named = _normalized_refs(values, managed_root_rel())
+    named = _normalized_refs(layout.read_selectors(values), managed_root_rel())
     return None if any(value.startswith(form) for value in named for form in forms) else False
 
 
