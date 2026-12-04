@@ -53,12 +53,14 @@ class _PendingSettlement:
     restore: str | None
     applied: bool
     committed: bool | None
-    #: The failure a partial redeem leaves on its row. It names the rows or files that landed and the
-    #: ones that did not, and holds no reply, so a retry writes it as the redeem would have.
+    #: The failure a partial redeem leaves on its row: its bounded reply, which names the rows or files
+    #: that landed and the ones that did not, so a retry writes it as the redeem would have. `_take`
+    #: checks access again before a retry returns it.
     incomplete: Mapping[str, Any] | None = None
 
 
-# A redeem that finished its work but could not update the receipt leaves a content-free retry.
+# A redeem that finished its work but could not update the receipt leaves a retry of that update,
+# which carries at most a partial save's bounded failure.
 # The row still holds the input and the original reply's release authority may have changed.
 _PENDING_SETTLEMENTS: dict[tuple[Path, str, str], _PendingSettlement] = {}
 _PENDING_SETTLEMENTS_LOCK = Lock()
@@ -120,6 +122,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     from . import (
         commands,
         context_refs,
+        mutation_terminal,
         write_intake,
         write_intake_guard,
         write_intake_kept,
@@ -242,9 +245,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
             _finish(vault_root, intake_id, running.claim, restore=taken.state,
                     request_claim=running.request_claim)
     wrote_nothing = running.effect is writer_lease.WriteEffect.NO_WRITE
-    if same_row and wrote_nothing and isinstance(result, Mapping) and result.get("capture_outcome") == "reused":
-        # A closed protocol value, read as the queue's drainer reads it. The source already had its copy,
-        # so the save is done and its input has nothing left to send.
+    if same_row and wrote_nothing and mutation_terminal.matched_earlier_capture(result):
+        # The source already had its copy, so the save is done and its input has nothing left to send.
         result = {**result, "redeemed": {"ref": ref, "state": write_intake.APPLIED}}
         outcome = write_intake._bounded_outcome(result)  # noqa: SLF001
         _finish(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, outcome), committed=False)
@@ -615,8 +617,6 @@ def _retry_settlement(vault_root: Path, intake_id: str, pending: _PendingSettlem
         ending = (write_intake.FAILED, write_intake.INCOMPLETE_SAVE, pending.incomplete, None)
         _finish(vault_root, intake_id, pending.claim, ending, committed=pending.committed)
         return {
-            "user_summary": f"Not everything was saved: {pending.incomplete['message']}. "
-                            f"{pending.incomplete['remediation']}",
             **pending.incomplete,
             "redeemed": {"ref": ref, "state": write_intake.FAILED},
         }

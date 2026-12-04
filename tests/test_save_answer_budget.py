@@ -81,7 +81,7 @@ def _intake_states(vault: Path) -> list[str]:
 
 
 def test_a_covered_save_that_cannot_start_inside_the_budget_answers_busy_keeps_its_input_and_never_applies(
-    vault: Path, managers, drainer,
+    vault: Path, managers, drainer, _intake_bounds_off_the_runner_clock,
 ) -> None:
     """Defect: a busy save came back as a queued receipt, so the agent could not tell its save from a lost one."""
     _writer, holder = managers
@@ -93,7 +93,7 @@ def test_a_covered_save_that_cannot_start_inside_the_budget_answers_busy_keeps_i
         elapsed = time.monotonic() - started
 
     # The budget, the kept write's bound and room for a loaded machine.
-    assert elapsed < _W_SECONDS + kept.WRITE_BOUND_SECONDS + 1.0
+    assert elapsed < _W_SECONDS + _intake_bounds_off_the_runner_clock["kept_write"] + 1.0
     reply = _reply(busy.value, kwargs)
     after = reply["retry"]["after_s"]
     assert reply["code"] == "COLLECTION_STORE_BUSY"

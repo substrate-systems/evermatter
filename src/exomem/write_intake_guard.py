@@ -200,7 +200,8 @@ def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
         return _hold_bound(vault_root, custody, leaf, kept)
     target = write_intake_target.key(vault_root, custody, leaf)
     if kept.target is None or None in kept.target or target is None or target[1] is None:
-        raise changed(vault_root, kept, None)
+        # A target the keep could not read gives no version to compare: unverified, not changed.
+        raise changed(vault_root, kept, None, unverified=kept.target is None or None in kept.target)
     # The leaf reads the same collection even if a title or a path is rebound before dispatch.
     leaf = {**leaf, "collection": target[0]}
     if target != kept.target:

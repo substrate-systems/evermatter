@@ -707,13 +707,14 @@ def settled_media_terminal(
     return terminal
 
 
+def matched_earlier_capture(result: Any) -> bool:
+    """Whether a capture or file hand-over matched an earlier copy (`capture_outcome` is a closed protocol value)."""
+    return isinstance(result, Mapping) and result.get("capture_outcome") == "reused"
+
+
 def is_reused_capture(leaf_result: Any) -> bool:
-    """Whether a capture or file hand-over matched an earlier copy and wrote nothing (`capture_outcome` is a closed protocol value)."""
-    return (
-        isinstance(leaf_result, Mapping)
-        and leaf_result.get("mutated") is False
-        and leaf_result.get("capture_outcome") == "reused"
-    )
+    """Whether a capture or file hand-over matched an earlier copy and wrote nothing."""
+    return matched_earlier_capture(leaf_result) and leaf_result.get("mutated") is False
 
 
 def as_reused(result: Mapping[str, Any]) -> dict[str, Any]:
