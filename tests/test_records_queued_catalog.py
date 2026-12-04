@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+
 import pytest
 from test_collection_store_writer import CID
 from test_governance_egress import _gov_dir, write_rule, write_scope
@@ -8,6 +10,15 @@ from exomem import request_budget
 from exomem import structured_collections as collections
 from exomem.collection_store import governance
 from exomem.query_engine import runtime
+
+
+@contextmanager
+def queued_records_allowance():
+    """Bound a Records query as the store thread bounds one that queued for it."""
+    deadline = runtime.Deadline(1000)
+    deadline.records = True
+    with request_budget.checking(deadline.queued_checkpoint()), runtime.queued_worker_scope():
+        yield
 
 
 def test_queued_items_bounds_the_cold_catalog_before_building_subjects(store, monkeypatch):
@@ -27,7 +38,7 @@ def test_queued_items_bounds_the_cold_catalog_before_building_subjects(store, mo
     monkeypatch.setattr(governance, "_row_subject", witness)
     with monkeypatch.context() as short:
         short.setitem(runtime.PROFILES["records"], "max_row_visits", 1)
-        with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
+        with queued_records_allowance():
             with pytest.raises(collections.CollectionError) as failure:
                 query(store, **arguments)
         assert failure.value.code == "QUERY_COST_LIMIT"
@@ -35,7 +46,7 @@ def test_queued_items_bounds_the_cold_catalog_before_building_subjects(store, mo
             "This collection holds more rows than one Records query may read.")
         assert len(seen) <= 1
 
-    with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
+    with queued_records_allowance():
         complete = query(store, **arguments)
     assert complete.rows == expected.rows and complete.snapshot == expected.snapshot
 
@@ -73,18 +84,25 @@ def test_queued_records_bounds_held_candidate_discovery(store, monkeypatch, summ
     store.handle.release_cache.states.clear()
     with monkeypatch.context() as short:
         short.setitem(runtime.PROFILES["records"], "max_row_visits", 3)  # fewer than the four held candidates
-        with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
-            with pytest.raises(collections.CollectionError) as failure:
-                query(store, **arguments)
-        assert failure.value.code == "QUERY_COST_LIMIT"
-        # The one row fits; only the busy route's census of the holds passes the allowance.
-        assert collections.collection_remediation(failure.value) == "Retry once the collection store is not busy."
+        if not same_collection:
+            # The census reads only the queried collection's held rows (design D14), so the holds of
+            # another collection cost this query nothing.
+            with queued_records_allowance():
+                assert query(store, **arguments).rows == expected.rows
+        else:
+            with queued_records_allowance():
+                with pytest.raises(collections.CollectionError) as failure:
+                    query(store, **arguments)
+            assert failure.value.code == "QUERY_COST_LIMIT"
+            # The one row fits; only the busy route's census of the holds passes the allowance.
+            assert collections.collection_remediation(failure.value) == (
+                "Retry once the collection store is not busy.")
 
     store.handle.release_cache.states.clear()
     queries = []
     store.connection.set_trace_callback(queries.append)
     try:
-        with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
+        with queued_records_allowance():
             complete = query(store, **arguments)
     finally:
         store.connection.set_trace_callback(None)
@@ -110,14 +128,14 @@ def test_queued_partial_summary_stays_bounded_and_returns_only_visible_rows(stor
 
     with monkeypatch.context() as short:
         short.setitem(runtime.PROFILES["records"], "max_row_visits", 1)  # fewer than the collection's two rows
-        with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
+        with queued_records_allowance():
             with pytest.raises(collections.CollectionError) as failure:
                 query(store, **arguments)
         assert failure.value.code == "QUERY_COST_LIMIT"
         assert collections.collection_remediation(failure.value) == (
             "This collection holds more rows than one Records query may read.")
 
-    with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
+    with queued_records_allowance():
         complete = query(store, **arguments)
     assert complete.rows == expected.rows and complete.snapshot == expected.snapshot
 
@@ -152,13 +170,13 @@ def test_queued_whole_log_holds_stay_bounded_and_return_the_current_row(store, m
     with monkeypatch.context() as short:
         # The one current row fits; the busy route's reads of the rows each hold retains pass it.
         short.setitem(runtime.PROFILES["records"], "max_row_visits", 1)
-        with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
+        with queued_records_allowance():
             with pytest.raises(collections.CollectionError) as failure:
                 query(store, **arguments)
         assert failure.value.code == "QUERY_COST_LIMIT"
         assert collections.collection_remediation(failure.value) == "Retry once the collection store is not busy."
 
     store.handle.release_cache.states.clear()
-    with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
+    with queued_records_allowance():
         complete = query(store, **arguments)
     assert complete.rows == expected.rows and complete.snapshot == expected.snapshot
