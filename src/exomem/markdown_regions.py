@@ -179,7 +179,12 @@ class _RegionInline(ParserInline):
             except IndexError as error:
                 raise MarkdownPositionError("inline content has no captured source") from error
         try:
-            return super().parse(src, md, env, tokens)
+            # Only recorded regions matter to these parsers. CommonMark links and
+            # images require a destination or a reference from the block parser.
+            link_candidate = "[" in src and ("](" in src or env.get("references"))
+            if "`" in src or (locations.every_inline and ("<" in src or link_candidate)):
+                return super().parse(src, md, env, tokens)
+            return tokens
         finally:
             locations.inline_view = previous
 
