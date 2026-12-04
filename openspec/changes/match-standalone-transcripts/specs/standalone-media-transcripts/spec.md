@@ -50,17 +50,27 @@ The system SHALL publish a matching transcript's text as the recording's text wh
 
 ### Requirement: A person's choice about a recording stands
 
-The system SHALL NOT compare a recording when a person asks to transcribe it again. A person SHALL be able to add or remove a link on the recording's page. A link that a person removed SHALL NOT return.
+The system SHALL NOT compare a recording when a person asks to transcribe it again. A person SHALL be able to add or remove a link on the recording's page. A link that a person removed SHALL NOT return. When a person removes the link whose transcript supplied the recording's text, the system SHALL transcribe the recording without a further request.
 
 #### Scenario: A person replaces supplied text
 
-- **WHEN** a person removes a link from a recording's list and asks to transcribe it again
-- **THEN** the recording gets its own transcription and no link returns
+- **WHEN** a person removes the link to the transcript that supplied a recording's text
+- **THEN** the recording gets its own transcription and the link does not return
+- **AND** the supplied text stays readable until then
 
 #### Scenario: The transcript is read again after its link was removed
 
 - **WHEN** a person removed one of a recording's two links and that transcript's text is published again
 - **THEN** the recording keeps only the other link
+
+### Requirement: A match that nobody confirmed is visible
+
+The recording's page SHALL show each linked transcript, the time at which the system matched it by itself, and whether the recording's text came from it.
+
+#### Scenario: A person looks at a matched recording
+
+- **WHEN** a person or their agent reads a recording that the system matched
+- **THEN** the page names the transcript and states that the match was automatic and when it was made
 
 ### Requirement: Matching does not widen who can read a transcript
 

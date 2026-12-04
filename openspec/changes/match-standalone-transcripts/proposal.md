@@ -10,7 +10,7 @@ A person may already have the transcript of a recording as a separate file. Toda
 - When that transcript has times that fit the whole recording, the recording uses its text and is not transcribed.
 - When the transcript arrives after the recording was transcribed, or has no times, Evermatter links the two and keeps the recording's own text.
 
-Nobody has to confirm a match. A person can remove the link, and can still ask for the recording to be transcribed.
+Nobody has to confirm a match. The recording's page shows the linked transcript, when Evermatter matched it by itself, and whether the text came from it. One step undoes a match: when a person removes the link, the recording gets its own transcription and the link does not return.
 
 ## Capabilities
 
