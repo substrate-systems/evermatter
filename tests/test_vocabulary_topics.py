@@ -101,10 +101,22 @@ def test_a_promotion_names_the_tie_as_its_next_step_and_a_tie_save_does_not(worl
             proposal={"upsert": {"x.soothes": {"parent": "relates_to", "description": "Eases a symptom."}}},
         )
     tied = _save_tie(world, "soothes-health", _tie("relations", "x.soothes", ["health"]))
+    with library_scope():
+        inspected = commands.op_schema_memory(world, "inspect", subject="relations")
+        renamed = commands.op_schema_memory(
+            world, "save-relations", subject="relations", expected_hash=inspected["content_hash"],
+            why="A clearer name for the same relation.",
+            proposal={
+                "upsert": {"x.calms": {"parent": "relates_to", "description": "Eases a symptom."}},
+                "deprecate": {"x.soothes": "x.calms"},
+            },
+        )
 
     assert "'key': 'x.soothes'" in promoted["next_action"], promoted
     assert "subject='vocabulary-topics', operation='save'" in promoted["next_action"]
     assert "next_action" not in tied
+    # The tie to `x.soothes` already reaches `x.calms` through the replacement.
+    assert "next_action" not in renamed, renamed
 
 
 def test_a_child_domain_lists_its_parents_ties_marked_inherited(world: Path) -> None:

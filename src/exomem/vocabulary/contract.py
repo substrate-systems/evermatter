@@ -916,10 +916,14 @@ def receipt(
 
     The step rides `next_action`, which agents act on; as a receipt line they read past it.
     """
-    from .. import mutation_terminal, vocabulary_topics
+    from .. import vocabulary_topics
 
-    added = [key for key in touched if key not in before.entries and key in after_entries]
-    step = vocabulary_topics.tie_offer(spec, added, mutation_terminal._VOCABULARY_RECEIPT_CHARS)
+    # A rename's new key keeps the old key's ties through its replacement chain, so it is not offered.
+    renamed = {entry.replaced_by for key in touched if (entry := after_entries.get(key)) is not None
+               and entry.status == "deprecated" and entry.replaced_by}
+    added = [key for key in registry.added_keys(before.entries, after_entries)
+             if key in touched and key not in renamed]
+    step = vocabulary_topics.tie_offer(spec, added)
     return {
         "vocabulary_receipt": receipt_lines(spec, before, after_entries, touched, version, removal),
         **({"next_action": step} if step is not None else {}),
