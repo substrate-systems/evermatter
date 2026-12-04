@@ -1488,7 +1488,7 @@ def _parse_extension_data(
                         severity="warning" if key in grandfathered else "error",
                     )
                 )
-        behaviours = frozenset()
+        behaviours: frozenset[str] = frozenset()
         try:
             behaviours = _declared_behaviours(value.get(_STORED_BEHAVIOURS, []))
         except ValueError as error:
