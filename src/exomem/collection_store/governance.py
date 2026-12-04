@@ -20,7 +20,15 @@ from itertools import chain, islice, zip_longest
 from pathlib import Path
 from typing import Any
 
-from .. import access, capabilities, context_refs, find_corpus, sensitivity_classes, state_paths, vault
+from .. import (
+    access,
+    capabilities,
+    context_refs,
+    find_corpus,
+    sensitivity_classes,
+    state_paths,
+    vault,
+)
 from .. import structured_collections as collections
 from ..find_types import ParsedPage
 from ..governance import authorization_session_authority as authority
@@ -841,10 +849,10 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
     else:
         # Admission needs no result ordering; item keys follow the existing index
         # without a sorter whose spill files escape the private TEMP-table quota.
-        item_order = "item_key" if query_order else "row_id"
+        item_order = "" if view_paths is not None else (" ORDER BY item_key" if query_order else " ORDER BY row_id")
         with closing(conn.execute(
             f"SELECT {_ROW_COLUMNS} " + ("FROM item_rows" if retained else "FROM items")
-            + " WHERE collection_id=?" + item_filter + " ORDER BY " + item_order,
+            + " WHERE collection_id=?" + item_filter + item_order,
             (cid, *item_args),
         )) as cursor:
             for batch in _subject_batches(cursor, batch_size, record_visits):
@@ -853,9 +861,10 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
     if not include_held or row_key is not None or row_ids is not None or item_keys is not None:
         return
     # Legacy summary corrections have no persisted floor; canonical source ownership supplies the same held basis.
+    held_order = "" if view_paths is not None else " ORDER BY held_id"
     with closing(conn.execute(
         f"SELECT {_HELD_SUBJECT_COLUMNS} FROM held_candidates h "
-        "WHERE collection_id=?" + held_filter + " ORDER BY held_id",
+        "WHERE collection_id=?" + held_filter + held_order,
         (cid, *held_args),
     )) as cursor:
         for batch in _subject_batches(cursor, batch_size, record_visits):

@@ -2457,6 +2457,7 @@ def inspect_collection(
         except collections.CollectionError:
             audit = {"status": "history_incomplete", "gaps": []}
         guards = None
+        coverage_snapshot = shared
         if not diagnostics:
             try:
                 snapshot = (
@@ -2470,6 +2471,7 @@ def inspect_collection(
                         ),
                     ).read()
                 )
+                coverage_snapshot = snapshot
                 if not snapshot.diagnostics and all(
                     _authorize(root, version.path, receipt=True)
                     for version in snapshot.source_versions
@@ -2512,6 +2514,7 @@ def inspect_collection(
                     committed=inspection.record_count,
                     authorize=lambda path: _authorize(root, path, receipt=True),
                     references=True,
+                    file_snapshot=coverage_snapshot,
                 ),
                 # Item-derived, so it rides the same authorized item pass the rest
                 # of this payload does; nothing recomputes it from unfiltered bytes.
@@ -2544,6 +2547,7 @@ def _collection_coverage(
     authorize: Callable[[str], bool],
     references: bool,
     observations: Mapping[str, Any] | None = None,
+    file_snapshot: record_formats.AdapterSnapshot | None = None,
 ) -> dict[str, Any]:
     """Committed and held counts for one collection, under the item release filter.
 
@@ -2558,7 +2562,8 @@ def _collection_coverage(
     census = records.held_census(root, manifest, authorize_path=authorize, load=references)
     if observations is None:
         observations = due_state.collection_observation_coverage(
-            root, str(manifest.path), authorize_path=authorize
+            root, str(manifest.path), authorize_path=authorize,
+            file_snapshot=(manifest, file_snapshot) if file_snapshot is not None else None,
         )
     unreflected_refs = list(observations["unreflected"])
     pending_refs = list(observations["pending"])
@@ -2686,6 +2691,8 @@ def _inventory_coverage(
         root, manifest, committed=committed, authorize=authorize, references=False,
         observations=observations,
     )
+    if observations is not None and observations["complete"] is False:
+        coverage["unreflected"] = None
     # "markdown-items" is a storage strategy the adapters implement, not a vocabulary entry:
     # only there is one record one file, so only there do the item paths name files the legacy
     # sweep need not open again.

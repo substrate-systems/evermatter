@@ -291,6 +291,8 @@ def _due_summary(block: object) -> dict:
     if isinstance(block, dict):
         if "total" in block:
             summary["total"] = block["total"]
+        if "observation_coverage" in block:
+            summary["observation_coverage"] = block["observation_coverage"]
         visible = block.get("categories")
         visible = visible if isinstance(visible, dict) else {}
         outstanding = block.get("outstanding")

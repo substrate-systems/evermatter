@@ -733,9 +733,10 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
     monkeypatch.delenv("EXOMEM_FAST_DURABLE_ACK", raising=False)
     hold_entered, release_hold = threading.Event(), threading.Event()
     filter_entered, release_filter = threading.Event(), threading.Event()
+    attempted_advice = {}
     postfilter = egress.postfilter
     slug = "queue-cut-proof"
-    arguments = {**QUOKKA, "slug": slug, "idempotency_key": "queue-cut-proof"}
+    arguments = {**QUOKKA, "status": "active", "slug": slug, "idempotency_key": "queue-cut-proof"}
 
     def hold_store():
         hold_entered.set()
@@ -743,6 +744,7 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
 
     def filter_reply(name, result, root, **kwargs):
         if name == "remember" and not result.get("replayed"):
+            attempted_advice.update(result)
             filter_entered.set()
             assert release_filter.wait(10)
         return postfilter(name, result, root, **kwargs)
@@ -753,6 +755,7 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
     monkeypatch.setattr(egress, "postfilter", filter_reply)
     with store_thread(stored):
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        claimed_work(stored)
         server = runtime._SERVERS[stored.resolve()]
         terminal = server.read_write_terminal
 
@@ -795,7 +798,11 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
         replay = call(stored, "remember", **arguments)
 
     assert replay["replayed"] is True
-    assert replay["sync"] == {"state": "unavailable", "reason": reason}
+    if taken:
+        assert replay["records_routing"] == attempted_advice["records_routing"]
+        assert "sync" not in replay
+    else:
+        assert replay["sync"] == {"state": "unavailable", "reason": reason}
     rows = store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md")
     assert rows == [(replay["path"],)]
 
@@ -1313,20 +1320,23 @@ def test_a_worker_save_whose_advice_cannot_run_says_so_and_keeps_its_review_stat
     }
 
 
-def test_a_failed_due_state_advice_count_stays_unavailable_on_replay(stored, monkeypatch):
+@pytest.mark.parametrize("failure", ["missing_projection", "delta_failed", "read_failed"])
+def test_unavailable_due_state_advice_stays_unavailable_on_replay(stored, monkeypatch, failure):
     from exomem import due_state
 
     worker_writes(monkeypatch)
     monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
     arguments = {**QUOKKA, "status": "active", "idempotency_key": "missing-due-count"}
 
-    def refuse_count(*_args, **_kwargs):
-        raise OSError("the advisory count could not be read")
+    def unavailable(*_args, **_kwargs):
+        if failure != "missing_projection":
+            raise OSError("the advisory projection or count could not be read")
 
     with store_thread(stored):
         claimed_work(stored)
         with monkeypatch.context() as refused:
-            refused.setattr(due_state, "affected_block_for_write", refuse_count)
+            step = "affected_block_for_write" if failure == "read_failed" else "apply_write_delta"
+            refused.setattr(due_state, step, unavailable)
             saved = call(stored, "remember", **arguments)
         replay = call(stored, "remember", **arguments)
 
@@ -1473,9 +1483,11 @@ def test_a_served_read_repairs_an_observation_missed_after_commit(
         assert due is (interleave == "none")
 
 
-@pytest.mark.parametrize("link_to_destination", [True, False])
+@pytest.mark.parametrize("link,reflected", [
+    ("destination", True), ("intermediate", False), ("original", False), ("reference", True),
+])
 def test_a_record_reflects_the_current_observation_across_move_windows(
-    stored, monkeypatch, link_to_destination,
+    stored, monkeypatch, link, reflected,
 ):
     from test_collection_store_writer import CID, manifest_path, manifest_text
 
@@ -1523,21 +1535,88 @@ def test_a_record_reflects_the_current_observation_across_move_windows(
         before = runtime.read_served(stored, coverage)
         assert before["complete"] is True and len(before["pending"]) == 1
 
+        def append(target):
+            receipt = call(stored, "record_memory", action="append", collection=work,
+                           item={"title": "Field record", "observation": target}, why="record the census")
+            assert receipt["outcome"] == "committed"
+
+        if link in {"original", "reference"}:
+            append(saved["path"] if link == "original" else before["pending"][0])
+            assert runtime.read_served(stored, coverage)["pending"] == []
         monkeypatch.setattr(derivation, "BATCH_PAGES", 2)
         commit(stored, moves=(write.PageMove(saved["path"], intermediate),))
         commit(stored, moves=(write.PageMove(intermediate, destination),))
         due_state._repair_observations(stored)
         assert intermediate in due_state.load(stored)[due_state._OBSERVATION_MOVES]
 
-        target = destination if link_to_destination else intermediate
-        receipt = call(stored, "record_memory", action="append", collection=work,
-                       item={"title": "Field record", "observation": target}, why="record the census")
-        assert receipt["outcome"] == "committed"
+        if link in {"destination", "intermediate"}:
+            append(destination if link == "destination" else intermediate)
         due_state._repair_observations(stored)
         due_state._repair_observations(stored)
         after = runtime.read_served(stored, coverage)
         assert after["complete"] is True
-        assert after["pending"] == ([] if link_to_destination else before["pending"])
+        assert after["pending"] == ([] if reflected else before["pending"])
+
+
+@pytest.mark.parametrize("file_change", ["none", "link_edited", "duplicate_id"])
+def test_a_moved_observation_reuses_the_file_inspectors_current_records(stored, monkeypatch, file_change):
+    from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
+
+    from exomem import due_state, memory_refs, record_formats, structured_collections
+    from exomem.collection_store.preview import bound_writer, selected_writer
+
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    legacy = manifest_path().replace("Work", "Legacy Census")
+    text = (
+        manifest_text().replace(CID, "66666666-6666-4666-8666-666666666666")
+        .replace("title: Work", "title: Legacy Census")
+        .replace("    count: {type: integer}", "    observation: {type: link, required: true}")
+        .replace("\n---\n", "\nclaims:\n  match:\n    tags: [wildlife]\n---\n")
+    )
+
+    def without_file_read():
+        writer = bound_writer(stored)
+        with writer.read_snapshot():
+            assert selected_writer(stored, legacy) is None
+            return due_state.collection_observation_coverage(
+                stored, legacy, authorize_path=writer._operation.allows_file,
+            )
+
+    with store_thread(stored), request_scope(owner_principal(surface="mcp")):
+        saved = call(stored, "remember", **{**QUOKKA, "status": "active", "tags": ["wildlife"]})
+        identity = memory_refs.identity_from_markdown(read.owned_bytes(stored, saved["path"]).decode())
+        assert identity is not None
+        (stored / legacy).parent.mkdir(parents=True)
+        (stored / legacy).write_text(text)
+        manifest = structured_collections.load_manifest(stored, legacy)
+        item = stored / manifest.storage.source / "field-record.md"
+        item.parent.mkdir()
+        item.write_text(record_formats.render_markdown_item(
+            manifest, {"title": "Field record", "observation": memory_refs.memory_ref(identity)}, KEY,
+        ))
+        server = runtime._SERVERS[stored.resolve()]
+        server.call(lambda: due_state.reconcile(stored))
+        before = runtime.read_served(stored, without_file_read)
+        assert before["complete"] is True and before["pending"] == []
+
+        monkeypatch.setattr(due_state, "OBSERVATION_GRACE_HOURS", 0)
+        commit(stored, moves=(write.PageMove(saved["path"], f"{NOTES}/Current field notes.md"),))
+        due_state._repair_observations(stored)
+        partial = runtime.read_served(stored, without_file_read)
+        assert partial == {"complete": False, "unreflected": [], "pending": []}
+        if file_change == "none":
+            assert call(stored, "bootstrap")["due_state"]["observation_coverage"] == "incomplete"
+        if file_change == "link_edited":
+            item.write_text(record_formats.render_markdown_item(
+                manifest, {"title": "Field record", "observation": saved["path"]}, KEY,
+            ))
+        elif file_change == "duplicate_id":
+            item.with_name("duplicate.md").write_bytes(item.read_bytes())
+        coverage = call(stored, "record_memory", action="inspect", collection=legacy)["coverage"]
+        expected = {"none": "complete", "link_edited": "partial", "duplicate_id": "unknown"}
+        assert coverage["state"] == expected[file_change]
+        assert coverage["unreflected_refs"] == ([memory_refs.memory_ref(identity)] if file_change == "link_edited" else [])
 
 
 def test_a_recovered_observation_routes_for_each_reader(stored, tmp_path, monkeypatch):

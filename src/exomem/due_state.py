@@ -93,7 +93,7 @@ import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass, fields, is_dataclass
+from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -111,6 +111,7 @@ from .kbdir import managed_form, managed_join, managed_respell
 from .planning_values import PlanningValues
 
 if TYPE_CHECKING:
+    from .record_formats import AdapterSnapshot, Record
     from .structured_collections import CollectionManifest
 
 log = logging.getLogger(__name__)
@@ -1048,6 +1049,8 @@ def _survivors_only(
                 return None
             if support is None and matched == previous:
                 return None
+        if neutral and page_path in routing.unverified_links.get(collection, ()):
+            return None
         finding = audit_module.unreflected_observation_component(
             component,
             advisory.get("matched_terms") or (),
@@ -1717,14 +1720,18 @@ class _ProjectionRouting:
     """Routing and reflection admission shared within one view and its audience."""
 
     def __init__(self, root: Path, payload: dict[str, Any], keep: Callable[[str], bool],
-                 principal: Any) -> None:
+                 principal: Any, file_snapshot: tuple[CollectionManifest, AdapterSnapshot] | None) -> None:
         self.root = root
         self.payload = payload
         self.keep = keep
         self.principal = principal
         self.targets: list[Any] | None = None
-        self.admissions: dict[str, tuple[set[tuple[str, str]], frozenset[str] | None] | None] = {}
+        self.admissions: dict[str, _ReflectorAdmission | None] = {}
         self.reflector_sources: dict[str, set[tuple[str, str]]] | None = None
+        self.moved_sources: dict[str, set[tuple[str, str]]] = {}
+        self.unverified_links: dict[str, set[str]] = {}
+        self.file_snapshot = file_snapshot
+        self.file_records: dict[tuple[str, str], Record] | None = None
         self.recovery_targets: tuple[list[Any], tuple[bytes, ...]] | None = None
 
     def __call__(self) -> list[Any]:
@@ -1830,20 +1837,57 @@ class _ProjectionRouting:
             from .governance.principal import effective_principal
 
             who = self.principal if self.principal is not None else effective_principal()
-            if not unrestricted_content_access(self.root, who):
-                return ()
-            return [record for record in records if type(record.get("path")) is str
-                    and self.keep(record["path"]) and _page_exists(self.root, record["path"])]
-        sources, fields = admission
-        return [
-            released for record in records
-            if type(record.get("key")) is str and type(record.get("path")) is str
-            and (record["key"], record["path"]) in sources
-            and (released := _field_reflection(record, matched, fields)) is not None
-        ]
+            unrestricted = unrestricted_content_access(self.root, who)
+            visible = []
+            for record in records:
+                path = record.get("path")
+                if type(path) is not str or not self.keep(path) or not _page_exists(self.root, path):
+                    continue
+                if record.get("recheck_moved_link"):
+                    if (support := self._file_reflector_support(collection, component, record)) is not None:
+                        visible.append({**record, **support})
+                elif unrestricted:
+                    visible.append(record)
+            return visible
+        released = []
+        for record in records:
+            if (record.get("key"), record.get("path")) not in admission.sources:
+                continue
+            if record.get("recheck_moved_link"):
+                values = admission.moved_values.get(record["key"])
+                if values is None:
+                    continue
+                support = _moved_link_support(admission.manifest, values, component)
+                if support is None:
+                    continue
+                record = {**record, **support}
+                record.pop("recheck_moved_link", None)
+            if (evidence := _field_reflection(record, matched, admission.fields)) is not None:
+                released.append(evidence)
+        return released
+
+    def _file_reflector_support(self, collection, component, record):
+        # A file inspector already read this caller's admitted collection. Reuse its view, including ambiguity.
+        if self.file_snapshot is None or self.file_snapshot[0].path != collection:
+            self.unverified_links.setdefault(collection, set()).add(component["page_path"])
+            return None
+        manifest, snapshot = self.file_snapshot
+        if manifest.collection_id != component["collection_id"]:
+            self.unverified_links.setdefault(collection, set()).add(component["page_path"])
+            return None
+        if self.file_records is None:
+            self.file_records = {(row.identity.key, row.source.path): row for row in snapshot.records}
+        row = self.file_records.get((record["key"], record["path"]))
+        if row is None:
+            return None
+        if row.ambiguous:
+            self.unverified_links.setdefault(collection, set()).add(component["page_path"])
+            return None
+        return _moved_link_support(manifest, row.values, component)
 
     def _admit_collection(self, writer, collection, component):
         from . import request_budget
+        from .collection_store import typed_storage
         from .collection_store.reader import shared_row_source
         from .governance import raw_protection
         from .structured_collections import CollectionError
@@ -1859,39 +1903,66 @@ class _ProjectionRouting:
                         if isinstance(row, Mapping) and all(
                             type(row.get(name)) is str for name in ("collection", "key", "path")
                         ):
-                            self.reflector_sources.setdefault(row["collection"], set()).add((row["key"], row["path"]))
+                            pair = (row["key"], row["path"])
+                            self.reflector_sources.setdefault(row["collection"], set()).add(pair)
+                            if row.get("recheck_moved_link"):
+                                self.moved_sources.setdefault(row["collection"], set()).add(pair)
         sources = self.reflector_sources.get(collection, set())
         try:
             with writer.read_snapshot():
                 operation = writer._operation
                 manifest = operation.field_manifest(component["collection_id"])
                 if manifest.path != collection:
-                    return set(), frozenset()
+                    return _ReflectorAdmission()
                 plan = operation.field_plan(manifest)
                 fields = None if plan.holds_every_field(manifest) else plan.whole_fields
                 shared = shared_row_source(manifest)
                 if shared is None:
-                    return operation.released_item_views(manifest, sources), fields
-                # A log row can release while a sibling withholds the shared file.
-                # The current row and its canonical source bind the reflector without opening the log.
-                if manifest.storage.strategy == "markdown-log":
-                    owner = operation.projection_ownership().owner(self.root, shared)
-                    allowed = (owner is not None and owner["collection_id"] == manifest.collection_id
-                               and raw_protection.permits(self.root, shared, operation.who))
+                    admitted = operation.released_item_views(manifest, sources)
                 else:
-                    allowed = self.keep(shared)
-                if not allowed:
-                    return set(), fields
-                keys = {key for key, path in sources if path == shared}
-                return {(key, shared) for key in writer._allowed_item_keys(collection, keys, point=True)}, fields
+                    # A log row can release while a sibling withholds the shared file.
+                    if manifest.storage.strategy == "markdown-log":
+                        owner = operation.projection_ownership().owner(self.root, shared)
+                        allowed = (owner is not None and owner["collection_id"] == manifest.collection_id
+                                   and raw_protection.permits(self.root, shared, operation.who))
+                    else:
+                        allowed = self.keep(shared)
+                    if not allowed:
+                        return _ReflectorAdmission()
+                    keys = {key for key, path in sources if path == shared}
+                    admitted = {(key, shared) for key in writer._allowed_item_keys(collection, keys, point=True)}
+                moved = admitted.intersection(self.moved_sources.get(collection, ()))
+                moved_values = dict(typed_storage.keyed_values(
+                    writer.connection, manifest.collection_id, {key for key, _ in moved},
+                )) if moved else {}
+                return _ReflectorAdmission(admitted, fields, manifest, moved_values)
         except CollectionError:
-            return set(), frozenset()
+            return _ReflectorAdmission()
+
+
+@dataclass(frozen=True)
+class _ReflectorAdmission:
+    sources: set[tuple[str, str]] = field(default_factory=set)
+    fields: frozenset[str] | None = None
+    manifest: Any = None
+    moved_values: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+def _moved_link_support(manifest, values, observation):
+    from . import audit as audit_module
+
+    return audit_module._record_observation_support(
+        manifest, values, page_path=observation["page_path"],
+        observation_ref=observation["observation_ref"], matched_terms=observation.get("matched_terms") or (),
+        observation_aliases=observation["observation_aliases"], authored_terms=observation["terms"],
+    )
 
 
 def _routing_snapshot(
     vault_root: Path, payload: dict[str, Any], keep: Any, *, principal: Any = None,
+    file_snapshot: tuple[CollectionManifest, AdapterSnapshot] | None = None,
 ) -> _ProjectionRouting:
-    return _ProjectionRouting(vault_root, payload, keep, principal)
+    return _ProjectionRouting(vault_root, payload, keep, principal, file_snapshot)
 
 
 def collection_observation_coverage(
@@ -1900,10 +1971,13 @@ def collection_observation_coverage(
     *,
     authorize_path: Any,
     now: dt.datetime | None = None,
+    file_snapshot: tuple[CollectionManifest, AdapterSnapshot] | None = None,
 ) -> dict[str, Any]:
     """Count and name claimed observations after audience recomposition."""
     return _collection_observation_coverages(
-        vault_root, (manifest_path,), authorize_path=authorize_path, now=now
+        vault_root, (manifest_path,), authorize_path=authorize_path, now=now,
+        manifests={manifest_path: file_snapshot[0]} if file_snapshot is not None else None,
+        file_snapshot=file_snapshot,
     )[manifest_path]
 
 
@@ -1915,6 +1989,7 @@ def _collection_observation_coverages(
     authorize_path: Any,
     now: dt.datetime | None = None,
     manifests: Mapping[str, CollectionManifest] | None = None,
+    file_snapshot: tuple[CollectionManifest, AdapterSnapshot] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Share immutable projection data and lazy routing within one canonical read operation.
 
@@ -1933,7 +2008,7 @@ def _collection_observation_coverages(
         _schedule_reconcile(vault_root, today=effective_now.date(), inline=False)
         return {path: {"complete": False, "unreflected": [], "pending": []} for path in paths}
     current = _observation_repairs_current(Path(vault_root), payload, authorize_path=authorize_path)
-    routing = _routing_snapshot(vault_root, payload, authorize_path)
+    routing = _routing_snapshot(vault_root, payload, authorize_path, file_snapshot=file_snapshot)
     neutral_entries: dict[str, dict[str, Any] | None] = {}
     return {
         path: _observation_coverage(
@@ -1949,6 +2024,8 @@ def _observation_coverage(
     neutral_entries, current,
 ):
     """Compose one collection using the batch's current operation and decoded projection."""
+    if not authorize_path(manifest_path):
+        return {"complete": False, "unreflected": [], "pending": []}
     categories = payload.get("categories")
     claims = payload.get("claims")
     manifest = (
@@ -1970,7 +2047,6 @@ def _observation_coverage(
         or manifest is None
         or claim_row.get("manifest_hash") != manifest.manifest_version.hash
         or not isinstance(pages, Mapping)
-        or not authorize_path(manifest_path)
     ):
         return {"complete": False, "unreflected": [], "pending": []}
     open_refs: set[str] = set()
@@ -2023,7 +2099,7 @@ def _observation_coverage(
     return {
         # A partial claims census degrades derived claims, not the observations
         # the projection already tracks: `complete` flags it, the lists answer.
-        "complete": current and claim_row.get("complete") is True,
+        "complete": current and claim_row.get("complete") is True and manifest_path not in routing.unverified_links,
         "unreflected": sorted(open_refs),
         "pending": sorted(pending_refs),
     }
@@ -3248,6 +3324,9 @@ def _moved_reflectors(bucket: Any, signal: Mapping[str, Any]) -> Iterable[dict[s
                 if not record.get("key_fields"):
                     continue
                 record["support"] = "natural_key"
+        elif record.get("support") == "link":
+            # Older projections recorded the supporting row without the link's target.
+            record["recheck_moved_link"] = True
         yield record
 
 
@@ -5029,6 +5108,7 @@ def served_entries(
     recover: bool = True,
     payload: dict[str, Any] | None = None,
     include_triaged: bool = False,
+    _unverified_observations: list[bool] | None = None,
 ) -> list[dict[str, Any]]:
     """Every open item this audience may see, most-overdue first.
 
@@ -5038,7 +5118,7 @@ def served_entries(
     """
     rows = _served_rows(
         vault_root, today=today, now=now, principal=principal, purpose=purpose,
-        paths=paths, recover=recover, payload=payload,
+        paths=paths, recover=recover, payload=payload, unverified_observations=_unverified_observations,
     )
     return rows if include_triaged else [row for row in rows if not row.get(TRIAGED)]
 
@@ -5053,6 +5133,7 @@ def _served_rows(
     paths: frozenset[str] | None = None,
     recover: bool = True,
     payload: dict[str, Any] | None = None,
+    unverified_observations: list[bool] | None = None,
 ) -> list[dict[str, Any]]:
     """Every item this audience may see, triaged ones flagged, most-overdue first -- memoised.
 
@@ -5123,7 +5204,7 @@ def _served_rows(
         )
         return _with_unrouted_observations(
             vault_root, rows, payload, today=today, now=effective_now,
-            principal=principal, purpose=purpose, paths=paths,
+            principal=principal, purpose=purpose, paths=paths, unverified_observations=unverified_observations,
         )
     writer = bound_writer(vault_root)
     if writer is not None:
@@ -5132,6 +5213,7 @@ def _served_rows(
             _observation_repairs_current(Path(vault_root), payload)
         return _served_entries_uncached(
             vault_root, today=today, now=effective_now, principal=principal, purpose=purpose, payload=payload,
+            unverified_observations=unverified_observations,
         )[0]
     with call_spans.span("recall.due_state.identity", {}):
         projection_token, payload, review_token = _served_identity(vault_root)
@@ -5139,7 +5221,8 @@ def _served_rows(
         _observation_repairs_current(Path(vault_root), payload)
     if projection_token is None or review_token is None:
         rows, *_ = _served_entries_uncached(
-            vault_root, today=today, now=effective_now, principal=principal, purpose=purpose
+            vault_root, today=today, now=effective_now, principal=principal, purpose=purpose,
+            unverified_observations=unverified_observations,
         )
         return rows
     # The bound principal, or None for a call no surface bound, exactly as the uncached build
@@ -5222,7 +5305,7 @@ def _served_rows(
                 )
             return _with_unrouted_observations(
                 vault_root, rows, payload, today=today, now=effective_now,
-                principal=who, purpose=purpose,
+                principal=who, purpose=purpose, unverified_observations=unverified_observations,
             )
     rows, _stored = _build_served(
         vault_root, key, today=today, now=effective_now, principal=who,
@@ -5230,6 +5313,7 @@ def _served_rows(
     )
     return _with_unrouted_observations(
         vault_root, rows, payload, today=today, now=effective_now, principal=who, purpose=purpose,
+        unverified_observations=unverified_observations,
     )
 
 
@@ -5243,6 +5327,7 @@ def _with_unrouted_observations(
     principal: Any,
     purpose: str | None,
     paths: frozenset[str] | None = None,
+    unverified_observations: list[bool] | None = None,
 ) -> list[dict[str, Any]]:
     # The memo holds routed entries. These have to prove current source bytes and route anew.
     unrouted = ((payload or {}).get("categories") or {}).get(_UNROUTED_OBSERVATIONS) or {}
@@ -5263,11 +5348,13 @@ def _with_unrouted_observations(
 
     def resolve():
         writer = bound_writer(vault_root)
+        unverified: list[bool] = []
         with writer.read_snapshot() if writer is not None else nullcontext():
-            return _served_entries_uncached(
+            entries = _served_entries_uncached(
                 vault_root, today=today, now=now, principal=principal, purpose=purpose,
-                payload=pending, recover=False,
+                payload=pending, recover=False, unverified_observations=unverified,
             )[0]
+        return entries, bool(unverified)
 
     caller = current_principal()
     if caller is not None and (principal is None or principal == caller):
@@ -5280,14 +5367,16 @@ def _with_unrouted_observations(
         )
         try:
             with declared_purpose_scope(purpose), request_budget.checking(allowance):
-                resolved = runtime.read_served(vault_root, resolve)
+                resolved, unverified = runtime.read_served(vault_root, resolve)
                 allowance.result_ready()
         except (OpError, CollectionStoreError, request_budget.ReadBudgetExhausted) as error:
             # A background store read must not queue behind a write.
             log.debug("optional observation read unavailable (%s)", type(error).__name__)
-            resolved = []
+            resolved, unverified = [], False
     else:
-        resolved = resolve()
+        resolved, unverified = resolve()
+    if unverified and unverified_observations is not None:
+        unverified_observations.append(True)
     return sorted([*rows, *resolved], key=_served_row_order) if resolved else rows
 
 
@@ -5700,6 +5789,7 @@ def _served_entries_uncached(
     sources: dict[tuple[str, str, str], list[tuple[str, str, str, str]]] | None = None,
     role_state: _ServedRoleState | None = None,
     include_unrouted: bool = True,
+    unverified_observations: list[bool] | None = None,
 ) -> tuple[list[dict[str, Any]], dt.datetime | None, dict[str, bool], str | None]:
     """The build behind `served_entries`, and what a memo of it must re-check.
 
@@ -5970,6 +6060,8 @@ def _served_entries_uncached(
     # thousands of old captures, or a vault of long notes, must not push a due
     # prediction out. The backlogs keep the order of `BACKLOG_CATEGORIES`.
     rows.sort(key=_served_row_order)
+    if routing.unverified_links and unverified_observations is not None:
+        unverified_observations.append(True)
     return rows, horizon, asked, role_token
 
 
@@ -6300,8 +6392,10 @@ def served(
     once a day, and it appears only once the rotation has run.
     """
     _schedule_ownership_rotation(vault_root, today=today or dt.date.today())
+    unverified: list[bool] = []
     rows = served_entries(
-        vault_root, today=today, principal=principal, purpose=purpose, include_triaged=True
+        vault_root, today=today, principal=principal, purpose=purpose, include_triaged=True,
+        _unverified_observations=unverified,
     )
     with call_spans.span("recall.due_state.promotions", {}):
         promoted = promotions_module.served_rows(
@@ -6314,7 +6408,7 @@ def served(
     backlog = [row for row in rows if _backlog_rank(row["category"])]
     before_notice = max(0, TOP_LIMIT - len(leading) - bool(trailing))
     rows = [*leading, *authored[:before_notice], *trailing, *authored[before_notice:], *backlog]
-    if not rows:
+    if not rows and not unverified:
         return None
     result = block(rows) or {"total": 0, "categories": {}, "top": []}
     from . import ownership_rotation
@@ -6332,6 +6426,7 @@ def served(
         **result,
         "outstanding_total": len(rows),
         "outstanding": _counted(rows),
+        **({"observation_coverage": "incomplete"} if unverified else {}),
         **({"ownership_never_asked": never_asked} if never_asked is not None else {}),
     }
 

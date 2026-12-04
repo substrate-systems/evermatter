@@ -3545,9 +3545,9 @@ class _PageAdvice:
                 related_pages=self.related_pages,
             )
 
-    def due(self) -> dict[str, Any]:
+    def due(self) -> dict[str, Any] | None:
         if self._projection is None:
-            return {}
+            return None
         from . import due_state
 
         block = due_state.affected_block_for_write(

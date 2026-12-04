@@ -1513,6 +1513,10 @@ def divergence_reason(conn: sqlite3.Connection) -> str | None:
 
 HELD_BY_COLLECTION_INDEX = (
     "CREATE INDEX IF NOT EXISTS held_candidates_by_collection ON held_candidates(collection_id, held_id)")
+HELD_BY_VIEW_INDEX = (
+    "CREATE INDEX IF NOT EXISTS held_candidates_by_view ON held_candidates(collection_id, view_path, held_id)"
+    " WHERE view_path IS NOT NULL"
+)
 
 
 def ensure_schema(conn: Connection) -> int:
@@ -1550,10 +1554,9 @@ def ensure_schema(conn: Connection) -> int:
                               *(_TRIGGERS_V18 if target >= 18 else ()),
                               *(_TRIGGERS_TIMELINE if target >= TIMELINE_SCHEMA_VERSION else ())):
                 raw.execute(statement)
-            # An index, not a revision: it serves one collection's held rows without a table scan, and a
-            # release without it reads and writes the same rows (design D14). It lives with the idempotent
-            # statements, so a writer of any release that opens the store may create it.
+            # These indexes change neither the held rows nor which releases can open the store (D14).
             raw.execute(HELD_BY_COLLECTION_INDEX)
+            raw.execute(HELD_BY_VIEW_INDEX)
             if target >= 5:
                 from . import typed_storage
 
