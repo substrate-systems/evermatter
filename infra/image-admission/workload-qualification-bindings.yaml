@@ -1,0 +1,33 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: exomem-qualified-cell-image
+spec:
+  policyName: exomem-qualified-cell-image
+  paramRef:
+    name: current
+    namespace: exomem-release-policy
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: exomem.io/cloud-cell
+          operator: Exists
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: exomem-qualify-scratch-cell-images
+spec:
+  policyName: exomem-qualified-cell-image
+  paramRef:
+    name: current
+    namespace: exomem-release-policy
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: exomem.io/scratch-of
+          operator: Exists
+  validationActions: [Deny]
