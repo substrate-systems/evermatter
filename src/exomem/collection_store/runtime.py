@@ -671,6 +671,19 @@ class CollectionStoreRuntime:
             raise self._refusal()
         self.sample_head()
 
+    def reads_pending_takeover(self, token):
+        """Whether a read goes on beside this token's writer with no recheck first (design D5).
+
+        True while the token's takeover stays pending, admits reads and is not due for its recheck,
+        and no settlement refusal stands for the token. Otherwise the store thread's checkout
+        rechecks the takeover, or raises the refusal, before the read goes on.
+        """
+        from .takeover import SCHEMA_PENDING
+
+        pending, refused = self._takeover, self._refused
+        return (pending is not None and pending.token == token and pending.code != SCHEMA_PENDING
+                and (refused is None or refused.token != token) and not pending.due(self.root))
+
     def _record_schema(self, token, version, **authority):
         """Record what a store at ``version`` requires, around this runtime's migration of an earlier store."""
         from .. import state_migration
@@ -2255,13 +2268,23 @@ class StoreServer:
                             initial = ownership.fresh_proof(self.root)
                         if reopen:
                             acceptance = min(acceptance, until)
-                            if answer.open_writer:
-                                # A unit that another request's checkout made needless is
-                                # withdrawn once. The next unit runs, so a writer that
-                                # keeps failing admission ends the tries.
-                                unit_ran = self._open_snapshot_writer(
-                                    acceptance, withdraw=not withdrawn)
-                                withdrawn = withdrawn or not unit_ran
+                            # The units wait outside the read's own allowance, so their
+                            # deadline, not a Records timeout, ends a wait for a writer (D8).
+                            with request_budget.checking(None):
+                                while answer.open_writer:
+                                    # A unit that another request's checkout made needless is
+                                    # withdrawn once. The next unit runs, so a writer that
+                                    # keeps failing admission ends the tries.
+                                    unit_ran = self._open_snapshot_writer(
+                                        acceptance, withdraw=not withdrawn)
+                                    withdrawn = withdrawn or not unit_ran
+                                    # A unit that ran and left no writer sends the next one (D5).
+                                    if (not unit_ran
+                                            or self._snapshot_writer_admitted(rechecked=True)):
+                                        break
+                            if time.monotonic() >= acceptance:
+                                # No wait for the lease or a reader slot starts past the deadline.
+                                raise self._no_snapshot_writer()
                         else:
                             acceptance = min(until, self._deadlines(
                                 time.monotonic(), request_budget.current_checkpoint(),
@@ -2325,10 +2348,11 @@ class StoreServer:
         if self.runtime is None and not self.await_open(until=until):
             raise self.unserved()
 
-    def _snapshot_writer_admitted(self):
+    def _snapshot_writer_admitted(self, *, rechecked=False):
         """Whether a writer looks admitted, read without the lease's lock.
 
-        The read's next try proves it under that lock.
+        The read's next try proves it under that lock. During a takeover, a writer counts once a
+        unit ``rechecked`` it, or while reads may go on beside it with no recheck (design D5).
         """
         runtime, manager = self.runtime, self.manager
         if runtime is None:
@@ -2337,11 +2361,14 @@ class StoreServer:
         return (token is not None and handle is not None and not handle._closed
                 and runtime._writer_token == token
                 and not manager._store_lease_moving and not manager._store_closed
-                and not (runtime._bootstrap and runtime._admitted_token != token))
+                and (rechecked or not runtime._bootstrap or runtime._admitted_token == token
+                     or runtime.reads_pending_takeover(token)))
 
     @staticmethod
-    def _snapshot_writer_opening():
-        return connection.busy("the collection store is still opening or taking over its writer; send the same read again")
+    def _no_snapshot_writer():
+        return connection.busy(
+            "the collection store had no writer ready for this read before its deadline; "
+            "send the same read again")
 
     def _open_snapshot_writer(self, until, *, withdraw):
         """Send one empty admission unit within the read's acceptance window; whether it ran.
@@ -2362,8 +2389,10 @@ class StoreServer:
                 raise connection.busy(
                     "the store's writer lease moved before the read could be released; send the same read again"
                 ) from None
-            if error.code == "COLLECTION_STORE_BUSY":
-                raise self._snapshot_writer_opening() from None
+            if error.code == "COLLECTION_STORE_BUSY" and time.monotonic() >= until:
+                # The queue took or finished no unit by the deadline. A refusal of the unit's own,
+                # such as a collection create that is still publishing, keeps its message.
+                raise self._no_snapshot_writer() from None
             raise
 
     @contextmanager
@@ -2490,12 +2519,13 @@ class StoreServer:
             checkout = scope.enter_context(ExitStack())
             handle = None
             # A runtime that is not yet reporting resolves its takeover in a checkout on the store
-            # thread, which the read's empty admission unit opens. Once that unit ran, a pending
-            # takeover has admitted the token for reads, and the snapshot route proves that
-            # admission under the lease's lock (D5).
+            # thread, which the read's empty admission unit opens. A pending takeover that a unit
+            # rechecked, or that needs no recheck yet, admits the token for reads, and the snapshot
+            # route proves that admission under the lease's lock (D5).
             opening = runtime is None or (
                 not unit_ran and runtime._bootstrap
                 and not runtime.reporting_ready(manager._fencing_token)
+                and not runtime.reads_pending_takeover(manager._fencing_token)
             )
             token = None
 

@@ -1026,6 +1026,38 @@ def test_a_read_beside_a_long_save_that_took_back_the_released_lease_answers(ser
     assert [row["title"] for row in reply["rows"]] == ["Canonical"]
 
 
+def pending_takeover(server, monkeypatch, *, refused=None):
+    """Record a pending takeover for the held token, as `admission._resolve` does while the vault
+    replica has not arrived. Its recheck is not due within the test, unless the settlement of
+    that recheck ``refused``: the refusal then stands."""
+    from exomem.collection_store import authority, takeover
+
+    root, token = server.root, server.manager._fencing_token
+    state = takeover.Pending(token, takeover.SYNC_PENDING, "the vault replica has not arrived",
+                             2, 1, takeover.replica_signature(root))
+    if refused is None:
+        monkeypatch.setattr(takeover, "RECHECK_SECONDS", 3600.0)
+    else:
+        state.checked -= 2 * takeover.RECHECK_SECONDS
+        monkeypatch.setattr(server.runtime, "_refused", takeover.Refused(
+            token, refused, "a settlement step refused", takeover.replica_signature(root),
+            authority.read_marker(root)))
+    monkeypatch.setattr(server.runtime, "_admitted_token", None)
+    monkeypatch.setattr(server.runtime, "_takeover", state)
+    assert not server.runtime.reporting_ready(token)
+
+
+def counted_units(server, monkeypatch):
+    send_unit, units = server._open_snapshot_writer, []
+
+    def unit(until, *, withdraw):
+        units.append(send_unit(until, withdraw=withdraw))
+        return units[-1]
+
+    monkeypatch.setattr(server, "_open_snapshot_writer", unit)
+    return units
+
+
 def test_a_read_whose_unit_ran_reads_beside_the_writer_that_a_pending_takeover_admitted(
         service, monkeypatch):
     """Defect: while the takeover of the store's writer stayed pending, a read whose empty admission
@@ -1039,16 +1071,14 @@ def test_a_read_whose_unit_ran_reads_beside_the_writer_that_a_pending_takeover_a
     described = call(root, "record_memory", action="describe")
     inventory = [(row["collection_id"], row["committed"])
                  for row in call(root, "record_memory", action="inspect")["collections"]]
-    token = service.manager._fencing_token
-    # What `admission._resolve` records while the vault replica has not arrived, not due again
-    # within this test.
-    monkeypatch.setattr(takeover, "RECHECK_SECONDS", 3600.0)
     with monkeypatch.context() as pending:
-        pending.setattr(server.runtime, "_admitted_token", None)
-        pending.setattr(server.runtime, "_takeover", takeover.Pending(
-            token, takeover.SYNC_PENDING, "the vault replica has not arrived", 2, 1,
-            takeover.replica_signature(root)))
-        assert not server.runtime.reporting_ready(token)
+        pending_takeover(server, pending)
+        units = counted_units(server, pending)
+        # The recheck is due until the read's unit ran. The store thread's checkout finds the
+        # replica still missing, so the takeover stays pending.
+        pending.setattr(takeover.Pending, "due",
+                        lambda state, root: threading.current_thread() is not server.thread
+                        and not units)
         reads = [with_spans(lambda: call(root, "record_memory", **QUERY)),
                  with_spans(lambda: call(root, "record_memory", action="describe")),
                  with_spans(lambda: call(root, "record_memory", action="inspect"))]
@@ -1057,6 +1087,7 @@ def test_a_read_whose_unit_ran_reads_beside_the_writer_that_a_pending_takeover_a
                  item={"title": "While pending"}, why="a write while the takeover is pending")
 
     assert refused.value.code == takeover.SYNC_PENDING
+    assert units == [True], "the read did not recheck the takeover through one unit"
     (rows, _), (description, _), (inspection, _) = reads
     assert rows["rows"] == expected and description == described
     assert [(row["collection_id"], row["committed"])
@@ -1064,6 +1095,38 @@ def test_a_read_whose_unit_ran_reads_beside_the_writer_that_a_pending_takeover_a
     for _, spans in reads:
         beside = [span for span in spans if span["name"].startswith("store.read_beside")]
         assert beside and all(span["fields"]["served"] == 1 for span in beside)
+
+
+def test_a_read_beside_a_pending_takeover_that_needs_no_recheck_sends_no_unit(
+        service, monkeypatch):
+    """Defect: every read during a pending takeover sent an empty admission unit and waited for
+    the store thread, though the takeover needed no recheck yet."""
+    root, server = service.root, runtime._server(service.root)
+    expected = call(root, "record_memory", **QUERY)["rows"]
+    with monkeypatch.context() as pending:
+        pending_takeover(server, pending)
+        units = counted_units(server, pending)
+        reply, spans = with_spans(lambda: call(root, "record_memory", **QUERY))
+
+    assert reply["rows"] == expected
+    assert units == [], "the read waited for the store thread"
+    beside = [span for span in spans if span["name"].startswith("store.read_beside")]
+    assert beside and all(span["fields"]["served"] == 1 for span in beside)
+
+
+def test_a_read_during_a_pending_takeover_answers_a_settlement_refusal_that_stands(
+        service, monkeypatch):
+    """Defect: a read beside a pending takeover's writer was served though the settlement of its
+    recheck had refused, and that refusal stood for the token."""
+    from exomem.collection_store.connection import CollectionStoreError
+
+    root, server = service.root, runtime._server(service.root)
+    with monkeypatch.context() as pending:
+        pending_takeover(server, pending, refused="COLLECTION_STORE_HEAD_INVALID")
+        with pytest.raises(CollectionStoreError) as refused:
+            call(root, "record_memory", **QUERY)
+
+    assert refused.value.code == "COLLECTION_STORE_HEAD_INVALID"
 
 
 def leave_no_writer(server, cause):
@@ -1106,10 +1169,10 @@ def test_a_read_whose_unit_ran_and_left_no_writer_sends_the_next_unit(service, m
     assert names["store.read_beside"]["fields"]["served"] == 1
 
 
-def test_a_read_whose_units_keep_leaving_no_writer_answers_busy_at_its_acceptance_deadline(
+def test_a_read_whose_units_keep_leaving_no_writer_answers_that_no_writer_was_ready(
         service, monkeypatch):
-    """Defect: a read whose every empty admission unit ran and left no writer queued, or kept
-    sending units past its acceptance deadline."""
+    """Defect: a Records query whose every empty admission unit ran and left no writer answered
+    QUERY_TIMEOUT, whose repair asks for a narrower query, when its Records time ran out."""
     root, server = service.root, runtime._server(service.root)
     send_unit, units = server._open_snapshot_writer, []
 
@@ -1117,19 +1180,17 @@ def test_a_read_whose_units_keep_leaving_no_writer_answers_busy_at_its_acceptanc
         units.append(send_unit(until, withdraw=withdraw))
         return units[-1]
 
-    with monkeypatch.context() as short, pytest.raises(OpError) as refused:
-        short.setattr(server, "_open_snapshot_writer", unit)
-        # Every try finds no lease token held, as when the lease is released again at once. Work
-        # on the store thread may reopen a retired writer, so retiring it cannot hold this state.
-        short.setattr(service.manager, "admit_snapshot_read", lambda deadline: None)
-        short.setattr(service.manager, "_mutation_timeout_seconds", 2.0)
+    with monkeypatch.context() as no_writer, pytest.raises(OpError) as refused:
+        no_writer.setattr(server, "_open_snapshot_writer", unit)
+        # Every look and every try finds no writer, as when the lease is released again at once.
+        # Work on the store thread may reopen a retired writer, so retiring it cannot hold this.
+        no_writer.setattr(server, "_snapshot_writer_admitted", lambda **look: False)
+        no_writer.setattr(service.manager, "admit_snapshot_read", lambda deadline: None)
         call(root, "record_memory", **QUERY)
 
-    # The wait that the deadline ends names itself (D8): a unit's or the lease lock's
-    # (`COLLECTION_STORE_BUSY`), or the next try's reader slot (`QUERY_BUSY`).
-    assert refused.value.code in ("COLLECTION_STORE_BUSY", "QUERY_BUSY")
-    assert "send the same read again" in refused.value.message
-    assert True in units, "no admission unit ran"
+    assert refused.value.code == "COLLECTION_STORE_BUSY"
+    assert "no writer ready" in refused.value.message
+    assert len(units) > 1 and all(units), "the read did not keep sending units"
 
 
 def test_a_store_read_inside_a_command_leaves_the_commands_ownership_recheck(service, monkeypatch):
