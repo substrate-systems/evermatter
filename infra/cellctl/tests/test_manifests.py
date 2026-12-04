@@ -233,10 +233,11 @@ def test_job_egress_443_is_scoped_by_ipblock_except_not_unrestricted() -> None:
     assert set(ip_block["except"]) == {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
 
 
-def test_statefulset_pod_has_no_service_account_token() -> None:
+def test_statefulset_pod_has_no_service_account_token_or_service_links() -> None:
     sts = render_statefulset(_spec())
     pod_spec = sts["spec"]["template"]["spec"]
     assert pod_spec["automountServiceAccountToken"] is False
+    assert pod_spec["enableServiceLinks"] is False
 
 
 def test_statefulset_container_is_read_only_root_with_dropped_capabilities() -> None:
@@ -441,7 +442,7 @@ def test_no_pod_cellctl_renders_outlives_the_break_glass_hour_by_its_termination
 def test_no_rendered_container_sets_home_or_any_xdg_variable() -> None:
     # Cloud-mode state roots follow HOME and XDG_*, so the pod spec leaves
     # the passwd home in charge.
-    spec = _spec(read_only=True, bearer_previous="previous", model_env={"EXOMEM_MODEL": "m"})
+    spec = _spec(read_only=True, bearer_previous="previous", model_env={"EXOMEM_EMBED_BACKEND": "onnx"})
     containers = _all_rendered_containers(spec)
     assert {c["name"] for c in containers} == {"cell-init", "exomem", "backup", "restore"}
     for container in containers:

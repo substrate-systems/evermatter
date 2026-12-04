@@ -207,6 +207,22 @@ infra/scripts/apply_active_sops_secrets.py \
 
 ## Render and upgrade the release
 
+### Prepare the cell image floor
+
+Keep the image qualification record and admission bindings outside the Helm release. A Helm rollback must preserve the active floor.
+
+1. Install the qualification record schema and publisher policy from `infra/image-admission`.
+2. Verify each supported serving, stopped, rollback and scratch restore image against its signed Cloud release evidence.
+3. Populate the current qualification record with the exact image references that meet the selected floor.
+4. Install the workload qualification policy and bindings. Prove an unqualified image is refused in managed and scratch namespaces.
+5. Account for live Pods, older revisions and pending Jobs. Drain any unqualified workload before enabling closed workload enforcement.
+6. Set `operatorDeploy.minimumRelease` to the verified floor and use the platform upgrade command. It checks the independent admission resources.
+
+The platform upgrade command omits `--atomic` when the independent floor is selected. If an upgrade fails, correct the cause and rerun it. Use a manual platform rollback only with a revision that preserves the independent admission mode and the controller's qualification check. Before activation, rehearse a failed upgrade and a supported rollback with the registry unavailable.
+
+The verifier adds an image only after its published proof qualifies. A desired image awaiting qualification leaves the current cell serving.
+To raise the floor, hold new upgrades and restores until existing attempts finish. Check their recovery images before changing the record.
+
 ### Render the key retention sources
 
 Do this before every platform upgrade. The sources tell `cellctl` when the platform copies of a deleted cell's
@@ -420,8 +436,9 @@ After a fix forward, the upgrade ends without an error.
 
 ### Manual fallback
 
-Use these steps when the command cannot run or a review step needs a hand check. An upgrade
-that crosses 0.147.0 also needs "Cross the backup key conversion" above, whichever path runs it.
+Use the platform upgrade command when enabling or running the independent image floor. If the command fails, correct the cause before continuing.
+
+For legacy image admission, use these manual steps when the platform upgrade command cannot run or a review step needs a hand check. An upgrade that crosses 0.147.0 also needs "Cross the backup key conversion" above.
 
 Helm loads the chart's own `values.yaml` as the defaults, so pass only the private values file and then the key retention render.
 The commands below pass the render through `retention`, which stays empty when `EXOMEM_KEY_RETENTION_VALUES` is unset.
@@ -494,7 +511,7 @@ and the dry run ends without an error.
      --values "$EXOMEM_PLATFORM_VALUES" "${retention[@]}" --show-only templates/namespaces.yaml | kubectl apply -f -
    ```
 
-2. If the upgrade does not cross the conversion, upgrade the release.
+2. With legacy image admission and no backup key conversion, upgrade the release and expect Helm to complete.
 
    ```bash
    helm upgrade --install exomem-platform infra/helm/platform --namespace exomem-platform \

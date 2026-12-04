@@ -1434,7 +1434,7 @@ while the line was present keeps the value in its own environment, and each
 new worker inherits it.
 
 A cloud cell reads no `.env` file. Set the same variable in the cell model
-environment that `cellctl` renders (`CELLCTL_CELL_MODEL_ENV`), then roll the
+environment, the platform chart's `cellctl.modelEnvironment`, then roll the
 cell.
 
 A value other
@@ -1482,7 +1482,7 @@ only remove the line. A managed supervisor that started while the line was
 present keeps the value in its own environment, and each new worker inherits it.
 
 A cloud cell reads no `.env` file. Set the same variable in the cell model
-environment that `cellctl` renders (`CELLCTL_CELL_MODEL_ENV`), then roll the
+environment, the platform chart's `cellctl.modelEnvironment`, then roll the
 cell.
 
 Any value other than `off` serves the slice. A value other than `on` or `off`

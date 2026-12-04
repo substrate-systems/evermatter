@@ -223,7 +223,8 @@ def test_read_only_backup_scratch_uses_the_existing_job_memory_budget():
     assert pod["volumes"][0]["persistentVolumeClaim"]["readOnly"] is True
 
 
-def test_backup_preamble_runs_the_new_command_without_importing_the_probe_target(tmp_path):
+@pytest.mark.parametrize("enforce_pod_templates", [False, True])
+def test_backup_preamble_runs_the_new_command_without_importing_the_probe_target(tmp_path, enforce_pod_templates):
     package = tmp_path / "exomem"
     package.mkdir()
     (package / "__init__.py").touch()
@@ -233,13 +234,16 @@ def test_backup_preamble_runs_the_new_command_without_importing_the_probe_target
     exomem = binary / "exomem"
     exomem.write_text(f"#!{sys.executable}\nimport json, sys; print(json.dumps(sys.argv[1:]))\n")
     exomem.chmod(0o755)
-    job = render_backup_job(_held_spec(), bucket_name="old", endpoint=ENDPOINT, retention="hourly",
+    job = render_backup_job(_held_spec(enforce_pod_templates=enforce_pod_templates),
+                            bucket_name="old", endpoint=ENDPOINT, retention="hourly",
                             backup_bucket="pinned", backup_endpoint="https://backups.example")
     container = job["spec"]["template"]["spec"]["containers"][0]
     command = container["command"]
     assert command[0:2] == ["sh", "-c"]
     assert command[2].startswith("ulimit -c 0 && ") and command[2].endswith('exec "$@"')
     assert "mkdir " not in command[2]
+    if enforce_pod_templates:
+        assert command[2] == 'ulimit -c 0 && exec "$@"'
     result = subprocess.run(command, env={**os.environ, "PYTHONPATH": str(tmp_path),
                                           "PATH": f"{binary}:{os.environ['PATH']}"}, capture_output=True, check=True)
     assert json.loads(result.stdout) == ["cell-backup", "--retention", "hourly", "--captured-at", HOLD_STARTED_AT]
@@ -253,8 +257,8 @@ def test_backup_preamble_runs_the_new_command_without_importing_the_probe_target
 
 
 @pytest.mark.parametrize("from_clone", [False, True])
-def test_restore_places_its_source_after_the_preamble_and_omits_empty_anchors(from_clone):
-    spec = _held_spec()
+def test_restore_places_its_source_after_the_pinned_preamble_and_omits_empty_anchors(from_clone):
+    spec = _held_spec(enforce_pod_templates=True)
     job = (render_clone_restore_job(spec, snapshot_claim="clone") if from_clone
            else render_restore_job(spec, bucket_name="b", endpoint=ENDPOINT, snapshot_id=SNAPSHOT_ID))
     container = job["spec"]["template"]["spec"]["containers"][0]
@@ -263,9 +267,10 @@ def test_restore_places_its_source_after_the_preamble_and_omits_empty_anchors(fr
     ]
     script = container["command"][2]
     if from_clone:
-        assert "mkdir " not in script
+        assert script == 'ulimit -c 0 && exec "$@"'
     else:
-        assert script.endswith('mkdir -p /data/scratch/tmp /data/scratch/cache /data/scratch/export && exec "$@"')
+        assert script == ('ulimit -c 0 && mkdir -p /data/scratch/tmp /data/scratch/cache /data/scratch/export '
+                          '&& exec "$@"')
     env = {entry["name"]: entry for entry in container["env"]}
     assert env.keys() == {"EXOMEM_CLOUD_CELL_ID", "RESTIC_REPOSITORY", "RESTIC_PASSWORD", "RESTIC_CACHE_DIR",
                           "TMPDIR", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
