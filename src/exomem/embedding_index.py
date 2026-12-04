@@ -46,7 +46,6 @@ from .cli_ops import OpError
 from .vector_index_common import vec_gate
 
 if TYPE_CHECKING:
-    from .governance.admitted_view import PageCut
     from .vault_store.vectors import Withheld
 
 log = logging.getLogger(__name__)
@@ -57,9 +56,6 @@ _FILE_MTIMES = "SELECT file_path, MAX(file_mtime) AS file_mtime FROM chunks GROU
 #: Per picture page, the picture-terms version its chunks were cut with. No trigger deletes it: the
 #: upsert that replaces a page's chunks rewrites or drops it in the same transaction.
 _PICTURE_TERMS_PREFIX = "picture-terms:"
-#: The admitted page sets whose rows one sidecar keeps at a token: a set per release policy that
-#: callers share, so a few cover the callers of one vault, and each holds a length per admitted row.
-_ADMITTED_SETS = 8
 
 
 def _remember_transcript_layout(conn: sqlite3.Connection, paths: AbstractSet[str]) -> None:
@@ -1214,9 +1210,6 @@ class EmbeddingIndex:
         # The row counts at the token a search last read; replaced at the next token. It is
         # cheap to build, so concurrent searches may each build one and keep the last.
         self._terms_counts: passage_terms.Counts | None = None
-        # The admitted rows of the page sets that filtering callers searched at the token a search
-        # last read, by the set's digest; replaced at the next token, and bounded by `_ADMITTED_SETS`.
-        self._terms_admitted: dict[str, passage_terms.Admitted] = {}
         #: Matrix served or loaded: the use signal the idle reaper watches.
         self._hits = 0
         # vec0 backend state (see vec_gate): sync memo + per-instance retirement.
@@ -3066,16 +3059,13 @@ class EmbeddingIndex:
     def select_passage_chunks(
         self, query_vec: np.ndarray, k: int, *, allowed_paths: set[str] | None = None,
         encoded_for: Any = _UNSPECIFIED_SPACE, lexical_query: str | None = None,
-        lexical_admitted: PageCut | None = None,
     ) -> ChunkSelection:
         """Prefer a current admitted matrix; otherwise use disk without waiting.
 
         With `lexical_query`, the top `k` lexical hits of `allowed_paths` are read on the
         connection and in the snapshot whose token the dense hits carry, and are returned
         as `lexical`. When the terms do not cover that snapshot, `select_passage_terms`
-        decides whether this request can make them whole. A filtering caller passes the
-        pages it is admitted to as `lexical_admitted`: the lexical hits are then those
-        pages' rows alone, ranked over their statistics (`passage_terms.select_admitted`).
+        decides whether this request can make them whole.
         """
         from . import recall_policy
 
@@ -3099,7 +3089,7 @@ class EmbeddingIndex:
                 resident = self._admitted_resident(policy, token)
                 if resident is not None:
                     lexical = self._passage_terms_at(
-                        conn, token, resident.space, lexical_query, k, eligible, lexical_admitted
+                        conn, token, resident.space, lexical_query, k, eligible
                     )
             finally:
                 conn.rollback()
@@ -3119,9 +3109,7 @@ class EmbeddingIndex:
         else:
             def lexical_stage(conn: sqlite3.Connection, token: tuple[int, ...], space: Any) -> None:
                 nonlocal lexical
-                lexical = self._passage_terms_at(
-                    conn, token, space, lexical_query, k, eligible, lexical_admitted
-                )
+                lexical = self._passage_terms_at(conn, token, space, lexical_query, k, eligible)
 
             self.prepare_passage_matrix()
             with foreground_priority.foreground():
@@ -3134,9 +3122,7 @@ class EmbeddingIndex:
                     in_snapshot=lexical_stage if fusing else None,
                 )[0]
         if fusing and lexical is None:
-            lexical = self.select_passage_terms(
-                lexical_query, k, allowed_paths=allowed_paths, admitted=lexical_admitted
-            )
+            lexical = self.select_passage_terms(lexical_query, k, allowed_paths=allowed_paths)
         return ChunkSelection(hits, mode, lexical)
 
     def _admitted_resident(
@@ -3150,20 +3136,13 @@ class EmbeddingIndex:
 
     def _passage_terms_at(
         self, conn: sqlite3.Connection, token: tuple[int, ...], space: Any,
-        query: str, k: int, eligible: AbstractSet[str], admitted: PageCut | None = None,
+        query: str, k: int, eligible: AbstractSet[str],
     ) -> list[tuple[str, int, ChunkRef, float]] | None:
         """Lexical hits under a proof of the caller's snapshot at `token`, or None when the
-        terms do not cover that snapshot. With `admitted`, only its pages' rows rank, over
-        statistics drawn from those rows."""
+        terms do not cover that snapshot."""
         if token[1] <= 0 or not passage_terms.covered(conn, token[1]):
             return None
         proof = ChunkProof(self, token[:3], space)
-        if admitted is not None:
-            with foreground_priority.foreground():
-                rows = passage_terms.select_admitted(
-                    conn, query, k, eligible, self._admitted_terms(conn, proof.token, admitted)
-                )
-            return [(path, chunk, ChunkRef(proof, path, chunk), score) for path, chunk, score in rows]
         counts = self._terms_counts
         if counts is None or counts.token != proof.token:
             counts = passage_terms.Counts(conn, proof.token)
@@ -3172,38 +3151,14 @@ class EmbeddingIndex:
             rows = passage_terms.select(conn, query, k, eligible, counts)
         return [(path, chunk, ChunkRef(proof, path, chunk), score) for path, chunk, score in rows]
 
-    def _admitted_terms(
-        self, conn: sqlite3.Connection, token: tuple[int, int, int], admitted: PageCut,
-    ) -> passage_terms.Admitted:
-        """The admitted rows of `admitted` at `token`, kept for the token by the set's digest.
-
-        Concurrent searches may each read one and keep the last, as the row counts are kept.
-        """
-        kept = self._terms_admitted
-        found = kept.get(admitted.digest)
-        if found is not None and found.token == token:
-            return found
-        found = passage_terms.Admitted(conn, token, admitted.digest, admitted.paths)
-        kept = {
-            digest: rows for digest, rows in kept.items()
-            if rows.token == token and digest != admitted.digest
-        }
-        while len(kept) >= _ADMITTED_SETS:
-            kept.pop(next(iter(kept)))
-        kept[admitted.digest] = found
-        self._terms_admitted = kept
-        return found
-
     def select_passage_terms(
         self, query: str, k: int, *, allowed_paths: AbstractSet[str],
-        admitted: PageCut | None = None,
     ) -> list[tuple[str, int, ChunkRef, float]] | None:
         """Lexical passage hits under a chunk proof, or None while the terms table is not whole.
 
         A sidecar of at most one backfill batch is made whole inline; a larger one starts
         the background backfill, and the caller ranks without lexical matching meanwhile.
         After a failed backfill, neither runs again until the retry delay has passed.
-        `admitted` ranks as it does in `select_passage_chunks`.
         """
         if not self.path.exists():
             return None
@@ -3220,7 +3175,7 @@ class EmbeddingIndex:
                 token = self._build_token(conn)
                 hits = self._passage_terms_at(
                     conn, token, recall_space.read_identity(conn, tables=_VECTOR_TABLES),
-                    query, k, eligible, admitted,
+                    query, k, eligible,
                 )
                 if hits is not None:
                     return hits

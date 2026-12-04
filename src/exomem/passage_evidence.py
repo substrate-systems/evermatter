@@ -16,7 +16,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, fields
 from itertools import pairwise
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from . import (
     cli_ops,
@@ -31,9 +31,6 @@ from . import (
 from .find_types import ParsedPage
 from .log_events import log_event
 from .source_coverage import CAPTURE_HEADING
-
-if TYPE_CHECKING:
-    from .governance.admitted_view import PageCut
 
 _log = logging.getLogger(__name__)
 
@@ -654,7 +651,6 @@ def _find_admitted(vault_root: Path, request: Mapping[str, Any], plan) -> dict:
     selection = index.select_passage_chunks(
         query_vector, FUSION_DEPTH if fusing else limit,
         allowed_paths=allowed, encoded_for=identity, lexical_query=query if fusing else None,
-        lexical_admitted=_lexically_admitted(vault_root, allowed) if fusing else None,
     )
     lexical = selection.lexical
     selected = selection.hits[:limit] if lexical is None else _fused(selection.hits, lexical, limit)
@@ -721,27 +717,6 @@ def _find_admitted(vault_root: Path, request: Mapping[str, Any], plan) -> dict:
             "lexical_candidates": len(lexical) if lexical is not None else None,
         }
     return reply
-
-
-def _lexically_admitted(vault_root: Path, allowed: set[str]) -> PageCut | None:
-    """The pages whose passages a filtering caller's lexical ranking reads, or None for today's route.
-
-    The store's pages are the request's `released_pages` cut (D9). An allowed path that the store
-    does not hold keeps the check that admitted it to `allowed`. An unfiltered caller takes no cut,
-    and nor does a request while admission rows are behind or when the caller's view withholds
-    every page: None keeps the ranking over the whole sidecar.
-    """
-    from .governance.admitted_view import PageCut
-    from .vault_store import read as store_read
-
-    cut = store_read.page_cut(vault_root, "released_pages")
-    if cut is None:
-        return None
-    unheld = allowed - cut.paths
-    if unheld:
-        with store_read.snapshot(vault_root) as view:
-            unheld -= view.held_pages(unheld)
-    return PageCut.of(cut.paths | unheld) if unheld else cut
 
 
 def _fused(dense: list[tuple], lexical: list[tuple], limit: int) -> list[tuple]:
