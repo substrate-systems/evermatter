@@ -82,8 +82,9 @@ def test_a_reverted_promotion_leaves_its_page_as_debt(
             "why": "recurring event places need their own identity",
         },
     )
-    # The write says what it promoted, under which parent, and how to revert it.
-    [receipt] = promoted["vocabulary_receipt"]
+    # The write says what it promoted, under which parent, and how to revert it; then how to tie it.
+    receipt, tie = promoted["vocabulary_receipt"]
+    assert tie.startswith("vocabulary-topics: next, tie venue")
     assert "entity-types: registered venue (parent concept)" in receipt
     assert "operation='schema.restore'" in receipt
 
