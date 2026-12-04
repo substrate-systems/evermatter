@@ -57,6 +57,14 @@ Report a committed promotion with its subject, key, meaning and returned restore
 `state="pending_review"` and `saved` is null, report the queued item and say that the registry is unchanged. A
 refusal or an invalid proposal is not a save.
 
+## Tie a promotion to a domain
+
+When a promotion's evidence comes from one domain, check that domain's register for a key you can reuse.
+Use `schema.inspect` with `subject="vocabulary-topics"` and `context={"domain": "<domain-key>"}`.
+After the promotion commits, inspect and preview a tie in `vocabulary-topics`. Set its `registry`, `key`
+and `topics` attributes to the registry, the saved key and the domain key. Save the tie in the promoted
+entry's registry scope. For vocabulary that applies across domains, keep the entry global.
+
 ## Answering a vocabulary item
 
 `list_review_items(queue='vocabulary')` lists the owner's open considerations. Raise `limit` when more remain.

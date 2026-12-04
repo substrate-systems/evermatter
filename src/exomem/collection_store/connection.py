@@ -116,6 +116,14 @@ def busy(message: str, *, admission: str | None = None):
 BASIS_MOVED = "COLLECTION_STORE_BASIS_MOVED"
 
 
+def settling_busy():
+    """The refusal of a read that waited for a writer takeover's settlement until its own deadline:
+    for the drain of the reads beside the writer, or at the reader gate that an adoption closed
+    (design D15). Retryable, nothing committed."""
+    return busy("the store was settling a writer takeover until this read's deadline; "
+                "send the same read again")
+
+
 #: What the caller of a refused store read does next, by code. The query route's refusals
 #: (`query_engine.route._REPAIRS`) read their remedies for these codes here.
 READ_REMEDIES = {

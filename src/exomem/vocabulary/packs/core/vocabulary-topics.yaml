@@ -1,0 +1,6 @@
+# Domain ties say which domains an entry of another registry belongs to.
+# Evermatter ships none: a vault declares them in `_Schema/vocabulary-topics.yaml`, one entry per tied entry, with
+# `attributes: {registry: <registry name>, key: <key in that registry>, topics: [<domain key>]}`.
+schema_version: 1
+registry: vocabulary-topics
+entries: {}

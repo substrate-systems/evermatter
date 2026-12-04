@@ -530,7 +530,7 @@ def test_the_item_context_hands_over_the_registry_hash_and_the_call_that_reverts
     assert call("review_item_context", {"ref": ref})["revert_fingerprint"] is None, "settled"
 
 
-@pytest.mark.parametrize("use", ["topic", "home", "unused"])
+@pytest.mark.parametrize("use", ["topic", "home", "tie", "unused"])
 def test_domain_removal_counts_topic_and_home_references(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use: str,
 ) -> None:
@@ -551,9 +551,19 @@ def test_domain_removal_counts_topic_and_home_references(
                 "folder": "Notes/Workshop", "topics": ["hydraulics"],
             },
         }}}, "Group pressure-system notes")
+    elif use == "tie":
+        _save(call, "vocabulary-topics", {"upsert": {"supports-hydraulics": {
+            "description": "Support claims about pressure systems.",
+            "attributes": {"registry": "relations", "key": "supports", "topics": ["hydraulics"]},
+        }}}, "Rank support claims under pressure systems")
 
     removed = _save(call, "domains", {"remove": ["hydraulics"]}, "Undo topic promotion")
 
     assert removed["valid"], removed
     expected = "removed" if use == "unused" else "deprecated"
     assert removed["removal"]["hydraulics"]["action"] == expected
+    if use == "tie":
+        # Removing a domain shows each tie it unties, not only that something uses it.
+        assert [page.rsplit("/", 1)[-1] for page in removed["removal"]["hydraulics"]["dependants"]["pages"]] == [
+            "vocabulary-topics.yaml#supports-hydraulics"
+        ]

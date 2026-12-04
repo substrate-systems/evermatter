@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from . import due_state
+from .vocabulary.bootstrap import one_line
 
 log = logging.getLogger(__name__)
 
@@ -53,11 +54,6 @@ class Pending:
 def size(block: Mapping[str, Any]) -> int:
     """The characters a block costs, as it travels."""
     return len(json.dumps(block, ensure_ascii=False, separators=(",", ":")))
-
-
-def _line(text: object, limit: int) -> str:
-    one = " ".join(str(text or "").split())
-    return one if len(one) <= limit else one[: limit - 1].rstrip() + "…"
 
 
 def _scopes(root: Path) -> list[str | None]:
@@ -89,6 +85,8 @@ def _admitted(root: Path, plane: tuple[Any, frozenset[str]]) -> list[tuple[Any, 
     admitted = []
     scopes = _scopes(root)
     for base in registry_specs().values():
+        if base.cross_registry:
+            continue
         for scope in scopes:
             try:
                 spec = instances.select(root, base, scope)
@@ -164,8 +162,8 @@ def _additions(
 
 
 def _wire(name: str, entry: Any) -> dict[str, Any]:
-    out: dict[str, Any] = {"registry": name, "key": entry.key, "label": _line(entry.label or entry.key, _LABEL_CHARS)}
-    description = _line(entry.description or entry.guidance, _DESCRIPTION_CHARS)
+    out: dict[str, Any] = {"registry": name, "key": entry.key, "label": one_line(entry.label or entry.key, _LABEL_CHARS)}
+    description = one_line(entry.description or entry.guidance, _DESCRIPTION_CHARS)
     if description:
         out["description"] = description
     if entry.parent:

@@ -35,6 +35,8 @@ _DEFINITION_FIELDS = frozenset(
 )
 _CATEGORY_DEFINITION_FIELDS = _DEFINITION_FIELDS | {"traits"}
 _KIND_DEFINITION_FIELDS = _DEFINITION_FIELDS | {"heading_aliases", "traits", "labels"}
+# The kind writer's fixed columns; every other kind field is written from the entry's attributes.
+_KIND_ROW_FIXED_FIELDS = frozenset({"description", "aliases", "status", "replaced_by"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -2512,7 +2514,7 @@ class _KindAdapter(_SectionAdapter):
             row["status"] = entry.status
         if entry.replaced_by:
             row["replaced_by"] = entry.replaced_by
-        for name in ("labels", "heading_aliases", "traits", "scope"):
+        for name in sorted(_KIND_DEFINITION_FIELDS - _KIND_ROW_FIXED_FIELDS):
             if name not in entry.attributes:
                 continue
             value = entry.attributes[name]

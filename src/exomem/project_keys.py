@@ -19,9 +19,12 @@ import json
 import logging
 import os
 import re
-from collections.abc import Iterable
+import threading
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
+from typing import TYPE_CHECKING
 
 import yaml
 
@@ -30,6 +33,7 @@ from .vault import (
     FILENAME_STYLES,
     InvalidSlugError,
     PathGuard,
+    PathGuardError,
     PlannedWrite,
     UnparseableFilenameStyleError,
     batch_atomic_write,
@@ -37,9 +41,14 @@ from .vault import (
     folder_variants,
     kb_root,
     managed_root_rel,
+    read_bounded_guarded_bytes,
     read_bytes_without_pinning,
     read_guarded_text,
 )
+
+if TYPE_CHECKING:
+    from .governance.principal import RequestPrincipal
+    from .vault_store.read import PageMeta
 
 log = logging.getLogger(__name__)
 
@@ -128,23 +137,44 @@ class ProjectKeyPlan:
         return tuple(item.key for item in self.introductions)
 
 
-def load_project_registry(vault_root: Path) -> ProjectRegistry:
+def registry_admitted(
+    vault_root: Path, *, unrestricted: bool, principal: RequestPrincipal | None = None, purpose: str | None = None,
+) -> bool:
+    """Use the context's existing open owner view, otherwise require full project storage release."""
+    from .governance import egress
+
+    return unrestricted or egress.release_level_for_path_only(
+        vault_root, registry_relpath(), principal=principal, purpose=purpose,
+    ) >= egress.LEVEL_FULL
+
+
+def load_project_registry(vault_root: Path, *, max_bytes: int | None = None) -> ProjectRegistry:
     """Read `_Schema/project-keys.yaml` and return a typed registry.
 
     Returns a fallback registry on any read/parse failure, with a warning
     logged so service-log readers can see the misconfiguration.
     """
-    path = Path(vault_root) / registry_relpath()
+    relative = registry_relpath()
+    path = Path(vault_root) / relative
+
+    def read_registry() -> bytes:
+        # Both readers use the canonical store when it owns the registry.
+        if max_bytes is None:
+            return read_bytes_without_pinning(path, vault_root)
+        return read_bounded_guarded_bytes(vault_root, relative, limit=max_bytes)[0]
+
+    return _load_project_registry(path, read_registry)
+
+
+def _load_project_registry(path: Path, read_registry: Callable[[], bytes]) -> ProjectRegistry:
     try:
-        # A store-mode vault keeps this registry in its store; the file is only a projection.
-        text = read_bytes_without_pinning(path, vault_root).decode("utf-8")
-        data = yaml.safe_load(text) or {}
+        data = yaml.safe_load(read_registry().decode("utf-8")) or {}
     except (FileNotFoundError, NotADirectoryError):
         log.warning(
             "project-keys.yaml missing at %s; using built-in fallback set", path
         )
         return _fallback_registry()
-    except (OSError, yaml.YAMLError) as e:
+    except (OSError, PathGuardError, UnicodeError, yaml.YAMLError) as e:
         log.warning(
             "project-keys.yaml unreadable (%s); using built-in fallback set", e
         )
@@ -157,6 +187,50 @@ def load_project_registry(vault_root: Path) -> ProjectRegistry:
         )
         return _fallback_registry()
     return registry
+
+
+#: Keep only the immutable domains for one current store file per vault we serve.
+_DOMAIN_CACHE: dict[tuple[Path, str], tuple[str, Mapping[str, tuple[str, ...]]]] = {}
+_DOMAIN_CACHE_LOCK = threading.Lock()
+_DOMAIN_CACHE_CAP = 32
+
+
+def cached_project_domains(root: Path, meta: PageMeta) -> Mapping[str, tuple[str, ...]] | None:
+    """Reuse an admitted project mapping after proving the stored overlay's current bytes."""
+    with _DOMAIN_CACHE_LOCK:
+        cached = _DOMAIN_CACHE.get((root, meta.path))
+    return cached[1] if cached is not None and cached[0] == meta.sha256 else None
+
+
+def load_project_domains(root: Path, *, max_bytes: int) -> Mapping[str, tuple[str, ...]]:
+    """Read the domains from an already-admitted project registry under the caller's snapshot."""
+    from .vault_store import read
+
+    relative = registry_relpath()
+
+    def stored_domains() -> Mapping[str, tuple[str, ...]]:
+        with read.snapshot(root) as view:
+            meta = view.page_meta(relative)
+            if meta is None or meta.size > max_bytes:
+                return load_project_registry(root, max_bytes=max_bytes).project_to_domains
+            cached = cached_project_domains(root, meta)
+            if cached is not None:
+                return cached
+            page = view.page(relative)
+        if page is None:
+            return load_project_registry(root, max_bytes=max_bytes).project_to_domains
+        loaded = _load_project_registry(root / relative, lambda: page.body)
+        domains = MappingProxyType(loaded.project_to_domains)
+        with _DOMAIN_CACHE_LOCK:
+            if len(_DOMAIN_CACHE) >= _DOMAIN_CACHE_CAP:
+                _DOMAIN_CACHE.pop(next(iter(_DOMAIN_CACHE)))
+            _DOMAIN_CACHE[(root, relative)] = (page.meta.sha256, domains)
+        return domains
+
+    stored = read.from_store(root, relative, stored_domains)
+    if stored is not None:
+        return stored
+    return load_project_registry(root, max_bytes=max_bytes).project_to_domains
 
 
 #: The parsed `filename_style` of each registry file, keyed by the file's bytes, so that naming a
