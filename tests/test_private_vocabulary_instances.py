@@ -2652,3 +2652,22 @@ def test_an_outcome_takes_the_verdicts_of_its_page_instance(private_instances, v
 
     assert on_private is None
     assert on_public is not None and "`outcome:` must be exactly one of" in on_public
+
+
+@pytest.mark.parametrize("bound_private_session", ["v1"], indirect=True)
+def test_a_read_stops_releasing_the_tie_table_once_its_session_expires(bound_private_session, vault, monkeypatch):
+    """A raw-access verdict kept for the whole read would keep releasing the tie table after the session lapsed."""
+    from exomem import vocabulary_topics
+    from exomem.governance import egress, policy
+    from exomem.governance.principal import request_scope
+
+    who, _custody = bound_private_session
+    tie_table = vocabulary_topics.registry_path(vault).relative_to(vault).as_posix()
+    with request_scope(who), policy.request_policy_snapshot():
+        walk = egress.content_permits_filter(vault, who)
+        assert egress.content_permits(vault, tie_table, who) and walk(tie_table)
+        lapsed = time.time() + 3600
+        monkeypatch.setattr(time, "time", lambda: lapsed)
+
+        assert not egress.content_permits(vault, tie_table, who)
+        assert not walk(tie_table)

@@ -484,3 +484,5 @@ def test_the_owner_resolves_a_held_edit_of_the_tie_table(stored, writer, choice)
     held.resolve_held(stored, tie_table, choice, why=WHY, seen=item.item_version, writer=writer)
 
     assert held.list_held(stored) == []
+    kept = theirs if choice == held.KEEP_MINE else ours
+    assert rows(stored, "SELECT body FROM store_pages WHERE path = ?", tie_table) == [(kept,)]

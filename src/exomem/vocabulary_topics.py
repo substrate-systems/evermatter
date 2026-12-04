@@ -22,7 +22,7 @@ every other read does, so a tie to an overlay key is left out with no finding.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cached_property
@@ -223,6 +223,21 @@ def _usable_snapshot(snapshot: registry.Snapshot | None) -> bool:
     return snapshot is None or all(item.get("severity") != "error" for item in snapshot.findings)
 
 
+def _raw_reader(root: Path, scope: str | None) -> Callable[[], bool]:
+    """Whether the caller may read this instance's raw ties, decided once when first asked."""
+    answer: list[bool] = []
+
+    def read() -> bool:
+        if not answer:
+            from .vocabulary import contract
+
+            spec = _selected_spec(root, SPEC, scope)
+            answer.append(spec is not None and contract.raw_registry_refusal(root, spec) is None)
+        return answer[0]
+
+    return read
+
+
 def _unavailable(root: Path, spec: registry.RegistrySpec, snapshot: registry.Snapshot) -> registry.RegistryError:
     """The error for a tie table that cannot be read; its finding is shown only to a caller who may read raw ties.
 
@@ -249,14 +264,16 @@ def _view(
     scope = None if snapshot.instance_id == registry.PUBLIC_INSTANCE else snapshot.instance_id
     admitted_domains = _admitted(root, source_taxonomy.DOMAIN_SPEC, scope)
     taxonomy = (admitted_domains or registry.load(source_taxonomy.DOMAIN_SPEC, None)).typed
+    raw = _raw_reader(root, scope)
     grouped: dict[str, list[tuple[registry.Entry, frozenset[str]]]] = {}
     for entry in snapshot.entries.values():
         name = str(entry.attributes["registry"])
         if registries is not None and name not in registries:
             continue
         topics = vocabulary_resolution.resolve_topics(taxonomy, _topics(entry))
-        if admitted_domains is None and topics.unresolved:
-            # A hidden topic may not affect either the rows or the availability of the visible register.
+        if topics.unresolved and (admitted_domains is None or not raw()):
+            # An unresolved topic may name a domain this caller cannot read: only a caller who may read
+            # the raw ties sees such a tie, and a hidden topic never changes the visible register.
             continue
         grouped.setdefault(name, []).append((entry, frozenset(topics.resolved)))
     specs = registry_specs()
@@ -270,14 +287,16 @@ def _view(
             key = _survivor(tied, str(entry.attributes["key"]))
             if key is not None:
                 ties.append(_Resolved(entry, key, topics))
-            elif held is not None:
+            elif held is not None and raw():
+                # The key may be one that only another instance defines, so only a caller who may read
+                # the raw ties sees the dangling tie and the key it names.
                 ties.append(_Resolved(entry, None))
                 findings.append(_finding(
                     "TIE_KEY_MISSING", entry,
                     f"{name} holds no active {entry.attributes['key']!r}, so the tie is ignored; "
                     f"tie an active {name} key instead or remove {entry.key}",
                 ))
-            # Otherwise the key is an overlay key this caller cannot admit: the tie is omitted.
+            # Otherwise the caller cannot admit the key or read the raw ties: the tie is omitted.
     by_domain: dict[str, list[_Resolved]] = {}
     for tie in ties:
         if tie.key is not None and tie.entry.status == "active":

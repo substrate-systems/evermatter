@@ -306,6 +306,35 @@ def test_a_hidden_topic_cannot_change_visible_register_availability(world: Path)
         assert register.available and not register.ties
 
 
+def test_a_hand_edited_public_tie_to_a_private_key_shows_the_key_to_no_limited_caller(
+    private_instances: Any, vault: Path,
+) -> None:
+    """A dangling tie listed with its raw key would name a private relation that the registry door refuses to tie."""
+    import yaml
+
+    from exomem.vocabulary import instances
+
+    owner, limited = private_instances("full"), private_instances("limited")
+    with request_scope(owner):
+        current = commands.op_schema_memory(vault, "inspect", subject="relations", registry_scope=SCOPE)
+        assert commands.op_schema_memory(
+            vault, "save", subject="relations", registry_scope=SCOPE, expected_hash=current["content_hash"],
+            proposal={"upsert": {"vault.prescribes": {"parent": "supports", "description": "Orders a care plan for"}}},
+            why="a synthetic private relation",
+        )["valid"]
+    public_overlay = instances.select(vault, vocabulary_topics.SPEC).overlay(vault)
+    public_overlay.parent.mkdir(parents=True, exist_ok=True)
+    public_overlay.write_text(yaml.safe_dump({"schema_version": 1, "entries": {
+        "prescribes-hand": _tie("relations", "vault.prescribes", ["health"]),
+    }}), encoding="utf-8")
+
+    with request_scope(limited):
+        inspected = commands.op_schema_memory(vault, "inspect", subject=vocabulary_topics.NAME)
+
+    assert inspected["entries"] == []
+    assert "vault.prescribes" not in str(inspected["findings"])
+
+
 def test_a_private_tie_reaches_no_surface_of_a_caller_outside_its_instance(
     private_instances: Any, vault: Path,
 ) -> None:

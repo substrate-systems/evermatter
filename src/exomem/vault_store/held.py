@@ -344,6 +344,8 @@ def _require_write(root: Path, rel: str, written: bytes | None) -> None:
 
     # Cross-registry storage takes its writes from the registry door; a caller whom that door's raw authority
     # admits resolves the held copy too, since the choice only keeps bytes the person or the store already hold.
+    # Keep-mine commits the person's bytes without the door's save findings: a table it leaves unreadable
+    # reports its finding to that same caller, and a tie it adds stays hidden from callers who cannot read it.
     spec = instances.cross_registry_storage(root, rel)
     authoring = spec is not None and contract.raw_registry_refusal(root, spec) is None
     try:

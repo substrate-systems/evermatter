@@ -385,7 +385,11 @@ def raw_registry_refusal(
 
     who = effective_principal() if principal is None else principal
     answer = policy.request_snapshot_memo(
-        ("raw_registry_refusal", str(vault_root), spec.name, spec.instance_id, spec.binding_revision, who),
+        # A session or a purpose grant compares integer wall time, so for such a caller the verdict lasts
+        # one second at most; a caller with neither keeps it for the read.
+        ("raw_registry_refusal", str(vault_root), spec.name, spec.instance_id, spec.binding_revision, who,
+         int(time.time()) if who.authorization_session_id or who.verified_authorization_session or who.purpose
+         else None),
         lambda: _raw_registry_refusal(vault_root, spec, who),
     )
     return None if answer is None else dict(answer)

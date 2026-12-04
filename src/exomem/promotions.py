@@ -28,6 +28,7 @@ from typing import Any
 
 from . import call_spans, context_refs, markdown_relations
 from . import review_state as review_state_module
+from .governance import policy as governance_policy
 
 log = logging.getLogger(__name__)
 
@@ -555,6 +556,9 @@ def settle(vault_root: Path, promotion_id: str, why: str) -> None:
         log.debug("promotion not settled", exc_info=True)
 
 
+# A listing reads under one policy, so each registry's raw-access answer is decided once for the whole
+# list, however many kept history files its proofs read. It changes no governance.
+@governance_policy.request_policy_snapshot()
 def served_rows(
     vault_root: Path,
     *,
