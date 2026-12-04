@@ -534,6 +534,25 @@ def test_cellctl_is_a_single_nonroot_read_only_recreate_deployment() -> None:
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_cellctl_seccomp_profile_is_opt_in_and_names_the_committed_file() -> None:
+    """Defect: the Pod names a profile file no node holds (a digest copied by hand, not taken from the file),
+    or the default render changes without anyone opting in."""
+    selector = {"node-role.kubernetes.io/control-plane": "true"}
+    default = _find(_helm_template(), "Deployment", "cellctl")["spec"]["template"]["spec"]
+    assert default["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"}
+    assert default["nodeSelector"] == selector
+
+    digest = hashlib.sha256((PLATFORM_CHART / "files/seccomp/cellctl.json").read_bytes()).hexdigest()[:12]
+    pinned = _find(_helm_template("--set", "cellctl.seccompProfile=Localhost"), "Deployment", "cellctl")
+    pod = pinned["spec"]["template"]["spec"]
+    assert pod["securityContext"]["seccompProfile"] == {
+        "type": "Localhost", "localhostProfile": f"exomem/cellctl-{digest}.json"}
+    assert pod["nodeSelector"] == {
+        **selector, "kubernetes.io/arch": "amd64",
+        f"node-restriction.kubernetes.io/exomem-seccomp-cellctl-{digest}": "installed"}
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_cloud_workload_images_and_cell_admission_are_digest_pinned() -> None:
     import json
     import re
