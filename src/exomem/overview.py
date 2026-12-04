@@ -31,7 +31,7 @@ from pathlib import Path
 from . import access, published_admission, reserved_paths
 from .collection_store.ownership import reader
 from .governance.policy import GOVERNANCE_DIRNAME, is_governance_path
-from .kbdir import managed_root_key, managed_root_label, managed_root_rel
+from .kbdir import Layout, managed_root_key, managed_root_label, managed_root_rel
 from .vault_store import directory as store_directory
 from .vault_store import mode as store_mode
 from .vault_store import read as store_read
@@ -63,10 +63,10 @@ _MD_LINK = re.compile(r"(?<!\[)\[[^\]\[]*\]\([^)]+\)")
 _CONFLICT_NAME = re.compile(r"^(?P<base>.+) \d+(?P<ext>\.[^.]+)$")
 _CONFLICT_TOKENS = ("conflicted copy", "sync-conflict")
 
-def scope_note() -> str:
-    """The write boundary, phrased for the bound layout."""
+def scope_note(*, layout: Layout | None = None) -> str:
+    """The write boundary, phrased for `layout`, or for the bound layout when none is given."""
     return (
-        f"Evermatter writes only under {managed_root_label()}. Anything else in the vault "
+        f"Evermatter writes only under {managed_root_label(layout=layout)}. Anything else in the vault "
         "is read-only input — never modified, still searchable via find "
         "scope=\"vault\"."
     )

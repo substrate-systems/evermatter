@@ -46,7 +46,8 @@ from .env_compat import (
     rename_settings,
 )
 from .governance.principal import library_scope
-from .kbdir import managed_root_label
+from .kbdir import Layout, managed_root_label
+from .layout import LayoutError
 from .vault_store import cli_fence
 
 
@@ -768,13 +769,21 @@ def run_setup(
     junk_total = sum(scan["junk"]["counts"].values())
     if junk_total:
         print_fn(f"    {junk_total} junk candidate(s) — zero-byte or sync-conflict copies.")
-    kb_state = "already present" if scan["kb"]["present"] else "not present yet"
-    print_fn(f"    {managed_root_label()}: {kb_state}")
+    # The process binds the vault's layout only when init runs, so these lines name the layout init gives it.
+    try:
+        target_layout, is_vault = init_module.layout_for(vault_path)
+    except LayoutError:
+        target_layout = None
+    if target_layout is Layout.ROOT:
+        print_fn(f"    The vault root: {'already a vault' if is_vault else 'not a vault yet'}")
+    else:
+        kb_state = "already present" if scan["kb"]["present"] else "not present yet"
+        print_fn(f"    {managed_root_label(layout=target_layout)}: {kb_state}")
     packs = adoption.get("pack_suggestions") or []
     if packs:
         print_fn(f"    Likely packs: {_format_pack_suggestions(packs)}")
     print_fn("")
-    print_fn(f"  Contract: {overview_module.scope_note()}")
+    print_fn(f"  Contract: {overview_module.scope_note(layout=target_layout)}")
     print_fn("  Adoption: run `evermatter adopt` anytime for manifest review, source copy, and compile planning.")
     print_fn("")
     report("scan", "[done]")

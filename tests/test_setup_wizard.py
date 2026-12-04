@@ -344,11 +344,18 @@ def test_setup_makes_a_root_vault_and_governs_only_the_entries_beside_it(
 ) -> None:
     """The wizard took `Knowledge Base/` as the only managed folder, so in `root` it write-protected every area."""
     monkeypatch.setattr(init, "NEW_VAULT_LAYOUT", layout.Layout.ROOT)
+    # The live host's canary would otherwise decide whether setup succeeds.
+    monkeypatch.setattr(
+        setup_wizard.doctor_module, "doctor", lambda **kw: SimpleNamespace(success=True, checks=[])
+    )
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
 
-    code, _out = _setup(vault, home, Recorder())
+    code, out = _setup(vault, home, Recorder())
 
     assert code == 0
+    # The scan runs before init binds the layout, and it named the wrapper folder of a `nested` vault.
+    assert "Knowledge Base" not in out
+    assert "writes only under the vault root" in out
     assert layout.read_record(vault).unmanaged == ("Daily", "floating.md")
     policy = (vault / "_access.yaml").read_text(encoding="utf-8")
     assert "Daily" in policy and "Insights" not in policy and "_Schema" not in policy

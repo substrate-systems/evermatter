@@ -386,6 +386,16 @@ def _existing_layout(vault_root: Path) -> Layout | None:
     return Layout.NESTED if managed_root(vault_root, layout=Layout.NESTED).exists() else None
 
 
+def layout_for(vault_root: Path) -> tuple[Layout, bool]:
+    """The layout that `init_vault` gives `vault_root` when no layout is asked for, and whether the folder already is a vault.
+
+    For a message shown before `init_vault` runs, such as the setup wizard's scan report. It raises
+    ``LayoutError`` where `init_vault` would.
+    """
+    existing = _existing_layout(vault_root)
+    return (existing or NEW_VAULT_LAYOUT, existing is not None)
+
+
 def _unmanaged_entries(vault_root: Path) -> list[str]:
     """The top-level entries that a new `root` vault's folder already holds, for the layout record to list (O4).
 
