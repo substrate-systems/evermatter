@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from .. import context_refs, memory_refs
 from ..cli_ops import OpError
+from ..governance import trusted_views
 
 if TYPE_CHECKING:
     from .unit_anchors import AliasRebinding
@@ -381,7 +382,7 @@ def orphaned_units(tx: Connection) -> Iterator[UnitIdentity]:
         "WITH held AS (SELECT DISTINCT parent_path FROM store_unit_ids),"
         " present AS (SELECT s.parent_path,s.parent_ref,s.anchor FROM held"
         " CROSS JOIN semantic_units s ON s.parent_path=held.parent_path"
-        " JOIN store_pages p ON p.path=s.parent_path AND p.sha256=s.parent_source_hash"
+        f" JOIN {trusted_views.source(tx, 'store_pages_meta')} p ON p.path=s.parent_path AND p.sha256=s.parent_source_hash"
         " WHERE s.anchor IS NOT NULL GROUP BY s.parent_path,s.parent_ref,s.anchor HAVING COUNT(*)=1)"
         " SELECT u.id,u.parent_path,u.anchor,u.parent_ref FROM store_unit_ids u"
         " LEFT JOIN present ON present.parent_path=u.parent_path"
@@ -402,7 +403,7 @@ def orphaned_pages(tx: Connection) -> Iterator[tuple[str, str | None]]:
         "WITH targets AS (SELECT DISTINCT target_page_path AS path,target_page_ref AS ref"
         " FROM store_relationships WHERE retired_revision IS NULL AND target_page_path IS NOT NULL)"
         " SELECT targets.path,targets.ref,p.path,p.frontmatter_json FROM targets"
-        " LEFT JOIN store_pages p ON p.path=targets.path ORDER BY targets.path,targets.ref",
+        f" LEFT JOIN {trusted_views.source(tx, 'store_pages_meta')} p ON p.path=targets.path ORDER BY targets.path,targets.ref",
     )
     for path, reference, live_path, fields in rows:
         if live_path is None or (reference is not None and page_reference(fields) != reference):

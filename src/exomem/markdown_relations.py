@@ -18,6 +18,10 @@ from . import relation_registry
 
 RELATION_TYPES: frozenset[str] = relation_registry.core_registry().keys
 
+#: The heading that opens a note's relation section. The relation parser consumes that section
+#: structurally, so no unit kind may take this heading; the grammar declares it here once.
+RELATIONS_HEADING = "Relations"
+
 _HEADING_RE = re.compile(r"^(?P<marks>#{1,6})\s+(?P<title>.*?)\s*#*\s*$")
 _FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
 _CANONICAL_RE = re.compile(
@@ -149,8 +153,7 @@ def scan_markdown_relations(
         heading = _HEADING_RE.match(line)
         if heading:
             level = len(heading.group("marks"))
-            title = _normalize_heading(heading.group("title"))
-            if title == "relations":
+            if is_relations_heading(heading.group("title")):
                 relations_level = level
                 canonical_section_present = True
             elif relations_level is not None and level <= relations_level:
@@ -226,6 +229,11 @@ def interpret_markdown_relations(
 
 def _normalize_heading(value: str) -> str:
     return re.sub(r"[\s_-]+", "_", value.strip().lower()).strip("_")
+
+
+def is_relations_heading(title: str) -> bool:
+    """Whether a heading titled `title` opens the relation section."""
+    return _normalize_heading(title) == _normalize_heading(RELATIONS_HEADING)
 
 
 def heading_title(text: str) -> str:

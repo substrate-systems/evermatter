@@ -2032,6 +2032,7 @@ def _relations_main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     from . import relation_census
+    from .cli_ops import OpError
     from .governance.principal import library_scope
 
     try:
@@ -2094,6 +2095,9 @@ def _relations_main(argv: list[str]) -> int:
                         json.dumps(sample, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
                     )
                 ownership_scope.finish()
+    except OpError as error:
+        print(f"Error [{error.code}]: {error.message} {error.remediation}", file=sys.stderr)
+        return 1
     except (OSError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 2
@@ -2989,7 +2993,9 @@ def _intake_main(argv: list[str]) -> int:
             "The service applies queued saves by itself."
         ),
     )
-    parser.add_argument("--vault", help="vault root (default: $EXOMEM_VAULT_PATH)")
+    parser.add_argument(
+        "--vault", help="vault root (default: $EXOMEM_VAULT_PATH, then the service's vault)",
+    )
     subcommands = parser.add_subparsers(dest="command", required=True)
     list_parser = subcommands.add_parser("list", help="list queued, applying and failed saves")
     list_parser.add_argument("--limit", type=int, default=50, help="most saves to list, at most 50")
@@ -3014,12 +3020,16 @@ def _intake_main(argv: list[str]) -> int:
 
     from . import context_refs, write_intake, write_intake_settle
     from .cli_ops import OpError
-    from .vault import resolve_vault
+    from .vault import resolve_local_vault
 
     try:
-        root = Path(args.vault).expanduser().resolve() if args.vault else resolve_vault()
+        root = resolve_local_vault(args.vault)
     except RuntimeError as e:
         print(f"evermatter intake: {e}", file=sys.stderr)
+        return 1
+    if root is None:
+        print("evermatter intake: no vault found; pass --vault <vault root> or set "
+              "EXOMEM_VAULT_PATH to the vault the service uses", file=sys.stderr)
         return 1
     try:
         if args.command == "list":
@@ -3601,6 +3611,7 @@ def _reclaim_schema_main(argv: list[str]) -> int:
 
     from . import init as init_module
     from .cli_ops import OpError
+    from .collection_store.connection import CollectionStoreError
     from .vault_store import cli_fence
 
     vault = Path(args.vault or os.environ.get("EXOMEM_VAULT_PATH") or ".")
@@ -3610,17 +3621,26 @@ def _reclaim_schema_main(argv: list[str]) -> int:
     except OpError as error:
         print(f"evermatter reclaim-schema: {error.message}\n{error.remediation}", file=sys.stderr)
         return 1
+    except CollectionStoreError as error:
+        print(f"evermatter reclaim-schema: {error}", file=sys.stderr)
+        return 1
 
     if not report["removed"] and not report["declined"]:
         print(f"Nothing to reclaim: {vault} has no superseded schema copy.")
         return 0
 
     verb = "Removed" if report["applied"] else "Would remove"
-    print(f"{verb} {len(report['removed'])} file(s), {report['reclaimed_kb']} KB:")
+    if report.get("in_store"):
+        # The store holds the copies, and the service's projector deletes their files afterwards.
+        copies = len(report["removed"])
+        print(f"{verb} {copies} stored {'copy' if copies == 1 else 'copies'}, {report['reclaimed_kb']} KB:")
+    else:
+        print(f"{verb} {len(report['removed'])} file(s), {report['reclaimed_kb']} KB:")
     for relative in report["removed"]:
         print(f"  {managed_join(f'_Schema/{relative}')}")
     if report["declined"]:
-        print(f"Kept {len(report['declined'])} file(s):")
+        kept = len(report["declined"])
+        print(f"Kept {kept} stored {'copy' if kept == 1 else 'copies'}:" if report.get("in_store") else f"Kept {kept} file(s):")
         for entry in report["declined"]:
             print(f"  {managed_join('_Schema/')}{entry['path']} — {entry['reason']}")
     if not report["applied"]:
@@ -3850,7 +3870,8 @@ def _package_skills_main(argv: list[str]) -> int:
         help="Vault root whose real project-keys.yaml to overlay into the core skill. "
         "This is an explicit personalized build; omit for a generic, shareable archive. "
         "Personalized output defaults inside the supplied vault and cannot target public "
-        "repository or release paths.",
+        "repository or release paths. A vault that keeps its pages in the store needs --out, "
+        "because the default folder holds pages that the store owns.",
     )
     parser.add_argument(
         "--plugin-root",
@@ -3874,12 +3895,14 @@ def _package_skills_main(argv: list[str]) -> int:
         from .vault_store import cli_fence
 
         cli_fence.require("package-skills", vault)
+    from .collection_store.connection import CollectionStoreError
+
     try:
         report = package_module.package_skills(
             Path(args.out) if args.out else None,
             vault=vault,
         )
-    except (FileNotFoundError, OSError, ValueError) as e:
+    except (FileNotFoundError, OSError, ValueError, CollectionStoreError) as e:
         print(f"evermatter package-skills: {e}", file=sys.stderr)
         return 1
 

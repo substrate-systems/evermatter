@@ -200,15 +200,22 @@ def test_a_policy_that_recovers_to_what_it_was_before_the_block_still_gets_the_r
     monkeypatch.setattr(policy, "_LAST_GOOD", {})
     assert policy.load(stored).blocked
     assert epoch(stored) != healthy
-    commit(writer, {SECRET: page("title: Secret\ntags: [secret]\n")})
-    assert SECRET not in stored_rows(writer.connection)
+    new_page = "Knowledge Base/Notes/Weather.md"
+    commit(writer, {new_page: page("title: Weather\ntype: note\n")})
+    assert new_page not in stored_rows(writer.connection)
     assert scope_pass.pending(writer.connection, stored, retry) == rederive.IDLE
 
     broken.unlink()
     assert epoch(stored) == healthy
     assert scope_pass.pending(writer.connection, stored, retry) == rederive.READY
+    with request_scope(EXTERNAL), read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        paths = {path for (path,) in snapshot.governed().execute("SELECT path FROM released_pages")}
+        assert OPEN in paths and new_page not in paths
+
     run_pass(stored, writer, retry)
-    assert set(answering(stored, writer, [OPEN, SECRET])) == {OPEN, SECRET}
+    with request_scope(EXTERNAL), read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        paths = {path for (path,) in snapshot.governed().execute("SELECT path FROM released_pages")}
+        assert {OPEN, new_page} <= paths
 
 
 def test_a_raw_marked_page_gets_no_row_at_commit_or_in_the_pass_and_the_pass_visits_it_once_for_each_epoch(stored, writer, monkeypatch):  # noqa: F811

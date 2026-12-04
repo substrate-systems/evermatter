@@ -14,8 +14,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import jwt
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from . import client_artifacts as artifacts
 from .cloud_artifact_transport import (
@@ -28,7 +26,11 @@ from .cloud_artifact_transport import (
     encode_filename,
     transport_content_type,
 )
+from .cloud_origin import load_public_key
 
+PUBLIC_KEY_ENV = "EXOMEM_ARTIFACT_BROKER_PUBLIC_KEY"
+NEXT_PUBLIC_KEY_ENV = "EXOMEM_ARTIFACT_BROKER_NEXT_PUBLIC_KEY"
+_PUBLIC_KEY_INVALID = "ARTIFACT_BROKER_KEY_INVALID"
 _REQUEST_BYTES = 64 * 1024
 _REQUEST_SECONDS = 5.0
 _RESPONSE_SECONDS = 60.0
@@ -52,31 +54,31 @@ class GrantRecord:
 class ArtifactBroker:
     """One-process ASGI broker; grants own budgets and response-lifetime slots."""
 
-    def __init__(self, public_key: str) -> None:
-        try:
-            key = serialization.load_pem_public_key(public_key.encode("ascii"))
-        except (ValueError, TypeError, UnicodeError) as error:
-            raise ValueError("artifact broker public key is invalid") from error
-        if not isinstance(key, Ed25519PublicKey):
-            raise ValueError("artifact broker public key must be Ed25519")
-        self.public_key = key
+    def __init__(self, public_key: str, next_public_key: str = "") -> None:
+        self.public_keys = (load_public_key(public_key, PUBLIC_KEY_ENV, _PUBLIC_KEY_INVALID),)
+        if next_public_key:
+            self.public_keys += (load_public_key(next_public_key, NEXT_PUBLIC_KEY_ENV, _PUBLIC_KEY_INVALID),)
         self.started_ms = int(time.time() * 1000)
         self.records: dict[str, GrantRecord] = {}
         self.active_cells: set[str] = set()
         self.max_records = _MAX_RECORDS
+
+    def _verify_grant(self, grant: str) -> dict:
+        for key in self.public_keys:
+            try:
+                return jwt.decode(
+                    grant, key, algorithms=["EdDSA"], audience=GRANT_AUDIENCE, options={"require": sorted(_CLAIMS)},
+                )
+            except jwt.InvalidSignatureError:
+                continue
+        raise _refusal()
 
     def claim(self, grant: str, body: Mapping[str, object]) -> GrantRecord:
         """Validate exact authority, then atomically claim one index and slot."""
         if not isinstance(grant, str) or not grant or len(grant) > MAX_GRANT_CHARS:
             raise _refusal()
         try:
-            claims = jwt.decode(
-                grant,
-                self.public_key,
-                algorithms=["EdDSA"],
-                audience=GRANT_AUDIENCE,
-                options={"require": sorted(_CLAIMS)},
-            )
+            claims = self._verify_grant(grant)
             now_ms = int(time.time() * 1000)
             issued, expiry = claims["issued_ms"], claims["exp"]
             handles = claims["handles"]
@@ -126,6 +128,7 @@ class ArtifactBroker:
             jwt.PyJWTError,
             ValueError,
             TypeError,
+            OverflowError,
             KeyError,
             AttributeError,
             UnicodeError,
@@ -337,7 +340,7 @@ class ArtifactBroker:
 def main() -> None:
     import uvicorn
 
-    app = ArtifactBroker(os.environ.get("EXOMEM_ARTIFACT_BROKER_PUBLIC_KEY", ""))
+    app = ArtifactBroker(os.environ.get(PUBLIC_KEY_ENV, ""), os.environ.get(NEXT_PUBLIC_KEY_ENV, ""))
     uvicorn.run(
         app,
         host="0.0.0.0",

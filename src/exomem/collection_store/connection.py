@@ -758,20 +758,26 @@ def note_read_inside(reason: str) -> None:
     call_spans.record_span(f"store.read_inside.{reason}", 0.0)
 
 
-def records_snapshot_exit(reader: sqlite3.Connection, cid: str) -> str | None:
-    """The label of the first prerequisite of a budgeted summary proof that ``cid`` misses, else None.
+def records_snapshot_exit(reader: sqlite3.Connection, cid: str) -> RecordsSnapshotIneligible | None:
+    """The first prerequisite of a budgeted summary proof that ``cid`` misses, else None.
 
-    Reads no collection row.
+    A collection whose rows the store holds but that is no summary, such as one migrated from
+    Markdown items or a log, is a whole-collection adapter read: its ``beside`` exit reads it by
+    the ordinary release path on the read's own snapshot (design D5). Derived and typed-v1
+    collections leave the route; they move with their shapes (S3). Reads no collection row.
     """
     from .typed_storage import TYPED_V1
 
-    qualified = reader.execute(
-        "SELECT 1 FROM collections WHERE collection_id=? AND view_mode='summary' AND derived=0 AND encoding != ?",
-        (cid, TYPED_V1),
+    found = reader.execute(
+        "SELECT view_mode, derived, encoding FROM collections WHERE collection_id=?", (cid,),
     ).fetchone()
     # Held candidates no longer decide the route: the release's census reads this collection's held rows through
     # their index, within the read's row-visit allowance (`governance._queued_held_subjects`).
-    return "collection_not_served" if qualified is None else None
+    if found is None or found[1] or found[2] == TYPED_V1:
+        return RecordsSnapshotIneligible("collection_not_served")
+    if found[0] != "summary":
+        return RecordsSnapshotIneligible("whole_collection_read", beside=True)
+    return None
 
 
 def records_snapshot_eligible(reader: sqlite3.Connection, cid: str) -> bool:

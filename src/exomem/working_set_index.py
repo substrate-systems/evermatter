@@ -2617,15 +2617,24 @@ class WorkingSetIndex:
 
         from . import semantic_language_registry
 
-        semantic_hash = semantic_language_registry.load_registry(self.vault_root).content_hash
+        # The rows read the registry's categories alone (`_categories`), so a kind or label save,
+        # which changes the hash but not what `beside_headings_digest` covers, keeps them.
+        semantic = semantic_language_registry.load_registry(self.vault_root)
+        semantic_digest = semantic_language_registry.beside_headings_digest(semantic)
         stored_semantic = conn.execute(
             "SELECT value FROM meta WHERE key = 'semantic_language_hash'"
         ).fetchone()
-        if stored_semantic is None or str(stored_semantic[0]) != semantic_hash:
+        stored_digest = conn.execute(
+            "SELECT value FROM meta WHERE key = 'semantic_language_beside_headings'"
+        ).fetchone()
+        hash_changed = stored_semantic is None or str(stored_semantic[0]) != semantic.content_hash
+        if hash_changed and (stored_digest is None or str(stored_digest[0]) != semantic_digest):
             self._wipe(conn)
-            conn.execute(
-                "INSERT OR REPLACE INTO meta (key, value) VALUES ('semantic_language_hash', ?)",
-                (semantic_hash,),
+        if hash_changed or stored_digest is None or str(stored_digest[0]) != semantic_digest:
+            conn.executemany(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                (("semantic_language_hash", semantic.content_hash),
+                 ("semantic_language_beside_headings", semantic_digest)),
             )
             conn.commit()
 

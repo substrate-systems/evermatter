@@ -373,8 +373,8 @@ def _resolve(session, *, force=False):
     token = manager._fencing_token
     if token is not None and runtime.reporting_ready(token):
         return {"status": "admitted"}
-    if not force and previous is not None and previous.token == token and not previous.due(session.root):
-        return previous.status()
+    if not force and (standing := runtime.takeover_without_recheck(token)) is not None:
+        return standing.status()
     refused = runtime._refused
     if not force and refused is not None and refused.token == token and not refused.due(session.root):
         # The same marker, replica and token would fail settlement the same way; refuse without resettling.
@@ -1263,7 +1263,7 @@ def _settle(session, runtime, token, facts, staged, action, reason, check, *, un
             or (staged is not None and (staged.signature is None
                                         or takeover.replica_signature(session.root) != staged.signature))):
         return takeover.BUSY, "the store or vault replica changed during takeover"
-    if not runtime.retire_idle_handle():
+    if not runtime.retire_idle_handle(drain_seconds=takeover.SETTLE_DRAIN_SECONDS):
         return takeover.BUSY, "the live store is still borrowed"
     try:
         if action == "adopt":

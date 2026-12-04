@@ -2,7 +2,7 @@
 
 The workflow under test is loading the registry: the shipped pack declares what
 code does with each core relation and which frontmatter field states which
-relation, and an extension inherits those through its parent and sets neither.
+relation. An extension inherits from its parent and can declare behaviours.
 """
 
 from __future__ import annotations
@@ -184,66 +184,43 @@ def test_the_registry_schema_read_shows_a_core_entrys_behaviours_and_bindings(
         "supersedes": "forward",
         "superseded_by": "reverse",
     }
-    assert "behaviours" not in relation_registry.SPEC.attributes  # no delta can set it
 
 
 # --------------------------------------------------------------------------- #
-# An extension sets neither field
+# Vault relation declarations
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [("behaviours", ["settles"]), ("frontmatter_fields", {"claims": "forward"})],
-)
-def test_a_proposed_extension_that_sets_a_core_only_field_is_refused_by_name(
-    field: str, value: object
-) -> None:
+def test_a_proposed_extension_cannot_bind_frontmatter_fields() -> None:
     proposal = {
         "schema_version": 1,
         "extensions": {
-            "legal.settles": {"parent": "refines", "description": "Settles a claim", field: value}
+            "legal.settles": {
+                "parent": "refines", "description": "Settles a claim", "frontmatter_fields": {"claims": "forward"},
+            }
         },
     }
 
     findings = relation_registry.validate_proposal(proposal)
 
     assert [(item["code"], item["relation"], item["path"]) for item in findings] == [
-        ("core_only_field", "legal.settles", f"extensions.legal.settles.{field}")
+        ("core_only_field", "legal.settles", "extensions.legal.settles.frontmatter_fields")
     ]
     assert "remove the field from the extension" in findings[0]["detail"]
 
 
-def test_a_delta_that_sets_behaviours_on_an_extension_names_the_extension_and_the_field() -> None:
+def test_a_delta_cannot_change_a_saved_relations_declared_behaviours() -> None:
     current = {
         "schema_version": 1,
         "extensions": {"legal.settles": {"parent": "refines", "description": "Settles a claim"}},
     }
     delta = {"upsert": {"legal.settles": {"behaviours": ["settles"]}}}
 
-    with pytest.raises(ValueError, match=r"legal\.settles.*\['behaviours'\].*remove the field"):
+    with pytest.raises(ValueError, match="IMMUTABLE_RELATION_MEANING"):
         relation_registry.merge_extension_delta(current, delta)
 
 
-def test_the_generic_vocabulary_route_cannot_set_behaviours_on_an_extension(
-    tmp_path: Path,
-) -> None:
-    snapshot = vocabulary_registry.load(relation_registry.SPEC, tmp_path)
-    delta = {
-        "upsert": {
-            "legal.settles": {
-                "parent": "refines",
-                "description": "Settles a claim",
-                "attributes": {"behaviours": ["settles"]},
-            }
-        }
-    }
-
-    with pytest.raises(vocabulary_registry.RegistryError, match=r"legal\.settles.*behaviours"):
-        vocabulary_registry.apply_delta(relation_registry.SPEC, snapshot, delta)
-
-
-def test_a_saved_overlay_that_carries_the_field_loads_with_a_warning_and_inherits_only(
+def test_a_saved_overlay_with_an_unknown_behaviour_warns_and_inherits_only(
     tmp_path: Path,
 ) -> None:
     """A later release may have written the field, so the saved vault must still load."""
@@ -264,10 +241,9 @@ def test_a_saved_overlay_that_carries_the_field_loads_with_a_warning_and_inherit
     )
 
     assert [(item["code"], item["severity"]) for item in registry.findings] == [
-        ("core_only_field", "warning")
+        ("unknown_field", "warning")
     ]
     assert registry.behaviours_of("x.backs") == registry.behaviours_of("supports")
-    assert "settles" not in registry.behaviours_of("x.backs")
 
 
 # --------------------------------------------------------------------------- #

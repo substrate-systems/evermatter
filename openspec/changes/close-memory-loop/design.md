@@ -1817,12 +1817,120 @@ generation, so revalidating on each reuse would cost a whole-vault walk after
 every write, and within one process role the live publication layer already
 covers cooperative churn. After the lease is held nothing may escape promotion,
 so a moved generation, an unproved inventory, an unreadable token and a busy
-gate are all a mismatch: the inventory is dropped, a background rebuild is
-scheduled, promotion completes and the record names the cause. The standby's own
-warm-time reads before promotion remain a known residual, unchanged from before.
+gate all discard the inventory. The worker schedules a background rebuild and
+the promotion record names the cause. An equal generation proves freshness
+only when every outgoing identity producer advances it. The current handoff
+has no proof of that coverage, so an equal generation also schedules a rebuild.
+The standby's own warm-time reads before promotion remain a known residual.
 
-Activation reports warming while that inventory is cold, and schedules the
-background build itself, so activation traffic alone converges that gate. For
+After promotion, the serving worker gives one background task ownership of the
+rebuild and its retries. Both optimistic samples take the gate and every owner
+domain. The final sample also bounds publication. The task walks outside those
+locks and retains its progress when it yields to foreground work. A changed
+generation invalidates the walk. An enumeration failure at an unchanged
+generation remains a failure. At each sample the task releases all locks before
+waiting for a busy domain. The fallback streams directory names and acquires
+identities in bounded batches. At a foreground checkpoint it releases every
+identity lock. It resumes the candidate only when a new all-domain sample
+matches its recorded generation. It discards the candidate when that generation
+moved. Freeze the candidate outside coordination and take the final sample
+before publishing it. If the sliced scan loses its generation, drain the
+owners and fence new private name changes until one scan finishes. Release
+the individual domains after the drain so readers and owners of unchanged
+names keep using their domains. A replica step that already holds the writer
+boundary tries the name-change gate without waiting. The offline fallback keeps
+its coordination.
+
+After the outgoing worker exits and promotion rejects its carried inventory,
+pause the new worker's Markdown projection, bulk publication of collection views,
+and replica staging before the coalesced publishers start. End the pause when the
+worker installs a verified inventory whose initial sample followed the pause.
+A standby build from before promotion, a timed-out attempt, or a failed attempt
+leaves the pause in place. Existing queues retain the deferred projection work.
+
+Collection edit-back processes watcher hints and runs the census during the
+pause. It holds a foreign view and fences collection writes through the existing
+reconciliation path. It commits the held bytes and fence in SQLite. Its queued
+file effects wait for the pause to end. The census still checks known views
+while it defers detached-file adoption. Synchronous admission, recovery, and
+orderly release keep their coordinated publication. Identity changes invalidate
+an overlapping inventory sample. After admission, SQLite saves and reads remain
+available.
+Retry a busy sample as background work.
+
+Include every producer that changes private names in the generation proof. The
+relationship projector publishes and removes reserved files. A governance
+receipt advances the proof when it creates a directory or part under the KB.
+Register those identities before releasing their domain, even if a later flush
+fails. Withdraw the warm inventory if creation or validation can leave an
+unregistered name. The coalesced replica publisher retains dirty work while
+the initial inventory builds. The replica watch detects a changed leaf kind or
+link count before comparing content. A foreign or ambiguous replica triggers
+the existing verification and write fence. While the scan holds the gate, an
+unsafe leaf or a verified content mismatch can fence writes in SQLite. The
+verifier keeps the file at its original name for the existing owner resolution.
+It hashes outside the writer boundary and rechecks the managed root, the held
+file and its name, and the publication bookkeeping before recording divergence.
+A staging intent leaves the predecessor in place. A ready intent may account
+for either verified digest or the predecessor in its recorded aside. Verification
+does not start a new staged copy during that pause. The publisher builds one
+copy under the v2 intent after the pause. It checks the recorded workspace
+before allocating the file and advances the generation while registering its
+identity. SQLite fills the disposable file under the existing exclusive custody
+contract. It keeps rollback in memory while filling and restores standalone
+journaling before it validates through the same connection. The publisher
+checks the held file version through validation, hashing, and flush. After an
+interruption before the stage reaches the ready phase, verify the published
+predecessor before retiring the staging intent. The stage copies the live
+store's metadata after the intent commits, so its content carries the intent
+token with the store and instance identity. A new process reads that metadata
+from a private copy of the held stage, outside the writer boundary. It removes
+the stage only when all three match, no SQLite companion exists, and the name
+still holds the same unchanged file. It then removes the empty workspace. Keep
+any other workspace, including an older SQLite journal, a substituted leaf, or a
+stage that does not open, for inspection: it can hold the owner's bytes. The
+staging intent still retires, so the next copy uses a new workspace. The local
+service log names a kept workspace for the owner. Until the ready phase records
+the stage's digest, the copy retires its own stage when it ends, while it still
+holds the exact allocation and can take the name-change gate. When the gate is
+busy, the process keeps that allocation open, and its next staging recovery
+retires the stage under the gate. A new process never removes a stage by
+identity alone. Adopt-local applies the same content proof to an interrupted
+stage and retains any other workspace content. The ready phase keeps its
+existing content-based v2 recovery.
+The orderly drain retains
+its existing exclusion. An external sidecar keeps its domain lock and held
+placement checks. It leaves the KB generation untouched. An identity-changing
+scope requires an advancing guard. An existing all-domain exclusive owner can
+advance the generation in place. A domain-only reader cannot.
+
+A managed request checks for a cold catalogue before taking identity or
+mutation coordination. An alias-dependent request can wait within its budget
+when it holds neither boundary. A request holding either boundary gets a
+transient outcome and leaves the build to the background owner. Keep the
+separate Windows short-name verification. A managed store write enters the
+existing admission and acknowledgement path without an unconditional
+whole-catalogue wait. Keep each alias and release check on its own path.
+
+Use the store-mode drill's published load and latency targets in
+[Observability](../../../docs/observability.md). Store-backed calls that need no
+alias proof keep serving while the inventory runs. A recall that needs the
+inventory keeps its existing first-turn wait and returns warming if it runs out.
+The copied promotion keeps the release held if a recall probe returns warming
+in its observation window. Require useful recall and confirmed saves during the
+same traffic, including after an interrupted inventory attempt. Pause a second
+process between its generation bump and its publication to test both samples.
+Force two generation changes, then exercise foreground interruption while
+acquiring entries in a large directory. Check that external first creation
+keeps its placement and leaves the KB generation unchanged.
+
+Activation schedules the inventory build. During promotion, a recall request
+that already holds a store snapshot can read the working-set index without
+waiting for file identities. Each file read still checks private identities.
+If the disclosure guard cannot verify a file candidate without waiting for
+the inventory, it withholds that candidate and continues checking the stored
+evidence. The request keeps the refusal out of reusable admission decisions.
+Freshness and the final disclosure guard still govern the packet. For
 recall it reports warming only while the file watcher has announced a seed in
 progress. The first version waited for recall to be live, which only the watcher
 makes true, and the watcher is optional: the hosted runtime disables it when
