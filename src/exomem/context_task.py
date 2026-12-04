@@ -645,8 +645,25 @@ def _method_items(
 
 
 def _released_description(skill: vault_skills.Skill) -> str:
-    """A released skill's description as it is served: wiki links removed whole, whitespace collapsed to single spaces."""
-    return " ".join(egress.without_wikilinks(skill.description).split())
+    """A released skill's description as the catalogue serves it: wiki links removed whole, whitespace collapsed to
+    single spaces, and at most the Agent Skills format's length."""
+    return " ".join(egress.without_wikilinks(skill.description).split())[: vault_skills.DESCRIPTION_MAX_CHARS]
+
+
+def _seat_lead(block: dict[str, Any], item: dict[str, Any], allowance: int) -> bool:
+    """Add a lead to the block within the allowance; False when it does not fit and is left out.
+
+    A skill lead whose description the room cannot hold stays, named as a skill without it: the agent can still read
+    the page, and the name is what a lead carried before it carried a description.
+    """
+    block["candidates"].append(item)
+    if packet_chars(block) > allowance and item.pop("description", None) is not None:
+        _add_missing(block, "budget")
+    if packet_chars(block) <= allowance:
+        return True
+    block["candidates"].pop()
+    _add_missing(block, "budget")
+    return False
 
 
 def _skill_description(source: SourceProjection) -> str:
@@ -735,6 +752,8 @@ def _selected_method(
                 # The follow text rides with the body it governs, so it is served with the contract and cut with it.
                 try:
                     item["skill"] = skill_block.live(root, carrier["path"], str(source.public.get("body") or ""), caller=caller)
+                    # The files are listed as a read of the page lists them, so the agent can open what the body names.
+                    item["skill"].update(skill_block.files_fields(root, carrier["path"]))
                 except TaskDeadline:
                     raise
                 except Exception:  # noqa: BLE001 - a block that cannot be built costs the block, never the method it rides with
@@ -1020,11 +1039,7 @@ def compile_context(
             if item["source_ref"] in selected_paths:
                 pass
             elif item["ref"] not in covered and item["source_ref"] not in covered:
-                block["candidates"].append(item)
-                if packet_chars(block) > allowance:
-                    block["candidates"].pop()
-                    _add_missing(block, "budget")
-                elif links and _reasoned(block, links[0], reach):
+                if _seat_lead(block, item, allowance) and links and _reasoned(block, links[0], reach):
                     item["links"] = links[:1]
                     if packet_chars(block) > allowance:
                         item.pop("links")
@@ -1052,12 +1067,8 @@ def compile_context(
                     block["methods"]["items"].pop()
                     _add_missing(block, "budget")
         for item, links, named in linked:
-            if named:
-                block["candidates"].append(item)
-                if packet_chars(block) > allowance:
-                    block["candidates"].pop()
-                    _add_missing(block, "budget")
-                    continue
+            if named and not _seat_lead(block, item, allowance):
+                continue
             if not links:
                 continue
             served = item.get("links")

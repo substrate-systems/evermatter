@@ -103,7 +103,10 @@ def test_a_vault_compiled_type_takes_compiled_behaviour_until_restored(
         assert lexstore.catalog_semantic_identity(vault) != catalogue
         # Bootstrap lists no note-type keys, but it still announces a new one.
         announced = commands.op_bootstrap(vault, section="vocabulary")["vocabulary"]
-        assert announced["note-types"] == {"new": ["meeting-note"]}
+        assert announced["note-types"] == {
+            "new": ["meeting-note"],
+            "new_descriptions": {"meeting-note": MEETING_TYPE["description"]},
+        }
 
         assert _type_factor(vault) == pytest.approx(1.15)
         assert "missing_semantic_unit" in _gate_codes(vault)

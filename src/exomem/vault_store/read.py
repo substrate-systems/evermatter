@@ -136,6 +136,9 @@ class StoreSnapshot:
         prefetched = self.memo.get("pages", {})
         if rel in prefetched:
             return prefetched[rel]
+        metadata = self.memo.get("page_metadata", {})
+        if rel in metadata and metadata[rel] is None:
+            return None  # The same immutable snapshot has already proved absence.
         batch = self.memo.get("page_batch")
         if batch is not None and rel in batch.chunk_for:
             meta = batch.metadata.get(rel)
@@ -367,16 +370,31 @@ class StoreSnapshot:
         """The SHA-256 of each page in ``rels`` that the store holds, read from the metadata index."""
         return dict(self._each(rels, "path, sha256", source=self._trusted("store_pages_meta")))
 
-    def prefetch_pages(self, rels: Iterable[str]) -> None:
+    def prefetch_pages(self, rels: Iterable[str], *, max_bytes_each: int | None = None) -> None:
         """Hold a bounded caller-selected batch for repeated parent and target reads in this snapshot."""
+        if "corpus_sources" in self.memo:
+            return  # The complete corpus already supplies the bodies, metadata and misses.
         pages = self.memo.setdefault("pages", {})
         wanted = {rel for rel in rels if rel not in pages}
-        loaded = {
-            row[0]: StoredPage(row[-1], PageMeta(*row[:-1]))
-            for row in self._each(wanted, f"{_META_COLUMNS}, body")
-        }
-        pages.update(dict.fromkeys(wanted))
-        pages.update(loaded)
+        if max_bytes_each is None:
+            loaded = {
+                row[0]: StoredPage(row[-1], PageMeta(*row[:-1]))
+                for row in self._each(wanted, f"{_META_COLUMNS}, body")
+            }
+            pages.update(dict.fromkeys(wanted))
+            pages.update(loaded)
+            return
+        metadata = self.memo.setdefault("page_metadata", {})
+        # The cap is an internal integer, and SQLite can skip oversized BLOBs without copying them.
+        body = f"CASE WHEN size <= {max(0, int(max_bytes_each))} THEN body END"
+        found = set()
+        for row in self._each(wanted, f"{_META_COLUMNS}, {body}"):
+            meta = PageMeta(*row[:-1])
+            found.add(meta.path)
+            metadata[meta.path] = meta
+            if row[-1] is not None:
+                pages[meta.path] = StoredPage(row[-1], meta)
+        pages.update(dict.fromkeys(wanted - found))
 
     def bodies(self, rels: Iterable[str]) -> dict[str, bytes]:
         """The exact bytes of each page in ``rels`` that the store holds, read in a few queries."""
@@ -1360,14 +1378,14 @@ def from_store(vault_root: Path, rel: str, store_read: Callable[[], T]) -> T | N
     return store_read() if serves(root, rel) else None
 
 
-def prefetch_pages(vault_root: Path, rels: Iterable[str]) -> None:
+def prefetch_pages(vault_root: Path, rels: Iterable[str], *, max_bytes_each: int | None = None) -> None:
     """Batch a request's upcoming page reads; unowned paths keep their file-mode readers."""
     root = _as_path(vault_root)
     if mode.store_mode_for_reads(root):
         wanted = list(rels)
         pages = owned_as_pages(root, wanted)
         with snapshot(root) as view:
-            view.prefetch_pages(rel for rel in wanted if pages[rel])
+            view.prefetch_pages((rel for rel in wanted if pages[rel]), max_bytes_each=max_bytes_each)
 
 
 def owned_page(vault_root: Path, rel: str, *, max_bytes: int | None = None) -> StoredPage | None:

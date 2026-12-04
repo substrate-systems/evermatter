@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 from hook_requests import answer_requests
 
-from exomem import server
+from exomem import read_next_action, server
 from exomem._hooks import exomem_retrieve_nudge as hook
 
 SESSION = "native-session"
@@ -157,6 +157,14 @@ def test_the_catalogue_arrives_with_the_service_pointer_and_a_held_catalogue_rep
     assert "exomem-review" in first and say in first
     assert first.index("exomem-review") < first.index(say)
     assert say not in second
+
+
+def test_the_hook_drops_no_pointer_the_service_may_write():
+    """A standalone hook cannot import the service, so the pointer bound is generated into it and pinned here.
+
+    A hook bound below the service's would silently drop every pointer the service writes near its own bound.
+    """
+    assert hook._NEXT_ACTION_MAX_CHARS == read_next_action.MAX_CHARS
 
 
 def test_an_upkeep_item_the_service_attached_is_shown_not_lost(

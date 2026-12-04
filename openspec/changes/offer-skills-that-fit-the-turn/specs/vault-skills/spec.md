@@ -2,7 +2,7 @@
 
 ### Requirement: Skills are served through the MCP skills extension
 
-To callers with an unrestricted view, the server SHALL declare the MCP skills extension and list each visible, live skill, 100 per page, with its `skill://<name>/SKILL.md` URI, frontmatter and folder-file manifest, each digest over the bytes served.
+To callers from whom egress can withhold nothing, the server SHALL declare the MCP skills extension and list each visible, live skill, 100 per page, with its `skill://<name>/SKILL.md` URI, frontmatter and folder-file manifest, each digest over the bytes served.
 The served `SKILL.md` SHALL be the page followed by a delimited trailer that renders its `skill` block. A restricted caller SHALL get an empty list; an unlisted skill or file SHALL read as not found.
 
 #### Scenario: A client lists an Evermatter skill
@@ -10,7 +10,7 @@ The served `SKILL.md` SHALL be the page followed by a delimited trailer that ren
 - **THEN** the list holds `skill://plan-a-trip/SKILL.md` with the skill's frontmatter and its folder files
 
 #### Scenario: A restricted caller keeps the catalogue route
-- **WHEN** a caller whose view egress restricts sends `skills/list`
+- **WHEN** a caller from whom egress could withhold a page sends `skills/list`
 - **THEN** the list is empty, and `skills/get` and `resources/read` for any skill fail as not found
 
 #### Scenario: A served skill carries its follow text and linked skills
@@ -28,6 +28,7 @@ The served `SKILL.md` SHALL be the page followed by a delimited trailer that ren
 ### Requirement: A skill name outside the Agent Skills format is an owner finding
 
 Inspection SHALL report a visible skill whose `name` is outside the Agent Skills name format as an owner finding that says clients cannot list it.
+It SHALL also report, each as an owner finding, a skill whose description is longer than the format's 1,024 characters and a skill whose folder passes the skills extension's limits of 512 files and 16 MiB.
 
 #### Scenario: A badly named skill is reported
 
@@ -47,6 +48,12 @@ When the hook's native-activation render includes catalogue items, it SHALL also
 
 The `skill` block SHALL carry `files`: the files in the skill's folder other than `SKILL.md`, each by its path relative to the folder with the ref that the read tool opens.
 It SHALL list at most 50 in path order and give the count left out. A file that egress withholds SHALL NOT appear or be counted.
+A file in a folder below that holds its own `SKILL.md` SHALL NOT appear. A file that is no UTF-8 text SHALL be marked `binary` and carry no ref.
+
+#### Scenario: An image in a skill's folder is marked binary
+
+- **WHEN** an agent reads a skill whose folder holds `assets/map.png`
+- **THEN** the `skill` block's `files` names `assets/map.png` as `binary`, with no ref
 
 #### Scenario: A skill's reference file is listed
 
@@ -122,6 +129,10 @@ A skill page SHALL be a method item only when the method judgment selects it or 
 #### Scenario: A later turn marks the lead as a skill
 - **WHEN** the catalogue arrived on an earlier turn and a later turn leads to a skill page
 - **THEN** the candidate carries `kind: "skill"`, the skill's `name` and its `description`, and the hook's working-set render shows the marker and the description
+
+#### Scenario: A lead whose description does not fit keeps its name
+- **WHEN** discovery leads to a skill page and the turn-context allowance cannot hold its description
+- **THEN** the candidate keeps `kind: "skill"` and its `name` without the description, and `task_context.missing` reports the budget
 
 #### Scenario: A selected skill carries its trigger text
 - **WHEN** the judgment selects a skill page

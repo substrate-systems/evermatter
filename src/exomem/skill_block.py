@@ -83,18 +83,25 @@ def for_page(
     if off:
         return {"switched_off": SWITCHED_OFF, "skills": []}
     block = live(root, path, body, purpose=purpose, basis=basis)
-    block.update(files_fields(skill_files.list_files(root, path)))
+    block.update(files_fields(root, path))
     return block
 
 
-def files_fields(listed: skill_files.FolderFiles) -> dict[str, Any]:
-    """The block's file fields: the listed files, the count left out, and whether that count is exact.
+def files_fields(root: Path, path: str) -> dict[str, Any]:
+    """The block's file fields for the skill page at `path`: the files the caller may read (`skill_files.list_files`),
+    the count left out, and whether that count is exact.
 
-    A field the folder gives no cause for is left out, so a skill with no extra file reads as it did before.
+    A field the folder gives no cause for is left out, so a skill with no extra file reads as it did before. A file
+    that is no text carries `binary` in place of a `ref`, because `read_page` cannot open it.
     """
+    listed = skill_files.list_files(root, path)
     fields: dict[str, Any] = {}
     if listed.files:
-        fields["files"] = [{"path": file.path, "ref": file.ref, "size": file.size} for file in listed.files]
+        fields["files"] = [
+            {"path": file.path, "ref": file.ref, "size": file.size} if skill_files.is_text(root, file)
+            else {"path": file.path, "binary": True, "size": file.size}
+            for file in listed.files
+        ]
     if listed.omitted:
         fields["files_omitted"] = listed.omitted
         if not listed.exact:

@@ -137,7 +137,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Iterable, Mapping, MutableMapping
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -255,6 +255,7 @@ _COMPAT_NEXT_ACTION = {'ambiguous': 'These candidates need a choice. Call `recal
               'its scope and exclusions before applying it within existing authority.',
  'task_refresh': 'Recall ran out of time before it finished its context. Call `recall_context` '
                  'again with the same turn and `trigger` set to `task_refresh`.'}
+_NEXT_ACTION_MAX_CHARS = 240
 KIND_SKILL = 'skill'
 
 
@@ -3168,6 +3169,60 @@ def _format_domain_profiles_block(block: object) -> str:
     return "\n".join([_PROFILES_HEADER, *body]) if body else ""
 
 
+# BEGIN GENERATED DOMAIN REGISTER DISPLAY
+_REGISTERS_MAX_CHARS = 8000
+_REGISTERS_HEADER = "- registers: the vocabulary keys tied to this turn's domains; prefer them when you write about these domains."
+_REGISTERS_STALE_NOTICE = ' Previously served keys in omitted registers may be stale. Inspect them before reuse.'
+
+
+def register_line(label: str, keys: Iterable[object], omitted: object) -> str:
+    """Render a register on one line, grouping its keys by registry."""
+    groups: dict[str, list[str]] = {}
+    for item in keys:
+        if isinstance(item, Mapping) and item.get("registry") and item.get("key"):
+            groups.setdefault(str(item["registry"]), []).append(str(item["key"]))
+    body = "; ".join(f"{name}: {', '.join(found)}" for name, found in groups.items()) or "empty"
+    more = f" (+{omitted} more)" if type(omitted) is int and omitted > 0 else ""
+    return " ".join(f"- register {label}: {body}{more}".split())
+# END GENERATED DOMAIN REGISTER DISPLAY
+
+
+def _format_domain_registers_block(block: object) -> str:
+    """The registers the service sends this turn, one whole line each under one framing line, then those it left out.
+
+    The hook renders new registers and empty replacements. It names omitted registers with their inspect route.
+    The block has its own bound beside the working set's.
+    """
+    if not isinstance(block, dict) or block.get("state") != "ready":
+        return ""
+    lines, left_out, stale = [], [], []
+    for entry in block.get("registers") or ():
+        if not isinstance(entry, dict) or entry.get("state") != "ready" or not isinstance(entry.get("keys"), list):
+            continue
+        if entry["keys"] or entry.get("cleared") is True:
+            label = str(entry.get("label") or entry.get("domain") or "")
+            lines.append(register_line(label, entry["keys"], entry.get("keys_omitted")))
+    omitted = block.get("omitted")
+    for entry in omitted if isinstance(omitted, list) else ():
+        if isinstance(entry, dict) and entry.get("domain"):
+            label = str(entry.get("label") or entry["domain"])
+            args = json.dumps({"subject": "vocabulary-topics", "context": {"domain": entry["domain"]}})
+            if entry.get("stale") is True:
+                stale.append(_packet_line(f"register {entry['domain']}", "earlier keys are stale", ""))
+            route = f'not shown. Read it with inspect_memory(operation="schema.inspect", arguments={args})'
+            left_out.append(_packet_line(f"register {label}", route, ""))
+    # The service counts ready lines against this same cap. Optional notices cannot cut a
+    # ready line that the continuity token will treat as delivered.
+    header = _REGISTERS_HEADER
+    capacity = _REGISTERS_MAX_CHARS - len(header)
+    if stale:
+        capacity -= len(_REGISTERS_STALE_NOTICE)
+    body = _whole_lines([*lines, *stale, *left_out], capacity)
+    if stale and len(body) < len(lines) + len(stale):
+        header += _REGISTERS_STALE_NOTICE
+    return "\n".join([header, *body]) if body or stale else ""
+
+
 #: The service already bounds the block's lines and its refs to the vault's `budgets.positions_max_chars`; this is the
 #: most a vault may set (`activation_conventions.BUDGET_BOUNDS`, pinned by a test as `_SKILLS_MAX_CHARS` is), so the
 #: hook never cuts a well-formed block and still caps a malformed one. The framing line and the count ride beside it.
@@ -3258,7 +3313,7 @@ def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, l
     action = str((packet.get("next_action") or {}).get("say") or "")
     if not action and (packet.get("turn_slice") or {}).get("state") == "empty":
         action = _COMPAT_NEXT_ACTION.get("slice_empty", "")
-    action = action if len(action) <= min(240, max_chars - len(reset) - (1 if reset else 0)) else ""
+    action = action if len(action) <= min(_NEXT_ACTION_MAX_CHARS, max_chars - len(reset) - (1 if reset else 0)) else ""
     room = max_chars - len(action) - (1 if action else 0) - len(reset) - (1 if reset else 0)
     # The service records an upkeep item delivered when it attaches it, so it claims room before the map's floor:
     # a map with no room keeps the old token and arrives on the next prompt, while a dropped item is lost.
@@ -3283,11 +3338,15 @@ def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, l
     task = _format_task_context(packet.get("task_context"), routes_cost + spare, packet.get("turn_slice"))
     skills_text = _format_skills_block(packet.get("skills"))
     profiles_text = _format_domain_profiles_block(packet.get("domain_profiles"))
+    registers_text = _format_domain_registers_block(packet.get("domain_registers"))
     positions_text = _format_positions_block(packet.get("positions"))
     # The positions lead, after the fixed protocol reset, as they lead the service's response. Replays of that response
     # on a leading yes/no question opened every first answer with the person's position when its block came first,
     # and in 1 of 8 when it came last. Do not move it back.
-    parts = (reset, positions_text, stance_text, upkeep, skills_text, profiles_text, text, task, turn, tally, current, action)
+    parts = (
+        reset, positions_text, stance_text, upkeep, skills_text, profiles_text, registers_text, text, task, turn, tally,
+        current, action,
+    )
     return "\n".join(part for part in parts if part), complete, stance_complete, shown
 
 
@@ -3311,7 +3370,7 @@ def _format_session_context(packet: dict, max_chars: int, last_generation: str, 
     agent in any form. The last decides the token: a token names the map held, and the service then answers it
     `unchanged`, so a changed map must not be acknowledged unseen. Room goes first to an upkeep item, which the
     service records delivered when it attaches it, then to the map. A map with no room keeps the old token and
-    comes back on the next prompt. The stance, the skills and the domain profiles have their own bounds, so none takes this room.
+    comes back on the next prompt. The stance, the skills and the domain profiles and registers have their own bounds, so none takes this room.
     """
     skills = packet.get("skills")
     skills_text = _format_skills_block(skills)
@@ -3319,8 +3378,8 @@ def _format_session_context(packet: dict, max_chars: int, last_generation: str, 
     # agent saw it. With no catalogue line in view it points at nothing, so it renders only beside listed items.
     listed = isinstance(skills, dict) and skills.get("state") == "ready" and bool(skills.get("items"))
     action = str((packet.get("next_action") or {}).get("say") or "") if listed and skills_text else ""
-    # The service bounds its own prose to 240 characters; a longer line is not the service's and is not rendered.
-    action = action if len(action) <= 240 else ""
+    # The service bounds its own prose to `_NEXT_ACTION_MAX_CHARS`; a longer line is not the service's and is not rendered.
+    action = action if len(action) <= _NEXT_ACTION_MAX_CHARS else ""
     room = max_chars - len(_SESSION_CONTEXT_HEADER) - len(action) - (1 if action else 0)
     upkeep = "\n".join(_bounded_lines(_upkeep_lines(packet), room, header=""))
     room -= len(upkeep) + (1 if upkeep else 0)
@@ -3330,7 +3389,8 @@ def _format_session_context(packet: dict, max_chars: int, last_generation: str, 
     held = _map_is_held(block, last_generation)
     map_text, complete = ("", True) if held else _format_map_block(block, room - 1, last_generation, turn_activated=False)
     profiles_text = _format_domain_profiles_block(packet.get("domain_profiles"))
-    body = [part for part in (stance_text, upkeep, skills_text, profiles_text, map_text, action) if part]
+    registers_text = _format_domain_registers_block(packet.get("domain_registers"))
+    body = [part for part in (stance_text, upkeep, skills_text, profiles_text, registers_text, map_text, action) if part]
     return ("\n".join([_SESSION_CONTEXT_HEADER, *body]) if body else ""), complete, stance_complete, held or bool(map_text)
 
 
@@ -3443,7 +3503,7 @@ def _format_working_set_block(packet: dict, max_chars: int, last_generation: str
             return _format_unresolved_block(packet, max_chars)
         return _bounded_block([*_recent_lines(packet), *_upkeep_lines(packet)], max_chars)
     action = str((packet.get("next_action") or {}).get("say") or "")
-    if action and len(action) <= 240:
+    if action and len(action) <= _NEXT_ACTION_MAX_CHARS:
         block = _bounded_resolved_block(packet, max_chars - len(action) - 1)
         return "\n".join(part for part in (block, action) if part)
     return _bounded_resolved_block(packet, max_chars)

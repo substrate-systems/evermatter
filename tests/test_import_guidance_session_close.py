@@ -770,6 +770,31 @@ def test_working_set_actor_reaches_only_the_pinned_vault_and_neither_mode_reache
         session_close.run_all([], model="unused", repeats=1, out=tmp_path / "out", arms=[], hook_inject="stub")
 
 
+@pytest.mark.timeout(300)
+def test_a_hook_service_run_lets_the_native_activation_hook_reach_the_arms_own_server(tmp_path: Path) -> None:
+    """Without a service the native-mode hook reaches nothing; `--hook-service` gives it the run's own server."""
+    from import_guidance.recording import Arm
+
+    arm = Arm("test", Path(__file__).resolve().parents[1])
+    probe_case = session_close.load_cases("m01", session_close.suite_dir().parent / "method-activation")[0]
+    for name in ("cwd", "hook-home", "logs", "scratch"):
+        (tmp_path / name).mkdir()
+    env = session_close.pinned_env(arm, tmp_path, probe_case)
+    session_close.seed_vault(probe_case, arm, tmp_path, env)
+    service = session_close.HookService.plan()
+    files = session_close.stage_agent_files(arm, tmp_path, env, "plugin", service)
+    # The actor joins the same server, so one process holds the vault.
+    assert json.loads(files["mcp"].read_text())["mcpServers"][checks.SERVER] == {"type": "http", "url": service.url + "/mcp"}
+    hook = session_close.agent_env(tmp_path, probe_case, "mcp", env, service)
+    assert hook["EXOMEM_REST_PORT"] == str(service.port) and hook["EXOMEM_REST_API_KEY"] == service.key
+    with session_close.serving(service, env, tmp_path / "logs" / "hook-service.log"):
+        assert session_close.hook_service_probe(arm, tmp_path, probe_case, env, "mcp", service) is None
+    # The same probe with nothing listening on the port: the hook's session call reaches no server.
+    assert session_close.hook_service_probe(arm, tmp_path, probe_case, env, "mcp", session_close.HookService.plan()) is not None
+    with pytest.raises(ValueError, match="--hook-service"):
+        session_close.run_all([], model="unused", repeats=1, out=tmp_path / "out", arms=[], client_mode="tool-only", hook_service=True)
+
+
 # --- Image turns and the evidence-custody checks --------------------------------------------------------------------
 
 LABEL = session_close.suite_dir() / "fixtures" / "label.png"

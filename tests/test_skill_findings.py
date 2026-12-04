@@ -14,7 +14,7 @@ from test_skill_block import CHECK, MEETING, _skill_page
 from test_skills_context import KB, _activate, _names, _refresh, skills_vault
 
 from exomem import audit as audit_module
-from exomem import create_file, set_frontmatter_field, skill_findings, vault_skills
+from exomem import create_file, set_frontmatter_field, skill_files, skill_findings, vault_skills
 from exomem.governance import principal
 
 BAD = f"{KB}/Skills/bad/SKILL.md"
@@ -82,6 +82,31 @@ def test_a_skill_named_outside_the_agent_skills_format_is_reported_and_the_catal
 
     assert (found.path, found.meta["name"]) == (CHECK, "Plan A Trip")
     assert "Plan A Trip" in _names(_activate(skills_vault)["skills"])
+
+
+def test_a_description_past_the_format_length_is_reported_and_one_at_the_length_is_not(skills_vault):
+    """Recall cuts the description at the format's length, so the words that say when the skill fits can be lost."""
+    _write(skills_vault, CHECK, "---\nname: check-earlier-notes\ndescription: " + "x" * 1025 + "\n---\n\n# Check\n")
+    _write(skills_vault, MEETING, "---\nname: meeting\ndescription: " + "y" * 1024 + "\n---\n\n# Meeting\n")
+    _refresh(skills_vault)
+
+    (found,) = _of(skills_vault, skill_findings.LONG_DESCRIPTION)
+
+    assert (found.path, found.meta["chars"]) == (CHECK, 1025)
+
+
+def test_a_skill_folder_past_the_extension_limits_is_reported(skills_vault, monkeypatch):
+    """The extension leaves such a skill out of the client's list, so the owner learns why it is missing there."""
+    monkeypatch.setattr(skill_files, "SERVED_MAX_FILES", 3)
+    _skill_page(skills_vault, CHECK, "check-earlier-notes")
+    _skill_page(skills_vault, MEETING, "meeting")
+    for number in range(3):
+        _write(skills_vault, f"{KB}/Skills/check-earlier-notes/references/extra-{number}.md", "# Extra\n")
+    _refresh(skills_vault)
+
+    (found,) = _of(skills_vault, skill_findings.LARGE_FOLDER)
+
+    assert found.path == CHECK
 
 
 @pytest.mark.parametrize("name", ["a", "plan-a-trip", "v2-plan", "x" * 64])

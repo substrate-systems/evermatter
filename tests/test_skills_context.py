@@ -187,17 +187,30 @@ def test_a_skill_lead_after_the_catalogue_turn_carries_the_description_the_catal
     assert 'task lead: skill "zeta" (described as "Tune an engine. Use when tuning the engine."):' in rendered
 
 
-def test_a_skill_lead_is_charged_for_its_description_against_the_turn_allowance(skills_vault):
-    """A description the allowance cannot hold must drop the lead, not overrun the caller's `max_chars`."""
-    _skill(skills_vault, ZETA, "zeta", "Use when tuning the zeta engine. " + "Never otherwise. " * 60, "Steps for the zeta engine tuning.\n")
+def test_a_skill_lead_whose_description_the_allowance_cannot_hold_stays_named_as_a_skill(skills_vault):
+    """The description must not overrun the caller's `max_chars`, and dropping it must not drop the lead with it."""
+    _skill(skills_vault, ZETA, "zeta", "Use when tuning the zeta engine. " + "Never otherwise. " * 50, "Steps for the zeta engine tuning.\n")
     _refresh(skills_vault)
 
-    packet = _activate(skills_vault, turn=NO_SKILL_NAMED, max_chars=600)
+    packet = _activate(skills_vault, turn=NO_SKILL_NAMED, max_chars=1200)
 
     task = packet["task_context"]
-    assert ZETA not in [item["source_ref"] for item in task["candidates"]]
+    (lead,) = [item for item in task["candidates"] if item["source_ref"] == ZETA]
+    assert (lead["kind"], lead["name"]) == ("skill", "zeta") and "description" not in lead
     assert {"role": "task_context", "reason": "budget"} in task["missing"]
-    assert packet["budget"]["used_chars"] <= 600
+    assert packet["budget"]["used_chars"] <= 1200
+
+
+def test_a_skill_lead_carries_no_more_of_a_long_description_than_the_catalogue_does(skills_vault):
+    _skill(skills_vault, ZETA, "zeta", "Use when tuning the zeta engine. " + "Never otherwise. " * 70, "Steps for the zeta engine tuning.\n")
+    _refresh(skills_vault)
+
+    packet = _activate(skills_vault, turn=NO_SKILL_NAMED, max_chars=8000)
+
+    (lead,) = [item for item in packet["task_context"]["candidates"] if item["source_ref"] == ZETA]
+    (listed,) = [item for item in packet["skills"]["items"] if item["name"] == "zeta"]
+    assert len(lead["description"]) == vault_skills.DESCRIPTION_MAX_CHARS
+    assert lead["description"] == listed["summary"]
 
 
 def test_native_skills_leave_the_catalogue_but_a_task_still_leads_to_them(skills_vault):

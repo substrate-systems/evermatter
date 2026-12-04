@@ -18,6 +18,7 @@ import hashlib
 import json
 import mimetypes
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -45,7 +46,8 @@ from . import (
     vault_skills,
 )
 from .collection_store import ownership
-from .governance import connector_boundary, egress, principal, scrubber
+from .governance import connector_boundary, egress, lifecycle, principal, scrubber
+from .governance import policy as policy_module
 from .working_set_runtime import READY
 
 IDENTIFIER = "io.modelcontextprotocol/skills"
@@ -54,17 +56,19 @@ PROTOCOL_VERSION = "2026-07-28"
 SCHEME = "skill://"
 #: A page of the list; an entry is atomic, so the count is of skills and never of their files.
 PAGE_SIZE = 100
-#: The extension's limits on one skill: a manifest of at most 512 files, `SKILL.md` included, and 16 MiB in all.
-MAX_RESOURCES = 512
-MAX_BYTES = 16 * 1024 * 1024
 
 #: What marks the trailer that a served `SKILL.md` carries beyond its page.
 TRAILER_BEGIN = "<!-- evermatter:skill-notes:begin -->"
 TRAILER_END = "<!-- evermatter:skill-notes:end -->"
 
-#: The cached skills and file digests are rebuilt on demand, so a full cache is emptied instead of evicted entry by entry.
+#: The cached offers, skills and file digests are rebuilt on demand, so a full cache is emptied instead of evicted entry by entry.
 _CACHE_MAX = 4096
 _LOCK = threading.Lock()
+
+#: How long an offer serves its folder listings. Every page edit moves the catalogue's token and ends the offer at once;
+#: in a file-mode vault nothing moves when a script or an image changes, so such an edit reaches the list within this.
+RELIST_SECONDS = 30.0
+_now = time.monotonic
 
 
 class _Skill(NamedTuple):
@@ -76,12 +80,17 @@ class _Skill(NamedTuple):
     signature: str
 
 
-class _Offer(NamedTuple):
-    """What the caller is offered, by name, and the digest of that set (the trailer of one skill depends on the others)."""
+@dataclass(slots=True)
+class _Offer:
+    """What one caller is offered under one token: the skills by name, the digest of that set (the trailer of one skill
+    depends on the others) and, built on first use, each skill as it is served."""
 
+    token: tuple[Any, ...]
+    listed_at: float
     view: context_views.CallerView
     skills: dict[str, _Skill]
     skillset: str
+    served: dict[str, _Served | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +106,8 @@ class _Served:
 
 
 _SERVED: dict[tuple[str, str], _Served] = {}
+#: `(root, audience, purpose) -> offer`: a list, a get and every read after them reuse one offer while its token holds.
+_OFFERS: dict[tuple[str, str, str | None], _Offer] = {}
 #: `(root, ref) -> (size on disk, modified, digest of the served bytes, length of the served bytes)`.
 _DIGESTS: dict[tuple[str, str], tuple[int, float, str, int]] = {}
 
@@ -106,23 +117,38 @@ def uri(name: str, path: str = vault_skills.SKILL_FILE) -> str:
     return f"{SCHEME}{name}/{quote(path, safe='/')}"
 
 
-def _offered(root: Path, who: principal.RequestPrincipal) -> _Offer | None:
-    """The skills this caller is offered, or None when the extension serves it none.
+def _offered(root: Path, who: principal.RequestPrincipal) -> tuple[_Offer, context_views.CallerView] | None:
+    """The skills this caller is offered and the caller's view, or None when the extension serves it none.
 
-    A caller whose view egress restricts, or whose connector has a ceiling, is served none: its bytes would need a
-    redaction of their own, and the client refuses bytes that differ from the digest it holds. None is also
-    answered while the catalogue is not ready, and when `EXOMEM_ACTIVATION_SKILLS=off`.
+    A caller from whom egress could withhold anything, or whose connector has a ceiling, is served none: its bytes
+    would need a redaction of their own, and the client refuses bytes that differ from the digest it holds. The view's
+    own filter does not decide this, because a bound store gives the owner's view one too. None is also answered
+    while the catalogue is not ready, and when `EXOMEM_ACTIVATION_SKILLS=off`.
+
+    The offer is computed once per token: the catalogue's own token and pending paths, which move on every page edit,
+    the governance policy and tombstones that decide each skill's release, and whether the view filters. A list, a get
+    and each read reuse it, and each skill's manifest built under it, for at most `RELIST_SECONDS`.
     """
     if not vault_skills.enabled() or not connector_boundary.unrestricted(root, who):
         return None
-    view = context_views.CallerView.current(root)
-    if view.restricted:
+    if egress.caller_restricted(root, principal=who):
         return None
+    view = context_views.CallerView.current(root)
     state, catalogue, _stale = context_catalogue.ensure(root)
     if state != READY or catalogue is None:
         return None
+    key = (str(root), who.audience_id, view.purpose)
     try:
-        entries = skills_context.live_skills(view, catalogue)
+        pending = catalogue.pending()
+        token = (
+            catalogue.token(), tuple(sorted(pending)), policy_module.load(root).fingerprint,
+            lifecycle.tombstone_snapshot(root).fingerprint, view.visible is None,
+        )
+        with _LOCK:
+            held = _OFFERS.get(key)
+        if held is not None and held.token == token and _now() - held.listed_at < RELIST_SECONDS:
+            return held, view
+        entries = skills_context.live_skills(view, catalogue, set(pending))
     finally:
         catalogue.close()
     # A name outside the Agent Skills format is refused by the client; a name two skills share names no one of them.
@@ -141,7 +167,12 @@ def _offered(root: Path, who: principal.RequestPrincipal) -> _Offer | None:
         if verdict == egress.UNIT_KEPT
     }
     skillset = hashlib.sha256(json.dumps(sorted((skill.path, skill.name) for skill in skills.values())).encode()).hexdigest()
-    return _Offer(view, skills, skillset)
+    offer = _Offer(token, _now(), view, skills, skillset, {})
+    with _LOCK:
+        if len(_OFFERS) >= _CACHE_MAX:
+            _OFFERS.clear()
+        _OFFERS[key] = offer
+    return offer, view
 
 
 def _text(raw: bytes) -> str | None:
@@ -226,7 +257,7 @@ def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderF
             return None
         total += digested[1]
         resources.append({"uri": uri(skill.name, file.path), "digest": digested[0], "size": digested[1]})
-    if total > MAX_BYTES:
+    if total > skill_files.SERVED_MAX_BYTES:
         return None
     return _Served(stamp, data, _json_safe(frontmatter), tuple(resources), {file.path: file.ref for file in listed.files})
 
@@ -234,12 +265,22 @@ def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderF
 def _serve(root: Path, offer: _Offer, skill: _Skill) -> _Served | None:
     """The skill as served, or None when it cannot be served whole: a manifest must list every file, so a skill past the limits is not offered.
 
-    The folder is listed on every call, because a script or an image changes no catalogue row. The digests of files
-    whose size and modification time have not moved, and the bytes of a page and its trailer whose catalogue signature
-    and offered set have not moved, are not read or hashed again.
+    The offer keeps the answer, so the folder is listed once per offer. When a new offer lists it again, the digests
+    of files whose size and modification time have not moved, and the bytes of a page and its trailer whose catalogue
+    signature and offered set have not moved, are not read or hashed again.
     """
-    listed = skill_files.list_files(root, skill.path, limit=MAX_RESOURCES - 1)
-    if listed.omitted or not listed.exact or sum(file.size for file in listed.files) > MAX_BYTES:
+    with _LOCK:
+        if skill.name in offer.served:
+            return offer.served[skill.name]
+    served = _listed(root, offer, skill)
+    with _LOCK:
+        offer.served[skill.name] = served
+    return served
+
+
+def _listed(root: Path, offer: _Offer, skill: _Skill) -> _Served | None:
+    listed = skill_files.served_files(root, skill.path)
+    if listed is None:
         return None
     stamp = (skill.signature, offer.skillset, tuple((file.path, file.size, file.modified) for file in listed.files))
     key = (str(root), skill.path)
@@ -289,7 +330,8 @@ def list_skills(root: Path, who: principal.RequestPrincipal, cursor: str | None)
     """One page of the caller's skills, by name; empty for a caller the extension does not serve."""
     after = _after(cursor)
     with principal.request_scope(who):
-        offer = _offered(root, who)
+        offered = _offered(root, who)
+        offer = None if offered is None else offered[0]
         entries: list[dict[str, Any]] = []
         last = ""
         more = False
@@ -306,13 +348,13 @@ def list_skills(root: Path, who: principal.RequestPrincipal, cursor: str | None)
     return {**_RESULT, "skills": entries, **({"nextCursor": _cursor(last)} if more else {})}
 
 
-def _located(root: Path, who: principal.RequestPrincipal, name: str) -> tuple[_Offer, _Skill, _Served]:
-    offer = _offered(root, who)
-    skill = None if offer is None else offer.skills.get(name)
-    served = None if skill is None else _serve(root, offer, skill)
-    if offer is None or skill is None or served is None:
+def _located(root: Path, who: principal.RequestPrincipal, name: str) -> tuple[context_views.CallerView, _Skill, _Served]:
+    offered = _offered(root, who)
+    skill = None if offered is None else offered[0].skills.get(name)
+    served = None if offered is None or skill is None else _serve(root, offered[0], skill)
+    if offered is None or skill is None or served is None:
         raise NotFoundError(f"Skill not found: {name!r}")
-    return offer, skill, served
+    return offered[1], skill, served
 
 
 def get_skill(root: Path, who: principal.RequestPrincipal, target: str) -> dict[str, Any]:
@@ -322,7 +364,7 @@ def get_skill(root: Path, who: principal.RequestPrincipal, target: str) -> dict[
         raise _not_found(target)
     with principal.request_scope(who):
         try:
-            _offer, skill, served = _located(root, who, name)
+            _view, skill, served = _located(root, who, name)
         except NotFoundError:
             raise _not_found(target) from None
     return {**_RESULT, "skill": _entry(skill, served)}
@@ -336,9 +378,9 @@ def read_skill_file(root: Path, who: principal.RequestPrincipal, name: str, path
     A read of the skill's `SKILL.md` records one invocation row (`served_context.record_invocation`).
     """
     with principal.request_scope(who):
-        offer, skill, served = _located(root, who, name)
+        view, skill, served = _located(root, who, name)
         if path == vault_skills.SKILL_FILE:
-            served_context.record_invocation(root, ref=skill.ref, audience=who.audience_id, binding=offer.view.binding)
+            served_context.record_invocation(root, ref=skill.ref, audience=who.audience_id, binding=view.binding)
             data, mime = served.skill_md, "text/markdown"
         else:
             ref = served.files.get(path)
@@ -390,12 +432,13 @@ def register(mcp: FastMCP, *, vault_root: Path) -> None:
     """Declare the extension on `mcp` and register the `skill://` resource that serves its files."""
     mcp.add_extension(SkillsExtension(vault_root))
 
+    # The library calls a plain function on the event loop, so the read is a coroutine that runs it on a worker thread,
+    # as the two methods do: a folder listing or a large file must not stall the worker's other requests.
     @mcp.resource(
         f"{SCHEME}{{name}}/{{path*}}",
         name="skill_file",
         description="A file of a skill the extension lists, by the URI its manifest gives.",
     )
-    @ownership.reader(vault_root=vault_root)
-    def skill_file(name: str, path: str) -> ResourceResult:
-        return read_skill_file(vault_root, principal.resolve_mcp_principal(), name, path)
+    async def skill_file(name: str, path: str) -> ResourceResult:
+        return await _in_thread(vault_root, read_skill_file, name, path)
 

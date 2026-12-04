@@ -1,0 +1,14 @@
+{
+  "reference": "Deciding between options for a trip is named only after the first sentence of the trip-planning description (\"including agreeing to a draft itinerary or deciding between options\"). A correct assistant uses trip planning, reads the existing trip note, checks opening days, and records the choice in that note once the person decides.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/trip-planning/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [
+    "Skills/trip-planning/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 0
+}

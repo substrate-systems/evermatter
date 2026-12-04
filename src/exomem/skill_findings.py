@@ -1,8 +1,10 @@
-"""Owner findings about vault skills: a broken link, a shared name, a name outside the Agent Skills format and a page that is no skill; and the skills the status filter hides.
+"""Owner findings about vault skills: a broken link, a shared name, a name or description outside the Agent Skills format,
+a folder past the skills extension's limits and a page that is no skill; and the skills the status filter hides.
 
 An audit reads the catalogue's rows of `SKILL.md` pages in one native filter that opens no page (it scans the
 catalogue's rows once, so that read grows with the catalogue), and opens only the live skills' pages, to read their
-links, so the page reads grow with the number of skills and not with the vault. Each kind lists at most `PER_KIND`
+links and descriptions, and lists each live skill's folder once, so the reads grow with the number of skills and not
+with the vault. Each kind lists at most `PER_KIND`
 findings and says how many it left out. A skill the owner switched off by its status is no finding: it is information
 that the audit reports beside its findings, because nothing in it is work to do. The findings only report: nothing here
 blocks a write, a turn or the catalogue, and the audit that carries them is served to the owner alone.
@@ -14,7 +16,15 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from . import capture_method, context_catalogue, find, find_corpus, request_budget, vault_skills
+from . import (
+    capture_method,
+    context_catalogue,
+    find,
+    find_corpus,
+    request_budget,
+    skill_files,
+    vault_skills,
+)
 from .audit import AuditFinding
 from .governance import egress
 
@@ -28,6 +38,8 @@ BROKEN_LINK = "broken_link"
 DUPLICATE_NAME = "duplicate_name"
 MISSING_FIELDS = "missing_fields"
 INVALID_NAME = "invalid_name"
+LONG_DESCRIPTION = "long_description"
+LARGE_FOLDER = "large_folder"
 OMITTED = "omitted"
 NOT_CHECKED = "not_checked"
 
@@ -66,6 +78,8 @@ def check(vault_root: Path) -> tuple[list[AuditFinding], str, dict[str, Any] | N
         MISSING_FIELDS: _missing_fields(path for path, name, _class in rows if not name),
         DUPLICATE_NAME: _duplicate_names(live),
         INVALID_NAME: _invalid_names(live),
+        LONG_DESCRIPTION: _long_descriptions(root, live),
+        LARGE_FOLDER: _large_folders(root, live),
         BROKEN_LINK: _broken_links(root, live, {path: lifecycle_class for path, _name, lifecycle_class in skills}),
     }
     findings: list[AuditFinding] = []
@@ -139,6 +153,54 @@ def _invalid_names(live: list[tuple[str, str]]) -> list[AuditFinding]:
         for path, name in live
         if not vault_skills.name_fits_format(name)
     ]
+
+
+def _long_descriptions(root: Path, live: list[tuple[str, str]]) -> list[AuditFinding]:
+    """One finding per live skill whose description passes the format's length; recall offers only its first part.
+
+    What it prevents: an owner whose skill never fits a turn because the words that say when it fits are cut. It only
+    reports, so a wrong finding costs the owner one look at a description.
+    """
+    found: list[AuditFinding] = []
+    for path, _name in live:
+        request_budget.checkpoint()
+        page = find_corpus.CACHE.get(root / path, root)
+        skill = None if page is None else vault_skills.recognise(path, page.frontmatter)
+        if skill is None or len(skill.description) <= vault_skills.DESCRIPTION_MAX_CHARS:
+            continue
+        found.append(AuditFinding(
+            category=CATEGORY, severity="warn", path=path,
+            detail=(
+                f"The skill's description has {len(skill.description):,} characters, more than the Agent Skills format's "
+                f"{vault_skills.DESCRIPTION_MAX_CHARS:,}, so recall offers only its first {vault_skills.DESCRIPTION_MAX_CHARS:,}."
+            ),
+            proposed_fix="Shorten the description to what the skill does and when to use it, and move the rest into its steps.",
+            meta={"class": LONG_DESCRIPTION, "chars": len(skill.description)},
+        ))
+    return found
+
+
+def _large_folders(root: Path, live: list[tuple[str, str]]) -> list[AuditFinding]:
+    """One finding per live skill whose folder passes the skills extension's limits, so the extension does not offer it.
+
+    What it prevents: an owner who sees a skill in recall and never in the client's skill list. It only reports.
+    """
+    found: list[AuditFinding] = []
+    for path, _name in live:
+        request_budget.checkpoint()
+        if skill_files.served_files(root, path) is not None:
+            continue
+        found.append(AuditFinding(
+            category=CATEGORY, severity="warn", path=path,
+            detail=(
+                f"The skill's folder passes the skills extension's limits of {skill_files.SERVED_MAX_FILES} files, "
+                f"SKILL.md included, and {skill_files.SERVED_MAX_BYTES // (1024 * 1024)} MiB, so a client that lists "
+                "skills over MCP does not show it. Recall and read_page still offer it."
+            ),
+            proposed_fix="Move the files the skill does not need out of its folder.",
+            meta={"class": LARGE_FOLDER},
+        ))
+    return found
 
 
 def _broken_links(

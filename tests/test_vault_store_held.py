@@ -460,3 +460,29 @@ def test_after_keep_store_on_a_deleted_file_the_projector_writes_the_page_back(s
     assert (report.projected, report.held) == (1, 0)
     assert (stored / ALPHA).read_bytes() == EXOMEM
     assert held.list_held(stored) == [] and queue(stored) == []
+
+
+@pytest.mark.parametrize("choice", [held.KEEP_MINE, held.KEEP_STORE])
+def test_the_owner_resolves_a_held_edit_of_the_tie_table(stored, writer, choice):
+    """A held tie table that only the registry door may write would stay held for good."""
+    from exomem import vocabulary_topics
+
+    tie_table = vocabulary_topics.registry_path(stored).relative_to(stored).as_posix()
+    ours = b"schema_version: 1\nentries: {}\n"
+    theirs = b"schema_version: 1\nentries: {}\n# a hand edit\n"
+    base = write.commit(writer, put(tie_table, b"schema_version: 1\n")).revision
+    revision = write.commit(writer, put(tie_table, ours)).revision
+    (stored / tie_table).write_bytes(theirs)
+    with writer.handle.transaction() as tx:
+        tx.execute(
+            "INSERT INTO store_held(path, kind, base_revision, store_revision, sha256, body, detected_at) "
+            "VALUES (?, 'edit', ?, ?, ?, ?, '2026-11-09T09:00:00Z')",
+            (tie_table, base, revision, digest(theirs), theirs),
+        )
+    (item,) = held.list_held(stored)
+
+    held.resolve_held(stored, tie_table, choice, why=WHY, seen=item.item_version, writer=writer)
+
+    assert held.list_held(stored) == []
+    kept = theirs if choice == held.KEEP_MINE else ours
+    assert rows(stored, "SELECT body FROM store_pages WHERE path = ?", tie_table) == [(kept,)]

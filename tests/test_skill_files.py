@@ -93,3 +93,32 @@ def test_a_long_folder_lists_the_first_files_in_path_order_and_counts_the_rest(v
     assert len(paths) == skill_files.BLOCK_FILES
     assert paths == sorted(paths, key=lambda path: (path.lower(), path))
     assert listed.omitted == 5
+
+
+@pytest.mark.parametrize("vault_backend", ["file"], indirect=True)
+def test_a_skill_inside_the_folder_keeps_its_files_to_itself(vault: Path) -> None:
+    """A nested skill is its own skill: listing its references under the outer one offers files the outer body never names."""
+    _skill_folder(vault, extra=(f"{FOLDER}/visas/references/forms.md",))
+    _put(vault, f"{FOLDER}/visas/SKILL.md", "---\nname: visas\ndescription: Use when a trip needs a visa.\n---\n\n# Visas\n")
+
+    listed = _files(vault)
+
+    assert [file.path for file in listed.files] == ["references/checklist.md", "scripts/book.py"]
+    assert (listed.omitted, listed.exact) == (0, True)
+
+
+@pytest.mark.parametrize("vault_backend", ["file"], indirect=True)
+def test_a_file_read_page_cannot_open_is_marked_binary_with_no_ref(vault: Path) -> None:
+    _skill_folder(vault)
+    image = vault / FOLDER / "assets/map.png"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4)
+
+    with principal.request_scope(principal.owner_principal(surface="library")):
+        block = skill_block.for_page(vault, SKILL, {"name": "plan-a-trip", "description": "d"}, "body")
+
+    assert block["files"] == [
+        {"path": "assets/map.png", "binary": True, "size": image.stat().st_size},
+        {"path": "references/checklist.md", "ref": CHECKLIST, "size": (vault / CHECKLIST).stat().st_size},
+        {"path": "scripts/book.py", "ref": SCRIPT, "size": (vault / SCRIPT).stat().st_size},
+    ]

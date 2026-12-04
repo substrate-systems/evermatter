@@ -7,10 +7,12 @@ so it lists only what the server can serve, in a file-mode and in a store-mode v
 
 from __future__ import annotations
 
+import codecs
+import threading
 from pathlib import Path
 from typing import NamedTuple
 
-from . import list_directory, vault_skills
+from . import list_directory, reserved_paths, vault_skills
 
 
 class FolderFile(NamedTuple):
@@ -41,14 +43,26 @@ BLOCK_FILES = 50
 #: How many visible entries one listing walks before it stops; it bounds a folder that holds a whole tree.
 SCAN_MAX = 1000
 
+#: How many leading bytes decide whether a file is text that `read_page` can open (see `is_text`).
+SNIFF_BYTES = 8192
+
+#: The MCP skills extension's limits on one skill: a manifest of at most 512 files, `SKILL.md` included, and 16 MiB in all.
+SERVED_MAX_FILES = 512
+SERVED_MAX_BYTES = 16 * 1024 * 1024
+
 _NONE = FolderFiles((), 0, True)
+_CACHE_MAX = 4096
+_LOCK = threading.Lock()
+#: Whether a file is text, by vault and ref, kept with the size and modification time it was decided for.
+_TEXT: dict[tuple[str, str], tuple[int, float, bool]] = {}
 
 
 def list_files(root: Path, skill_path: str, *, limit: int = BLOCK_FILES) -> FolderFiles:
     """The files below a skill page's folder other than the skill page, in path order, the first `limit` of them.
 
     A file that egress withholds from the caller is neither listed nor counted, and the folder's own `SKILL.md` is not a
-    file of the folder. A skill page at the top of the vault has no folder of its own, so it lists none.
+    file of the folder. A folder below it that holds a `SKILL.md` of its own is another skill, so none of its files is
+    listed. A skill page at the top of the vault has no folder of its own, so it lists none.
     """
     folder, _, _ = skill_path.rpartition("/")
     if not folder:
@@ -59,12 +73,58 @@ def list_files(root: Path, skill_path: str, *, limit: int = BLOCK_FILES) -> Fold
         # The folder is missing or withheld from this caller, so it holds no file that caller may read.
         return _NONE
     prefix = f"{folder}/"
+    own = f"{prefix}{vault_skills.SKILL_FILE}"
+    files = [entry for entry in listing.entries if entry.type == "file" and entry.path != own]
+    # The folders of the skills below this one, each with its trailing slash.
+    nested = tuple(
+        entry.path.removesuffix(vault_skills.SKILL_FILE) for entry in files
+        if entry.path.endswith(f"/{vault_skills.SKILL_FILE}")
+    )
     found = sorted(
         (
             FolderFile(entry.path.removeprefix(prefix), entry.path, entry.size_bytes or 0, entry.mtime or 0.0)
-            for entry in listing.entries
-            if entry.type == "file" and entry.path != f"{prefix}{vault_skills.SKILL_FILE}"
+            for entry in files
+            if not entry.path.startswith(nested)
         ),
         key=lambda file: (file.path.lower(), file.path),
     )
     return FolderFiles(tuple(found[:limit]), max(len(found) - limit, 0), not listing.truncated)
+
+
+def served_files(root: Path, skill_path: str) -> FolderFiles | None:
+    """Every file of the skill's folder, or None when they pass the extension's limits; the page's own bytes are
+    counted by the caller that serves it."""
+    listed = list_files(root, skill_path, limit=SERVED_MAX_FILES - 1)
+    if listed.omitted or not listed.exact or sum(file.size for file in listed.files) > SERVED_MAX_BYTES:
+        return None
+    return listed
+
+
+def is_text(root: Path, file: FolderFile) -> bool:
+    """Whether `read_page` can open the file: its first `SNIFF_BYTES` bytes are UTF-8 text.
+
+    A file the vault's file layer will not open is counted as text, so its read reports why. The answer is kept until
+    the file's size or modification time moves.
+    """
+    key = (str(root), file.ref)
+    with _LOCK:
+        known = _TEXT.get(key)
+    if known is not None and known[:2] == (file.size, file.modified):
+        return known[2]
+    try:
+        with reserved_paths.open_generic_binary(root, file.ref) as source:
+            head = source.stream.read(SNIFF_BYTES)
+    except reserved_paths.ReservedPathLeafError:
+        # A page that the vault's store holds has no file to open, and `read_page` serves it as text.
+        return True
+    try:
+        # Not final: the cut at `SNIFF_BYTES` may fall inside one character.
+        codecs.getincrementaldecoder("utf-8")().decode(head, final=False)
+        text = True
+    except UnicodeDecodeError:
+        text = False
+    with _LOCK:
+        if len(_TEXT) >= _CACHE_MAX:
+            _TEXT.clear()
+        _TEXT[key] = (file.size, file.modified, text)
+    return text

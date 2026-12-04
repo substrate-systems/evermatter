@@ -20,12 +20,12 @@ The hook's native-activation mode also shows the catalogue without the `next_act
 - **Skills through the MCP skills extension.** The server serves each visible, live skill through the final MCP skills extension (SEP-2640). Claude Code and claude.ai, which support it in beta, then list Evermatter skills beside their own: the agent uses one when it fits, and the person can call it by name. A caller with a restricted view keeps the catalogue route.
 - **Folder files in the skill block.** The skill block lists the files in the skill's folder, so the agent can load a reference or read a script when the skill calls for it.
 - **A pointer on the hook.** The hook's native-activation render adds the `next_action` line when the catalogue arrives.
-- **Use evidence.** The use report counts a skill read through the extension as `invoked`, and says that the service cannot see a client's own skills.
+- **Use evidence.** The use report counts a skill read through the extension as `extension_reads` until the check on the installed service (task 4.4) shows that a read is a use; then it counts them as `invoked`. It says that the service cannot see a client's own skills.
 
 This change makes each offer as complete as a client's own skill, and it reaches later turns without a model call. It leaves two gaps open, which its proof measures:
 
 - An agent that makes no Evermatter call with the turn sees no lead descriptions. Where the hook runs in native-activation mode, its session call sends no turn, so lead descriptions arrive only when the agent recalls with the turn itself.
-- No per-turn model judgment is added. The recorded results and the latency bar are in the design, D6.
+- No per-turn model judgment is added. The judgment's recorded results are in the archived change `deliver-session-context-and-skills`, and the latency bar is in the design, D6.
 
 ## Capabilities
 

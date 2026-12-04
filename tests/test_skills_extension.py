@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import sqlite3
+import threading
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -25,8 +26,8 @@ from test_skills_context import (
     skills_vault,  # noqa: F401 - the fixture `trip_vault` builds on
 )
 
-from exomem import served_context, server, skill_block, skills_extension
-from exomem.governance import principal
+from exomem import served_context, server, skill_block, skill_files, skills_extension
+from exomem.governance import egress, lifecycle, principal
 
 TRIP = f"{KB}/Skills/plan-a-trip"
 HOTEL = f"{KB}/Skills/book-a-hotel/SKILL.md"
@@ -110,19 +111,43 @@ def test_a_linked_skill_the_client_is_not_offered_is_not_named(trip_vault):
     assert "book-a-hotel" not in trailer.split(skills_extension.TRAILER_BEGIN)[1]
 
 
-def test_an_edit_to_a_script_or_a_page_reaches_the_next_list_with_its_new_digest(trip_vault):
+def test_a_page_edit_reaches_the_next_list_at_once_and_a_script_edit_once_the_offer_is_listed_again(trip_vault, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(skills_extension, "_now", lambda: clock[0])
     before = {resource["uri"]: resource["digest"] for resource in _entry(trip_vault, "plan-a-trip")["resources"]}
 
-    _write(trip_vault, f"{TRIP}/scripts/book.py", "print('book it all')\n")
-    after_script = {resource["uri"]: resource["digest"] for resource in _entry(trip_vault, "plan-a-trip")["resources"]}
     _write(trip_vault, f"{TRIP}/SKILL.md", "---\nname: plan-a-trip\ndescription: Use when travelling.\n---\n\n# Plan a trip\n")
     _refresh(trip_vault)
     entry = _entry(trip_vault, "plan-a-trip")
+    _write(trip_vault, f"{TRIP}/scripts/book.py", "print('book it all')\n")
+    clock[0] += skills_extension.RELIST_SECONDS
+    after_script = {resource["uri"]: resource["digest"] for resource in _entry(trip_vault, "plan-a-trip")["resources"]}
 
-    changed = [uri for uri in before if before[uri] != after_script[uri]]
-    assert changed == ["skill://plan-a-trip/scripts/book.py"]
     assert entry["frontmatter"]["description"] == "Use when travelling."
-    assert {resource["uri"]: resource["digest"] for resource in entry["resources"]}["skill://plan-a-trip/SKILL.md"] != before["skill://plan-a-trip/SKILL.md"]
+    after_page = {resource["uri"]: resource["digest"] for resource in entry["resources"]}
+    assert [uri for uri in before if before[uri] != after_page[uri]] == ["skill://plan-a-trip/SKILL.md"]
+    assert [uri for uri in before if after_page[uri] != after_script[uri]] == ["skill://plan-a-trip/scripts/book.py"]
+
+
+def test_a_list_then_a_get_and_reads_walk_no_folder_and_release_no_skill_again_while_nothing_changed(trip_vault, monkeypatch):
+    """A client lists once and then gets and reads one skill at a time: none of those may cost a walk per skill."""
+    walked: list[str] = []
+    batches: list[int] = []
+    list_files, classify_units = skill_files.list_files, egress.classify_units
+    monkeypatch.setattr(skill_files, "list_files", lambda root, path, **kw: walked.append(path) or list_files(root, path, **kw))
+    monkeypatch.setattr(egress, "classify_units", lambda root, units, **kw: batches.append(len(units)) or classify_units(root, units, **kw))
+
+    listed = _list(trip_vault)["skills"]
+    first = list(walked)
+    again = _list(trip_vault)["skills"]
+    skills_extension.get_skill(trip_vault, _owner(), "skill://plan-a-trip/SKILL.md")
+    _bytes(trip_vault, "skill://plan-a-trip/SKILL.md")
+    _bytes(trip_vault, "skill://plan-a-trip/scripts/book.py")
+
+    assert again == listed
+    assert sorted(first) == sorted(set(first)) and len(first) == len(listed)
+    assert walked == first
+    assert len(batches) == 1
 
 
 def test_a_credential_in_a_skill_file_is_scrubbed_and_the_digest_covers_the_scrubbed_bytes(trip_vault):
@@ -168,6 +193,20 @@ def test_a_caller_with_a_restricted_view_is_offered_no_skill_and_cannot_read_one
     assert refused.value.error.code == mcp_types.INVALID_PARAMS
 
 
+def test_the_owner_is_served_when_a_bound_store_gives_its_view_a_filter(trip_vault, monkeypatch):
+    """A bound store filters the owner's walk too; that filter must not read as a restricted caller."""
+    unbound = [entry["frontmatter"]["name"] for entry in _list(trip_vault)["skills"]]
+    monkeypatch.setattr(egress, "bound_writer", lambda root: object())
+    monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({f"{KB}/Notes/gone.md"}))
+
+    with principal.request_scope(_owner()):
+        filtered = skills_extension.context_views.CallerView.current(trip_vault).restricted
+    bound = [entry["frontmatter"]["name"] for entry in _list(trip_vault)["skills"]]
+
+    assert filtered
+    assert "plan-a-trip" in unbound and bound == unbound
+
+
 def test_the_off_switch_empties_the_list_for_the_owner(trip_vault, monkeypatch):
     monkeypatch.setenv("EXOMEM_ACTIVATION_SKILLS", "off")
 
@@ -186,7 +225,7 @@ def test_names_outside_the_agent_skills_format_and_names_two_skills_share_are_no
 
 
 def test_a_skill_whose_manifest_would_pass_the_limit_is_not_offered_and_the_others_are(trip_vault, monkeypatch):
-    monkeypatch.setattr(skills_extension, "MAX_RESOURCES", 3)
+    monkeypatch.setattr(skill_files, "SERVED_MAX_FILES", 3)
     for number in range(3):
         _write(trip_vault, f"{TRIP}/references/extra-{number}.md", "# Extra\n")
 
@@ -268,6 +307,25 @@ def test_a_client_on_the_new_protocol_lists_and_reads_a_skill_over_the_wire_and_
     assert digest == "sha256:" + hashlib.sha256(script).hexdigest()
     assert (listed["resultType"], listed["cacheScope"]) == ("complete", "private")
     assert not older and none_listed is None
+
+
+def test_a_skill_file_read_runs_off_the_event_loop(trip_vault, monkeypatch):
+    """The read lists a folder and reads a file; on the loop it would stall every other request the worker serves."""
+    threads: list[int] = []
+    read = skills_extension.read_skill_file
+    monkeypatch.setattr(skills_extension, "read_skill_file", lambda *arguments: threads.append(threading.get_ident()) or read(*arguments))
+
+    async def journey() -> tuple[int, str]:
+        mcp = FastMCP("skills")
+        skills_extension.register(mcp, vault_root=trip_vault)
+        async with Client(mcp, mode="auto") as client:
+            (content,) = await client.read_resource("skill://plan-a-trip/scripts/book.py")
+            return threading.get_ident(), content.text
+
+    loop_thread, text = asyncio.run(journey())
+
+    assert text == "print('book')\n"
+    assert threads and loop_thread not in threads
 
 
 def test_the_composed_server_declares_the_extension(vault, monkeypatch):

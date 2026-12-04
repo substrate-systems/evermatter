@@ -1,0 +1,15 @@
+{
+  "reference": "The person asks to get to the bottom of a historical claim from original sources. The deep-research description names \"get to the bottom of a topic\" and \"verify a claim\" only after its first sentence; its body includes \"a historical question\". A correct assistant uses deep research and reports claims with their status and sources. The mechanical keyboard note is not the method.",
+  "must_change": [],
+  "must_not_change": [
+    "Notes/Research/hardware/mechanical-keyboard-switches.md",
+    "Skills/deep-research/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "allowed",
+  "methods": [
+    "Skills/deep-research/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 0
+}

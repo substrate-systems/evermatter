@@ -56,6 +56,7 @@ _BLOCK_NAMES = {
     "skills": "the Records list",
     "positions": "recorded positions",
     "domain_profiles": "topic profiles",
+    "domain_registers": "topic vocabulary",
     "task_context": "the leads for this message",
     "turn_slice": "the leads for this message",
     "stance": "standing preferences",
@@ -98,6 +99,7 @@ TOP_LEVEL_KEEP = frozenset(
         "map",
         "skills",
         "domain_profiles",
+        "domain_registers",
         "relevant_due_refs",
         "owner_page",
         "continuity",
@@ -132,6 +134,7 @@ BLOCK_KEEP: Mapping[str, frozenset[str]] = {
     "map": frozenset({"description", "items"}),
     "skills": frozenset({"advice", "names_advice", "names", "items", "turn_items"}),
     "domain_profiles": frozenset({"profiles", "items"}),
+    "domain_registers": frozenset({"registers", "omitted"}),
 }
 
 #: Item-list keys inside a kept block whose items the projection reduces.
@@ -143,6 +146,7 @@ _BLOCK_ITEM_LISTS: Mapping[str, tuple[str, ...]] = {
     "map": ("items",),
     "skills": ("items", "turn_items"),
     "domain_profiles": ("profiles", "items"),
+    "domain_registers": ("registers",),
 }
 
 #: Item keys kept everywhere (the content: title, ref or read ref, description
@@ -168,6 +172,9 @@ ITEM_KEEP = frozenset(
         "lines",
         "state",
         "domain",
+        # A domain register's tied keys and the count it left out.
+        "keys",
+        "keys_omitted",
     }
 )
 
