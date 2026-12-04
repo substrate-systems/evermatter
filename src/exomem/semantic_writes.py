@@ -14,7 +14,7 @@ import os
 import re
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -62,6 +62,7 @@ from .vault_store import read
 if TYPE_CHECKING:
     from .vault_store.unit_anchors import AnchorLanding
     from .vault_store.write import Expect as StoreExpectation
+    from .vocabulary_auxiliaries import PrimaryAdmission
 
 log = logging.getLogger(__name__)
 DUPLICATE_SEMANTIC_ANCHOR = "DUPLICATE_SEMANTIC_ANCHOR"
@@ -2682,8 +2683,7 @@ def _commit_existing_locked(
     The batch's index fan-out runs as the namespace is released, so its report
     lands in `index_reports` after this returns; the caller attaches it.
     """
-    from . import state_paths, vocabulary_auxiliaries
-    from .governance import policy
+    from . import vocabulary_auxiliaries
 
     admission = None
     if preflight.applicability == "full" and preflight.after.identity_kind == "exomem_id":
@@ -2901,13 +2901,10 @@ def _commit_existing_locked(
         for reference in custody_refs:
             source_custody.require_publishable(root, reference)
         if admission is not None:
-            with state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot():
-                check_path = admission.prepare()
-                slot = relation_review.lifecycle_prepared_path(root, preflight.after.identity).relative_to(root).as_posix()
-                if not check_path(slot):
-                    raise ValueError("WRITE_REFUSED: target is unavailable")
-                for guard in required_guards:
-                    relation_review._recheck_stored_lifecycle_census(root, guard, check_path)
+            slot = relation_review.lifecycle_prepared_path(root, preflight.after.identity)
+            _recheck_lifecycle_admission(
+                root, admission, (slot.relative_to(root).as_posix(),), required_guards,
+            )
             if publication_entered and preflight.primary_guard.leaf_policy != "store":
                 # Files publish before this call; the store publishes every after-image atomically later.
                 source, _ = vault.read_guarded_text(root, root / preflight.path)
@@ -4864,6 +4861,24 @@ def require_lifecycle_settled(vault_root: Path, pages: Mapping[str, str]) -> Non
             )
 
 
+def _recheck_lifecycle_admission(
+    root: Path,
+    admission: PrimaryAdmission,
+    paths: Iterable[str],
+    guards: Iterable[vault.PathGuard | vault.DirectoryCensusGuard],
+) -> None:
+    from . import state_paths
+    from .governance import policy
+
+    # A stored census binds the policy's admitted names, even if no stored bytes changed.
+    with state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot():
+        check_path = admission.prepare()
+        if not all(check_path(path) for path in paths):
+            raise ValueError("WRITE_REFUSED: target is unavailable")
+        for guard in guards:
+            relation_review._recheck_stored_lifecycle_census(root, guard, check_path)
+
+
 def plan_anchor_lifecycle(
     vault_root: Path, rel: str, before_text: str, after_text: str, *, primary_guard: vault.PathGuard,
 ) -> tuple[
@@ -4879,8 +4894,7 @@ def plan_anchor_lifecycle(
     is an interrupted write that its own retry finishes first, and a stale one is
     for reconcile to settle: both refuse here, and the caller leaves the page unanchored.
     """
-    from . import memory_refs, state_paths, vocabulary_auxiliaries
-    from .governance import policy
+    from . import memory_refs, vocabulary_auxiliaries
 
     root = Path(vault_root)
     # A caller's filtered vocabulary does not decide which exact review records bind the page.
@@ -4902,12 +4916,7 @@ def plan_anchor_lifecycle(
     checked_paths = {slot}
 
     def require_bindings() -> None:
-        # A stored census binds the policy's admitted names, even if no stored bytes changed.
-        with state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot():
-            check_path = admission.prepare()
-            if not all(check_path(path) for path in checked_paths):
-                raise ValueError("WRITE_REFUSED: target is unavailable")
-            relation_review._recheck_stored_lifecycle_census(root, identity_guard, check_path)
+        _recheck_lifecycle_admission(root, admission, checked_paths, (identity_guard,))
 
     try:
         prior, slot_guard = relation_review._load_lifecycle_prepared_bound(root, identity, admission=admission)

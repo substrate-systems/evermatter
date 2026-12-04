@@ -154,8 +154,8 @@ _SCOPE_INDEX_LOCK_SECONDS = 0.05
 _SCOPE_INDEX_RETRY_SECONDS = 30.0
 #: How often a drainer looks again at a row that another live process is applying.
 _OTHER_OWNER_POLL_SECONDS = 5.0
-#: A retained-refusal lookup that fails this many times in a row is broken, not busy: the drainer
-#: ends that one save so the saves behind it do not wait on the broken lookup for good.
+#: This many lookup errors before a definite answer ends the head save. A timeout neither counts
+#: as an error nor clears the errors already seen for that save.
 _REFUSAL_LOOKUP_ERROR_LIMIT = 3
 #: Per vault: the head save and replay generation whose lookup failed, and its run of failures.
 _REFUSAL_LOOKUP_ERRORS: dict[Path, tuple[tuple[str, int], int]] = {}
@@ -532,6 +532,7 @@ def principal_record(principal: RequestPrincipal | None) -> dict[str, Any] | Non
 
 
 def restore_principal(record: Mapping[str, Any]) -> Any:
+    """The principal of a stored record. A replay restores it through `replay_scope` instead."""
     from .governance import principal as principal_module
 
     binding = record.get("client_binding")
@@ -751,7 +752,7 @@ def _end_unchecked_save(
     failure = OpError(
         "RETAINED_REFUSAL_LOOKUP_FAILED",
         "the service could not check whether an earlier attempt of this queued save was refused",
-        "Check that the service's idempotency store opens, then send the save again.",
+        "Check the failed save in review using its receipt before trying again.",
         details={"status": "failed", "committed": False},
     ).as_public_dict()
     expiry = conn.execute(
@@ -1622,10 +1623,10 @@ def _claim_head(vault_root: Path) -> _Claim | float | None:
                             break
                         ended.append(_end_unchecked_save(conn, row, now))
                         continue
-                    _REFUSAL_LOOKUP_ERRORS.pop(vault_root, None)
                     if retained is None:
                         claimed = _OTHER_OWNER_POLL_SECONDS
                         break
+                    _REFUSAL_LOOKUP_ERRORS.pop(vault_root, None)
                     if not retained:
                         generation += 1
                 conn.execute(
@@ -1841,7 +1842,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
         if command is None:
             raise OpError("INTAKE_COMMAND_UNKNOWN", f"no command named {claim.command}",
                           "Send the save again through a current tool.")
-        principal = restore_principal(claim.principal)
+        principal = stack.enter_context(replay_scope(claim.principal))
         login = login_state(principal)
         if login is auth_sessions.OriginLogin.UNREADABLE:
             return (QUEUED, LOGIN_UNREADABLE)
@@ -1945,6 +1946,34 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
 @contextmanager
 def _nothing() -> Iterator[None]:
     yield
+
+
+_REPLAYED_LOGIN: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "exomem_replayed_login", default=None
+)
+
+
+@contextmanager
+def replay_scope(record: Mapping[str, Any]) -> Iterator[Any]:
+    """Restore a stored save's principal for its replay, with the login that its request proved.
+
+    A replay has no verifier, so `auth_sessions.current_receipt_family` finds no login family.
+    The record's `receipt_family` keeps the save on its login's connection
+    (`collection_store.runtime._request_connection`); a record from before receipt families has
+    none, so its replay keys on its origin session. The write intake's replay and the import filer
+    both restore through here, so neither restores without the binding. A context variable, not a
+    principal field: signed tokens and stored records carry `asdict(principal)`.
+    """
+    token = _REPLAYED_LOGIN.set(record.get("receipt_family"))
+    try:
+        yield restore_principal(record)
+    finally:
+        _REPLAYED_LOGIN.reset(token)
+
+
+def replayed_login() -> str | None:
+    """The login family of the save that this context replays, or None outside a replay."""
+    return _REPLAYED_LOGIN.get()
 
 
 @contextmanager
@@ -3718,6 +3747,21 @@ def _stored_files(outcome: Any) -> tuple[int, int] | None:
     return sum(1 for file in files if file.get("outcome") in STORED_OUTCOMES), len(files)
 
 
+def _records_row_lead(outcome: Any) -> str | None:
+    """The lead of an applied Records row save, as its own outcome states it, else None.
+
+    The replay ran the save through the same release step as a direct save, so the outcome's
+    `user_summary` already names the row and its collection as that caller may read them.
+    The receipt shows that outcome only to a caller that reads its details.
+    """
+    if not isinstance(outcome, Mapping):
+        return None
+    keys = ("collection_id", "item_key", "user_summary")
+    if not all(isinstance(outcome.get(key), str) for key in keys):
+        return None
+    return outcome["user_summary"] or None
+
+
 def _summary_line(state_counts: Mapping[str, int]) -> str:
     queued = state_counts.get(QUEUED, 0) + state_counts.get(APPLYING, 0)
     failed = state_counts.get(FAILED, 0)
@@ -4188,6 +4232,8 @@ def read(
             summary = (f"Partly saved: {progress[0]} of {progress[1]} files are stored. "
                        "Send the failed files again; dismiss this receipt to free the copies it keeps.")
         outcome = view.get("outcome")
+        if view["state"] == APPLIED and (lead := _records_row_lead(outcome)) is not None:
+            summary = lead
         unresolved = outcome.get("links_without_page") if view["state"] == APPLIED and isinstance(outcome, dict) else None
         if isinstance(unresolved, list) and unresolved and isinstance(unresolved[0], str):
             # The agent repeats the lead to the user, so a link value that is not yet a link comes first.

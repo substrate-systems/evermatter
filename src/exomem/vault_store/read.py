@@ -28,7 +28,6 @@ from . import governed_views, mode, ownership
 
 if TYPE_CHECKING:
     from ..governance.admitted_view import AdmittedView
-    from ..query_engine.runtime import QuerySnapshot
 
 NOT_ACTIVE = "VAULT_STORE_NOT_ACTIVE"
 #: A reader of derived rows that this build adds, on a store that an older build set up and that no
@@ -479,11 +478,18 @@ def listing(vault_root: Path, folder: str, recursive: bool) -> Listing:
 
 def holds_folder(vault_root: Path, rel: str) -> bool:
     """Whether the vault is in store mode and its store holds a page below this folder."""
+    from .. import request_budget
+
     root = _as_path(vault_root)
     if not mode.store_mode_for_reads(root):
         return False
+    prefix = f"{rel}/" if rel else ""
     with snapshot(root) as view:
-        return next(view.children(rel), None) is not None
+        request_budget.checkpoint()
+        return view.connection.execute(
+            "SELECT 1 FROM store_pages WHERE path >= ? AND path < ? LIMIT 1",
+            (prefix, prefix + AFTER),
+        ).fetchone() is not None
 
 
 def corpus_member(rel: str, scope: str) -> bool:
@@ -547,14 +553,22 @@ def rows_behind():
 def backlog_too_large():
     """The refusal of a check that reads every page whose rows wait
     (``derivation.underived_parsed``) while more pages wait than one check reads. Unlike
-    ``rows_behind``, it speaks for a write, a delete or a found page: the check cannot yet say that
-    a link or a reference is safe, and nothing was changed."""
+    ``rows_behind``, it answers a read as well as a write or a delete: a lookup of pages by id, or
+    a link check before a save, cannot yet say that a link or a reference is safe. The call's
+    access, as the dispatcher classifies it by its arguments (``invocation_answers``), picks the
+    wording: a read says what it could not answer, and a write says that nothing was saved."""
     from ..cli_ops import OpError
+    from ..writer_lease import invocation_answers
 
+    if invocation_answers():
+        message = ("Recently saved pages are still being indexed, so Evermatter cannot answer this "
+                   "lookup safely yet.")
+    else:
+        message = ("Recently saved pages are still being indexed, so Evermatter cannot yet check "
+                   "links or references safely. Nothing was saved or changed.")
     return OpError(
         DERIVED_BEHIND,
-        "Recently saved pages are still being indexed, so Evermatter cannot yet check links or "
-        "references safely. Nothing was saved or changed.",
+        message,
         "Retry in a few seconds: the running service indexes the saved pages, and status shows "
         "how many still wait.",
     )
@@ -903,19 +917,21 @@ def system_view(vault_root: Path, view: StoreSnapshot) -> Iterator[None]:
 
 
 @contextmanager
-def records_page_snapshot(vault_root: Path, records: QuerySnapshot) -> Iterator[None]:
-    """Bind page and link reads to the Records request's already pinned transaction."""
+def page_snapshot_at_pin(vault_root: Path, path: Path, reader: Connection) -> Iterator[None]:
+    """Bind page and link reads to the store request's already pinned transaction."""
+    from . import derivation
+
     root = Path(vault_root)
-    reader = records.connection
-    if not reader.in_transaction or records.target != connection.store_path(root).resolve():
-        raise connection.RecordsSnapshotIneligible
+    if not reader.in_transaction or path.resolve() != connection.store_path(root).resolve():
+        raise connection.RecordsSnapshotIneligible("page_snapshot_unpinned")
     row = reader.execute("SELECT mode, revision FROM store_mode WHERE id = 1").fetchone()
     if row is None or row[0] != mode.STORE_MODE:
-        raise connection.RecordsSnapshotIneligible
+        raise connection.RecordsSnapshotIneligible("store_mode_unreadable")
     view = StoreSnapshot(revision=row[1], connection=reader)
+    held_back = derivation.holds_back(reader, view.revision)
     snapshots = _SNAPSHOTS.set((*_SNAPSHOTS.get(), view))
     try:
-        with _request_scope(root, view):
+        with _request_scope(root, view, held_back=held_back):
             yield
     finally:
         _SNAPSHOTS.reset(snapshots)
@@ -1022,10 +1038,9 @@ def _caught_up(root: Path, scope: ExitStack, catch_up: bool) -> tuple[StoreSnaps
     seconds = derivation.READ_WAIT_SECONDS if budget is None else min(
         derivation.READ_WAIT_SECONDS, derivation.READ_WAIT_BUDGET_SHARE * budget.remaining()
     )
-    if derivation.caught_up(held_back, seconds):
-        return scope.enter_context(snapshot(root)), False
+    caught_up = derivation.caught_up(held_back, seconds, may_progress=lambda: runtime.drains(root))
     view = scope.enter_context(snapshot(root))
-    return view, derivation.holds_back(view.connection, target)
+    return view, not caught_up and derivation.holds_back(view.connection, target)
 
 
 @contextmanager

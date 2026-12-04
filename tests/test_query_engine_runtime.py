@@ -5,7 +5,7 @@ import pickle
 import runpy
 import sqlite3
 import threading
-from contextlib import closing
+from contextlib import ExitStack, closing
 from pathlib import Path
 
 import pytest
@@ -16,7 +16,7 @@ from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 
 from exomem import request_budget
-from exomem.collection_store import connection, governance
+from exomem.collection_store import connection, governance, reader_gate
 from exomem.collection_store.preview import preview_store
 from exomem.governance import authorization_session_authority
 from exomem.governance import store as authority_store
@@ -197,11 +197,13 @@ def test_failure_closes_connection_and_releases_reader_slot(store, monkeypatch, 
                 raise RuntimeError("caller failed")
     with pytest.raises(sqlite3.ProgrammingError, match="closed"):
         conn.execute("SELECT 1")
-    with runtime.read_session(store.root, store.handle.path) as first:
-        with runtime.read_session(store.root, store.handle.path) as second:
-            assert first.connection is not second.connection
-            with pytest.raises(runtime.QueryError, match="QUERY_BUSY"), runtime.read_session(store.root, store.handle.path):
-                pass
+    gate = reader_gate.gate_for(store.handle.path)
+    with ExitStack() as readers:
+        sessions = [readers.enter_context(runtime.read_session(store.root, store.handle.path))
+                    for _ in range(gate.slots + gate.reserve)]
+        assert len({session.connection for session in sessions}) == len(sessions)
+        with pytest.raises(runtime.QueryError, match="QUERY_BUSY"), runtime.read_session(store.root, store.handle.path):
+            pass
 
 
 @pytest.mark.query_deadline

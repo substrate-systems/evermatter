@@ -6319,8 +6319,9 @@ def _generation_and_arguments(vault: Path, ref: str) -> tuple:
         ).fetchone())
 
 
+@pytest.mark.parametrize("with_timeouts", [False, True], ids=["errors", "errors-and-timeouts"])
 def test_a_save_whose_refusal_lookup_keeps_failing_ends_and_the_queue_moves_on(
-    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, with_timeouts: bool,
 ) -> None:
     """Defect: a save that stopped short of its commit is checked for a retained refusal before it
     runs again. When that lookup kept failing with an error, the drainer looked again for good, so
@@ -6328,7 +6329,6 @@ def test_a_save_whose_refusal_lookup_keeps_failing_ends_and_the_queue_moves_on(
     _, holder = managers
     claim_head = write_intake._claim_head
     monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
-    monkeypatch.setattr(write_intake, "_OTHER_OWNER_POLL_SECONDS", 0.05)
     remember = _command("remember")
     stopped, behind = (receipt["queued_write"]["ref"] for receipt in _hold_and_queue(
         holder, vault,
@@ -6339,13 +6339,26 @@ def test_a_save_whose_refusal_lookup_keeps_failing_ends_and_the_queue_moves_on(
     claim_head(vault)
     kept = _generation_and_arguments(vault, stopped)
 
+    lookups = 0
+
     def unreadable(*_args):
+        nonlocal lookups
+        lookups += 1
+        if with_timeouts and lookups % 2 == 0:
+            raise TimeoutError("the retained refusal could not be checked in time")
         raise sqlite3.DatabaseError("file is not a database")
 
     monkeypatch.setattr(writer_lease.IdempotencyStore, "holds_refusal", unreadable)
-    monkeypatch.setattr(write_intake, "_claim_head", claim_head)
 
-    _wait_for_state(vault, behind, "applied")
+    failures = write_intake._REFUSAL_LOOKUP_ERROR_LIMIT
+    waits = 2 * (failures - 1) if with_timeouts else failures - 1
+    for _ in range(waits):
+        assert isinstance(claim_head(vault), float)
+    next_save = claim_head(vault)
+    assert next_save and not isinstance(next_save, float)
+    write_intake._apply(vault, next_save)
+
+    assert write_intake.read(vault, ref=behind)["queued_write"]["state"] == "applied"
     ended = write_intake.read(vault, ref=stopped)["queued_write"]
     assert (ended["state"], ended["error"]["code"]) == ("failed", "RETAINED_REFUSAL_LOOKUP_FAILED")
     assert _generation_and_arguments(vault, stopped) == kept

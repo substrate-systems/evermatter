@@ -1615,6 +1615,7 @@ def append_event(
     timestamp: str | None = None,
     critical: bool = False,
     admit: Callable[[], None] | None = None,
+    admit_connection: Callable[[sqlite3.Connection], None] | None = None,
     on_commit: Callable[[], None] | None = None,
     bounded_evidence: bool = False,
 ) -> dict[str, Any]:
@@ -1631,6 +1632,8 @@ def append_event(
         if not critical and event_type in ("disclosure", "credential_block")
         else None
     )
+    if admit_connection is not None and (check is None or admit is not None or event_type != "disclosure"):
+        raise ValueError("a connection-bound disclosure requires its own bounded receipt admission")
     prepare_check = _bounded_evidence_check(check) if bounded_evidence and check is not None else check
 
     def admit_append(conn: sqlite3.Connection) -> None:
@@ -1640,6 +1643,8 @@ def append_event(
             # The existing exclusive transaction reads the policy guard, including in rollback journal mode.
             with store.receipt_policy_guard(vault_root, conn):
                 admit()
+        elif admit_connection is not None:
+            admit_connection(conn)
         if check is not None:
             # Both receipts share the cutoff. Only the page receipt can keep the caller waiting.
             check.begin_receipt_append(releases_result=event_type == "disclosure")

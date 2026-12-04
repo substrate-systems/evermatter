@@ -4,7 +4,11 @@
   "required": ["platformJobs", "scheduler", "observability"],
   "$defs": {
     "mediaEngineName": {"enum": ["documents", "ocr", "speech", "frames", "previews"]},
-    "ed25519PublicKeyPem": {"type": "string", "pattern": "^-----BEGIN PUBLIC KEY-----\\nMCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=\\n-----END PUBLIC KEY-----\\n?$"},
+    "ed25519PublicKeyPem": {
+      "type": "string",
+      "$comment": "RFC 8410 Ed25519 SubjectPublicKeyInfo in PEM. RFC 4648 requires zero unused Base64 bits.",
+      "pattern": "^-----BEGIN PUBLIC KEY-----\\nMCowBQYDK2VwAyEA[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=\\n-----END PUBLIC KEY-----\\n?$"
+    },
     "digestPinnedImage": {"type": "string", "pattern": "^[^\\s]+@sha256:[a-f0-9]{64}$"}
   },
   "allOf": [
@@ -93,6 +97,11 @@
         "enabled": {"type": "boolean"}, "group": {"type": "string", "minLength": 1},
         "sourceRepository": {"type": "string"}, "workflow": {"type": "string", "minLength": 1},
         "cellFamily": {"type": "string", "minLength": 1}, "registryReadSecretName": {"type": "string"},
+        "minimumRelease": {
+          "type": "string",
+          "pattern": "^(?:(?:0|[1-9][0-9]*)[.](?:0|[1-9][0-9]*)[.](?:0|[1-9][0-9]*))?$",
+          "description": "Optional stable semantic version floor for signed cell images, without the v tag prefix."
+        },
         "workloads": {"type": "array", "items": {"type": "object", "additionalProperties": false,
           "required": ["name", "namespace", "family"], "properties": {
             "name": {"type": "string", "enum": ["cellctl", "exomem-break-glass-reaper"]}, "namespace": {"type": "string", "minLength": 1},
@@ -118,6 +127,7 @@
           "if": {"properties": {"enabled": {"const": true}}},
           "then": {"properties": {"readerSecretName": {"minLength": 1}}}
         },
+        "modelEnvironment": {"type": "object", "additionalProperties": {"type": "string"}},
         "keyRetentionMaxAge": {"type": "integer", "minimum": 1},
         "keyRetentionSources": {
           "type": "array",
@@ -436,9 +446,12 @@
     "cellOperations": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["grantPublicKeys"],
+      "required": ["grantPublicKeys", "proofPublicKeys", "enforcePodTemplates"],
       "properties": {
-        "grantPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 1, "items": {"$ref": "#/$defs/ed25519PublicKeyPem"}}
+        "grantPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 2, "items": {"$ref": "#/$defs/ed25519PublicKeyPem"}},
+        "proofPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 2, "items": {"$ref": "#/$defs/ed25519PublicKeyPem"}},
+        "enforcePodTemplates": {"type": "boolean"},
+        "allowProtectedImportRegistration": {"type": "boolean"}
       }
     },
     "artifactBroker": {
