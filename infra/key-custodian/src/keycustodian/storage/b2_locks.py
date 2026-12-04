@@ -11,7 +11,8 @@ The client is thread-safe once authorized: the extender calls `extend` from seve
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
+from concurrent.futures import Executor
 from dataclasses import dataclass
 from datetime import datetime
 from email.utils import parsedate_to_datetime
@@ -20,6 +21,7 @@ from typing import Any
 import httpx
 
 from .b2 import API_VERSION, AUTHORIZE_URL
+from .b2_prefix_listing import InvalidPartition, parallel_current_pages
 
 # B2's documented retry statuses: a request timeout, too many requests and service unavailable.
 RETRYABLE_STATUSES = frozenset({408, 429, 503})
@@ -218,13 +220,15 @@ class B2LockClient:
             raise Malformed("retention")
         return duration * _PERIOD_DAYS[unit]
 
-    def current_pages(
-        self, bucket_id: str, page_size: int, *, stopped: Callable[[], bool] | None = None
-    ) -> Iterator[list[CurrentVersion]]:
-        """The current version of every name in the bucket, one page at a time, so a caller holds one page. An
-        unfinished upload and any entry with no lock to judge is left out. Raises ProviderError for a failed
-        call and Malformed for a page that cannot be read; a caller that stops there has seen part of the bucket."""
+    def _name_pages(
+        self, bucket_id: str, page_size: int, prefix: str, delimiter: str | None,
+        stopped: Callable[[], bool] | None,
+    ) -> Generator[list[dict[str, Any]], None, None]:
         request: dict[str, Any] = {"bucketId": bucket_id, "maxFileCount": page_size}
+        if prefix:
+            request["prefix"] = prefix
+        if delimiter is not None:
+            request["delimiter"] = delimiter
         while True:
             payload = self._post("b2_list_file_names", request, stopped=stopped)
             entries = payload.get("files")
@@ -235,10 +239,27 @@ class B2LockClient:
             cursor = payload["nextFileName"]
             if cursor is not None and (not isinstance(cursor, str) or cursor <= request.get("startFileName", "")):
                 raise Malformed("file cursor")
-            yield [version for version in map(_version, entries) if version is not None]
+            yield entries
             if cursor is None:
                 return
             request["startFileName"] = cursor
+
+    def current_pages(
+        self, bucket_id: str, page_size: int, *, stopped: Callable[[], bool] | None = None,
+        pool: Executor | None = None, slots: int = 1,
+    ) -> Generator[list[CurrentVersion], None, None]:
+        """Current uploads over the whole bucket. A failed page leaves part of the bucket unchecked."""
+        def list_names(prefix: str, delimiter: str | None) -> Generator[list[dict[str, Any]], None, None]:
+            return self._name_pages(bucket_id, page_size, prefix, delimiter, stopped)
+
+        pages = list_names("", None) if pool is None else parallel_current_pages(list_names, pool, slots)
+        try:
+            for entries in pages:
+                yield [version for version in map(_version, entries) if version is not None]
+        except InvalidPartition as error:
+            raise Malformed("file partition") from error
+        finally:
+            pages.close()
 
     def extend(
         self, name: str, file_id: str, until_ms: int, *, stopped: Callable[[], bool] | None = None

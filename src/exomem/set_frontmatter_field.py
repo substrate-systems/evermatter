@@ -28,6 +28,7 @@ from . import (
     project_keys,
     semantic_writes,
     sensitivity_classes,
+    source_taxonomy,
     temporal,
     vocabulary_resolution,
 )
@@ -158,14 +159,6 @@ def set_frontmatter_field(
                 reason += " " + route
         raise SetFrontmatterError(code="APPEND_ONLY", reason=reason)
 
-    if field == sensitivity_classes.FIELD and value is not None:
-        # The same registered keys that a capture and `files.classify` accept, so a plain edit
-        # never leaves a class that a policy would read as unclassified.
-        try:
-            value = list(sensitivity_classes.validated(vault_root, value))
-        except sensitivity_classes.SensitivityError as e:
-            raise SetFrontmatterError(code=e.code, reason=e.reason) from e
-
     curated = in_curated_tree(rel_path)
     if curated and not allow_curated:
         raise SetFrontmatterError(
@@ -198,6 +191,17 @@ def set_frontmatter_field(
     fm_text = m.group(1)
     body = m.group(2)
 
+    if field == sensitivity_classes.FIELD and value is not None:
+        # The same registered keys that a capture and `files.classify` accept, so a plain edit
+        # never leaves a class that a policy would read as unclassified. The page may keep a
+        # deprecated class it already carries, and may not add one.
+        try:
+            value = list(sensitivity_classes.validated(
+                vault_root, value, sensitivity_classes.classes_of(parse_frontmatter(text)[0])
+            ))
+        except sensitivity_classes.SensitivityError as e:
+            raise SetFrontmatterError(code=e.code, reason=e.reason) from e
+
     now = today or temporal.now()
     try:
         date_iso = semantic_writes.resolve_reviewed_date_iso(
@@ -214,6 +218,7 @@ def set_frontmatter_field(
     )
 
     topic_writes: tuple[PlannedWrite, ...] = ()
+    topic_plan: source_taxonomy.TaxonomyPlan | None = None
     topic_warnings: list[str] = []
     if field == "topics":
         try:
@@ -322,6 +327,8 @@ def set_frontmatter_field(
         warnings.append(f"partial write — reconcile on desktop: {error}")
         raise
     warnings.extend(committed.receipt_warnings())
+    if topic_plan is not None:
+        topic_plan.record_promotions(vault_root)
 
     return SetFrontmatterResult(
         path=rel_path,
@@ -760,11 +767,14 @@ def _governed_enum_value(
 
     The policy itself lives in `vault.governed_frontmatter_reason`, beside the
     excluded-field policy, so this boundary and `create_file` enforce one rule
-    rather than two that can drift. This wrapper adds only the thing a
+    rather than two that can drift. `page` holds the page's stored frontmatter, so
+    a deprecated verdict it already stores stays. This wrapper adds only the thing a
     field-setter needs and a creation path does not: normalizing an accepted
     spelling on the way in, so a file never carries two spellings of one state.
     """
-    reason = governed_frontmatter_reason(field, value, page_type, page=page)
+    reason = governed_frontmatter_reason(
+        field, value, page_type, page=page, kept=page[2].get("outcome")
+    )
     if reason is not None:
         raise SetFrontmatterError(code="INVALID_OUTCOME", reason=reason)
     if field.strip().casefold() == "outcome":

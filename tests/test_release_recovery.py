@@ -868,6 +868,27 @@ def test_family_assertion_uses_the_existing_verified_index_and_publication_plan(
     }
 
 
+def test_cell_image_qualification_names_the_verified_cloud_image_and_configured_builder(tmp_path, monkeypatch):
+    repository, builder = "ghcr.io/example/cloud", "example/runtime"
+    digest, commit = "sha256:" + "a" * 64, "b" * 40
+    bundle = tmp_path / "original.sigstore.json"
+    plan = {"cloud": {"ref": f"{repository}:1.2.3-cloud"}}
+    monkeypatch.setenv("GITHUB_REPOSITORY", builder)
+
+    def verify(path, tag, source, image, family):
+        assert (path, tag, source, image, family) == (bundle, "v1.2.3", commit, repository, "cloud")
+        return digest
+
+    monkeypatch.setattr(recovery, "verify_image_bundle", verify)
+    assert recovery.qualified_cell_image(
+        bundle, "v1.2.3", commit, plan, tmp_path, repository=repository, builder=builder,
+    ) == {"spec": {"images": {f"{repository}@{digest}": "1.2.3"}}}
+    with pytest.raises(ValueError, match="configured cell image repository and builder"):
+        recovery.qualified_cell_image(
+            bundle, "v1.2.3", commit, plan, tmp_path, repository=repository, builder="example/other",
+        )
+
+
 def test_failed_original_evidence_cannot_emit_a_family_assertion(tmp_path, monkeypatch):
     def refuse(*args):
         raise ValueError("original image verification failed")
@@ -887,6 +908,7 @@ def test_compat_pyproject_names_exomem_in_its_own_extras():
     # An exomem extra that still required evermatter[...] would install both
     # distributions over the same module files.
     import tomllib
+
     from packaging.requirements import Requirement
 
     source = (ROOT / "pyproject.toml").read_text()
@@ -963,6 +985,7 @@ def release_dispatch(head_branch: str, head_sha: str, repository: str = "example
     return {
         "path": ".github/workflows/release-please.yml",
         "event": "workflow_dispatch",
+        "conclusion": "success",
         "head_branch": head_branch,
         "head_sha": head_sha,
         "head_repository": {"full_name": repository},
@@ -989,6 +1012,35 @@ def test_a_branch_named_like_a_release_tag_cannot_seed_the_build_cache(monkeypat
     }
 
     assert recovery.build_cache_run("av-lgpl-cache-arm64", "99", responses.__getitem__) == "20"
+
+
+@pytest.mark.parametrize(
+    ("producer_ids", "expected"),
+    [((30, 20), "20"), ((30,), None)],
+    ids=["use-older-success", "build-without-cache"],
+)
+def test_failed_release_run_cannot_seed_the_build_cache(monkeypatch, producer_ids, expected) -> None:
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example-org/example")
+    failed_commit = "b" * 40
+    failed_producer = release_dispatch("v1.2.0", failed_commit) | {"conclusion": "failure"}
+    responses = {
+        "repos/example-org/example/actions/artifacts?name=av-lgpl-cache-arm64&per_page=30": {
+            "artifacts": [
+                {"expired": False, "workflow_run": {"id": producer_id}}
+                for producer_id in producer_ids
+            ]
+        },
+        "repos/example-org/example/actions/runs/30": failed_producer,
+        "repos/example-org/example/actions/runs/20": release_dispatch("v1.1.0", BUILD_CACHE_COMMIT),
+        "repos/example-org/example/git/ref/tags/v1.2.0": {
+            "object": {"type": "commit", "sha": failed_commit}
+        },
+        "repos/example-org/example/git/ref/tags/v1.1.0": {
+            "object": {"type": "commit", "sha": BUILD_CACHE_COMMIT}
+        },
+    }
+
+    assert recovery.build_cache_run("av-lgpl-cache-arm64", "99", responses.__getitem__) == expected
 
 
 def test_a_run_on_a_tag_that_is_not_a_release_tag_cannot_seed_the_build_cache(monkeypatch) -> None:

@@ -97,11 +97,13 @@ def test_queue_shows_live_edge_and_reports_propose_only(tmp_path: Path) -> None:
     result = relation_queue.build_queue(tmp_path)
     assert result["mutated"] is False
     items = _all_items(result)
-    edges = {(it["from"], it["to"], it["relation_type"]) for it in items}
+    # A prose link names no relation to write: the item carries the relations that fit and no bullet.
+    edges = {(it["from"], it["to"], it["relation_type"], bool(it["options"])) for it in items}
     assert (
         "Knowledge Base/Notes/Insights/alpha.md",
         "Knowledge Base/Notes/Insights/beta.md",
-        "links_to",
+        None,
+        True,
     ) in edges
 
 

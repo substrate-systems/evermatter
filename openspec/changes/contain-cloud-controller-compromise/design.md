@@ -54,14 +54,16 @@ The adversary has code execution inside the `cellctl` pod, with its environment,
 ### D1. A cell accepts a request only with a valid gateway proof
 
 Today the static per-cell bearer is the cell's gate, and the gateway's Ed25519 proof is an added layer. The change reverses this:
-- The cell requires a valid proof for every request: `mcp`, `upload` and `download`.
+- The cell requires a valid proof on `/mcp`, `/upload` and `/download`. Health probes and cell discovery on the service port remain credential-free.
 - The fleet bearer key is retired, so neither `cellctl` nor the gateway holds it.
 - The cell's health-only port (`cell-recall-lagging`) stays unauthenticated and content-free, as before.
 
 **Migration.**
-1. The cell accepts either the bearer or the proof for one release, and logs which one each request used.
-2. Once the logs show no bearer-only requests for that release, the cell refuses the bearer.
+1. For one release, Cloud's stateless MCP transport accepts either credential and records which ones verified. Upload and download require their request-bound proofs throughout.
+2. Before MCP requires the proof, verify that each target cell runs the report-mode image on stateless Streamable HTTP. For each cell, find a successful HTTP access event and a `proof=valid`, `verdict=pass` credential event with the same `request_id`. Require exactly one record of each kind for that cell and ID. Send a gateway-signed MCP check to an idle cell to produce a pair. Account for all callers in Task 2.3 and check for legitimate bearer-only requests over the complete release. Delay enforcement if a cell or caller lacks evidence.
 3. `cellctl` stops rendering `cell-token`, and the chart drops the bearer key Secret.
+
+Before the observation window, establish a retained export of the cells' JSONL logs tagged by cell and pod. Keep `cloud_request_credential`, `http_request` and `log_write_error` events. Verify coverage through log rotation and pod replacement. Any reported loss, ambiguous join or unknown coverage leaves the evidence incomplete.
 
 Why not keep a per-cell random bearer? `cellctl` would still render it. A signed proof needs a private key that only the gateway holds, and a fixed public key that the admission policy pins (D2).
 
@@ -101,18 +103,18 @@ Pinning the command alone is not enough. A pod template has other fields that ru
 The admission policy therefore accepts a cell StatefulSet or Job only when its whole pod template is an allowlisted shape. Every container and init container must meet all of these:
 - the command is the fixed process preamble followed by `exomem` and one subcommand from the closed set, or the separately pinned backup verification command;
 - there is no `lifecycle`, and probes are `httpGet` on the cell's own fixed ports and paths;
-- `volumeMounts` are exactly the known (name, mountPath) pairs for that subcommand, with no `subPath` and no `volumeDevices`;
+- `volumeMounts` are exactly the known (name, mountPath) pairs for that subcommand, with no `volumeDevices`. Only export upload uses `subPath`. Admission binds its exact spool path to the export's staging claim so the upload cannot access the staged members or the media keys;
 - `workingDir` is unset;
 - there is no `envFrom`. Every environment name is on the allowlist for its workload. A `valueFrom` names an allowlisted key of `cell-credentials`. Backup, restore, migration and repository verification Jobs may also use allowlisted keys of `cell-object-store-key` (D9). A trust anchor is a literal `value` (D2). Export verification may also read the URL key of the Secret named for its own export ID. Cleanup removes only that export's Secret.
 
 Pod Security `restricted` does not cover every security field, so admission also pins these on every container:
 - `readOnlyRootFilesystem: true` and the full container security context;
-- `terminationMessagePolicy: File`, because the default copies the log tail into the message that `cellctl` reads.
+- `terminationMessagePolicy: File` and `terminationMessagePath: /dev/termination-log`. `cellctl` can read that outcome file. Admission excludes log-tail fallback and any alternate file.
 
 At the pod level:
 - the template has no ephemeral containers;
 - `dnsPolicy` is `ClusterFirst`, and there is no `dnsConfig`;
-- `enableServiceLinks` is false, so the kubelet injects no environment outside the allowlist;
+- `enableServiceLinks` is false, so the kubelet injects no environment from Services in the cell namespace. The kubelet always injects the Kubernetes API Service environment from the default namespace, which `cellctl` cannot change;
 - each volume name is bound to its expected source: the data volume to the cell's own claim, and Secret volumes to `cell-credentials`, or to `cell-object-store-key` for the three backup subcommands.
 
 Admission already denies `hostAliases`.
@@ -122,6 +124,16 @@ The `cell-credentials` Secret's data keys must come from an allowlist too. Its v
 These lists are protocol vocabulary that the cell image implements, not data, so fixed lists in the policy are sound. The environment rule is an allowlist, not a denylist. A denylist misses names such as `AWS_CA_BUNDLE`, `REQUESTS_CA_BUNDLE` or `SSL_CERT_FILE`, which would let `cellctl` plant a certificate authority.
 
 **Destination trust follows from this.** No allowlisted field can add a CA, change the cell's DNS resolution, or point the object-store host elsewhere. So the D4 host check rests on the image's CA bundle and the cluster DNS, and `cellctl` can change neither.
+
+**Backup retention floor.** The hourly policy is the floor for every repository after cutover. It keeps the daily and weekly points and can keep extra snapshots on cells with only daily backups. Moves and upgrades can take a backup with `none` when the source and capture are already authorised. A `none` backup still writes a restore point and records its own success. Keep deferred pruning visible and eligible for a later authorised attempt independently of the backup timestamp and media collection.
+
+A pruning Job reads the stopped cell's actual primary volume or the clone made for its hold. Verify the claim, its bound volume and its physical storage identity. For a clone, verify the hold's exact snapshot and its parent volume through evidence from the storage driver. Fence writes to the clone from creation, including through other mounts. Keep the source, binding and writer fence independently of `cellctl` through the prune. A class, snapshot name or controller-authored label cannot supply the source evidence. Refuse an unverified source for every backup profile.
+
+Before enabling the floor, compare both policies over representative pre-prune churn and a window long enough to show retained usage. An already-pruned repository omits candidates the other policy might have kept. Compare logical referenced bytes and provider-billable pack, object-version and released-media bytes. Account for repacks, the time hidden versions remain billable under Object Lock, and media still reachable from a retained snapshot. Record the coverage, rate and window. Compare the media collector's headroom against its existing deadline under each policy.
+
+Ship the compatible Job renderer first. Prove the source and writer fence on both backup paths and require it from every pruning Pod before the floor cutover. Drain earlier pruning Jobs and Pods. Refuse `daily` before the first hourly-floor run on a formerly daily repository. Verified-source backups can continue with `none` during this transition. Keep that admission floor across moves and rollback to supported images. The controller cannot lower the floor or switch a repository back to `daily`.
+
+Bound the source check to named reads for one attempt and give it a deadline inside the existing API admission deadline. Compare before and after headroom at the Cloud load target of 10,000 tenants with one cell each. Include concurrent backups and the source check on actual Pod admission. [Cloud load target](../archive/2026-11-26-file-imports-on-the-cell/design.md)
 
 The subcommands:
 - `serve`
@@ -139,7 +151,7 @@ Before moving verification to a generation-based repository, task 6.1 must verif
 
 **Backup and restore move off shell strings.**
 - `exomem cell-backup --retention <token> --captured-at <hold start>` runs the vault check, `restic init` if needed, `restic backup`, the snapshot-ID capture, `forget`/`prune`, the media steps and the termination message. Every step that the joined shell string runs today moves inside the subcommand. `--captured-at` only labels a census or storage record that the Job could not read; it never reaches restic.
-- The cell owns the backed-up paths, excludes and restic retention flags. `cellctl` picks only a built-in retention token: `daily` for a nightly backup, `hourly` for an hourly hold's pruning run, or `none` for a backup that skips pruning. The daily profile can remove hourly restore points because restic applies it to the whole repository. Task 4.2 must bind the token to the cell's trusted backup mode and permitted operation before it claims to protect the retention policy.
+- The cell owns the backed-up paths, excludes and restic retention flags. `cellctl` picks only a built-in retention token. `none` makes a backup without pruning. The renderer accepts `daily` before cutover. With the floor selected, nightly and hourly pruning both use `hourly`, because restic applies the selection to the whole repository.
 - `exomem cell-restore --snapshot <ID>` restores exactly the backed-up paths from restic. `exomem cell-restore --from-clone` replaces them from the read-only clone at `/snapshot`, as the clone restore's shell string does today. Both forms accept `--grant=<token>` and `--operation-id <ID>` from their first release and check only their shape, so a later release can pass them to an image of this release.
 - The restic binary stays in the image. The subcommands run it with argument vectors, never through a shell.
 - **Older images.** A pre-upgrade backup, rollback restore or Job on a cell waiting for rollout can select an image older than the subcommands. Until the D8 cutover is verified, the Job runs the subcommand when the image has its module and uses the existing shell path otherwise.
@@ -272,11 +284,15 @@ A compromised `cellctl` cannot suppress these signals, because they come from th
 
 The admission policy accepts any digest from the cell image repository. The attested-image verifier (`require-attested-cloud-deploys` task 4.1) limits digests to release-attested ones. A compromised `cellctl` could still choose an older attested image with a known flaw.
 
-This change adds a minimum release that the chart pins, so that admission refuses a rollback below it. This is a required task, not an option: without it, `cellctl` can roll a cell back to a release that lacks these checks.
+The platform pins a minimum stable release in a protected qualification record. The release verifier checks the published digest, expected Cloud cell family, build target, signing workflow, source commit, release and configured repository-builder pair. It appends the exact reference and verified version. Admission refuses a release below the record's floor, an altered entry or a decrease in the floor. The release verifier can write only this record. The ordinary deploy identity and `cellctl` cannot change it.
 
-The cellctl admission policy matches only the digest pattern, and it cannot order releases. The attested-image verifier (`require-attested-cloud-deploys` task 4.1) therefore enforces the floor. It reads the release version from the attestation and refuses one below the pinned minimum.
+Keep the qualification record and its policies outside application and workload-chart rollback. The platform publishes the next qualified image before any cell moves to it. `cellctl` reads one qualification snapshot per reconciliation pass and leaves an unqualified desired release pending before drain. The admission policy repeats the decisive check independently of `cellctl`.
 
-Before removing the task 4.1 fallback, verify that every current cell workload and supported rollback image can run the new commands. Check operator and scratch restore image selection separately because those Jobs can run outside the cellctl admission policy. A new Job that reuses its StatefulSet's image must still meet the floor. An unchanged StatefulSet image is eligible only after its release has been verified. Prove a normal backup and rollback with the floor active.
+After selecting the independent floor, support only platform rollback revisions that retain local admission and the controller's pre-drain check. An older chart can reinstall registry-dependent admission even while the independent floor remains. Disable automatic Helm rollback in qualified mode because Helm may select such a revision. The upgrade command refuses a render that returns an active platform to the legacy mode.
+
+The API server checks qualification by exact image reference when it admits a StatefulSet that can start a Pod, a new Job, or a new or changed Pod image. This covers native Pod replacement and both normal and scratch restore. With the record present, ordinary StatefulSet scale-down and Job cleanup remain available. If the record is missing, the operator can still stop a StatefulSet through its scale subresource. Common admission uses the local record without contacting the registry. The API schema bounds the record, and membership uses a map lookup by reference.
+
+Before removing the task 4.1 fallback, verify that every current cell workload and supported rollback image can run the new commands. Confirm the floor denies unqualified creations before the final census and drain of older Pods and Jobs. Before raising an active floor, pause new upgrades, restores and automated relocations outside `cellctl`. Let in-flight recovery finish with its qualified images. Verify stopped and running workloads, node-loss recovery and every supported rollback image against the next floor. Release the barrier after the new policy and record pass both admission paths. Prove creation, reuse, normal backup, cell and platform rollback, a failed platform upgrade, and scratch restore while the image registry is unavailable.
 
 ### D9. One key custodian creates object-store keys
 
@@ -383,7 +399,7 @@ What the check shows against D3:
 - The closed set for the subcommands is smaller today than D3 names. The cell has `cell-init`, `cell-import` and `cell-export`, and `serve` is the process with no subcommand. `cell-backup` and `cell-restore` are shell strings until task 4.1. `cell-backup-migrate` belongs to D5.
 - D3 lists `cell-export-verify` as a subcommand, but the cell runs it as `cell-export --verify` with a different environment set and no scratch volume. Task 4.2 must either add the subcommand or let the policy tell the two apart by `--verify`.
 - The environment allowlist is per rendered variant, not per subcommand: `cell-export` renders two sets, and the serving container's conditional names depend on the cell.
-- `model_env` is still a denylist. `check_model_env` refuses the names in `MODEL_ENV_FORBIDDEN_KEYS`, `MODEL_ENV_FORBIDDEN_PREFIXES` and `MODEL_ENV_FORBIDDEN_SUFFIXES`, and accepts any other upper-case name. So the serving container's names are not a closed set yet, and task 4.2 needs an allowlist in its place. The denylist already refuses the `EXOMEM_CLOUD_` prefix, so it cannot set the trust anchors below.
+- Task 4.2 closes `model_env` to the runtime settings that `cellctl` lists. `cellctl` accepts each setting under one supported environment spelling and refuses duplicate aliases. The platform chart supplies the configured names and values to the serving workload.
 
 ### Task 2.3: every caller of the bearer
 
@@ -422,24 +438,26 @@ The dual-accept plan for each caller:
 
 | Caller | Today | Change |
 |---|---|---|
-| `/mcp` | Requires the bearer; reports the proof | Task 3.4 accepts a valid proof alone and binds the owner from it. Task 5.1 requires the proof |
+| `/mcp` | Requires the bearer; reports the proof | On Cloud's stateless transport, task 3.4 accepts a valid proof alone and binds the owner from it. Task 5.1 requires the proof |
 | `/upload`, `/download` | Require the bearer and a proof bound to the request | Task 3.4 accepts the proof alone |
-| Cell startup and ID readers | Require the token, and read the cell's own ID through it | Task 3.4 makes the token optional, and every reader listed above takes the ID from `EXOMEM_CLOUD_CELL_ID` |
+| Cell startup and ID readers | Require the token, and read the cell's own ID through it | Task 3.4 requires a gateway proof key or a configured bearer. Every reader listed above takes the ID from `EXOMEM_CLOUD_CELL_ID` |
 | Gateway | Sends the bearer and the proof, or the bearer alone when signing fails | Task 5.1 refuses a request without the proof. Task 7.1 stops deriving and sending the bearer |
 | In-cell rehearsal probes | Send the bearer with no proof to the served `/mcp` | Task 5.1 refuses them, so before it they move to a path that carries a valid proof |
-| `scripts/passage_evidence_latency.py` | Calls a local cell through the served middleware with the bearer only | Task 5.1 refuses it, so before it the script sends a proof |
-| Scratch restore, `scripts/cell_memory_profile.py`, the benchmark worker | Render or start a cell with a random token | Task 7.1 drops the bearer from the manifest spec and from the local cells |
+| `scripts/passage_evidence_latency.py`, `scripts/cell_memory_profile.py` | Call a local cell's stateless `/mcp` route with the bearer only | Both scripts send a proof before task 5.1 enforces it |
+| Scratch restore, benchmark worker | Render or start a cell with a random token | Task 7.1 drops the bearer from the manifest spec and from the local cells |
 | Rehearsal platform | Seeds the fleet key and gives it to its own gateway | Task 7.1 drops the fleet key from its Secret seed, its gateway and its required settings |
 | `cellctl`, chart | Derive and render the bearer | Task 7.1 stops rendering it and drops the fleet key Secret |
 
-Order: task 5.1 switches only after the rehearsal probes and the latency script carry a proof. Task 7.1 follows task 5.1 and a release whose logs show no bearer-only request (D1 step 2), and it starts only once every cell runs the image of task 3.4. A cell image older than 3.4 does not start without the token.
+Task 5.1 requires the caller changes above and the fleet evidence in D1 step 2. Before task 7.1, confirm coverage of each cell and no bearer-only requests in a release after enforcement. Every cell must run an image that supports task 3.4. A cell image older than 3.4 does not start without the token.
+
+**Task 3.4.** Mount the proof gate on Cloud's stateless Streamable HTTP route. A verified proof supplies the owner and login for one request, and the SDK checks the route's required scopes. Without a verified proof, report mode leaves the bearer gate in charge. Stateful Streamable HTTP and SSE use bearer authentication in report mode and do not bind gateway origins. Proof enforcement requires stateless Streamable HTTP. A bearer-free Cloud HTTP service also requires an effective gateway verification key. The cell reads its identity from `EXOMEM_CLOUD_CELL_ID`. The upload and download routes require a fresh proof for the exact ticket or path before they touch the data.
 
 ### Tasks 3.1 and 3.2: names that the report-mode release fixes
 
 The mode is a constant of the cell image, `cloud_containment.ENFORCE` in `src/exomem/cloud_containment.py`. No environment value, flag or rendered argument selects it, so nothing that `cellctl` writes can switch it. Each check also takes an `enforce` parameter that defaults to the constant, so tests cover the enforce branch. Task 5.1 changes the constant, and the minimum-release floor (D8) then stops a rollback.
 
 Events. Both are in `EVENT_CATALOG`, carry no content and name no token, claim or URL. A serving cell writes them to its JSONL log. A Job writes them to its stderr in the `key=value` form.
-- `cloud_request_credential`, once per `/mcp` request. Fields: `credential` (`both`, `bearer_only`, `proof_only` or `neither`), `proof` (`valid`, `invalid`, `absent` or `unconfigured`), `cell_id` and `verdict`. The `credential` follows from the bearer's validity and the proof's alone. A cell without the proof key reports a valid bearer as `bearer_only`, with `proof` `unconfigured`, so the D1 step-2 query for no bearer-only requests covers that cell too. `/upload` and `/download` log no such event and have no report mode: each already refuses a request without the bearer and a proof bound to the request.
+- `cloud_request_credential`, once per request checked by the MCP proof gate. The event names the cell, the credential (`both`, `bearer_only`, `proof_only` or `neither`), the proof status (`valid`, `invalid`, `absent` or `unconfigured`) and the verdict. It includes the access log's canonical `request_id` when the access log is on. The verdict records proof verification. The HTTP response records the outcome of the request, including the SDK scope check. A cell without a proof key still reports a valid bearer as `bearer_only` so the D1 step-2 query covers it. During report mode an MCP request can still use the bearer alone. Upload and download always require the request-bound proof and have no report mode.
 - `cloud_operation_check`, once per reason for each `cell-export` or `cell-import` run that moves data, or once with `reason=none` when the run passes. Fields: `operation`, `operation_id`, `cell_id`, `reason` and `verdict`. The cell logs `cell_id` only as sixteen base32 characters and `operation_id` only as a canonical UUID, and logs `invalid` otherwise, so no value can add a line to the log.
 - `verdict` is `pass`, `would_refuse` (report mode) or `refused` (enforce mode).
 - The reasons are `grant_missing`, `grant_unconfigured`, `grant_invalid`, `grant_operation`, `grant_request`, `destination_unconfigured`, `url_malformed`, `url_scheme`, `url_userinfo`, `url_host`, `url_path`, `url_foreign_key`, `url_grant_key`, `url_query`, `url_missing`, `check_failed` and `none`.

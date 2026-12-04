@@ -1,12 +1,12 @@
 """Set a single KEY=VALUE line in .env, idempotently.
 
-A tiny helper for flipping non-secret feature flags (e.g. EVERMATTER_VISION_CAPTION)
+A tiny helper for flipping non-secret feature flags (e.g. EVERMATTER_VIDEO_SCENE_FRAMES)
 without hand-editing .env. Replaces the line in place if the setting already exists
 under any of its names, otherwise appends it on a clean line. The line is written as
 `EVERMATTER_X`, and an `EXOMEM_X` or `KB_MCP_X` line for the same setting is removed.
 Restart the service to load the change.
 
-    uv run --no-sync python scripts/set-env.py EVERMATTER_VISION_CAPTION 1
+    uv run --no-sync python scripts/set-env.py EVERMATTER_VIDEO_SCENE_FRAMES 1
 
 For generated secrets use the dedicated helpers (set-rest-key.py,
 set-upload-token.py) instead — this one writes the literal value you pass.
@@ -27,7 +27,7 @@ _KEY_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("key", help="env var name, e.g. EVERMATTER_VISION_CAPTION")
+    ap.add_argument("key", help="env var name, e.g. EVERMATTER_VIDEO_SCENE_FRAMES")
     ap.add_argument("value", help="value to set, e.g. 1")
     args = ap.parse_args()
 

@@ -475,8 +475,8 @@ def answer(command, root, arguments, source_schema, *, store=False):
     injected = (root, source_schema) if command.needs_schema else (root,)
     try:
         value = invoke_command(command, *injected, **arguments)
-    # A store or governance refusal carries a stable code, as a protocol error does. Policy explain refuses a
-    # page withheld from the caller exactly as it refuses a missing one.
+    # A store refusal carries a stable code, as a protocol error and a governance refusal do. Policy explain
+    # refuses a page withheld from the caller exactly as it refuses a missing one.
     except (ValueError, OpError, CollectionStoreError, GovernanceError) as error:
         return {"refusal": type(error).__name__, "reason": str(error)}
     except Exception as error:
@@ -637,124 +637,15 @@ def prepare_sample(root, monkeypatch, request, sample):
     return command, arguments, source_schema
 
 
-#: The violation of a read that reads a protected table of the store outside a governed view (D9, `store_guard`).
-PROTECTED_READ = "protected read outside a governed view"
+#: The violation of a read that reads a protected table of the store outside a governed or trusted view (D9,
+#: `store_guard`).
+PROTECTED_READ = "protected read outside a governed or trusted view"
 
-#: The registered reads that still read the protected store tables directly. Task 2.6 of
-#: join-page-visibility-in-the-store converts them to the governed views and empties this set.
-UNCONVERTED_READS = frozenset({
-    "activate_context",
-    "adopt_vault:scan-only",
-    "ask_memory",
-    "attention",
-    "audit",
-    "bootstrap",
-    "browse_memory",
-    "compile_source",
-    "configure_memory:inspect",
-    "connect_memory:context",
-    "connect_memory:graph-context",
-    "connect_memory:inbound-links",
-    "connect_memory:resolve-entity",
-    "connect_memory:resolve-relation",
-    "connect_memory:suggest-links",
-    "connect_memory:suggest-relations",
-    "edit_memory",
-    "episode_memory:coverage",
-    "episode_memory:inspect",
-    "evolution",
-    "fetch",
-    "find",
-    "get",
-    "get_video_frames",
-    "govern_memory:explain",
-    "govern_memory:simulate",
-    "graph_context",
-    "inspect_name_drift",
-    "list_directory",
-    "list_inbound_links",
-    "maintain_memory:audit",
-    "maintain_memory:backfill-ids",
-    "maintain_memory:capture-metadata",
-    "maintain_memory:collections-cutover",
-    "maintain_memory:collections-store",
-    "maintain_memory:collections-store-export",
-    "maintain_memory:convert-originals",
-    "maintain_memory:curation:work-item",
-    "maintain_memory:fix",
-    "maintain_memory:markdown-originals",
-    "maintain_memory:path-variants",
-    "maintain_memory:reconcile",
-    "maintain_memory:tag-variants",
-    "manage_memory_file:append",
-    "manage_memory_file:classify",
-    "manage_memory_file:create",
-    "manage_memory_file:list",
-    "manage_memory_file:move",
-    "manage_memory_file:propose-reclassification",
-    "memory_settings",
-    "observe_memory:assess",
-    "observe_memory:supersede",
-    "observe_memory:validate",
-    "overview",
-    "plan_memory:inspect",
-    "plan_memory:validate",
-    "process_media:status",
-    "propose_compilation",
-    "provenance_report",
-    "query_data",
-    "query_dataset",
-    "read_media",
-    "read_memory",
-    "record_memory:describe",
-    "record_memory:history",
-    "record_memory:inspect",
-    "record_memory:query",
-    "record_memory:validate",
-    "remember",
-    "replace_memory",
-    "review_item_context",
-    "review_memory:activation",
-    "review_memory:attention",
-    "review_memory:audit",
-    "review_memory:compilation",
-    "review_memory:contradiction",
-    "review_memory:dispositions",
-    "review_memory:evolution",
-    "review_memory:item",
-    "review_memory:provenance",
-    "review_memory:relation-debt",
-    "review_memory:relation-queue",
-    "review_memory:stale",
-    "review_memory:unprocessed-sources",
-    "review_memory:vocabulary",
-    "review_memory:write-advisory-result",
-    "schema_memory:census",
-    "schema_memory:diff",
-    "schema_memory:history",
-    "schema_memory:infer",
-    "schema_memory:inspect",
-    "schema_memory:inventory",
-    "schema_memory:preview",
-    "schema_memory:propose",
-    "schema_memory:propose-relation",
-    "schema_memory:resolve",
-    "schema_memory:resolve-entity-type",
-    "schema_memory:validate",
-    "search",
-    "suggest_links",
-    "suggest_relations",
-    "transfer_artifact:download",
-    "viewer_map",
-})
 
 #: Each registered read that still breaks the store-mode read contract, why, and the only violations
 #: it may show. Its marker is strict, so a fix that makes the read pass fails here until its entry
 #: goes, and any other violation fails it as a regression.
-STORE_READ_GAPS: dict[str, tuple[str, frozenset[str]]] = {
-    sample: ("reads the store tables outside a governed view until task 2.6 converts it", frozenset({PROTECTED_READ}))
-    for sample in UNCONVERTED_READS
-}
+STORE_READ_GAPS: dict[str, tuple[str, frozenset[str]]] = {}
 
 
 @pytest.mark.parametrize("sample", [
@@ -815,6 +706,26 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
                 with scope():
                     before[caller] = comparable(answer(command, vault, arguments, source_schema), inbound_links=links)
     expected = copy.deepcopy(before)
+    # These store-mode refusals are named in the governance-kernel delta. The owner and every other response
+    # still use the file-mode baseline, and all samples must pass the same store access checks.
+    if sample in ("govern_memory:explain", "govern_memory:simulate"):
+        expected["external"] = {"refusal": "GovernanceError", "reason": "INVALID_INSPECTION_PATH: path must be canonical"}
+    elif sample in ("maintain_memory:fix", "maintain_memory:backfill-ids"):
+        expected["external"] = {"available": False, "reason": "audience_restricted"}
+    elif sample == "adopt_vault:scan-only":
+        expected["external"]["semantic_census"] = {"available": False, "reason": "audience_restricted"}
+    if sample in ("overview", "adopt_vault:scan-only"):
+        external = expected["external"]
+        structure = external if sample == "overview" else external["overview"]
+        # This fixture fits in the whole file-mode tree. Its displayed rows give
+        # the folders with admitted files, without counting empty directories.
+        assert all(row["children_omitted"] == 0 for row in structure["tree"])
+        shown = [row for row in structure["tree"] if row["files_recursive"]]
+        structure["skipped"]["dirs"] = []
+        structure["totals"]["dirs"] = sum(bool(row["path"]) for row in shown)
+        structure["totals"]["max_depth_seen"] = max((row["depth"] for row in shown), default=0)
+        if sample == "adopt_vault:scan-only":
+            external["summary"]["totals"] = copy.deepcopy(structure["totals"])
     if sample == "observe_memory:supersede":
         # The store preview binds a stored relationship to its transition token.
         for caller, scope in callers.items():

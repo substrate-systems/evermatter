@@ -485,7 +485,7 @@ def prepare_source_metadata(
             domain_resolution: source_taxonomy.Resolution | None = domain_binding.domain
         else:
             taxonomy = source_taxonomy.load_taxonomy(vault_root)
-            kind = taxonomy.resolve_kind(requested_kind)
+            kind = taxonomy.resolve_kind_for_write(requested_kind)
             domain_resolution = None
     except source_taxonomy.TaxonomyError as e:
         axis = getattr(e, "axis", "source_kind")
@@ -1038,6 +1038,11 @@ def add(
         warnings.append(
             f"NEW_DOCUMENT_FORM: registered {form_plan.key!r}. Edit _Schema/document-forms.yaml to relabel it."
         )
+    if form_plan.skipped is not None:
+        warnings.append(
+            f"DEPRECATED_DOCUMENT_FORM: {form_plan.skipped!r} is deprecated and has no replacement; "
+            "recorded as an unregistered value."
+        )
     # Cap-50 trim is recorded in log.md per SKILL.md trim discipline; no need
     # to also surface it as a per-write warning.
 
@@ -1268,6 +1273,10 @@ def add(
         if artifact_stream is not None:
             artifact_stream.close()
 
+    # The batch has committed, so the keys it registered are promotions now.
+    taxonomy_plan.record_promotions(vault_root)
+    form_plan.record_promotions(vault_root)
+
     if defer_fanout_to_terminal:
         assert isinstance(committed, list)
         deferred_fanout(
@@ -1366,7 +1375,7 @@ def _capture_classification(
     if correction is None:
         return sensitivity_classes.classify_capture(vault_root, declared, kind_default=kind.sensitivity)
     kept = sensitivity_classes.classes_of(parse_frontmatter(correction.old_source)[0])
-    if declared is not None and set(sensitivity_classes.validated(vault_root, declared)) != set(kept):
+    if declared is not None and set(sensitivity_classes.validated(vault_root, declared, kept)) != set(kept):
         from .set_frontmatter_field import owned_field_route
 
         raise AddError(
@@ -1491,12 +1500,8 @@ def _vocabulary_warnings(
             f"existing domain if this was a typo."
         )
     for resolution in (kind, domain):
-        if resolution is not None and resolution.status == "deprecated":
-            replacement = resolution.replaced_by or "an active key"
-            warnings.append(
-                f"DEPRECATED_{resolution.axis.upper()}: {resolution.key!r} is "
-                f"deprecated; prefer {replacement}."
-            )
+        if resolution is not None and resolution.deprecated_from is not None:
+            warnings.append(source_taxonomy.deprecation_warning(resolution))
     return warnings
 
 
@@ -1656,7 +1661,7 @@ def known_kind_counts(
         definition
         for key, definition in taxonomy.kinds.items()
         if key not in source_taxonomy.UNCHOSEN_KINDS
-        and key != source_taxonomy.EPISODE_KIND
+        and not definition.reserved_path
         and definition.status != "deprecated"
     ]
     rows = [

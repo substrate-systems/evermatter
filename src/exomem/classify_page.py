@@ -132,19 +132,21 @@ def classify(
         _absolute, rel = resolve_under_vault(
             root, path, must_exist=True, must_be_file=True, refuse_withheld=True
         )
-        field, requested = next(iter(given.items())) if given else (None, None)
-        classes = sensitivity_classes.validated(root, requested) if field is not None else ()
     except VaultPathError as error:
-        raise ClassifyError(error.code, error.reason) from None
-    except sensitivity_classes.SensitivityError as error:
         raise ClassifyError(error.code, error.reason) from None
     try:
         text, _guard = read_guarded_text(root, root / rel)
     except (OSError, UnicodeError):
         raise ClassifyError("UNREADABLE", f"could not safely read {rel}") from None
     front = parse_frontmatter(text)[0]
+    field, requested = next(iter(given.items())) if given else (None, None)
     report_field = field or sensitivity_classes.FIELD
     previous = _held(front, report_field)
+    try:
+        # The field may keep a deprecated class it already holds, and may not add one.
+        classes = sensitivity_classes.validated(root, requested, previous) if field is not None else ()
+    except sensitivity_classes.SensitivityError as error:
+        raise ClassifyError(error.code, error.reason) from None
     try:
         if revert_record is not None:
             restored: dict[str, Any] = {}

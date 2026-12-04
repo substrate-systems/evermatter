@@ -22,7 +22,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import commands, epistemic_graph, find, foreground_priority, mutation_lock
+from exomem import (
+    commands,
+    epistemic_graph,
+    find,
+    foreground_priority,
+    mutation_lock,
+    request_budget,
+)
 
 
 def test_yield_is_free_when_no_request_is_in_flight() -> None:
@@ -128,6 +135,33 @@ def test_a_request_that_never_ends_cannot_stop_bulk_work() -> None:
     finally:
         release.set()
         worker.join(5.0)
+
+
+def test_an_independent_pass_yields_while_requests_wait_on_other_work() -> None:
+    entered, finish = threading.Event(), threading.Event()
+
+    def request() -> None:
+        with foreground_priority.foreground(), foreground_priority.awaiting_bulk():
+            entered.set()
+            finish.wait(5)
+
+    worker = threading.Thread(target=request)
+    worker.start()
+    try:
+        assert entered.wait(5)
+        assert foreground_priority.yield_to_foreground(max_wait=0.1) == 0
+        check = request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=0.1))
+        started = time.monotonic()
+        with (
+            foreground_priority.bulk(budget=foreground_priority.PassBudget(independent=True)),
+            request_budget.checking(check),
+            pytest.raises(request_budget.ReadBudgetExhausted),
+        ):
+            foreground_priority.yield_to_foreground(max_wait=2)
+        assert time.monotonic() - started < 1
+    finally:
+        finish.set()
+        worker.join(5)
 
 
 def test_a_request_never_waits_on_itself() -> None:

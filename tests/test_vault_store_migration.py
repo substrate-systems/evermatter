@@ -211,6 +211,7 @@ def test_a_migration_stores_every_file_and_the_rows_equal_the_sidecars_and_no_va
     assert migrate_apply(vault) == 0
     applied = printed(capsys)
     assert applied["status"] == "migrated" and applied["pages"] == len(expected)
+    assert applied["reference_sidecar"] == {"checked": True, "differing_rows": 0, "tables": {}}
     assert mode.store_mode_active(vault)
     with closing(connection.open_reader(connection.store_path(vault))) as store:
         assert dict(store.execute("SELECT path, body FROM store_pages")) == expected
@@ -360,21 +361,80 @@ def test_a_graph_sidecar_edge_to_a_page_that_left_the_catalogue_is_replaced_by_t
         ).fetchall()
 
 
-def test_an_identity_row_that_differs_from_its_page_refuses_the_migration_and_names_the_table(
-    vault, capsys
+def test_a_stale_reference_sidecar_is_replaced_by_the_files_rows_and_reported(
+    vault, capsys, tmp_path
 ):
-    """A migration that copies a reference index that no longer matches the pages and calls it proven."""
+    """A migration that refuses, or copies a stale row, because the reference sidecar kept what its page no longer gives."""
     with closing(sqlite3.connect(memory_refs.sidecar_path(vault))) as references:
         with references:
             references.execute(
                 "UPDATE identities SET raw_id = 'planted' WHERE path = ?", (ALPHA,)
             )
-    objects = store_objects(vault)
-    assert migrate_apply(vault) == 1
-    error = capsys.readouterr().err
-    assert "VAULT_STORE_VERIFICATION_FAILED" in error and "identities" in error and ALPHA in error
-    assert store_objects(vault) == objects
-    assert not mode.store_mode_active(vault)
+            references.execute(
+                "INSERT INTO prior_paths(prior_path, path, prior_stem) VALUES (?, ?, ?)",
+                ("Knowledge Base/Notes/Old Alpha.md", ALPHA, "old alpha"),
+            )
+
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+
+    applied = printed(capsys)
+    assert applied["status"] == "migrated"
+    stale = applied["reference_sidecar"]
+    assert stale["checked"] is True
+    # The planted identity row and the derived one each stand on one side only; the planted prior path stands on one.
+    assert stale["differing_rows"] == 3
+    assert stale["tables"]["identities"] == {"rows": 2, "keys": [ALPHA]}
+    assert stale["tables"]["prior_paths"]["rows"] == 1
+    _assert_reference_rows_equal_a_fresh_derivation(vault, tmp_path)
+    with closing(connection.open_reader(connection.store_path(vault))) as store:
+        assert not store.execute("SELECT 1 FROM identities WHERE raw_id = 'planted'").fetchall()
+
+
+@pytest.mark.parametrize(
+    ("state", "reason"),
+    [("absent", "is missing"), ("older-version", "is at version"), ("corrupt", "is unreadable")],
+)
+def test_an_absent_or_outdated_reference_sidecar_neither_refuses_nor_fails_the_migration_and_is_reported_as_not_checked(
+    vault, capsys, tmp_path, state, reason
+):
+    """A migration that refuses before it stages, because a reference sidecar that it no longer reads is not there."""
+    path = memory_refs.sidecar_path(vault)
+    if state in ("absent", "corrupt"):
+        for leftover in path.parent.glob(f"{path.name}*"):
+            leftover.unlink()
+        if state == "corrupt":
+            path.write_bytes(b"not a database")
+    else:
+        with closing(sqlite3.connect(path)) as references:
+            with references:
+                references.execute(
+                    "UPDATE ref_meta SET value = ? WHERE key = 'schema_version'",
+                    (str(memory_refs.SCHEMA_VERSION - 1),),
+                )
+
+    assert store_mode(vault, "migrate", "--dry-run", operator=False) == 0, capsys.readouterr().err
+    dry_run = printed(capsys)["reference_sidecar"]
+    assert dry_run["checked"] is False and "apply" in dry_run
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+
+    applied = printed(capsys)
+    assert applied["status"] == "migrated"
+    assert applied["reference_sidecar"]["checked"] is False
+    assert reason in applied["reference_sidecar"]["reason"]
+    assert "differing_rows" not in applied["reference_sidecar"]
+    _assert_reference_rows_equal_a_fresh_derivation(vault, tmp_path)
+
+
+def _assert_reference_rows_equal_a_fresh_derivation(root, tmp_path):
+    """The store's reference rows equal what the owners derive from the files now, and are not empty."""
+    expected = tmp_path / "expected.sqlite"
+    verify.derive_expected(root, expected)
+    with closing(sqlite3.connect(expected)) as derived, closing(
+        connection.open_reader(connection.store_path(root))
+    ) as store:
+        for table in ("identities", "prior_paths"):
+            assert table_rows(store, table) == table_rows(derived, table)
+        assert table_rows(store, "identities"), "the store must hold identities for this check to mean anything"
 
 
 def test_a_file_edited_between_staging_and_install_refuses_the_migration(

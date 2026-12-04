@@ -1113,6 +1113,10 @@ def _commit_planned(
                 change.lineage_subject or change.paths[0],
                 "a page this write draws its classes from changed after the write was planned",
             )
+        # Read before the puts land: the overlay's stored bytes are the version this commit replaces.
+        settle = overlay and rederive.changes_rows(
+            tx, writer.root, change.paths, {put.rel: put.body for put in change.puts},
+        )
         _refuse_owned_refresh(tx, change.refresh)
         if page_lifetimes.installed(tx):
             # Before any page row changes, while each leaving page's proof can still be read as current.
@@ -1176,7 +1180,7 @@ def _commit_planned(
                 audit.intents[base.path] = ("delete", None)
         if change.anchor_landings:
             unit_anchors.land(tx, change.anchor_landings)
-        if overlay:
+        if settle:
             # The overlay job settles the rows that the registries under ``_Schema`` derive.
             rederive.record_overlay_change(tx, revision)
         _enqueue(tx, audit.intents, revision, now)

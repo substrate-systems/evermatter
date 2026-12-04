@@ -2,6 +2,7 @@
 # A module belongs here when it guards a repository-wide invariant that a change
 # elsewhere can break, and it stays cheap: a pull request runs it on each runtime
 # its tier covers. One path per line; scripts/ci_change_scope.py reads this file.
+tests/test_bounded_graph_join.py
 tests/test_ci_reliability_contract.py
 tests/test_epistemic_projector.py
 tests/test_lazy_imports.py
@@ -10,5 +11,6 @@ tests/test_membench_utility_cell_fixture.py
 tests/test_repository_docs_reads.py
 tests/test_scaffold_no_leak.py
 tests/test_setting_names_in_step.py
+tests/test_timing_assertion_hygiene.py
 tests/test_uv_lock_policy.py
 tests/test_vault_store_table_registry.py

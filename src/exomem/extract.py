@@ -15,20 +15,9 @@ specifically runs behind a `TranscriptionBackend` seam (see `get_transcriber`): 
 whisper (CTranslate2, CUDA/CPU) or mlx-whisper (Apple Silicon Metal GPU), selected by
 platform, without touching callers.
 
-Two OPTIONAL deepen-the-moat transducers ship here, both DEFAULT-OFF + soft-fail:
-
-- ASR speaker diarization (`EXOMEM_DIARIZE`): a pretrained clustering model
-  (pyannote.audio) labels who-spoke-when and prefixes transcript turns with
-  `[Speaker A]: …`. Deterministic (a frozen clustering model, not an LLM), so it is
-  pure-substrate "measure" — but it stays off by default and falls back to the plain
-  transcript when the dep/model isn't present, so existing extraction is unchanged.
-- Vision captioning (`EXOMEM_VISION_CAPTION`): a FROZEN image-caption model
-  (BLIP/Florence-2 class) prepends a one-line description to an image's OCR text so a
-  photo with no text is still findable. A frozen caption model is deterministic
-  transduction — the same class as Tesseract/CLIP/bge — NOT a reasoning LLM. But
-  because it *generates* text it ships OFF by default; flip the flag to opt in once
-  you've confirmed the model is the frozen captioner you intend. Soft-fails to
-  OCR-only when the dep/model/GPU is absent.
+Optional speaker diarization (`EXOMEM_DIARIZE`) labels transcript turns with
+a pretrained clustering model. It defaults to off and falls back to plain
+transcription when the model is unavailable.
 """
 
 from __future__ import annotations
@@ -53,7 +42,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 from . import (
-    accel,
     asr_runtime,
     capture_metadata,
     diarizer_sidecar,
@@ -1484,15 +1472,15 @@ def _save_png_for_ocr(image, target: Path, dpi: int | None = None) -> None:
     image.save(target, format="PNG", **({"dpi": (dpi, dpi)} if dpi else {}))
 
 
-def _ocr_png(source: Path) -> OcrReading:
-    """OCR a PNG through the script-first router (`ocr_models`)."""
+def _ocr_png(source: Path, *, combined: bool = True) -> OcrReading:
+    """OCR a PNG through the script-first router (`ocr_models`); `combined` allows the always-read pass."""
     from . import ocr_models
 
     cmd = resolve_tesseract_cmd()
     if cmd is None:
         raise ExtractionUnavailable("Tesseract binary not found")
     try:
-        return ocr_models.read_image(cmd, source)
+        return ocr_models.read_image(cmd, source, combined=combined)
     except ocr_models.OcrUnavailable as e:
         raise ExtractionUnavailable(str(e)) from e
 
@@ -1517,151 +1505,12 @@ def _ocr_image(path: Path) -> ExtractResult:
     ocr = OcrFacts(
         confidence=reading.confidence, low_confidence_text=low_confidence_text, text_available=bool(text.strip())
     )
-    # OPTIONAL frozen-model caption (EXOMEM_VISION_CAPTION, default OFF) prepended so
-    # a photo with no on-image text is still findable. Soft-fails to OCR-only.
-    text, engine = _maybe_caption(text, path)
-    # OPTIONAL CLIP zero-shot tags (EXOMEM_IMAGE_TAGS, default OFF) appended so the image
-    # is findable by what it depicts ("invoice", "whiteboard"). Soft-fails to no tags.
-    text, engine = _maybe_image_tags(text, path, engine)
     return ExtractResult(
         text=text,
         media_type="image",
-        engine=engine,
+        engine="tesseract",
         ocr=ocr,
     )
-
-
-# ---------------- optional: vision captioning (EXOMEM_VISION_CAPTION, default OFF) ----
-#
-# PURE-SUBSTRATE NOTE: a FROZEN image-caption model (BLIP/Florence-2 class) is
-# deterministic transduction — the same category as Tesseract OCR, CLIP, and the bge
-# embedder: it MEASURES the pixels into text, it does not reason. It is NOT a
-# server-side reasoning LLM. But because a caption model *generates* natural-language
-# text (unlike OCR, which only reads text that is already in the image), it ships
-# DEFAULT-OFF: flip EXOMEM_VISION_CAPTION only once you've confirmed the configured
-# model is the frozen captioner you intend. With the flag off (or the dep/model/GPU
-# absent) `_ocr_image` returns byte-for-byte the same OCR-only result as before.
-
-
-_CAPTIONER = None
-_CAPTIONER_LOCK = threading.Lock()
-
-
-def _vision_caption_enabled() -> bool:
-    """True only when EXOMEM_VISION_CAPTION is set. OFF by default (see the
-    pure-substrate note above) — captioning never changes OCR output unless opted in."""
-    return _env_flag("EXOMEM_VISION_CAPTION")
-
-
-def _caption_model_name() -> str:
-    """The frozen caption checkpoint; EXOMEM_VISION_CAPTION_MODEL overrides it."""
-    return os.environ.get("EXOMEM_VISION_CAPTION_MODEL", "Salesforce/blip-image-captioning-large")
-
-
-def _load_captioner():
-    """Lazy-import + load the frozen caption pipeline (transformers image-to-text).
-
-    Soft-import seam (patched in tests): a box without the `[vision]` extra raises
-    ImportError here, which `_caption_image` catches → OCR-only.
-    """
-    from transformers import pipeline  # soft dep — only imported when enabled
-
-    # This captioner IS a torch model, so it can use MPS on Apple Silicon (unlike
-    # the CTranslate2 ASR engine); device via the shared torch-device selector.
-    device = accel.pipeline_device()
-    return pipeline("image-to-text", model=_caption_model_name(), device=device)
-
-
-def _get_captioner():
-    """Lazy singleton for the caption pipeline (one load per process)."""
-    global _CAPTIONER
-    if _CAPTIONER is not None:
-        return _CAPTIONER
-    with _CAPTIONER_LOCK:
-        if _CAPTIONER is None:
-            _CAPTIONER = _load_captioner()
-    return _CAPTIONER
-
-
-def _caption_image(path: Path) -> str | None:
-    """Frozen caption model → a one-line description, or None on soft-fail.
-
-    Deterministic transduction (a frozen captioner, not an LLM). Never raises: a
-    missing dep/model/GPU or any inference error returns None so the caller keeps the
-    OCR-only text.
-    """
-    try:
-        captioner = _get_captioner()
-    except ImportError as e:
-        log.debug("vision-caption dep not installed: %s", e)
-        return None
-    except Exception:  # noqa: BLE001 — model/GPU load issues must soft-fail, not crash
-        log.warning("vision-caption model load failed; using OCR only", exc_info=True)
-        return None
-    try:
-        # The decoded image, not the path: the pipeline would open the path with every Pillow
-        # decoder and with none for camera raw.
-        from PIL import ImageOps
-
-        from . import image_codecs
-
-        with image_codecs.open_image(path) as image:
-            out = captioner(ImageOps.exif_transpose(image).convert("RGB"))
-        # transformers image-to-text returns [{"generated_text": "..."}].
-        if isinstance(out, list) and out and isinstance(out[0], dict):
-            caption = str(out[0].get("generated_text", "")).strip()
-            return caption or None
-        return None
-    except Exception:  # noqa: BLE001 — a bad image must soft-fail to OCR-only
-        log.warning("vision-caption inference failed for %s; using OCR only", path.name, exc_info=True)
-        return None
-
-
-def _maybe_caption(ocr_text: str, path: Path) -> tuple[str, str]:
-    """Return `(text, engine)` for an OCR'd image, prepending a frozen-model caption
-    when EXOMEM_VISION_CAPTION is enabled and captioning succeeds.
-
-    Flag off, or the captioner soft-fails → the unchanged OCR text + `"tesseract"`.
-    Caption present → `"<caption>\\n\\n<ocr_text>"` + `"tesseract+<model-short>"`.
-    """
-    if not _vision_caption_enabled():
-        return ocr_text, "tesseract"
-    caption = _caption_image(path)
-    if not caption:
-        return ocr_text, "tesseract"
-    text = f"{caption}\n\n{ocr_text}".strip() if ocr_text else caption
-    short = _caption_model_name().rsplit("/", 1)[-1]
-    return text, f"tesseract+{short}"
-
-
-# ---------------- optional: CLIP zero-shot image tags (EXOMEM_IMAGE_TAGS, default OFF) ----
-#
-# PURE-SUBSTRATE NOTE: scoring an image's CLIP embedding against a fixed text vocabulary is
-# deterministic MEASUREMENT — the same category as Tesseract OCR, CLIP visual search, and the
-# bge embedder. It reads pixels into a fixed cosine score against frozen vectors; it does NOT
-# generate language and is not a reasoning LLM (cross-image inference stays Claude's). The
-# computation + vocabulary live in `image_tags`; this seam just gates it (default-OFF) and
-# appends the tags to the indexed text. With the flag off the OCR text flows through unchanged.
-
-
-def _maybe_image_tags(ocr_text: str, path: Path, engine: str) -> tuple[str, str]:
-    """Append CLIP zero-shot tags (EXOMEM_IMAGE_TAGS, default OFF) to an image's extracted text.
-
-    Flag off, no tag clears the threshold, or CLIP soft-fails → unchanged `(ocr_text, engine)`.
-    Tags present → `<text>\\n\\nTags: a, b, c` with `+tags` appended to the engine for provenance.
-    """
-    # Check the gate BEFORE importing image_tags (which pulls in embeddings/CLIP), so the
-    # default-off path imports nothing and the output is byte-identical — mirrors _maybe_caption.
-    if not os.environ.get("EXOMEM_IMAGE_TAGS"):
-        return ocr_text, engine
-    from . import image_tags  # lazy: defers the CLIP/embeddings import until opted in
-
-    tags = image_tags.compute_tags(path)
-    line = image_tags.format_tags_line(tags)
-    if not line:
-        return ocr_text, engine
-    text = f"{ocr_text}\n\n{line}" if ocr_text else line
-    return text, f"{engine}+tags"
 
 
 def page_marker(number: int) -> str:
@@ -2078,4 +1927,6 @@ def _ocr_pdf_page(page) -> str:
         # each process has its own VmData limit, so holding them would let one job take two
         # budgets of the cell.
         page.close()
-        return _ocr_png(source).text
+        # PDF page text keeps no confidence floor, so the always-read pass, measured with the floor
+        # on pictures, stays off here: a scanned page keeps routing by its detected script.
+        return _ocr_png(source, combined=False).text

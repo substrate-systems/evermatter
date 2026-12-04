@@ -96,6 +96,14 @@ class OperationEntry:
     #: The intake may accept this write before dispatch when an owner sends it with no explicit key.
     #: Coverage grows one proven replay-safe write at a time, so it stays opt-in.
     accepted_before_dispatch: bool = False
+    #: The read lists a collection's rows, so it runs under the Records deadline, row-visit allowance and read
+    #: lifetime on whichever snapshot route serves it. Every other store read keeps the caller's own limits.
+    row_list: bool = False
+    #: The row list reads on the detached Records snapshot and proves its own release there. A list without it reads
+    #: on the ordinary snapshot of the store's last commit, under the same allowance.
+    release_proof: bool = False
+    #: Arguments that keep a row list on the store thread's queue while their shape has no release proof of its own.
+    queued_arguments: tuple[str, ...] = ()
 
     @property
     def kind(self) -> str:
@@ -106,6 +114,12 @@ class OperationEntry:
             raise ValueError(f"required fields outside the accepted fields: {self.action}")
         if self.effect == "read" and self.destructive:
             raise ValueError(f"a read operation cannot be destructive: {self.action}")
+        if self.row_list and self.effect != "read":
+            raise ValueError(f"only a read operation can list rows: {self.action}")
+        if self.release_proof and not self.row_list:
+            raise ValueError(f"only a row list can carry a release proof: {self.action}")
+        if self.queued_arguments and not self.release_proof:
+            raise ValueError(f"queued arguments belong to a row list with a release proof: {self.action}")
         paths = [constraint.path for constraint in self.constraints]
         if any(path[0] not in self.fields for path in paths):
             raise ValueError(f"constraint outside the accepted fields: {self.action}")
@@ -299,6 +313,16 @@ class CommandOperations:
                 return entry.queues_when_busy
         return False
 
+    def row_list_route(self, action: object, arguments: Mapping[str, object]) -> tuple[bool, bool, str | None]:
+        """Whether `action` lists rows, whether it has a release proof, and the argument that queues that list."""
+        for entry in self.entries:
+            if entry.row_list and entry.matches(action, arguments):
+                # A flag left at False asks for nothing; any other value, an empty one too, asks for that shape.
+                held = next((name for name in entry.queued_arguments
+                             if arguments.get(name) is not None and arguments.get(name) is not False), None)
+                return True, entry.release_proof, held
+        return False, False, None
+
     def accepted_before_dispatch(self, action: object, arguments: Mapping[str, object]) -> bool:
         """Whether the intake may accept the selected write before dispatch; False when none matches."""
         for entry in self.entries:
@@ -360,6 +384,9 @@ def _entry(
     idempotent: bool = False,
     queues_when_busy: bool = True,
     accepted_before_dispatch: bool = False,
+    row_list: bool = False,
+    release_proof: bool = False,
+    queued_arguments: tuple[str, ...] = (),
 ) -> OperationEntry:
     return OperationEntry(
         action=action,
@@ -374,6 +401,9 @@ def _entry(
         idempotent=idempotent,
         queues_when_busy=queues_when_busy,
         accepted_before_dispatch=accepted_before_dispatch,
+        row_list=row_list,
+        release_proof=release_proof,
+        queued_arguments=queued_arguments,
     )
 
 
@@ -436,7 +466,12 @@ RECORDS = CommandOperations(
             ("collection", "manifest_path", "manifest_text", "scaffold"), ("manifest_text",),
             effect="read",
         ),
-        _entry("query", READ_RECORDS, _RECORD_QUERY_FIELDS, ("collection",), effect="read"),
+        _entry(
+            "query", READ_RECORDS, _RECORD_QUERY_FIELDS, ("collection",), effect="read", row_list=True,
+            release_proof=True,
+            # Named bodies, aggregates, timelines and audit history have no row-list release proof yet (S3).
+            queued_arguments=("view", "query", "item_key", "aggregate", "timeline", "include_agent_history"),
+        ),
         _entry("find_title", READ_RECORDS, ("title", "collection", "limit", "continuation"), ("title",), effect="read"),
         _entry(
             "history", READ_RECORDS, ("collection", *HISTORY_SELECTORS, "limit", "continuation"),
@@ -562,7 +597,8 @@ PLANS = CommandOperations(
             "validate", READ_PLANS, ("collection", "manifest_path", "manifest_text"),
             ("manifest_text",), effect="read",
         ),
-        _entry("query", READ_PLANS, _PLAN_QUERY_FIELDS, ("collection",), effect="read"),
+        # Planning reads its whole collection first, so it has no detached release proof; it still spends the allowance.
+        _entry("query", READ_PLANS, _PLAN_QUERY_FIELDS, ("collection",), effect="read", row_list=True),
         _entry(
             "history", READ_PLANS, ("collection", "plan_id", "limit", "continuation"),
             ("collection", "plan_id"), effect="read",
@@ -816,18 +852,25 @@ _REMAINING = {
 
 
 def _schema_rows():
+    from .semantic_language_registry import CATEGORY_SPEC
     from .vocabulary import registry_specs
 
     rows = []
     # The generic vocabulary operations come from the registry contract. Their subjects
     # come from registered specs, so a new registry needs no vocabulary list here.
-    for subject in registry_specs():
+    for subject, spec in registry_specs().items():
+        # A registry whose saves can take over stored headings answers the first save with a preview.
+        review = ("review",) if hasattr(spec.adapter, "takeover") else ()
+        # A restore writes the whole shared file, whatever registry selected it.
+        restore_review = ("review",) if spec.stem == CATEGORY_SPEC.stem else ()
+        # A registry whose adapter has an inspect view filters it by `context.domain`.
+        domain = ("context",) if hasattr(spec.adapter, "inspect_view") else ()
         for action, fields, required in (
-            ("inspect", ("subject", "registry_scope", "limit", "continuation"), ()),
+            ("inspect", ("subject", "registry_scope", "limit", "continuation", *domain), ()),
             ("propose", ("subject", "proposal", "registry_scope"), ("proposal",)),
-            ("save", ("subject", "proposal", "expected_hash", "why", "vocabulary_ref", "vocabulary_fingerprint", "registry_scope"), ("proposal", "why")),
+            ("save", ("subject", "proposal", "expected_hash", "why", "vocabulary_ref", "vocabulary_fingerprint", "registry_scope", *review), ("proposal", "why")),
             ("history", ("subject", "registry_scope"), ()),
-            ("restore", ("subject", "version", "expected_hash", "why", "registry_scope"), ("version", "why")),
+            ("restore", ("subject", "version", "expected_hash", "why", "registry_scope", *restore_review), ("version", "why")),
         ):
             rows.append(_row(action, "change_schema" if action in {"save", "restore"} else "read_schema",
                              fields, required, kind="preview" if action == "propose" else None,
@@ -843,7 +886,9 @@ def _schema_rows():
             kind = "validate-document" if action == "validate" and subject in registry_specs() else None
             rows.append(_row(action, "read_schema", fields, ("name",) if subject == "contract" else (), kind=kind, constraints=constraints))
             if action == "infer":
-                rows.append(_row(action, "change_schema", fields, ("name",) if subject == "contract" else ("proposal",),
+                # The categories route saves kinds too, so it takes the same takeover preview.
+                rows.append(_row(action, "change_schema", (*fields, "review") if subject == "categories" else fields,
+                                 ("name",) if subject == "contract" else ("proposal",),
                                  kind="infer-and-save", constraints=(subject_constraint, _literal("save", True, implied=True)), destructive=True,
                                  verb="saved"))
     for action, fields, required in (

@@ -362,6 +362,46 @@ def test_an_episode_revision_keeps_the_class_and_a_different_declaration_is_refu
     assert _page(vault, revised["source"]["path"])[0]["sensitivity"] == ["identity"]
 
 
+@pytest.mark.usefixtures("owner_scope")
+def test_an_episode_revision_keeps_a_reverted_class_and_a_new_episode_cannot_take_it(
+    vault: Path, source_schema: Any
+) -> None:
+    """A revert that refuses the next recap of an episode whose page holds the retired class, or that
+    lets a new episode take it."""
+    from exomem.vocabulary import registry
+
+    def overlay(status: str) -> None:
+        sensitivity_classes.registry_path(vault).write_text(
+            f"schema_version: 1\nentries:\n  legal-hold:\n    label: Legal hold\n    status: {status}\n",
+            encoding="utf-8",
+        )
+        registry.invalidate(vault)
+
+    def record(episode: str, subject: str, **more: Any) -> dict:
+        return commands.op_episode_memory(
+            vault, source_schema, action="record", episode=episode, subject=subject,
+            summary=f"{subject} done", **more,
+        )
+
+    overlay("active")
+    held = "ep-" + "b2" * 16
+    record(held, "Archive review", worked_on=["Sorted the boxes"], sensitivity=["legal-hold"])
+    overlay("deprecated")
+
+    revised = record(
+        held, "Archive review", worked_on=["Sorted the boxes", "Logged the list"], sensitivity=["legal-hold"]
+    )
+    with pytest.raises(ValueError, match=sensitivity_classes.UNKNOWN_CODE):
+        record("ep-" + "c3" * 16, "Shelf audit", worked_on=["Counted the shelves"], sensitivity=["legal-hold"])
+
+    assert revised["sensitivity"]["classes"] == ["legal-hold"]
+    assert _page(vault, revised["source"]["path"])[0]["sensitivity"] == ["legal-hold"]
+    assert not [
+        path for path in (vault / "Knowledge Base").rglob("*.md")
+        if "Counted the shelves" in path.read_text(encoding="utf-8")
+    ]
+
+
 CLINIC_MANIFEST = """---
 type: collection
 exomem_id: 7a1c3e52-4d0b-4f6a-8e21-9b3d5c7e1f40

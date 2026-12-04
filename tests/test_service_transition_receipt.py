@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import runpy
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
+
+from exomem import managed_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "scripts" / "service-transition-receipt.py"
@@ -88,6 +93,86 @@ def test_receipt_create_verify_phase_and_clear_are_durable_and_exact(
 
 def stat_mode(path: Path) -> int:
     return os.stat(path).st_mode
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="launcher recovery is Linux-only")
+def test_legacy_adoption_finishes_the_recorded_copy_even_with_a_different_caller_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = _base_args(tmp_path)
+    legacy = Path(base[1])
+    canonical = tmp_path / "runtime" / managed_runtime.LAUNCHER_REFRESH_RECEIPT
+    assert _run("create", *base, "--port", "8765", "--worker-pid", "4101").returncode == 0
+    original = legacy.read_bytes()
+    base[1] = str(canonical)
+    tool = runpy.run_path(str(TOOL))
+    parse, run = tool["_parser"]().parse_args, tool["_run"]
+    unlink = Path.unlink
+
+    def interrupt_source_removal(path, *args, **kwargs):
+        if path == legacy:
+            raise OSError("interrupted before removing the source")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "unlink", interrupt_source_removal)
+        with pytest.raises(OSError, match="before removing the source"):
+            run(parse(["adopt-legacy", *base, "--legacy-path", str(legacy)]))
+    assert canonical.is_file() and legacy.read_bytes() == original
+
+    # A changed source cannot be discarded or revived in place of its canonical copy.
+    legacy.write_text(json.dumps({**json.loads(original), "phase": "stopped"}), encoding="utf-8")
+    with pytest.raises(tool["ReceiptError"], match="receipts conflict"):
+        run(parse(["adopt-legacy", *base, "--legacy-path", str(tmp_path / "another.json")]))
+    assert canonical.is_file() and legacy.is_file()
+
+    legacy.write_bytes(original)
+    run(parse(["adopt-legacy", *base, "--legacy-path", str(tmp_path / "another.json")]))
+    assert not legacy.exists()
+    assert _run("verify", *base, "--field", "phase").stdout.strip() == "captured"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="process generation and boot ID come from Linux procfs")
+def test_prior_boot_observation_does_not_block_recovery_on_a_reused_pid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main = runpy.run_path(str(TOOL))["main"]
+    boot = "12345678-0000-0000-0000-000000000001"
+    read_text = Path.read_text
+
+    def read_boot(path: Path, *args, **kwargs) -> str:
+        if path == Path("/proc/sys/kernel/random/boot_id"):
+            return boot
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_boot)
+
+    def invoke(action: str, *args: str) -> None:
+        monkeypatch.setattr(sys, "argv", [str(TOOL), action, *_base_args(tmp_path), *args])
+        assert main() == 0
+
+    pid = os.getpid()
+    invoke(
+        "create", "--port", "8765", "--worker-pid", str(pid + 1),
+        "--stop-attempt", "a" * 32, "--captured-boot", boot,
+    )
+    invoke("phase", "--phase", "starting", "--observed-pid", str(pid))
+    invoke("phase", "--phase", "failed")
+    invoke("verify", "--json")
+    before_reboot = json.loads(capsys.readouterr().out)
+    assert pid in before_reboot["proof_pids"]
+    assert before_reboot["observed_processes"][str(pid)]["started"] is not None
+
+    boot = "12345678-0000-0000-0000-000000000002"
+    invoke("verify", "--json")
+    after_reboot = json.loads(capsys.readouterr().out)
+    assert after_reboot["observed_pids"] == [pid]
+    assert after_reboot["proof_pids"] == []
+
+    invoke("phase", "--phase", "starting", "--observed-pid", str(pid))
+    invoke("phase", "--phase", "failed")
+    invoke("verify", "--json")
+    assert json.loads(capsys.readouterr().out)["proof_pids"] == [pid]
 
 
 def test_receipt_missing_corrupt_or_mismatched_fails_closed(tmp_path: Path) -> None:

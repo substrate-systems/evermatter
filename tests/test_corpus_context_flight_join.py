@@ -625,6 +625,12 @@ _DECLARED_UNBOUNDED_JOINS = {
         "flight.done.wait",
     ): "startup/standby warm joins its shared build lifetime; interactive joins retain two seconds",
     (
+        "semantic_contract.py",
+        "publish_store_corpus",
+        "flight.done.wait",
+    ): "S1 startup, standby and link-index warms join the store corpus build's lifetime; only "
+    "warm_corpus_context passes wait=True, and no request thread calls it",
+    (
         "cloud_import_client.py",
         "_ciphertext",
         "process.wait",
@@ -702,7 +708,7 @@ _DECLARED_UNBOUNDED_JOINS = {
     ): "cancelled at each heartbeat timeout or client disconnect during SSE reattachment",
     (
         "service_manager.py",
-        "WorkerRuntime.inspect",
+        "WorkerRuntime._interpreter_probe",
         "probe.wait",
     ): "reap the metadata-only probe after SIGKILL; serving worker has not been paused",
     (
@@ -751,13 +757,8 @@ _DECLARED_UNBOUNDED_JOINS = {
     (
         "server_runtime.py",
         "_warm_embedding_matrix",
-        "index.start_corpus_matrix_load().join",
-    ): "startup warm thread joins the background matrix load it shares; not a request path",
-    (
-        "server_runtime.py",
-        "_warm_embedding_matrix",
         "loading.join",
-    ): "startup warm thread joins the optional passage-matrix load it requested; not a request path",
+    ): "startup warm thread joins its passage or corpus matrix load outside the request path",
     (
         "working_set_runtime.py",
         "join_builds",

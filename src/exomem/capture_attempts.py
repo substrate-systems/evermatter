@@ -187,9 +187,9 @@ class CaptureAttemptLedger:
             self.ledger_id = conn.execute("SELECT ledger_id FROM capture_attempt_ledger WHERE singleton=1").fetchone()[0]
 
     def scope(self, manager, boundary) -> dict:
-        from .cloud_cell import CloudCellCredentials, cloud_mode_enabled
+        from .cloud_cell import cloud_mode_enabled, configured_cell_id
 
-        cell_id = CloudCellCredentials.from_env().cell_id if cloud_mode_enabled() else None
+        cell_id = configured_cell_id() if cloud_mode_enabled() else None
         return {"cell_id": cell_id, "replica_id": manager.config.replica_id or "standalone",
                 "ledger_id": self.ledger_id, "boundary_id": _boundary_id(boundary)}
 

@@ -43,6 +43,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Check keys and buckets against the pinned set
         env:
+          PYTHONPATH: infra/key-custodian/src
           KEY_WATCHER_PINNED_SET: ${{ secrets.KEY_WATCHER_PINNED_SET }}
           KEY_WATCHER_ALERT_URL: ${{ secrets.KEY_WATCHER_ALERT_URL }}
           B2_WATCHER_FOUNDER_KEY_ID: ${{ secrets.B2_WATCHER_FOUNDER_KEY_ID }}

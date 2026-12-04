@@ -340,12 +340,17 @@ class Context:
     def kubectl(self, *args: str, check: bool = True, input_text: str | None = None):
         plan = self.large_import
         what = f"kubectl {args[0]}"
-        # The large-import stage ends each call at its own limit; every other call keeps the usual one.
-        limit = plan.call_limit(what) if plan is not None else None
+        # Bound mailbox reads, including the volume sampler's last read during teardown.
+        if plan is not None:
+            limit = plan.call_limit(what)
+        elif self.home_import is not None and self.home_import.mailbox_volume_gib is not None and args[0] in ("get", "exec"):
+            limit = 30
+        else:
+            limit = None
         try:
             return self.stack.k3s.kubectl(*args, check=check, input_text=input_text, timeout=limit)
         except subprocess.TimeoutExpired:
-            if limit is None:
+            if plan is None or limit is None:
                 raise
             raise plan.call_timed_out(what, limit) from None
 
@@ -579,11 +584,14 @@ async def step_2_provision(ctx: Context, record: StepRecord) -> None:
     await redeem_invite(ctx, ctx.a, ctx.a.notes.pop(0))
     # The owner's cell is the canary (D6): the lowest rollout_priority.
     await ctx.execute("UPDATE exomem_cloud_cells SET rollout_priority = 0 WHERE cell_id = $1", ctx.a.cell_id)
-    if ctx.large_import is not None:
+    fixed_volume_gib = ctx.large_import.volume_gib if ctx.large_import is not None else None
+    if ctx.home_import is not None and ctx.home_import.mailbox_volume_gib is not None:
+        fixed_volume_gib = ctx.home_import.mailbox_volume_gib
+    if fixed_volume_gib is not None:
         # The row is stopped until checkout, so the claim is not rendered yet: the volume is
         # created at this size and cellctl, capped at it by the chart, cannot grow it.
         await ctx.execute("UPDATE exomem_cloud_cells SET storage_gib = $2 WHERE cell_id = $1",
-                          ctx.a.cell_id, ctx.large_import.volume_gib)
+                          ctx.a.cell_id, fixed_volume_gib)
     elif ctx.release_rollout:
         # The same, for the release mode's pool, which Substrate's default cell size would leave without a slot.
         from .release_rollout import size_cell

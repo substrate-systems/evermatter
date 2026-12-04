@@ -2,9 +2,9 @@
 
 ### Requirement: A cell accepts a request only with a valid gateway proof
 
-A Cloud cell SHALL accept a request on its service port only when the request carries a valid gateway proof for that request's purpose and for the cell's own cell ID. The cell SHALL verify the proof against the pinned gateway verifying key.
+A Cloud cell SHALL require a gateway proof on `/mcp`, `/upload` and `/download`. It SHALL verify the proof against the pinned gateway key and match the request's purpose and the cell's own ID. Service-port health probes and cell discovery SHALL remain credential-free.
 
-No component SHALL hold a key that derives a static credential that a cell accepts for a request. The cell's health-only port SHALL stay unauthenticated, and it SHALL serve only the readiness answer.
+No component SHALL hold a key that derives a static credential that a cell accepts for a request. The health-only port SHALL stay unauthenticated and serve only readiness.
 
 #### Scenario: A request with a bearer and no proof
 
@@ -33,6 +33,20 @@ The admission policy SHALL accept a cell StatefulSet or Job only when each ancho
 
 The platform SHALL pin a minimum cell release, and admission SHALL refuse a cell image below it.
 
+The platform SHALL qualify exact image references from signed release evidence before admission. Qualification SHALL cover subsequent native Pod starts and scratch restore. Ordinary deployment and rollback SHALL NOT lower the floor or change existing qualification evidence. The controller SHALL keep serving from the current image while the desired image is unqualified.
+
+Once the platform selects the independent floor, the upgrade command SHALL refuse a return to legacy admission and SHALL disable automatic rollback. Each supported platform rollback SHALL retain local image admission and the controller check before drain.
+
+#### Scenario: An existing workload reuses a release after the floor rises
+
+- **WHEN** a managed workload or scratch restore would start a Pod with an image outside the current qualification record
+- **THEN** admission refuses the start and permits an unchanged StatefulSet template to scale down while the qualification record is present.
+
+#### Scenario: An operator stops a workload during a qualification outage
+
+- **WHEN** the qualification record is missing and an operator scales a managed StatefulSet to zero through its scale subresource
+- **THEN** the qualification policy permits the stop and refuses new Pods.
+
 #### Scenario: The controller swaps a verifying key
 
 - **WHEN** the controller's identity writes a cell StatefulSet whose gateway verifying key differs from the pinned value
@@ -49,7 +63,7 @@ The admission policy SHALL accept a cell StatefulSet or Job only when its whole 
 - it runs the fixed process preamble followed by `exomem` and a pinned subcommand, or the fixed backup verification command;
 - it has no lifecycle hooks;
 - its probes are `httpGet` on the cell's own fixed ports and paths;
-- its volume mounts are exactly the known pairs for its subcommand, with no `subPath`;
+- its volume mounts are exactly the known pairs for its subcommand. Only export upload can use `subPath`, bound to the exact spool directory in that export's staging claim;
 - `workingDir` is unset;
 - it has no `envFrom`;
 - every environment name is on the allowlist for its subcommand.
@@ -57,6 +71,8 @@ The admission policy SHALL accept a cell StatefulSet or Job only when its whole 
 The pod SHALL have no ephemeral containers, no `dnsConfig` and no `hostAliases`, and its `dnsPolicy` SHALL be `ClusterFirst`. The `cell-credentials` Secret SHALL hold only allowlisted data keys.
 
 No cell workload SHALL run a shell command string that the controller assembles.
+
+The platform SHALL measure the fleet's retained-byte and cost difference before enabling the hourly retention floor. Before cutover, admission SHALL require actual backing and an independent writer fence for every pruning Job and Pod. The platform SHALL drain earlier pruning Jobs and Pods. After cutover, admission SHALL also require the hourly floor for every pruning run.
 
 #### Scenario: The controller runs a shell in a cell Job
 
@@ -82,6 +98,21 @@ No cell workload SHALL run a shell command string that the controller assembles.
 
 - **WHEN** a cell's scheduled backup runs
 - **THEN** its Job runs `exomem cell-backup` with no destination argument, and admission accepts it
+
+#### Scenario: An hourly-floor repository is moved or rolled back
+
+- **WHEN** a scheduled prune runs after a volume move or a rollback to a supported cell image
+- **THEN** admission requires the hourly retention policy and verifies the pruning Job's actual backing and writer fence independently of the controller
+
+#### Scenario: A pruning source cannot be verified
+
+- **WHEN** a backup Job's physical source or held snapshot lineage cannot be verified
+- **THEN** admission refuses the backup under every retention profile
+
+#### Scenario: An authorised backup must defer pruning
+
+- **WHEN** a backup has an authorised source and capture but cannot prune under the current writer fence or rollout state
+- **THEN** the workflow can take the authorised backup with `none` and keeps the deferred prune visible for a later authorised attempt
 
 #### Scenario: Repository verification runs
 

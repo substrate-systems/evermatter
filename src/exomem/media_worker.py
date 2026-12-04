@@ -569,6 +569,7 @@ class MediaWorker:
         self._wake = threading.Event()
         self._stop_event = threading.Event()
         self._child: subprocess.Popen | None = None
+        self._child_exit_proven = True
         # The node media-slot lease: None unless cellctl rendered its URL into this cell.
         self._slot = media_slot_client.SlotClient.from_env()
         #: The anonymous bytes of the slot the next child is started under.
@@ -705,7 +706,8 @@ class MediaWorker:
         self._clip_index.purge_markdown_paths_if_present([rel])
         return False
 
-    def stop(self) -> None:
+    def stop(self) -> bool:
+        """Stop the worker and report whether it and its publication work exited."""
         self._stop_event.set()
         self._wake.set()
         if self._execution_mode == "inline":
@@ -720,6 +722,10 @@ class MediaWorker:
         handoff = self._handoff_thread
         if handoff is not None and handoff is not threading.current_thread():
             handoff.join(timeout=5)  # an offload in progress ends before the store shuts down, or the wait ends
+        if thread is not None and thread.is_alive():
+            return False
+        handoff = self._handoff_thread
+        return self._child_exit_proven and (handoff is None or not handoff.is_alive())
 
     def join(self, timeout: float | None = None) -> None:
         """Block until the queue drains — used in tests."""
@@ -1737,7 +1743,7 @@ class MediaWorker:
                     ocr, low_confidence_text=preserve._cap_low_confidence_text(ocr.low_confidence_text)
                 ).as_payload()
             if capture is not None:
-                payload["capture"] = capture.as_payload()
+                payload.update(media_jobs.extraction_capture_fields(capture))
             if replaces is not None:
                 payload["replaces"] = replaces
             return self._store.record_result(
@@ -2810,6 +2816,8 @@ class MediaWorker:
                         child.terminate()
                     with contextlib.suppress(subprocess.TimeoutExpired):
                         child.wait(timeout=5)
+            if child is not None and child.poll() is None:
+                self._child_exit_proven = False
             self._child = None
             self._release_slot()
 
@@ -3238,7 +3246,6 @@ class MediaWorker:
             if result.kind == "extraction":
                 asr = result.payload.get("asr")
                 ocr = result.payload.get("ocr")
-                capture = result.payload.get("capture")
                 writes, surplus = self._extraction_writes(
                     job,
                     before,
@@ -3249,7 +3256,7 @@ class MediaWorker:
                     speaker_verification=str(result.payload.get("speaker_verification", "unavailable")),
                     asr=AsrFacts.from_payload(asr) if asr is not None else None,
                     ocr=OcrFacts.from_payload(ocr) if ocr is not None else None,
-                    capture=CaptureFacts.from_payload(capture) if capture is not None else None,
+                    capture=media_jobs.extraction_capture(result.payload),
                     reprocessing=replaces is not None,
                 )
                 target = writes[0].content

@@ -651,6 +651,8 @@ class _Derivation:
         Returns each such page's title and whether the resolver holds it, which is the resolver's
         entry for the page after the commit. A page that has no bytes any more loses its rows.
         """
+        if self.written or self.refreshed:
+            lexstore.clear_incompatible_catalogue_stamp(self.tx)
         for rel in self.removed:
             lexstore.delete_page_rows(self.tx, rel, projections=self.projections)
             if self.unit_names:

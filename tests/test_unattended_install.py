@@ -3,9 +3,8 @@
 The script runs for real against a fake host: `systemctl`, `systemd-run`, `uv`, `curl`, `ps` and `lsof`
 are shims on PATH that share one small state machine (`_WORLD`), and the launcher and active worker
 interpreters are shims that answer the supervisor's `--status`, the backup commands and the version probe.
-The state machine models what these tests need from systemd: `Restart=always` restarts a supervisor that
-exits after SIGTERM once `RestartSec` has passed, a failed transient unit blocks `systemd-run` until
-`reset-failed`, and a transient unit starts with only the environment it was given. Nothing here touches a
+The state machine models what these tests need from systemd: a failed transient unit blocks `systemd-run`
+until `reset-failed`, and a transient unit starts with only the environment it was given. Nothing here touches a
 real unit, `~/.local/share/exomem` or `~/.config/exomem`.
 """
 
@@ -13,7 +12,7 @@ from __future__ import annotations
 
 import json
 import os
-import signal
+import shlex
 import stat
 import subprocess
 import sys
@@ -40,8 +39,6 @@ SUPERVISOR_MODULES = (
 LAUNCHER_VERSION = "0.213.0"
 SERVING_VERSION = "0.215.0"
 UNIT_NAME = "exomem-unattended-upgrade-exomem.service"
-# Above the largest process id that Linux can assign, so a real signal sent to it reaches no process.
-NO_SUCH_PID = 4194999
 # What a stopped refresh tells the operator to run. `World.run` passes `--cli-sync never`, and the report repeats it.
 RESUME_COMMAND = "bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition --cli-sync never"
 
@@ -64,18 +61,11 @@ CONFIG = json.loads((ROOT / "config.json").read_text())
 STATE_FILE = ROOT / "state.json"
 TRACE = Path(os.environ["TRACE_FILE"])
 TRANSIENT_PREFIX = "exomem-unattended-upgrade-"
+LAUNCHER_VERSION = CONFIG["launcher_version"]
 
 
 def load():
-    state = json.loads(STATE_FILE.read_text())
-    service, now = state["service"], time.time()
-    if service["state"] == "exiting" and now >= service["exit_at"]:
-        service.update(alive=False, state="auto-restart", restart_at=service["exit_at"] + CONFIG["restart_sec"])
-    if service["state"] == "auto-restart" and now >= service["restart_at"]:
-        state["next_pid"] += 1
-        service.update(pid=state["next_pid"], alive=True, state="active", restart_at=None)
-        state["auto_restarts"] += 1
-    return state
+    return json.loads(STATE_FILE.read_text())
 
 
 def save(state):
@@ -103,7 +93,7 @@ def systemctl(args):
         if unit.startswith(TRANSIENT_PREFIX):
             print(state["transient"])
         elif prop == "ActiveState":
-            print({"active": "active", "auto-restart": "activating"}.get(service["state"], "inactive"))
+            print("active" if service["state"] == "active" else "inactive")
         elif prop == "MainPID":
             print(service["pid"] if service["alive"] else 0)
         elif prop == "ControlGroup":
@@ -114,14 +104,6 @@ def systemctl(args):
     if verb == "reset-failed":
         if state["transient"] == "failed":
             state["transient"] = "inactive"
-        save(state)
-        return 0
-    if verb == "kill":
-        if CONFIG.get("kill_fails"):
-            print("Failed to kill unit: Access denied", file=sys.stderr)
-            return 1
-        if service["state"] == "active" and not CONFIG.get("ignore_term"):
-            service.update(state="exiting", exit_at=time.time() + CONFIG["term_exit_delay"])
         save(state)
         return 0
     if verb == "stop":
@@ -143,7 +125,7 @@ def systemctl(args):
 def ps(args):
     state = load()
     pid = args[1] if args[:1] == ["-p"] else ""
-    if state["service"]["alive"] and pid == str(state["service"]["pid"]):
+    if (state["service"]["alive"] and pid == str(state["service"]["pid"])) or pid in CONFIG.get("reused_pids", []):
         print(pid)
     return 0
 
@@ -156,6 +138,10 @@ def lsof(_args):
     return 0 if pids else 1
 
 
+def worker_generation(state):
+    return state.get("probe_replacement", [CONFIG["status"]["worker_pid"], 10])
+
+
 def curl(args):
     state = load()
     trace("curl " + " ".join(args))
@@ -163,7 +149,13 @@ def curl(args):
     if not serving(state):
         return 7
     if url.endswith("/mcp"):
+        if CONFIG.get("replace_worker_during_probe") and "probe_replacement" not in state:
+            state["probe_replacement"] = CONFIG["replace_worker_during_probe"]
+            save(state)
         sys.stdout.write(str(CONFIG.get("mcp_code", "401")))
+        return 0
+    if url.endswith("/health"):
+        print(json.dumps({"version": CONFIG["active_version"]}))
         return 0
     ready = CONFIG["ready"]
     if isinstance(ready, list):
@@ -177,6 +169,9 @@ def curl(args):
 def uv(args):
     trace("uv " + " ".join(args))
     state = load()
+    if args == ["cache", "dir"]:
+        print(os.environ.get("UV_CACHE_DIR") or ROOT / "uv-cache")
+        return 0
     if args[:2] == ["pip", "freeze"]:
         print(f"exomem=={state['launcher_version']}\nanyio==4.0")
         return 0
@@ -192,6 +187,7 @@ def uv(args):
     python = args[args.index("--python") + 1]
     if "--offline" in args:
         if python == CONFIG["launcher_python"]:
+            trace("rollback cache " + os.environ.get("UV_CACHE_DIR", ""))
             if CONFIG.get("rollback_install_fails"):
                 return 1
             frozen = Path(args[args.index("-r") + 1]).read_text().splitlines()
@@ -235,6 +231,129 @@ def systemd_run(args):
 
 def launcher_or_active(which, args):
     state = load()
+    if args[1:2] == ["phase"] and args[0].endswith("service-transition-receipt.py"):
+        phase = args[args.index("--phase") + 1]
+        if phase == CONFIG.get("kill_before_receipt_phase"):
+            os.kill(os.getppid(), signal.SIGKILL)
+            return 1
+        if phase == CONFIG.get("kill_after_receipt_phase"):
+            result = subprocess.run([sys.executable, *args], check=False)
+            if result.returncode == 0:
+                os.kill(os.getppid(), signal.SIGKILL)
+            return result.returncode
+    if args[:1] == ["-I"] and args[1].endswith("managed_stop.py"):
+        action, *values = args[2:]
+        if action == "assert-cgroup-empty":
+            if CONFIG.get("cgroup_not_empty"):
+                return 1
+            return subprocess.run([sys.executable, *args], check=False).returncode
+        if action == "capability":
+            # The world's managed operator answers as a module, so only the serving worker's support varies.
+            print("supported" if which == "launcher" or CONFIG.get("protected_stop") else "legacy")
+            return 0
+        if action == "binding-digest":
+            print("test-binding")
+            return 0
+        record = Path(values[0]) / "stop-intent.json"
+        if action == "status":
+            print(record.read_text() if record.exists() else "null")
+            return 0
+        if action == "install-helper":
+            (Path(values[0]) / "stop-reservation.lock").touch(mode=0o600)
+            return 0
+        if action == "verify-unit-stop":
+            if "--prior-boot" in values and serving(state):
+                return 2
+            return 2 if CONFIG.get("loaded_stop_binding_changed") else 0
+        if action == "verify-unit-replacement":
+            return 0 if serving(state) and not CONFIG.get("loaded_stop_binding_changed") else 2
+        if action == "verify-unit-runtime":
+            return 0
+        if action == "verify-unit-launcher":
+            trace("verify launcher import binding")
+            if CONFIG.get("unsafe_launcher_imports") or (
+                state["starts"] and CONFIG.get("replacement_launcher_imports_changed")
+            ):
+                return 2
+            return 0
+        if action == "verify-unit-binding":
+            trace("verify held cleanup binding" if "--held-cleanup" in values else "verify managed vault binding")
+            if which == "launcher" and state["launcher_version"] == LAUNCHER_VERSION:
+                # The world's launcher predates the placement rules that the proof imports.
+                print("managed stop: cannot import name 'canonical_settings' from 'exomem.env_compat'", file=sys.stderr)
+                return 2
+            if int(values[values.index("--worker-pid") + 1]) and not CONFIG.get("protected_stop"):
+                # As in the real check, a worker from before stop reservation records no placement.
+                print("managed stop: the worker does not prove its running binding", file=sys.stderr)
+                return 2
+            changed = CONFIG.get("loaded_environment_changed") or (
+                state["starts"] and CONFIG.get("replacement_environment_changed")
+            )
+            if changed:
+                return 2
+            if "--worker-generation" in values:
+                pid, started = worker_generation(state)
+                if int(values[values.index("--worker-pid") + 1]) != pid:
+                    return 2
+                print(pid, started)
+            return 0
+        if action == "prepare-unit":
+            _, unit, binding, fd, worker_pid, group, _, *flags = values
+            os.fstat(int(fd))
+            exact = "--exact-worker-start" in flags
+            if exact:
+                trace("protected cleanup prepare")
+                if CONFIG.get("cleanup_preparation_fails"):
+                    return 2
+                pid, started = worker_generation(state)
+                expected_start = int(flags[flags.index("--exact-worker-start") + 1])
+                if (int(worker_pid), expected_start) != (pid, started):
+                    return 2
+            attempt = ("b" if exact else "a") * 32
+            record.write_text(json.dumps({
+                "unit": unit, "binding": binding, "attempt": attempt, "phase": "prepared",
+                "control_group": group, "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                "exact_worker": exact, "worker": {"pid": int(worker_pid)},
+            }))
+            print(attempt)
+            return 0
+        _, unit, binding, fd, attempt, *flags = values
+        os.fstat(int(fd))
+        intent = json.loads(record.read_text())
+        assert (unit, binding, attempt) == (intent["unit"], intent["binding"], intent["attempt"])
+        if action == "arm-unit":
+            record.write_text(json.dumps({**intent, "phase": "dispatch-possible"}))
+        elif action == "dispatch-unit":
+            if "--observe-only" in flags:
+                if CONFIG.get("pending_bound_stop"):
+                    trace("protected stop observed")
+                    state["service"].update(state="inactive", alive=False, restart_at=None, exit_at=None)
+                    save(state)
+                    return 0
+                if serving(state) and CONFIG.get("stop_worker_exited"):
+                    return 4
+                return 3 if serving(state) else 0
+            trace("protected stop dispatch")
+            if CONFIG.get("stop_job_reply_lost") or (intent["exact_worker"] and CONFIG.get("cleanup_reply_lost")):
+                return 2
+            if CONFIG.get("stop_job_conflict"):
+                if not flags:
+                    record.write_text(json.dumps({**intent, "phase": "prepared"}))
+                return 3
+            state["service"].update(state="inactive", alive=False, restart_at=None, exit_at=None)
+            save(state)
+            if CONFIG.get("kill_after_protected_dispatch"):
+                os.kill(os.getppid(), signal.SIGKILL)
+        elif action == "clear-unit":
+            if CONFIG.get("kill_before_clearing_stop_intent"):
+                os.kill(os.getppid(), signal.SIGKILL)
+                return 1
+            record.unlink()
+            if CONFIG.get("kill_after_clearing_stop_intent"):
+                os.kill(os.getppid(), signal.SIGKILL)
+        return 0
+    if args[:3] == ["-m", "exomem", "doctor"]:
+        return 0
     if args[:2] == ["-m", "exomem.service_upgrade"]:
         if "--status" in args:
             if not serving(state):
@@ -246,9 +365,13 @@ def launcher_or_active(which, args):
             if state.get("stage_failed") and CONFIG.get("status_unreadable_after_failed_stage"):
                 print("the control socket did not answer", file=sys.stderr)
                 return 1
+            if "probe_replacement" in state:
+                status["worker_pid"], _ = worker_generation(state)
             warming = time.time() < state.get("started_at", 0) + CONFIG.get("ready_delay", 0)
             if state["starts"] and (CONFIG.get("never_ready") or warming):
                 status["phase"] = "starting"
+            if CONFIG.get("cleanup_held") and (Path(args[args.index("--runtime-dir") + 1]) / "stop-intent.json").exists():
+                status.update(phase="cleanup-held", worker_pid=0)
             if state["refreshed"] and not CONFIG.get("blocker_survives_refresh"):
                 status["upgrade_blocker"] = None
             print(json.dumps(status))
@@ -264,19 +387,30 @@ def launcher_or_active(which, args):
     if args and args[0].endswith("supervisor-revision.py"):
         environment = dict(os.environ, PYTHONPATH=CONFIG["trees"][which])
         return subprocess.run([sys.executable, *args], env=environment, check=False).returncode
-    if args[:1] == ["-c"] and "importlib.metadata" in args[1]:
+    if args[:1] == ["-I"] and args[1].endswith("supervisor-revision.py"):
+        probe = "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); runpy.run_path(sys.argv.pop(1),run_name='__main__')"
+        return subprocess.run([sys.executable, "-I", "-c", probe, CONFIG["trees"][which], *args[1:]], check=False).returncode
+    version_probe = args[1:] if args[:1] == ["-I"] else args
+    if version_probe[:1] == ["-c"] and "importlib.metadata" in version_probe[1]:
         print(state["launcher_version"] if which == "launcher" else CONFIG["active_version"])
         return 0
     if args[:1] == ["-c"] and "cold_start_window" in args[1]:
         # The supervisor's rule runs as shipped; only its floor shrinks, so that a wait test takes seconds.
         floor = f"import exomem.service_manager as m; m.COLD_START_FLOOR_SECONDS = {float(CONFIG['cold_start_floor'])}; "
         os.execv(sys.executable, [sys.executable, "-c", floor + args[1], *args[2:]])
-    if which == "active" and args[:3] == ["-m", "exomem", "backup"]:
-        trace(
-            f"backup {args[3]} vault={os.environ.get('EXOMEM_VAULT_PATH')} "
-            f"state={os.environ.get('EXOMEM_STATE_ROOT')} config={os.environ.get('EXOMEM_VAULT_BACKUP_CONFIG')}"
-        )
-        if args[3] == "run":
+    if which == "active" and args[:4] == ["-I", "-m", "exomem", "backup"]:
+        action = args[4]
+        vault = os.environ["EXOMEM_VAULT_PATH"]
+        if action == "run" and CONFIG.get("replace_backup_config"):
+            Path(CONFIG["replace_backup_config"]).write_text(json.dumps({
+                "vaults": {vault: {"repository": f"local:{vault}/replacement"}},
+            }))
+        config = Path(os.environ["EXOMEM_VAULT_BACKUP_CONFIG"])
+        repository = json.loads(config.read_text())["vaults"][vault]["repository"]
+        trace(f"backup {action} vault={vault} state={os.environ['EXOMEM_STATE_ROOT']}")
+        trace(f"backup repository {action} {repository}")
+        trace(f"backup cwd {action} {os.getcwd()}")
+        if action == "run":
             return CONFIG.get("backup_run_status", 0)
         finished = "2020-01-01T00:00:00+00:00" if CONFIG.get("backup_is_stale") else (
             datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"))
@@ -344,10 +478,16 @@ class World:
     def lines(self, prefix: str) -> list[str]:
         return [line for line in self.trace().splitlines() if line.startswith(prefix)]
 
-    def run(self, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    def stops(self) -> list[str]:
+        """Every stop that the run sent to the unit: a protected stop job or a plain `systemctl stop`."""
+        return [*self.lines("protected stop dispatch"), *self.lines("systemctl --user stop")]
+
+    def run(
+        self, *args: str, env: dict[str, str] | None = None, cwd: Path = ROOT,
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["bash", str(UPGRADE_SH), "--cli-sync", "never", *args],
-            cwd=ROOT,
+            cwd=cwd,
             env={**self.env, **(env or {})},
             text=True,
             capture_output=True,
@@ -360,8 +500,12 @@ class World:
         assert report is not None, "the run left no report"
         return report
 
+    @property
+    def receipt_path(self) -> Path:
+        return self.runtime / managed_runtime.LAUNCHER_REFRESH_RECEIPT
+
     def receipt(self) -> dict | None:
-        path = self.receipts / "exomem.json"
+        path = self.receipt_path
         return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
     def stopped(self) -> bool:
@@ -398,7 +542,9 @@ def _world(tmp_path: Path, *, backup_configured: bool = True, **options: object)
         "EXOMEM_COLD_START_SECONDS=3",
     ]
     if backup_configured:
-        lines.append(f"EXOMEM_VAULT_BACKUP_CONFIG={root / 'backup.toml'}")
+        config = root / "backup.json"
+        config.write_text(json.dumps({"vaults": {str(root / "vault"): {"repository": str(root / "repository")}}}))
+        lines.append(f"EXOMEM_VAULT_BACKUP_CONFIG={config}")
     service_env.write_text("\n".join(lines) + "\n", encoding="utf-8")
     unit = root / "config" / "systemd" / "user" / "exomem.service"
     unit.parent.mkdir(parents=True)
@@ -414,6 +560,8 @@ def _world(tmp_path: Path, *, backup_configured: bool = True, **options: object)
         "ok": True,
         "phase": "ready",
         "pending": None,
+        "worker_pid": 501,
+        "launcher_python": str(launcher),
         "transition": None,
         "active": {"python": str(active), "version": SERVING_VERSION},
         "upgrade_blocker": "the supervisor runs an older release than the vault's state",
@@ -421,13 +569,14 @@ def _world(tmp_path: Path, *, backup_configured: bool = True, **options: object)
         "last_transition": None,
     }
     config = {
-        "restart_sec": 1.5,
-        "term_exit_delay": 0.4,
+        "protected_stop": True,
         "cold_start_floor": 3,
         "launcher_python": str(launcher),
+        "launcher_version": LAUNCHER_VERSION,
         "active_version": SERVING_VERSION,
         "status": status,
         "ready": {
+            "status": "ready",
             "retrieval": {"state": "ready", "repair": {"phase": "idle"}},
             "matrix_warm": {"state": "finished"},
         },
@@ -444,7 +593,6 @@ def _world(tmp_path: Path, *, backup_configured: bool = True, **options: object)
                 "launcher_version": LAUNCHER_VERSION,
                 "next_pid": 4200,
                 "starts": 0,
-                "auto_restarts": 0,
                 "refreshed": False,
                 "ready_calls": 0,
             }
@@ -543,7 +691,7 @@ def test_a_refresh_with_no_trigger_stops_nothing(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     assert "No launcher refresh is due" in result.stdout
-    assert world.lines("systemctl --user stop") == [] and world.lines("systemctl --user kill") == []
+    assert world.stops() == []
     assert world.report()["refreshed"] is False and world.report()["outcome"] == "completed"
     assert len(world.lines("managed operator")) == 1
 
@@ -591,7 +739,7 @@ def test_the_upgrade_without_the_opt_in_names_the_option_and_stops_nothing(tmp_p
 
     assert result.returncode != 0
     assert "bash scripts/upgrade.sh --unattended" in result.stderr
-    assert world.lines("systemctl --user stop") == [] and world.lines("systemctl --user kill") == []
+    assert world.stops() == []
 
 
 def test_the_handoff_names_a_launcher_that_still_blocks(tmp_path: Path) -> None:
@@ -724,7 +872,7 @@ def test_a_failed_precondition_stops_nothing_and_names_itself(tmp_path: Path, br
     result = world.run("--unattended")
 
     assert result.returncode != 0
-    assert world.lines("systemctl --user stop") == [] and world.lines("systemctl --user kill") == []
+    assert world.stops() == []
     assert _launcher_installs(world) == []
     report = world.report()
     assert report["outcome"] == "failed" and report["step"] == step
@@ -741,23 +889,77 @@ def test_an_unconfigured_backup_stops_nothing(tmp_path: Path) -> None:
     result = world.run("--unattended")
 
     assert result.returncode != 0
-    assert world.lines("backup ") == [] and world.lines("systemctl --user kill") == []
+    assert world.lines("backup ") == [] and world.stops() == []
     assert world.report()["step"] == "precondition:backup"
     assert "not configured" in world.report()["detail"]
 
 
-def test_the_backup_runs_with_the_services_own_settings_not_the_operators_shell(tmp_path: Path) -> None:
-    """The unit, not the shell, says which vault and which backup config the service uses. Fails when a backup
-    covers another vault, or reports "not configured" because the shell lacks the unit's settings."""
+def test_the_backup_prefers_the_services_own_settings(tmp_path: Path) -> None:
     require_posix_executable_scripts()
     world = _world(tmp_path)
-    result = world.run("--unattended", env={"EXOMEM_VAULT_PATH": "/operator/shell/vault", "EVERMATTER_STATE_ROOT": "/operator/shell/state"})
+    result = world.run("--unattended", env={
+        "EXOMEM_VAULT_PATH": "/operator/shell/vault",
+        "EVERMATTER_STATE_ROOT": "/operator/shell/state",
+        "EXOMEM_VAULT_BACKUP_CONFIG": "/operator/shell/backup.json",
+    })
 
     assert result.returncode == 0, result.stderr + result.stdout
     runs = world.lines("backup run")
-    assert runs == [
-        f"backup run vault={tmp_path / 'vault'} state={tmp_path / 'state'} config={tmp_path / 'backup.toml'}"
+    assert runs == [f"backup run vault={tmp_path / 'vault'} state={tmp_path / 'state'}"]
+    assert world.lines("backup repository run ") == [f"backup repository run local:{tmp_path / 'repository'}"]
+
+
+def test_the_invoking_shell_can_supply_a_missing_service_backup_config(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path, backup_configured=False)
+    config = tmp_path / "invocation backup.json"
+    config.write_text(json.dumps({"vaults": {str(tmp_path / "vault"): {"repository": "external-repository"}}}))
+
+    result = world.run(
+        "--unattended", env={
+            "EVERMATTER_VAULT_BACKUP_CONFIG": config.name,
+            "EXOMEM_UNATTENDED_BACKUP_CWD": str(tmp_path / "stale-directory"),
+        }, cwd=tmp_path,
+    )
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert world.lines("backup run") == [
+        f"backup run vault={tmp_path / 'vault'} state={tmp_path / 'state'}"
     ]
+    assert world.lines("backup repository ") == [
+        f"backup repository {action} local:{tmp_path / 'external-repository'}" for action in ("run", "status")
+    ]
+    assert world.lines("backup cwd ") == [f"backup cwd run {tmp_path}", f"backup cwd status {tmp_path}"]
+
+
+def test_the_backup_uses_the_checked_settings_after_the_config_changes(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    config = tmp_path / "backup.json"
+    world.set(replace_backup_config=str(config))
+
+    result = world.run("--unattended")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert "replacement" in config.read_text()
+    assert world.lines("backup repository ") == [
+        f"backup repository {action} local:{tmp_path / 'repository'}" for action in ("run", "status")
+    ]
+
+
+def test_a_shell_backup_inside_the_vault_stops_nothing(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path, backup_configured=False)
+    config = tmp_path / "backup.json"
+    config.write_text(json.dumps({"vaults": {str(tmp_path / "vault"): {"repository": "vault/repository"}}}))
+
+    result = world.run("--unattended", env={"EXOMEM_VAULT_BACKUP_CONFIG": config.name}, cwd=tmp_path)
+
+    assert result.returncode != 0
+    assert world.report()["step"] == "precondition:backup"
+    assert world.report()["unit_state"] == "unchanged"
+    assert world.lines("backup run") == []
+    assert world.stops() == []
 
 
 def test_the_throwaway_venv_of_the_offline_proof_is_deleted(tmp_path: Path) -> None:
@@ -765,12 +967,17 @@ def test_the_throwaway_venv_of_the_offline_proof_is_deleted(tmp_path: Path) -> N
     require_posix_executable_scripts()
     world = _world(tmp_path)
     world.set(offline_proof_fails=True)
-    world.run("--unattended")
+    world.run("--unattended", env={"UV_CACHE_DIR": ".uv-cache"})
     venv_calls = world.lines("uv venv")
 
     assert venv_calls, "the offline proof builds a real throwaway venv"
     assert str(world.runtime / "unattended.") in venv_calls[0]
     assert not list(world.runtime.glob("unattended.*"))
+    next_step = world.report()["next_step"]
+    assert f"cd {shlex.quote(str(ROOT))} &&" in next_step
+    assert f"uv pip freeze --python {world.config['launcher_python']}" in next_step
+    cache = shlex.quote(str(ROOT / ".uv-cache"))
+    assert f'UV_CACHE_DIR={cache} uv pip install --python "$cache_proof/rollback-proof/bin/python"' in next_step
 
 
 # --- The trigger: a newer release whose supervisor modules differ -------------------------------------------------
@@ -804,7 +1011,7 @@ def test_the_supervisor_revision_triggers_only_in_a_newer_release(
 
     assert result.returncode == 0, result.stderr + result.stdout
     assert world.report().get("triggers") == triggers
-    assert bool(world.lines("systemctl --user stop")) == bool(triggers)
+    assert bool(world.stops()) == bool(triggers)
 
 
 def test_a_launcher_that_cannot_prove_original_storage_triggers_a_refresh(tmp_path: Path) -> None:
@@ -826,36 +1033,60 @@ def test_a_launcher_that_cannot_prove_original_storage_triggers_a_refresh(tmp_pa
     assert world.report()["triggers"] == ["launcher_support_unproven"]
 
 
-# --- The stop ------------------------------------------------------------------------------------------------------
+# --- A serving worker from before stop reservation ----------------------------------------------------------------
 
 
-def test_a_supervisor_that_exits_slowly_is_stopped_before_restart_always_brings_it_back(tmp_path: Path) -> None:
-    """With `Restart=always`, a supervisor that exits after SIGTERM is restarted `RestartSec` later, and a stop sent
-    after that finds a new supervisor. Fails when the run stops only after the restart, or never signals the main
-    process alone."""
+def test_a_worker_from_before_stop_reservation_keeps_serving_and_the_release_is_staged(tmp_path: Path) -> None:
+    """Such a worker records no placement, so the refresh cannot prove what it would stop. Fails when the first
+    unattended install after an upgrade refuses on every such host, or stops a worker that it cannot prove."""
     require_posix_executable_scripts()
-    world = _world(tmp_path)
-    world.set(term_exit_delay=0.6, restart_sec=1.5)
+    world = _world(tmp_path, protected_stop=False)
+    world.set(
+        status=dict(world.config["status"], upgrade_blocker=None),
+        ready={
+            "retrieval": {"state": "ready", "repair": {"phase": "idle"}},
+            "matrix_warm": {"state": "finished"},
+            "original_storage": {"state": "held", "reason": "launcher_support_unproven"},
+        },
+    )
     result = world.run("--unattended")
 
     assert result.returncode == 0, result.stderr + result.stdout
-    assert world.state()["auto_restarts"] == 0
-    (kill,) = world.lines("systemctl --user kill")
-    assert kill == "systemctl --user kill --kill-whom=main --signal=SIGTERM exomem"
-    trace = world.trace()
-    assert trace.index("systemctl --user kill") < trace.index("systemctl --user stop")
+    assert world.stops() == [] and _launcher_installs(world) == [] and world.lines("backup ") == []
+    assert len(world.lines("managed operator")) == 1, "the release is staged through the ordinary handoff"
+    report = world.report()
+    assert report["outcome"] == "completed" and report["refreshed"] is False
+    assert report["triggers"] == ["launcher_support_unproven"]
+    assert "predates stop reservation" in report["detail"] and "waits for a later run" in report["detail"]
 
 
-def test_a_supervisor_that_ignores_sigterm_is_still_stopped(tmp_path: Path) -> None:
-    """The wait for the main process is bounded. Fails when a supervisor that never exits holds the run forever."""
+@pytest.mark.parametrize(
+    ("arguments", "blocker", "next_step"),
+    [
+        (("--unattended",), "the supervisor runs an older release than the vault's state",
+         "A supervisor older than the vault's state"),
+        (("--refresh-launcher",), None, "stage this release with bash scripts/upgrade.sh --unattended"),
+    ],
+    ids=["upgrade_blocker", "requested_refresh"],
+)
+def test_a_worker_from_before_stop_reservation_refuses_a_refresh_it_cannot_defer(
+    tmp_path: Path, arguments: tuple[str, ...], blocker: str | None, next_step: str,
+) -> None:
+    """A blocker refuses the ordinary handoff, and an explicit refresh asks for the refresh itself. Fails when the
+    run stops the worker anyway, or names a check of the unit binding instead of the real cause."""
     require_posix_executable_scripts()
-    world = _world(tmp_path)
-    world.set(ignore_term=True)
-    result = world.run("--unattended", env={"EXOMEM_UNATTENDED_TERM_WAIT": "1"})
+    world = _world(tmp_path, protected_stop=False)
+    world.set(status=dict(world.config["status"], upgrade_blocker=blocker))
+    result = world.run(*arguments)
 
-    assert result.returncode == 0, result.stderr + result.stdout
-    assert len(world.lines("systemctl --user stop")) >= 1
-    assert world.state()["auto_restarts"] == 0
+    assert result.returncode != 0
+    assert world.stops() == [] and _launcher_installs(world) == [] and world.lines("managed operator") == []
+    report = world.report()
+    assert report["step"] == "precondition:stop_reservation_support" and report["unit_state"] == "unchanged"
+    assert "predates stop reservation" in report["detail"] and next_step in report["next_step"]
+
+
+# --- The stop ------------------------------------------------------------------------------------------------------
 
 
 def test_a_control_group_that_cannot_be_read_stops_nothing(tmp_path: Path) -> None:
@@ -867,56 +1098,37 @@ def test_a_control_group_that_cannot_be_read_stops_nothing(tmp_path: Path) -> No
     result = world.run("--unattended")
 
     assert result.returncode != 0
-    assert world.lines("systemctl --user kill") == [] and world.lines("systemctl --user stop") == []
+    assert world.stops() == []
     assert world.state()["service"]["state"] == "active" and world.receipt() is None
     report = world.report()
     assert report["step"] == "precondition:control_group" and report["unit_state"] == "unchanged"
 
 
-def test_a_main_process_that_no_signal_reaches_is_left_serving(tmp_path: Path) -> None:
-    """`systemctl kill` fails and the direct signal fails too. A stop of the whole unit would then signal the
-    worker with the supervisor, which the main-process signal exists to avoid. Fails when the run stops the unit
-    anyway, or leaves a receipt that makes its exit path stop it."""
+@pytest.mark.parametrize("failure", ["enumeration", "process list"])
+def test_cgroup_exit_proof_rejects_filesystem_errors(tmp_path: Path, failure: str) -> None:
     require_posix_executable_scripts()
-    world = _world(tmp_path)
-    world.set(kill_fails=True)
-    world.update_state(
-        service={"state": "active", "pid": NO_SUCH_PID, "alive": True, "exit_at": None, "restart_at": None},
-        next_pid=NO_SUCH_PID,
+    group = tmp_path / "slice" / "unit"
+    if failure == "enumeration":
+        group.parent.touch()  # The cgroup path resolves through a file (ENOTDIR).
+    else:
+        nested = group / "nested"
+        nested.mkdir(parents=True)
+        (group / "cgroup.procs").touch()
+        (nested / "cgroup.procs").mkdir()  # Reading the nested process file fails.
+
+    result = subprocess.run(
+        [
+            "bash", "-c",
+            'source "$1"; fixture_python() { "$TEST_PYTHON" "$1" "$2" "$3" "$TEST_CGROUP"; }; '
+            'VENV_PYTHON=fixture_python exomem_assert_cgroup_empty /slice/unit',
+            "bash", str(ROOT / "scripts" / "_service-common.sh"),
+        ],
+        env={**os.environ, "TEST_PYTHON": sys.executable, "TEST_CGROUP": str(group)},
+        capture_output=True, text=True, check=False,
     )
-    result = world.run("--unattended")
 
     assert result.returncode != 0
-    assert world.lines("systemctl --user stop") == []
-    assert world.state()["service"]["state"] == "active" and world.state()["starts"] == 0
-    assert world.receipt() is None
-    report = world.report()
-    assert report["step"] == "stop" and report["unit_state"] == "unchanged"
-    assert "nothing was stopped" in report["detail"]
-
-
-def test_a_systemctl_kill_that_fails_falls_back_to_a_signal_to_the_captured_main_process(tmp_path: Path) -> None:
-    """Fails when a failed `systemctl kill` is ignored: the unit is then stopped with no signal to the main
-    process alone."""
-    require_posix_executable_scripts()
-    world = _world(tmp_path)
-    world.set(kill_fails=True)
-    main_process = subprocess.Popen(["sleep", "300"])
-    try:
-        world.update_state(
-            service={"state": "active", "pid": main_process.pid, "alive": True, "exit_at": None, "restart_at": None},
-            next_pid=main_process.pid,
-        )
-        # The fake host does not see the real signal, so the wait for the main process runs to its bound.
-        result = world.run("--unattended", env={"EXOMEM_UNATTENDED_TERM_WAIT": "1"})
-
-        assert main_process.wait(timeout=30) == -signal.SIGTERM
-    finally:
-        main_process.kill()
-        main_process.wait()
-    assert result.returncode == 0, result.stderr + result.stdout
-    trace = world.trace()
-    assert trace.index("systemctl --user kill") < trace.index("systemctl --user stop")
+    assert "could not verify" in result.stderr
 
 
 # --- The refresh fails ---------------------------------------------------------------------------------------------
@@ -942,6 +1154,61 @@ def test_a_failed_launcher_install_is_rolled_back_offline_and_the_old_launcher_s
     assert world.receipt() is None
 
 
+def test_resume_rolls_back_from_the_proven_cache_when_its_environment_changes(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(install_fails=True, rollback_install_fails=True)
+    original_cache = tmp_path / "proof cache"
+
+    assert world.run("--refresh-launcher", env={"UV_CACHE_DIR": str(original_cache)}).returncode != 0
+    assert world.stopped()
+    world.set(rollback_install_fails=False)
+
+    resumed = world.run(
+        "--refresh-launcher", "--resume-stopped-transition", env={"UV_CACHE_DIR": str(tmp_path / "another cache")},
+    )
+
+    assert resumed.returncode != 0
+    assert world.report()["unit_state"] == "serving"
+    assert world.report()["restored_version"] == LAUNCHER_VERSION
+    assert world.lines("rollback cache ") == [f"rollback cache {original_cache}"] * 2
+
+
+@pytest.mark.parametrize("phase", ["installed", "starting", "failed"])
+def test_resume_starts_a_proven_offline_rollback_without_reinstalling(tmp_path: Path, phase: str) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(
+        install_fails=True,
+        kill_after_receipt_phase=None if phase == "failed" else phase,
+        start_fails=phase == "failed",
+    )
+
+    interrupted = world.run("--refresh-launcher")
+    assert interrupted.returncode != 0 and world.stopped()
+    receipt = world.receipt()
+    assert receipt["phase"] == phase and receipt["rollback_install"]["version"] == LAUNCHER_VERSION
+    install_calls = world.lines("uv pip install")
+    start_calls = world.lines("systemctl --user start")
+    world.set(kill_after_receipt_phase=None, start_fails=False, rollback_install_fails=True, cgroup_not_empty=True)
+    resume = ("--refresh-launcher", "--resume-stopped-transition", "--package-version", "0.219.0")
+
+    refused = world.run(*resume)
+    assert refused.returncode != 0 and "could not be proven safe to start" in refused.stderr
+    assert world.report()["unit_state"] == "unknown" and world.receipt() == receipt
+    assert world.lines("systemctl --user start") == start_calls and world.lines("uv pip install") == install_calls
+
+    world.set(cgroup_not_empty=False)
+    resumed = world.run(*resume)
+
+    assert resumed.returncode != 0
+    assert world.report()["step"] == "launcher_install" and world.report()["restored_version"] == LAUNCHER_VERSION
+    assert world.report()["unit_state"] == "serving" and not world.stopped() and world.receipt() is None
+    assert "warm_state" not in world.report()
+    assert world.state()["starts"] == 1 and len(world.lines("protected stop dispatch")) == 1
+    assert world.lines("uv pip install") == install_calls and world.lines("managed operator") == []
+
+
 def test_an_offline_rollback_that_fails_leaves_the_unit_stopped(tmp_path: Path) -> None:
     """With neither release installable, starting the unit would run a broken launcher. Fails when it is started."""
     require_posix_executable_scripts()
@@ -956,34 +1223,215 @@ def test_an_offline_rollback_that_fails_leaves_the_unit_stopped(tmp_path: Path) 
     assert "docs/managed-service-upgrades.md" in report["next_step"]
 
 
-def test_a_start_that_never_becomes_ready_leaves_the_unit_stopped_and_resumes_only_on_request(tmp_path: Path) -> None:
-    """Never start an older worker and never resume on its own: a refreshed launcher that does not become ready
-    is left stopped, and the operator's explicit resume finishes the run. Fails when the unit keeps running, the
-    run retries by itself, or the resume cannot continue from the recorded stop."""
+def test_a_start_that_never_becomes_ready_preserves_the_unattributed_unit(tmp_path: Path) -> None:
     require_posix_executable_scripts()
     world = _world(tmp_path)
     world.set(never_ready=True)
     failed = world.run("--unattended")
 
     assert failed.returncode != 0
-    assert world.stopped() and world.state()["starts"] == 1
+    assert not world.stopped() and world.state()["starts"] == 1
     assert world.lines("managed operator") == []
     report = world.report()
-    assert report["step"] == "verify" and report["unit_state"] == "stopped"
-    assert RESUME_COMMAND in report["next_step"] and "do not start it by hand" in report["next_step"]
-    assert world.receipt()["phase"] == "failed"
+    assert report["step"] == "verify" and report["unit_state"] == "unknown"
+    assert RESUME_COMMAND in report["next_step"] and world.receipt()["phase"] == "starting"
+    assert world.lines("protected cleanup prepare") == []
     assert world.state()["transient"] == "failed"
+    install_calls = world.lines("uv pip install")
 
     world.set(never_ready=False)
     # The command the report names, as `World.run` spells it.
     resumed = world.run("--refresh-launcher", "--resume-stopped-transition")
 
     assert resumed.returncode == 0, resumed.stderr + resumed.stdout
-    assert world.state()["starts"] == 2 and world.state()["service"]["state"] == "active"
+    assert world.state()["starts"] == 1 and world.state()["service"]["state"] == "active"
     assert world.report()["outcome"] == "completed"
     assert world.report().get("rollback_version") == LAUNCHER_VERSION, "the resume reads the release it would roll back to"
     assert world.receipt() is None
+    assert world.lines("uv pip install") == install_calls
     assert world.lines("managed operator") == [], "the resume finishes the refresh; the next install stages"
+
+
+def test_failed_authentication_proof_drains_the_exact_replacement(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(mcp_code=200)
+
+    refused = world.run("--refresh-launcher")
+
+    assert refused.returncode != 0 and "unauthenticated /mcp" in refused.stderr
+    assert world.stopped() and world.receipt()["phase"] == "failed"
+    assert world.report()["unit_state"] == "stopped" and RESUME_COMMAND in world.report()["next_step"]
+    assert len(world.lines("protected cleanup prepare")) == 1
+    assert len(world.lines("protected stop dispatch")) == 2
+    assert world.lines("systemctl --user stop") == []
+
+
+@pytest.mark.parametrize("mcp_code", [200, 401], ids=["failed-probe", "successful-probe"])
+def test_start_verification_does_not_transfer_to_a_new_worker(tmp_path: Path, mcp_code: int) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    replacement = [world.config["status"]["worker_pid"] + 1, 11]
+    world.set(mcp_code=mcp_code, replace_worker_during_probe=replacement)
+
+    refused = world.run("--refresh-launcher", "--package-version", "0.219.0")
+
+    assert refused.returncode != 0 and not world.stopped()
+    assert world.state()["probe_replacement"] == replacement
+    assert world.report()["unit_state"] == "serving" and RESUME_COMMAND in world.report()["next_step"]
+    assert world.receipt()["phase"] == "starting" and not (world.runtime / "stop-intent.json").exists()
+    assert world.lines("protected cleanup prepare") == [] and len(world.lines("protected stop dispatch")) == 1
+    assert world.lines("managed operator") == []
+    if mcp_code == 401:
+        assert "worker changed during startup verification" in refused.stderr
+
+
+def test_live_resume_rechecks_worker_generation_after_verification(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(kill_before_receipt_phase="accepted")
+    assert world.run("--refresh-launcher").returncode != 0
+    receipt = world.receipt()
+    # Reuse the same PID with different start ticks while resume verifies its endpoints.
+    world.set(kill_before_receipt_phase=None, replace_worker_during_probe=[world.config["status"]["worker_pid"], 11])
+
+    refused = world.run("--refresh-launcher", "--resume-stopped-transition", "--package-version", "0.219.0")
+
+    assert refused.returncode != 0 and "replacement worker could not be verified" in refused.stderr
+    assert world.receipt() == receipt and not world.stopped()
+    assert world.lines("protected cleanup prepare") == [] and len(world.lines("protected stop dispatch")) == 1
+    assert world.lines("managed operator") == []
+
+
+def test_refresh_refuses_an_unproved_launcher_import_before_stopping(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(unsafe_launcher_imports=True)
+
+    refused = world.run("--refresh-launcher")
+
+    assert refused.returncode != 0 and "imported the installed launcher" in refused.stderr
+    assert not world.stopped() and world.receipt() is None
+    assert world.lines("protected stop dispatch") == [] and _launcher_installs(world) == []
+
+
+def test_live_resume_does_not_accept_a_different_supervisor_import(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(kill_before_receipt_phase="accepted")
+    assert world.run("--refresh-launcher").returncode != 0
+    receipt = world.receipt()
+    world.set(kill_before_receipt_phase=None, replacement_launcher_imports_changed=True)
+
+    refused = world.run("--refresh-launcher", "--resume-stopped-transition", "--package-version", "0.219.0")
+
+    assert refused.returncode != 0 and "replacement worker could not be verified" in refused.stderr
+    assert world.receipt() == receipt and not world.stopped()
+    assert len(world.lines("protected stop dispatch")) == 1 and world.lines("managed operator") == []
+
+
+@pytest.mark.parametrize(
+    ("failure", "unit_state"),
+    [("cleanup_preparation_fails", "serving"), ("replacement_environment_changed", "unknown")],
+)
+def test_unproved_cleanup_preserves_the_replacement_and_requires_explicit_resume(
+    tmp_path: Path, failure: str, unit_state: str,
+) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(mcp_code=200, **{failure: True})
+
+    refused = world.run("--refresh-launcher")
+
+    assert refused.returncode != 0 and world.state()["service"]["state"] == "active"
+    assert world.receipt()["phase"] == "starting"
+    assert world.report()["unit_state"] == unit_state and RESUME_COMMAND in world.report()["next_step"]
+    assert len(world.lines("protected stop dispatch")) == 1
+    assert world.lines("systemctl --user stop") == []
+    world.set(mcp_code=401, **{failure: False})
+
+    resumed = world.run("--refresh-launcher", "--resume-stopped-transition")
+
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert not world.stopped() and world.state()["starts"] == 1 and world.receipt() is None
+
+
+def test_cleanup_with_a_lost_reply_keeps_exact_authority_for_resume(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(mcp_code=200, cleanup_reply_lost=True)
+
+    refused = world.run("--refresh-launcher")
+
+    assert refused.returncode != 0 and not world.stopped()
+    assert world.report()["unit_state"] == "unknown" and RESUME_COMMAND in world.report()["next_step"]
+    intent_path = world.runtime / "stop-intent.json"
+    assert json.loads(intent_path.read_text(encoding="utf-8"))["exact_worker"] is True
+    assert len(world.lines("protected stop dispatch")) == 2 and world.lines("systemctl --user stop") == []
+    world.set(mcp_code=401, cleanup_reply_lost=False)
+    install_calls = world.lines("uv pip install")
+
+    resumed = world.run("--refresh-launcher", "--resume-stopped-transition")
+
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert not world.stopped() and world.state()["starts"] == 2 and world.receipt() is None
+    assert not intent_path.exists() and world.lines("uv pip install") == install_calls
+
+
+def test_cleanup_retires_only_after_a_different_same_boot_worker_is_verified(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(mcp_code=200, cleanup_reply_lost=True)
+    assert world.run("--refresh-launcher").returncode != 0
+    intent_path = world.runtime / "stop-intent.json"
+    intent = intent_path.read_bytes()
+    receipt = world.receipt()
+    supervisor = world.state()["service"]["pid"]
+    world.set(status={**world.config["status"], "worker_pid": world.config["status"]["worker_pid"] + 1})
+    install_calls = world.lines("uv pip install")
+    resume = ("--refresh-launcher", "--resume-stopped-transition", "--package-version", "0.219.0")
+
+    # A different status PID alone does not establish exit of the recorded generation.
+    assert world.run(*resume).returncode != 0
+    assert intent_path.read_bytes() == intent and world.receipt() == receipt
+    world.set(stop_worker_exited=True)
+    assert world.run(*resume).returncode != 0  # The replacement still fails the authentication check.
+    assert intent_path.read_bytes() == intent and world.receipt() == receipt
+
+    world.set(mcp_code=401)
+    resumed = world.run(*resume)
+
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert not intent_path.exists() and world.receipt() is None
+    assert world.state()["service"]["pid"] == supervisor and world.state()["starts"] == 1
+    assert len(world.lines("protected stop dispatch")) == 2 and world.lines("systemctl --user stop") == []
+    assert world.lines("uv pip install") == install_calls
+    assert "--package-version 0.219.0" in world.lines("managed operator")[0]
+
+
+def test_resume_releases_obsolete_cleanup_with_no_admitted_worker(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(mcp_code=200, cleanup_reply_lost=True)
+    assert world.run("--refresh-launcher").returncode != 0
+    intent_path = world.runtime / "stop-intent.json"
+    assert intent_path.exists()
+    supervisor = world.state()["service"]["pid"]
+    world.set(stop_worker_exited=True, cleanup_held=True, mcp_code=401, replacement_environment_changed=True)
+    resume = ("--refresh-launcher", "--resume-stopped-transition", "--package-version", "0.219.0")
+
+    assert world.run(*resume).returncode != 0
+    assert intent_path.exists() and world.receipt()["phase"] == "starting"
+
+    world.set(replacement_environment_changed=False)
+    resumed = world.run(*resume)
+
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert len(world.lines("verify held cleanup binding")) == 2
+    assert not intent_path.exists() and world.receipt() is None
+    assert world.state()["service"]["pid"] == supervisor and world.state()["starts"] == 1
+    assert len(world.lines("protected stop dispatch")) == 2 and world.lines("systemctl --user stop") == []
+    assert "--package-version 0.219.0" in world.lines("managed operator")[0]
 
 
 def test_the_start_waits_as_long_as_the_supervisor_gives_a_cold_start(tmp_path: Path) -> None:
@@ -1026,7 +1474,7 @@ def test_a_second_unattended_run_after_a_stop_refuses_and_keeps_the_stopped_repo
     that cannot work."""
     require_posix_executable_scripts()
     world = _world(tmp_path)
-    world.set(never_ready=True)
+    world.set(start_fails=True)
     assert world.run("--unattended").returncode != 0
     stopped_report = world.report()
     assert stopped_report["unit_state"] == "stopped" and RESUME_COMMAND in stopped_report["next_step"]
@@ -1038,11 +1486,362 @@ def test_a_second_unattended_run_after_a_stop_refuses_and_keeps_the_stopped_repo
     assert RESUME_COMMAND in again.stderr and "left exomem stopped" in again.stderr
     assert world.report() == stopped_report, "the refusal must not replace the report of the run that stopped the unit"
     assert len(world.lines("systemd-run")) == runs_before, "the refusal comes before the transient unit"
-    assert world.state()["transient"] == "failed" and world.state()["starts"] == 1 and world.stopped()
+    assert world.state()["transient"] == "failed" and world.state()["starts"] == 0 and world.stopped()
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     check = doctor_module._check_unattended_upgrade()
     assert check.status == "fail" and "left the service stopped" in check.message
     assert RESUME_COMMAND in check.remediation
+
+
+def test_a_lost_systemd_reply_keeps_the_protected_stop_for_explicit_resume(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(stop_job_reply_lost=True)
+
+    result = world.run("--refresh-launcher")
+
+    assert result.returncode != 0
+    assert world.state()["service"]["state"] == "active"
+    assert world.report()["unit_state"] == "unknown"
+    assert len(world.lines("protected stop dispatch")) == 1
+    intent_path = world.runtime / "stop-intent.json"
+    intent_bytes = intent_path.read_bytes()
+    intent = json.loads(intent_bytes)
+    receipt = world.receipt()
+    assert intent["phase"] == "dispatch-possible"
+    assert receipt["stop_attempt"] == intent["attempt"]
+
+    restart = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "restart.sh")],
+        env=world.env, capture_output=True, text=True, check=False,
+    )
+    assert restart.returncode != 0
+    assert "needs recovery" in restart.stderr
+    assert world.lines("systemctl --user restart") == []
+
+    world.set(stop_job_reply_lost=False)
+    refused = world.run("--refresh-launcher", "--resume-stopped-transition")
+    assert refused.returncode != 0 and "no queued stop job" in refused.stderr
+    assert world.state()["service"]["state"] == "active"
+    assert len(world.lines("protected stop dispatch")) == 1
+    assert world.receipt() == receipt and intent_path.read_bytes() == intent_bytes
+    report = world.report()
+    assert report["unit_state"] == "unknown"
+    assert "Leave the unit and receipt as they are" in report["next_step"]
+    assert "observe a queued systemd stop job" in report["next_step"]
+    assert "the recorded worker generation exits" in report["next_step"]
+    assert "the next planned reboot finishes" in report["next_step"]
+    assert RESUME_COMMAND in report["next_step"]
+
+    world.set(pending_bound_stop=True)
+    resumed = world.run("--refresh-launcher", "--resume-stopped-transition")
+
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert world.report()["outcome"] == "completed"
+    assert len(world.lines("protected stop dispatch")) == 1
+    assert len(world.lines("protected stop observed")) == 1
+    assert not (world.runtime / "stop-intent.json").exists()
+
+
+def test_same_boot_resume_retires_the_ordinary_stop_only_for_a_verified_replacement(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(stop_job_reply_lost=True)
+    assert world.run("--refresh-launcher").returncode != 0
+    receipt = world.receipt()
+    intent_path = world.runtime / "stop-intent.json"
+    intent = intent_path.read_bytes()
+    supervisor = world.state()["service"]["pid"]
+    world.set(stop_job_reply_lost=False, status={**world.config["status"], "worker_pid": 502})
+    resume = ("--refresh-launcher", "--resume-stopped-transition", "--package-version", "0.219.0")
+
+    assert world.run(*resume).returncode != 0
+    assert intent_path.read_bytes() == intent and world.receipt() == receipt
+
+    world.set(stop_worker_exited=True, mcp_code=200)
+    assert world.run(*resume).returncode != 0
+    assert intent_path.read_bytes() == intent and world.receipt() == receipt
+
+    world.set(mcp_code=401)
+    resumed = world.run(*resume)
+
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert not intent_path.exists() and world.receipt() is None
+    assert world.report()["step"] == "maintenance:stop_superseded"
+    assert world.state()["service"]["pid"] == supervisor and world.state()["starts"] == 0
+    assert len(world.lines("protected stop dispatch")) == 1 and world.lines("systemctl --user stop") == []
+    assert world.lines("managed operator") == [] and _launcher_installs(world) == []
+
+
+def test_a_launcher_killed_after_clearing_its_stop_intent_still_reports_resume(tmp_path, monkeypatch):
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(kill_after_clearing_stop_intent=True)
+
+    assert world.run("--refresh-launcher").returncode != 0
+    assert world.stopped() and world.receipt()["phase"] == "stopped"
+    assert not (world.runtime / "stop-intent.json").exists()
+    assert world.report()["outcome"] == "running"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    check = doctor_module._check_unattended_upgrade()
+    assert RESUME_COMMAND in check.remediation
+
+    world.set(kill_after_clearing_stop_intent=False)
+    result = world.run("--refresh-launcher", "--resume-stopped-transition")
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert world.report()["outcome"] == "completed"
+
+
+def _record_reboot(world: World) -> tuple[Path, dict]:
+    receipt = world.receipt()
+    intent_path = world.runtime / "stop-intent.json"
+    previous_boot = "00000000-0000-4000-8000-000000000001"
+    assert receipt["captured_boot"] != previous_boot
+    if intent_path.exists():
+        intent = json.loads(intent_path.read_text(encoding="utf-8"))
+        assert intent["attempt"] == receipt["stop_attempt"] and intent["boot"] == receipt["captured_boot"]
+        intent_path.write_text(json.dumps({**intent, "boot": previous_boot}), encoding="utf-8")
+    receipt = {**receipt, "captured_boot": previous_boot}
+    world.receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+    return intent_path, receipt
+
+
+@pytest.mark.parametrize("receipt_phase", ["captured", "stopped"])
+def test_a_reboot_after_dispatch_recovers_the_stop_even_if_the_pid_was_reused(tmp_path: Path, receipt_phase: str) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(
+        kill_after_protected_dispatch=receipt_phase == "captured",
+        kill_before_clearing_stop_intent=receipt_phase == "stopped",
+    )
+
+    assert world.run("--refresh-launcher").returncode != 0
+    assert world.stopped()
+    intent_path, receipt = _record_reboot(world)
+    assert receipt["phase"] == receipt_phase
+    world.set(
+        kill_after_protected_dispatch=False,
+        kill_before_clearing_stop_intent=False,
+        reused_pids=[str(receipt["worker_pid"])],
+    )
+
+    fresh = world.run("--refresh-launcher")
+    assert fresh.returncode != 0
+    assert RESUME_COMMAND in fresh.stderr
+    assert world.receipt() == receipt
+
+    resumed = world.run("--refresh-launcher", "--resume-stopped-transition")
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert world.report()["outcome"] == "completed"
+    assert world.state()["starts"] == 1 and not world.stopped()
+    assert not intent_path.exists() and world.receipt() is None
+    assert len(world.lines("protected stop dispatch")) == 1
+
+
+@pytest.mark.parametrize("interruption", ["dispatch", "proved_stop", "starting", "retirement"])
+def test_reboot_retires_the_stop_while_the_replacement_keeps_serving(tmp_path, interruption, monkeypatch):
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(
+        kill_after_protected_dispatch=interruption in {"dispatch", "retirement"},
+        kill_after_clearing_stop_intent=interruption == "proved_stop",
+        kill_before_receipt_phase="started" if interruption == "starting" else None,
+        install_fails=interruption == "starting",
+    )
+    assert world.run("--refresh-launcher").returncode != 0
+    install_calls = world.lines("uv pip install")
+    starts = world.state()["starts"]
+    intent_path, receipt = _record_reboot(world)
+    supervisor = receipt["worker_pid"] + 20
+    world.update_state(service={"state": "active", "pid": supervisor, "alive": True})
+    world.set(
+        kill_after_protected_dispatch=False,
+        kill_after_clearing_stop_intent=interruption == "retirement",
+        kill_before_receipt_phase=None,
+        status={**world.config["status"], "worker_pid": supervisor + 1},
+    )
+
+    resume = ("--refresh-launcher", "--resume-stopped-transition")
+    if interruption != "retirement":
+        resume += ("--package-version", "0.219.0")
+    if interruption == "proved_stop":
+        assert not intent_path.exists() and receipt["phase"] == "stopped"
+        refused = world.run("--unattended")
+        assert refused.returncode != 0 and RESUME_COMMAND in refused.stderr
+    if interruption == "starting":
+        assert not intent_path.exists() and receipt["phase"] == "starting"
+        assert world.state()["launcher_version"] == LAUNCHER_VERSION
+        # Older receipts did not record the successful rollback installation.
+        del receipt["rollback_install"]
+        world.receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+    resumed = world.run(*resume)
+    if interruption == "retirement":
+        assert resumed.returncode != 0
+        assert world.receipt()["phase"] == "superseded"
+        assert not intent_path.exists()
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+        assert RESUME_COMMAND in doctor_module._check_unattended_upgrade().remediation
+        refused = world.run("--unattended")
+        assert refused.returncode != 0 and RESUME_COMMAND in refused.stderr
+        assert world.report()["step"] == "maintenance:stop_superseded"
+        world.set(kill_after_clearing_stop_intent=False)
+        resumed = world.run(*resume)
+
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert world.state()["service"]["pid"] == supervisor and not world.stopped()
+    assert not intent_path.exists() and world.receipt() is None
+    assert world.report()["step"] == "maintenance:stop_superseded"
+    assert len(world.lines("protected stop dispatch")) == 1
+    assert world.lines("uv pip install") == install_calls and world.state()["starts"] == starts
+    assert "Staging a managed release" not in resumed.stdout
+
+
+@pytest.mark.parametrize(
+    ("interrupted_phase", "receipt_phase", "reboot"),
+    [
+        ("starting", "installed", True),
+        ("started", "starting", False),
+        ("started", "starting", True),
+        ("accepted", "started", True),
+    ],
+)
+def test_resume_finishes_an_installed_refresh_with_a_serving_replacement(
+    tmp_path: Path, interrupted_phase: str, receipt_phase: str, reboot: bool,
+) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(kill_before_receipt_phase=interrupted_phase)
+
+    assert world.run("--refresh-launcher").returncode != 0
+    receipt = world.receipt()
+    assert receipt["phase"] == receipt_phase
+    starts = world.state()["starts"]
+    supervisor = world.state()["service"]["pid"]
+    if reboot:
+        intent_path, receipt = _record_reboot(world)
+        assert not intent_path.exists()
+        supervisor = receipt["worker_pid"] + 20
+    world.update_state(service={"state": "active", "pid": supervisor, "alive": True}, launcher_version=LAUNCHER_VERSION)
+    world.set(
+        kill_before_receipt_phase=None,
+        status={**world.config["status"], "worker_pid": supervisor + 1},
+    )
+    install_calls = world.lines("uv pip install")
+    resume = ("--refresh-launcher", "--resume-stopped-transition", "--package-version", "0.219.0")
+
+    fresh = world.run("--unattended")
+    assert fresh.returncode != 0 and RESUME_COMMAND in fresh.stderr
+    refused = world.run(*resume)
+    assert refused.returncode != 0 and "installed launcher could not be verified" in refused.stderr
+    assert world.receipt() == receipt and world.lines("managed operator") == []
+
+    world.update_state(launcher_version=SERVING_VERSION, ready_calls=0)
+    ready = world.config["ready"]
+    world.set(ready=[ready, {**ready, "matrix_warm": {"state": "running"}}, ready])
+    resumed = world.run(*resume)
+
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert world.receipt() is None and world.report()["refreshed"] is True
+    assert world.state()["ready_calls"] >= 3 and world.report()["warm_state"] == "finished"
+    assert world.state()["service"]["pid"] == supervisor and world.state()["starts"] == starts
+    assert len(world.lines("protected stop dispatch")) == 1 and world.lines("systemctl --user stop") == []
+    assert world.lines("uv pip install") == install_calls
+    (stage,) = world.lines("managed operator")
+    assert "--package-version 0.219.0" in stage
+
+
+def test_resume_starts_a_proven_install_without_the_index(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(kill_before_receipt_phase="starting")
+
+    assert world.run("--refresh-launcher").returncode != 0
+    receipt = world.receipt()
+    assert world.stopped() and receipt["phase"] == "installed"
+    assert not (world.runtime / "stop-intent.json").exists()
+    install_calls = world.lines("uv pip install")
+    alternate_receipt_root = {"EXOMEM_TRANSITION_RECEIPT_ROOT": str(tmp_path / "different-receipts")}
+    restart = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "restart.sh")],
+        env={**world.env, **alternate_receipt_root}, capture_output=True, text=True, check=False,
+    )
+    assert restart.returncode != 0 and "launcher refresh needs recovery" in restart.stderr
+    assert world.lines("systemctl --user restart") == []
+    world.set(kill_before_receipt_phase=None, install_fails=True)
+    launcher_module = Path(world.config["trees"]["launcher"]) / "exomem" / "service_manager.py"
+    original = launcher_module.read_bytes()
+    launcher_module.write_bytes(original + b"# changed after install\n")
+    resume = ("--refresh-launcher", "--resume-stopped-transition", "--package-version", "0.219.0")
+
+    refused = world.run(*resume)
+    assert refused.returncode != 0 and "installed launcher could not be verified" in refused.stderr
+    assert world.receipt() == receipt and world.stopped() and world.state()["starts"] == 0
+
+    launcher_module.write_bytes(original)
+    resumed = world.run(*resume, env=alternate_receipt_root)
+
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert world.receipt() is None and world.report()["refreshed"] is True
+    assert world.state()["starts"] == 1 and not world.stopped()
+    assert world.lines("uv pip install") == install_calls
+    (stage,) = world.lines("managed operator")
+    assert "--package-version 0.219.0" in stage
+
+
+def test_resume_recovers_a_stopped_install_after_the_start_receipt(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(kill_after_receipt_phase="starting")
+
+    interrupted = world.run("--refresh-launcher")
+    assert interrupted.returncode != 0
+    receipt = world.receipt()
+    assert receipt["phase"] == "starting" and world.stopped() and world.state()["starts"] == 0
+    install_calls = world.lines("uv pip install")
+    world.set(kill_after_receipt_phase=None, control_group="", cgroup_not_empty=True, install_fails=True)
+    resume = ("--refresh-launcher", "--resume-stopped-transition", "--package-version", "0.219.0")
+
+    refused = world.run(*resume)
+    assert refused.returncode != 0 and "could not be proven safe to start" in refused.stderr
+    assert world.receipt() == receipt and world.lines("systemctl --user start") == []
+
+    world.set(cgroup_not_empty=False)
+    resumed = world.run(*resume)
+
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert world.receipt() is None and world.state()["starts"] == 1 and not world.stopped()
+    assert world.lines("uv pip install") == install_calls
+    (stage,) = world.lines("managed operator")
+    assert "--package-version 0.219.0" in stage
+
+
+def test_a_rejected_systemd_transaction_withdraws_its_protected_stop(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(stop_job_conflict=True)
+
+    result = world.run("--refresh-launcher")
+
+    assert result.returncode != 0
+    assert world.state()["service"]["state"] == "active"
+    assert world.report()["unit_state"] == "unchanged"
+    assert "conflicting systemd job" in world.report()["next_step"]
+    assert len(world.lines("protected stop dispatch")) == 1
+    assert not (world.runtime / "stop-intent.json").exists()
+    assert world.receipt() is None
+
+
+def test_a_different_loaded_vault_refuses_backup_and_stop(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(loaded_environment_changed=True)
+
+    refused = world.run("--refresh-launcher")
+
+    assert refused.returncode != 0 and "backup could not be bound" in refused.stderr
+    assert world.lines("verify managed vault binding")
+    assert not world.lines("backup run") and not world.lines("protected stop dispatch")
+    assert not world.stopped() and world.receipt() is None
 
 
 def test_a_resume_with_no_recorded_stop_is_refused(tmp_path: Path) -> None:
@@ -1062,7 +1861,9 @@ def test_a_resume_with_no_recorded_stop_is_refused(tmp_path: Path) -> None:
 HANDOFF_RESUME = "bash scripts/upgrade.sh --resume --cli-sync never"
 
 
-def _recovery_required(world: World, failed_step: str, collections: dict | None) -> None:
+def _recovery_required(
+    world: World, failed_step: str, collections: dict | None, *, exit_proven: bool = True,
+) -> None:
     """The stage fails, and the supervisor then waits in `recovery-required` with the record of that handoff."""
     handoff: dict = {"standby": "retained"}
     if collections is not None:
@@ -1070,7 +1871,8 @@ def _recovery_required(world: World, failed_step: str, collections: dict | None)
     waiting = dict(
         world.config["status"],
         phase="recovery-required",
-        pending={"phase": "failed", "failed_step": failed_step},
+        worker_pid=0,
+        pending={"phase": "failed", "failed_step": failed_step, "owned_exit_proven": exit_proven},
         last_transition={"transition": "t1", "ok": False, "error": "upgrade failed after shutdown", "handoff": handoff},
     )
     world.set(status=dict(world.config["status"], upgrade_blocker=None), stage_fails=True, status_after_failed_stage=waiting)
@@ -1128,7 +1930,52 @@ def test_a_later_run_that_meets_a_waiting_handoff_reports_it_again_and_stages_no
     assert report["unit_state"] == "stopped" and report["step"] == "pending_handoff"
     assert report["next_step"] == first["next_step"] and "Wait for the writer lease time-to-live" in report["next_step"]
     assert len(world.lines("managed operator")) == 1, "the waiting transition is not staged over"
-    assert world.lines("systemctl --user stop") == [] and world.lines("systemctl --user kill") == []
+    assert world.stops() == []
+
+
+def test_a_handoff_with_unproven_exit_keeps_an_unknown_outcome(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    _recovery_required(world, "promoting", None, exit_proven=False)
+
+    for step in ("stage_and_handoff", "pending_handoff"):
+        result = world.run("--unattended")
+
+        assert result.returncode != 0
+        assert world.report()["step"] == step
+        assert world.report()["unit_state"] == "unknown"
+        assert "could not prove exit" in world.report()["next_step"]
+        assert "the promoting step failed" in world.report()["next_step"]
+        assert HANDOFF_RESUME in world.report()["next_step"]
+        assert "is stopped" not in result.stderr
+    assert len(world.lines("managed operator")) == 1
+
+
+@pytest.mark.parametrize(
+    ("outcome", "remedy"),
+    [
+        ("timed_out", "Wait for the writer lease time-to-live"),
+        ("unsafe", "collections.sqlite.superseded-<suffix>"),
+    ],
+)
+def test_a_legacy_handoff_keeps_its_recovery_advice_while_exit_is_unknown(
+    tmp_path: Path, outcome: str, remedy: str,
+) -> None:
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    _recovery_required(world, "migrating", {"state": "ran", "outcome": outcome})
+    waiting = world.config["status_after_failed_stage"]
+    waiting["pending"].pop("owned_exit_proven")
+    world.set(status_after_failed_stage=waiting)
+
+    result = world.run("--unattended")
+
+    assert result.returncode != 0
+    report = world.report()
+    assert report["unit_state"] == "unknown"
+    assert "confirm the worker and its owned descendants exited" in report["next_step"]
+    assert report["next_step"].index("leaving any retained standby running") < report["next_step"].index(remedy)
+    assert report["next_step"].index(remedy) < report["next_step"].index(HANDOFF_RESUME)
 
 
 def test_a_failed_handoff_whose_status_cannot_be_read_reports_an_unknown_unit(

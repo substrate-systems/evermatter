@@ -2701,7 +2701,7 @@ def _selected_query(
     except runtime.QueryError as error:
         if error.code in {"QUERY_TIMEOUT", "QUERY_CANCELLED"}:
             raise runtime.records_refusal(error, adapter.deadline) from error
-        if isinstance(error, runtime.RecordVisitLimit) and runtime.current_queued_checkpoint() is not None:
+        if isinstance(error, runtime.RecordVisitLimit) and runtime.records_deadline() is not None:
             raise runtime.records_refusal(error, adapter.deadline, rows_fit=adapter.rows_fit_records_query()) from error
         # Busy readers, a value past the decode cap, or a refusal the whole read reports in its own words.
         return None
@@ -2969,15 +2969,17 @@ def query_collection(
     if getattr(adapter, "detached_records_snapshot", False):
         from .collection_store.connection import RecordsSnapshotIneligible
 
-        if roots is None or roots & _profile_system_fields(manifest):
-            raise RecordsSnapshotIneligible
+        if roots is None:
+            raise RecordsSnapshotIneligible("unstaged_selection", beside=True)
+        if roots & _profile_system_fields(manifest):
+            raise RecordsSnapshotIneligible("system_fields", beside=True)
         # A link can need live corpus, retired-path or prior-claim evidence. Decide
         # before selection so a fallback cannot repeat an already charged scan.
         link_fields = {link.path[0] for link in collections.declared_links(checked.schema)}
         reads_all = (not columns or aggregate is not None
                      or date_column is None and (date_from is not None or date_to is not None))
         if link_fields and (reads_all or any(name.split(".", 1)[0] in link_fields for name in columns)):
-            raise RecordsSnapshotIneligible
+            raise RecordsSnapshotIneligible("projected_links", beside=True)
     query: dict[str, Any] = {
         "filters": filters or [],
         "columns": columns,

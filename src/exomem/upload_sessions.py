@@ -221,6 +221,12 @@ def _running(session_id: str) -> _Running:
         return _RUNNING.setdefault(session_id, _Running())
 
 
+def publications_idle() -> bool:
+    """Whether no local session can be committing or retrying after ingress drains."""
+    with _RUNNING_LOCK:
+        return not _RUNNING
+
+
 def _forget(session_id: str) -> None:
     with _RUNNING_LOCK:
         running = _RUNNING.pop(session_id, None)
@@ -884,9 +890,12 @@ def _release_credit(vault_root: Path | None, session_id: str) -> None:
         log.warning("upload session credit cleanup will retry at expiry", exc_info=True)
 
 
-def _commit(store: Path, session_id: str, committer: Committer, lock: FileLock, vault_root: Path | None) -> None:
+def _commit(
+    store: Path, session_id: str, committer: Committer, lock: FileLock,
+    running: _Running, vault_root: Path | None,
+) -> None:
     try:
-        _commit_locked(store, session_id, committer, _running(session_id), vault_root)
+        _commit_locked(store, session_id, committer, running, vault_root)
     finally:
         lock.release()
     _schedule_reattempt(store, session_id, committer, vault_root)
@@ -1073,7 +1082,7 @@ def start_commit(session: Session, committer: Committer) -> None:
         context = contextvars.copy_context()
         threading.Thread(
             target=context.run,
-            args=(_commit, session.store, session.id, committer, lock, session.vault_root),
+            args=(_commit, session.store, session.id, committer, lock, _running(session.id), session.vault_root),
             name=f"upload-session-commit-{session.id[:8]}",
             daemon=True,
         ).start()

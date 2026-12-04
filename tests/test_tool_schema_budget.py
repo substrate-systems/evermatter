@@ -115,8 +115,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `inspect_memory` round up to 10.
 # The read door's `sources.by_url` operation (add-link-capture) took the wire to 36,078 B and inspect_memory to
 # 2,345 B; both round up to 10. With recall_context's later growth the total again rounds the wire up to 10.
-# Evidence upload declarations and Sources on both Records writes take the combined wire to 36,430 B.
-TOTAL_BUDGET = 36_430
+# `upload_files` declares an Evidence file name with an exact size for allowance admission before the ticket
+# is issued, adding 77 B; the wire measures 36,162 B and the total rounds it up to 10.
+# The weak-relation preview wording also counts toward the wire budget.
+# Evidence upload declarations and Sources on both Records writes take the combined wire to 36,453 B; the total
+# rounds it up to 10.
+TOTAL_BUDGET = 36_460
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {

@@ -296,6 +296,25 @@ def test_entity_coverage_counts_persons_linked_only_by_relates_to(census_vault: 
     }
 
 
+def test_a_promoted_child_of_person_counts_as_a_person(tmp_path: Path) -> None:
+    vault = _seed_census_vault(tmp_path / "vault")
+    _write(
+        vault,
+        "Knowledge Base/_Schema/entity-types.yaml",
+        "schema_version: 1\nentity_types:\n  colleague:\n    folder: Colleagues\n"
+        "    label: Colleague\n    aliases: []\n    capture_guidance: A person met through work.\n"
+        "    parent: person\n",
+    )
+    _write(
+        vault,
+        "Knowledge Base/Entities/Colleagues/quill-example.md",
+        "---\ntype: entity\nentity_type: colleague\n---\n# Quill Example\n\nPlain.\n",
+    )
+    result = relation_census.census(_built(vault))
+
+    assert result["metrics"]["entity_coverage"]["persons"] == 2
+
+
 def _seed_check_vault(vault: Path) -> Path:
     _write(vault, "Knowledge Base/_Schema/relation-registry.yaml", _REGISTRY)
     _write(

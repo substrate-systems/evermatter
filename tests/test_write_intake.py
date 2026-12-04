@@ -21,6 +21,7 @@ import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
+from functools import wraps
 from pathlib import Path
 
 import pytest
@@ -1898,16 +1899,36 @@ def test_an_observation_of_a_page_that_a_queued_note_creates_is_queued_not_refus
 
 
 def test_the_intake_command_without_a_vault_says_what_to_set_and_exits_1(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
 ) -> None:
     """Defect: `evermatter intake list` with no vault configured ended in a traceback."""
     from exomem.__main__ import _intake_main
 
     monkeypatch.delenv("EXOMEM_VAULT_PATH", raising=False)
+    monkeypatch.setenv("EXOMEM_MANAGED_INSTALL_MANIFEST", str(tmp_path / "absent.json"))
     assert _intake_main(["list"]) == 1
-    error = capsys.readouterr().err
-    assert error.startswith("evermatter intake: EXOMEM_VAULT_PATH is not set.")
-    assert "Traceback" not in error
+    assert capsys.readouterr().err.splitlines() == [
+        "evermatter intake: no vault found; pass --vault <vault root> or set EXOMEM_VAULT_PATH to "
+        "the vault the service uses",
+    ]
+
+
+def test_the_intake_command_reads_the_vault_the_managed_service_serves(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """Defect: a login shell lacks the service's EXOMEM_VAULT_PATH, so the next step failed."""
+    from exomem.__main__ import _intake_main
+
+    manifest = tmp_path / "managed-install.json"
+    recorded = {"schema_version": 1, "vault_root": str(vault)}
+    manifest.write_text(json.dumps(recorded), encoding="utf-8")
+    monkeypatch.setenv("EXOMEM_MANAGED_INSTALL_MANIFEST", str(manifest))
+    monkeypatch.delenv("EXOMEM_VAULT_PATH")
+    assert _intake_main(["list"]) == 0
+    assert json.loads(capsys.readouterr().out)["counts"] == {
+        "queued": 0, "applying": 0, "failed": 0, "applied": 0,
+    }
 
 
 def test_a_record_call_with_arguments_its_action_refuses_behind_the_queue_is_never_queued(
@@ -3779,6 +3800,43 @@ def test_incomplete_signed_binding_cannot_borrow_a_valid_receipt_family(vault, m
     assert write_intake.read(vault, ref=ref)["queued_write"]["arguments"] == {}
 
 
+def test_a_senders_lookup_whose_issuer_check_times_out_retries(vault, monkeypatch):
+    """Defect: an issuer check that overran its allowance answered the sender's save as missing."""
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    foreign = replace(sender, client_binding=ClientBinding("https://issuer.invalid", "client-two"))
+    checks = {"made": 0, "slow_from": None}
+
+    def login_state(_who, **_kwargs):
+        checks["made"] += 1
+        if checks["slow_from"] is not None and checks["made"] >= checks["slow_from"]:
+            time.sleep(0.3)
+        return auth_sessions.OriginLogin.VALID
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", login_state)
+    monkeypatch.setattr(write_intake_access, "_ISSUER_SLOT_WAIT_SECONDS", 0)
+    monkeypatch.setattr(write_intake_access, "_ISSUER_RELEASE_SECONDS", 0.05)
+    key = "a" * 32
+    with write_intake._write(vault, create=True) as database:
+        assert write_intake_access.ensure_index(database)
+        database.execute(
+            "INSERT INTO intake (id, command, principal, arguments, state, accepted_at, "
+            "updated_at, next_attempt_at) VALUES (?, 'remember', ?, '{}', 'failed', 1, 1, 1)",
+            (key, json.dumps(write_intake.principal_record(sender))),
+        )
+    ref = write_intake.ref_for(key)
+    assert write_intake.read(vault, ref=ref, principal=sender)["queued_write"]["ref"] == ref
+    with pytest.raises(OpError) as withheld:
+        write_intake.read(vault, ref=ref, principal=foreign)
+    assert withheld.value.code == "QUEUED_WRITE_NOT_FOUND"
+    # The entry check passes; the check after the store read overruns its allowance.
+    checks["slow_from"] = checks["made"] + 2
+    with pytest.raises(OpError) as unchecked:
+        write_intake.read(vault, ref=ref, principal=sender)
+    assert unchecked.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+
+
 @pytest.mark.parametrize("store_exists", [True, False])
 def test_signed_receipt_counts_keep_their_slot_until_final_authority(vault, monkeypatch, store_exists):
     sender = replace(local_owner_principal(surface="mcp"),
@@ -4857,6 +4915,48 @@ async def test_a_timed_out_receipt_reader_keeps_its_slot_until_its_worker_exits(
 
 
 @pytest.mark.anyio
+async def test_a_receipt_ready_after_the_cutoff_still_reaches_its_sender(monkeypatch):
+    """Defect: a loaded host finished the sender's lookup after the cutoff; it read as missing."""
+    caller = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("first", "2", "mcp"))
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.1)
+
+    async def slow_after_reading_its_row():
+        write_intake_access.note_rows_read()
+        await asyncio.sleep(0.3)
+        return "current payload"
+
+    try:
+        assert await write_intake_access.bounded_reference_response(
+            caller, slow_after_reading_its_row,
+        ) == "current payload"
+    finally:
+        await asyncio.gather(*tuple(write_intake_access._REFERENCE_TASKS), return_exceptions=True)
+
+
+@pytest.mark.anyio
+async def test_a_receipt_still_unready_at_the_late_deadline_answers_retry_not_missing(monkeypatch):
+    """Defect: a lookup that outlived the late allowance after its row read answered missing."""
+    caller = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("first", "2", "mcp"))
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.1)
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_LATE_SECONDS", 0.1)
+
+    async def stalled_after_reading_its_row():
+        write_intake_access.note_rows_read()
+        await asyncio.sleep(0.5)
+        return "current payload"
+
+    try:
+        with pytest.raises(write_intake_access.StatusUnavailable):
+            await write_intake_access.bounded_reference_response(caller, stalled_after_reading_its_row)
+    finally:
+        await asyncio.gather(*tuple(write_intake_access._REFERENCE_TASKS), return_exceptions=True)
+
+
+@pytest.mark.anyio
 async def test_a_refused_receipt_uses_the_same_capacity_until_its_response_deadline(monkeypatch):
     from exomem.governance import projection_timing
 
@@ -4930,8 +5030,8 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
     monkeypatch.setattr(server_auth, "build_session_authority", lambda **_kwargs: authority)
     revalidate = authority.revalidate_login
     validate = authority._validate_authoritatively
-    unreadable = False
-    withhold_next = False
+    unreadable = revoked = False
+    withhold_next = revoke_next = False
     withhold_notice = False
     change_notice_boundary = False
     change_on_issuer_check = False
@@ -4949,6 +5049,8 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
         nonlocal change_on_issuer_check, host_revision
         if unreadable:
             raise auth_sessions.SessionStoreUnavailable("the issuer cannot read the login")
+        if revoked:
+            return None
         result = await revalidate(**kwargs)
         if change_on_issuer_check:
             change_on_issuer_check = False
@@ -4993,13 +5095,16 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
 
     class ChangeAuthorityAfterDispatch(Middleware):
         async def on_call_tool(self, context, call_next):
-            nonlocal unreadable, withhold_next
+            nonlocal unreadable, withhold_next, revoked, revoke_next
             if context.message.name == "review_memory":
                 dispatched_lookups.append(context.message.arguments.get("ref"))
             result = await call_next(context)
             if withhold_next:
                 withhold_next = False
                 unreadable = True
+            if revoke_next:
+                revoke_next = False
+                revoked = True
             return result
 
     server = server_module.build_server(require_auth=True)
@@ -5017,6 +5122,7 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
 
     async def run():
         nonlocal unreadable, withhold_next, withhold_notice, change_notice_boundary, withhold_lookup
+        nonlocal revoked, revoke_next
         bearer, _ = await authority.issue(
             client_id="fixture-client", scopes=["exomem:read", "exomem:write"],
             identity=auth_sessions.SessionIdentity(42, "fixture-owner"),
@@ -5099,24 +5205,39 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
                 refused = await call({"mode": "queued-write", "ref": selected}, tool="review_memory")
                 assert write_intake.REF_PREFIX not in str(refused)
                 late_errors.append(refused["structuredContent"]["error"])
-            # The issuer failed after the lookup read its row, so the refusal matches a missing receipt.
-            assert late_errors[0] == late_errors[1] and late_errors[0]["code"] == "QUEUED_WRITE_NOT_FOUND"
+            # The issuer failed after the lookup located its row. Both refuse alike and retryably.
+            assert late_errors[0] == late_errors[1]
+            assert late_errors[0]["code"] == "QUEUED_WRITE_STATUS_UNAVAILABLE"
             assert dispatched_lookups[1:] == [ref, write_intake.ref_for("f" * 32)]
             assert rendered_receipts == []
             withhold_lookup = False
-            late_delivery = []
+            late_delivery, final_errors = [], []
             for selected in (ref, write_intake.ref_for("f" * 32)):
                 unreadable = False
                 withhold_next = True
                 started = time.perf_counter()
                 refused = await call({"mode": "queued-write", "ref": selected}, tool="review_memory")
-                assert refused["structuredContent"]["error"] == late_errors[0]
+                final_errors.append(refused["structuredContent"]["error"])
                 assert write_intake.REF_PREFIX not in str(refused)
                 late_delivery.append(time.perf_counter() - started)
+            # The final check could not read the issuer, so both refuse alike and retryably.
+            assert final_errors[0] == final_errors[1]
+            assert final_errors[0]["code"] == "QUEUED_WRITE_STATUS_UNAVAILABLE"
             assert rendered_receipts == [ref.removeprefix(write_intake.REF_PREFIX)]
             assert min(late_delivery) >= write_intake_access._REFERENCE_RESPONSE_SECONDS
             assert abs(late_delivery[0] - late_delivery[1]) < 0.15
-            unreadable = False
+            revoked_errors = []
+            for selected in (ref, write_intake.ref_for("f" * 32)):
+                unreadable = revoked = False
+                revoke_next = True
+                refused = await call({"mode": "queued-write", "ref": selected},
+                                     tool="review_memory")
+                assert write_intake.REF_PREFIX not in str(refused)
+                revoked_errors.append(refused["structuredContent"]["error"])
+            # A login revoked before the final check refuses like a missing receipt.
+            assert revoked_errors[0] == revoked_errors[1]
+            assert revoked_errors[0]["code"] == "QUEUED_WRITE_NOT_FOUND"
+            unreadable = revoked = False
             with monkeypatch.context() as slow_store:
                 # A store that cannot open within its allowance leaves the lookup unchecked, not missing.
                 slow_store.setattr(write_intake, "_RECEIPT_SNAPSHOT_SECONDS", 0)
@@ -6020,3 +6141,371 @@ def test_an_uncertain_replay_marks_its_identity_and_waits_for_proof_before_anoth
     assert failed["error"]["committed"] is None
     assert failed["arguments"]["title"] == "Queued save 32"
     assert not _pages_titled(vault, "Queued save 32")
+
+
+@pytest.mark.parametrize(("marker_first", "leaf_error", "give_up", "after_expiry"), [
+    pytest.param(True, "LIFECYCLE_TRANSITION_STALE", False, False, id="marker then refusal"),
+    pytest.param(False, "LIFECYCLE_TRANSITION_STALE", False, False, id="refusal then marker"),
+    pytest.param(True, "BATCH_ROLLBACK_INCOMPLETE", False, False, id="incomplete rollback"),
+    pytest.param(True, "COLLECTION_STORE_BUSY", False, False, id="retryable after marker"),
+    pytest.param(True, "COLLECTION_STORE_BUSY", True, False, id="still busy at the head deadline"),
+    pytest.param(True, "LIFECYCLE_TRANSITION_STALE", False, True, id="open receipt past expiry"),
+])
+def test_a_late_intake_replay_preserves_the_first_attempts_effect_proof(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+    marker_first: bool, leaf_error: str, give_up: bool, after_expiry: bool,
+) -> None:
+    """Defect: the store thread kept running a save whose first attempt overran its wait, then refused it
+    with nothing committed. That refusal was never stored, so the retry ended as `MUTATION_OUTCOME_UNKNOWN`,
+    whether the refusal came after the intake marked the identity uncertain or before."""
+    writer, holder = managers
+    observation = {
+        "path": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
+        "operation": "add", "category": "operating_constraint", "content": "A refused save reports its refusal",
+    }
+    page = vault / observation["path"]
+    before = page.read_bytes()
+    partial_path = "Knowledge Base/Notes/partial-rollback.md"
+    partial_effect = leaf_error == "BATCH_ROLLBACK_INCOMPLETE"
+    retryable = leaf_error == "COLLECTION_STORE_BUSY"
+    real_invoke = write_intake.invoke_in_background
+    leaf_running, release, attempts = threading.Event(), threading.Event(), []
+    first_refusal_stored = threading.Event()
+    if give_up:
+        monkeypatch.setattr(write_intake._HeadWait, "held_for",
+                            lambda *_args: write_intake.head_wait_seconds() if len(attempts) >= 2 else 0)
+
+    def overrun_the_first_attempt(principal, descriptor, command, *args, **kwargs):
+        if command.name != "observe_memory":
+            return real_invoke(principal, descriptor, command, *args, **kwargs)
+        attempts.append(kwargs["idempotency_key"])
+        if len(attempts) > 1 and not give_up:
+            if after_expiry:
+                assert first_refusal_stored.wait(_LAND_SECONDS)
+                later = writer.idempotency.clock() + writer_lease._EXPLICIT_RETRY_TTL_SECONDS + 1
+                monkeypatch.setattr(writer.idempotency, "clock", lambda: later)
+            return real_invoke(principal, descriptor, command, *args, **kwargs)
+
+        @wraps(command.leaf)
+        def leaf_that_refuses_once_released(*_leaf_args, **_leaf_kwargs):
+            leaf_running.set()
+            assert release.wait(_LAND_SECONDS)
+            if partial_effect:
+                from exomem.vault import BatchTargetSummary, BatchWriteError
+
+                writer_lease.validate_active_write_fence()
+                (vault / partial_path).write_text("part of the batch remained", encoding="utf-8")
+                raise BatchWriteError(leaf_error, BatchTargetSummary(1, (partial_path,), 0), False)
+            if retryable:
+                raise OpError(leaf_error, "the store handoff is in progress",
+                              details={"status": "retryable", "committed": False})
+            # What the commit raises inside its lock, before it writes anything.
+            raise ValueError("LIFECYCLE_TRANSITION_STALE: the page's review record matches neither of its sides")
+
+        def continue_as_the_store_thread() -> None:
+            with pytest.raises((ValueError, OpError), match=leaf_error):
+                real_invoke(principal, descriptor, replace(command, leaf=leaf_that_refuses_once_released),
+                            *args, **kwargs)
+            first_refusal_stored.set()
+
+        if len(attempts) > 1:
+            return real_invoke(principal, descriptor, replace(command, leaf=leaf_that_refuses_once_released),
+                               *args, **kwargs)
+        # The leaf goes on, on another thread, after the request thread's wait for it has ended.
+        store_thread = threading.Thread(target=contextvars.copy_context().run, args=(continue_as_the_store_thread,))
+        store_thread.start()
+        assert leaf_running.wait(_LAND_SECONDS)
+        if not marker_first:
+            # The leaf refuses and the store records it before the request thread reports the overrun,
+            # which is when the intake marks the identity uncertain.
+            release.set()
+            store_thread.join(_LAND_SECONDS)
+            assert not store_thread.is_alive()
+        raise OpError("MUTATION_ACKNOWLEDGEMENT_PENDING", "still running", "retry",
+                      details={"status": "uncertain", "committed": None})
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", overrun_the_first_attempt)
+    with _Hold(holder, vault):
+        ref = _send(_command("observe_memory"), vault, observation)["queued_write"]["ref"]
+    deadline = time.monotonic() + _LAND_SECONDS
+    while marker_first and (not leaf_running.is_set() or not _commit_marked_for(vault, ref)):
+        assert time.monotonic() < deadline, "the first attempt never overran its wait"
+        time.sleep(0.05)
+    release.set()
+
+    settled = _wait_for_state(vault, ref, "applied" if retryable and not give_up else "failed")
+
+    if give_up:
+        assert (settled["error"]["code"], settled["error"]["committed"]) == (leaf_error, False)
+        assert not _commit_marked_for(vault, ref)
+        assert page.read_bytes() == before
+    elif retryable:
+        assert page.read_text(encoding="utf-8").count(observation["content"]) == 1
+    elif partial_effect:
+        assert (settled["error"]["code"], settled["error"]["committed"]) == ("MUTATION_OUTCOME_UNKNOWN", None)
+        assert (vault / partial_path).read_text(encoding="utf-8") == "part of the batch remained"
+        with pytest.raises(OpError, match="QUEUED_WRITE_EFFECT_RETAINED"):
+            write_intake.dismiss(vault, ref)
+    else:
+        assert (settled["error"]["code"], settled["error"]["committed"]) == (leaf_error, False)
+    assert len(attempts) == 2
+    if not retryable:
+        assert page.read_bytes() == before
+
+
+def _commit_marked_for(vault: Path, ref: str) -> bool:
+    with write_intake._store(vault, mode="read") as reader:
+        row = reader.execute(
+            "SELECT commit_reached FROM intake WHERE id = ?", (ref.removeprefix(write_intake.REF_PREFIX),)
+        ).fetchone()
+    return bool(row and row[0])
+
+
+def test_a_reclaimed_refusal_recovers_if_the_next_attempt_stops_before_commit(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    monkeypatch.setattr(write_intake, "FIRST_BACKOFF_SECONDS", 0)
+    remember = _command("remember")
+    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(remember, vault, _remember_kwargs(vault, 37)))
+    ref = receipt["queued_write"]["ref"]
+    invoke = write_intake.invoke_in_background
+
+    @wraps(remember.leaf)
+    def refuse(*_args, **_kwargs):
+        raise OpError("COLLECTION_STORE_BUSY", "the store handoff is in progress",
+                      details={"status": "retryable", "committed": False})
+
+    def acknowledge_after_refusal(who, descriptor, command, *args, **kwargs):
+        with pytest.raises(OpError, match="COLLECTION_STORE_BUSY"):
+            invoke(who, descriptor, replace(command, leaf=refuse), *args, **kwargs)
+        raise OpError("MUTATION_ACKNOWLEDGEMENT_PENDING", "the store missed its acknowledgement",
+                      details={"status": "uncertain", "committed": None})
+
+    first = claim_head(vault)
+    with monkeypatch.context() as late:
+        late.setattr(write_intake, "invoke_in_background", acknowledge_after_refusal)
+        write_intake._apply(vault, first)
+    assert _commit_marked_for(vault, ref)
+
+    @wraps(remember.leaf)
+    def stop_before_commit(*_args, **_kwargs):
+        raise SystemExit("the store stopped before the reclaimed attempt entered its commit")
+
+    def stop_at_leaf(who, descriptor, command, *args, **kwargs):
+        return invoke(who, descriptor, replace(command, leaf=stop_before_commit), *args, **kwargs)
+
+    retry = claim_head(vault)
+    assert retry.commit_reached and retry.generation == first.generation
+    with monkeypatch.context() as crash:
+        crash.setattr(write_intake, "invoke_in_background", stop_at_leaf)
+        with pytest.raises(SystemExit):
+            write_intake._apply(vault, retry)
+
+    assert not _commit_marked_for(vault, ref)
+    resumed = claim_head(vault)
+    assert resumed.generation == first.generation + 1
+    write_intake._apply(vault, resumed)
+    assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "applied"
+    assert len(_pages_titled(vault, "Queued save 37")) == 1
+
+
+def test_a_retained_refusal_survives_a_stop_before_the_queue_records_it(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: the service stopped after it stored a queued save's refusal but before the queue recorded it.
+    Recovery replayed the save under a fresh identity, so a save that had been refused still landed."""
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    remember = _command("remember")
+    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(remember, vault, _remember_kwargs(vault, 38)))
+    ref = receipt["queued_write"]["ref"]
+    invoke = write_intake.invoke_in_background
+
+    @wraps(remember.leaf)
+    def refuse(*_args, **_kwargs):
+        # What the commit raises inside its lock, before it writes anything.
+        raise ValueError("LIFECYCLE_TRANSITION_STALE: the page's review record matches neither of its sides")
+
+    def stop_after_the_refusal(who, descriptor, command, *args, **kwargs):
+        with pytest.raises(ValueError, match="LIFECYCLE_TRANSITION_STALE"):
+            invoke(who, descriptor, replace(command, leaf=refuse), *args, **kwargs)
+        raise SystemExit("the service stopped before the queue recorded the refusal")
+
+    with monkeypatch.context() as crash:
+        crash.setattr(write_intake, "invoke_in_background", stop_after_the_refusal)
+        with pytest.raises(SystemExit):
+            write_intake._apply(vault, claim_head(vault))
+    assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "applying"
+
+    write_intake._apply(vault, claim_head(vault))
+
+    settled = write_intake.read(vault, ref=ref)["queued_write"]
+    assert (settled["state"], settled["error"]["code"]) == ("failed", "LIFECYCLE_TRANSITION_STALE")
+    assert _pages_titled(vault, "Queued save 38") == []
+
+
+def _generation_and_arguments(vault: Path, ref: str) -> tuple:
+    with write_intake._store(vault, mode="read") as reader:
+        return tuple(reader.execute(
+            "SELECT generation, arguments FROM intake WHERE id = ?",
+            (ref.removeprefix(write_intake.REF_PREFIX),),
+        ).fetchone())
+
+
+@pytest.mark.parametrize("with_timeouts", [False, True], ids=["errors", "errors-and-timeouts"])
+def test_a_save_whose_refusal_lookup_keeps_failing_ends_and_the_queue_moves_on(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, with_timeouts: bool,
+) -> None:
+    """Defect: a save that stopped short of its commit is checked for a retained refusal before it
+    runs again. When that lookup kept failing with an error, the drainer looked again for good, so
+    no save behind it was ever applied."""
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    remember = _command("remember")
+    stopped, behind = (receipt["queued_write"]["ref"] for receipt in _hold_and_queue(
+        holder, vault,
+        lambda: _send(remember, vault, _remember_kwargs(vault, 40)),
+        lambda: _send(remember, vault, _remember_kwargs(vault, 41)),
+    ))
+    # A claim that is never applied leaves the save applying short of its commit, as a stop does.
+    claim_head(vault)
+    kept = _generation_and_arguments(vault, stopped)
+
+    lookups = 0
+
+    def unreadable(*_args):
+        nonlocal lookups
+        lookups += 1
+        if with_timeouts and lookups % 2 == 0:
+            raise TimeoutError("the retained refusal could not be checked in time")
+        raise sqlite3.DatabaseError("file is not a database")
+
+    monkeypatch.setattr(writer_lease.IdempotencyStore, "holds_refusal", unreadable)
+
+    failures = write_intake._REFUSAL_LOOKUP_ERROR_LIMIT
+    waits = 2 * (failures - 1) if with_timeouts else failures - 1
+    for _ in range(waits):
+        assert isinstance(claim_head(vault), float)
+    next_save = claim_head(vault)
+    assert next_save and not isinstance(next_save, float)
+    write_intake._apply(vault, next_save)
+
+    assert write_intake.read(vault, ref=behind)["queued_write"]["state"] == "applied"
+    ended = write_intake.read(vault, ref=stopped)["queued_write"]
+    assert (ended["state"], ended["error"]["code"]) == ("failed", "RETAINED_REFUSAL_LOOKUP_FAILED")
+    assert _generation_and_arguments(vault, stopped) == kept
+    assert _pages_titled(vault, "Queued save 40") == []
+
+
+def test_a_save_whose_refusal_lookup_runs_out_of_time_waits_and_then_lands(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lookup that runs out of time meets a busy store, not a broken one. Counting it as a failed
+    lookup would end a save that the next look replays."""
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    remember = _command("remember")
+    (receipt,) = _hold_and_queue(
+        holder, vault, lambda: _send(remember, vault, _remember_kwargs(vault, 42)),
+    )
+    ref = receipt["queued_write"]["ref"]
+    claim_head(vault)
+
+    def busy(*_args):
+        raise TimeoutError("the retained refusal could not be checked in time")
+
+    with monkeypatch.context() as slow:
+        slow.setattr(writer_lease.IdempotencyStore, "holds_refusal", busy)
+        waits = [claim_head(vault) for _ in range(write_intake._REFUSAL_LOOKUP_ERROR_LIMIT + 1)]
+    assert all(isinstance(wait, float) for wait in waits)
+    assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "applying"
+
+    write_intake._apply(vault, claim_head(vault))
+    assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "applied"
+    assert len(_pages_titled(vault, "Queued save 42")) == 1
+
+
+def test_a_reclaimed_refusal_does_not_wait_on_the_queue_while_it_holds_the_idempotency_store(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: reclaiming a retained refusal held the idempotency store's write lock while it waited for the
+    queue's write lock, so every other save's idempotency claim waited behind an unrelated queue write."""
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    monkeypatch.setattr(write_intake, "FIRST_BACKOFF_SECONDS", 0)
+    remember = _command("remember")
+    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(remember, vault, _remember_kwargs(vault, 39)))
+    ref = receipt["queued_write"]["ref"]
+    invoke = write_intake.invoke_in_background
+
+    @wraps(remember.leaf)
+    def refuse(*_args, **_kwargs):
+        raise OpError("COLLECTION_STORE_BUSY", "the store handoff is in progress",
+                      details={"status": "retryable", "committed": False})
+
+    def acknowledge_after_refusal(who, descriptor, command, *args, **kwargs):
+        with pytest.raises(OpError, match="COLLECTION_STORE_BUSY"):
+            invoke(who, descriptor, replace(command, leaf=refuse), *args, **kwargs)
+        raise OpError("MUTATION_ACKNOWLEDGEMENT_PENDING", "the store missed its acknowledgement",
+                      details={"status": "uncertain", "committed": None})
+
+    with monkeypatch.context() as late:
+        late.setattr(write_intake, "invoke_in_background", acknowledge_after_refusal)
+        write_intake._apply(vault, claim_head(vault))
+    assert _commit_marked_for(vault, ref)
+
+    ready, held, reclaiming = threading.Event(), threading.Event(), threading.Event()
+    prepare_refusal_retry = write_intake.prepare_refusal_retry
+
+    def reclaim_while_the_queue_is_held(who, descriptor, command, *args, **kwargs):
+        ready.set()
+        assert held.wait(_LAND_SECONDS)
+        return invoke(who, descriptor, command, *args, **kwargs)
+
+    def reclaim_inside_the_idempotency_claim():
+        reclaiming.set()
+        prepare_refusal_retry()
+
+    def unrelated_claim_can_write():
+        # What every other save's idempotency claim opens, with its own lock wait.
+        try:
+            with writer_lease.get_manager().idempotency._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.rollback()
+        except sqlite3.OperationalError:
+            return False
+        return True
+
+    # Without its own bound, the reclaim would hold the idempotency claim through this long wait on the queue.
+    monkeypatch.setattr(write_intake, "_STORE_TIMEOUT_SECONDS", 120.0)
+    retry = claim_head(vault)
+    with monkeypatch.context() as held_queue:
+        held_queue.setattr(write_intake, "invoke_in_background", reclaim_while_the_queue_is_held)
+        held_queue.setattr(write_intake, "prepare_refusal_retry", reclaim_inside_the_idempotency_claim)
+        replay = threading.Thread(target=contextvars.copy_context().run, args=(write_intake._apply, vault, retry))
+        replay.start()
+        try:
+            assert ready.wait(_LAND_SECONDS)
+            with write_intake._store(vault, mode="write") as blocker:
+                blocker.execute("BEGIN IMMEDIATE")
+                held.set()
+                assert reclaiming.wait(_LAND_SECONDS)
+                other_claims_proceed = unrelated_claim_can_write()
+                blocker.rollback()
+        finally:
+            held.set()
+            replay.join(_LAND_SECONDS)
+    assert other_claims_proceed
+
+    if write_intake.read(vault, ref=ref)["queued_write"]["state"] != "applied":
+        # The reclaim may spend its request's wait while the queue is held; the drainer then tries again.
+        write_intake._apply(vault, claim_head(vault))
+    assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "applied"
+    assert len(_pages_titled(vault, "Queued save 39")) == 1

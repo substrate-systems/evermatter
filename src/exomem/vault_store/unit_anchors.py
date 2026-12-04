@@ -11,7 +11,7 @@ from collections import deque
 from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import closing
 from dataclasses import dataclass, replace
-from enum import Enum, auto
+from enum import Enum
 from itertools import islice
 from pathlib import Path
 from sqlite3 import Connection, OperationalError
@@ -26,8 +26,10 @@ from ..governance.principal import RequestPrincipal
 from . import mode, relationships
 
 if TYPE_CHECKING:
+    from .. import held_fs, vault
     from ..collection_store.writer import CollectionWriter
     from ..vault import PlannedWrite
+    from . import write
 
 # This mailbox size is the bounded hand-off in the anchor request contract.
 HANDOFF_LIMIT = 256
@@ -250,9 +252,10 @@ class PendingAnchor:
 
 
 class Outcome(Enum):
-    ENDED = auto()
-    EXPIRED = auto()
-    RETRY = auto()
+    ENDED = "ended"
+    EXPIRED = "expired"
+    INVALID_ENCODING = "invalid_encoding"
+    RETRY = "retry"
 
 
 def pending(tx: Connection, now: float) -> tuple[PendingAnchor, ...]:
@@ -317,7 +320,23 @@ def _session_failure(root: Path, who: RequestPrincipal, now: int) -> Outcome | N
     return None
 
 
-def run(writer: CollectionWriter, request: PendingAnchor, authority: RequestPrincipal | Outcome) -> frozenset[str] | None:
+@dataclass(frozen=True, slots=True)
+class PreparedAnchor:
+    who: RequestPrincipal
+    primary: PlannedWrite
+    version: held_fs.FileVersion
+    expect: write.Expect
+    writes: tuple[PlannedWrite, ...]
+    guards: tuple[vault.PathGuard | vault.DirectoryCensusGuard, ...]
+    validate_bindings: Callable[[], None] | None
+    landings: tuple[AnchorLanding, ...]
+    # Publication rechecks what preparation read beside the page: the saver's requests and the page ID.
+    unanchored: tuple[str, ...]
+    eligible: frozenset[str]
+    identity: str | None
+
+
+def run(writer: CollectionWriter, request: PendingAnchor, prepared: PreparedAnchor | Outcome) -> frozenset[str] | None:
     """Settle one due attempt and return refs landed by its commit."""
     from ..collection_store.edit_back import SETTLE_SECONDS
     from . import projector
@@ -332,12 +351,12 @@ def run(writer: CollectionWriter, request: PendingAnchor, authority: RequestPrin
     outcome: Outcome | tuple[AnchorLanding, ...]
     if expires_at is not None and expires_at <= now:
         outcome = Outcome.EXPIRED
-    elif authority is Outcome.EXPIRED:
+    elif prepared is Outcome.EXPIRED:
         return  # A durable save renewed the previously expired request while it waited.
-    elif isinstance(authority, Outcome):
-        outcome = authority
+    elif isinstance(prepared, Outcome):
+        outcome = prepared
     else:
-        outcome = _apply(writer, request, authority, now)
+        outcome = _publish(writer, request, prepared, expires_at)
     if isinstance(outcome, tuple):
         return frozenset(
             reference for landing in outcome for reference in (landing.old_ref, landing.legacy_ref)
@@ -360,98 +379,149 @@ def run(writer: CollectionWriter, request: PendingAnchor, authority: RequestPrin
                 tx.execute("""
                     INSERT INTO store_meta (key, value) VALUES (?, '1')
                     ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1
-                """, (_TERMINAL_COUNTER_PREFIX + outcome.name.lower(),))
+                """, (_TERMINAL_COUNTER_PREFIX + outcome.value,))
     return None
 
 
-def _apply(
-    writer: CollectionWriter, request: PendingAnchor, who: RequestPrincipal, now: float,
-) -> Outcome | tuple[AnchorLanding, ...]:
-    from .. import held_fs, memory_refs, request_budget, vault
+def prepare(root: Path, request: PendingAnchor, who: RequestPrincipal, now: float) -> PreparedAnchor | Outcome:
+    """Prepare one exact page and its governed history on a detached reader."""
+    from .. import (
+        held_fs,
+        memory_refs,
+        relation_review,
+        request_budget,
+        semantic_writes,
+        vault,
+    )
     from ..collection_store.edit_back import SETTLE_SECONDS
     from ..governance import egress, policy
-    from . import batch, ownership, projector, read, write
+    from . import ownership, projector, read, write
 
-    root = writer.root
     unit_ref = request.unit_ref
     parent = semantic_units.fingerprint_bound_parent(unit_ref)
-    if parent is None or writer.connection.execute(
-        "SELECT 1 FROM store_unit_aliases WHERE old_ref = ?", (unit_ref,),
-    ).fetchone():
+    if parent is None:
         return Outcome.ENDED
     try:
-        rel = memory_refs.resolve_identifier_read_only(root, parent)
-        vault._safe_guard_target(rel)
-    except (memory_refs.ReferenceError, vault.PathGuardError):
-        return Outcome.ENDED
-    if ownership.classify(rel) is not ownership.Ownership.PAGE or vault.in_append_only_tree(rel) is not None:
-        return Outcome.ENDED
-    with read.snapshot(root) as view:
-        page = view.page(rel)
-        manifest = view.connection.execute(
-            "SELECT sha256, size FROM store_manifest WHERE path = ?", (rel,),
-        ).fetchone()
-        if page is None:
-            return Outcome.ENDED
-        expect = write.Expect(revision=page.meta.revision, sha256=page.meta.sha256, projected=True)
-        if manifest is None or not write._projected(view.connection, rel, page.meta.revision, page.meta.sha256):
-            return Outcome.RETRY
-
-    try:
-        with held_fs.acquire(projector.anchor(root)).require() as filesystem, principal.request_scope(who):
-            # Commit from canonical bytes. A projected relationship block is a separate file image.
-            version = projector.witness(filesystem, rel)
-            if (version is None or version.size != manifest[1]
-                    or max(version.mtime_ns, version.change_time_ns) > (now - SETTLE_SECONDS) * 1e9):
-                return Outcome.RETRY
-            disk = projector.observe(filesystem, rel)
-            if disk is None or disk.version != version or disk.sha256 != manifest[0]:
-                return Outcome.RETRY
-            with policy.request_policy_snapshot():
-                if not egress.quick_page_visible(root, rel):
-                    return Outcome.ENDED
-                prepared = _prepare(root, writer.connection, rel, request, page.body, page.meta.revision, now)
-            if prepared is None:
+        with (principal.request_scope(who), read.request_snapshot(root, holder="unit-anchor"),
+              read.snapshot(root) as view, policy.request_policy_snapshot()):
+            if view.connection.execute("SELECT 1 FROM store_unit_aliases WHERE old_ref = ?", (unit_ref,)).fetchone():
                 return Outcome.ENDED
-            text, landings = prepared
-            with projector._holding_boundary(root, "unit-anchor"):
-                if failure := _session_failure(root, who, int(time.time())):
-                    return failure
-                if projector.witness(filesystem, rel) != version:
+            try:
+                rel = memory_refs.resolve_identifier_read_only(root, parent)
+                vault._safe_guard_target(rel)
+            except (memory_refs.ReferenceError, vault.PathGuardError):
+                return Outcome.ENDED
+            if ownership.classify(rel) is not ownership.Ownership.PAGE or vault.in_append_only_tree(rel) is not None:
+                return Outcome.ENDED
+            page = view.page(rel)
+            if page is None:
+                return Outcome.ENDED
+            manifest = view.connection.execute(
+                "SELECT sha256, size FROM store_manifest WHERE path = ?", (rel,),
+            ).fetchone()
+            if manifest is None or not write._projected(view.connection, rel, page.meta.revision, page.meta.sha256):
+                return Outcome.RETRY
+            # Commit from canonical bytes. A projected relationship block is a separate file image.
+            with held_fs.acquire(projector.anchor(root)).require() as filesystem:
+                version = projector.witness(filesystem, rel)
+                if (version is None or version.size != manifest[1]
+                        or max(version.mtime_ns, version.change_time_ns) > (now - SETTLE_SECONDS) * 1e9):
                     return Outcome.RETRY
-                batch.commit_batch(
-                    writer, [vault.PlannedWrite(root / rel, text)], vault_root=root,
-                    lifecycle=batch.Lifecycle(expect={rel: expect}), anchor_landings=landings,
-                    post_commit_fanout=False, commit_point=False,
+                disk = projector.observe(filesystem, rel)
+                if disk is None or disk.version != version or disk.sha256 != manifest[0]:
+                    return Outcome.RETRY
+            if not egress.quick_page_visible(root, rel):
+                return Outcome.ENDED
+            try:
+                before = page.body.decode("utf-8")
+            except UnicodeDecodeError:
+                return Outcome.INVALID_ENCODING
+            anchors = _prepare(root, view.connection, rel, request, before, page.meta.revision, now)
+            if anchors is None:
+                return Outcome.ENDED
+            text, landings, unanchored, eligible = anchors
+            primary = vault.PlannedWrite(root / rel, text, guard=vault.PathGuard.of_stored(rel, page.meta.sha256))
+            with relation_review.stored_history_allowance():
+                writes, guards, validate = semantic_writes.plan_anchor_lifecycle(
+                    root, rel, before, text, primary_guard=primary.guard,
                 )
-    except (held_fs.HeldFsError, OSError, projector.BoundaryBusy, write.StoreConflict,
-            vault.PathGuardError, request_budget.ReadBudgetExhausted):
+            expect = write.Expect(revision=page.meta.revision, sha256=page.meta.sha256, projected=True)
+            identity = memory_refs.identity_from_markdown(before)
+            return PreparedAnchor(
+                who, primary, version, expect, writes, guards, validate, landings, unanchored, eligible, identity,
+            )
+    except (held_fs.HeldFsError, OSError, vault.PathGuardError, request_budget.ReadBudgetExhausted,
+            semantic_writes.SemanticWriteError):
+        # A pending or stale lifecycle transition leaves the anchor queued for a fresh read.
         return Outcome.RETRY
-    except ValueError:  # The existing batch admission declined the original saver or their page.
-        return Outcome.ENDED
+    except ValueError as error:
+        return _refused_or_retried(error)
     except OpError as error:
         if error.code != "DUPLICATE_SEMANTIC_ANCHOR":
             raise
         return Outcome.ENDED
-    return landings
 
 
-def _prepare(
-    root: Path, tx: Connection, rel: str, request: PendingAnchor, raw: bytes, revision: int, now: float,
-) -> tuple[str, tuple[AnchorLanding, ...]] | None:
-    from .. import observe_memory, semantic_index
+def _publish(writer: CollectionWriter, request: PendingAnchor, prepared: PreparedAnchor, expires_at: float | None):
+    from .. import held_fs, request_budget, vault, vocabulary_auxiliaries
+    from ..governance import egress, policy
+    from . import batch, projector, write
 
-    text = raw.decode("utf-8")
-    state = semantic_index.selected_parent_index_state(root, rel, source=text)
-    # A queued request may use only a reference issued from these exact bytes.
-    # The legacy resolver can still read a fingerprint, which may have renumbered.
-    # Pending requests are keyed by the stored spelling of each unit reference.
-    unanchored = {
-        context_refs.stored(unit.unit_ref): unit for unit in state.document.units
-        if unit.unit_ref and unit.anchor is None
-    }
-    if request.unit_ref not in unanchored:
-        return None
+    root = writer.root
+    rel = prepared.primary.path.relative_to(root).as_posix()
+    try:
+        with (held_fs.acquire(projector.anchor(root)).require() as filesystem, principal.request_scope(prepared.who),
+              projector._holding_boundary(root, "unit-anchor"), policy.request_policy_snapshot()):
+            now = time.time()
+            if expires_at is not None and expires_at <= now:
+                return Outcome.EXPIRED
+            if failure := _session_failure(root, prepared.who, int(now)):
+                return failure
+            if projector.witness(filesystem, rel) != prepared.version:
+                return Outcome.RETRY
+            if writer.connection.execute(
+                "SELECT 1 FROM store_unit_aliases WHERE old_ref = ?", (request.unit_ref,),
+            ).fetchone():
+                return Outcome.ENDED
+            if not egress.quick_page_visible(root, rel):
+                return Outcome.ENDED
+            # A reference queued since preparation would turn stale when these anchors change the page.
+            if _eligible_refs(writer.connection, request, prepared.unanchored, now) != prepared.eligible:
+                return Outcome.RETRY
+            if prepared.identity is not None and not _sole_owner(writer.connection, root, rel, prepared.identity):
+                return Outcome.RETRY
+            auxiliaries = vocabulary_auxiliaries.seal(
+                root, primary=prepared.primary, derived=(("lifecycle-review", item) for item in prepared.writes),
+            ) if prepared.writes else None
+            batch.commit_batch(
+                writer, [*prepared.writes, prepared.primary], vault_root=root,
+                required_guards=prepared.guards,
+                vocabulary_auxiliaries=auxiliaries, validate_prepared_bindings=prepared.validate_bindings,
+                lifecycle=batch.Lifecycle(expect={rel: prepared.expect}), anchor_landings=prepared.landings,
+                post_commit_fanout=False, commit_point=False,
+            )
+    except (held_fs.HeldFsError, OSError, projector.BoundaryBusy, write.StoreConflict,
+            vault.PathGuardError, request_budget.ReadBudgetExhausted):
+        return Outcome.RETRY
+    except ValueError as error:
+        return _refused_or_retried(error)
+    except OpError as error:
+        if error.code != "DUPLICATE_SEMANTIC_ANCHOR":
+            raise
+        return Outcome.ENDED
+    return prepared.landings
+
+
+def _refused_or_retried(error: ValueError) -> Outcome:
+    """Admission's refusal of the saver or the page ends a request; any other failure retries."""
+    from .held import WRITE_REFUSED
+
+    # Admission refuses with this protocol code, the one a held resolve also reads.
+    return Outcome.ENDED if str(error).partition(":")[0] == WRITE_REFUSED else Outcome.RETRY
+
+
+def _eligible_refs(tx: Connection, request: PendingAnchor, unanchored: Iterable[str], now: float) -> frozenset[str]:
+    """The due request and the same saver's live requests for the page image's unanchored units."""
     # An anchor changes the page image. Land other retained refs that the same
     # authority saved from this image before any of their addresses become stale.
     siblings = tx.execute("""
@@ -464,7 +534,40 @@ def _prepare(
         ORDER BY pending.next_attempt_at, pending.requested_at, pending.unit_ref
         LIMIT ?
     """, (json.dumps(list(unanchored)), request.principal_key, request.unit_ref, now, HANDOFF_LIMIT - 1))
-    refs = {request.unit_ref, *(ref for (ref,) in siblings)}
+    return frozenset({request.unit_ref, *(ref for (ref,) in siblings)})
+
+
+def _sole_owner(tx: Connection, root: Path, rel: str, identity: str) -> bool:
+    """Whether ``rel`` alone holds ``identity``; a page ID that two pages claim cannot carry history forward."""
+    from .. import memory_refs
+    from .read import DERIVED_BEHIND
+
+    try:
+        claimants = memory_refs._underived_identities(tx, root)  # noqa: SLF001 - the resolver's bounded census
+        return memory_refs._owners_at(tx, root, [identity], claimants).get(identity) == (rel,)  # noqa: SLF001
+    except OpError as error:
+        if error.code != DERIVED_BEHIND:
+            raise
+        return False  # Too many pages wait for derivation to tell yet.
+
+
+def _prepare(
+    root: Path, tx: Connection, rel: str, request: PendingAnchor, text: str,
+    revision: int, now: float,
+) -> tuple[str, tuple[AnchorLanding, ...], tuple[str, ...], frozenset[str]] | None:
+    from .. import observe_memory, semantic_index
+
+    state = semantic_index.selected_parent_index_state(root, rel, source=text)
+    # A queued request may use only a reference issued from these exact bytes.
+    # The legacy resolver can still read a fingerprint, which may have renumbered.
+    # Pending requests are keyed by the stored spelling of each unit reference.
+    unanchored = {
+        context_refs.stored(unit.unit_ref): unit for unit in state.document.units
+        if unit.unit_ref and unit.anchor is None
+    }
+    if request.unit_ref not in unanchored:
+        return None
+    refs = _eligible_refs(tx, request, unanchored, now)
     selected = tuple((ref, unit) for ref, unit in unanchored.items() if ref in refs)
     names = NameReservations(revision, lambda proposed: reserved_names(tx, state.document.parent_ref, proposed))
     page = observe_memory._RelationshipPage(text, state, historical_names=names)
@@ -483,7 +586,7 @@ def _prepare(
                                semantic_fingerprint=unit.fingerprint)
         for (ref, unit), anchor in zip(selected, anchors, strict=True)
     )
-    return observe_memory._splice_relationship_anchors(page), landings
+    return observe_memory._splice_relationship_anchors(page), landings, tuple(unanchored), refs
 
 
 def land(tx: Connection, landings: tuple[AnchorLanding, ...]) -> None:
@@ -690,14 +793,15 @@ def figures(root: Path, tx: Connection) -> dict:
     if oldest is not None:
         elapsed = time.time() - oldest
         age = round(elapsed, 3) if elapsed >= 0 else "unknown"
+    terminal_keys = tuple(outcome.value for outcome in Outcome if outcome is not Outcome.RETRY)
     terminal = dict(tx.execute(
-        "SELECT key, CAST(value AS INTEGER) FROM store_meta WHERE key IN (?, ?)",
-        (_TERMINAL_COUNTER_PREFIX + "ended", _TERMINAL_COUNTER_PREFIX + "expired"),
+        "SELECT key, CAST(value AS INTEGER) FROM store_meta "
+        "WHERE key IN (SELECT value FROM json_each(?))",
+        (json.dumps([_TERMINAL_COUNTER_PREFIX + name for name in terminal_keys]),),
     ))
     report = {
         "pending": count, "oldest_age_seconds": age,
-        "ended": terminal.get(_TERMINAL_COUNTER_PREFIX + "ended", 0),
-        "expired": terminal.get(_TERMINAL_COUNTER_PREFIX + "expired", 0),
+        **{name: terminal.get(_TERMINAL_COUNTER_PREFIX + name, 0) for name in terminal_keys},
         **_drop_figures(root),
     }
     who = principal.effective_principal()

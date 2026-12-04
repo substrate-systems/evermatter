@@ -18,7 +18,7 @@ from pathlib import Path
 from .. import document_containers, find_corpus, sensitivity_classes, vault
 from ..find_types import ParsedPage
 from ..kbdir import managed_root_rel
-from . import bridges, membership, raw_protection
+from . import bridges, membership, raw_protection, trusted_views
 from .policy import Policy
 
 # Bump when normalized subjects or the simple-page proof change; independent of policy revisions.
@@ -356,9 +356,12 @@ def _facts(root: Path, memo: dict, unique_paths: dict[str, None]) -> dict:
                 for start in range(0, len(wanted), read.KEYS_PER_QUERY):
                     chunk = wanted[start:start + read.KEYS_PER_QUERY]
                     facts.update(dict.fromkeys(chunk))
+                    # The governance kernel reads the facts whole, through trusted views (D9).
+                    facts_src = trusted_views.source(conn, "page_admission")
+                    meta_src = trusted_views.source(conn, "store_pages_meta")
                     for path, sha256, version, simple, raw, size in conn.execute(
                         "SELECT f.path, f.sha256, f.facts_version, f.simple, f.subject, p.size "
-                        "FROM page_admission f JOIN store_pages p INDEXED BY store_pages_meta "
+                        f"FROM {facts_src} f JOIN {meta_src} p "
                         "ON p.path = f.path AND p.sha256 = f.sha256 "
                         "WHERE f.path IN (SELECT value FROM json_each(?))", (json.dumps(chunk),),
                     ):

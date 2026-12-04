@@ -70,11 +70,20 @@ def active_keys(vault_root: Path | None) -> tuple[str, ...]:
     return tuple(entry.key for entry in registry.load(SPEC, vault_root).active)
 
 
-def validated(vault_root: Path | None, supplied: object) -> tuple[str, ...]:
+def held_keys(vault_root: Path | None) -> tuple[str, ...]:
+    """Every key the registry holds, active or deprecated: the classes a page or row may still carry."""
+    return tuple(registry.load(SPEC, vault_root).entries)
+
+
+def validated(
+    vault_root: Path | None, supplied: object, carried: Iterable[object] = ()
+) -> tuple[str, ...]:
     """The canonical classes of a supplied list, or a refusal that names the registered keys.
 
     A key is compared in registry token form, so `Identity` names `identity`. A duplicate counts
-    once and the list keeps the caller's order. An empty list is no class.
+    once and the list keeps the caller's order. An empty list is no class. `carried` is what the
+    page or row being written already holds: a deprecated class in it stays, because a revert never
+    strips a label, but a write cannot add one.
     """
     if supplied is None:
         return ()
@@ -82,10 +91,12 @@ def validated(vault_root: Path | None, supplied: object) -> tuple[str, ...]:
         raise SensitivityError(
             "INVALID_SENSITIVITY", f"sensitivity is a list of class keys, such as {_example(vault_root)}")
     known = active_keys(vault_root)
+    kept = {registry.token(item) for item in carried if isinstance(item, str)}
+    permitted = (*known, *(key for key in held_keys(vault_root) if key in kept)) if kept else known
     classes: list[str] = []
     for raw in supplied:
         key = registry.token(raw) if isinstance(raw, str) else ""
-        if key not in known:
+        if key not in permitted:
             raise SensitivityError(
                 UNKNOWN_CODE,
                 f"{raw!r} is not a registered sensitivity class. The registered classes are "

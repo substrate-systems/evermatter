@@ -61,7 +61,21 @@ from . import client_config as client_config_module
 from . import cloud_cell as cloud_cell_module
 from . import compile_proposal as compile_proposal_module
 from . import context_pack as context_pack_module
-from . import context_refs
+from . import (
+    context_refs,
+    fastmcp_types,
+    find_types,
+    note_types,
+    operation_entries,
+    query_log,
+    retrieval_models,
+    semantic_census,
+    source_capture,
+    source_corrections,
+    upload_tokens,
+    vault,
+    vocabulary_resolution,
+)
 from . import context_roles as context_roles_module
 from . import context_views as context_views_module
 from . import contradiction_stance as contradiction_stance_module
@@ -85,20 +99,6 @@ from . import episode_nudge as episode_nudge_module
 from . import episode_workflow as episode_workflow_module
 from . import epistemic_graph as epistemic_graph_module
 from . import evolution as evolution_module
-from . import (
-    fastmcp_types,
-    find_types,
-    note_types,
-    operation_entries,
-    query_log,
-    retrieval_models,
-    semantic_census,
-    source_capture,
-    source_corrections,
-    upload_tokens,
-    vault,
-    vocabulary_resolution,
-)
 from . import find as find_module
 from . import foreground_priority as foreground_priority_module
 from . import freshness as freshness_module
@@ -107,6 +107,7 @@ from . import held_operation as held_operation_module
 from . import import_filing as import_filing_module
 from . import import_windows as import_windows_module
 from . import install_info as install_info_module
+from . import kind_takeover as kind_takeover_module
 from . import knowledge_packs as knowledge_packs_module
 from . import lifecycle_statuses as lifecycle_statuses_module
 from . import link as link_module
@@ -1246,12 +1247,13 @@ def op_bootstrap(
         "inventory_route": vocabulary_operation("connect_memory", {"operation": "resolve-relation"}),
         "workflow": (
             "Resolve truthfully: a specific relation first; else propose a new relation type; "
-            "a plain link only as a last resort, never between two entities; else no edge. The generic relation is refused. "
+            "else keep the link in the body as a prose link, because a plain link is refused between two pages that exist; "
+            "else no edge. The generic relation is refused, and a weak relation commits only from a reviewed preview. "
             "Propose durable recurring meaning, never automatically from questions. Hash-guard "
             "saves. New meaning uses a new canonical key; deprecate replaced key."
             if profile == "compact" else
             (
-                "resolve: specific truthful first; else propose-relation; plain link last resort, never between two entities; else no edge; generic refused. "
+                "resolve: specific truthful first; else propose-relation; else prose link in the body (a plain link is refused between two pages that exist); else no edge; generic refused; a weak relation needs a reviewed preview. "
                 "propose-relation only for durable recurring meaning; explicit question is "
                 "consideration, never automatic type. Hash guard save-relations; new canonical "
                 "key deprecates old"
@@ -1452,9 +1454,12 @@ def op_bootstrap(
         "generic": (
             "a write that adds a generic relation is refused with GENERIC_RELATION_REFUSED, "
             "a ranked list of up to eight specific relations and the exact routes: retry "
-            "with one, propose a new relation type, or as a last resort write a plain link; "
-            "between two entities a plain link is refused too, with "
-            "UNTYPED_ENTITY_RELATION_REFUSED, and only the first two routes apply"
+            "with one, propose a new relation type, or keep the link in the body as a prose link; "
+            "a plain link bullet or `related:` entry between two pages that exist is refused too, with "
+            "PLAIN_LINK_REFUSED, and between two entities with UNTYPED_ENTITY_RELATION_REFUSED, "
+            "where only the first two routes apply; a weak relation is refused with "
+            "FALLBACK_RELATION_NEEDS_REVIEW until the write is previewed and sent again "
+            "with the preview's review_token"
         ),
         "adoption_handoff": (
             f"{call_text('adopt_vault', {'mode': 'compile-selected'})} returns a proposal only; review "
@@ -2217,9 +2222,12 @@ def op_bootstrap(
                 "generic": (
                     "a write that adds a generic relation is refused with GENERIC_RELATION_REFUSED, "
                     "a ranked list of up to eight specific relations and the exact routes: retry "
-                    "with one, propose a new relation type, or as a last resort write a plain link; "
-                    "between two entities a plain link is refused too, with "
-                    "UNTYPED_ENTITY_RELATION_REFUSED, and only the first two routes apply"
+                    "with one, propose a new relation type, or keep the link in the body as a prose link; "
+                    "a plain link bullet or `related:` entry between two pages that exist is refused too, with "
+                    "PLAIN_LINK_REFUSED, and between two entities with UNTYPED_ENTITY_RELATION_REFUSED, "
+                    "where only the first two routes apply; a weak relation is refused with "
+                    "FALLBACK_RELATION_NEEDS_REVIEW until the write is previewed and sent again "
+                    "with the preview's review_token"
                 ),
                 "adoption_handoff": (
                     f"{call_text('adopt_vault', {'mode': 'compile-selected'})} returns a proposal only; review "
@@ -2549,6 +2557,7 @@ def op_bootstrap(
         **{key: compact_payload[key] for key in first if key in compact_payload},
         **compact_payload,
     }
+    bootstrap_core_module.fit_vocabulary_descriptions(compact_payload)
     if profile != "compact":
         core_payload = None
     else:
@@ -3413,7 +3422,7 @@ def op_find(
                 if not signals:
                     hit.pop("signals", None)
         if projection_runtime is None:
-            ref_index = memory_refs_module.ReferenceIndex(vault_root)
+            ref_index = egress_module.reply_reference_index(vault_root, purpose=purpose)
             # The recall serializer is the one caller the no-walk contract
             # governs: a cold sidecar here declines with the retryable warming
             # outcome and one background rebuild instead of scanning the corpus
@@ -3608,7 +3617,7 @@ def _snapshot_memory_ref(vault_root: Path, path: str, frontmatter: Mapping[str, 
     if normalized is None:
         return None
     expected = memory_refs_module.memory_ref(normalized)
-    indexed = memory_refs_module.ReferenceIndex(vault_root).ref_for_path(path)
+    indexed = egress_module.reply_reference_index(vault_root).ref_for_path(path)
     return expected if indexed == expected else None
 
 
@@ -5654,9 +5663,10 @@ def op_link(
         why_in_kb: Optional `## Why in the KB` paragraph — explains what
             this entity is relevant to in your work.
         tags: Lowercase dash-separated; normalized by the server.
-        connections: List of vault-relative wikilink targets to put under
-            `## Relations` as plain links. Same path conventions as `note.sources`.
-            A relation that says more goes in `relations`.
+        connections: List of vault-relative wikilink targets, written as prose links
+            under `## See also`. Same path conventions as `note.sources`. A target that
+            is an entity page is refused with UNTYPED_ENTITY_RELATION_REFUSED: name how
+            the two relate in `relations`.
         relations: `{kind, target}` objects written under `## Relations`
             as `- kind [[target]]`; kind is a registered specific relation key, target
             follows `connections` conventions. A generic kind is refused.
@@ -6401,8 +6411,9 @@ def op_overview(
     tree (per-folder file counts, frontmatter coverage %, wikilink/md-link
     counts, dominant filename patterns, sample names), junk candidates
     (zero-byte files, sync-conflict duplicates like `note 2.md`), largest and
-    oldest-unmodified files, and exactly what was skipped. Lists are capped;
-    counts are always exact. Works on vaults with no initialized
+    oldest-unmodified files, and skipped items. Restricted store readers see
+    counts from admitted files and no skipped directory names. Lists are capped.
+    Works on vaults with no initialized
     `Knowledge Base/` (`kb.present` false).
 
     Args:
@@ -8588,6 +8599,25 @@ def _op_activate_context_body(
         except Exception:  # noqa: BLE001 - an unreadable map never grants disclosure
             log.warning("activation map unavailable; abstaining", exc_info=True)
             return _abstain(activation_result_module.UNAVAILABLE)
+        if "domain_profiles" in packet:
+            from . import domain_registers
+
+            # Compiled from the profiles block that egress released, so a register follows only a served profile. Its
+            # own bound neither reduces `max_chars` nor counts in `used_chars`.
+            with find_types.timing_span(timings, "working_set.registers"):
+                if working_set_module.budget_exhausted("working_set.registers"):
+                    # The request cannot afford the registry reads: the registers are unknown, not absent.
+                    packet["domain_registers"] = domain_registers.unavailable()
+                else:
+                    try:
+                        with principal_module.declared_purpose_scope(purpose):
+                            packet["domain_registers"] = domain_registers.compile_block(
+                                vault_root, packet["domain_profiles"],
+                                known_generations=(held_map or {}).get("register_generations"),
+                            )
+                    except Exception:  # noqa: BLE001 - optional registers must leave the map and the profiles available
+                        log.warning("domain registers unavailable", exc_info=True)
+                        packet["domain_registers"] = domain_registers.unavailable()
         _withhold_vault_generation(vault_root, packet)
         packet["generation"]["continuity_thread"] = "absent"
         packet["generation"]["conversation"] = slice_conversation
@@ -8611,6 +8641,9 @@ def _op_activate_context_body(
                 stance_generation=working_set_runtime_module.held_session_generation(packet.get("stance")),
                 profile_generations=working_set_runtime_module.held_profile_generations(
                     packet.get("domain_profiles"), (held_map or {}).get("profile_generations"),
+                ),
+                register_generations=working_set_runtime_module.held_register_generations(
+                    packet.get("domain_registers"), (held_map or {}).get("register_generations"),
                 ),
             )
             packet["task_context"] = context_task.pin(
@@ -9202,6 +9235,10 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
         result = _with_cited_by(vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")))
         # Before the links are shown by title: the block reads the stored path-form links of a skill's steps.
         result = _with_skill_block(vault_root, result, purpose=options.get("purpose"))
+        # Before the links are shown by title, as the block above: the links are read from the stored body.
+        result = _with_picture_pointers(
+            vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")), purpose=options.get("purpose"),
+        )
     frontmatter = result.get("frontmatter")
     if isinstance(frontmatter, Mapping) and "body" in result and isinstance(result.get("path"), str):
         from .governance import sensitivity_writes
@@ -9243,6 +9280,40 @@ def _with_skill_block(vault_root: Path, result: dict, *, purpose: str | None) ->
         log.debug("skill block: page read block unavailable", exc_info=True)
         return result
     return result if block is None else {**result, "skill": block}
+
+
+def _with_picture_pointers(vault_root: Path, result: dict, *, frontmatter_only: bool, purpose: str | None) -> dict:
+    """`result` with `pictures`, the pointers to the pictures its body links, when it is a note read released in full.
+
+    The pointers are the ones a search hit on this note carries (`picture_pointers`): label, media type, file.
+    `pictures_truncated` says the budget cut them, `pictures_unchecked` says why they could not all be told, and
+    `pictures_ambiguous` counts the links that name several pages the reader may see, at least one a picture, so a
+    short list is never taken for the whole one. A reply of another kind, a frontmatter-only read, a picture's own
+    page and a page below full release carry none. The pointers never fail the read.
+    """
+    body, frontmatter, path = result.get("body"), result.get("frontmatter"), result.get("path")
+    if (
+        frontmatter_only
+        or not isinstance(body, str)
+        or not isinstance(path, str)
+        or not isinstance(frontmatter, Mapping)
+        or frontmatter.get("media_type") is not None
+        or "content_hash" not in result
+        or result.get("release_level", egress_module.LEVEL_FULL) != egress_module.LEVEL_FULL
+    ):
+        return result
+    try:
+        pointed = picture_pointers_module.for_note(vault_root, path, body, purpose=purpose)
+    except Exception:  # noqa: BLE001 - optional enrichment soft-fails; the read says its pictures are unknown
+        log.warning("picture pointers unavailable on a page read", exc_info=True)
+        return {**result, "pictures_unchecked": picture_pointers_module.FAILED}
+    added = {
+        **({"pictures": pointed.pictures} if pointed.pictures else {}),
+        **({"pictures_truncated": True} if pointed.truncated else {}),
+        **({"pictures_ambiguous": pointed.ambiguous} if pointed.ambiguous else {}),
+        **({"pictures_unchecked": pointed.unchecked} if pointed.unchecked else {}),
+    }
+    return {**result, **added} if added else result
 
 
 #: Citations a page read lists before it offers `more`; a page cited by many rows stays a small read.
@@ -14058,10 +14129,18 @@ def op_maintain_memory(
         )
     from . import due_state as due_state_module
 
+    if mode in ("fix", "backfill-ids"):
+        from .vault_store.mode import store_mode_for_reads
+
+        _require_job_plan_arguments(mode, dry_run, plan_id, why)
+        if store_mode_for_reads(vault_root):
+            # These plans count or hash every page, including pages that the caller may not see.
+            refusal = egress_module.owner_only_aggregate(vault_root)
+            if refusal is not None:
+                return refusal
     if mode == "fix":
         from . import maintenance_jobs as maintenance_jobs_module
 
-        _require_job_plan_arguments(mode, dry_run, plan_id, why)
         # A fix pass rewrites every page it can repair, and reconcile rebuilds
         # the whole projection: both are batches, and neither should be able to
         # deliver one counters block per file it touched.
@@ -14102,7 +14181,6 @@ def op_maintain_memory(
     if mode == "backfill-ids":
         from . import maintenance_jobs as maintenance_jobs_module
 
-        _require_job_plan_arguments(mode, dry_run, plan_id, why)
         with due_state_module.batch_scope(vault_root):
             try:
                 report = memory_refs_module.backfill_ids(
@@ -14168,6 +14246,7 @@ def op_schema_memory(
     detail: Literal["counts", "keys"] | None = None,
     version: str | None = None,
     registry_scope: str | None = None,
+    review: str | None = None,
 ) -> dict:
     """Infer, validate, diff, or save governed memory schemas and workflow contracts.
 
@@ -14210,6 +14289,7 @@ def op_schema_memory(
         detail: Census detail; keys adds predicate keys.
         version: Kept version from `history`, for `restore`.
         registry_scope: Public instance token or canonical private Scope ID; grants no authority.
+        review: A registry save or restore that takes over headings returns a preview. Send the same call with its review_token.
     """
     operation = operation.strip().lower()
     subject = subject.strip().lower()
@@ -14288,6 +14368,7 @@ def op_schema_memory(
             limit=limit,
             continuation=continuation,
             registry_scope=registry_scope,
+            review=review,
             unexpected={
                 "name": name,
                 "project": project,
@@ -14470,9 +14551,8 @@ def op_schema_memory(
                 candidate = semantic_language_registry_module.load_registry(proposal=proposal)
                 from .vocabulary import instances
 
-                registry_file_exists = instances.select(
-                    vault_root, semantic_language_registry_module.CATEGORY_SPEC
-                ).overlay(vault_root).exists()
+                selected = instances.select(vault_root, semantic_language_registry_module.CATEGORY_SPEC, authoring=True)
+                registry_file_exists = selected.overlay(vault_root).exists()
                 for labels, dropped in semantic_language_registry_module.dropped_label_findings(
                     current, candidate
                 ):
@@ -14480,19 +14560,32 @@ def op_schema_memory(
                     raise ValueError(
                         f"CATEGORY_SAVE_{labels.noun.upper()}_DROPPED: {dropped['detail']}"
                     )
-                # Debt: this leg refuses every kind change but a label, an added kind too, and
+                # Debt: this leg refuses every change to an existing kind but a label, and
                 # validation does not report it; it predates the verdict leg above.
                 if (
                     registry_file_exists
                     and not candidate.findings
-                    and semantic_language_registry_module.kind_changes_beyond_labels(
+                    and semantic_language_registry_module.existing_kind_changes_beyond_labels(
                         current, candidate
                     )
                 ):
                     raise ValueError(
-                        "CATEGORY_SAVE_KIND_CHANGE: category governance must preserve "
-                        "the reviewed custom-kind namespace"
+                        "CATEGORY_SAVE_KIND_CHANGE: a categories save keeps each reviewed kind as "
+                        "it is, apart from its labels; change a kind through the kinds registry"
                     )
+                taken = kind_takeover_module.added_spellings(current, candidate)
+                invalid = any(finding.severity == "error" for finding in candidate.findings)
+                invalid = invalid or bool(semantic_language_registry_module.new_reserved_heading_findings(current, candidate))
+                # An invalid document skips the preview so the save refuses it as before. A wrong firing
+                # costs one more call; this route must not commit what the kinds route previews.
+                if taken and not invalid:
+                    preview = kind_takeover_module.preview_for_save(
+                        vault_root, spec=selected, operation="document",
+                        change=proposal, before=current, after=candidate, taken=taken,
+                        review=review,
+                    )
+                    if preview is not None:
+                        return preview
                 # Validation leads with the same sentences, read before the save changes the store.
                 outcome = memory_schema_module.kind_label_outcome(vault_root, current, candidate)
                 result["saved"] = semantic_language_registry_module.save_registry(
@@ -14589,6 +14682,7 @@ def op_schema_memory(
                 "projects",
                 "page_types",
                 "endpoints",
+                "behaviours",
                 "query",
             }
             if set(proposal) - allowed_proposal_fields:
@@ -14620,6 +14714,7 @@ def op_schema_memory(
                 "target_kinds",
                 "projects",
                 "page_types",
+                "behaviours",
             ):
                 supplied = proposal.get(field_name)
                 if supplied is not None and (
@@ -14688,6 +14783,7 @@ def op_schema_memory(
                 projects=proposal.get("projects"),
                 page_types=proposal.get("page_types"),
                 endpoints=proposal.get("endpoints"),
+                behaviours=proposal.get("behaviours"),
                 query=proposal.get("query"),
                 limit=limit,
                 observations=observations if observations is not None else (),
@@ -15032,19 +15128,32 @@ def _registry_schema_operation(
     continuation: str | None,
     unexpected: Mapping[str, Any],
     registry_scope: str | None = None,
+    review: str | None = None,
 ) -> dict[str, Any]:
     """One registry contract for every vocabulary subject."""
     from .vocabulary import contract, registry_spec
 
+    # A registry whose adapter has an inspect view lists the entries of one domain: `context.domain`.
+    filters_domain = operation == "inspect" and hasattr(registry_spec(subject).adapter, "inspect_view")
+    context = unexpected.get("context") if filters_domain else None
+    if context is not None:
+        if not isinstance(context, Mapping) or any(
+            value is not None for name, value in context.items() if name != "domain"
+        ):
+            raise ValueError(
+                f"INVALID_SCHEMA_ARGUMENT: {subject} inspect takes context.domain only, "
+                'e.g. {"domain": "<domain key>"}'
+            )
+        unexpected = {name: value for name, value in unexpected.items() if name != "context"}
     # The writer binds this correlation pair before the save leaf; inspect and propose never accept it.
     supplied = sorted(name for name, value in unexpected.items() if value is not None
                       and not (operation == "save" and name in ("vocabulary_ref", "vocabulary_fingerprint")))
     allowed = {
-        "inspect": {"limit", "continuation"},
+        "inspect": {"limit", "continuation", *(("context",) if filters_domain else ())},
         "propose": {"proposal"},
-        "save": {"proposal", "expected_hash", "why"},
+        "save": {"proposal", "expected_hash", "why", "review"},
         "history": set(),
-        "restore": {"version", "expected_hash", "why"},
+        "restore": {"version", "expected_hash", "why", "review"},
     }[operation]
     given = {
         "proposal": proposal,
@@ -15052,6 +15161,7 @@ def _registry_schema_operation(
         "why": why,
         "version": version,
         "continuation": continuation,
+        "review": review,
         "limit": None if limit == 20 else limit,
     }
     extra = supplied + sorted(
@@ -15071,12 +15181,15 @@ def _registry_schema_operation(
     except instances.RegistryError as error:
         return contract.selection_refusal(subject, error)
     if operation == "inspect":
-        return contract.inspect(vault_root, spec, limit=limit, continuation=continuation)
+        return contract.inspect(
+            vault_root, spec, limit=limit, continuation=continuation,
+            domain=None if context is None else context.get("domain"),
+        )
     if operation == "history":
         return contract.history(vault_root, spec)
     if operation == "restore":
         return contract.restore(
-            vault_root, spec, version=version, expected_hash=expected_hash, why=why
+            vault_root, spec, version=version, expected_hash=expected_hash, why=why, review=review,
         )
     if proposal is None:
         raise ValueError(
@@ -15086,7 +15199,7 @@ def _registry_schema_operation(
     if operation == "propose":
         return contract.propose(vault_root, spec, proposal)
     return contract.save(
-        vault_root, spec, delta=proposal, expected_hash=expected_hash, why=why
+        vault_root, spec, delta=proposal, expected_hash=expected_hash, why=why, review=review
     )
 
 
@@ -16672,6 +16785,22 @@ def accepted_before_dispatch(command: Command, arguments: Mapping[str, Any]) -> 
     if operations.selector is not None:
         action = _resolved_invocation_selector(command, dict(arguments), operations.selector)
     return operations.accepted_before_dispatch(action, arguments)
+
+
+def row_list_route(command: Command, arguments: Mapping[str, Any]) -> tuple[bool, bool, str | None]:
+    """Whether this read lists a collection's rows (`OperationEntry.row_list`), has a release proof, and is queued.
+
+    A row list answers under the Records deadline. The second value says it also reads on the detached Records
+    snapshot (`OperationEntry.release_proof`). The third names the argument whose shape has no such proof yet,
+    so the list stays on the store thread's queue; None when nothing holds it.
+    """
+    from . import operation_entries
+
+    operations = operation_entries.register_operations(command.name)
+    if operations is None or operations.selector is None:
+        return False, False, None
+    action = _resolved_invocation_selector(command, dict(arguments), operations.selector)
+    return operations.row_list_route(action, arguments)
 
 
 def busy_intake_applies(command: Command, arguments: Mapping[str, Any]) -> bool:

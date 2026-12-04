@@ -8,7 +8,6 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
 
 import pytest
 from conftest import FIXTURE_VAULT
@@ -209,12 +208,14 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                         assert append.result(timeout=5)["outcome"] == "committed"
             retired.set()
         if cut == "new-hold" and not retired.is_set():
-            # A hold changes the collection's eligibility without moving the audit head.
-            with closing(sqlite3.connect(runtime.connection.store_path(root))) as database, database:
-                database.execute(
-                    "INSERT INTO held_candidates (held_id, collection_id, kind, candidate_json) "
-                    "VALUES ('held-during-wire-read', ?, 'write-refusal', '{}')", (CID,),
-                )
+            # The owner's append that the schema refuses keeps its item as a hold, which changes
+            # what the release decides without moving the audit head.
+            finish.set()
+            with ThreadPoolExecutor(max_workers=1) as writer:
+                held = writer.submit(call, root, "record_memory", action="append", collection=CID,
+                                     item={"title": "Held row", "remark": 7},
+                                     why="retain the candidate").exception(timeout=5)
+            assert held.code == "SCHEMA_FIELD_TYPE" and held.details["held"]["held_id"], held
             retired.set()
         proving_source = True
         try:
@@ -336,8 +337,20 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                 response = await doors.local.post("/api/record_memory", headers={"Authorization": f"Bearer {local}"},
                                                   json=query)
             assert retired.is_set(), response.text
-            if cut in {"after-commit", "compatible-appends", "contributor-after-cutoff", "credential-reread",
-                       "brief-writer-lock"}:
+            if cut in {"after-commit", "compatible-appends", "contributor-after-cutoff",
+                       "credential-reread", "brief-writer-lock", "access-comment-at-cutoff",
+                       "access-comment-after-cutoff", "new-hold"}:
+                if cut == "new-hold":
+                    # The hold lands before the release cutoff, whose proof reads the store live
+                    # and decides the hold with the page. The hold changes nothing this page
+                    # releases, so the page goes out once at its pinned commit, without a fresh
+                    # snapshot.
+                    assert source_proof_attempts == 1
+                if cut.startswith("access-comment-"):
+                    # A comment edit changes the Access bytes that the release proved, so the page
+                    # is withheld and one fresh snapshot, proved under the edited bytes, answers
+                    # (design D4).
+                    assert source_proof_attempts == 2
                 assert response.status_code == 200
                 assert "Witnessed row" in response.text and "Later row" not in response.text
                 if "text/event-stream" in response.headers.get("content-type", ""):
@@ -372,20 +385,22 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                     assert not committed_disclosures
                 else:
                     assert "Witnessed row" in response.text and len(committed_disclosures) <= 1
-            elif cut in {"access-after-store-read", "access-comment-at-cutoff", "access-comment-after-cutoff",
-                         "access-during-origin"}:
+            elif cut in {"access-after-store-read", "access-during-origin"}:
+                # The fresh snapshot sees the exclusion and refuses for it, never for the lease
+                # (design D8).
                 assert source_proof_attempts == 1
                 assert "Witnessed row" not in response.text
-                assert "COLLECTION_STORE_BUSY" in response.text
+                assert "QUERY_RELEASE_CHANGED" in response.text
                 assert not committed_disclosures
             elif cut == "deadline-in-final-marker-check":
                 assert source_proof_attempts == 1
                 assert "Witnessed row" not in response.text
                 assert "QUERY_TIMEOUT" in response.text
                 assert not committed_disclosures
-            elif cut == "new-hold" or cut.startswith("queued-"):
+            elif cut.startswith("queued-"):
+                # A change of the release rules is no move of the lease (design D8).
                 assert "Witnessed row" not in response.text
-                assert "COLLECTION_STORE_BUSY" in response.text
+                assert "QUERY_RELEASE_CHANGED" in response.text
                 assert not committed_disclosures
             elif cut == "receipt-storage-unavailable":
                 if surface == "rest":

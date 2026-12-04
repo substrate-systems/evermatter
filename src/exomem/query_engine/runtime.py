@@ -14,17 +14,14 @@ from pathlib import Path
 
 from .. import record_formats, request_budget
 from .. import structured_collections as collections
-from ..collection_store import connection, derived_rows, governance, typed_storage
+from ..collection_store import connection, derived_rows, governance, reader_gate, typed_storage
 from ..governance import membership
 from ..governance.principal import effective_principal
 from .errors import QueryError, RecordVisitLimit
 
-_READERS_GUARD = threading.Lock()
-_READERS: dict[Path, int] = {}
-#: Reader slots one store offers at once (`connection.open_query_reader`).
-MAX_READERS = 2
-#: Analytics sessions per store. Each holds one of the store's two readers for up to two
+#: Analytics sessions per store. Each holds a reader slot of the store's gate for up to two
 #: seconds, so at most one runs at a time and an interactive reader always remains.
+_ANALYTICS_GUARD = threading.Lock()
 _ANALYTICS: dict[Path, int] = {}
 MAX_ANALYTICS_SESSIONS = 1
 _ADMISSION_SEAL = object()
@@ -80,7 +77,7 @@ class Deadline:
     of the store request's checkpoint: a query never outlives the request that runs it.
     """
 
-    __slots__ = ("cpu_ms", "wall_ms", "records_visits", "_thread", "_cpu", "_wall")
+    __slots__ = ("cpu_ms", "wall_ms", "records_visits", "records", "_thread", "_cpu", "_wall")
 
     def __init__(self, cpu_ms: int) -> None:
         from .. import request_budget
@@ -91,6 +88,9 @@ class Deadline:
             wall_ms = min(wall_ms, int(checkpoint.remaining() * 1000))
         self.cpu_ms, self.wall_ms = cpu_ms, wall_ms
         self.records_visits = 0
+        # Whether this bounds a Records read, on whichever route runs it: the Records row-visit allowance then
+        # applies to every row it visits (``records_deadline``).
+        self.records = False
         self._thread = threading.get_ident()
         self._cpu, self._wall = time.thread_time(), time.monotonic()
 
@@ -103,7 +103,7 @@ class Deadline:
         return _QueryCheckpoint(self, releasing=True)
 
     def admission_checkpoint(self):
-        """Bound admission without queuing another query for coordinator capacity."""
+        """Bound a snapshot read's admission and its coordinator samples to the read's own allowance."""
         return _QueryCheckpoint(self, releasing=False)
 
     def queued_checkpoint(self):
@@ -129,6 +129,10 @@ class Deadline:
         conn.execute("PRAGMA busy_timeout=0")
         conn.set_progress_handler(lambda: int(self.expired() is not None), _PROGRESS_PERIOD)
 
+    def wall_until(self) -> float:
+        """The ``time.monotonic`` instant at which the wall-clock bound passes."""
+        return self._wall + self.wall_ms / 1000
+
     def expired(self) -> QueryError | None:
         """The refusal naming the bound that has passed, or None while both hold."""
         if self.elapsed_ms() >= self.cpu_ms:
@@ -151,6 +155,9 @@ class WallDeadline(Deadline):
         super().__init__(cpu_ms)
         self._until = time.monotonic() + max(0.0, seconds)
 
+    def wall_until(self) -> float:
+        return min(super().wall_until(), self._until)
+
     def expired(self) -> QueryError | None:
         found = super().expired()
         if found is not None:
@@ -170,7 +177,9 @@ class _QueryCheckpoint(request_budget.ReadCheckpoint):
     def __init__(self, query: Deadline, *, releasing: bool, queued: bool = False) -> None:
         budget = request_budget.RequestBudget(seconds=query.wall_ms / 1000, entry=query._wall)
         super().__init__(budget, bound_disclosure=releasing or queued, bound_store_reads=True,
-                         wait_for_store_read_slot=releasing)
+                         wait_for_store_read_slot=releasing,
+                         # A read queued for the store thread never holds it waiting for a slot; one on its own thread may.
+                         wait_for_coordinator_slot=not queued)
         self._query = query
         self.queued = queued
         self.starts_on_take = queued
@@ -182,7 +191,9 @@ class _QueryCheckpoint(request_budget.ReadCheckpoint):
     def take(self) -> None:
         if self.starts_on_take:
             # On the store thread, so the CPU clock and wall bound are the taken read's own.
+            records = self._query.records
             self._query = Deadline(self._query.cpu_ms)
+            self._query.records = records
             self.budget = request_budget.RequestBudget(seconds=self._query.wall_ms / 1000, entry=self._query._wall)
             self.starts_on_take = False
 
@@ -233,9 +244,15 @@ def queued_worker_scope():
     return deadline_scope(check.worker_deadline()) if check is not None else nullcontext()
 
 
+def records_deadline() -> Deadline | None:
+    """The current deadline when it bounds a Records read on either route, else None."""
+    found = current_deadline()
+    return found if found is not None and found.records else None
+
+
 def charge_queued_record_visits(count: int) -> None:
-    """Charge a whole read to the same allowance as its queued selector."""
-    if current_queued_checkpoint() is not None and (deadline := current_deadline()) is not None:
+    """Charge a whole read's visits to the Records row-visit allowance, on the route that runs it."""
+    if (deadline := records_deadline()) is not None:
         deadline.charge_record_visits(count, PROFILES["records"]["max_row_visits"])
 
 
@@ -380,6 +397,10 @@ class ReadSession:
 
     def __reduce__(self):
         raise TypeError("query sessions are request-local")
+
+    def read_collections(self) -> frozenset:
+        """The collections this session has admitted, for rows or for lookups by key."""
+        return frozenset(self._admitted) | frozenset(self._lookups)
 
     def project_with(self, project_values, *, fields) -> None:
         """Install the projection of ``fields`` that this session's own manifest calls for, before any query runs.
@@ -693,19 +714,34 @@ def _sqlite_refusal(error: sqlite3.Error) -> QueryError:
 @contextmanager
 def query_snapshot(
     store_path: Path, *, limits: QueryLimits, deadline: Deadline | None = None, wait_for_lock: bool = True,
-    leave_free: int = 0,
+    leave_free: int = 0, gate_until: float | None = None,
 ) -> Iterator[QuerySnapshot]:
-    """Own one reader slot and a transaction on a read-only main database.
+    """Own one slot of the store's reader gate and a transaction on a read-only main database.
 
-    ``leave_free`` readers stay free for others: the slot is taken only while that many remain after it. The check
-    and the take are one step under the readers guard, so two requests cannot both take the last slots.
+    Inside a store read the reader is charged to that read's slot (`reader_gate.current`), which takes no second
+    one. Any other caller is a short internal reader: it takes a free slot at once or is refused, and
+    ``leave_free`` slots stay free for others (the gate takes the slot only while that many remain after it).
+    It never waits for a slot. While the gate is closed for the WAL copy or an adoption's
+    installation, it waits for the gate to reopen until ``gate_until`` or, without it, its
+    ``deadline``'s wall bound (``ReaderGate.take_reserve``).
     """
     target = Path(store_path).resolve()
     analytics = limits.profile == "analytics"
-    with _READERS_GUARD:
-        if _READERS.get(target, 0) >= MAX_READERS - leave_free or analytics and _ANALYTICS.get(target, 0) >= MAX_ANALYTICS_SESSIONS:
+    held = reader_gate.current()
+    if gate_until is None and deadline is not None:
+        gate_until = deadline.wall_until()
+    slot = held or reader_gate.gate_for(target).take_reserve(leave_free=leave_free, until=gate_until)
+    if slot is None:
+        if gate_until is not None and time.monotonic() >= gate_until:
+            # A reader whose own bound has passed gets no slot: its refusal names that bound.
+            raise (deadline.expired() if deadline is not None else None) or QueryError(
+                "QUERY_TIMEOUT", "the read passed its wall-clock bound before a reader slot")
+        raise QueryError("QUERY_BUSY", "the store's query readers are in use; retry shortly")
+    with _ANALYTICS_GUARD:
+        if analytics and _ANALYTICS.get(target, 0) >= MAX_ANALYTICS_SESSIONS:
+            if held is None:
+                slot.release()
             raise QueryError("QUERY_BUSY", "the store's query readers are in use; retry shortly")
-        _READERS[target] = _READERS.get(target, 0) + 1
         if analytics:
             _ANALYTICS[target] = _ANALYTICS.get(target, 0) + 1
     try:
@@ -727,11 +763,10 @@ def query_snapshot(
                 raise QueryError("QUERY_UNAVAILABLE") from error
             yield QuerySnapshot(target, limits.profile, conn, attached)
     finally:
-        with _READERS_GUARD:
-            _READERS[target] -= 1
-            if not _READERS[target]:
-                del _READERS[target]
-            if analytics:
+        if held is None:
+            slot.release()
+        if analytics:
+            with _ANALYTICS_GUARD:
                 _ANALYTICS[target] -= 1
                 if not _ANALYTICS[target]:
                     del _ANALYTICS[target]
@@ -795,7 +830,8 @@ def read_session(root: Path, store_path: Path, *, limits: QueryLimits | None = N
     deadline = deadline or Deadline(limits.timeout_ms)
     if snapshot is not None and (snapshot.target != Path(store_path).resolve() or snapshot.profile != limits.profile):
         raise QueryError("QUERY_UNAVAILABLE", "the read snapshot belongs to a different query")
-    reader = query_snapshot(store_path, limits=limits) if snapshot is None else nullcontext(snapshot)
+    reader = (query_snapshot(store_path, limits=limits, gate_until=deadline.wall_until()) if snapshot is None
+              else nullcontext(snapshot))
     with reader as active:
         conn = active.connection
         session = ReadSession(Path(root), conn, limits, cancelled, deadline, visit_summary_rows=snapshot is None)
