@@ -35,6 +35,7 @@ from .cloud_node_observation import (
     ProcessIdentity,
     Refusal,
     TopoLvmBinding,
+    qualified_device_id,
 )
 
 _RESULT = TypeVar("_RESULT")
@@ -309,17 +310,21 @@ async def _origin_chain(lvs_argv: tuple[str, ...], device: BackingDevice, *, tim
 
 async def _verify_topolvm(
     binding: TopoLvmBinding, device: BackingDevice, *, lvs_argv: tuple[str, ...], timeout: float,
-) -> None:
+) -> str:
+    """The mounted logical volume's identity, once it is the bound volume with exactly the bound lineage."""
     if device.lv_uuid is None:
         raise ObservationRefused("the mounted device is not a logical volume")
     if device.lv_uuid != binding.physical_uuid:
         raise ObservationRefused("the mounted logical volume is not the bound volume")
     if await _origin_chain(lvs_argv, device, timeout=timeout) != list(binding.origins):
         raise ObservationRefused("the mounted logical volume does not descend from the bound snapshot lineage")
+    return qualified_device_id(binding.kind, device.lv_uuid)
 
 
-def _verify_hetzner(binding: HetznerBinding, device: BackingDevice, *, dev_root: Path, sys_root: Path) -> None:
-    # Volume statistics say how full the volume is, not which one it is: match the attached device itself.
+def _verify_hetzner(binding: HetznerBinding, device: BackingDevice, *, dev_root: Path, sys_root: Path) -> str:
+    """The attached volume's identity, once the provider's device for that volume is the mounted device.
+
+    Volume statistics say how full the volume is, not which one it is: match the attached device itself."""
     if device.lv_uuid is not None:
         raise ObservationRefused("the mounted device is not the provider's attached volume")
     attached = Path(os.path.realpath(dev_root / Path(binding.device_path).relative_to("/dev")))
@@ -331,6 +336,8 @@ def _verify_hetzner(binding: HetznerBinding, device: BackingDevice, *, dev_root:
         raise ObservationRefused("the provider's device path is not a block device on this node") from None
     if numbers != (device.major, device.minor):
         raise ObservationRefused("the mounted device is not the provider's attached volume")
+    # The binding's device path is the provider's name for exactly this volume ID, and it is the mounted device.
+    return binding.physical_device_id
 
 
 # --- the observer --------------------------------------------------------------------------------------------
@@ -391,9 +398,9 @@ class NodeObserver:
         )
         binding = request.binding
         if isinstance(binding, TopoLvmBinding):
-            await _verify_topolvm(binding, device, lvs_argv=self.lvs_argv, timeout=_COMMAND_SECONDS)
+            physical_device_id = await _verify_topolvm(binding, device, lvs_argv=self.lvs_argv, timeout=_COMMAND_SECONDS)
         else:
-            _verify_hetzner(binding, device, dev_root=self.dev_root, sys_root=self.sys_root)
+            physical_device_id = _verify_hetzner(binding, device, dev_root=self.dev_root, sys_root=self.sys_root)
 
         # Everything above could have read a container that has since gone and a PID that a new process took.
         if await self._container(request) != container or self.process_start(container.pid) != started:
@@ -402,7 +409,7 @@ class NodeObserver:
             challenge=request.challenge, node_name=self.node_name, boot_id=boot_id, pod_uid=request.pod_uid,
             sandbox_id=container.sandbox_id, container_id=container.container_id,
             process=ProcessIdentity(pid=container.pid, start_ticks=started), mount_path=request.mount_path,
-            fingerprint=fingerprint, binding=binding,
+            fingerprint=fingerprint, binding=binding, physical_device_id=physical_device_id,
         )
 
     async def handle(self, body: bytes) -> tuple[int, bytes]:

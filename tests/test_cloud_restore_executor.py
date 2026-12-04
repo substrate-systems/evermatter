@@ -49,6 +49,7 @@ EVIDENCE = MountEvidence(
 class Fence:
     writer_id: UUID = field(default_factory=uuid4)
     attempt_id: UUID = field(default_factory=uuid4)
+    cell_id: str = CELL
     fence_generation: int = 4
     storage_binding_id: UUID = field(default_factory=uuid4)
     worker_pod_uid: UUID | None = field(default_factory=uuid4)
