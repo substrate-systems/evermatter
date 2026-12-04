@@ -322,11 +322,15 @@ class Access:
 
 def access(principal: Any) -> Access:
     """The receipt read's own login checks, for a call that acts on one kept row."""
-    from . import write_intake
+    from . import write_intake, write_intake_access
 
     started_at = time.perf_counter()
-    # One issuer check: an invalid login reads as a missing row, an unconfirmed one as retryable.
-    write_intake._check_login(principal, write=True, exact=True)  # noqa: SLF001
+    if principal is not None:
+        # One issuer check. An invalid login reads as a missing row; an unconfirmed one is
+        # retryable, and nothing was sent yet, so it says the save was not committed.
+        write_intake._require_login(  # noqa: SLF001
+            write_intake_access.release_state(principal, exact=True), write=True, accepted=False,
+        )
     return Access(
         started_at,
         write_intake._read_scope(principal),  # noqa: SLF001
@@ -372,7 +376,7 @@ def _take(
                     (intake_id,),
                 ).fetchone()
             if row is None or not row["kept_custody"]:
-                raise write_intake.reference_unavailable(started_at)
+                raise write_intake.reference_unavailable(started_at, lookup=False)
             ref = write_intake.ref_for(intake_id)
             prior_claim = row["redeem_key"]
             if row["state"] == write_intake_kept.REDEEMING:
@@ -429,7 +433,7 @@ def _take(
             )
             return _Taken(row)
     except FileNotFoundError:
-        raise write_intake.reference_unavailable(started_at) from None
+        raise write_intake.reference_unavailable(started_at, lookup=False) from None
 
 
 def _applied(ref: str, row: Mapping[str, Any] | None, claim: str | None) -> dict[str, Any]:

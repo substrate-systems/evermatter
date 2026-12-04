@@ -83,7 +83,7 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
                 _row(conn, intake_id) if write_intake_redeem.owns(conn, intake_id, caller) else None
             )
             if row is None:
-                raise write_intake.reference_unavailable(caller.started_at)
+                raise write_intake.reference_unavailable(caller.started_at, lookup=False)
             _check_open(row, decision)
             if base is None:
                 return _command_reply(intake_id, decision, outcome, row)
@@ -104,7 +104,7 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
                 (json.dumps(prepared, sort_keys=True), intake_id),
             )
     except FileNotFoundError:
-        raise write_intake.reference_unavailable(caller.started_at) from None
+        raise write_intake.reference_unavailable(caller.started_at, lookup=False) from None
     link = f"{base}{CONFIRM_PATH}?link={quote(f'{intake_id}.{secret}', safe='')}"
     asked = _asked(decision, outcome, row["title"])
     return {

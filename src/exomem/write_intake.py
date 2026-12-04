@@ -4228,9 +4228,10 @@ def authoritative_receipt_read_request(command: str, arguments: Mapping[str, Any
             and receipt_eligible(principal) and write_intake_access.needs_authoritative_release(principal))
 
 
-def reference_unavailable(started_at: float | None) -> _ReceiptUnavailable:
+def reference_unavailable(started_at: float | None, *, lookup: bool = True) -> _ReceiptUnavailable:
+    """A padded not-found refusal; `lookup` is False where the reference came from a stored row."""
     _pad_reference_refusal(started_at)
-    return _receipt_unavailable(lookup=True)
+    return _receipt_unavailable(lookup=lookup)
 
 
 def _unchecked_reference(delivery: ReceiptDelivery | None) -> _StatusUnavailable:
