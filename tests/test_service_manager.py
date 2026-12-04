@@ -1774,8 +1774,11 @@ def test_accepted_legacy_placement_is_required_before_starting_again(tmp_path, m
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("restart", [False, True], ids=["cold-start", "worker-restart"])
-def test_accepted_supported_handoff_refuses_rebound_settings(tmp_path, monkeypatch, restart):
+@pytest.mark.parametrize("start", ["worker-restart", "refresh-open", "cold-start"])
+def test_accepted_placement_holds_until_a_cold_start_outside_a_refresh(tmp_path, monkeypatch, start):
+    """A worker restart and a start under a launcher refresh keep the accepted vault and state directory. A cold
+    start with no refresh open records the operator's new placement. Fails when a moved state directory makes every
+    start refuse, or when a start during a refresh moves the worker away from the placement its stop protected."""
     from exomem.vault import shipped_schema_target
 
     module = _manager()
@@ -1812,19 +1815,23 @@ def test_accepted_supported_handoff_refuses_rebound_settings(tmp_path, monkeypat
         runtime.pid = 0
         runtime.events.clear()
         ingress.events.clear()
-        if restart:
+        if start == "cold-start":
+            await manager.start()
+            assert manager.phase == "ready"
+            assert manager.records.active() == {**target, "worker_placement": stop.worker_placement(vault, foreign)}
+            return
+        if start == "worker-restart":
             assert "different vault or state directory" in await manager.restart_worker()
         else:
+            receipt = directory / module.managed_runtime.LAUNCHER_REFRESH_RECEIPT
+            receipt.write_text(json.dumps({"schema_version": 1, "vault_root": str(vault), "state_root": str(state)}))
+            receipt.chmod(0o600)
             with pytest.raises(module.StopRepairTargetError, match="different vault or state directory"):
                 await manager.start()
         assert manager.phase == "unavailable"
-        assert runtime.events == (["stop"] if restart else [])
+        assert runtime.events == (["stop"] if start == "worker-restart" else [])
         assert ("resume", "new-upstream") not in ingress.events
         assert not foreign.exists()
-
-        service_env.write_text(f"EXOMEM_STATE_ROOT={state}\n")
-        await manager.start()
-        assert manager.phase == "ready"
         assert manager.records.active() == {**target, "worker_placement": placement}
 
     asyncio.run(scenario())

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import shutil
 import stat
@@ -401,7 +402,13 @@ class WorkerReservation:
     control_group: str
 
     def claim(self) -> WorkPermit | None:
-        descriptor = try_lock(self.directory, self.identity.lock, exclusive=False)
+        """Return a permit, or None when the work has to wait for a stop or for a reservation it cannot verify."""
+        try:
+            descriptor = try_lock(self.directory, self.identity.lock, exclusive=False)
+        except (OSError, ValueError):
+            # A missing or replaced lock cannot exclude a stop. The work waits; the read that offered it goes on.
+            logging.getLogger(__name__).warning("the managed stop lock could not be verified; background work waits")
+            return None
         if descriptor is None:
             return None
         try:
@@ -411,6 +418,10 @@ class WorkerReservation:
                 return WorkPermit(descriptor)
             if not intent.applies(self.identity, self.boot, self.control_group):
                 return WorkPermit(descriptor)
+        except (OSError, ValueError):
+            os.close(descriptor)
+            logging.getLogger(__name__).warning("the managed stop intent could not be read; background work waits")
+            return None
         except BaseException:
             os.close(descriptor)
             raise
@@ -868,9 +879,6 @@ def verify_unit_runtime(directory: Path, unit: str, unit_file: Path, python: Pat
     return unit_path
 
 
-_PLACEMENTS = ("EXOMEM_VAULT_PATH", "EXOMEM_STATE_ROOT")
-
-
 def _placement_names() -> set[str]:
     from exomem.env_compat import CANONICAL_PREFIX, PLACEMENT_SETTINGS, names_for
 
@@ -1079,7 +1087,8 @@ def verify_unit_binding(
     if not binding.is_file() or binding.resolve() not in {path.resolve() for path, _ in files}:
         raise ValueError("the loaded unit uses a different environment file")
     aliases = _placement_names()
-    expected = dict(zip(_PLACEMENTS, (vault.resolve(), state_root.resolve()), strict=True))
+    # The placement digest covers these two settings, as worker_placement() does; the hosted root is checked below.
+    expected = {"EXOMEM_VAULT_PATH": vault.resolve(), ENV_STATE_ROOT: state_root.resolve()}
     child_files = []
 
     def observe_file(text: str) -> None:

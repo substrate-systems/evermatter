@@ -1193,8 +1193,20 @@ def _warm_embedding_matrix(vault_root: Path) -> None:
             if publication is None or not passage_evidence.declared_sources(vault_root, publication):
                 readiness.set_matrix_warm("skipped")
                 return
+            from . import managed_stop
+
             index = embeddings.get_embedding_index(vault_root)
-            for loading in (index.prepare_passage_terms(), index.prepare_passage_matrix()):
+            # Either load starts nothing while a stop holds the reservation, as when it has nothing to load. A claim
+            # held while they start keeps a stop out, so a start that returns nothing had nothing to load.
+            permit = managed_stop.claim_work()
+            if permit is None:
+                readiness.set_matrix_warm("deferred")
+                return
+            try:
+                loads = (index.prepare_passage_terms(), index.prepare_passage_matrix())
+            finally:
+                permit.close()
+            for loading in loads:
                 if loading is not None:
                     loading.join()
         else:

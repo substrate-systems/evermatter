@@ -39,6 +39,6 @@ Code: `scripts/upgrade.sh`, `scripts/_unattended-upgrade.sh`, `scripts/superviso
 
 The supervisor changes in items 2 and 3 reach a host only after its launcher runs the release that contains them. The unattended refresh delivers them, because this release changes the supervisor modules.
 
-No public tool, MCP schema or vault state format changes. The handoff record gains optional fields that older readers ignore. The managed runtime records outstanding stop reservations in its private directory.
+No public tool, MCP schema or vault state format changes. The transition record gains optional fields that older readers ignore. The active release record gains the stop protocol and the placement digest, which a launcher from before stop reservation refuses. The upgrade guide names the step for a launcher downgrade below this change. The managed runtime records outstanding stop reservations in its private directory.
 
 Not in scope: recall during a parser-version re-derive pass after an upgrade. That work gets its own change.

@@ -177,13 +177,19 @@ Keep the unit stopped if any proof fails. The backups preserve `service.env`'s
 owner-only permissions. Replace a reviewed `service.env` only now, using
 `install -m 600 PATH_TO_REVIEWED_ENV "$env_file"`; use
 `systemctl --user edit --full exomem.service` for
-unit changes. Keep the vault and state root of the reviewed `service.env`
-unchanged after a worker handoff. The supervisor records the placement that
-the handoff proved and refuses to start a worker on any other placement. The
-journal then reports that the replacement uses a different vault or state
-directory; restore `$env_file.before-maintenance` to start the unit again. For a supervisor package update, install into the stopped
+unit changes. A changed vault or state root takes effect at this start. The
+supervisor proves the placement that the unit's environment gives, starts the
+worker on it and records it, and the journal notes the change. While a stop
+intent or a launcher refresh receipt is open, the supervisor keeps the recorded
+placement instead, and the journal reports that the replacement uses a
+different vault or state directory. Finish that refresh with its resume command
+first. For a supervisor package update, install into the stopped
 launcher interpreter with `./.uvbin/uv pip install --refresh-package exomem --python "$launcher" "exomem==VERSION"`; worker releases continue to use
-`scripts/upgrade.sh`. Validate the edited unit with
+`scripts/upgrade.sh`. A launcher from a release before stop reservation refuses
+the active record that a newer supervisor wrote, because the record carries
+`stop_reservation_protocol` and `worker_placement`. Downgrade the launcher only
+to a release with stop reservation. To go below it, remove those two keys from
+`"$runtime_dir/active.json"` while the unit is stopped, then start the unit. Validate the edited unit with
 `systemd-analyze verify "$unit"`, then run `systemctl --user daemon-reload`
 and `systemctl --user start exomem.service`. Check managed `--status`,
 `/health/ready`, and that unauthenticated `/mcp` still returns 401 before
@@ -213,9 +219,10 @@ plain `scripts/upgrade.sh` does, and stops nothing.
 
 `--refresh-launcher` skips the trigger check and always refreshes. It refreshes the launcher
 only and stages no release. Add `--package-version VERSION` to stage and hand off that
-release after the refresh. A plain `--refresh-launcher` uses the serving release when that
-worker proves its placement. Keep the current launcher when it guards a predecessor
-that predates placement proof.
+release after the refresh. The refresh needs a serving worker that proves its placement.
+While the worker predates stop reservation, `--refresh-launcher` changes nothing and names
+`bash scripts/upgrade.sh --unattended` as the next step. Keep the current launcher when it
+guards a predecessor that predates placement proof.
 
 A file-mode worker with stop reservation needs a rollback target that can recover deferred
 search repair. If the upgrade reports that the target lacks this support, the current worker
@@ -262,24 +269,29 @@ exits 1.
 1. The supervisor is ready, with no transition in flight and no transition receipt left by an
    earlier run.
 2. The active worker runs from its own intact release directory, not the launcher.
-3. The unit's main process is the only listener on its port.
-4. No full lexical repair is running.
-5. The serving release resolves as a launcher install (`uv pip install --dry-run`).
-6. The launcher's frozen package set installs from the local uv cache with `uv pip install
+3. The active worker supports stop reservation. A worker from an earlier release cannot prove
+   its vault and state root, so the run keeps it serving and leaves the launcher as it is.
+   With no `upgrade_blocker` and no `--refresh-launcher`, the run stages the release through
+   the ordinary handoff, exits 0, and the report says that the refresh waits for a later
+   run. The worker that the handoff starts records the proof, so the next run refreshes the
+   launcher. Otherwise the run stops nothing and the report names the step to take.
+4. The unit's main process is the only listener on its port.
+5. No full lexical repair is running.
+6. The serving release resolves as a launcher install (`uv pip install --dry-run`).
+7. The launcher's frozen package set installs from the local uv cache with `uv pip install
    --offline` into a throwaway venv under the run's scratch directory, which the script then
    deletes. The venv needs disk for the launcher's packages. A failure here means the
    rollback would not work, so the run does not stop the unit.
-7. A new vault backup completes with no findings. The script uses the active worker's
+8. A new vault backup completes with no findings. The script uses the active worker's
    interpreter and reads `EXOMEM_VAULT_PATH` and `EXOMEM_STATE_ROOT` from `service.env`.
    It also reads `EXOMEM_VAULT_BACKUP_CONFIG` there and falls back to the invoking
    environment when the service setting is empty. The usual setting aliases apply.
-8. The quiet check: consecutive status reads over a bounded window show no active and no
+9. The quiet check: consecutive status reads over a bounded window show no active and no
    queued request. A request in flight keeps the window busy and the run stops.
 
 ### The stop and the refresh
 
-When the serving release supports stop reservation, the script verifies the user unit's
-loaded stop helper. For an existing managed unit, the refresh can install its helper and
+The script verifies the user unit's loaded stop helper. For an existing managed unit, the refresh can install its helper and
 reload the unit definition while the supervisor serves. The script then reserves the stop.
 A running matrix load or a lexical repair can hold the reservation, so the script keeps
 the worker serving and reports the hold.
@@ -287,17 +299,15 @@ the worker serving and reports the hold.
 1. Read the unit's control group. A value that cannot prove the stop afterwards ends the run,
    and nothing stops.
 2. Create the transition receipt and capture the main process.
-3. If the unit supports reservation, submit one systemd stop job. The loaded helper gives
-   the supervisor time to answer its in-flight calls before systemd cleans up the unit.
-4. If the worker predates reservation, signal only the captured supervisor. Wait for its
-   exit, then stop the unit before it restarts. The report names this legacy path.
-5. Prove the process, the listener and the unit's cgroup are gone.
-6. Copy `service.env` and the unit to `.before-maintenance` files.
-7. Install the serving release into the launcher, then start the unit.
-8. Check `--status`, `/health/ready` and that unauthenticated `/mcp` answers 401. The wait
+3. Submit one systemd stop job. The loaded helper gives the supervisor time to answer its
+   in-flight calls before systemd cleans up the unit.
+4. Prove the process, the listener and the unit's cgroup are gone.
+5. Copy `service.env` and the unit to `.before-maintenance` files.
+6. Install the serving release into the launcher, then start the unit.
+7. Check `--status`, `/health/ready` and that unauthenticated `/mcp` answers 401. The wait
    for `phase: ready` lasts as long as the supervisor's own cold-start window.
-9. Wait for the lexical repair and matrix warm to finish. A `deferred` matrix stays pending.
-10. For `--unattended`, or when `--package-version` names a release, stage the target
+8. Wait for the lexical repair and matrix warm to finish. A `deferred` matrix stays pending.
+9. For `--unattended`, or when `--package-version` names a release, stage the target
     release and hand off through the managed upgrade path.
 
 A serving release that predates `matrix_warm` cannot report that state. The script waits for
@@ -1327,6 +1337,8 @@ exit status in these cases:
 - The replacement exits before it reports ready, or does not report ready
   inside the cold-start window.
 - The restart fails with an unexpected error.
+- The unit's environment now gives a different vault or state directory. The
+  unit's next start records the new placement.
 
 systemd then cleans the unit's cgroup and applies `Restart=`, as it did for
 every crash before in-place restarts. `--status` reports the restarts inside

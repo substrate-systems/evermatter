@@ -376,9 +376,30 @@ unattended_quiet() {
         "ingress stayed busy for ${UNATTENDED_QUIET_WINDOW}s (last read: $reading); nothing was stopped"
 }
 
+# D13: a serving worker from before stop reservation keeps serving. An unattended run stages through the
+# ordinary handoff, and the worker it starts records the proof that a later refresh needs. Sets
+# UNATT_REFRESH_DEFERRED, or ends the run when the ordinary handoff cannot replace the launcher's role.
+unattended_defer_legacy_refresh() {
+    local blocker cause="the serving worker predates stop reservation, so it cannot prove its vault and state root before a stop"
+    blocker="$(json_get "$STATUS" 'print(s.get("upgrade_blocker") or "")')" \
+        || unattended_die unchanged "" "the supervisor's status could not be read for its upgrade blocker"
+    if [[ -n "$blocker" ]]; then
+        unattended_die unchanged \
+            "upgrade the launcher venv offline, as \"A supervisor older than the vault's state\" in docs/managed-service-upgrades.md describes" \
+            "$cause, and the supervisor's upgrade blocker refuses the ordinary handoff"
+    fi
+    if [[ "$REFRESH_LAUNCHER" == 1 ]]; then
+        unattended_die unchanged "stage this release with bash scripts/upgrade.sh --unattended, then refresh the launcher" "$cause"
+    fi
+    UNATT_REFRESH_DEFERRED=1
+    UNATT_DETAIL="the launcher refresh waits for a later run: $cause; the release was staged through the ordinary handoff"
+    echo "Launcher refresh deferred: $cause. Staging through the ordinary handoff instead."
+}
+
 # D3: every precondition of the stop. A failed one stops nothing.
 unattended_preconditions() {
     local main_pid listeners repair body freeze launcher_python repo_directory rollback_next cache_dir cache_setting
+    local protocol
     unattended_step precondition:supervisor_ready
     [[ "$(json_get "$STATUS" 't = s.get("transition"); print("ready" if s.get("phase") == "ready" and s.get("pending") is None and (t is None or (s.get("last_transition") or {}).get("transition") == t) else "not ready")')" == "ready" ]] \
         || unattended_die unchanged "read the transition with: $VENV_PYTHON -m exomem.service_upgrade --runtime-dir $RUNTIME_DIR --status" \
@@ -397,6 +418,21 @@ unattended_preconditions() {
     [[ -x "$ACTIVE_PYTHON" && -f "$(dirname "$(dirname "$ACTIVE_PYTHON")")/pyvenv.cfg" ]] \
         || unattended_die unchanged "run bash scripts/upgrade.sh to stage the release again" \
             "the active worker's release directory is not intact: $ACTIVE_PYTHON"
+
+    # D13: only a worker with stop reservation records the placement that the stop needs as proof.
+    unattended_step precondition:stop_reservation_support
+    protocol="$("$ACTIVE_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" capability)" \
+        || unattended_die unchanged "run bash scripts/upgrade.sh to stage the release again" \
+            "the active worker's stop reservation support could not be read"
+    case "$protocol" in
+        supported) ;;
+        legacy)
+            unattended_defer_legacy_refresh
+            return 0
+            ;;
+        *) unattended_die unchanged "run the upgrade from a checkout of the serving release or newer" \
+            "the active worker uses a stop reservation protocol that this checkout does not know" ;;
+    esac
 
     unattended_step precondition:sole_listener
     main_pid="$(exomem_service_worker_pid "$SERVICE_ID")"
@@ -572,7 +608,10 @@ unattended_verify_unit_binding() {
         worker_pid="$(json_get "$status" 'print(s.get("worker_pid") or "")')" || return 1
     fi
     [[ -z "$held_cleanup" ]] || extra+=(--held-cleanup "$held_cleanup")
-    unattended_stop_tool verify-unit-binding "$RUNTIME_DIR" "$SERVICE_ID" "$UNIT_FILE" "$VENV_PYTHON" \
+    # The proof imports the placement rules of a release with stop reservation. The active worker's
+    # interpreter has them; a launcher awaiting its refresh may predate them.
+    [[ -n "$ACTIVE_PYTHON" ]] || return 1
+    "$ACTIVE_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" verify-unit-binding "$RUNTIME_DIR" "$SERVICE_ID" "$UNIT_FILE" "$VENV_PYTHON" \
         "$BINDING_PATH" "$VAULT" "$MANAGED_STATE_ROOT" --main-pid "$main_pid" --worker-pid "${worker_pid:-0}" --port "$PORT" "${extra[@]}"
 }
 
@@ -608,18 +647,6 @@ unattended_lock_stop() {
 
 unattended_unit_binding() {
     unattended_stop_tool binding-digest "$BINDING_PATH" "$MANAGED_STATE_ROOT" "$VAULT" "$PORT"
-}
-
-unattended_prepare_unit_stop() {
-    local group="$1" protocol
-    protocol="$("$ACTIVE_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" capability)" || return 1
-    if [[ "$protocol" == legacy ]]; then
-        echo "The serving release predates stop reservation. Using the legacy stop procedure."
-        return 0
-    fi
-    [[ "$protocol" == supported ]] || return 1
-    unattended_step precondition:stop_reservation
-    unattended_prepare_protected_stop "$group" "$UNATT_MAIN_PID" "$STATUS"
 }
 
 unattended_prepare_protected_stop() {
@@ -725,11 +752,7 @@ unattended_is_previous_boot() {
 }
 
 unattended_post_stop_phase() {
-    # These are the unattended launcher's post-stop receipt phases, shared with the receipt schema.
-    case "$1" in
-        stopped|installed|starting|started|accepted|failed) return 0 ;;
-        *) return 1 ;;
-    esac
+    "$VENV_PYTHON" "$EXOMEM_TRANSITION_RECEIPT_TOOL" post-stop-phase "$1"
 }
 
 unattended_finish_installed_refresh() {
@@ -1042,7 +1065,7 @@ unattended_resume_cleanup_stop() {
 # D5: the maintenance. $1 is `fresh` after the preconditions, or `resume` for a stop an earlier run made.
 unattended_maintenance() {
     local mode="$1" group captured installed current receipt receipt_phase install_proof captured_boot
-    local retired=0 stop_status=0 preparation=0 unproven=stopped
+    local retired=0 stop_status=0 preparation=0
     unattended_lock_operator || unattended_die unchanged "retry after the other managed operation finishes" \
         "another managed operator holds the unit binding"
     unattended_read_unit_stop || unattended_die unknown "finish the recorded managed operation before refreshing the launcher" \
@@ -1078,7 +1101,9 @@ sys.exit(0 if ready and same else 1)' "$ACTIVE_PYTHON" "$SERVING_VERSION" \
         exomem_cgroup_is_usable "$group" \
             || unattended_die unchanged "check the unit with: systemctl --user show $SERVICE_ID --property ControlGroup" \
                 "the unit's control group could not be read (got '$group'), so the stop could not be proven; nothing was stopped"
-        unattended_prepare_unit_stop "$group" || preparation=$?
+        # The preconditions proved that the serving worker supports stop reservation.
+        unattended_step precondition:stop_reservation
+        unattended_prepare_protected_stop "$group" "$UNATT_MAIN_PID" "$STATUS" || preparation=$?
         if [[ "$preparation" == 2 ]]; then
             unattended_die unchanged "wait for the serving worker's background work to finish, then run again" \
                 "the serving worker has background work in progress"
@@ -1104,45 +1129,26 @@ sys.exit(0 if ready and same else 1)' "$ACTIVE_PYTHON" "$SERVING_VERSION" \
         UNATT_RECEIPT_OPEN=1
         unattended_step stop
         echo "Stopping $SERVICE_ID (main process $UNATT_MAIN_PID) for the launcher refresh..."
-        if [[ -n "$UNATT_STOP_ATTEMPT" ]]; then
-            unproven=unknown
-            unattended_arm_unit_stop || unattended_die unknown "" "could not record dispatch authority for the stop"
-            unattended_dispatch_unit_stop || stop_status=$?
-            if [[ "$stop_status" == 3 ]]; then
-                unattended_withdraw_unit_stop || unattended_die unknown "" "could not withdraw the rejected stop reservation"
-                unattended_die unchanged "wait for the conflicting systemd job to finish, then run again" \
-                    "systemd rejected the protected stop before queuing it"
-            fi
-            [[ "$stop_status" == 0 ]] || unattended_die unknown \
-                "inspect the unit and finish the recorded stop with: $(unattended_resume_command)" \
-                "systemd did not confirm the protected stop"
-        else
-            exomem_stop_managed_unit "$SERVICE_ID" "$UNATT_MAIN_PID" "$UNATTENDED_TERM_WAIT" || stop_status=$?
+        unattended_arm_unit_stop || unattended_die unknown "" "could not record dispatch authority for the stop"
+        unattended_dispatch_unit_stop || stop_status=$?
+        if [[ "$stop_status" == 3 ]]; then
+            unattended_withdraw_unit_stop || unattended_die unknown "" "could not withdraw the rejected stop reservation"
+            unattended_die unchanged "wait for the conflicting systemd job to finish, then run again" \
+                "systemd rejected the protected stop before queuing it"
         fi
-        if [[ "$stop_status" == 2 ]]; then
-            # No signal was delivered, so the unit still serves. Withdraw the receipt first: with it open, the
-            # exit path would stop the unit.
-            exomem_clear_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
-                "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" \
-                || unattended_die unknown "" "the main process $UNATT_MAIN_PID could not be signalled, and the transition receipt could not be withdrawn"
-            UNATT_RECEIPT_OPEN=0
-            rm -f -- "$ROLLBACK_SET"
-            unattended_die unchanged "check the unit with: systemctl --user status $SERVICE_ID; then run bash scripts/upgrade.sh --unattended again" \
-                "neither systemctl nor a direct signal reached the main process $UNATT_MAIN_PID; nothing was stopped"
-        fi
-        [[ "$stop_status" == 0 ]] || unattended_die unknown "" "the unit could not be stopped"
+        [[ "$stop_status" == 0 ]] || unattended_die unknown \
+            "inspect the unit and finish the recorded stop with: $(unattended_resume_command)" \
+            "systemd did not confirm the protected stop"
         captured="$(exomem_transition_receipt_field "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
             "$BINDING_PATH" "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" proof_pids)"
         exomem_assert_service_stopped "$captured" "$PORT" "$SERVICE_ID" \
-            || unattended_die "$unproven" "" "the stop could not be proven: the main process or the listener remains"
+            || unattended_die unknown "" "the stop could not be proven: the main process or the listener remains"
         exomem_assert_cgroup_empty "$group" \
-            || unattended_die "$unproven" "" "the unit's cgroup still holds processes after the stop"
-        unattended_record_proved_stop "$group" || unattended_die "$unproven" "" "could not record the proved stop"
-        if [[ -n "$UNATT_STOP_ATTEMPT" ]]; then
-            unattended_clear_unit_stop || unattended_die stopped "" "the stopped unit's reservation could not be cleared"
-            UNATT_STOP_ATTEMPT=""
-            unattended_unlock_stop
-        fi
+            || unattended_die unknown "" "the unit's cgroup still holds processes after the stop"
+        unattended_record_proved_stop "$group" || unattended_die unknown "" "could not record the proved stop"
+        unattended_clear_unit_stop || unattended_die stopped "" "the stopped unit's reservation could not be cleared"
+        UNATT_STOP_ATTEMPT=""
+        unattended_unlock_stop
     else
         unattended_step resume:authority
         if [[ -n "$UNATT_STOP_ATTEMPT" ]]; then
@@ -1237,7 +1243,7 @@ unattended_run() {
     UNATT_STARTED_MAIN=0; UNATT_VERIFIED_WORKER=""
     UNATT_OPERATOR_FD=""; UNATT_STOP_FD=""; UNATT_STOP_ATTEMPT=""; UNATT_STOP_BINDING=""
     UNATT_STOP_PHASE=""; UNATT_STOP_GROUP=""; UNATT_STOP_BOOT=""; UNATT_STOP_EXACT_WORKER=False; UNATT_STOP_WORKER=""
-    UNATT_STOP_SUPERSEDED=0
+    UNATT_STOP_SUPERSEDED=0; UNATT_REFRESH_DEFERRED=0
     UNATT_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     ACTIVE_PYTHON=""; SERVING_VERSION=""; LISTENER_PIDS_BEFORE=""
     PORT="$(exomem_service_port "$UNIT_FILE")"
@@ -1299,6 +1305,8 @@ unattended_run() {
         SERVING_VERSION="$(json_get "$active_record" 'print(s.get("version") or "")')" || SERVING_VERSION=""
         ACTIVE_PYTHON="$(json_get "$active_record" 'print(s.get("python") or "")')" || ACTIVE_PYTHON=""
         [[ -n "$SERVING_VERSION" ]] || unattended_die stopped "" "the serving release is not recorded in $RUNTIME_DIR/active.json"
+        [[ -x "$ACTIVE_PYTHON" ]] \
+            || unattended_die stopped "" "the serving release's interpreter in $RUNTIME_DIR/active.json is missing: $ACTIVE_PYTHON"
         UNATT_TRIGGERS="resume"
         LAUNCHER_REQUIREMENT="exomem${extras:+[$extras]}==$SERVING_VERSION"
         unattended_maintenance resume
@@ -1324,6 +1332,7 @@ unattended_run() {
     SERVING_VERSION="$(json_get "$STATUS" 'print((s.get("active") or {}).get("version") or "")')" || SERVING_VERSION=""
     LAUNCHER_REQUIREMENT="exomem${extras:+[$extras]}==$SERVING_VERSION"
     unattended_preconditions
+    [[ "$UNATT_REFRESH_DEFERRED" == 0 ]] || return 0
     unattended_maintenance fresh
     unattended_wait_full_warm
 }

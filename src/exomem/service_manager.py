@@ -475,8 +475,14 @@ class Supervisor:
         self.ingress.unavailable()
 
     @asynccontextmanager
-    async def _serving_target(self, *, verify_release: bool) -> AsyncIterator[tuple[dict[str, Any], str | None]]:
-        """Keep the accepted worker bound through restart and state checks."""
+    async def _serving_target(
+        self, *, verify_release: bool, rebind: bool = False,
+    ) -> AsyncIterator[tuple[dict[str, Any], str | None]]:
+        """Keep the accepted worker bound through restart and state checks.
+
+        With `rebind`, the worker starts on the placement that the unit's environment proves now, and the
+        caller records it. Otherwise the worker must prove the recorded placement.
+        """
         active = self.records.active()
         expected = _recorded_worker_placement(active) if active is not None else None
         target = active if active is not None else self.initial_target
@@ -486,7 +492,11 @@ class Supervisor:
                 if protocol is not None and (type(protocol) is not int or protocol != managed_stop.PROTOCOL):
                     raise StopRepairTargetError("the recorded worker uses an unsupported stop protocol")
                 target = {name: value for name, value in target.items() if name != "worker_placement"}
-                environment = await self.runtime.prove_transition_environment(target, expected)
+                environment = await self.runtime.prove_transition_environment(target, None if rebind else expected)
+                if environment[managed_stop.EXPECTED_PLACEMENT_ENV] != expected:
+                    log.warning("the managed vault or state directory changed since the last accepted start; "
+                                "the worker starts on the new placement and the supervisor records it")
+                    expected = environment[managed_stop.EXPECTED_PLACEMENT_ENV]
                 proof.enter_context(self.runtime.pin_transition_environment(environment))
             if verify_release or expected is not None:
                 target = await self.runtime.inspect(target)
@@ -566,12 +576,18 @@ class Supervisor:
             self.phase = "recovery-required"
             self.ingress.unavailable()
             return
+        # A stop intent or launcher refresh receipt guards the worker's placement from its stop to its
+        # replacement. With neither open, a moved vault or state directory is the operator's change.
+        try:
+            rebind = intent is None and not managed_runtime.launcher_recovery_required(self.records.directory)
+        except OSError:
+            rebind = False
         # The listeners are already open. A cold warm can outlast any queue
         # budget, so calls are refused at once as not dispatched until it ends.
         self.phase = "starting"
         self.ingress.unavailable()
         try:
-            async with self._serving_target(verify_release=True) as (target, placement):
+            async with self._serving_target(verify_release=True, rebind=rebind) as (target, placement):
                 # A window shorter than the cold worker's warm stops it mid-warm, and
                 # the unit restarts into the same cold catalog.
                 client = await self._start_serving_worker(target)
@@ -2075,8 +2091,11 @@ class WorkerRuntime:
             return [target["python"], "-I", "-c", code, *options]
         return [*self._child_entrypoint(target, "exomem"), "maintain", "--vault", vault, *options]
 
-    async def prove_transition_environment(self, target: dict[str, Any], expected: str) -> dict[str, str]:
-        """Resolve the replacement's effective launch placement in its own interpreter."""
+    async def prove_transition_environment(self, target: dict[str, Any], expected: str | None) -> dict[str, str]:
+        """Resolve the replacement's effective launch placement in its own interpreter.
+
+        The worker's startup check then holds it to that placement: `expected` when given, else the proved one.
+        """
         from . import env_compat
 
         environment = self._owned_child_environment(None)
@@ -2106,14 +2125,15 @@ class WorkerRuntime:
                     "check placement in service.env and the working directory's .env"
                 ) from error
             raise StopRepairTargetError("could not prove the replacement's vault and state directory") from error
-        if managed_stop.worker_placement(*map(Path, paths)) != expected:
+        placement = managed_stop.worker_placement(*map(Path, paths))
+        if expected is not None and placement != expected:
             raise StopRepairTargetError("the replacement uses a different vault or state directory")
         # Pin the resolved paths as well as the environment. The worker rechecks the digest at startup.
         return {
             **env_compat.canonical_settings(environment, source="the managed worker environment"),
             "EXOMEM_VAULT_PATH": paths[0],
             "EXOMEM_STATE_ROOT": paths[1],
-            managed_stop.EXPECTED_PLACEMENT_ENV: expected,
+            managed_stop.EXPECTED_PLACEMENT_ENV: placement,
         }
 
     @staticmethod

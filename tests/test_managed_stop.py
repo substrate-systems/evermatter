@@ -57,6 +57,20 @@ def test_a_replacement_lock_file_cannot_authorise_the_old_worker(tmp_path: Path)
         managed_stop.try_lock(tmp_path, identity, exclusive=True)
 
 
+def test_a_lost_stop_lock_holds_background_work_without_failing_the_read(tmp_path: Path) -> None:
+    """Fails when a deleted lock makes every read that would start background work raise."""
+    pid = os.getpid()
+    worker = managed_stop.WorkerIdentity(pid, managed_stop.process_start(pid), managed_stop.prepare_lock(tmp_path))
+    reservation = managed_stop.WorkerReservation(tmp_path, worker, "boot", "/unit")
+    permit = reservation.claim()
+    assert permit is not None
+    permit.close()
+
+    (tmp_path / managed_stop.LOCK_NAME).unlink()
+
+    assert reservation.claim() is None
+
+
 def test_a_stale_worker_record_cannot_verify_a_reused_pid(tmp_path: Path) -> None:
     socket = tmp_path / managed_stop.WORKER_SOCKET_NAME
     serving = managed_stop.register_worker(socket)
@@ -476,6 +490,35 @@ def test_held_cleanup_binding_refuses_a_queued_job(tmp_path, monkeypatch):
     values["Job"] = [42, "/org/freedesktop/systemd1/job/42"]
     with pytest.raises(ValueError, match="could not verify the supervisor waiting for cleanup recovery"):
         managed_stop.verify_unit_binding(*args, main_pid=worker.pid, port=8765, held_cleanup="cleanup")
+
+
+def test_refresh_binding_refuses_a_serving_worker_that_records_no_placement(tmp_path, monkeypatch):
+    """A worker from before stop reservation writes no record. The unattended run keeps such a worker serving
+    because this check refuses it. Fails when a refresh accepts a worker whose placement nothing proves."""
+    binding = tmp_path / "worker.env"
+    vault, state = tmp_path / "vault", tmp_path / "state"
+    binding.write_text(f"EXOMEM_VAULT_PATH={vault}\nEXOMEM_STATE_ROOT={state}\n")
+    monkeypatch.setattr(managed_stop, "verify_unit_runtime", lambda *_args, **_kwargs: "loaded")
+    monkeypatch.setattr(managed_stop, "_busctl", lambda *_args: [])
+    args = (tmp_path, "service", tmp_path / "service.unit", Path(sys.executable), binding, vault, state)
+    with subprocess.Popen(["sleep", "60"]) as supervisor:
+        try:
+            values = {
+                "EnvironmentFiles": [[str(binding), False]], "Environment": [], "UnsetEnvironment": [],
+                "MainPID": supervisor.pid, "ControlGroup": managed_stop.control_group(os.getpid()),
+            }
+            monkeypatch.setattr(managed_stop, "_unit_property", lambda _unit, _interface, prop: values[prop])
+            serving = {"main_pid": supervisor.pid, "worker_pid": os.getpid(), "port": 8765}
+
+            with pytest.raises(ValueError, match="the worker does not prove its running binding"):
+                managed_stop.verify_unit_binding(*args, **serving)
+
+            managed_stop.register_worker(
+                tmp_path / managed_stop.WORKER_SOCKET_NAME, placement=managed_stop.worker_placement(vault, state),
+            )
+            assert managed_stop.verify_unit_binding(*args, **serving).pid == os.getpid()
+        finally:
+            supervisor.kill()
 
 
 def test_refresh_binding_refuses_an_optional_environment_file_pattern(tmp_path, monkeypatch):

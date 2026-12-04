@@ -33,6 +33,8 @@ _PHASES = {
     "superseded",
 }
 _LAUNCHER_INSTALL_PHASES = {"installed", "starting", "started", "accepted", "failed"}
+# The phases of an unattended launcher refresh after its stop was proved.
+_POST_STOP_PHASES = _LAUNCHER_INSTALL_PHASES | {"stopped"}
 _CLEANUP_STOP_PHASES = (_LAUNCHER_INSTALL_PHASES - {"installed"}) | {"superseded"}
 
 
@@ -435,6 +437,7 @@ def _parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="action", required=True)
     launcher_path = subparsers.add_parser("launcher-path")
     launcher_path.add_argument("--runtime", required=True)
+    subparsers.add_parser("post-stop-phase").add_argument("phase")
     for action in ("create", "verify", "phase", "clear", "adopt-legacy"):
         command = subparsers.add_parser(action)
         command.add_argument("--path", required=True)
@@ -483,6 +486,8 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _run(args: argparse.Namespace) -> None:
+    if args.action == "post-stop-phase":
+        raise SystemExit(0 if args.phase in _POST_STOP_PHASES else 1)
     if args.action == "launcher-path":
         module = Path(__file__).resolve().parents[1] / "src" / "exomem" / "managed_runtime.py"
         print(_resolved(args.runtime, "managed runtime") / runpy.run_path(str(module))["LAUNCHER_REFRESH_RECEIPT"])

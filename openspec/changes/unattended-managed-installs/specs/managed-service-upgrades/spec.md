@@ -111,7 +111,9 @@ The managed operator SHALL verify support before a protected stop. A handoff or 
 
 - **WHEN** the effective unit setting or running worker disagrees with the backup's vault or state root, or the running worker has no placement proof
 - **THEN** the launcher refuses both backup and stop for that binding
-- **AND** an earlier worker without placement proof keeps serving. The operator uses the ordinary handoff where supported, or offline launcher maintenance when the supervisor reports an upgrade blocker
+- **AND** an earlier worker without placement proof keeps serving
+- **AND** an unattended run that found such a worker stages the release through the ordinary handoff and reports that the launcher refresh waits for a later run
+- **AND** when the supervisor reports an upgrade blocker, or the operator requested the refresh, the run changes nothing and names offline launcher maintenance or the unattended run as the next step
 
 #### Scenario: The upgrade ends while stopping
 
@@ -140,7 +142,16 @@ The managed operator SHALL verify support before a protected stop. A handoff or 
 - **WHEN** a managed handoff has a proved serving vault and state directory
 - **THEN** the supervisor verifies the replacement's placement before it stops the serving worker
 - **AND** the offline migrator and held-upload cleanup verify that placement before entering maintenance
-- **AND** explicit resume, cold start and automatic restart verify that placement before opening state
+- **AND** explicit resume and automatic restart verify that placement before opening state
+- **AND** a cold start verifies it while a stop intent or launcher refresh receipt is open
+
+#### Scenario: The operator moves the vault or state directory
+
+- **WHEN** the unit starts with no transition, stop intent or launcher refresh receipt open, and its environment gives a placement other than the accepted worker record
+- **THEN** the supervisor proves the new placement in the worker's interpreter, starts the worker on it and records its digest
+- **AND** the journal notes the change without naming the paths
+- **WHEN** a crashed worker's restart finds a changed placement
+- **THEN** the supervisor refuses that restart and stops, and the unit's next start records the new placement
 
 #### Scenario: An installed launcher is interrupted during startup
 
