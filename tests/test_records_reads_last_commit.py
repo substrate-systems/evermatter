@@ -1369,7 +1369,7 @@ def test_a_settlement_whose_drain_outlasts_its_bound_waits_before_it_runs_again(
             answers.append(call(root, "record_memory", **QUERY)["rows"])
 
     assert answers and all(rows == expected for rows in answers)
-    assert verdicts and {code for code, _ in verdicts} == {takeover.BUSY}
+    assert verdicts and {code for code, _ in verdicts} == {takeover.OUTLASTED}
     # The pause after a busy verdict is one drain bound, and grows with the time that the
     # takeover has stayed busy, so twelve bounds leave room for about four settlements.
     assert len(verdicts) <= 5, f"settlement ran {len(verdicts)} times for {len(answers)} reads"

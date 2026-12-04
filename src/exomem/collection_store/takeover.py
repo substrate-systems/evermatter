@@ -39,6 +39,8 @@ SYNC_PENDING = "COLLECTION_STORE_SYNC_PENDING"
 DIVERGED = "COLLECTION_STORE_DIVERGED"
 # Transient: the store was borrowed or changed while the takeover settled; rechecked next use.
 BUSY = "COLLECTION_STORE_BUSY"
+# Settlement's own verdict, recorded as BUSY: reads outlasted its drain, so it backs off (D15).
+OUTLASTED = "outlasted"
 # Single-host custody stopped verifying: publication and writes wait, reads continue.
 CUSTODY_LOST = "COLLECTION_STORE_CUSTODY_UNVERIFIED"
 # The writer's migration of a store an earlier release wrote failed and rolled back; retried when due.
@@ -130,6 +132,8 @@ class Pending:
     signature: tuple | None
     since: float = field(default_factory=time.monotonic)
     checked: float = field(default_factory=time.monotonic)
+    # A busy verdict whose settlement waited out its drain bound for reads, and backs off.
+    outlasted: bool = False
 
     @property
     def attention(self):
@@ -140,11 +144,13 @@ class Pending:
                 or replica_signature(root) != self.signature)
 
     def pause(self):
-        """Seconds from this check to the next. A busy verdict, such as a settlement whose drain
-        outlasted its bound, waits at least that bound, and as long again as it has stayed busy,
-        up to the ordinary recheck: settlement never runs on every unit while reads go on."""
+        """Seconds from this check to the next. Another busy verdict is rechecked on next use. One
+        whose drain reads outlasted waits at least that bound, and as long again as it has stayed
+        busy, up to the ordinary recheck: settlement never runs on every unit while reads go on."""
         if self.code != BUSY:
             return RECHECK_SECONDS
+        if not self.outlasted:
+            return 0.0
         return min(RECHECK_SECONDS, max(SETTLE_DRAIN_SECONDS, self.checked - self.since))
 
     def seconds_to_recheck(self):
@@ -157,8 +163,9 @@ class Pending:
 
     def error(self):
         remedy = {SYNC_PENDING: REMEDY,
-                  BUSY: f"reads continue; send the write again in {self.seconds_to_recheck()} s, "
-                        "when the takeover is rechecked",
+                  BUSY: (f"reads continue; send the write again in {self.seconds_to_recheck()} s, "
+                         "when the takeover is rechecked" if self.outlasted
+                         else "reads continue; the takeover is rechecked on next use"),
                   CUSTODY_LOST: "reads continue; collection writes and publication resume once "
                                 "single-host custody verifies again",
                   SCHEMA_PENDING: "the store keeps its earlier schema, and the migration is retried on the next "

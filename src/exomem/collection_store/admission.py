@@ -450,8 +450,11 @@ def _resolve(session, *, force=False):
                     raise
             if action == "admitted":
                 return {"status": "admitted"}
-            state = takeover.Pending(token, action, reason, None if recorded is None else recorded.commit_seq,
-                                     None if local is None else local.commit_seq, signature)
+            outlasted = action == takeover.OUTLASTED
+            state = takeover.Pending(token, takeover.BUSY if outlasted else action, reason,
+                                     None if recorded is None else recorded.commit_seq,
+                                     None if local is None else local.commit_seq, signature,
+                                     outlasted=outlasted)
             if previous is not None and (previous.code, previous.recorded) == (state.code, state.recorded):
                 state.since = previous.since
             with manager._report_lock:
@@ -1280,9 +1283,9 @@ def _settle(session, runtime, token, facts, staged, action, reason, check, *, un
         # reader gate to new snapshots and waits for the open ones, within the same bound (D15).
         if action == "adopt" and not gate.enter_context(
                 reader_gate.gate_for(runtime.path).closed_for_copy(takeover.SETTLE_DRAIN_SECONDS)):
-            return takeover.BUSY, "the live store is still open"
+            return takeover.OUTLASTED, "the live store is still open"
         if not runtime.retire_idle_handle(drain_seconds=max(0.0, until - time.monotonic())):
-            return takeover.BUSY, "the live store is still borrowed"
+            return takeover.OUTLASTED, "the live store is still borrowed"
         try:
             if action == "adopt":
                 # The installed copy has the current schema, so the manifest records its IDs first.
