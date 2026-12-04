@@ -5034,6 +5034,11 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     ])
 
     _wait_for(scope_policy_settled, timeout=30, description="admission to load the compatibility policy")
+    # The settled status can precede admission's own reload, so the checks below could still run against the
+    # policy without prewarm. Only the rolled-back policy, which has no role rule, admits the build again.
+    rendered_build = render_catalogue_build_job(spec, deadline_seconds=60, node=k3s.name)
+    _wait_for(lambda: dry_run(rendered_build).returncode == 0, timeout=30,
+              description="the rolled-back policy to admit the rendered catalogue build again")
     assert dry_run(backup).returncode == 0
     result = dry_run(unrelated)
     assert result.returncode != 0 and "registration egress label" in result.stderr, result.stderr
