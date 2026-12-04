@@ -469,11 +469,6 @@ def _walk_census(
     return census
 
 
-def vault_census(vault_root: Path) -> ArtifactCensus:
-    """The vault's census, walked again only where a directory changed."""
-    return _walk_census(vault_root)
-
-
 #: Whether this platform's file names differ by case, decided as `pathlib` decides it for `rglob`.
 _CASE_SENSITIVE = os.path.normcase("Aa") == "Aa"
 
@@ -794,9 +789,10 @@ def _store_page_paths(vault_root: Path) -> Collection[str]:
     from ..collection_store import connection
     from ..vault_store import mode, read
 
-    # A projection leaves the queue only after the file exists. Read the queue
-    # before the walk. The gate needs committed names even if its request
-    # snapshot predates a write.
+    # A projection leaves the queue only after the file exists, so read the queue
+    # before the walk. A request joins its own snapshot, which keeps the one-snapshot
+    # read contract; a write committed after that snapshot reaches the census
+    # through the publisher thread, which reads under its own snapshot.
     check = request_budget.current_checkpoint()
     if check is not None and not check.bound_store_reads:
         check = _PendingPageCheckpoint(check.budget, bound_store_reads=True)
@@ -804,7 +800,7 @@ def _store_page_paths(vault_root: Path) -> Collection[str]:
         try:
             if not mode.store_mode_for_reads(vault_root):
                 return ()
-            with read.snapshot(vault_root, join_request=False, holder="artifact-census") as view:
+            with read.snapshot(vault_root, holder="artifact-census") as view:
                 paths = []
                 for path in view.page_paths_pending_projection():
                     foreground_priority.check_cancelled()

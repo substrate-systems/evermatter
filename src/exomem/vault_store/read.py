@@ -372,8 +372,8 @@ class StoreSnapshot:
         while True:
             request_budget.checkpoint()
             rows = self.connection.execute(
-                "SELECT q.path, EXISTS(SELECT 1 FROM store_pages p WHERE p.path = q.path) FROM store_projection_queue q "
-                "WHERE q.path > ? ORDER BY q.path LIMIT ?",
+                f"SELECT q.path, EXISTS(SELECT 1 FROM {self._trusted('store_pages')} p WHERE p.path = q.path) "
+                "FROM store_projection_queue q WHERE q.path > ? ORDER BY q.path LIMIT ?",
                 (after, KEYS_PER_QUERY),
             ).fetchall()
             yield from (path for path, present in rows if present)
