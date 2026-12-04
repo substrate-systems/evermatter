@@ -630,4 +630,6 @@ def test_domain_ties_add_no_store_statement_to_the_relation_menu(
                     assert {"x.prescribes", "mentions"} <= menu.ties(project)
 
                 mixed_baseline = measure(relation_only)
-                assert measure(read_changed_project) <= mixed_baseline
+                # After a commit, the first schema path a request names checks the vault's layout record:
+                # one point read that the registry-only baseline does not make.
+                assert measure(read_changed_project) <= mixed_baseline + 1
