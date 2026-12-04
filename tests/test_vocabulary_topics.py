@@ -345,6 +345,25 @@ def test_a_hidden_topic_cannot_change_visible_register_availability(world: Path)
         assert register.available and not register.ties
 
 
+def test_a_tie_with_one_hidden_topic_still_ranks_its_readable_domain_for_a_limited_caller(world: Path) -> None:
+    """A tie dropped whole for one hidden topic left the readable domain's register and menu without it."""
+    from test_governance_egress import write_rule, write_scope
+
+    from exomem.governance.principal import RequestPrincipal
+
+    assert _save_tie(world, "prescribes-both", _tie("relations", "x.prescribes", ["health", "dentistry"]))["valid"]
+    write_scope(world, paths="_Schema/source-taxonomy.yaml", name="Controlled taxonomy")
+    write_rule(world, ceiling=0, audience="owner")
+
+    with request_scope(RequestPrincipal(audience_id="owner", surface="cli")):
+        register = vocabulary_topics.registers(world, ["health"])["health"]
+        inspected = commands.op_schema_memory(world, "inspect", subject=vocabulary_topics.NAME)
+
+    assert [tie.key for tie in register.ties] == ["x.prescribes"]
+    assert inspected.get("entries", []) == []
+    assert "dentistry" not in str(inspected)
+
+
 def test_a_hand_edited_public_tie_to_a_private_key_shows_the_key_to_no_limited_caller(
     private_instances: Any, vault: Path,
 ) -> None:
@@ -385,7 +404,7 @@ def test_a_register_with_a_dangling_tie_never_asks_for_raw_registry_access(
     from exomem.vocabulary import contract
 
     assert _save_tie(world, "prescribes-health", _tie("relations", "x.prescribes", ["health"]))["valid"]
-    assert _save_tie(world, "gone-health", _tie("relations", "x.gone", ["health"]))["valid"] is not None
+    assert _save_tie(world, "gone-health", _tie("relations", "x.gone", ["health"]))["valid"]
 
     def refuse(*_args: Any, **_kwargs: Any) -> None:
         raise AssertionError("a register asked for raw registry access")
@@ -659,3 +678,12 @@ def test_domain_ties_add_no_store_statement_to_the_relation_menu(
 
                 mixed_baseline = measure(relation_only)
                 assert measure(read_changed_project) <= mixed_baseline
+
+
+def test_a_tie_to_the_domain_registry_is_refused_with_the_tieable_registries(world: Path) -> None:
+    """The domain registry holds the domains a tie names, so a tie to one of its keys ranks nothing."""
+    with pytest.raises(registry.RegistryError, match="INVALID_TIE_REGISTRY") as refused:
+        _save_tie(world, "health-health", _tie("domains", "health", ["health"]))
+
+    tieable = str(refused.value).split("one of: ")[1].split(", ")
+    assert "relations" in tieable and "domains" not in tieable
