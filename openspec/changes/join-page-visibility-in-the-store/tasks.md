@@ -67,7 +67,7 @@
   - Done when: a recursive query over the two views breaks a path at a withheld page in a test, and the traversal change cites the views by name.
 - [x] 4.6 Confirm the declared store-load budgets after this batch.
   - Done when: a drill dispatch at the load target passes every declared cell. For owned ordinary pages, decisions follow the distinct scope sets. Record the separate D7 and unowned candidate work in the drill.
-  - Done: the store-load drill passed every declared cell at the load target. Its report shows owned ordinary pages decided by their distinct scope sets, and its homonym cells cover the D7 candidate work.
+  - Done: the store-load drill passed every declared cell at the load target. For a restricted caller's relation participants, the batch-4 reader it measures, owned ordinary pages are decided by their distinct scope sets, and the homonym cells add only the D7 re-resolution. A restricted `recall_context` still decides each page until batch 5 converts it (5.2). The drill vault holds no unowned candidate, so the drill records no unowned candidate work.
 - [x] 4.7 Before a reader that passes an explicit caller converts, let `governed()` take that principal and purpose and keep one admitted view for each identity on the request scope.
   - Done when: a request that reads for two callers gets each caller's levels, and a statement for a caller with no view of its own is refused.
 
