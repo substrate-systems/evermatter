@@ -949,89 +949,6 @@ def test_baseline_identity_scan_does_not_hold_every_owner_domain(
     assert scan_count == 2
 
 
-@pytest.mark.parametrize("publication_during_yield", [False, True])
-def test_managed_fallback_yields_the_governance_domain_and_rechecks_its_generation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, publication_during_yield: bool,
-) -> None:
-    vault_root = tmp_path / "vault"
-    private = vault_root / "Knowledge Base" / "_Governance" / "policy.md"
-    private.parent.mkdir(parents=True)
-    private.write_bytes(b"policy")
-    manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "state"))
-    monkeypatch.setattr(writer_lease, "active_manager", lambda: manager)
-    requested = True
-
-    def run_governance_owner():
-        nonlocal requested
-        if not requested:
-            return
-        assert not reserved_paths._identity_coordination_active(vault_root)
-        with reserved_paths._owner_authority_scope("govern_memory"):
-            with reserved_paths._identity_coordination_scope(vault_root, identity_may_change=publication_during_yield):
-                if publication_during_yield:
-                    private.with_name("new-policy.md").write_bytes(b"new policy")
-        requested = False
-
-    monkeypatch.setattr(reserved_paths, "_IDENTITY_FALLBACK_HOLD_SECONDS", 0)
-    monkeypatch.setattr(reserved_paths.foreground_priority, "yield_in_bulk", run_governance_owner)
-    vault_key = reserved_paths._vault_identity_key(vault_root)
-
-    if publication_during_yield:
-        with pytest.raises(reserved_paths._IdentityBuildDeferred):
-            reserved_paths._walk_resumable_identity_fallback(vault_root, vault_key)
-        assert not reserved_paths.identity_catalogue_ready(vault_root)
-    else:
-        inventory = reserved_paths._walk_resumable_identity_fallback(vault_root, vault_key)
-        assert inventory.generation is not None
-        assert list(inventory.identities.values()).count("governance-tree") == 2
-    assert requested is False
-
-
-def test_managed_prewarm_defers_a_cold_walk_and_a_coordinated_read_does_not_join_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from exomem import readiness
-    from exomem.cli_ops import OpError
-
-    vault_root = tmp_path / "vault"
-    (vault_root / "Knowledge Base" / "Notes").mkdir(parents=True)
-    manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "state"))
-    monkeypatch.setattr(writer_lease, "active_manager", lambda: manager)
-    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
-    scanning = threading.Event()
-    release_scan = threading.Event()
-    prewarm_returned = threading.Event()
-    from_vault = reserved_paths.IdentityCatalogue.from_vault.__func__
-
-    def blocked_scan(cls: type[reserved_paths.IdentityCatalogue], root: Path, **options) -> reserved_paths.IdentityCatalogue:
-        scanning.set()
-        assert release_scan.wait(10)
-        return from_vault(cls, root, **options)
-
-    def prewarm() -> None:
-        reserved_paths.warm_identity_catalogue_before_boundary(vault_root)
-        prewarm_returned.set()
-
-    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(blocked_scan))
-    caller = threading.Thread(target=prewarm, daemon=True)
-    caller.start()
-    try:
-        assert scanning.wait(5)
-        assert prewarm_returned.wait(5)
-        assert not reserved_paths.identity_catalogue_ready(vault_root)
-        with reserved_paths._identity_coordination_scope(vault_root):
-            with pytest.raises(OpError) as error:
-                with reserved_paths._generic_identity_catalogue_scope(vault_root):
-                    pytest.fail("a read under coordination used an unproved inventory")
-            assert error.value.code == "MUTATION_WARMING"
-            assert error.value.details["warming_component"] == "reserved_identity"
-    finally:
-        release_scan.set()
-        caller.join(5)
-    assert not caller.is_alive()
-    assert reserved_paths.await_identity_catalogue_warm(vault_root, 5)
-
-
 def test_one_owner_coordinates_only_the_exact_descriptor_it_is_opening(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -4178,31 +4095,6 @@ def test_external_sqlite_owner_publication_never_acquires_a_vault_catalogue(
                 "claims-store",
                 SimpleNamespace(execute=lambda *_args: None),
             )
-
-
-def test_first_external_owner_publications_keep_the_kb_generation(tmp_path, monkeypatch):
-    from exomem import index_paths, write_intake
-    from exomem.governance import store as governance_store
-
-    root = tmp_path / "vault"
-    (root / "Knowledge Base").mkdir(parents=True)
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "external"))
-    manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "coordination"))
-    monkeypatch.setattr(writer_lease, "active_manager", lambda: manager)
-    with reserved_paths._identity_coordination_scope(root) as before:
-        pass
-
-    governance_store.open_connection(root).close()
-    with write_intake._store(root, mode="create"):
-        pass
-    index_paths.publish_active_sidecar(root, index_paths.space_sidecar_name("updated space"))
-
-    assert governance_store.sidecar_path(root).is_file()
-    assert write_intake.store_path(root).is_file()
-    assert index_paths.active_sidecar_name(root) == index_paths.space_sidecar_name("updated space")
-    assert not list((root / "Knowledge Base").iterdir())
-    with reserved_paths._identity_coordination_scope(root) as after:
-        assert after == before
 
 
 def test_graph_live_store_uses_wal_but_rebuild_stays_single_file(

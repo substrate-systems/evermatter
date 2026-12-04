@@ -5573,7 +5573,7 @@ _REPLAY_STOP_POLL_SECONDS = 0.25
 
 
 def _wait_out_write_warmup(
-    *, refuse_cause: str | None, deadline: float, identity_root: Path | None = None,
+    *, refuse_cause: str | None, deadline: float
 ) -> tuple[str | None, str | None, float]:
     """The component still warming when the wait ends, why it was not waited out, and seconds waited.
 
@@ -5585,21 +5585,15 @@ def _wait_out_write_warmup(
     it would run it twice, and so does an attempt on a collection store's thread,
     which never parks. `refuse_cause` names either case. The cause is None when
     nothing was warming, and the seconds are 0 unless this write actually parked.
-    With `identity_root`, a cold private-identity inventory there also holds the write,
-    because the write's reply reads through it.
     """
-    from . import readiness, reserved_paths
+    from . import readiness
 
     def still_warming() -> str | None:
         # Readiness components, a closed set that readiness.COMPONENTS fixes.
-        component = next(
+        return next(
             (c for c in ("graph_handoff", "semantic_corpus") if readiness.should_defer(c)),
             None,
         )
-        if (component is None and identity_root is not None
-                and reserved_paths.identity_inventory_warming(identity_root)):
-            component = reserved_paths.IDENTITY_WARMING_COMPONENT
-        return component
 
     warming = still_warming()
     if warming is None:
@@ -5623,10 +5617,7 @@ def _wait_out_write_warmup(
                 break
             # Polled, not one long wait: a warm that finishes without marking
             # this component also ends the gate (should_defer turns false).
-            if warming == reserved_paths.IDENTITY_WARMING_COMPONENT:
-                reserved_paths.await_identity_catalogue_warm(identity_root, min(remaining, _WARMUP_POLL_SECONDS))
-            else:
-                readiness.wait(warming, min(remaining, _WARMUP_POLL_SECONDS))
+            readiness.wait(warming, min(remaining, _WARMUP_POLL_SECONDS))
             warming = still_warming()
     finally:
         if counted:
@@ -6377,7 +6368,6 @@ class LeaseManager:
         domains: Iterable[str],
         exclusive: bool,
         advance_generation: bool = True,
-        allow_domain_reads: bool = False,
         request_id: str | None = None,
         operation: str | None = None,
         holder_kind: str = "reserved-state",
@@ -6386,7 +6376,6 @@ class LeaseManager:
         """Coordinate one owner's identities without serializing other owners.
 
         Yields the identity generation token under the gate, or None on the domain-only path.
-        An exclusive inventory scan can release the domains after it drains earlier name changes.
         """
 
         ordered_domains = tuple(sorted(set(domains)))
@@ -6395,8 +6384,6 @@ class LeaseManager:
             for domain in ordered_domains
         ):
             raise ValueError("reserved identity domains must be registered labels")
-        if allow_domain_reads and not exclusive:
-            raise ValueError("only an exclusive inventory scan can release read domains")
         vault_identity = canonical_mutation_identity(vault_root)
         manager_deadline = time.monotonic() + self._mutation_timeout_seconds
         deadline = manager_deadline if deadline is None else min(deadline, manager_deadline)
@@ -6430,7 +6417,16 @@ class LeaseManager:
                 )
             )
 
-        if not exclusive and not advance_generation:
+        if exclusive:
+            with ExitStack() as gate_stack:
+                enter(gate_stack, gate, "gate")
+                with ExitStack() as domains_stack:
+                    for domain, mutation in domain_locks:
+                        enter(domains_stack, mutation, domain)
+                    yield _read_reserved_identity_generation(self.config.state_dir, vault_root)
+            return
+
+        if not advance_generation:
             # No gate: this owner changes no identity, so no scanner needs ordering against it,
             # and it holds only its own domains. It never asks for the gate while it holds them
             # (reserved_paths forbids widening), so no domain-then-gate wait exists to invert the
@@ -6443,8 +6439,8 @@ class LeaseManager:
                 yield None
             return
 
-        # Try the gate and then the owner domains. A wait for a busy lock starts with nothing
-        # held. Both the scanner and the publishers give other owners room while they wait.
+        # Admission order matches the exclusive scanner: gate first, then domains. Only a wait for
+        # one lock is ever blocking, and it starts with nothing held; every other lock is tried.
         # A try never waits, so holding one lock while trying the next adds no wait-for edge. The
         # lock won by waiting is kept, so a stream of short owners cannot take it back at release.
         admission = [("gate", gate), *domain_locks]
@@ -6458,9 +6454,7 @@ class LeaseManager:
                         # The deadline is checked here, not only inside the wait, so the retry
                         # loop cannot outlive it; a lock still busy then is refused by name.
                         label, mutation = won
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0.0:
-                            raise _mutation_busy(kind=mutation.kind, name=mutation.name)
+                        remaining = max(0.0, deadline - time.monotonic())
                         stack = gate_stack if label == "gate" else domains_stack
                         stack.enter_context(
                             mutation.hold(timeout_seconds=remaining, **hold_args(label))
@@ -6482,14 +6476,6 @@ class LeaseManager:
                         break
                     else:
                         break
-                if exclusive:
-                    generation = _read_reserved_identity_generation(self.config.state_dir, vault_root)
-                    if allow_domain_reads:
-                        # Every name changer enters through the gate and keeps its domain
-                        # until publication. Domain-only readers can proceed after the drain.
-                        domains_stack.close()
-                    yield generation
-                    return
                 generation = _bump_reserved_identity_generation(self.config.state_dir, vault_root)
                 gate_stack.close()
             yield generation
@@ -6923,15 +6909,10 @@ class LeaseManager:
         # after the replay check (a durable terminal replays without paying for
         # it) and before any boundary is taken, so a write that meets it cold
         # does not hold every other writer stopped while it walks.
-        identity_root = (
-            receipt_vault_root
-            if receipt_vault_root is not None and vocabulary_replay_terminal is None and not capture_attempt_control
-            else None
-        )
-        if identity_root is not None:
+        if receipt_vault_root is not None and vocabulary_replay_terminal is None and not capture_attempt_control:
             from . import reserved_paths
 
-            reserved_paths.warm_identity_catalogue_before_boundary(identity_root)
+            reserved_paths.warm_identity_catalogue_before_boundary(receipt_vault_root)
         if kwargs.get("vocabulary_ref") is not None or kwargs.get("vocabulary_fingerprint") is not None:
             # These fields only correlate an explicit canonical writer call
             # with an already reviewed choice.  They never carry a receipt,
@@ -7010,7 +6991,6 @@ class LeaseManager:
                 "unkeyed" if key is None else "store_thread" if store_attempt is not None else None
             ),
             deadline=wait_deadline,
-            identity_root=identity_root,
         )
         warm_waited_ms = round(warm_waited * 1000)
         if warm_waited_ms > 0:
@@ -7055,15 +7035,11 @@ class LeaseManager:
                 targets=[str(mutation_subject)],
                 boundary_timing=(None, None),
             )
-            from . import reserved_paths
-
             warming_refusal = OpError(
                 "MUTATION_WARMING",
                 (
                     "graph handoff warm-up is still in progress"
                     if warming == "graph_handoff"
-                    else reserved_paths.IDENTITY_WARMING_MESSAGE
-                    if warming == reserved_paths.IDENTITY_WARMING_COMPONENT
                     else "semantic corpus warm-up is still in progress"
                 ),
                 "Retry the same mutation after warm-up completes.",
@@ -9002,7 +8978,7 @@ class LeaseManager:
                 self._store_lease_moving = False
                 self._store_condition.notify_all()
 
-    def _publish_collection_store(self, token, *, deadline, stage_new=True):
+    def _publish_collection_store(self, token, *, deadline):
         """A9 coalesced replica publication outside the write path, keeping the lease.
 
         The snapshot copy runs outside the vault-wide boundary while writers proceed;
@@ -9015,7 +8991,7 @@ class LeaseManager:
             if (self._fencing_token != token or self._store_handoff or self._store_closed
                     or self._store_borrowers or self._active_mutations):
                 return None
-        return self._collection_store.publish(token, deadline=deadline, stage_new=stage_new)
+        return self._collection_store.publish(token, deadline=deadline)
 
     @contextmanager
     def _store_publication_window(self, token, *, patience, cancelled=None):

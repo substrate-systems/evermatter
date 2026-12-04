@@ -30,7 +30,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from queue import Empty, Queue
-from typing import Literal, Protocol, TypeVar
+from typing import Protocol, TypeVar
 
 _log = logging.getLogger(__name__)
 
@@ -544,14 +544,6 @@ class _BlockingSlots(Protocol):
     def release(self) -> None: ...
 
 
-class BlockingCallTimeout(TimeoutError):
-    """The caller's bounded wait expired before dispatch, at admission, or during work."""
-
-    def __init__(self, phase: Literal["budget", "slot", "work"]) -> None:
-        super().__init__()
-        self.phase = phase
-
-
 def bounded_blocking_call(
     operation: Callable[[], _Result], *, remaining: Callable[[], float], slots: _BlockingSlots, wait_for_slot: bool = True,
     slot_seconds: float | None = None,
@@ -562,10 +554,8 @@ def bounded_blocking_call(
     """
     seconds = remaining()
     wait = (seconds if slot_seconds is None else min(seconds, slot_seconds)) if wait_for_slot else 0
-    if seconds <= 0:
-        raise BlockingCallTimeout("budget")
-    if not slots.acquire(timeout=wait):
-        raise BlockingCallTimeout("slot")
+    if seconds <= 0 or not slots.acquire(timeout=wait):
+        raise TimeoutError()
     result: Queue[_Result | BaseException] = Queue(maxsize=1)
 
     def run() -> None:
@@ -586,9 +576,9 @@ def bounded_blocking_call(
     try:
         value = result.get(timeout=max(0, remaining()))
     except Empty as error:
-        raise BlockingCallTimeout("work") from error
+        raise TimeoutError() from error
     if remaining() <= 0:
-        raise BlockingCallTimeout("work")
+        raise TimeoutError()
     if isinstance(value, BaseException):
         raise value
     return value
