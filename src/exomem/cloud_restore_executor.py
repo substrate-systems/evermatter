@@ -40,6 +40,9 @@ _SUBSTRATE_TIMEOUT = 1.5
 _RETRY_DELAY = 0.1
 _REPLY_BYTES = cloud_origin.MAX_TOKEN_CHARS + 128
 _REVIEW_SECONDS = 1.0
+# The steps up to Substrate's signature share this budget, so the permission is signed only while the journal's
+# own consume bound can still follow it within the worker's retry window.
+PRE_SIGNING_SECONDS = 3.5
 
 
 class PermissionRefused(Exception):
@@ -117,22 +120,26 @@ class SubstrateSigner:
     url: str
     secret: str
 
-    async def sign(self, request: dict[str, object]) -> str:
+    async def sign(self, request: dict[str, object], *, deadline: float | None = None) -> str:
+        """The signed permission. `deadline` is a loop time; a second attempt starts only while it still fits."""
         # Signing has no side effect, so a lost reply is safe to ask again with the same body.
         body = json.dumps(request, separators=(",", ":"), sort_keys=True).encode()
         signature = hmac.new(self.secret.encode(), body, hashlib.sha256).hexdigest()
-        try:
-            return await self._post(body, signature)
-        except (TimeoutError, httpx.TransportError):
-            await asyncio.sleep(_RETRY_DELAY)
-        try:
-            return await self._post(body, signature)
-        except (TimeoutError, httpx.TransportError):
-            raise PermissionUnavailable("Substrate did not answer") from None
+        loop = asyncio.get_running_loop()
+        for attempt in (1, 2):
+            remaining = _SUBSTRATE_TIMEOUT if deadline is None else min(_SUBSTRATE_TIMEOUT, deadline - loop.time())
+            if remaining <= 0:
+                break
+            try:
+                return await self._post(body, signature, remaining)
+            except (TimeoutError, httpx.TransportError):
+                if attempt == 1:
+                    await asyncio.sleep(_RETRY_DELAY)
+        raise PermissionUnavailable("Substrate did not answer")
 
-    async def _post(self, body: bytes, signature: str) -> str:
+    async def _post(self, body: bytes, signature: str, timeout: float) -> str:
         reply = bytearray()
-        async with asyncio.timeout(_SUBSTRATE_TIMEOUT), self.client.stream(
+        async with asyncio.timeout(timeout), self.client.stream(
             "POST", self.url, content=body, follow_redirects=False,
             headers={EXECUTOR_SIGNATURE_HEADER: f"v1={signature}", "content-type": "application/json"},
         ) as response:
@@ -162,39 +169,59 @@ class RestorePermissionIssuer:
     grant_public_key: str
     worker_names: Callable[[Fence], WorkerNames]
     mount_evidence: Callable[[Fence], Awaitable[MountEvidence]]
+    grant_next_public_key: str = ""
 
     async def issue(self, request: PermissionRequest, token: str) -> str:
-        """The consumed receipt for this worker process. A repeat by the same process returns the same receipt."""
-        fence = await self.journal.active(request.cell_id)
-        pod_uid, account_uid = (fence.worker_pod_uid, fence.worker_account_uid) if fence else (None, None)
-        if (fence is None or pod_uid is None or account_uid is None
-                or str(fence.attempt_id) != request.operation_id or str(pod_uid) != request.pod_uid):
-            raise PermissionRefused("the journal holds no such restore worker")
-        process_nonce = UUID(request.process_nonce)
-        names = self.worker_names(fence)
-        worker = BoundWorker(names.namespace, names.service_account, str(account_uid), names.pod_name, str(pod_uid))
-        try:
-            await authenticate_worker(
-                self.kubernetes_api, token, worker, audience=self.audience,
-                deadline=asyncio.get_running_loop().time() + _REVIEW_SECONDS,
-            )
-        except WorkerNotAuthenticated:
-            raise PermissionRefused("the credential does not authenticate the admitted worker") from None
-        except WorkerReviewUnavailable:
-            raise PermissionUnavailable("Kubernetes could not review the credential") from None
+        """The consumed receipt for this worker process. A repeat by the same process returns the same receipt.
 
-        identity = {"pod_uid": pod_uid, "account_uid": account_uid, "process_nonce": process_nonce}
-        if receipt := await self.journal.read_consumed_grant(fence, **identity):
-            return receipt
-        evidence = await self.mount_evidence(fence)
-        signed = await self.signer.sign({
-            "cell_id": request.cell_id, "operation_id": request.operation_id, "writer_id": str(fence.writer_id),
-            "fence_generation": fence.fence_generation, "pod_uid": str(pod_uid), "account_uid": str(account_uid),
-            "process_nonce": request.process_nonce, "storage_binding_id": str(fence.storage_binding_id),
-            "physical_device_id": evidence.physical_device_id,
-            "fingerprint": evidence.fingerprint.model_dump(mode="json"),
-        })
+        A step that runs out of time before the journal consumes the permission leaves the journal unchanged,
+        so the same process can ask again.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + PRE_SIGNING_SECONDS
+        try:
+            async with asyncio.timeout_at(deadline):
+                fence = await self.journal.active(request.cell_id)
+                pod_uid, account_uid = (fence.worker_pod_uid, fence.worker_account_uid) if fence else (None, None)
+                if (fence is None or pod_uid is None or account_uid is None
+                        or str(fence.attempt_id) != request.operation_id or str(pod_uid) != request.pod_uid):
+                    raise PermissionRefused("the journal holds no such restore worker")
+                process_nonce = UUID(request.process_nonce)
+                names = self.worker_names(fence)
+                worker = BoundWorker(
+                    names.namespace, names.service_account, str(account_uid), names.pod_name, str(pod_uid),
+                )
+                try:
+                    await authenticate_worker(
+                        self.kubernetes_api, token, worker, audience=self.audience,
+                        deadline=min(deadline, loop.time() + _REVIEW_SECONDS),
+                    )
+                except WorkerNotAuthenticated:
+                    raise PermissionRefused("the credential does not authenticate the admitted worker") from None
+                except WorkerReviewUnavailable:
+                    raise PermissionUnavailable("Kubernetes could not review the credential") from None
+
+                identity = {"pod_uid": pod_uid, "account_uid": account_uid, "process_nonce": process_nonce}
+                if receipt := await self.journal.read_consumed_grant(fence, **identity):
+                    return receipt
+                evidence = await self.mount_evidence(fence)
+                signed = await self.signer.sign({
+                    "cell_id": request.cell_id, "operation_id": request.operation_id,
+                    "writer_id": str(fence.writer_id), "fence_generation": fence.fence_generation,
+                    "pod_uid": str(pod_uid), "account_uid": str(account_uid),
+                    "process_nonce": request.process_nonce, "storage_binding_id": str(fence.storage_binding_id),
+                    "physical_device_id": evidence.physical_device_id,
+                    "fingerprint": evidence.fingerprint.model_dump(mode="json"),
+                }, deadline=deadline)
+        except TimeoutError:
+            raise PermissionUnavailable("the permission could not be signed in time") from None
         permission = self._verified(signed, request, fence)
+        if loop.time() > deadline:
+            # Verification used the last of the signing budget. Nothing is consumed, so the same process asks again.
+            raise PermissionUnavailable("too little time remains to record the permission")
+        # Consume runs on its own bound (`WriterFenceJournal`'s 2 s), outside the signing budget. If that bound
+        # drops the connection while the commit is in flight, the timeout reaches the caller as unavailable, and
+        # the same process reads the committed receipt on its retry.
         receipt = await self.journal.consume_grant(
             fence, **identity, grant_id=UUID(permission.jti), receipt=signed,
         )
@@ -210,6 +237,7 @@ class RestorePermissionIssuer:
             permission = verify_permission(
                 signed, cell_id=request.cell_id, operation_id=request.operation_id, pod_uid=request.pod_uid,
                 process_nonce=request.process_nonce, public_key=self.grant_public_key,
+                next_public_key=self.grant_next_public_key,
             )
         except ValueError:
             raise PermissionUnavailable("Substrate returned a permission that the cell would refuse") from None

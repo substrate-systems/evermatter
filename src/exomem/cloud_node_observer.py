@@ -194,7 +194,9 @@ def read_process_mount(pid: int, mount_path: str) -> MountFingerprint:
     elsewhere. The path counts only if the opened directory is the root of a mount that the process's own
     mountinfo lists at exactly that path, on the same device and with the same mode.
     """
-    descriptor = os.open(f"{_PROC}/{pid}/root{mount_path}", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    # O_PATH reads no directory content, so the observer needs no DAC_READ_SEARCH; statx, fstat and fstatvfs
+    # accept it (Linux 3.12 or later). The worker's own `open_verified_mount` keeps O_RDONLY: it writes through it.
+    descriptor = os.open(f"{_PROC}/{pid}/root{mount_path}", os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fingerprint = MountFingerprint.from_fd(descriptor)
         listed_id, is_root = mountinfo_identity(descriptor)

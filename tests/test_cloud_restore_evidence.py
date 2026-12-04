@@ -100,8 +100,12 @@ def _node_observer(tmp_path: Path, fence: Fence, **changes) -> NodeObserver:
     return NodeObserver(**values)
 
 
+async def _observer_url(node: str) -> str:
+    return f"https://observer.{node}"
+
+
 def _reader(app, fence: Fence, *, expected: ExpectedMount = EXPECTED, kubernetes: httpx.AsyncClient | None = None,
-            observer: httpx.AsyncClient | None = None, observer_url=lambda node: f"https://observer.{node}",
+            observer: httpx.AsyncClient | None = None, observer_url=_observer_url,
             **limits) -> MountEvidenceReader:
     async def expectation(_fence) -> ExpectedMount:
         return expected
@@ -208,7 +212,7 @@ def test_a_dead_node_does_not_take_the_capacity_that_a_healthy_node_needs() -> N
     reader = MountEvidenceReader(
         kubernetes_api=_kubernetes(pods, boots={"node-b": REAL_BOOT}),
         observer=httpx.AsyncClient(transport=httpx.ASGITransport(app=app)),
-        observer_url=lambda node: f"https://observer.{node}",
+        observer_url=_observer_url,
         worker_names=lambda fence: WorkerNames("cell-example", "restore", by_uid[fence.worker_pod_uid]),
         container="restore", expected=expectation, total_limit=3, per_node_limit=2, deadline_seconds=1.0,
     )
@@ -296,8 +300,11 @@ async def _tls_node(pki: Pki, observer: NodeObserver, *, certificate_of: str = "
 async def _over_tls(port: int, fence: Fence, context: ssl.SSLContext) -> AsyncIterator[MountEvidenceReader]:
     # The address is the loopback socket; the certificate must still name the assigned node. The client closes
     # before the server stops, or the server waits for the idle connection.
+    async def loopback(_node: str) -> str:
+        return f"https://127.0.0.1:{port}"
+
     async with httpx.AsyncClient(verify=context) as client:
-        yield _reader(None, fence, observer=client, observer_url=lambda node: f"https://127.0.0.1:{port}")
+        yield _reader(None, fence, observer=client, observer_url=loopback)
 
 
 def test_the_executor_and_the_node_authenticate_each_other_over_tls(tmp_path: Path) -> None:

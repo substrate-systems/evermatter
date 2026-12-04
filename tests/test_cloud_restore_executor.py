@@ -124,7 +124,9 @@ class Substrate:
         return httpx.Response(200, json={"grant": grant})
 
 
-def _issuer(journal: Journal, substrate: Substrate, *, authenticated: bool = True) -> RestorePermissionIssuer:
+def _issuer(
+    journal: Journal, substrate: Substrate, *, authenticated: bool = True, key: str | None = None, next_key: str = "",
+) -> RestorePermissionIssuer:
     fence = journal.fence
 
     def token_review(request: httpx.Request) -> httpx.Response:
@@ -149,7 +151,7 @@ def _issuer(journal: Journal, substrate: Substrate, *, authenticated: bool = Tru
         kubernetes_api=httpx.AsyncClient(
             base_url="https://kubernetes.example", transport=httpx.MockTransport(token_review),
         ),
-        audience=AUDIENCE, grant_public_key=substrate.public_key,
+        audience=AUDIENCE, grant_public_key=key or substrate.public_key, grant_next_public_key=next_key,
         worker_names=lambda _fence: WorkerNames("cell-example", "restore", "restore-job"),
         mount_evidence=evidence,
     )
@@ -199,6 +201,21 @@ def test_a_permission_that_loses_to_cancellation_is_never_returned() -> None:
         asyncio.run(_issuer(journal, substrate).issue(_request(fence), WORKER_TOKEN))
 
     assert journal.consume_calls == 1 and journal.consumed is None
+
+
+def test_a_permission_signed_with_the_staged_next_key_is_accepted() -> None:
+    # Substrate rotates its signing key by staging the next one in the cells first; the executor must follow.
+    fence, substrate, retired = Fence(), Substrate(), Substrate()
+    journal = Journal(fence)
+
+    with pytest.raises(PermissionUnavailable):
+        asyncio.run(_issuer(journal, substrate, key=retired.public_key).issue(_request(fence), WORKER_TOKEN))
+    receipt = asyncio.run(
+        _issuer(journal, substrate, key=retired.public_key, next_key=substrate.public_key).issue(
+            _request(fence), WORKER_TOKEN),
+    )
+
+    assert receipt == journal.consumed[2]
 
 
 def test_a_permission_for_another_fence_generation_is_not_consumed() -> None:

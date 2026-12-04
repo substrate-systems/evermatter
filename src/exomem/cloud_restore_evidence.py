@@ -115,7 +115,7 @@ class MountEvidenceReader:
         *,
         kubernetes_api: httpx.AsyncClient,
         observer: httpx.AsyncClient,
-        observer_url: Callable[[str], str],
+        observer_url: Callable[[str], Awaitable[str]],
         worker_names: Callable[[Fence], WorkerNames],
         container: str,
         expected: Callable[[Fence], Awaitable[ExpectedMount]],
@@ -150,28 +150,29 @@ class MountEvidenceReader:
             challenge=secrets.token_hex(16), pod_uid=str(pod_uid), container_id=placement.container_id,
             mount_path=expected.mount_path, binding=expected.binding,
         )
-        reply = await self._ask(placement.node_name, request)
+        # The address lookup is a Kubernetes read, so it runs inside the deadline and before any observer slot.
+        reply = await self._ask(placement.node_name, await self._url(placement.node_name), request)
         self._check(reply, request, placement, expected)
         return MountEvidence(reply.physical_device_id, reply.fingerprint)
 
-    async def _ask(self, node_name: str, request: ObservationRequest) -> Observation:
+    async def _ask(self, node_name: str, url: str, request: ObservationRequest) -> Observation:
         share = self._shares.setdefault(node_name, _NodeShare(self._per_node_limit))
         share.holders += 1
         try:
             # Wait for the node's own share first, so that waiting on a dead node never holds an overall slot.
             async with share.semaphore, self._total:
-                return await self._post(node_name, request)
+                return await self._post(node_name, url, request)
         finally:
             share.holders -= 1
             if share.holders == 0:
                 del self._shares[node_name]
 
-    async def _post(self, node_name: str, request: ObservationRequest) -> Observation:
+    async def _post(self, node_name: str, url: str, request: ObservationRequest) -> Observation:
         reply = bytearray()
         try:
             # The certificate must name this node: the executor connects by address but verifies the node's name.
             async with self._observer.stream(
-                "POST", self._url(node_name) + OBSERVATION_PATH, content=request.model_dump_json().encode(),
+                "POST", url + OBSERVATION_PATH, content=request.model_dump_json().encode(),
                 headers={"content-type": "application/json"}, extensions={"sni_hostname": node_name},
                 follow_redirects=False,
             ) as response:
