@@ -14,6 +14,7 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path
 from textwrap import dedent
 
@@ -335,6 +336,7 @@ def test_a_redeem_retries_a_failed_receipt_update_without_dispatching_the_save_a
                 return end(root, intake_id, claim, ending)
         return end(root, intake_id, claim, ending)
 
+    @wraps(invoke)
     def record_send(command, *args, **kwargs):
         if command.name == "record_memory":
             sends.append(command.name)
