@@ -55,7 +55,7 @@ def _excluded(reason: str, *tables: str) -> dict[str, Excluded]:
 #: The inbound index's two tables. Its owned readers use governed views and its integrity checks use trusted views.
 _INBOUND_TABLES = ("inbound_links", "inbound_sources")
 #: The tables of the units, the typed relationships, the graph and its link rows, read through a governed view or a
-#: trusted source (`governance.trusted_views`).
+#: trusted source (`governance.trusted_views`). Their registry entries below say which.
 _UNIT_TABLES = ("store_unit_ids", "store_unit_block_names", "store_unit_block_conflicts")
 _EDGE_TABLES = (
     "store_relationships", "store_relationship_history", "store_unit_referrer_reviews", "graph_edges",
@@ -75,8 +75,15 @@ REGISTRY: dict[str, Mapped | Excluded] = {
               protected=True),
     **_mapped("the inner views of the page views", "page_scope_set", "scope_set", "scope_set_queue", protected=True),
     # Batch 4: units, edges, the graph and the inbound index.
-    **_mapped("released_units", *_UNIT_TABLES, protected=True),
-    **_mapped("released_edges", *_EDGE_TABLES, protected=True),
+    **_mapped("released_units", "store_unit_ids", protected=True),
+    **_mapped("no governed view: the owner's review and the writers read the trusted source",
+              "store_unit_block_names", "store_unit_block_conflicts", protected=True),
+    **_mapped("no governed view: a restricted reader reads the trusted source and checks each row's pages before it "
+              "counts (unit_edges, referrer_review.pages)",
+              "store_relationships", "store_relationship_history", "store_unit_referrer_reviews", protected=True),
+    **_mapped("released_edges", "graph_edges", protected=True),
+    **_mapped("the trusted source, cut to released authors by graph_released.Released", "graph_unit_links",
+              protected=True),
     **_mapped("released_nodes", *_NODE_TABLES, protected=True),
     **_mapped("released_unit_parents", *_PARENT_TABLES, protected=True),
     **_mapped("released_links", *_LINK_TABLES, protected=True),

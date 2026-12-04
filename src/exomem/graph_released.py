@@ -23,7 +23,7 @@ class Released:
     Each predicate names the column that it tests, so a reader appends it to the WHERE of a statement
     before the statement's LIMIT. `edges`, `nodes` and `links` are the connection's trusted sources: they
     read the stored rows whole, and the predicates cut them, so a column that no governed view exposes (an
-    edge's relation, a node's page type) is still served. A statement that needs more columns than
+    edge's relation, a node's `text`) is still served. A statement that needs more columns than
     `nodes` holds reads the trusted `graph_node_rows` source and appends `node`, which keys the row to the released
     set.
     """

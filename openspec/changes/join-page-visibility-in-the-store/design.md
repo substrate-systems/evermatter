@@ -156,7 +156,8 @@ Built on these:
 
 - `released_links` serves dependency rows whose authoring page is released. It keeps the authored target for the D7 resolver.
 - `released_edges` and `released_nodes` filter owned graph rows before the reader applies a limit or count. The reader still checks that both ends and the authoring page are released.
-- `released_units` and `released_inbound` govern rows for the owned pages that support them.
+- `released_units` serves the unit identities (`store_unit_ids`) whose parent page is released: a join to `released_pages` on `parent_path`, exposing the id, `parent_path`, `parent_ref` and anchor. A unit whose page is gone belongs to no caller. `released_unit_parents` serves the parent refs (`graph_parent_refs`) of released pages.
+- `released_inbound` and `released_inbound_sources` govern inbound rows and stems for the owned pages that support them.
 
 The D7 fallback keeps the current resolver for a released authored source. Graph derivation still uses the Knowledge Base corpus. Inbound reads also cover unowned sources in the vault corpus. Keep the existing keyed lookup and release check for eligible unowned candidates before they affect a reply, limit or basename count. A governed join on `released_pages` cannot decide those candidates.
 
@@ -198,7 +199,7 @@ The authorizer guards against honest mistakes by code in this repository. It is 
 
 Batch 2 repeats each probe on the bundled SQLite. The existing action whitelist of `_head_only` (`connection.py:692`) is the pattern.
 
-**Trusted access.** A trusted system view reads a protected table whole. Four kinds of reader hold one: governance kernel reads, background builders, writers with their existence and integrity checks, and reads of paths that the caller names (the byte chokepoint, point metadata, link-target existence, identity rows). Only `governance.trusted_views` hands out their names, through `name` and `source`. A grep for `trusted_views.` and `_trusted(` lists every holder. A trusted read that serves a caller returns paths, and the terminal postfilter (D11) decides each of them. That postfilter does not reach a count, a total or any other figure built from rows, so a reader that counts pages for a caller filters each row before it counts, or reads a governed view. The Records query reader (`open_query_reader`) binds the governed views but installs no authorizer, so record mode does not see a page read made through `records_page_snapshot`.
+**Trusted access.** A trusted system view reads a protected table whole. Four kinds of reader hold one: governance kernel reads, background builders, writers with their existence and integrity checks, and reads of paths that the caller names (the byte chokepoint, point metadata, link-target existence, identity rows). From batch 4 two more kinds hold one: a restricted graph reader that cuts the trusted source to its released rows (`graph_released.Released`) before any limit or count, and a restricted reader that checks each row's pages before it counts ("How batch 4 reads its tables" below). Only `governance.trusted_views` hands out their names, through `name` and `source`. A grep for `trusted_views.`, `_trusted(`, the wrappers of `source` (`trusted_source(`, `unit_source(`, `edge_source(`) and `Released.of(` lists every holder. A trusted read that serves a caller returns paths, and the terminal postfilter (D11) decides each of them. That postfilter does not reach a count, a total or any other figure built from rows, so a reader that counts pages for a caller filters each row before it counts, or reads a governed view. The Records query reader (`open_query_reader`) binds the governed views but installs no authorizer, so record mode does not see a page read made through `records_page_snapshot`.
 
 **What is protected.** The guard covers the vault store database file only. In store mode that file holds the owner tables, the lexical catalogue, the graph, inbound and unit tables and the collection-schema store tables, Records tables included.
 
@@ -218,11 +219,12 @@ A mapped table becomes protected with the batch that converts its readers. `page
 | `identities`, `prior_paths` (`memory_refs.py`, `prior_claims.py`) | a path with its id; a prior path with the page that claims it | trusted views for every reader. A caller's identity resolution (`resolve_visible_identifier`) already drops each owner below `LEVEL_NOTICE` as if it were absent (`_visible_candidates`), at a cost bounded by the owners of one id, so a join to `named_pages` would repeat that filter | batch 2 |
 | `page_scope_set`, `scope_set`, `scope_set_queue` | path, scope ids | read inside the inner views for the currency proof. The derivation and the pass read trusted views | batch 2 |
 | `store_unit_ids` | `parent_path`, anchor | `released_units`: the parent page must be released | batch 4 |
-| `store_relationships` (`collection_store/schema.py:1341`), `store_relationship_history` | `target_page_path`; history reason text | `released_edges`: both ends and the authoring page must be released. A history row follows its relationship | batch 4 |
-| `store_unit_block_names`, `store_unit_block_conflicts` | path, block name | `released_units` | batch 4 |
-| `store_unit_referrer_reviews` | source and target path | `released_edges` | batch 4 |
+| `store_relationships` (`collection_store/schema.py:1341`), `store_relationship_history` | `target_page_path`; history reason text | no governed view. A restricted reader reads the trusted source and checks each row's pages before it counts (`unit_edges._visible_relationships`). A history row follows its relationship | batch 4 |
+| `store_unit_block_names`, `store_unit_block_conflicts` | path, block name | no governed view. Only the owner's block-name review (audit's block-name findings are the owner's) and the writers read them, on the trusted source | batch 4 |
+| `store_unit_referrer_reviews` | source and target path | no governed view. A restricted reader reads the trusted source and checks each source page before it counts (`referrer_review.pages` with `owner=False`) | batch 4 |
 | `graph_nodes` | path, title, `text` | `released_nodes`, which exposes identity and metadata columns and not `text` | batch 4 |
-| `graph_edges`, `graph_unit_links` | source and target paths | `released_edges` | batch 4 |
+| `graph_edges` | source and target paths | `released_edges` | batch 4 |
+| `graph_unit_links` | source path, unit target | the trusted source, cut to released authoring pages by `graph_released.Released` | batch 4 |
 | `graph_parent_refs` | path | `released_unit_parents`, the parent-ref part of `released_units` | batch 4 |
 | `graph_dependencies`, `graph_dependency_coverage` | source path, raw targets | `released_links` for governed owned source reads. Keyed unowned source reads keep their release check | batch 4 after both paths are audited |
 | `link_candidate` (D7) | candidate path | `released_links`: only released candidates rank | batch 4 if the rank proof passes |
@@ -230,6 +232,8 @@ A mapped table becomes protected with the batch that converts its readers. `page
 | `pages` (lexical) | path, title, metadata | `named_pages` and `released_pages` | batch 5 |
 | `wikilink_keys` | path, name keys | the link resolver reads keys. If the rank proof passes, these keys supply `link_candidate` rows | batch 5 |
 | `semantic_units`, `unit_row_keys`, `unit_revisions` | `parent_path`, unit text, row keys | `released_units` | batch 5 |
+
+**How batch 4 reads its tables.** A reader that serves a restricted caller takes one of three shapes. It reads a governed view. Or it cuts a trusted source with the predicates of `graph_released.Released` before any limit or count; those predicates test membership in `released_edges`, `released_nodes` and `released_pages`, so a column that no governed view exposes (an edge's relation, a node's `text`) is still served. Or it reads a trusted source and checks each row's pages (`egress.full_release_among`) before it counts: `unit_edges.relationship_page`, which `read_memory` calls, and `referrer_review.pages` with `owner=False`. A row that reaches a path outside the store is decided by each member the store holds; a member outside the store keeps its reader's release check (D6). The writers, the projector, rollback, graph proof and maintenance, and the owner's reads use the trusted source of each table. A writer that reads for a restricted caller keeps the per-row view check that it already makes (`unit_edges._write_visible_edges`). The relationship, referrer-review and block-name tables have no governed view: a restricted reader added later reads them in the third shape, or the batch that adds it adds a view.
 
 **Excluded entries.** `vault_store/store_guard.py` classifies these tables and gives each exclusion a reason.
 
