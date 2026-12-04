@@ -3620,7 +3620,8 @@ def _reclaim_schema_main(argv: list[str]) -> int:
     for relative in report["removed"]:
         print(f"  {managed_join(f'_Schema/{relative}')}")
     if report["declined"]:
-        print(f"Kept {len(report['declined'])} file(s):")
+        kept = len(report["declined"])
+        print(f"Kept {kept} stored {'copy' if kept == 1 else 'copies'}:" if report.get("in_store") else f"Kept {kept} file(s):")
         for entry in report["declined"]:
             print(f"  {managed_join('_Schema/')}{entry['path']} — {entry['reason']}")
     if not report["applied"]:
