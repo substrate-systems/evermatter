@@ -236,6 +236,10 @@ def _sentence(rows: list[dict[str, Any]]) -> str:
         name = f"{row['spelling']!r} for {row['kind']}"
         if row["headings"] == "unknown":
             parts.append(f"{name}: how many stored headings it takes over is unknown ({row['unknown_because']})")
+        elif row["headings"] == 0:
+            parts.append(f"{name}: no stored heading uses this spelling, so nothing changes")
         else:
             parts.append(f"{name}: up to {row['headings']} stored headings on up to {row['pages']} pages")
+    if all(row["headings"] == 0 for row in rows):
+        return "Not saved yet. " + "; ".join(parts) + "."
     return "Not saved yet; this change takes over existing `##` headings. " + "; ".join(parts) + "."

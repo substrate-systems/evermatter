@@ -60,9 +60,13 @@ unknown. A check with fewer than the required samples also reports `null`.
 
 The real served path, no mocks: the migration suite's store-mode vault, the service's own store
 thread (`writer_lease.start_server_lifecycle`) and projector, and the public commands through
-`writer_lease.invoke_command` as the owner. The re-parse is `vault_store.rederive`, one batch per
-store-thread tick. The corpus cache is on, as in the service. Embeddings, media extraction and the
-file watcher are off, so the figures cover the parse and derivation only.
+`writer_lease.invoke_command` as the owner. The re-parse is the corpus build's heading reuse
+(`semantic_contract._HeadingReuse`), which parses again only the pages whose stored headings spell a
+changed form; the registry command prepares it before the commit
+(`writer_lease._prepare_heading_registry`). The drill also counts the store pass that derives every
+stored page (`vault_store.derive.rederive_pages`); a kind or label save starts none. The corpus cache is
+on, as in the service. Embeddings, media extraction and the file watcher are off, so the figures cover
+the parse and derivation only.
 
 ## Run it
 

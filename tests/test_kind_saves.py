@@ -360,6 +360,8 @@ def test_a_plain_alias_is_not_previewed_as_taking_over_headings(vault: Path) -> 
     saved = _kinds_save(vault, with_alias, review=preview["review_token"])
 
     assert [(row["spelling"], row["headings"]) for row in preview["takeover"]] == [("background", 0)]
+    assert "no stored heading uses this spelling" in preview["outcome"]
+    assert "takes over existing" not in preview["outcome"]
     assert saved["saved"] is not None
     assert slr.load_registry(vault).resolve_heading("Backdrop").resolved is None
 
