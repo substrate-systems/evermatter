@@ -30,7 +30,7 @@ The system SHALL compare the speech of a recording with the transcripts in its v
 
 ### Requirement: A timed transcript of the whole recording supplies its text
 
-The system SHALL publish a linked transcript's text as the recording's text when its times fit the recording from start to end and no finished text exists. It SHALL then not transcribe the recording. In every other case the recording SHALL be transcribed. The recording's page SHALL state that its text came from subtitles.
+The system SHALL publish a matching transcript's text as the recording's text when its times fit the recording from start to end without a long gap, no finished text exists, and nothing asks for speaker labels. It SHALL then not transcribe the recording. In every other case the recording SHALL be transcribed. The recording's page SHALL state that its text came from subtitles.
 
 #### Scenario: Subtitles cover the whole recording
 
@@ -38,25 +38,40 @@ The system SHALL publish a linked transcript's text as the recording's text when
 - **THEN** the recording's page holds the subtitles' lines with their times
 - **AND** no speech recognition runs for the whole recording
 
-#### Scenario: The transcript has no times or covers a part
+#### Scenario: The transcript has no times or leaves a long gap
 
-- **WHEN** a recording matches a transcript without times or an excerpt
+- **WHEN** a recording matches a transcript without times or one with a long gap between its cues
 - **THEN** the recording links to it and is transcribed
+
+#### Scenario: Both files arrive together
+
+- **WHEN** a recording and its subtitles are filed at the same time, in either order
+- **THEN** the recording uses the subtitles' text
 
 ### Requirement: A person's choice about a recording stands
 
-The system SHALL NOT compare a recording when a person explicitly asks to transcribe it again. A person SHALL be able to remove or add a link by editing the recording's page.
+The system SHALL NOT compare a recording when a person asks to transcribe it again. A person SHALL be able to add or remove a link on the recording's page. A link that a person removed SHALL NOT return.
 
 #### Scenario: A person replaces supplied text
 
 - **WHEN** a person removes a recording's link and asks to transcribe it again
 - **THEN** the recording gets its own transcription and no link returns
 
+#### Scenario: The transcript is read again after its link was removed
+
+- **WHEN** a person removed a recording's link and the transcript's text is published again
+- **THEN** the recording has no link
+
 ### Requirement: Matching does not widen who can read a transcript
 
-The system SHALL use or link a transcript only when every reader of the recording may also read the transcript. It SHALL NOT change the sensitivity classes of either page.
+The system SHALL use or link a transcript only when the same disclosure rules apply to it and to the recording. It SHALL NOT change the sensitivity classes of either page. It SHALL NOT name a linked transcript to a reader who may not read it.
 
-#### Scenario: The transcript is more restricted
+#### Scenario: Other rules apply to the transcript
 
-- **WHEN** a recording matches a transcript that some of the recording's readers may not read
+- **WHEN** a recording matches a transcript to which other disclosure rules apply
 - **THEN** the recording is transcribed, and its page neither holds the transcript's text nor names it
+
+#### Scenario: The transcript is restricted later
+
+- **WHEN** a linked transcript becomes restricted for a reader of the recording
+- **THEN** that reader sees the recording without the link
