@@ -3832,12 +3832,13 @@ class _ReceiptUnavailable(OpError):
     """The receipt is missing or this request cannot disclose it."""
 
 
-def _receipt_unavailable(*, write: bool = False) -> _ReceiptUnavailable:
+def _receipt_unavailable(*, write: bool = False, lookup: bool = False) -> _ReceiptUnavailable:
+    # Only an exact lookup can race its own save's acceptance, so only it suggests a retry.
+    retry = "If the save was sent moments ago, retry shortly. Otherwise check" if lookup else "Check"
     return _ReceiptUnavailable(
         "QUEUED_WRITE_NOT_FOUND", "this queued save is unavailable",
-        "If the save was sent moments ago, retry shortly. Otherwise check the reference. Only "
-        "the login that sent a save can read it, and signing in again does not restore access. "
-        "The local owner can also check it.",
+        f"{retry} the reference. Only the login that sent a save can read it, and signing in again "
+        "does not restore access. The local owner can also check it.",
         details={"committed": None} if write else None,
     )
 
@@ -3858,7 +3859,7 @@ def authoritative_receipt_read_request(command: str, arguments: Mapping[str, Any
 
 def reference_unavailable(started_at: float | None) -> _ReceiptUnavailable:
     _pad_reference_refusal(started_at)
-    return _receipt_unavailable()
+    return _receipt_unavailable(lookup=True)
 
 
 def _unchecked_reference(delivery: ReceiptDelivery | None) -> _StatusUnavailable:
@@ -3882,7 +3883,7 @@ class _ScopedRetryUnavailable(OpError):
 
 
 class _StatusUnavailable(_ReceiptUnavailable):
-    """The service could not check the login or the store before reading any receipt row."""
+    """The service could not check the login or the store in time, so the outcome is unknown."""
 
 
 class _ReceiptCountsUnavailable(Exception):
@@ -3895,7 +3896,7 @@ def withhold_receipt_counts(result: Any) -> dict[str, Any]:
 
 
 def status_unavailable(*, write: bool = False, accepted: bool = True) -> _StatusUnavailable:
-    """The retryable refusal for a login or store that could not be checked before any row was read."""
+    """The retryable refusal for a login or store that could not be checked in time."""
     details: dict[str, Any] = {"status": "retryable"}
     if write:
         details["committed"] = None if accepted else False
@@ -4212,7 +4213,8 @@ def read(
         except FileNotFoundError:
             row = None
         except _ScopedRetryUnavailable:
-            # Foreign and missing references make the same reads, so this refusal reveals no row.
+            # Foreign and missing references differ here by at most two alias reads, so this
+            # retryable refusal reveals no row.
             raise _unchecked_reference(delivery if verified_at_transport else None) from None
         if row is None:
             raise reference_unavailable(started_at if signed else None)

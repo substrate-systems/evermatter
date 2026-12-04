@@ -4936,6 +4936,27 @@ async def test_a_receipt_ready_after_the_cutoff_still_reaches_its_sender(monkeyp
 
 
 @pytest.mark.anyio
+async def test_a_receipt_still_unready_at_the_late_deadline_answers_retry_not_missing(monkeypatch):
+    """Defect: a lookup that outlived the late allowance after its row read answered missing."""
+    caller = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("first", "2", "mcp"))
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.1)
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_LATE_SECONDS", 0.1)
+
+    async def stalled_after_reading_its_row():
+        write_intake_access.note_rows_read()
+        await asyncio.sleep(0.5)
+        return "current payload"
+
+    try:
+        with pytest.raises(write_intake_access.StatusUnavailable):
+            await write_intake_access.bounded_reference_response(caller, stalled_after_reading_its_row)
+    finally:
+        await asyncio.gather(*tuple(write_intake_access._REFERENCE_TASKS), return_exceptions=True)
+
+
+@pytest.mark.anyio
 async def test_a_refused_receipt_uses_the_same_capacity_until_its_response_deadline(monkeypatch):
     from exomem.governance import projection_timing
 
