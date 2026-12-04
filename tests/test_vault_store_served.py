@@ -1241,6 +1241,41 @@ def test_write_reply_and_replay_withhold_records_advice_after_revocation(stored,
         assert f"not filed in {title}" not in reply["user_summary"]
 
 
+def test_scoped_save_withholds_advice_built_from_stale_claim_values(stored, tmp_path, monkeypatch):
+    from granted_writer import grant_writer
+
+    from exomem import due_state
+    from exomem.vocabulary import instances
+
+    worker_writes(monkeypatch)
+    principal = grant_writer(
+        stored, tmp_path, monkeypatch, writable_paths=["Notes/**"],
+        capture_paths=["Knowledge Base/Notes"], config_dir=tmp_path.parent,
+    )("external")
+    monkeypatch.setattr(instances, "configuration", lambda _root: None)
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "remember")
+    with store_thread(stored):
+        work = claimed_work(stored)
+        call(stored, "record_memory", action="append", collection=work,
+             item={"title": "Earlier sample"}, why="record the sample")
+        lookup = call(stored, "record_memory", action="query", collection=work)
+        (row,) = lookup["rows"]
+        with monkeypatch.context() as interrupted:
+            interrupted.setattr(due_state, "apply_record_write_delta", lambda *_args, **_kw: None)
+            update = call(stored, "record_memory", action="update", collection=work,
+                          item_id=row["id"], changes={"title": "Corrected sample"}, why="correct the sample")
+        assert update["outcome"] == "committed"
+        assert [row["values"]["title"] for row in due_state.load(stored)["claims"][work]["items"]] == ["Earlier sample"]
+        with request_scope(principal):
+            result = writer_lease.invoke_command(
+                command, stored, **{**QUOKKA, "content": QUOKKA["content"].replace("[[Alpha]]", "[[Beta]]")},
+                idempotency_key="census-after-correction", idempotency_principal_scope="external",
+            )
+
+    assert result["path"]
+    assert "records_routing" not in result
+
+
 def test_a_worker_evidence_save_routes_after_the_commit_in_the_writers_snapshot(
     stored, monkeypatch
 ):

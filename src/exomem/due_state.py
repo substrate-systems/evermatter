@@ -1742,27 +1742,37 @@ def _current_routing_items(writer, manifest, projected) -> list[dict[str, Any]]:
     from .collection_store import governance, typed_storage
     from .collection_store.reader import shared_row_source
     from .governance import raw_protection
-    from .query_engine.runtime import PROFILES
+    from .governance.egress import LEVEL_FULL
+    from .query_engine.runtime import PROFILES, Deadline
 
     cid = manifest.collection_id
-    keys = list(dict.fromkeys(str(row["key"]) for row in projected if row.get("key")))
-    if len(keys) > PROFILES["records"]["max_row_visits"]:
-        raise request_budget.ReadBudgetExhausted()
     operation = writer._operation
     shared = shared_row_source(manifest)
-    items = []
-    for offset in range(0, len(keys), 128):
-        request_budget.checkpoint()
-        admitted = {}
-        for subject in governance.iter_subjects(
-            writer.connection, cid, operation.logical_vault_id, item_keys=keys[offset:offset + 128],
-        ):
-            path = shared or subject.basis.subject.path
-            if raw_protection.permits(writer.root, path, operation.who) and operation.decision(subject).level >= 6:
-                admitted[subject.basis.identity.rsplit("/", 1)[-1]] = path
-        for key, values in typed_storage.keyed_values(writer.connection, cid, admitted):
-            items.append({"path": admitted[key], "key": key, "values": _claim_values(manifest, values)})
-    return items
+    limits = PROFILES["records"]
+    visits = Deadline(limits["timeout_ms"]), limits["max_row_visits"]
+    sources = {(str(row["key"]), row["path"]) for row in projected if row.get("key")}
+    if shared is None:
+        released = operation.released_item_views(manifest, sources, record_visits=visits)
+        if released is None:
+            raise request_budget.ReadBudgetExhausted()
+        admitted = dict(released)
+    else:
+        if not raw_protection.permits(writer.root, shared, operation.who):
+            return []
+        admitted = {
+            subject.basis.identity.rsplit("/", 1)[-1]: shared
+            for subject in governance.iter_subjects(
+                writer.connection, cid, operation.logical_vault_id,
+                item_keys={key for key, _path in sources}, record_visits=visits,
+            )
+            if operation.decision(subject).level >= LEVEL_FULL
+        }
+    visits[0].charge_record_visits(len(admitted), visits[1])
+    request_budget.checkpoint()
+    return [
+        {"path": admitted[key], "key": key, "values": _claim_values(manifest, values)}
+        for key, values in typed_storage.keyed_values(writer.connection, cid, admitted)
+    ]
 
 
 def _routing_collection_point(row: Mapping[str, Any]) -> tuple[Any, ...]:
