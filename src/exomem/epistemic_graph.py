@@ -18639,12 +18639,12 @@ class GraphView:
         end_types: frozenset[str] = frozenset(),
         beyond: frozenset[str] = frozenset(),
     ) -> tuple[list[dict[str, Any]], bool]:
-        """Rows touching `frontier`, in edge-key order, whose other end the reader may see.
+        """Rows touching `frontier`, in edge-key order, with an admitted author and other end.
 
         Takes at most `row_limit` rows, counting only rows whose far page has one of `end_types`
         when it names any. A frontier with no more rows than that gives all of them.
-        Otherwise the rows come in batches and each batch's other ends are decided as one set before
-        its rows count, so the read stops after `row_limit` visible rows and costs what they cost,
+        Otherwise each batch's other ends and authors are decided as one set before its rows count,
+        so the read stops after `row_limit` visible rows and costs what they cost,
         not the frontier's degree. A link to a placeholder is no page, and a reader
         that drops placeholders does not count it.
         """
@@ -18694,10 +18694,12 @@ class GraphView:
                     f"SELECT node_key, path FROM graph_nodes WHERE node_key IN ({marks})", keys
                 ))
                 self._node_paths.update({key: found.get(key) for key in keys})
-            self.parents.admit(
-                path for key in ends if (path := self._node_paths[key]) is not None
-            )
+            authors = {str(row["source_path"]) for row in batch}
+            paths = {path for key in ends if (path := self._node_paths[key]) is not None}
+            self.parents.admit(paths | authors)
             for row in batch:
+                if not self.parents.allowed(str(row["source_path"])):
+                    continue
                 other = row["dst_key"] if row["src_key"] in frontier else row["src_key"]
                 if other not in frontier:
                     path = self._node_paths[other]
