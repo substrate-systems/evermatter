@@ -942,7 +942,8 @@ def test_a_watcher_save_burst_with_restored_stat_applies_before_the_full_pass(se
 
 @pytest.mark.parametrize("include_agent_history", [False, True])
 def test_pending_view_publication_serves_the_query_before_the_next_view(served, monkeypatch, include_agent_history):
-    """The next item publication yields to the queued query."""
+    """A query during a pending item publication answers: beside the store thread, or on the queue,
+    where the next item publication yields to it."""
     from concurrent.futures import ThreadPoolExecutor
 
     from exomem.collection_store import runtime
@@ -985,10 +986,14 @@ def test_pending_view_publication_serves_the_query_before_the_next_view(served, 
             assert first_render.wait(10), "pending item publication did not start"
             reader = worker.submit(owner, root, "record_memory", action="query", collection=CID,
                                    include_agent_history=include_agent_history)
-            # Item collections keep the ordinary store route for both query shapes.
-            until(lambda: server._requests, seconds=5)
-            continue_first.set()
+            if include_agent_history:
+                # A query with agent history keeps the ordinary store route: it waits for the tick.
+                until(lambda: server._requests, seconds=5)
+                continue_first.set()
+            # Without it, an item collection is read beside the store thread while the publication
+            # still holds that thread, so it answers before the tick is released.
             assert sorted(row["title"] for row in reader.result(timeout=5)["rows"]) == ["First", "Second"]
+            continue_first.set()
             assert store_rows(root, "SELECT COUNT(*) FROM projection_state WHERE kind='item' AND state='pending'")[0][0] > 0
         finally:
             continue_first.set()
