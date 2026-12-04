@@ -16,4 +16,4 @@
 - [x] 3.1 Unit tests for the scenarios of the spec delta and for a row from before the migration.
 - [x] 3.2 Measure the `working_set.served_context` span before and after on a generated catalogue at the shipped bounds.
 - [x] 3.3 Measure the report and its resolution query count on 2000 rows over a production-sized generated vault, before and after.
-- [ ] 3.4 Release, then confirm on the installed release that a read of a catalogue skill shows in the catalogue section.
+- [x] 3.4 Release, then confirm on the installed release that a read of a catalogue skill shows in the catalogue section. Done on the installed v0.218.0 release: a served catalogue offered a skill, the read of that skill was logged, and the report's catalogue section counted the skill as offered and opened, each observed once.
