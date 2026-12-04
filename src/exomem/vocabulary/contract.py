@@ -373,14 +373,28 @@ def selected_admission_refusal(vault_root: Path, spec: RegistrySpec) -> dict[str
 def raw_registry_refusal(
     vault_root: Path, spec: RegistrySpec, *, principal: RequestPrincipal | None = None,
 ) -> dict[str, Any] | None:
-    """Keep whole-table state and raw mutations behind authority independent of the stored rows."""
+    """Keep whole-table state and raw mutations behind authority independent of the stored rows.
+
+    The answer never depends on the path that asks, so a read request computes it once per caller
+    and table under its policy snapshot: an egress walk asks it for every tie-table file it touches.
+    """
     if not spec.cross_registry:
         return None
-    from ..governance import egress, lifecycle, policy, raw_protection
+    from ..governance import policy
     from ..governance.principal import effective_principal
-    from . import registry_specs
 
     who = effective_principal() if principal is None else principal
+    answer = policy.request_snapshot_memo(
+        ("raw_registry_refusal", str(vault_root), spec.name, spec.instance_id, spec.binding_revision, who),
+        lambda: _raw_registry_refusal(vault_root, spec, who),
+    )
+    return None if answer is None else dict(answer)
+
+
+def _raw_registry_refusal(vault_root: Path, spec: RegistrySpec, who: RequestPrincipal) -> dict[str, Any] | None:
+    from ..governance import egress, lifecycle, policy, raw_protection
+    from . import registry_specs
+
     refused = {"subject": spec.name, "available": False, "reason": "audience_restricted"}
     if not raw_protection.is_owner(who) or not egress.unrestricted_content_access(vault_root, who):
         return refused

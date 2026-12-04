@@ -340,9 +340,14 @@ def _require_write(root: Path, rel: str, written: bytes | None) -> None:
     person and the store already hold, and a tier refusal would leave the item with no resolution.
     """
     from ..governance import connector_boundary
+    from ..vocabulary import contract, instances
 
+    # Cross-registry storage takes its writes from the registry door; a caller whom that door's raw authority
+    # admits resolves the held copy too, since the choice only keeps bytes the person or the store already hold.
+    spec = instances.cross_registry_storage(root, rel)
+    authoring = spec is not None and contract.raw_registry_refusal(root, spec) is None
     try:
-        connector_boundary.require_write(root, rel, content=written)
+        connector_boundary.require_write(root, rel, content=written, registry_authoring=authoring)
     except ValueError as refused:
         if str(refused).partition(":")[0] != WRITE_REFUSED:
             raise

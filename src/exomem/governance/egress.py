@@ -2258,7 +2258,14 @@ def _container_parents_permit(vault_root: Path, path: str, who: RequestPrincipal
     )
 
 
-def _registry_bytes_permitted(vault_root: Path, path: str, who: RequestPrincipal) -> bool:
+def _registry_bytes_permitted(
+    vault_root: Path, path: str, who: RequestPrincipal, *, verdicts: dict[tuple[str, str], bool] | None = None,
+) -> bool:
+    """Whether `who` may read a cross-registry table's raw bytes at `path`.
+
+    The answer depends on the table, never on which of its files asks, so a walk passes `verdicts`
+    to decide each table once: a walk can touch an overlay and every kept history version.
+    """
     if not path.casefold().endswith(".yaml"):
         return True
     from ..vocabulary import instances
@@ -2268,7 +2275,13 @@ def _registry_bytes_permitted(vault_root: Path, path: str, who: RequestPrincipal
         return True
     from ..vocabulary.contract import raw_registry_refusal
 
-    return raw_registry_refusal(Path(vault_root), spec, principal=who) is None
+    key = (spec.name, spec.instance_id)
+    if verdicts is not None and key in verdicts:
+        return verdicts[key]
+    verdict = raw_registry_refusal(Path(vault_root), spec, principal=who) is None
+    if verdicts is not None:
+        verdicts[key] = verdict
+    return verdict
 
 
 def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
@@ -2313,6 +2326,7 @@ def content_permits_filter(
     boundary = connector_boundary.permits_filter(vault_root, who)
     scope = state_paths.request_memo_scope()
     containers: dict[str, bool] = {}
+    registry_verdicts: dict[tuple[str, str], bool] = {}
 
     def containers_permit(path: str) -> bool:
         if read_page is not None:
@@ -2327,7 +2341,8 @@ def content_permits_filter(
                 containers[path] = True
         return verdict
 
-    return lambda path: (_registry_bytes_permitted(vault_root, path, who) and containers_permit(path)
+    return lambda path: (_registry_bytes_permitted(vault_root, path, who, verdicts=registry_verdicts)
+                         and containers_permit(path)
                          and boundary(path) and raw_protection.permits(vault_root, path, who))
 
 
