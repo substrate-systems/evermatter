@@ -1344,8 +1344,8 @@ def read_served(vault_root, work, *, queue=False):
     beside the store thread (``StoreServer.read_beside``), so keep it short. By default it never queues
     on the store thread: where no admitted writer is open, as while the store opens or after it released
     its lease when idle, it is refused as busy (`COLLECTION_STORE_BUSY`). A pass that must answer on an
-    idle service passes ``queue``, which runs ``work`` as a short slice on the store thread instead
-    (``read_slice``). A call that a request already binds, a vault whose store owns nothing, a process
+    idle service passes ``queue``, which sends one short admission unit through the store thread
+    and then reads beside it (``read_slice``). A call that a request already binds, a vault whose store owns nothing, a process
     that serves no store for it and a rolled-back store run ``work`` as it is.
     """
     from . import capability
@@ -1363,7 +1363,7 @@ def read_slice(vault_root, work):
 
     The caller reads one collection per slice, copies what it needs and works on it after the read: a
     read beside counts as a store borrower for as long as it lasts. Where no writer is open, the slice
-    queues on the store thread, and that queue's own wait is the retry budget. A store that still cannot
+    queues one admission unit on the store thread, and that queue's own wait is the retry budget. A store that still cannot
     serve it raises ``CollectionError(STORE_UNAVAILABLE)``, which the pass's callers already report as a
     collection they could not read, never as an empty one.
     """
