@@ -17,6 +17,7 @@ import json
 import os
 import secrets
 import sqlite3
+import stat
 import time
 import uuid
 from contextlib import ExitStack, closing, contextmanager, nullcontext
@@ -57,6 +58,15 @@ def replica_signature(root):
         return _signature(os.stat(replica.replica_path(root)))
     except FileNotFoundError:
         return None
+
+
+def replica_watch_signature(root):
+    """Observe the canonical leaf's ordinary watch signature and no-follow topology."""
+    try:
+        found = replica.replica_path(root).lstat()
+    except FileNotFoundError:
+        return None
+    return _signature(found), stat.S_ISREG(found.st_mode), found.st_nlink
 
 
 @dataclass(frozen=True, slots=True)

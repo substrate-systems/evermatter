@@ -36,7 +36,7 @@ from pathlib import Path
 from sqlite3 import Connection
 from typing import TYPE_CHECKING, Protocol, TypeVar
 
-from .. import held_fs, mutation_lock, vault
+from .. import held_fs, mutation_lock, reserved_paths, vault
 from ..collection_store import preview, runtime
 from . import mode, ownership, read, relationship_files, write
 
@@ -375,6 +375,14 @@ class Projector:
         )
 
     def _loop(self) -> None:
+        while self._drain_until is None and not self._stopping():
+            wait = reserved_paths.identity_projection_wait(self._root)
+            if not wait:
+                break
+            self._wake.wait(min(wait, self._poll_seconds))
+            self._wake.clear()
+        if self._stopping():
+            return
         self.sweep_at_start()
         while not self._stopping():
             report = None
@@ -637,7 +645,21 @@ class Projector:
         manifest = facts.manifest
         relation_files = self._relation_files
         if disk is not None and disk.sha256 == artifact.sha256:
-            _flush_through_root(filesystem, _split(rel)[0])
+            if relation_files is None:
+                def adopt(check, remember):
+                    folder, leaf = _split(rel)
+                    with _parent(filesystem, folder).require() as parent:
+                        with filesystem.file(parent, leaf, access="identity").require() as file:
+                            if file.identity != disk.identity:
+                                raise Deferred("the relation file changed before its identity was recorded")
+                            check()
+                            remember(file.identity)
+                    _flush_through_root(filesystem, folder)
+                    return disk
+
+                self._change_relation_identity(filesystem, rel, None, adopt, changing=False)
+            else:
+                _flush_through_root(filesystem, _split(rel)[0])
             return rel, disk
         if manifest is not None and disk is None:
             if relation_files is not None:
@@ -659,10 +681,51 @@ class Projector:
                 lambda check: relation_files.publish(filesystem, rel, artifact, disk, check),
             )
         else:
-            installed = self._with_authority(
-                lambda check: _publish(filesystem, rel, artifact.data, disk, check, sha256=artifact.sha256),
+            installed = self._change_relation_identity(
+                filesystem, rel, disk,
+                lambda check, remember: _publish(
+                    filesystem, rel, artifact.data, disk, check,
+                    sha256=artifact.sha256, after_install=remember,
+                ),
             )
+            assert installed is not None
         return rel, installed
+
+    def _change_relation_identity(
+        self, filesystem: held_fs.HeldFilesystem, rel: str, previous: OnDisk | None,
+        effect: Callable[[Callable[[], None], Callable[[held_fs.StableIdentity], None]], OnDisk | None],
+        *, changing: bool = True,
+    ) -> OnDisk | None:
+        """Publish the reserved identity that results from the writer's held file operation."""
+        descriptor = reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID
+
+        def remember(identity: held_fs.StableIdentity | None) -> None:
+            reserved_paths._publish_owner_identity_delta(
+                self._root, descriptor,
+                put={} if identity is None else {rel: identity},
+                remove={} if previous is None else {rel: previous.identity},
+            )
+
+        def unchanged() -> bool:
+            folder, leaf = _split(rel)
+            with _parent(filesystem, folder).require() as parent:
+                return reserved_paths._name_holds(
+                    filesystem, parent, leaf, None if previous is None else previous.identity,
+                )
+
+        def guarded(check: Callable[[], None]) -> OnDisk | None:
+            with (
+                reserved_paths._subsystem_authority_scope("vault_store.relationships"),
+                reserved_paths._owner_name_change(
+                    self._root, descriptor, unchanged, identity_may_change=changing, deadline=time.monotonic(),
+                ),
+            ):
+                installed = effect(check, remember)
+                if installed is None:
+                    remember(None)
+                return installed
+
+        return self._with_authority(guarded)
 
     def _project_delete(
         self, filesystem: held_fs.HeldFilesystem, facts: Facts, report: PassReport
@@ -708,8 +771,13 @@ class Projector:
         if verdict is Removal.UNLINK:
             assert disk is not None
             relation_files = self._relation_files
-            if relation_files is not None and ownership.relation_source(facts.path) is not None:
-                self._with_authority(lambda check: relation_files.remove(filesystem, facts.path, disk, check))
+            if ownership.relation_source(facts.path) is not None:
+                if relation_files is not None:
+                    self._with_authority(lambda check: relation_files.remove(filesystem, facts.path, disk, check))
+                else:
+                    self._change_relation_identity(filesystem, facts.path, disk, lambda check, _remember: _unlink(
+                        filesystem, facts.path, disk, check,
+                    ))
             else:
                 self._with_authority(lambda check: _unlink(filesystem, facts.path, disk, check))
             report.removed += 1
@@ -1508,6 +1576,7 @@ def _publish(
     allocation_root: Path | None = None,
     sha256: str | None = None,
     rename_new: bool = False,
+    after_install: Callable[[held_fs.StableIdentity], None] | None = None,
 ) -> OnDisk:
     """Write ``body`` to a new file, or replace ``existing`` only while it is still that exact file.
 
@@ -1556,6 +1625,8 @@ def _publish(
             return result
 
         _retrying(publish)
+        if after_install is not None:
+            after_install(published[-1])
         _flush(filesystem, parent)
         _flush_above(filesystem, created)
         if sha256 is None:
