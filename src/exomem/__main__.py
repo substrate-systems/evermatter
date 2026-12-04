@@ -3837,7 +3837,8 @@ def _package_skills_main(argv: list[str]) -> int:
         help="Vault root whose real project-keys.yaml to overlay into the core skill. "
         "This is an explicit personalized build; omit for a generic, shareable archive. "
         "Personalized output defaults inside the supplied vault and cannot target public "
-        "repository or release paths.",
+        "repository or release paths. A vault that keeps its pages in the store needs --out, "
+        "because the default folder holds pages that the store owns.",
     )
     parser.add_argument(
         "--plugin-root",

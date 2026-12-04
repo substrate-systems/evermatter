@@ -25,7 +25,7 @@ from pathlib import Path
 
 from . import client_config, install_info, workflow_skills
 from .install_hook import CLAUDE_CONTINUATION_CLIENT_ARG
-from .kbdir import managed_root
+from .kbdir import managed_join, managed_root
 
 _SKILL_SRC = Path(__file__).parent / "_scaffold" / "_Schema"
 _HOOKS_SRC = Path(__file__).parent / "_hooks"
@@ -155,6 +155,25 @@ def ensure_personalized_output(path: Path, *, vault: Path) -> Path:
     return target
 
 
+def refuse_store_owned_output(out_dir: Path, *, vault: Path) -> None:
+    """Refuse an archive folder that a store-mode vault owns as pages, naming the flag that moves it.
+
+    An archive written there is a file with no page row, which the store's importer takes for an outside edit
+    of a page. The store's own ownership rule decides, so a folder that it does not own as pages passes.
+    """
+    from .vault_store import mode, ownership
+
+    root = Path(vault).expanduser().resolve()
+    if not mode.store_mode_active(root) or not out_dir.is_relative_to(root):
+        return
+    first = (out_dir / f"{workflow_skills.CORE_SKILL_NAME}.zip").relative_to(root).as_posix()
+    if ownership.classify(first) is ownership.Ownership.PAGE:
+        raise ValueError(
+            f"this vault keeps its pages in the collection store, which owns {out_dir.relative_to(root).as_posix()}; "
+            "pass --out with a folder inside the vault that holds no pages, such as one outside the Knowledge Base"
+        )
+
+
 def _core_payload(vault: Path | None, release: str | None = None) -> dict[str, str]:
     """Files for the core skill archive, keyed by archive-relative path."""
     workflow_skills.validate_contract_projection(
@@ -172,13 +191,17 @@ def _core_payload(vault: Path | None, release: str | None = None) -> dict[str, s
                 ref.read_text(encoding="utf-8"), release
             )
 
+    from .vault import served_page_bytes
+
     for name in _CORE_FILES:
         # Overlay the real registry when a vault is given, so a personal upload
         # advertises real project scopes; otherwise ship the generic starter.
-        override = (managed_root(vault) / "_Schema" / name) if vault else None
-        source = override if (override and override.is_file()) else (_SKILL_SRC / name)
-        if source.is_file():
-            payload[name] = source.read_text(encoding="utf-8")
+        # The registry is a page: the vault serves its bytes from the store or the file.
+        registry = served_page_bytes(vault, managed_join(f"_Schema/{name}")) if vault else None
+        if registry is not None:
+            payload[name] = registry.decode("utf-8")
+        elif (_SKILL_SRC / name).is_file():
+            payload[name] = (_SKILL_SRC / name).read_text(encoding="utf-8")
 
     if vault is not None:
         # Static provenance marker: it contains no vault path or project data,
@@ -426,7 +449,8 @@ def package_skills(out_dir: Path | None = None, *, vault: Path | None = None) ->
     Args:
         out_dir: Destination directory. Generic builds default to
             ``<cwd>/dist/skills``; personalized builds default to a private
-            directory inside the explicitly supplied vault.
+            directory inside the explicitly supplied vault. A store-mode vault
+            owns that directory's pages, so its build needs an explicit folder.
         vault: Vault root whose real ``project-keys.yaml`` should be overlaid into
             the core skill. Omit for the generic, shareable archive.
 
@@ -453,6 +477,7 @@ def package_skills(out_dir: Path | None = None, *, vault: Path | None = None) ->
         out_dir = Path(out_dir).expanduser()
     if vault is not None:
         out_dir = ensure_personalized_output(out_dir, vault=vault)
+        refuse_store_owned_output(out_dir, vault=vault)
 
     core = workflow_skills.CORE_SKILL_NAME
     builds: list[tuple[str, dict[str, str]]] = [(core, skill_payload(core, vault=vault))]
