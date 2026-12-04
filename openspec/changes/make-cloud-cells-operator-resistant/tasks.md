@@ -73,13 +73,15 @@ These tasks stay open until their named live evidence exists.
 
 ## 5. Tenant lock
 
-- [ ] 5.1 Qualify the selected node-local unlock agent, with an inner LUKS2 layer and recovery code first. Use the pinned CSI release in D3. Run the capacity and latency checks in D3 and record them. On disposable K3s, hold the old mount while restarting a container or replacing its pod. Interrupt the agent and controller and include an already-running content job. Show a canary reads before the crash and after fresh unlock, and no content reader can read it between those points. Keep the cell pod restricted. Record the WebAuthn PRF support matrix with dates and sources. Qualify real-device passkey use before rollout.
+- [ ] 5.1 Qualify the selected node-local unlock agent, with an inner LUKS2 layer and recovery code first, and its NRI publication plugin. Pin NRI and the disabled checkpoint API in the node role. Run every case in D3's "Proof before product code" list and record each first-read result. Use the pinned CSI release in D3. Run the capacity and latency checks in D3 and record them. On disposable K3s, hold the old mount while restarting a container or replacing its pod. Interrupt the agent and controller and include an already-running content job. Show a canary reads before the crash and after fresh unlock, and no content reader can read it between those points. Keep the cell pod restricted. Record the WebAuthn PRF support matrix with dates and sources. Qualify real-device passkey use before rollout.
 - [ ] 5.2 Implement the cellctl, gateway and runtime halves:
   - storage of the tenant's wraps;
-  - the chosen key channel;
+  - the chosen key channel: the production unlock agent and its NRI publication plugin;
   - unlock and handover bound to cell, operation, one-use attempt and expiry;
   - conversion with new keys and `lock_complete_at`;
   - the gateway's `CELL_LOCKED` answer from recorded state, and `locked` job status;
+  - the `locking` state until the inner mapping closes;
+  - cellctl's scheduling gate on reader Pods, the per-purpose job grants, and the runtime's check for the inner-layer marker before it opens a store;
   - restore and relocation waiting for unlock;
   - return to standard mode.
 

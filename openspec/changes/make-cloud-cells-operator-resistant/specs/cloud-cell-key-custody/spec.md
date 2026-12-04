@@ -127,7 +127,7 @@ A tenant SHALL be able to opt in to a tenant-locked mode, in which the tenant's 
 - **Completion.** Status SHALL show `lock_complete_at` for prior platform-readable data using the observed retention and retirement of every store, including retained rollback volumes. Missing evidence SHALL leave the date unknown. Status SHALL report the old copies expired only after the date and verified absence. Owner exports retain their separate disclosure and expiry.
 - **Unlock and handover.** A fresh owner session SHALL authorise an unlock or custody change. Each transfer SHALL bind the cell, operation, one-use attempt, expiry, current placement and authenticated recipient instance. A handover that expires or loses its agent SHALL leave the cell locked.
 - **Planned restarts.** An upgrade, rollout or stopping hold SHALL give a bounded in-memory grant to one exact consumer sequence, including any backup, verified restore and prior runtime needed by that hold.
-- **Unplanned stops.** After a crash, eviction or node failure, the cell SHALL be locked until the tenant unlocks it.
+- **Unplanned stops.** After a crash, eviction, node failure or a restart of the node's unlock agent (including its upgrade), the cell SHALL be locked until the tenant unlocks it. Until its inner mapping is closed, the cell SHALL report `locking`: the gateway answers `CELL_LOCKED`, the unlock route answers busy with a retry hint, and the owner status shows that locking is in progress.
 - **While locked.** The gateway SHALL answer requests from the recorded cell state with a coded `CELL_LOCKED` state that names the unlock route. `CELL_LOCKED` SHALL be distinct from any retryable waking state. Backups, indexing and media jobs SHALL NOT run, and SHALL report `locked`, not `failed`. Content-free health, resource and lifecycle status SHALL remain available to the operator. A restore or relocation SHALL wait for the tenant's unlock.
 - **Sleep.** A tenant-locked cell SHALL NOT sleep.
 - **Leaving the lock.** While the cell is unlocked, the tenant MAY return to standard mode.
@@ -149,6 +149,12 @@ A tenant SHALL be able to opt in to a tenant-locked mode, in which the tenant's 
 - **WHEN** a tenant-locked cell's pod crashes
 - **THEN** the gateway answers its next requests with `CELL_LOCKED` and the unlock route, its backup reports `locked`, and its pod health and resource use stay visible to the operator's routine identity
 - **AND** a replacement process and a previously scheduled content job cannot read content until a fresh authorised unlock
+
+#### Scenario: Consumer that will not stop
+
+- **WHEN** a tenant-locked cell's runtime ends unplanned and one of its consumers does not stop
+- **THEN** the cell reports `locking`, the gateway answers `CELL_LOCKED`, the unlock route answers busy with a retry hint, and the operator is alerted
+- **AND** the cell reports `locked` only after its inner mapping is closed
 
 #### Scenario: Upgrade while tenant-locked
 
