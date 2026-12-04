@@ -1822,17 +1822,33 @@ the promotion record names the cause. At an equal generation the worker carries
 the standby's inventory and records `carried-until-proved`. The carried
 inventory serves reads and writes until the promoted worker's background proof
 replaces it, so the first write after promotion does not wait for a whole-vault
-walk. A previous release can change a private name without advancing the
-generation, so an equal generation alone does not prove the inventory. Until
-the proof installs, an alias check can miss such a name. A process's own
-generation advance keeps its installed inventory current when the token still
-matched it, because live publication already registers its own name changes.
-An advance by another process stays a mismatch. Discarding staging with nothing
-staged changes no name, so it does not advance the generation. The standby's
-own warm-time reads before promotion remain a known residual.
+walk. Only a change to a KB name advances the generation. A write to a store
+under the external state root, such as claims or the reference index, changes
+no KB name and leaves the generation alone, so the outgoing worker's last saves
+keep the standby's inventory. Discarding staging with nothing staged changes no
+name either. Every advance moves the shared token, a process's own included, so
+an equal generation means that no process advanced it after the walk. A
+previous release can change a private name without advancing the generation,
+so an equal generation alone does not prove the inventory. Until the proof
+installs, an alias check can miss such a name. The miss lets a read, write or
+move through a hardlink reach a private file that a previous release created
+after the standby's walk. The name rules refuse case and trailing-dot spellings
+without the inventory, so only a hardlink gets through. Only a program with
+filesystem access to the vault can create that hardlink; a tool caller cannot.
+The miss lasts until the proof walk installs, under the bound below. The
+standby's own warm-time reads before promotion remain a known residual.
 
 After promotion, the serving worker gives one background task ownership of the
-rebuild and its retries. Both optimistic samples take the gate and every owner
+rebuild and its retries. While the promotion owes its proof, the task retries
+every failure. It waits 1 second after the first failure and doubles the wait
+up to 30 seconds. Only shutdown stops it, and no reader starts a second walk
+while it runs. The readiness payload names the
+owed proof in `cutover.identity_proof`: `carried-unproved` while the carried
+inventory serves, `rebuilding` after promotion discarded it, each with the
+walk's last failure. `doctor --probe` warns while the proof is owed and fails
+once the walk has failed. A walk that keeps failing keeps the pause below, and
+in the `rebuilding` state keeps saves warming, until the owner fixes its cause.
+Both optimistic samples take the gate and every owner
 domain. The final sample also bounds publication. The task walks outside those
 locks and retains its progress when it yields to foreground work. A changed
 generation invalidates the walk. An enumeration failure at an unchanged
@@ -1854,7 +1870,8 @@ bulk publication of collection views, and replica staging before the coalesced
 publishers start. End the pause when the worker installs a verified inventory
 whose initial sample followed the pause. A carried inventory does not end it.
 A standby build from before promotion, a timed-out attempt, or a failed attempt
-leaves the pause in place. Existing queues retain the deferred projection work.
+leaves the pause in place, and the background owner retries until a proof
+installs. Existing queues retain the deferred projection work.
 
 Collection edit-back processes watcher hints and runs the census during the
 pause. It holds a foreign view and fences collection writes through the existing
@@ -1898,22 +1915,27 @@ from a private copy of the held stage, outside the writer boundary. It removes
 the stage only when all three match, no SQLite companion exists, and the name
 still holds the same unchanged file. It then removes the empty workspace. Keep
 any other workspace, including an older SQLite journal, a substituted leaf, or a
-stage that does not open, for inspection: it can hold the owner's bytes. The
-staging intent still retires, so the next copy uses a new workspace. The local
-service log names a kept workspace for the owner. Until the ready phase records
+stage that does not open, for inspection. A copy cut short by a hard death is
+such a stage: it holds no committed metadata, and only its inode could tie it to
+the dead process. A new process never removes a stage by identity alone,
+because the filesystem reuses an inode after a deletion, and a removal by a
+reused inode destroys a file that another program put at that name. The
+staging intent still retires, so the next copy uses a new workspace. Each kept
+workspace costs at most one copy of the store on disk. The local service log
+names it, and the owner deletes it by hand. Until the ready phase records
 the stage's digest, the copy retires its own stage when it ends, while it still
-holds the exact allocation and can take the name-change gate. It retires the
-stage only after the coordinator confirms that its lease still holds, so a
-stage never outlives the lease that allocated it. When the gate is busy, the
-process keeps that allocation open, and its next staging recovery retires the
-stage under the gate. When the lease is lost, the stage stays for the next
-owner's staging recovery. A new process never removes a stage by
-identity alone. Adopt-local applies the same content proof to an interrupted
+holds the exact allocation and can take the name-change gate. When the gate is
+busy, the process keeps that allocation open, and its next staging recovery
+retires the stage under the gate. Every removal first asks the coordinator
+whether the lease still holds, so no removal lands after the lease is lost.
+When the lease is lost, the stage stays for the next owner's staging recovery.
+Adopt-local applies the same content proof to an interrupted
 stage and retains any other workspace content. The ready phase keeps its
 existing content-based v2 recovery.
 The orderly drain retains
 its existing exclusion. An external sidecar keeps its domain lock and held
-placement checks. It leaves the KB generation untouched. An identity-changing
+placement checks. Its identity scope never advances the KB generation, and its
+failed effect keeps the inventory. An identity-changing
 scope requires an advancing guard. An existing all-domain exclusive owner can
 advance the generation in place. A domain-only reader cannot.
 
@@ -1921,24 +1943,33 @@ A managed request checks for a cold catalogue before taking identity or
 mutation coordination. An alias-dependent request can wait within its budget
 when it holds neither boundary. A request holding either boundary gets a
 transient outcome and leaves the build to the background owner. Keep the
-separate Windows short-name verification. A managed write whose reply reads
-through the inventory waits for a cold inventory before it takes a boundary.
-The wait starts the background build that it waits for. A keyed write waits
+separate Windows short-name verification. Every managed write with a receipt
+vault root waits for a cold inventory before it takes a boundary, except a
+capture attempt control. Admission cannot tell which reply will read through
+the inventory, so it holds them all. The wait starts the background build that it waits for. A keyed write waits
 within its existing busy-boundary budget and the parked-worker cap. An unkeyed
 write and a collection store thread do not wait. When the inventory is still
 cold, the write gets a retryable `MUTATION_WARMING` refusal with
-`committed: false`, and write intake queues it. A resend of a committed save
-gets the same refusal with `committed: true`, so its client never saves it
-twice. A carried inventory counts as warm, so the gate does not hold the first
-write after a promotion. Reads do not wait at this gate.
+`committed: false`, and write intake queues it. A resend whose key holds an
+earlier attempt that committed gets the same refusal with `committed: true`,
+also when a step after that commit failed. A resend whose earlier attempt has
+not settled, or whose key holds another request, gets `committed: null`. Write
+intake queues only `committed: false`, so no client saves a write twice. A
+carried inventory counts as warm, so the gate does not hold the first write
+after a promotion. Reads do not wait at this gate. The gate checks only at
+admission. An owner whose name change fails, and who cannot show that the
+name still holds what it registered, drops the inventory. A write admitted
+before that drop can meet the cold inventory in its reply. That reply reports
+`MUTATION_ACKNOWLEDGEMENT_PENDING` with `committed: null`. A resend with the
+same key replays the stored outcome; an unkeyed write reconciles first.
 
 The gate prevents a write that changes the vault and then meets the cold
 inventory in its own reply. That reply cannot say whether the write landed,
 and a client that resends it can save it twice. When the gate fires wrongly,
 on a write whose reply would not need the inventory, the write waits up to its
 budget or lands later from the queue. The person who saves pays that delay, and
-only while the inventory is cold: at a cold start or after promotion rejects
-the carried inventory. Keep each alias and release check on its own path.
+only while the inventory is cold: at a cold start, after promotion rejects
+the carried inventory, or after a failed owner effect drops it. Keep each alias and release check on its own path.
 
 Use the store-mode drill's published load and latency targets in
 [Observability](../../../docs/observability.md). Store-backed calls that need no
