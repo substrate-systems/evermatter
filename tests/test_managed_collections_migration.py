@@ -963,5 +963,6 @@ def test_a_query_by_title_while_the_takeover_is_pending_answers_as_the_queue_doe
         with pytest.raises(OpError) as refused:
             call(root, "record_memory", action="query", collection="Work")
         assert serving.manager.status()["collection_store"]["status"] == "sync_pending"
-    # The store thread's title resolution sees no admitted collection with this title.
+    # Title resolution, now beside the writer that the takeover admitted for reads, sees no
+    # admitted collection with this title.
     assert refused.value.code == "INVALID_COLLECTION_PATH"

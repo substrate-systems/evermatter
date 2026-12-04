@@ -17,10 +17,13 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..kbdir import managed_join, managed_split
 from .registry import Snapshot
+
+if TYPE_CHECKING:
+    from ..request_budget import ReadCheckpoint
 
 #: Graph edge origins an author wrote, as opposed to structure the indexer adds.
 _AUTHORED_EDGE_ORIGINS = ("semantic_relation", "markdown_relation", "frontmatter")
@@ -47,11 +50,11 @@ def _unavailable(reason: str, source: str) -> Usage:
     return Usage(available=False, reason=reason, source=source)
 
 
-def restricted(vault_root: Path) -> str | None:
+def restricted(vault_root: Path, *, checkpoint: ReadCheckpoint | None = None) -> str | None:
     """`audience_restricted` when the caller may not see whole-vault counts."""
     from ..governance import egress
 
-    refusal = egress.owner_only_aggregate(vault_root)
+    refusal = egress.owner_only_aggregate(vault_root, checkpoint=checkpoint)
     return None if refusal is None else str(refusal.get("reason") or "audience_restricted")
 
 

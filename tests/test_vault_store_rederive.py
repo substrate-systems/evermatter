@@ -441,6 +441,56 @@ def test_a_kept_registry_version_is_no_overlay_change(stored, writer):  # noqa: 
     assert rederive.settle(stored, writer) == rederive.IDLE
 
 
+LANGUAGE = "Knowledge Base/_Schema/semantic-language-registry.yaml"
+SIGHTING = {"lantern_sighting": {"description": "A lantern seen from the pier"}}
+PROTOCOL_PAGE = "Knowledge Base/Notes/Drill.md"
+PROTOCOL_TEXT = b"---\ntitle: Drill\ntype: note\n---\n# Drill\n\n## Protocol\n\nRing the bell twice.\n"
+
+
+def commit_language(bound, categories, kinds):
+    """A save of the semantic-language overlay (JSON is YAML, so the loader reads it as written)."""
+    body = json.dumps({"schema_version": 1, "categories": categories, "kinds": kinds}).encode()
+    write.commit(
+        bound,
+        write.StoreChange(write.Origin.GOVERNED, "language", puts=(write.PagePut(LANGUAGE, body),)),
+    )
+
+
+def test_a_semantic_language_category_save_runs_the_pass(stored, writer, tmp_path):  # noqa: F811
+    """A store that treats every semantic-language save as heading data and skips the pass that a
+    category change needs."""
+    commit_language(writer, SIGHTING, {})
+    project(writer, stored)
+
+    assert mode.status(stored)["registry"] == rederive.REBUILDING
+    settle_to_the_end(stored, writer)
+    assert mode.status(stored)["registry"] == rederive.CURRENT
+    assert_cold_derivation(stored, tmp_path)
+
+
+def test_a_kind_save_starts_no_pass_and_keeps_the_rows_a_cold_derivation_gives(
+    stored, writer, tmp_path  # noqa: F811
+):
+    """A whole-vault pass for a save that changes no stored row, or rows that come to depend on
+    the vault's kinds while the save that changes them skips the pass."""
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.GOVERNED, "note", puts=(write.PagePut(PROTOCOL_PAGE, PROTOCOL_TEXT),)
+        ),
+    )
+    commit_language(writer, SIGHTING, {})
+    project(writer, stored)
+    settle_to_the_end(stored, writer)
+
+    commit_language(writer, SIGHTING, {"protocol": {"description": "A fixed procedure"}})
+    project(writer, stored)
+
+    assert mode.status(stored)["registry"] == rederive.CURRENT
+    assert rederive.settle(stored, writer) == rederive.IDLE
+    assert_cold_derivation(stored, tmp_path)
+
+
 def test_a_registry_overlay_that_a_binding_puts_in_the_review_folder_is_an_overlay_change(
     stored, writer  # noqa: F811
 ):

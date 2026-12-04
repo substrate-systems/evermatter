@@ -536,16 +536,24 @@ def _near_duplicates(
     return sorted(out, key=lambda row: (row["distance"], row["key"]))
 
 
-def _inherited(spec: RegistrySpec, snapshot: Snapshot, entry: Entry) -> dict[str, Any]:
+def _inherited(spec: RegistrySpec, snapshot: Snapshot, entry: Entry, candidate: Any) -> dict[str, Any]:
     """Attributes the entry takes from its parent because it does not set them."""
+    from ..relation_registry import RelationRegistry
+
     parent = snapshot.entries.get(entry.parent or "")
     if parent is None:
         return {}
-    return {
+    inherited = {
         name: registry._plain(value)
         for name, value in parent.attributes.items()
         if name in spec.attributes and name not in entry.attributes
     }
+    if isinstance(candidate, RelationRegistry):
+        inherited.pop("behaviours", None)
+        behaviours = candidate.inherited_behaviours(entry.parent)
+        if behaviours:
+            inherited["behaviours"] = sorted(behaviours)
+    return inherited
 
 
 #: Most pages a removal report lists for one still-used key.
@@ -670,7 +678,7 @@ def propose(vault_root: Path, spec: RegistrySpec, delta: object) -> dict[str, An
                 "exists": key in snapshot.entries,
                 "valid": key in candidate_entries,
                 "entry": entry.as_dict(),
-                "inherited": _inherited(spec, snapshot, entry),
+                "inherited": _inherited(spec, snapshot, entry, candidate),
             }
         )
     return {
@@ -867,8 +875,13 @@ def save(
     delta: object,
     expected_hash: str | None,
     why: str | None,
+    review: str | None = None,
 ) -> dict[str, Any]:
-    """Apply one hash-guarded delta with its reason, keeping history."""
+    """Apply one hash-guarded delta with its reason, keeping history.
+
+    An adapter that declares `takeover` has a save that adds heading spellings return a preview
+    first; the save commits only when `review` is that preview's `review_token`.
+    """
     if not isinstance(why, str) or not why.strip():
         raise RegistryError("WHY_REQUIRED: save requires why")
     if not isinstance(expected_hash, str) or not expected_hash:
@@ -900,6 +913,18 @@ def save(
             f"REGISTRY_TOO_LARGE: {spec.name} overlay would exceed "
             f"{registry.MAX_OVERLAY_BYTES} bytes"
         )
+    takeover = getattr(spec.adapter, "takeover", None)
+    taken = takeover(snapshot.typed, candidate) if takeover is not None else {}
+    if taken:
+        from .. import kind_takeover
+
+        preview = kind_takeover.preview_for_save(
+            root, spec=spec, operation="delta",
+            change=[delta, rendered], before=snapshot.typed, after=candidate,
+            taken=taken, review=review,
+        )
+        if preview is not None:
+            return preview
     after_entries = spec.adapter.entries(candidate)
     added = registry.added_keys(snapshot.entries, after_entries)
     history = registry.commit(
@@ -966,13 +991,14 @@ def restore(
     version: str | None,
     expected_hash: str | None,
     why: str | None,
+    review: str | None = None,
 ) -> dict[str, Any]:
     """Write a kept version's exact bytes back as a governed save of its own.
 
     Reverting is the point, so the in-place meaning rules do not apply; pages
     are never touched, and a page that used a removed key becomes debt.
     """
-    from .. import registry_history
+    from .. import kind_takeover, registry_history, semantic_language_registry
 
     if not version:
         raise RegistryError("INVALID_REGISTRY_ARGUMENT: restore requires version from history")
@@ -1002,9 +1028,26 @@ def restore(
         return {"subject": spec.name, "available": False, "reason": "audience_restricted"}
     restored = spec.adapter.parse(text, registry.content_hash(text))
     # Restore preserves legacy reader meaning, but never republishes invalid bytes.
-    blocking = registry.new_findings((), spec.adapter.findings(restored))
+    semantic_language = isinstance(restored, semantic_language_registry.SemanticLanguageRegistry)
+    findings = (
+        tuple(finding.as_dict() for finding in restored.findings)
+        if semantic_language else spec.adapter.findings(restored)
+    )
+    blocking = registry.new_findings((), findings)
+    if semantic_language:
+        blocking.extend(semantic_language_registry.new_reserved_heading_findings(snapshot.typed, restored))
     if blocking:
         return {"subject": spec.name, "valid": False, "findings": blocking, "saved": None}
+    if semantic_language:
+        taken = kind_takeover.added_spellings(snapshot.typed, restored)
+        if taken:
+            preview = kind_takeover.preview_for_save(
+                root, spec=spec, operation="restore",
+                change=[version, text], before=snapshot.typed, after=restored,
+                taken=taken, review=review,
+            )
+            if preview is not None:
+                return preview
     after_entries = spec.adapter.entries(restored)
     removed = sorted(set(snapshot.entries) - set(after_entries))
     # Taxonomy subjects share one overlay; an exact restore can remove keys on both axes.
