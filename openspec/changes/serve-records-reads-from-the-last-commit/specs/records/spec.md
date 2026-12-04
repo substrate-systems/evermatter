@@ -2,7 +2,7 @@
 
 ### Requirement: A Store Read Answers Beside The Store Thread
 
-A read-only invocation that the service routes to a vault's collection store, such as a Records, Planning or curation read, SHALL run on the request's own thread over one snapshot of the store's last commit, unless an interim exit queues it. It MUST NOT queue behind store-thread work or wait for derivation. Within its deadline it MAY wait for a writer while none is admitted, for its connection's save, or up to 1 s for a takeover's settlement. Routing SHALL use only the read classification.
+A read-only invocation routed to a vault's collection store, such as a Records, Planning or curation read, SHALL run on the request's own thread over one snapshot of the last commit, unless an interim exit queues it. It MUST NOT queue behind store-thread work or wait for derivation. Within its deadline it MAY wait for a writer while none is admitted, for its connection's save, or for a takeover's settlement, an adoption's installation included. Routing SHALL use only the read classification.
 
 #### Scenario: A maintenance job holds the store thread
 
@@ -62,9 +62,10 @@ A read-only invocation that the service routes to a vault's collection store, su
 #### Scenario: The vault replica arrives while reads run beside the pending takeover
 
 - **WHEN** reads run beside the writer of a pending takeover and the vault replica arrives
-- **THEN** settlement waits up to 1 s for the borrows, release steps and open snapshots of those reads to end, and holds new ones until then
+- **THEN** settlement waits up to 1 s for the borrows and release steps of those reads to end, and holds new ones until then
+- **AND** an adoption then waits, within what is left of that 1 s, for the snapshots open on the store file, and holds new snapshots at the reader gate until its installation ends
 - **AND** when they end within that 1 s, the next write settles the takeover and commits
-- **AND** a read waits for the settlement only within its own deadline, then answers `COLLECTION_STORE_BUSY` that names the settlement, never `QUERY_TIMEOUT`
+- **AND** a read waits for the settlement, the installation included, only within its own deadline, then answers `COLLECTION_STORE_BUSY` that names the settlement, or the missing writer once its units ran, never `QUERY_TIMEOUT`
 - **AND** a read never waits for it while it holds the vault's receipt lock
 - **WHEN** the reads outlast that 1 s
 - **THEN** the write answers `COLLECTION_STORE_BUSY` that says when to send it again
@@ -151,7 +152,7 @@ A store read SHALL read one commit through each reader that its body opens besid
 
 ### Requirement: A Store Read Refuses With Its Own Codes
 
-A snapshot read SHALL answer `COLLECTION_STORE_BUSY` only when it cannot confirm the lease or a writer in time (a lease move, a held lease lock, no writer after its units); one that an interim exit queues answers as the queue does. A release, rules or collection that kept changing answer `QUERY_RELEASE_CHANGED`; no free reader, a locked release read or its connection's save past the deadline `QUERY_BUSY`; a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each names the next step.
+A snapshot read SHALL answer `COLLECTION_STORE_BUSY` only for a lease move, a held lease lock, no writer after its units, or a takeover's settlement, past its deadline; one that an interim exit queues answers as the queue does. A release, rules or collection that kept changing answer `QUERY_RELEASE_CHANGED`; no free reader, a locked release read or its connection's save past the deadline `QUERY_BUSY`; a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each names the next step.
 
 #### Scenario: A fresh snapshot cannot be served
 
@@ -179,7 +180,7 @@ A snapshot read SHALL answer `COLLECTION_STORE_BUSY` only when it cannot confirm
 
 ### Requirement: Snapshot Reads Pass One Bounded Reader Gate
 
-A store read SHALL hold one slot of one gate per store, and every reader it opens SHALL reuse it. The resource policy SHALL set the slots and an internal-reader reserve. A store read MUST NOT take the reserve, nor one client over half the slots. It SHALL wait for a slot within its acceptance deadline, then answer `QUERY_BUSY` with a retry hint. It SHALL give its slot back while it waits to try again, and end all its tries within its read lifetime. The gate SHALL close only for the WAL copy.
+A store read SHALL hold one slot of one gate per store, and every reader it opens SHALL reuse it. The resource policy SHALL set the slots and an internal-reader reserve. A store read MUST NOT take the reserve, nor one client over half the slots. It SHALL wait for a free slot within its acceptance deadline, then answer `QUERY_BUSY`. It SHALL give back its slot between tries and end them within its read lifetime. The gate SHALL close only for the WAL copy or an adoption's installation.
 
 #### Scenario: One client fans out
 
@@ -229,9 +230,15 @@ A store read SHALL hold one slot of one gate per store, and every reader it open
 - **THEN** new store reads wait at most one read lifetime plus the copy
 - **AND** the copy resets the WAL once the open snapshots end
 
+#### Scenario: A read meets the gate that an adoption closed
+
+- **WHEN** a takeover's settlement has closed the gate to install the vault replica over the store file
+- **AND** a new store read waits at the gate until its acceptance deadline
+- **THEN** the read answers `COLLECTION_STORE_BUSY` that names the settlement, not `QUERY_BUSY`
+
 ### Requirement: Internal Readers And The WAL Copy Do Not Starve Each Other
 
-A short internal reader SHALL NOT wait for a slot, but SHALL wait for a gate that the truncating WAL copy has closed, within its caller's deadline and the copy's bound, which is the drain bound plus `COPY_WAIT_SECONDS` (1.0 s) for the copy itself. A truncating attempt that leaves frames SHALL NOT repeat before one read lifetime plus a backoff.
+A short internal reader SHALL NOT wait for a slot, but SHALL wait for a gate that the truncating WAL copy or an adoption has closed, within its caller's deadline and the closure's bound: the drain bound plus `COPY_WAIT_SECONDS` (1.0 s). A copy or an installation that outlasts that bound refuses the reader `QUERY_BUSY`. A truncating attempt that leaves frames SHALL NOT repeat before one read lifetime plus a backoff.
 
 #### Scenario: An internal reader meets the gate during the WAL copy
 

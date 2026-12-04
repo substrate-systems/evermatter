@@ -10,10 +10,13 @@ A read holds exactly one slot from admission to release. Every reader it opens i
 that runs inside it, reuses that slot (``current``), so an outer read never waits for a slot that only another
 outer read can free.
 
-The store thread closes the gate only while it attempts the truncating WAL copy (``closed_for_copy``): an open
-snapshot keeps the WAL from resetting, and only that thread copies it. A short internal reader that meets the
-closed gate waits for it to reopen (``take_reserve(until=...)``), because the closure is short and refusing it
-would turn every closing into a burst of refusals; it still never waits for a slot.
+The gate closes only while the store thread attempts the truncating WAL copy, or while a writer
+takeover's settlement installs the vault replica over the store file (``closed_for_copy``): an open
+snapshot keeps the WAL from resetting and the file from being replaced. A store read that meets the
+closed gate waits for it to reopen, up to the read's own deadline. A short internal reader waits for
+it too (``take_reserve(until=...)``), up to the drain bound plus ``COPY_WAIT_SECONDS``, because the
+closure is short and refusing it would turn every closing into a burst of refusals; it still never
+waits for a slot. An installation can outlast that wait: the reader then gets no slot.
 """
 
 from __future__ import annotations
@@ -84,6 +87,7 @@ class ReaderGate:
         self._waiting: deque[_Waiter] = deque()
         self._closed = False
         self._reopen_by = 0.0  # while closed: the instant past which a waiting reader gives up
+        self._refusal = None  # while closed: what a store read raises when its wait ends there
 
     @property
     def per_client(self) -> int:
@@ -102,6 +106,7 @@ class ReaderGate:
         """A slot for a store read, waiting in FIFO order until ``until`` (a ``time.monotonic`` instant).
 
         None when none was free by then, or the gate stayed closed: the caller answers busy, never queues.
+        A gate closed with a ``refusal`` raises it instead, so the read names what closed the gate.
         A waiter whose own client already holds its share does not hold up the ones behind it.
         """
         waiter = _Waiter(client)
@@ -111,6 +116,8 @@ class ReaderGate:
                 while True:
                     next_in_line = self._eligible(waiter) and next(w for w in self._waiting if self._eligible(w)) is waiter
                     if (left := until - time.monotonic()) <= 0:
+                        if self._closed and self._refusal is not None:
+                            raise self._refusal()
                         return None
                     if next_in_line:
                         slot = ReadSlot(self, client, True)
@@ -150,15 +157,17 @@ class ReaderGate:
             self._condition.notify_all()
 
     @contextmanager
-    def closed_for_copy(self, max_wait: float) -> Iterator[bool]:
-        """Close the gate to new snapshots and wait for the open ones, for one truncating copy of the WAL.
+    def closed_for_copy(self, max_wait: float, *, refusal=None) -> Iterator[bool]:
+        """Close the gate to new snapshots and wait for the open ones, for one truncating copy of
+        the WAL or one installation of the vault replica.
 
         Yields whether every snapshot ended within ``max_wait`` seconds. The copy runs either way, as it
         would have, and leaves the frames that a snapshot still holds. The gate reopens when the block ends.
+        ``refusal`` makes the error that a store read raises when its deadline ends at the gate.
         """
         until = time.monotonic() + max_wait
         with self._condition:
-            self._closed = True
+            self._closed, self._refusal = True, refusal
             self._reopen_by = until + COPY_WAIT_SECONDS
             while self._held and (left := until - time.monotonic()) > 0:
                 self._condition.wait(left)
@@ -167,7 +176,7 @@ class ReaderGate:
             yield drained
         finally:
             with self._condition:
-                self._closed = False
+                self._closed, self._refusal = False, None
                 self._condition.notify_all()
 
     def open_slots(self) -> int:

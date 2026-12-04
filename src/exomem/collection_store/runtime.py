@@ -78,10 +78,6 @@ class _WriterAdmission(NamedTuple):
 #: across a coordinator call.
 _LEASE_LOCK_BUSY = ("the store's writer lease is busy with the coordinator; "
                     "send the same read again shortly")
-#: Why a read stopped waiting for a takeover's settlement, which holds new borrows and release
-#: pins while it drains the current ones (design D15).
-_SETTLING_BUSY = ("the store was settling a writer takeover until this read's deadline; "
-                  "send the same read again")
 
 
 class _LeaseLockWaits:
@@ -2495,7 +2491,8 @@ class StoreServer:
 
         A read inside a store read reuses the outer slot. Otherwise the read waits for a free slot, in FIFO
         order, up to its acceptance deadline, or ``until`` (a ``time.monotonic`` instant) when that comes first,
-        and never queues for the store thread: a read with no slot then answers ``QUERY_BUSY`` (design D6).
+        and never queues for the store thread: a read with no slot then answers ``QUERY_BUSY``
+        (design D6), or the refusal of a gate that an adoption closed (D15).
         """
         if reader_gate.current() is not None:
             yield
@@ -2653,7 +2650,7 @@ class StoreServer:
                     with request_budget.store_read_lock(manager._lock):
                         # A new borrow waits out a settlement's drain, as a release pin does (D15).
                         if not runtime.await_retire_drain(accept_until):
-                            raise connection.busy(_SETTLING_BUSY)
+                            raise connection.settling_busy()
                         checkout.enter_context(manager._collection_store_checkout(
                             wait_for_publication=request_budget.store_read_checkpoint() is None))
                     # A rollback between the first check and borrowing must also refuse this read, as in ``checkout``.
@@ -2808,7 +2805,7 @@ class StoreServer:
                 if (check := request_budget.current_checkpoint()) is not None:
                     ends.append(time.monotonic() + check.remaining())
                 if not runtime.await_retire_drain(min(ends, default=None)):
-                    raise connection.busy(_SETTLING_BUSY)
+                    raise connection.settling_busy()
                 drain_awaited = True
 
             def release_drain():

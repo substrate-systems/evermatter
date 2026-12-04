@@ -1348,6 +1348,7 @@ def test_a_settlement_whose_drain_outlasts_its_bound_waits_before_it_runs_again(
     drain, its busy verdict was due again at once. Every read's empty admission unit and every
     write then ran settlement again, and each run held the store thread for the whole drain."""
     from exomem.collection_store import admission, takeover
+    from exomem.collection_store.connection import CollectionStoreError
 
     root, server = service.root, runtime._server(service.root)
     expected = call(root, "record_memory", **QUERY)["rows"]
@@ -1367,12 +1368,21 @@ def test_a_settlement_whose_drain_outlasts_its_bound_waits_before_it_runs_again(
         end = time.monotonic() + 1.2
         while time.monotonic() < end:
             answers.append(call(root, "record_memory", **QUERY)["rows"])
+        settled = len(verdicts)
+        # The refusal reaches the caller in either error shape, by where it is raised.
+        with pytest.raises((OpError, CollectionStoreError)) as refused:
+            call(root, "record_memory", action="append", collection=CID,
+                 item={"title": "While the reads outlast the drain"},
+                 why="a write while the settlement waits before it runs again")
 
     assert answers and all(rows == expected for rows in answers)
     assert verdicts and {code for code, _ in verdicts} == {takeover.OUTLASTED}
     # The pause after a busy verdict is one drain bound, and grows with the time that the
     # takeover has stayed busy, so twelve bounds leave room for about four settlements.
-    assert len(verdicts) <= 5, f"settlement ran {len(verdicts)} times for {len(answers)} reads"
+    assert settled <= 5, f"settlement ran {settled} times for {len(answers)} reads"
+    # The write is refused at once and told when to send it again.
+    assert refused.value.code == takeover.BUSY
+    assert "send the write again in" in str(refused.value), refused.value
     assert len(units) < len(answers), "every read sent a unit"
 
 
@@ -1431,6 +1441,49 @@ def test_a_takeover_adopts_the_vault_replica_while_a_snapshot_read_has_its_reade
 
     assert appended["outcome"] == "committed"
     assert server.runtime.reporting_ready(service.manager._fencing_token)
+
+
+def test_a_read_that_meets_the_gate_closed_for_an_adoption_answers_that_the_store_was_settling(
+        service, monkeypatch):
+    """Defect: a read that arrived while a takeover's settlement installed the vault replica waited
+    at the reader gate that the installation closed, then answered QUERY_BUSY that the store's
+    readers were in use, though no reader held them."""
+    from exomem.collection_store import takeover
+
+    root, server = service.root, runtime._server(service.root)
+    pending_takeover(server, monkeypatch)
+    state = server.runtime._takeover
+
+    def decide(**facts):
+        # As when the vault replica carries the recorded head that this store lacks.
+        return ("stage" if facts["staged"] is None else "adopt"), "the replica has the head"
+
+    monkeypatch.setattr(takeover, "decide", decide)
+    installing, release, install = threading.Event(), threading.Event(), takeover.install
+
+    def held_while_installing(*args, **kwargs):
+        installing.set()
+        assert release.wait(15)
+        return install(*args, **kwargs)
+
+    monkeypatch.setattr(takeover, "install", held_while_installing)
+    state.signature = ("arrived",)
+    with ThreadPoolExecutor(max_workers=1) as writer:
+        appended = writer.submit(call, root, "record_memory", action="append", collection=CID,
+                                 item={"title": "Once the replica is adopted"},
+                                 why="a write that adopts the vault replica")
+        try:
+            assert installing.wait(10)
+            # The read waits at the gate to its acceptance deadline, after the write's own.
+            monkeypatch.setattr(service.manager, "_mutation_timeout_seconds", 1.0)
+            with pytest.raises(OpError) as refused:
+                read_as(root, a_client("rest")[0])
+        finally:
+            release.set()
+        assert appended.result(timeout=15)["outcome"] == "committed"
+
+    assert refused.value.code == "COLLECTION_STORE_BUSY"
+    assert "settling a writer takeover" in refused.value.message, refused.value.message
 
 
 def test_a_read_waits_out_a_settlement_drain_before_it_takes_the_receipt_lock(

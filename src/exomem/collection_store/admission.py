@@ -1279,13 +1279,17 @@ def _settle(session, runtime, token, facts, staged, action, reason, check, *, un
         return takeover.BUSY, "the store or vault replica changed during takeover"
     with ExitStack() as gate:
         until = time.monotonic() + takeover.SETTLE_DRAIN_SECONDS
-        # An adoption replaces the store file, which no reader may hold open: it also closes the
-        # reader gate to new snapshots and waits for the open ones, within the same bound (D15).
-        if action == "adopt" and not gate.enter_context(
-                reader_gate.gate_for(runtime.path).closed_for_copy(takeover.SETTLE_DRAIN_SECONDS)):
-            return takeover.OUTLASTED, "the live store is still open"
-        if not runtime.retire_idle_handle(drain_seconds=max(0.0, until - time.monotonic())):
+        if not runtime.retire_idle_handle(drain_seconds=takeover.SETTLE_DRAIN_SECONDS):
             return takeover.OUTLASTED, "the live store is still borrowed"
+        # An adoption replaces the store file, which no reader may hold open. It closes the gate
+        # only after the drain, because a read takes its release pin while it holds its slot: a
+        # gate closed during the drain would wait for a pin that waits for the drain. With the
+        # writer retired, no new read admits a snapshot; the gate holds new ones until the
+        # installation ends and waits for the open ones, within the same bound (D15).
+        if action == "adopt" and not gate.enter_context(
+                reader_gate.gate_for(runtime.path).closed_for_copy(
+                    max(0.0, until - time.monotonic()), refusal=connection.settling_busy)):
+            return takeover.OUTLASTED, "the live store is still open"
         try:
             if action == "adopt":
                 # The installed copy has the current schema, so the manifest records its IDs first.
