@@ -61,6 +61,7 @@ from .manifests import (
     HOLD_ANNOTATION,
     # re-exported for reconcile.py convenience
     HOLD_STARTED_ANNOTATION,
+    IMPORT_REGISTRATION_LABEL,
     INIT_CONTAINER_NAME,
     JOB_KIND_LABEL,
     JOB_KIND_RESTIC_VERIFY,
@@ -266,6 +267,13 @@ class ClusterClient:
     def apply_all(self, manifests: list[dict]) -> None:
         for manifest in manifests:
             self.apply(manifest)
+
+    def qualified_cell_images(self) -> frozenset[str]:
+        record = self._custom.get_namespaced_custom_object(
+            "release.exomem.io", "v1alpha1", "exomem-release-policy", "cellimagequalifications", "current",
+            _request_timeout=(1, 2),
+        )
+        return frozenset(record["spec"]["images"])
 
     def delete_namespace(self, name: str) -> None:
         try:
@@ -1112,6 +1120,7 @@ class ClusterClient:
             catalogue_build_cancelled=(statefulset.metadata.annotations or {}).get(CATALOGUE_BUILD_CANCELLED_ANNOTATION) if statefulset else None,
             namespace_exists=True,
             namespace_cell_label=namespace_cell_label,
+            namespace_import_registration=namespace_labels.get(IMPORT_REGISTRATION_LABEL) == "true",
             namespace_media_edge_access=namespace_labels.get(MEDIA_EDGE_ACCESS_LABEL) == "true",
             pvc_bound=pvc_bound,
             pvc_volume_id=pvc_volume_id,

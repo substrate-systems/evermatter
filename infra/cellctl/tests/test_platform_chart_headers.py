@@ -648,6 +648,25 @@ def test_only_a_labelled_cell_job_may_run_another_image_and_the_job_policy_selec
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_native_cell_floor_replaces_only_the_cell_kyverno_policies() -> None:
+    documents = _helm_template(
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+        "--set-string", "operatorDeploy.minimumRelease=1.2.3",
+    )
+    kyverno_policies = {
+        policy["metadata"]["name"]
+        for policy in documents
+        if policy.get("kind") == "ImageValidatingPolicy"
+    }
+    assert kyverno_policies == {"exomem-release-image-cellctl", "exomem-release-image-exomem-break-glass-reaper"}
+    env = _container_env(documents, "cellctl")
+    assert env["CELLCTL_REQUIRE_QUALIFIED_IMAGES"]["value"] == "true"
+    assert env["CELLCTL_MINIMUM_QUALIFIED_RELEASE"]["value"] == "1.2.3"
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_every_deployment_on_the_cellctl_image_is_one_the_deploy_identity_updates() -> None:
     # Catches a release that rolls cellctl and leaves a second Deployment (the break-glass reaper) on the
     # old image: the deploy group can patch only the Deployments that operatorDeploy.workloads lists.
@@ -1547,6 +1566,15 @@ def _public_key_pem() -> str:
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode("ascii")
 
 
+def _noncanonical_public_key_pem() -> str:
+    lines = _public_key_pem().splitlines(keepends=True)
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    line = lines[1]
+    with_nonzero_padding = alphabet[alphabet.index(line[-3]) + 1]
+    lines[1] = line[:-3] + with_nonzero_padding + line[-2:]
+    return "".join(lines)
+
+
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_cellctl_holds_the_proof_key_when_the_gateway_signs_artifacts_and_no_cell_serves_uploads() -> None:
     """Defect: the gateway signs proofs for every cell, but cellctl holds the key only for an upload list, so
@@ -1597,14 +1625,73 @@ def test_cellctl_gets_no_operation_grant_key_while_the_list_is_empty() -> None:
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_closed_workloads_drop_every_clip_alias_that_cellctl_drops() -> None:
+    """The failure: a new alias prefix in cellctl drops that CLIP name on a face cell while
+    admission still requires it, so every face cell's StatefulSet is refused."""
+    from cellctl.setting_alias import ALIAS_PREFIXES, CANONICAL_PREFIX
+
+    documents = _helm_template(
+        *ARTIFACT_BROKER_ARGS, "--set", "cloudGateway.artifactTransportEnabled=true",
+        "--set", "cellOperations.enforcePodTemplates=true",
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+        "--set-string", "operatorDeploy.minimumRelease=1.2.3",
+        "--set-json", f"cellOperations.proofPublicKeys={json.dumps([_public_key_pem()])}",
+        "--set-json", f"cellOperations.grantPublicKeys={json.dumps([_public_key_pem()])}",
+    )
+    policy = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
+    variable = next(v for v in policy["spec"]["variables"] if v["name"] == "modelEnvironmentNames")
+    expected = {prefix + "DISABLE_CLIP" for prefix in (CANONICAL_PREFIX, *ALIAS_PREFIXES)}
+    # CEL has no parser here; the filter holds only quoted setting names, so literal counting is exact.
+    assert all(f"'{name}'" in variable["expression"] for name in expected), variable["expression"]
+    assert variable["expression"].count("_DISABLE_CLIP'") == len(expected), variable["expression"]
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_closed_workloads_receive_both_slots_of_their_keys() -> None:
+    proof, next_proof, grant, next_grant = (_public_key_pem() for _ in range(4))
+    documents = _helm_template(
+        *ARTIFACT_BROKER_ARGS, "--set", "cloudGateway.artifactTransportEnabled=true",
+        "--set", "cellOperations.enforcePodTemplates=true",
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+        "--set-string", "operatorDeploy.minimumRelease=1.2.3",
+        "--set-json", f"cellOperations.proofPublicKeys={json.dumps([proof, next_proof])}",
+        "--set-json", f"cellOperations.grantPublicKeys={json.dumps([grant, next_grant])}",
+    )
+    env = _container_env(documents, "cellctl")
+    assert env["CELLCTL_UPLOAD_PUBLIC_KEY"]["value"] == proof
+    assert env["CELLCTL_PROOF_NEXT_PUBLIC_KEY"]["value"] == next_proof
+    assert env["CELLCTL_GRANT_PUBLIC_KEY"]["value"] == grant
+    assert env["CELLCTL_GRANT_NEXT_PUBLIC_KEY"]["value"] == next_grant
+    assert env["CELLCTL_ENFORCE_POD_TEMPLATES"]["value"] == "true"
+    broker = _container_env(documents, "exomem-artifact-broker")
+    assert broker["EXOMEM_ARTIFACT_BROKER_PUBLIC_KEY"]["value"] == proof
+    assert broker["EXOMEM_ARTIFACT_BROKER_NEXT_PUBLIC_KEY"]["value"] == next_proof
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_chart_refuses_a_grant_key_equal_to_the_next_proof_key() -> None:
+    proof, shared_key = (_public_key_pem() for _ in range(2))
+    result = _helm_template_result(
+        "--set-json", f"cellOperations.proofPublicKeys={json.dumps([proof, shared_key])}",
+        "--set-json", f"cellOperations.grantPublicKeys={json.dumps([shared_key.rstrip()])}",
+    )
+    assert result.returncode != 0
+    assert "cellOperations proof and grant keys must all be distinct" in result.stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 @pytest.mark.parametrize("keys", [
-    pytest.param(lambda: [_public_key_pem(), _public_key_pem()], id="two keys"),
+    pytest.param(lambda: [_public_key_pem() for _ in range(3)], id="three keys"),
     pytest.param(lambda: ["not a key"], id="not a PEM"),
     pytest.param(lambda: [_ec_public_key_pem()], id="an EC key, which cellctl refuses at startup"),
+    pytest.param(lambda: [_noncanonical_public_key_pem()], id="noncanonical Base64 pad bits"),
 ])
 def test_the_operation_grant_key_list_refuses_what_cellctl_would_not_start_on(keys) -> None:
-    """The cell verifies with one key until the current-plus-next set lands, and cellctl refuses to start on a
-    key that is not an Ed25519 public key, which stops every cell's reconcile."""
+    """Refuse a key the cell cannot verify or a third key that it cannot load."""
     result = _helm_template_result("--set-json", f"cellOperations.grantPublicKeys={json.dumps(keys())}")
     assert result.returncode != 0
     assert "/cellOperations/grantPublicKeys" in result.stderr, result.stderr

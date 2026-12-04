@@ -135,7 +135,10 @@ spec:
   validationActions: [Deny]
 {{- /* Each policy admits images from exact image repository and builder pairs: a cell may run
 a release built before the repository moved, from the old pair; a workload runs the image set here. */}}
-{{- $policies := list (dict "name" "cloud-cell" "kind" "StatefulSet" "resource" "statefulsets" "family" $deploy.cellFamily "sources" .Values.cellctl.cellImageRepositories) }}
+{{- $policies := list }}
+{{- if not $deploy.minimumRelease }}
+{{- $policies = append $policies (dict "name" "cloud-cell" "kind" "StatefulSet" "resource" "statefulsets" "family" $deploy.cellFamily "sources" .Values.cellctl.cellImageRepositories) }}
+{{- end }}
 {{- range $workload := $deploy.workloads }}
 {{- $source := dict "repository" (first (splitList "@" $.Values.cellctl.image)) "builder" $deploy.sourceRepository }}
 {{- $policies = append $policies (dict "name" $workload.name "namespace" $workload.namespace "kind" "Deployment" "resource" "deployments" "family" $workload.family "sources" (list $source)) }}
@@ -150,6 +153,8 @@ The cell entry also checks the Jobs that carry the release label; its Job target
 {{- $inRepository := list }}
 {{- $signed := list }}
 {{- $built := list }}
+{{- $sourceRef := "extractPayload(image,attestations.family).predicate.source.ref" }}
+{{- $releasePrefix := "refs/tags/v" }}
 {{- range $index, $source := $policy.sources }}
 {{- $match := printf "image.startsWith(%s)" (printf "%s@sha256:" $source.repository | toJson) }}
 {{- $inRepository = append $inRepository $match }}
@@ -250,7 +255,7 @@ spec:
         images.workload.all(image,
           extractPayload(image,attestations.family).predicate.family == {{ $policy.family | toJson }} &&
           ({{ join " || " $built }}) &&
-          extractPayload(image,attestations.family).predicate.source.ref.startsWith('refs/tags/v'))
+          {{ $sourceRef }}.startsWith({{ $releasePrefix | toJson }}))
       message: The signed source and image family must match this workload.
 {{- end }}
 {{- end }}
