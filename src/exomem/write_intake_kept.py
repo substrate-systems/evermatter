@@ -45,7 +45,7 @@ WRITE_BOUND_SECONDS = 0.2
 #: read leaves the row without its key and never delays the busy answer.
 _KEY_SHARE = 0.5
 #: The schema version of the kept indexes and totals. An older store is upgraded and recounted.
-FORMULA_VERSION = 5
+FORMULA_VERSION = 6
 #: The cell totals' key in the kept totals table. No recorded scope takes it: a scope is a JSON array, the legacy
 #: scope "" or the invalid marker (`write_intake_access.recorded_scope`).
 _CELL = "*"
@@ -174,6 +174,14 @@ def _unknown(row: str | None = None) -> str:
     return f"({column}state = '{FAILED}' AND {column}error_code IS '{OUTCOME_UNKNOWN}')"
 
 
+def _resendable_target_sql() -> str:
+    from .write_intake import FAILED
+    from .write_intake_settle import NOT_LANDED_CODE
+
+    # Unknown failures stay open for the owner. Index the distinction for a target seek.
+    return f"(state = '{KEPT}' OR (state = '{FAILED}' AND error_code = '{NOT_LANDED_CODE}'))"
+
+
 def _charge(row: str, sign: str) -> list[str]:
     # One statement per totals row: the row's scope and the cell. A row without the mark charges zero.
     statements = []
@@ -293,7 +301,8 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("DROP INDEX IF EXISTS intake_kept_target")
     conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_attempt ON intake(scope, command, argument_digest, state) "
                  "WHERE argument_digest IS NOT NULL AND superseded_at IS NULL AND kept_custody = 1")
-    conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_target ON intake(target_collection, target_item, state, scope) "
+    conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_target "
+                 f"ON intake(target_collection, target_item, state, scope, {_resendable_target_sql()}) "
                  "WHERE target_collection IS NOT NULL AND superseded_at IS NULL AND kept_custody = 1")
     conn.execute("CREATE INDEX IF NOT EXISTS intake_claim_key ON intake(claim_key) WHERE claim_key IS NOT NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_links ON intake(links_until) "
@@ -1085,7 +1094,7 @@ def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any],
 
 def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
                    result: Mapping[str, Any] | None) -> None:
-    from . import write_intake, write_intake_pins, write_intake_settle, write_intake_target
+    from . import write_intake, write_intake_pins, write_intake_target
     from .commands import save_custody
 
     if not write_intake.store_path(vault_root).exists():
@@ -1101,12 +1110,9 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
     values = (captured.scope, captured.command, argument_digest, KEPT)
     custody = save_custody(command, leaf)
     target = None if custody is None else write_intake_target.key(vault_root, custody, leaf, result, for_resend=True)
-    # A settled `not_landed` row is `failed`; an outcome-unknown or crash row waits for the owner.
     same_target = ("target_collection = ? AND target_item = ? AND state IN (?, ?) AND scope = ? "
-                   "AND superseded_at IS NULL AND kept_custody = 1 "
-                   "AND (state = ? OR error_code = ?)")
-    target_values = (*(target or ("", "")), KEPT, write_intake.FAILED, captured.scope, KEPT,
-                     write_intake_settle.NOT_LANDED_CODE)
+                   f"AND superseded_at IS NULL AND kept_custody = 1 AND {_resendable_target_sql()} = 1")
+    target_values = (*(target or ("", "")), KEPT, write_intake.FAILED, captured.scope)
     deadline = time.monotonic() + WRITE_BOUND_SECONDS
     try:
         with write_intake._store(vault_root, mode="read", deadline=deadline) as conn:  # noqa: SLF001

@@ -118,7 +118,7 @@ def test_a_distinct_abandoned_attempt_shares_the_ref_without_inheriting_grace(va
 
 
 def test_upgraded_resend_reads_no_more_with_superseded_history(vault: Path, monkeypatch) -> None:
-    """A save with no open match scanned superseded rows for both its target and its input."""
+    """A resend miss scanned superseded inputs and metadata-only unknown failures for its target."""
     command = _command("remember")
     sent = {"title": "A kept note", "content": "# A kept note\n\nThe saved input."}
     with request_scope(local_owner_principal(surface="mcp")):
@@ -156,18 +156,24 @@ def test_upgraded_resend_reads_no_more_with_superseded_history(vault: Path, monk
         kept._settle_resend(vault, command, sent, None)
         short_steps = steps
         with sqlite3.connect(write_intake.store_path(vault)) as conn:
+            digest = conn.execute("SELECT argument_digest FROM intake WHERE id = ?", (stored.intake_id,)).fetchone()[0]
             conn.executemany(
                 "INSERT INTO intake (id, command, principal, scope, state, accepted_at, updated_at, "
-                "next_attempt_at, target_collection, target_item, argument_digest, superseded_at, kept_custody) "
-                "SELECT ?, command, principal, scope, state, accepted_at, updated_at, next_attempt_at, "
-                "target_collection, target_item, argument_digest, superseded_at, kept_custody FROM intake WHERE id = ?",
-                ((f"history-{n}", stored.intake_id) for n in range(1000)),
+                "next_attempt_at, target_collection, target_item, argument_digest, superseded_at, kept_custody, error_code) "
+                "SELECT ?, command, principal, scope, ?, accepted_at, updated_at, next_attempt_at, "
+                "target_collection, target_item, ?, ?, kept_custody, ? FROM intake WHERE id = ?",
+                [(f"superseded-{n}", kept.KEPT, digest, 1, None, stored.intake_id) for n in range(1000)]
+                + [(f"unknown-{n}", write_intake.FAILED, None, None, kept.OUTCOME_UNKNOWN, stored.intake_id)
+                   for n in range(1000)],
             )
         steps = 0
         kept._settle_resend(vault, command, sent, None)
 
     assert short_steps > 0
     assert steps == short_steps
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM intake WHERE state = ? AND error_code = ? "
+                            "AND superseded_at IS NULL", (write_intake.FAILED, kept.OUTCOME_UNKNOWN)).fetchone()[0] == 1000
 
 
 def test_a_later_row_in_a_store_collection_supersedes_the_kept_one(store) -> None:
