@@ -5515,8 +5515,15 @@ def _substrate_requests(env: ProtectedExecutor) -> list[dict[str, Any]]:
 
 
 def _volume_is_empty(env: ProtectedExecutor, volume_name: str) -> bool:
-    """Whether the hostPath directory behind a volume holds nothing, as the node's root sees it."""
-    listing = _run(["docker", "exec", env.k3s.name, "ls", "-A", f"/tmp/{volume_name}"])
+    """Whether the hostPath directory behind a volume holds nothing, as the node's root sees it.
+
+    kubelet creates the directory only when a Pod mounts the volume, so a volume that no worker
+    reached has no directory at all, which also means nothing was written to it.
+    """
+    path = f"/tmp/{volume_name}"
+    if _run(["docker", "exec", env.k3s.name, "test", "-e", path], check=False).returncode != 0:
+        return True
+    listing = _run(["docker", "exec", env.k3s.name, "ls", "-A", path])
     return listing.stdout.strip() == ""
 
 
