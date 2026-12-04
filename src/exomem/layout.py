@@ -38,7 +38,7 @@ from typing import Protocol
 
 import yaml
 
-from . import collection_profiles, extraction_parts, homes, kbdir, note_types, vault
+from . import collection_profiles, homes, kbdir, note_types, vault
 from .cli_ops import OpError
 from .freshness import signature_from_stat
 from .held_fs import vault_name_key
@@ -797,6 +797,9 @@ def place(
         return keep(FixedBecause.NOT_MARKDOWN)
     if machinery:
         return keep(FixedBecause.MACHINERY)
+    # Deferred: extraction_parts reaches preserve and the audit, and this module loads under governance.
+    from . import extraction_parts
+
     if extraction_parts.source_page_for(PurePosixPath(current_path)) is not None:
         return keep(FixedBecause.EXTRACTION_PART)
     if current_path[: -len(extension)] in files:
@@ -970,6 +973,9 @@ def allocate(placements: Iterable[Placement]) -> Allocations:
 
 def final_paths(placements: Iterable[Placement], allocations: Allocations) -> dict[str, str]:
     """The new path of every placed file. A part page follows its source page's new folder, never its own."""
+    # Deferred for the same import-cycle reason as in the placement rule above.
+    from . import extraction_parts
+
     moved = {allocation.current_path: allocation.new_path for allocation in allocations.placed}
     for placement in placements:
         if placement.fixed_because is not FixedBecause.EXTRACTION_PART:
