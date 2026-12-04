@@ -7792,6 +7792,7 @@ def _validate_batch_write_access(
                         content=write.content.encode("utf-8") if isinstance(write.content, str) else None,
                         proposed=proposed_by_path,
                         granted=rel in registry_storage and registry_primary in granted_paths,
+                        registry_authoring=rel in registry_storage,
                     )
             reason = access.writable_reason(vault_root, rel)
             if reason is not None:

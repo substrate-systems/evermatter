@@ -2831,6 +2831,11 @@ class OperationAuthorization:
         The cache drops it when the store may have changed (`ReleaseCache.finish`), so a save that
         writes only vault pages decides no view again.
         """
+        from . import ownership
+
+        reference = collections._reference_key(self.root, path)
+        if not ownership.relevant(reference or path):
+            return None  # The placement rule proves this path is outside every collection layer.
         digest = None if content is None else hashlib.sha256(content)
         key = self._kept_projection_key(path, digest)
         cache = self.cache

@@ -84,6 +84,7 @@ SECTION_ALIASES = {"entities": "vocabulary"}
 #: Where the core points for the live vocabulary. The core lists none of it: every
 #: registry is unbounded, so the core's size must not follow them.
 VOCABULARY_POINTER = "section=vocabulary"
+VOCABULARY_SECTION_MAX_BYTES = 11_900
 
 #: Keys the core carries verbatim from the reference payload.
 _VERBATIM = ("contract_version", "profile", "governance", "workflow", "active_capabilities")
@@ -163,6 +164,42 @@ def section_payload(reference: dict, name: str) -> dict:
         "section": name,
         **_section_blocks(reference, name),
     }
+
+
+def fit_vocabulary_descriptions(reference: dict) -> None:
+    """Spend the vocabulary section's remaining JSON bytes on its optional descriptions."""
+    if _size(section_payload(reference, "vocabulary")) <= VOCABULARY_SECTION_MAX_BYTES:
+        return
+    rows = [
+        row for row in reference.get("vocabulary", {}).values()
+        if isinstance(row, dict) and row.get("new_descriptions")
+    ]
+    descriptions = [(row, row.pop("new_descriptions")) for row in rows]
+    remaining = VOCABULARY_SECTION_MAX_BYTES - _size(section_payload(reference, "vocabulary"))
+    left = sum(len(items) for _row, items in descriptions)
+    for row, items in descriptions:
+        for key, text in items.items():
+            held = row.get("new_descriptions", {})
+            proposal = {**held, key: ""}
+            overhead = _size({"new_descriptions": proposal})
+            if held:
+                overhead -= _size({"new_descriptions": held})
+            room = remaining // left - overhead
+            left -= 1
+            if room < 1:
+                continue
+            clipped = []
+            used = 0
+            for char in text:
+                cost = _size(char) - 2
+                if used + cost > room:
+                    break
+                clipped.append(char)
+                used += cost
+            if clipped:
+                proposal[key] = "".join(clipped)
+                row["new_descriptions"] = proposal
+                remaining -= overhead + used
 
 
 def _route(entry: object) -> str | None:

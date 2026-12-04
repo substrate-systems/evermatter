@@ -172,7 +172,11 @@ def prepare_page_read(vault_root: Path, *, path: str) -> PreparedPageRead:
             reason=f"file does not exist: {missing_path}",
         )
     from .collection_store import ownership
+    from .governance import egress
+    from .governance.principal import effective_principal
 
+    if not egress._registry_bytes_permitted(vault_root, resolution.resolved_relative, effective_principal()):
+        raise GetError(code="NOT_FOUND", reason=f"file does not exist: {missing_path}")
     if ownership.relevant(resolution.relative) or ownership.relevant(resolution.resolved_relative):
         ownership.current(vault_root)
     try:

@@ -120,6 +120,7 @@ BUDGET_BOUNDS: Mapping[str, tuple[int | float, int | float]] = {
     "method_contract_max_chars": (0, 8000),
     "domain_profile_max_chars": (0, 8000),
     "profiles_max_chars": (0, 8000),
+    "domain_registers_max_chars": (0, 8000),
     "profile_semantic_floor": (0.0, 1.0),
     "profile_lexical_floor": (0.0, 100.0),
     "profile_domains_max": (1, 8),

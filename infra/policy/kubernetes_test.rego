@@ -9,7 +9,7 @@ hcloud_node(containers) := {
   "metadata": {
     "name": "exomem-platform-hcloud-csi-node",
     "namespace": "exomem-platform",
-    "labels": {"helm.sh/chart": "hcloud-csi-2.21.1"},
+    "labels": {"helm.sh/chart": approved_hcloud_csi_chart},
   },
   "spec": {"template": {"spec": {"initContainers": null, "containers": containers}}},
 }
@@ -34,7 +34,7 @@ test_privileged_init_container_beside_null_containers_is_denied if {
 test_named_hcloud_csi_driver_may_be_privileged if {
   doc := hcloud_node([{
     "name": "hcloud-csi-driver",
-    "image": "docker.io/hetznercloud/hcloud-csi-driver:v2.21.1@sha256:79b979d2fc7b46fdddab19e619c65faa201d0d76080765f0ec4b1969e0abe33f",
+    "image": approved_hcloud_csi_image("node"),
     "securityContext": {"privileged": true},
   }])
   count(deny) == 0 with input as doc
@@ -49,7 +49,7 @@ test_the_hcloud_driver_name_elsewhere_cannot_be_privileged if {
   doc := {"kind": "Deployment", "metadata": {"name": "x", "namespace": "exomem-platform"}, "spec": {"template": {"spec": {
     "containers": [{
       "name": "hcloud-csi-driver",
-      "image": "docker.io/hetznercloud/hcloud-csi-driver:v2.21.1@sha256:79b979d2fc7b46fdddab19e619c65faa201d0d76080765f0ec4b1969e0abe33f",
+      "image": approved_hcloud_csi_image("node"),
       "securityContext": {"privileged": true},
     }],
   }}}}
@@ -59,6 +59,59 @@ test_the_hcloud_driver_name_elsewhere_cannot_be_privileged if {
 test_the_hcloud_node_driver_from_another_image_cannot_be_privileged if {
   doc := hcloud_node([{"name": "hcloud-csi-driver", "image": pinned, "securityContext": {"privileged": true}}])
   "DaemonSet/exomem-platform-hcloud-csi-node uses a privileged container" in deny with input as doc
+}
+
+test_a_values_change_cannot_extend_privilege_to_another_publisher if {
+  driver := {"name": "registry.example/untrusted-csi", "tag": "v1@sha256:0000000000000000000000000000000000000000000000000000000000000000"}
+  doc := hcloud_node([{
+    "name": "hcloud-csi-driver",
+    "image": sprintf("%s:%s", [driver.name, driver.tag]),
+    "securityContext": {"privileged": true},
+  }])
+  "DaemonSet/exomem-platform-hcloud-csi-node uses a privileged container" in deny
+    with input as doc
+    with data["hcloud-csi"].node.image.hcloudCSIDriver as driver
+}
+
+test_a_stale_hcloud_node_driver_cannot_be_privileged if {
+  doc := hcloud_node([{
+    "name": "hcloud-csi-driver",
+    "image": "docker.io/hetznercloud/hcloud-csi-driver:v2.21.1@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "securityContext": {"privileged": true},
+  }])
+  "DaemonSet/exomem-platform-hcloud-csi-node uses a privileged container" in deny with input as doc
+}
+
+test_a_stale_hcloud_controller_driver_is_denied if {
+  doc := object.union(
+    hcloud_node([{"name": "hcloud-csi-driver", "image": pinned}]),
+    {"kind": "Deployment", "metadata": {"name": "exomem-platform-hcloud-csi-controller"}},
+  )
+  "Deployment/exomem-platform-hcloud-csi-controller must use the release's CSI driver image; remove any hcloud-csi.controller image override" in deny with input as doc
+}
+
+test_the_hcloud_node_cannot_change_service_account if {
+  doc := object.union(
+    hcloud_node([{"name": "hcloud-csi-driver", "image": approved_hcloud_csi_image("node")}]),
+    {"spec": {"template": {"spec": {"serviceAccountName": "alternate"}}}},
+  )
+  "DaemonSet/exomem-platform-hcloud-csi-node must use the default CSI node service account" in deny with input as doc
+}
+
+test_the_hcloud_node_requires_rolling_updates if {
+  doc := object.union(
+    hcloud_node([{"name": "hcloud-csi-driver", "image": approved_hcloud_csi_image("node")}]),
+    {"spec": {"updateStrategy": {"type": "OnDelete"}}},
+  )
+  "DaemonSet/exomem-platform-hcloud-csi-node must use a rolling update" in deny with input as doc
+}
+
+test_the_hcloud_controller_cannot_be_scaled_to_zero if {
+  doc := object.union(
+    hcloud_node([{"name": "hcloud-csi-driver", "image": approved_hcloud_csi_image("controller")}]),
+    {"kind": "Deployment", "metadata": {"name": "exomem-platform-hcloud-csi-controller"}, "spec": {"replicas": 0}},
+  )
+  "Deployment/exomem-platform-hcloud-csi-controller must have at least one CSI controller replica" in deny with input as doc
 }
 
 topolvm_node(overrides) := object.union({
@@ -125,4 +178,11 @@ test_an_unprivileged_container_on_another_image_in_the_named_daemonset_is_denied
   sidecar := {"name": "sidecar", "image": "example.invalid/x@sha256:00"}
   two := topolvm_node({"spec": {"template": {"spec": {"initContainers": [sidecar]}}}})
   "DaemonSet/exomem-platform-topolvm-node runs a container on an image other than the pinned TopoLVM image" in deny with input as two
+}
+
+test_missing_chart_data_is_named_not_reported_as_an_override if {
+  doc := hcloud_node([{"name": "hcloud-csi-driver", "image": pinned}])
+  messages := deny with input as doc with data.dependencies as []
+  "DaemonSet/exomem-platform-hcloud-csi-node needs the chart data: pass --data infra/helm/platform/Chart.yaml --data infra/helm/platform/values.yaml to conftest" in messages
+  not "DaemonSet/exomem-platform-hcloud-csi-node must use the release's CSI driver image; remove any hcloud-csi.node image override" in messages
 }

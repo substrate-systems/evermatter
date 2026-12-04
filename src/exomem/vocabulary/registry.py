@@ -40,9 +40,12 @@ from functools import cache
 from importlib.resources import files
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import yaml
+
+if TYPE_CHECKING:
+    from ..vault_store.read import PageMeta
 
 PACK_SCHEMA_VERSION = 1
 # The instance-selector protocol reserves this token for the public instance.
@@ -213,9 +216,16 @@ class RegistrySpec:
     usage: Callable[[Path, Snapshot], Any] | None = None
     #: Complete reference proof for removal when display counts cover only one axis.
     removal_usage: Callable[[Path, Snapshot], Any] | None = None
+    #: Instance-aware usage or a proof that no page can reference these keys.
+    usage_per_instance: bool = False
     #: Whether the bootstrap vocabulary section lists this registry's keys. Some
     #: registries' keys are listed elsewhere or are too many for the compact payload.
     summarize_keys: bool = True
+    # Cross-registry references can require more admission than the overlay itself.
+    cross_registry: bool = False
+    #: Whether a page's derived rows read this registry. False: a store commit that changes only
+    #: its overlay derives no page again, because nothing derived from a page reads it.
+    page_input: bool = True
     instance_id: str = PUBLIC_INSTANCE
     binding_revision: str | None = None
 
@@ -506,7 +516,10 @@ def load(
         guard.recheck(root)
         if _stat_key(path) == stat:
             return cached.snapshot
-    text, _ = registry_history.read_previous(root, path)
+    try:
+        text, _ = registry_history.read_previous(root, path, max_bytes=MAX_OVERLAY_BYTES)
+    except registry_history.RegistryFileTooLarge as error:
+        raise _oversized_registry(spec) from error
     if cached is not None and cached.snapshot.overlay_text == text:
         snapshot = cached.snapshot
     else:
@@ -518,6 +531,23 @@ def load(
     guard.recheck(root)
     _remember(key, _Cached(stat, snapshot))
     return snapshot
+
+
+def _oversized_registry(spec: RegistrySpec) -> RegistryError:
+    return RegistryError(f"REGISTRY_TOO_LARGE: {spec.name} overlay exceeds {MAX_OVERLAY_BYTES} bytes")
+
+
+def _store_stamp(meta: PageMeta) -> tuple[object, ...]:
+    return ("store", meta.revision, meta.sha256)
+
+
+def store_overlay_needs_body(root: Path, spec: RegistrySpec, meta: PageMeta | None) -> bool:
+    """Whether an already-admitted overlay needs a body alongside its pinned metadata."""
+    if meta is None or meta.size > MAX_OVERLAY_BYTES:
+        return False
+    with _CACHE_LOCK:
+        cached = _CACHE.get(_cache_key(root, spec))
+    return cached is None or cached.stat != _store_stamp(meta)
 
 
 def _load_stored(
@@ -534,7 +564,9 @@ def _load_stored(
 
     with read.snapshot(root) as view:
         meta = view.page_meta(relative)
-        stamp = None if meta is None else ("store", meta.revision, meta.sha256)
+        if meta is not None and meta.size > MAX_OVERLAY_BYTES:
+            raise _oversized_registry(spec)
+        stamp = None if meta is None else _store_stamp(meta)
         with _CACHE_LOCK:
             cached = _CACHE.get(key)
         if stamp is not None and cached is not None and cached.stat == stamp:
@@ -549,7 +581,7 @@ def _load_stored(
         snapshot = cached.snapshot
     else:
         snapshot = _build(spec, text)
-    _remember(key, _Cached(("store", page.meta.revision, page.meta.sha256), snapshot))
+    _remember(key, _Cached(_store_stamp(page.meta), snapshot))
     return snapshot
 
 

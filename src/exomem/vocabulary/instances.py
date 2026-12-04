@@ -427,6 +427,32 @@ def _bound_storage(
     return tuple(prepared)
 
 
+def cross_registry_storage(root: Path, path: str, *, moving_tree: bool = False) -> RegistrySpec | None:
+    """The cross-registry source or history a request names or would move as part of a tree."""
+    if not moving_tree and Path(path).suffix.casefold() != ".yaml":
+        return None
+    from .. import registry_history
+    from . import registry_specs
+
+    try:
+        document = configuration(root)
+    except RegistryError:
+        document = None  # The independent connector floor handles an unreadable active binding.
+    bindings = () if document is None else (document["public"], *document["private"].values())
+    for spec in registry_specs().values():
+        if not spec.cross_registry:
+            continue
+        locations = [(spec.overlay(root).relative_to(root).as_posix(), spec.stem)]
+        locations.extend(storage(spec, binding) for binding in bindings)
+        for overlay, stem in locations:
+            history = registry_history.history_dir(root, stem).relative_to(root).as_posix()
+            overlay_matches = _contains(overlay, path) and _contains(path, overlay)
+            moves_storage = moving_tree and (_contains(path, overlay) or _contains(path, history))
+            if overlay_matches or moves_storage or _contains(history, path):
+                return spec
+    return None
+
+
 def public_storage(root: Path, path: str) -> bool:
     """Whether `path` is a registry overlay or history file of the public instance.
 
@@ -478,7 +504,8 @@ def _page_bindings(document: dict[str, Any]) -> tuple[dict[str, str | None], dic
 
 def page_scope(root: Path, path: str, frontmatter: dict, *, registry_scope: str | None = None,
                prospective: bool = False,
-               configured: Callable[[], dict[str, Any] | None] | None = None) -> str | None:
+               configured: Callable[[], dict[str, Any] | None] | None = None,
+               compiled_policy: Any | None = None) -> str | None:
     """Resolve canonical page membership before looking up any definition or folder."""
     from .. import find_types, semantic_contract
     from ..governance import membership, policy
@@ -496,7 +523,7 @@ def page_scope(root: Path, path: str, frontmatter: dict, *, registry_scope: str 
         if registry_scope not in (None, PUBLIC_INSTANCE):
             raise RegistryError("REGISTRY_UNAVAILABLE: selected instance is unavailable")
         return None
-    compiled = policy.load(root)
+    compiled = policy.load(root) if compiled_policy is None else compiled_policy
     page = find_types.ParsedPage(path=Path(root) / path, rel_path=path,
                                 frontmatter=semantic_contract._thaw(frontmatter), body="", title="", mtime=0)
     scopes = membership._evaluate_markdown_scopes(membership.markdown_subject(page), compiled)
