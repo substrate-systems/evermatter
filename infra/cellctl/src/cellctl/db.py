@@ -28,13 +28,22 @@ logger = logging.getLogger("cellctl")
 
 @asynccontextmanager
 async def bounded_connection(pool: asyncpg.Pool, timeout: float) -> AsyncIterator[asyncpg.Connection]:
-    async with asyncio.timeout(timeout), pool.acquire(timeout=timeout) as connection:
-        try:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    connection = None
+    try:
+        async with asyncio.timeout_at(deadline):
+            connection = await pool.acquire(timeout=timeout)
             yield connection
-        except (asyncio.CancelledError, TimeoutError):
+    except (asyncio.CancelledError, TimeoutError):
+        if connection is not None:
             # A stalled connection can also stall cancellation and rollback.
             connection.terminate()
-            raise
+        raise
+    finally:
+        if connection is not None:
+            # asyncpg shields reset. Give reset the remaining budget without racing the outer timer.
+            await pool.release(connection, timeout=max(0.0, deadline - loop.time()))
 
 
 OBSERVED_COLUMNS = (
