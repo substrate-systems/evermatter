@@ -7102,8 +7102,7 @@ def op_get_video_frames(
     `clip_match_at`/`scene_match_at` timestamp.
 
     Args:
-        path: Vault-relative path to a video file
-            (`.mp4 .mov .mkv .webm .avi .m4v .wmv .flv .mpeg .mpg`).
+        path: Vault-relative path to a video file.
         max_frames: Maximum frames to return. Default 8, capped by the
             `video_frames_tool_cap` setting (16); out-of-range values clamp
             silently and the metadata reports `max_frames_effective`. Each

@@ -928,6 +928,7 @@ dependencies = [
     { name = "tzdata" },
     { name = "uvicorn" },
     { name = "watchdog" },
+    { name = "webvtt-py" },
 ]
 
 [package.optional-dependencies]
@@ -1073,7 +1074,7 @@ requires-dist = [
     { name = "onnxruntime", marker = "extra == 'embeddings-onnx'", specifier = ">=1.20" },
     { name = "pathspec", specifier = ">=1.1.1,<2" },
     { name = "pi-heif", marker = "extra == 'image-codecs'", specifier = "==1.4.0" },
-    { name = "pillow", marker = "extra == 'image-codecs'", specifier = ">=11.1.0" },
+    { name = "pillow", marker = "extra == 'image-codecs'", specifier = ">=11.3.0" },
     { name = "prometheus-client", marker = "extra == 'cloud-executor'", specifier = ">=0.26,<1" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.8" },
     { name = "pypdf", marker = "extra == 'media-cpu'", specifier = ">=7.1,<8" },
@@ -1106,6 +1107,7 @@ requires-dist = [
     { name = "tzdata", specifier = ">=2026.2" },
     { name = "uvicorn", specifier = ">=0.47" },
     { name = "watchdog", specifier = ">=4.0" },
+    { name = "webvtt-py", specifier = ">=0.8,<0.9" },
     { name = "yt-dlp", marker = "extra == 'link'", specifier = ">=2026.11.23" },
 ]
 provides-extras = ["image-codecs", "frame-codecs", "link", "cloud-executor", "embeddings", "embeddings-onnx", "reranker-onnx", "nli", "media-cpu", "media", "media-mlx", "diarization", "vision", "tui"]
@@ -5121,6 +5123,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/a5/8f/aea9c71cc92bf9b6cc0f7f70df8f0b420636b6c96ef4feee1e16f80f75dd/websockets-16.0-pp311-pypy311_pp73-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:0298d07ee155e2e9fda5be8a9042200dd2e3bb0b8a38482156576f863a9d457c", size = 176968, upload-time = "2026-01-10T09:23:41.031Z" },
     { url = "https://files.pythonhosted.org/packages/9a/3f/f70e03f40ffc9a30d817eef7da1be72ee4956ba8d7255c399a01b135902a/websockets-16.0-pp311-pypy311_pp73-win_amd64.whl", hash = "sha256:a653aea902e0324b52f1613332ddf50b00c06fdaf7e92624fbf8c77c78fa5767", size = 178735, upload-time = "2026-01-10T09:23:42.259Z" },
     { url = "https://files.pythonhosted.org/packages/6f/28/258ebab549c2bf3e64d2b0217b973467394a9cea8c42f70418ca2c5d0d2e/websockets-16.0-py3-none-any.whl", hash = "sha256:1637db62fad1dc833276dded54215f2c7fa46912301a24bd94d45d46a011ceec", size = 171598, upload-time = "2026-01-10T09:23:45.395Z" },
+]
+
+[[package]]
+name = "webvtt-py"
+version = "0.8.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/22/83/0f8bbcf97562172eeba23e133626f9c54125c545833b368ead9aeb20366e/webvtt_py-0.8.0.tar.gz", hash = "sha256:86c4e14ff787975bc29345b896ea156c26c24fa8a3e558a80eb8e575bb81d9bb", size = 156492, upload-time = "2026-11-08T20:21:29.74Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e0/3d/d0e2e3f6b0026ccc528fa4f2aa075ebe733a0242106cb518c7077aadc6ae/webvtt_py-0.8.0-py3-none-any.whl", hash = "sha256:1780a77dd04cbcf69b323e58fd3148a2409c224376d3bafda01ef9cdfdd78524", size = 61443, upload-time = "2026-11-08T20:21:28.302Z" },
 ]
 
 [[package]]

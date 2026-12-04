@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import io
 import logging
 import os
 import sqlite3
@@ -264,6 +265,49 @@ def test_dated_evidence_tags_do_not_rewrite_pending_recording(vault: Path) -> No
     canonical = sidecar.read_bytes()
     processing.reconcile_media(vault, binary)
     assert sidecar.read_bytes() == canonical
+
+
+@pytest.mark.parametrize("supplied", [None, "Water the beans"])
+@pytest.mark.parametrize("tree", ["Sources", "Evidence"])
+def test_a_page_captured_before_its_extension_had_a_reader_keeps_what_the_capture_wrote(
+    vault: Path, source_schema, monkeypatch: pytest.MonkeyPatch, tree: str, supplied: str | None,
+) -> None:
+    from exomem import add, media_types, preserve
+    from exomem.governance import companions
+
+    payload = b"1\n00:00:01,000 --> 00:00:02,000\nWater the beans\n"
+    with monkeypatch.context() as earlier:
+        earlier.delitem(media_types._KIND_BY_EXT, ".srt")
+        if tree == "Sources":
+            saved = add.add(
+                vault, source_schema, title="Garden walk", content=supplied or "", source_type="session",
+                artifact=add.SourceArtifact(io.BytesIO(payload), "walk.srt", "application/x-subrip"),
+            )
+            page, binary = vault / saved.path, vault / saved.artifact_path
+        else:
+            kept = preserve.preserve(
+                vault, scope="garden", category="talks", filename="walk.srt", content=payload.decode(),
+                description="A walk around the beds", text=supplied,
+            )
+            page, binary = vault / kept.sidecar_path, vault / kept.path
+    before, body_before = _frontmatter_and_body(page)
+    assert "media_type" not in before
+
+    _media_processing().reconcile_media(vault, binary)
+
+    after, body = _frontmatter_and_body(page)
+    descriptor = before.pop("governance_companion", None)
+    assert {key: after[key] for key in before} == before
+    assert after["media_type"] == "subtitles"
+    assert body.strip().startswith(body_before.strip())
+    if descriptor is not None:
+        assert after["governance_companion"]["semantics"] == descriptor["semantics"]
+        companions.classify_proposed_sibling(
+            binary.relative_to(vault).as_posix(), artifact_sha256=hashlib.sha256(payload).hexdigest(),
+            artifact_size=len(payload), companion=page.read_bytes(),
+        )
+    # Text that the person supplied stands; the reader runs only where there is none.
+    assert _job_count(vault) == (0 if supplied and tree == "Evidence" else 1)
 
 
 def _handle_stat(path: Path) -> os.stat_result:

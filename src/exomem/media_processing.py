@@ -522,12 +522,13 @@ def reconcile_media(
         retained_identity,
     )
 
-    completed = original is not None and _completed_provenance_state(
-        original, media_type=media_type, provenance=provenance
+    page = None if original is None else _with_reader_declared(original, media_type, provenance)
+    completed = page is not None and _completed_provenance_state(
+        page, media_type=media_type, provenance=provenance
     )
     repaired = (
-        _backfill_completed_provenance(original, provenance)
-        if completed == "repairable" and original is not None
+        _backfill_completed_provenance(page, provenance)
+        if completed == "repairable" and page is not None
         else None
     )
     pending = (
@@ -537,7 +538,7 @@ def reconcile_media(
             binary=binary,
             media_type=media_type,
             provenance=provenance,
-            original=original,
+            original=page,
         )
     )
     from . import media_previews
@@ -2066,6 +2067,35 @@ def _has_runtime_unavailable_state(
         and frontmatter.get("processing_retryable") is True
         and frontmatter.get("processing_next_action") == next_action
     )
+
+
+def _with_reader_declared(content: str, media_type: str, provenance: _BinaryProvenance) -> str:
+    """`content` as its capture writes it today, when the capture ran before its extension had a reader.
+
+    Such a page binds its original but declares no `media_type`. Only the fields that a reader adds
+    change; a page that declares one, or binds another file, comes back as it is.
+    """
+    frontmatter, _body, raw_frontmatter = parse_frontmatter(content)
+    if (
+        raw_frontmatter is None
+        or "media_type" in frontmatter
+        or not _capture_owned_shape_is_valid(frontmatter)
+        or originals.bound_path(frontmatter) != provenance.relative_path
+    ):
+        return content
+    descriptor = frontmatter.get(originals.GOVERNANCE_COMPANION)
+    if isinstance(descriptor, dict):
+        # Access rules accept the original only while its descriptor's class matches its extension.
+        content = _preserve_module()._remove_frontmatter_fields(content, originals.GOVERNANCE_COMPANION.__eq__)
+        content = document_containers.annotate(content, originals.GOVERNANCE_COMPANION, {
+            **descriptor, "artifact_class": "media", "media_type": media_type,
+            "original_filename": Path(provenance.relative_path).name,
+        })
+    return _set_fields(content, (
+        ("media_type", media_type),
+        ("evidence_file", yaml_scalar(provenance.relative_path)),
+        ("extracted_by", frontmatter.get("extracted_by", "pending")),
+    ))
 
 
 def _is_canonical_pending_shape(

@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import codecs
 import functools
+import html
+import io
 import itertools
 import json
 import logging
@@ -37,7 +39,7 @@ import tempfile
 import threading
 from collections.abc import Iterable
 from contextlib import closing, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
@@ -113,7 +115,7 @@ NO_TEXT_DETECTED = "(no text detected)"
 @dataclass
 class ExtractResult:
     text: str
-    media_type: str           # audio|video|image|pdf|docx|xlsx|pptx|html|text|email|calendar
+    media_type: str           # audio|video|image|pdf|docx|xlsx|pptx|html|text|subtitles|email|calendar
     engine: str               # provenance, e.g. "faster-whisper:large-v3", "tesseract", "pdfium"
     warnings: list[str] = field(default_factory=list)
     # Optional speaker-diarized turns from ASR (EXOMEM_DIARIZE). Each entry is
@@ -294,6 +296,8 @@ def extract_text(
             return _extract_rtf(p, mt)
     if mt == "text":
         return _extract_textfile(p)
+    if mt == "subtitles":
+        return _extract_subtitles(p)
     if mt == "email":
         return _extract_eml(p)
     if mt == "calendar":
@@ -1841,11 +1845,50 @@ def _detection_window(data: bytes) -> bytes:
     return window
 
 
+def _subtitle_lines(text: str, suffix: str) -> str | None:
+    """The cues of a SubRip or WebVTT file as timed lines, or None when any cue is unreadable."""
+    import webvtt
+
+    try:
+        cues = (
+            webvtt.from_string(text) if suffix == ".vtt"
+            else webvtt.from_buffer(io.StringIO(text), format="srt")
+        ).captions
+    except webvtt.errors.MalformedFileError:
+        return None
+    # The reader drops a cue whose times it cannot read. Both formats reserve `-->` for a cue's
+    # times, so a file with more of them than cues lost one.
+    if len(cues) != text.count("-->"):
+        return None
+    segments: list[tuple[float, float, str, str | None]] = []
+    for cue in cues:
+        words = " ".join(cue.text.split())
+        if suffix == ".vtt":
+            words = html.unescape(words)  # WebVTT escapes `&` and `<`; SubRip has no escapes.
+        # Rolling captions repeat the line that stays on screen.
+        if words and not (segments and segments[-1][2] == words):
+            segments.append((cue.start_in_seconds, cue.end_in_seconds, words, cue.voice))
+    return _semantic_segments_module().render_timed_lines(segments) or None
+
+
 def _extract_textfile(path: Path) -> ExtractResult:
     """Plain-text files, in the encoding their bytes show. The engine names a non-UTF-8 one."""
     decoded = decode_plain_text(path.read_bytes())
     engine = "text" if decoded.encoding == "utf-8" else f"text:{decoded.encoding}"
     return ExtractResult(text=decoded.text.strip(), media_type="text", engine=engine)
+
+
+def _extract_subtitles(path: Path) -> ExtractResult:
+    """A subtitle file as the timed lines that transcribed speech has.
+
+    One that its reader cannot read whole keeps its full text as written, so no words are lost,
+    and its engine is the plain-text one.
+    """
+    as_text = _extract_textfile(path)
+    timed = _subtitle_lines(as_text.text, path.suffix.lower())
+    if timed is None:
+        return replace(as_text, media_type="subtitles")
+    return ExtractResult(text=timed, media_type="subtitles", engine="subtitles")
 
 
 def _extract_eml(path: Path) -> ExtractResult:
