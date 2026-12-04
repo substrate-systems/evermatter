@@ -2366,7 +2366,8 @@ def run(args: argparse.Namespace) -> int:
     }
     with journey.step("setup: init the vault, start the lease coordinator"):
         loop._run(
-            [str(journey.executable), "init", "--vault", str(journey.vault)],
+            # Nested: the journey's paths name the wrapper folder, and an older release reads only nested vaults.
+            [str(journey.executable), "init", "--vault", str(journey.vault), "--layout", "nested"],
             env=loop._clean_env(journey.home, journey.vault),
             cwd=journey.work,
             timeout=60,

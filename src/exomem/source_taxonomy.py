@@ -903,7 +903,8 @@ def source_segments(
     a key that matched `_KEY_RE`. Raw caller input never reaches here.
 
     A `root` vault files a source by its kind alone: the domain is frontmatter there, so
-    correcting it moves no file (decision O1). `nested`, which `layout=None` means, keeps the folder.
+    correcting it moves no file (decision O1). `nested`, which `layout=None` means, keeps the
+    folder.
     """
     segments = [SOURCES_ROOT, kind.path_label]
     if domain is not None and not (layout is not None and Layout(layout) is Layout.ROOT):
@@ -923,7 +924,8 @@ def source_directory(
     from . import layout  # imported here: `layout` imports modules that import this module
 
     lay = layout.of(Path(vault_root))
-    return managed_root(Path(vault_root), layout=lay).joinpath(*source_segments(kind, domain, layout=lay))
+    segments = source_segments(kind, domain, layout=lay)
+    return managed_root(Path(vault_root), layout=lay).joinpath(*segments)
 
 
 # --------------------------------------------------------------------------

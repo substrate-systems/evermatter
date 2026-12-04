@@ -3479,7 +3479,8 @@ def _orchestrate(args: argparse.Namespace) -> int:
         )
         run_phase(
             "vault initialization",
-            [str(executable), "init", "--vault", str(vault)],
+            # Nested: the journeys name the wrapper; the older reader reads only nested vaults.
+            [str(executable), "init", "--vault", str(vault), "--layout", "nested"],
             env=env,
             cwd=work,
             timeout=30,
