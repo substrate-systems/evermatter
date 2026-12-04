@@ -1713,7 +1713,7 @@ def test_image_admission_runtime_builds_the_target_catalogue_while_the_cell_serv
         job = manifests.render_catalogue_build_job(replace(spec, image=RELEASE_CLOUD_IMAGE), deadline_seconds=600, node=node)
         unsigned = manifests.render_catalogue_build_job(replace(spec, image=unsigned_image), deadline_seconds=600, node=node)
         policy = "exomem-release-image-cloud-cell-job"
-        _, attested, _ = _validation_messages(tier, policy)
+        _, attested, *_ = _validation_messages(tier, policy)
         created = _admission_of_a_live_policy(
             lambda: _cellctl_applies(tier, unsigned, dry_run=True),
             _denied_by(policy, attested),
