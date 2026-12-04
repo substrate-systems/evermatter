@@ -2178,6 +2178,114 @@ def test_a_cold_records_read_recovers_a_preexisting_store_observation(stored, mo
         assert inspect() == before
 
 
+def test_an_unreflected_observation_stays_pending_in_a_large_collection_after_rebuilds(stored, monkeypatch):
+    """Defect: a second full rebuild leaves a recent observation as an unrouted signal. Once a
+    Record write makes the rebuild's reflection proof stale, a reader settles that signal with a
+    census capped near 42 rows, so a larger collection drops the row and reads incomplete."""
+    from exomem import due_state, memory_refs
+    from exomem import vault as vault_module
+    from exomem.collection_store.preview import bound_writer
+
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    with store_thread(stored), request_scope(owner_principal(surface="mcp")):
+        server = runtime._SERVERS[stored.resolve()]
+        work = claimed_work(stored)
+        # More rows than one reader's reflection census admits (128 visits // 3).
+        for number in range(50):
+            receipt = call(stored, "record_memory", action="append", collection=work,
+                           item={"title": f"Earlier finding {number}"}, why="record an earlier finding")
+            assert receipt["outcome"] == "committed"
+        saved = call(stored, "remember", **{**QUOKKA, "status": "active"})
+        frontmatter, _, _ = vault_module.parse_frontmatter(
+            read.owned_bytes(stored, saved["path"]).decode(), strict=True,
+        )
+        ref = memory_refs.memory_ref(memory_refs.read_identity(frontmatter).id)
+
+        def coverage():
+            # What inspect reports as coverage, without the held rows that this fixture carries.
+            def read_coverage():
+                writer = bound_writer(stored)
+                with writer.read_snapshot():
+                    return due_state.collection_observation_coverage(
+                        stored, work, authorize_path=writer._operation.allows_file,
+                    )
+
+            return server.read_beside(read_coverage, initial=None, progress=False, queue=False)
+
+        readings = {"after the save": coverage()}
+        server.call(lambda: due_state.reconcile(stored))
+        server.call(lambda: due_state.reconcile(stored))
+        readings["after two full rebuilds"] = coverage()
+        receipt = call(stored, "record_memory", action="append", collection=work,
+                       item={"title": "Unrelated finding"}, why="record an unrelated finding")
+        assert receipt["outcome"] == "committed"
+        readings["after an unrelated Record"] = coverage()
+        readings["on the next read"] = coverage()
+    # No Record reflects the quokka note, so every reading owes it and knows it does.
+    assert readings == {
+        moment: {"complete": True, "unreflected": [], "pending": [ref]} for moment in readings
+    }
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["switch-off", "switch-on"])
+def test_a_missing_projection_publishes_while_pages_keep_landing(stored, monkeypatch, enabled):
+    """Defect: a reader's rebuild of a missing projection discards its result when any commit
+    lands during the recompute, so while commits keep landing the projection never publishes."""
+    from queue import Queue
+
+    from test_collection_store_s1_gate import _until
+    from test_collection_store_writer import manifest_path
+
+    from exomem import due_state
+    from exomem.collection_store.preview import bound_writer
+
+    worker_writes(monkeypatch, enabled)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    rebuilding = Queue()
+    rebuild = due_state.recompute
+
+    def rebuild_while_a_page_lands(*args, **kwargs):
+        payload = rebuild(*args, **kwargs)
+        landed = threading.Event()
+        rebuilding.put(landed)
+        if not landed.wait(60):
+            raise TimeoutError("no page landed during the rebuild")
+        return payload
+
+    with store_thread(stored):
+        server = runtime._SERVERS[stored.resolve()]
+        collection = manifest_path()
+
+        def coverage():
+            writer = bound_writer(stored)
+            with writer.read_snapshot():
+                return due_state.collection_observation_coverage(
+                    stored, collection, authorize_path=writer._operation.allows_file,
+                )
+
+        def read_coverage():
+            with request_scope(owner_principal(surface="mcp")):
+                return server.read_beside(coverage, initial=None, progress=False, queue=False)
+
+        due_state.state_path(stored).unlink(missing_ok=True)
+        monkeypatch.setattr(due_state, "recompute", rebuild_while_a_page_lands)
+        body = read.owned_bytes(stored, ALPHA)
+        rebuilds = 0
+        while rebuilds < 3 and not due_state.state_path(stored).exists():
+            # The reader finds the projection missing and starts its rebuild in the background.
+            read_coverage()
+            landed = rebuilding.get(timeout=60)
+            rebuilds += 1
+            # Another client's save commits while that rebuild is still running.
+            commit(stored, puts=(write.PagePut(ALPHA, body + f"\nEdit {rebuilds}.\n".encode()),))
+            landed.set()
+            _until(lambda: str(stored) not in due_state._WARMING, seconds=60)
+        published = due_state.state_path(stored).exists()
+        assert published, f"the projection stayed missing through {rebuilds} rebuilds that each raced one commit"
+        assert read_coverage()["complete"] is True
+
+
 def test_a_worker_save_reserves_its_carrier_notice_while_the_store_thread_is_busy(
     stored, monkeypatch
 ):
