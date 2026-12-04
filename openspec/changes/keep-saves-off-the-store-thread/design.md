@@ -386,6 +386,7 @@ The move needs rules for the stored route, the order of the deltas, the recovery
 - The one due-state block that reaches a reply is the recurrence advisory of a Records write. On the S1 arm the leaf leaves a slot for it, and the worker computes it in the reply snapshot.
 - First the worker's `before` step waits until the drainer has published the items of its save, up to an allowance of 100 ms. A reply that owes no recurrence advisory does not wait. This is an allowance, not a measurement, and the drill reports how often it runs out (task 1.6). The wait holds no lock and no snapshot.
 - When the allowance runs out, the reply leaves the advisory out and marks it `sync: unavailable` with the reason `projection_behind`. When the save's own item failed to apply, or no projection is published, the reason is `projection_unavailable`. While a lost update waits for its rebuild, it is `projection_rebuilding`. When the advisory itself fails, it is `advice_failed`. A replay returns the same mark.
+- A command that no request worker serves, such as one that another command's leaf runs on the store thread, has no step that waits for its items. Its leaf leaves the advisory out, and its terminal carries the mark with the reason `projection_behind` (`write_advice.mark_unserved`). A Source capture writes no Records, so it owes no advisory. A job on the store thread that answers no caller carries no mark, because no reply exists to carry one.
 - A mutation with several Records writes reads the advisory once all its items are published, and carries the last one found, as the off arm does.
 - A leaf that finishes after its worker answered still appends its items, and the append wakes the drainer.
 
@@ -587,8 +588,6 @@ The start check of D8 shares this gap for the due-state projection only when the
 **Readers in other processes see a lagging projection on the S1 arm.** The saver keeps a minimum interval between saves, so the file can lag the commits by the interval and one save. In-process readers read the drainer's payload and do not lag. Before the change, each delta saved the file at once.
 
 **The off arm keeps a lost update of a cold rebuild.** With the switch off, a delta finds no projection during a cold rebuild and does nothing, as before the change. If the build read the page before that commit, the publish misses it, and nothing rebuilds a projection that exists.
-
-**A Records write that no request worker serves carries no recurrence advisory on the S1 arm.** A Source capture keeps its advice in the leaf, and a command that another command's leaf runs, or a job on the store thread, has no request worker. On the S1 arm their Records deltas apply after the leaf returns, so the leaf cannot read the advisory, and no step marks it. A fix lifts a mark from the leaf into the terminal. Not fixed here.
 
 **The off arm's cold rebuild leaves the store's collections out.** With the switch off, a background rebuild of a missing projection runs outside a served snapshot, as before the change. It reads every store collection as unserved, so their claims rows are missing and their coverage reads incomplete until a governed reconcile runs on the store thread. The S1 rebuild reads them in a served snapshot (D8). Old debt, not fixed on the off arm, because the rollback must return what it returned before the change.
 

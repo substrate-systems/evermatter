@@ -127,6 +127,27 @@ def current(vault_root: Path, *, in_batch: bool = False) -> Collector | None:
     return collector
 
 
+_UNSERVED: ContextVar[list[str] | None] = ContextVar("exomem_write_advice_unserved", default=None)
+
+
+@contextmanager
+def unserved() -> Iterator[list[str]]:
+    """Collect why a command's leaf left out advice that no request worker computes for it."""
+    reasons: list[str] = []
+    token = _UNSERVED.set(reasons)
+    try:
+        yield reasons
+    finally:
+        _UNSERVED.reset(token)
+
+
+def mark_unserved(reason: str) -> None:
+    """Mark the terminal of the command whose leaf runs now. Outside a leaf, no reply exists to mark."""
+    reasons = _UNSERVED.get()
+    if reasons is not None:
+        reasons.append(reason)
+
+
 def note_projection_item(vault_root: Path, seq: int) -> None:
     """Make the reply of the save whose leaf appended ``seq`` wait for it, in any scope."""
     collector = _COLLECTOR.get()

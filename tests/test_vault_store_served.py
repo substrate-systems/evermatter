@@ -1617,13 +1617,14 @@ def test_a_record_committed_after_a_saves_observation_logs_it(stored, monkeypatc
     assert after == {"complete": True, "unreflected": [], "pending": []}
 
 
-@pytest.mark.parametrize("projection", ["applied", "behind", "failed", "missing"])
+@pytest.mark.parametrize("projection", ["applied", "behind", "failed", "missing", "unserved"])
 def test_a_records_write_carries_recurrence_only_from_a_projection_that_holds_it(
     stored, monkeypatch, projection
 ):
     """Defect: on the S1 arm a Records write's recurrence advisory is read from a projection that
-    does not hold the write, so it names a wrong group, or it is dropped without a mark. Or the
-    write waits for the projection, or fails with it."""
+    does not hold the write, so it names a wrong group, or it is dropped without a mark, also by a
+    command that runs on the store thread with no request worker. Or the write waits for the
+    projection, or fails with it."""
     from test_collection_store_s1_gate import _until
     from test_recurring_outcomes import INCIDENTS_PATH, incident_manifest
 
@@ -1676,9 +1677,17 @@ def test_a_records_write_carries_recurrence_only_from_a_projection_that_holds_it
                 monkeypatch.delenv("EXOMEM_SYNC_DUE_STATE_WARM", raising=False)
             if projection in {"behind", "failed"}:
                 monkeypatch.setattr(due_state, "_claim_values", drainer_apply)
-            receipt = call(stored, "record_memory", action="append", **incident)
+
+            def append():
+                if projection != "unserved":
+                    return call(stored, "record_memory", action="append", **incident)
+                # A command that another command's leaf runs on the store thread has no request worker.
+                server = runtime._SERVERS[stored.resolve()]
+                return server.call(lambda: call(stored, "record_memory", action="append", **incident))
+
+            receipt = append()
             released.set()
-            replay = call(stored, "record_memory", action="append", **incident)
+            replay = append()
     finally:
         released.set()
 
@@ -1687,7 +1696,7 @@ def test_a_records_write_carries_recurrence_only_from_a_projection_that_holds_it
     if projection == "applied":
         assert receipt["recurrence"]["kind"] == "no_group" and "sync" not in receipt
     else:
-        reason = "projection_behind" if projection == "behind" else "projection_unavailable"
+        reason = "projection_behind" if projection in {"behind", "unserved"} else "projection_unavailable"
         assert "recurrence" not in receipt
         assert receipt["sync"] == {"state": "unavailable", "reason": reason}
     assert replay.get("recurrence") == receipt.get("recurrence")

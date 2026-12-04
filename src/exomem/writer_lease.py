@@ -7127,7 +7127,10 @@ class LeaseManager:
                     principal=effective_principal(),
                 ) as gate_context:
                     # Only the save that its request worker sends here leaves advice to that worker.
-                    with nullcontext() if worker_terminal else write_advice.suspended():
+                    with (
+                        nullcontext() if worker_terminal else write_advice.suspended(),
+                        write_advice.unserved() as unserved,
+                    ):
                         leaf_result = command.leaf(*injected, **kwargs)
                     if vocabulary_binding is not None and not _ACTIVE_MUTATION_COMMITTED.get():
                         from . import vocabulary_application
@@ -7148,6 +7151,9 @@ class LeaseManager:
                             terminal = with_unavailable_worker_advice(
                                 terminal, write_advice.NOT_ATTACHED
                             )
+                        elif unserved:
+                            # Advice that no request worker computes for this leaf is marked, not dropped.
+                            terminal = with_unavailable_worker_advice(terminal, unserved[0])
                         return attach_evidence(terminal, gate_context)
                     if isinstance(leaf_result, _CanonicalRequestReplay) or ((
                         command.name in {"record_memory", "plan_memory"}

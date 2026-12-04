@@ -6411,8 +6411,8 @@ class RecurrenceCarrier:
 
     Off the S1 arm each write's advisory is read after its own delta, and the last one found is
     carried. On the S1 arm the drainer applies the deltas after the commit, so the request worker
-    reads the advisory once they apply (`write_advice`). A write that no request worker serves
-    carries none there, because no step can wait for its delta.
+    reads the advisory once they apply (`write_advice`). A command that no request worker serves
+    cannot wait for its deltas there, so its terminal marks the advisory instead.
     """
 
     def __init__(self, root: Path, manifest: collections.CollectionManifest) -> None:
@@ -6437,17 +6437,19 @@ class RecurrenceCarrier:
 
     def carry(self, result: dict[str, Any]) -> dict[str, Any]:
         """``result`` with the advisory, or with the slot where the request worker puts it."""
+        from . import due_state_queue, write_advice
         from . import recurrence as recurrence_module
-        from . import write_advice
 
         if not self.deferred:
             return {**result, "recurrence": self.recurrence} if self.recurrence else result
-        collector = write_advice.current(self.root, in_batch=True)
-        if (
-            collector is None
-            or not self.writes
-            or not isinstance(recurrence_module.parse_binding(self.manifest), recurrence_module.Binding)
+        if not self.writes or not isinstance(
+            recurrence_module.parse_binding(self.manifest), recurrence_module.Binding
         ):
+            return result
+        collector = write_advice.current(self.root, in_batch=True)
+        if collector is None:
+            # No step after this leaf waits for the deltas, so the advisory is behind the commit.
+            write_advice.mark_unserved(due_state_queue.BEHIND)
             return result
         return {**result, write_advice.SLOT_KEY: collector.defer(_RecurrenceAdvice(self))}
 
