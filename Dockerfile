@@ -1,10 +1,11 @@
 # exomem — multi-stage container image.
 #
-# Four final targets share this one file:
+# Five final targets share this one file:
 #   lean (target `lean`, DEFAULT — base deps only, no torch, no model download)
 #   ml   (target `ml`   — the `embeddings` extra, CPU-only torch, no CUDA runtime)
 #   cuda (target `cuda` — the `embeddings` extra, CUDA-capable torch, CPU-default at idle)
 #   cloud (target `cloud` — Evermatter Cloud cell runtime, derived from `cell-runtime`)
+#   protected-executor (target `protected-executor` — the platform's executor and node observer, no cell runtime)
 #
 # `lean` is intentionally the LAST stage in this file: `docker build .` / `docker
 # buildx build .` with no `--target` builds the final stage in the file, and lean
@@ -283,6 +284,39 @@ RUN case "${TARGETARCH}" in \
  && chmod 755 /tmp/restic \
  && mv /tmp/restic /usr/local/bin/restic \
  && /usr/local/bin/restic version
+
+########################################################################
+# crictl-fetch — the node observer's runtime client. The observer asks the
+# node's container runtime which container runs a Pod, through `crictl`, and
+# the `protected-executor` target ships the binary. It is fetched like restic:
+# one pinned release, one digest per published architecture, and any other
+# architecture fails the build. The release's Apache-2.0 licence text comes in
+# beside it, also pinned. The final `crictl --version` runs the binary here, on
+# the target platform.
+########################################################################
+FROM debian:bookworm-slim AS crictl-fetch
+ARG TARGETARCH
+ARG CRICTL_VERSION=v1.35.0
+ARG CRICTL_SHA256_AMD64=2e141e5b22cb189c40365a11807d69b76b9b3caced89fac2f4ec879408ce2177
+ARG CRICTL_SHA256_ARM64=519071de89b64c43e2a1661bb5489c6c3fd5e9e5fcef75e50e542b0c891f1118
+ARG CRICTL_LICENSE_SHA256=b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1
+RUN case "${TARGETARCH}" in \
+      amd64) crictl_sha256="${CRICTL_SHA256_AMD64}" ;; \
+      arm64) crictl_sha256="${CRICTL_SHA256_ARM64}" ;; \
+      *) echo "crictl-fetch: no pinned crictl for architecture '${TARGETARCH}'" >&2; exit 1 ;; \
+    esac \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/* \
+ && curl -fsSL -o /tmp/crictl.tar.gz \
+      "https://github.com/kubernetes-sigs/cri-tools/releases/download/${CRICTL_VERSION}/crictl-${CRICTL_VERSION}-linux-${TARGETARCH}.tar.gz" \
+ && echo "${crictl_sha256}  /tmp/crictl.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/crictl.tar.gz --no-same-owner -C /usr/local/bin crictl \
+ && curl -fsSL -o /tmp/crictl-LICENSE \
+      "https://raw.githubusercontent.com/kubernetes-sigs/cri-tools/${CRICTL_VERSION}/LICENSE" \
+ && echo "${CRICTL_LICENSE_SHA256}  /tmp/crictl-LICENSE" | sha256sum -c - \
+ && install -D -m644 /tmp/crictl-LICENSE /usr/share/doc/crictl/LICENSE \
+ && /usr/local/bin/crictl --version
 
 ########################################################################
 # Final: ml (target `ml`). Fresh slim base — no build tooling, no uv, no
@@ -590,6 +624,45 @@ USER 10001:10001
 EXPOSE 8765
 ENTRYPOINT ["exomem"]
 CMD ["--transport", "http", "--host", "0.0.0.0", "--port", "8765"]
+
+########################################################################
+# Final: protected-executor (target `protected-executor`) — the platform's
+# protected executor and its node observer (contain-cloud-controller-compromise
+# D4), two entry points of one image: `exomem.cloud_executor_service` and
+# `exomem.cloud_node_observer_service`. The chart names the module of each
+# workload in its `command`; the default entry point is the executor.
+#
+# It is built from the same source and the same release attestation as the cloud
+# image and holds none of the cell runtime: the base dependencies and the
+# `cloud-executor` extra (asyncpg, prometheus-client) only, so no torch, ONNX
+# runtime, model weights or media engines. It carries `crictl` for the observer
+# and no `lvs`: a node whose volume needs LVM answers "unavailable" until the
+# privileged variant ships with its own rehearsal proof. The user is fixed at
+# 10001; the observer's Pod runs as root to read the root-owned runtime socket.
+########################################################################
+FROM builder-lean AS builder-protected-executor
+RUN uv sync --frozen --no-dev --no-editable --extra cloud-executor \
+ && /app/.venv/bin/python -c "import importlib.util; assert importlib.util.find_spec('torch') is None, 'torch reached the protected executor'"
+
+FROM python:3.12-slim AS protected-executor
+COPY --from=builder-protected-executor /app/.venv /app/.venv
+COPY --from=crictl-fetch /usr/local/bin/crictl /usr/local/bin/crictl
+COPY --from=crictl-fetch /usr/share/doc/crictl/ /usr/share/doc/crictl/
+COPY LICENSE /LICENSE
+RUN groupadd --gid 10001 exomem \
+ && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin exomem
+
+ENV PATH=/app/.venv/bin:$PATH \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+LABEL org.opencontainers.image.source="https://github.com/substrate-systems/evermatter" \
+      org.opencontainers.image.licenses="FSL-1.1-ALv2 AND Apache-2.0" \
+      org.opencontainers.image.description="Evermatter Cloud protected executor and node observer (fixed UID/GID 10001, crictl-equipped, no cell runtime)"
+
+USER 10001:10001
+EXPOSE 8770 9090
+ENTRYPOINT ["python", "-m", "exomem.cloud_executor_service"]
 
 ########################################################################
 # Final: lean (target `lean`) — the DEFAULT stage (last in this file; see
