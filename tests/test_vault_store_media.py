@@ -250,6 +250,35 @@ def original_thread(vault, stored_original, monkeypatch):
     thread.close()
 
 
+def test_an_offloaded_original_gains_its_reader_under_the_sweeps_guard(vault, selected_store, monkeypatch):
+    """A reader declared while the caller holds the boundary, which a store-mode commit refuses:
+    the page then stays undeclared and the original is never read."""
+    from exomem import media_types
+
+    with monkeypatch.context() as earlier, library_scope():
+        earlier.delitem(media_types._KIND_BY_EXT, ".srt")
+        captured = preserve.preserve(vault, scope="Test", category="samples", filename="walk.srt",
+                                     content="1\n00:00:01,000 --> 00:00:02,000\nWater the beans\n",
+                                     description="A walk around the beds")
+        path = vault / captured.path
+        _offload(vault, path)
+        assert media_store.evict(vault, path)
+        stop_writer()
+        build_indexes(vault)
+        assert migrate_apply(vault) == 0
+    thread = StoreThread(vault)
+    serve_through(monkeypatch, thread)
+    try:
+        result = media_processing.reconcile_media(
+            vault, path, explicit=False, commit_guard=lambda: file_watcher._media_mutation_guard(vault)
+        )
+    finally:
+        thread.close()
+
+    assert result.state == "pending" and result.job_id is not None
+    assert b"media_type: subtitles" in stored_sidecar(vault, captured.path)
+
+
 def media_state(root, rel):
     """Every row that a media binary has in the store, and the revision that the store stands at."""
     return {

@@ -1846,7 +1846,8 @@ def _detection_window(data: bytes) -> bytes:
 
 
 #: SubRip's own formatting tags, a closed set. Anything else in angle brackets is what a person wrote.
-_SUBRIP_STYLE = re.compile(r"</?(?:b|i|u|s|font)(?:\s[^>]*)?>", re.IGNORECASE)
+# nosemgrep: ep-regex-over-markup -- SubRip is plain text with five flat tags and no markup grammar; a parser would drop the rest.
+_SUBRIP_STYLE = re.compile(r"</?(?:b|i|u|s|font)(?:\s[^<>]*)?>", re.IGNORECASE)
 
 
 def _subtitle_lines(text: str, suffix: str) -> str | None:
@@ -1855,7 +1856,10 @@ def _subtitle_lines(text: str, suffix: str) -> str | None:
 
     subrip = suffix == ".srt"
     try:
-        track = webvtt.from_buffer(io.StringIO(text), format="srt" if subrip else "vtt")
+        # The reader turns a SubRip colour into a WebVTT tag, so the formatting goes before it reads.
+        track = webvtt.from_buffer(
+            io.StringIO(_SUBRIP_STYLE.sub("", text) if subrip else text), format="srt" if subrip else "vtt"
+        )
     except webvtt.errors.MalformedFileError:
         return None
     if track.parse_issues:
@@ -1864,10 +1868,10 @@ def _subtitle_lines(text: str, suffix: str) -> str | None:
     for cue in track.captions:
         times = cue.start_in_milliseconds / 1000, cue.end_in_milliseconds / 1000
         if subrip:
-            segments.append((*times, " ".join(_SUBRIP_STYLE.sub("", cue.raw_text).split()), None))
+            segments.append((*times, " ".join(cue.raw_text.split()), None))
             continue
         # One cue can hold several voices. WebVTT escapes `<` in text, so `<v` always starts one.
-        for spoken in cue.raw_text.replace("<v", "\0<v").split("\0"):
+        for spoken in cue.raw_text.replace("<v", "\0<v").replace("</v>", "\0").split("\0"):
             span = webvtt.Caption(cue.start, cue.end, spoken)
             segments.append((
                 *times, " ".join(html.unescape(span.text).split()), html.unescape(span.voice or "") or None,

@@ -2114,9 +2114,9 @@ def _declare_reader(vault: Path, sidecar: Path, media_type: str, relative_path: 
     from . import deferred_index
     from .governance import catalog_publication
 
-    with commit_guard() if commit_guard is not None else nullcontext():
+    def commit() -> list[Path]:
         try:
-            written = _preserve_module().commit_media_sidecar_writes(
+            return _preserve_module().commit_media_sidecar_writes(
                 vault,
                 (PlannedWrite(path=sidecar, content=declared, expected_hash=content_hash(content)),),
                 post_commit_fanout=False,
@@ -2124,6 +2124,8 @@ def _declare_reader(vault: Path, sidecar: Path, media_type: str, relative_path: 
             )
         except catalog_publication.CatalogCommitError as error:
             raise MediaProcessingError(error.code, error.reason) from error
+
+    written = _committing(vault, commit_guard, "media_reader_declaration", commit)
     deferred_index.add_full(vault, [path.relative_to(vault).as_posix() for path in written])
     return True
 
