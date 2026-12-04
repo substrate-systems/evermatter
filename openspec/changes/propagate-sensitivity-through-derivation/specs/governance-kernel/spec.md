@@ -37,15 +37,6 @@ A vault that runs the vault store SHALL refuse to compile a policy with a scope 
 - **WHEN** an owner writes a `sensitivity` scope on a vault in store mode
 - **THEN** the compile refuses with `SENSITIVITY_STORE_PENDING`, the previous policy stays in force, and the error names the other selectors
 
-### Requirement: Path selectors ignore letter case
-
-Path selectors and path exclusions SHALL match after casefolding both the pattern and the path.
-
-#### Scenario: A folder spelled in another case
-
-- **WHEN** a scope selects `paths: [Health/**]` and a page lives at `health/visit.md`
-- **THEN** the scope selects the page
-
 ### Requirement: The egress decision reads effective classes
 
 The result postfilter that every surface's results pass SHALL decide membership on effective classes. A fact released without a path, such as a count, a rollup, a snippet, a title or a suggestion, SHALL be decided for the pages it derives from. A binary SHALL be decided by its Evidence page's effective classes.

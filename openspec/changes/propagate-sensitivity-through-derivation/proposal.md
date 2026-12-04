@@ -29,7 +29,6 @@ This change delivers those three properties and the policy selector that uses th
 - **Withheld equals missing.** Under a policy that selects by class, a restricted caller gets as missing any page whose inherited classes are not current at the read's snapshot. The rule includes fenced owner connectors.
 - **One egress decision.** The existing result postfilter decides on effective classes. A test runs every registered read under a restricted caller over synthetic classified pages and fails on any leak.
 - **A `sensitivity` scope selector.** A scope may select pages by effective class. Such a scope only ever lowers a ceiling: it never takes a page out of the residual scope. A vault without the vault store refuses a policy that uses it. The selector ships held: every vault refuses a class-selecting policy until restricted reads join page visibility in the store.
-- **Case.** Path selectors match regardless of letter case.
 
 ## Capabilities
 
@@ -39,7 +38,7 @@ This change delivers those three properties and the policy selector that uses th
 
 ### Modified Capabilities
 
-- `governance-kernel`: the `sensitivity` scope selector and its store-mode requirement, the residual scope's treatment of it, case-insensitive path selectors, and the single egress decision on effective classes.
+- `governance-kernel`: the `sensitivity` scope selector and its store-mode requirement, the residual scope's treatment of it, and the single egress decision on effective classes.
 - `canonical-vault-store`: the class-policy exception to the ordinary wait for pending intents.
 
 ## Impact

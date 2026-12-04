@@ -171,11 +171,9 @@ A binary from before this change refuses a policy that uses the selector. A proc
 
 The selector ships held. `CLASS_SELECTORS_RELEASED` in `governance/policy.py` stays false, so a store vault also refuses a class-selecting policy with `SENSITIVITY_STORE_PENDING`. Two reads still name a page that a scope withholds: the generated activity log and indexes, and the link repair after an owner's rename, which writes the new title into pages a restricted reader can see. Path scopes share both gaps. `join-page-visibility-in-the-store` joins visibility into restricted reads; the hold lifts once those two reads are covered. A third condition is on the write side: a Records row edited without `sources` must keep its earlier version's source bindings, so a class a source gains after the edit still reaches the row (D5). Inheritance, the effective classes and the egress decision ship live for pages, so a page's classes are current when the selector is released.
 
-### D8. Path selectors ignore case
+### D8. Path selectors keep letter case (deferred)
 
-`membership._matches_paths` uses `fnmatchcase`, so a scope on `Health/**` misses `health/x.md`, which a case-insensitive file system treats as the same folder. Path selectors and exclusions match after casefolding both sides.
-
-Folder-level selector checks apply the same folding. The next projector version rebuilds representations that used the old scope matches.
+Path selectors keep matching case-sensitively, as on main. Folding case would change what existing policies release without a policy edit, so case-blind matching moves to the single store, where pages are not addressed by file-system paths.
 
 ## Risks / Trade-offs
 
