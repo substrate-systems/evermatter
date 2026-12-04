@@ -26,7 +26,7 @@ A read of a note released whole to the reader, under the purpose the read declar
 
 ### Requirement: A page read says when its picture list may be short
 
-A read SHALL set `pictures_truncated` when the pointer budget cut the list, `pictures_ambiguous` to the count of links that name several pages the reader may see, at least one a picture, and `pictures_unchecked` with its cause when links were not or could not be checked. It SHALL advise a later read only for a cause that time cures. A page the catalogue holds no row for by design is not unchecked.
+A read SHALL set `pictures_truncated` when the pointer budget cut the list, `pictures_ambiguous` to the count of links that name several pages the reader may see, at least one a picture, and `pictures_unchecked` with its cause when links were not or could not be checked. It SHALL advise a later read only for a cause that time cures. A page the catalogue never owes a row is not unchecked.
 
 #### Scenario: A note past the budget says its pictures were cut
 
@@ -50,7 +50,7 @@ A read SHALL set `pictures_truncated` when the pointer budget cut the list, `pic
 
 #### Scenario: A switched-off catalogue advises no later read
 
-- **WHEN** the lexical backend is switched off, and a note links a photo whose page the page cache does not hold
+- **WHEN** the catalogue is switched off, and a note links a photo whose page the page cache does not hold
 - **THEN** the read is served whole with `pictures_unchecked`, and it advises no later read
 
 #### Scenario: A resolver that is not ready and a note past the link budget are both named
@@ -65,5 +65,5 @@ A read SHALL set `pictures_truncated` when the pointer budget cut the list, `pic
 
 #### Scenario: A linked page the catalogue never holds is not unchecked
 
-- **WHEN** a note links a photo and a raw Record that has no catalogue row by design
+- **WHEN** a note links a photo and a raw Record that the catalogue never owes a row
 - **THEN** the read lists the photo and carries no `pictures_unchecked`
