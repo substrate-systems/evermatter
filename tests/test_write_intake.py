@@ -908,6 +908,36 @@ def test_a_save_during_the_managed_identity_warm_is_queued_before_it_writes(
     assert len(_pages_titled(vault, "Queued save 41")) == 1
 
 
+def test_a_resent_save_during_the_managed_identity_warm_still_reports_its_commit(
+    vault, managers, drainer, monkeypatch,
+):
+    """Defect: a client that resends a save it already committed, while the private path check
+    warms, heard that the save's outcome was unknown, and could save it a second time."""
+    from exomem import readiness, reserved_paths
+
+    remember = _command("remember")
+    arguments = _remember_kwargs(vault, 42)
+    assert _send(remember, vault, arguments)["user_summary"].startswith("Saved")
+    reserved_paths.invalidate_identity_catalogue(vault)
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    warm = reserved_paths.schedule_identity_catalogue_warm
+    monkeypatch.setattr(reserved_paths, "schedule_identity_catalogue_warm", lambda *_args, **_kwargs: None)
+
+    token = request_budget.set_current(request_budget.RequestBudget(seconds=3))
+    try:
+        with pytest.raises(OpError) as warming:
+            _send(remember, vault, arguments)
+    finally:
+        request_budget.reset_current(token)
+    assert warming.value.code == "MUTATION_WARMING"
+    assert warming.value.details["committed"] is True
+
+    warm(vault)
+    assert reserved_paths.await_identity_catalogue_warm(vault, _LAND_SECONDS)
+    assert _send(remember, vault, arguments)["user_summary"].startswith("Saved")
+    assert len(_pages_titled(vault, "Queued save 42")) == 1
+
+
 def test_a_queued_edit_whose_page_changed_fails_visibly_with_its_arguments(
     vault: Path, managers, drainer
 ) -> None:

@@ -5604,6 +5604,9 @@ def _wait_out_write_warmup(
     warming = still_warming()
     if warming is None:
         return None, None, 0.0
+    if warming == reserved_paths.IDENTITY_WARMING_COMPONENT:
+        # The gate starts the build it waits for; a replay asks for none before it gets here.
+        reserved_paths.schedule_identity_catalogue_warm(identity_root)
     if refuse_cause is not None:
         return warming, refuse_cause, 0.0
     if not _writes_absorb_contention():
@@ -6924,13 +6927,12 @@ class LeaseManager:
         # The private-identity inventory is a whole-vault walk. Build it here,
         # after the replay check (a durable terminal replays without paying for
         # it) and before any boundary is taken, so a write that meets it cold
-        # does not hold every other writer stopped while it walks.
+        # does not hold every other writer stopped while it walks. A replay's
+        # reply reads through the inventory too, so the warm-up gate holds it.
         identity_root = (
-            receipt_vault_root
-            if receipt_vault_root is not None and vocabulary_replay_terminal is None and not capture_attempt_control
-            else None
+            receipt_vault_root if receipt_vault_root is not None and not capture_attempt_control else None
         )
-        if identity_root is not None:
+        if identity_root is not None and vocabulary_replay_terminal is None:
             from . import reserved_paths
 
             reserved_paths.warm_identity_catalogue_before_boundary(identity_root)
@@ -7025,9 +7027,14 @@ class LeaseManager:
                 outcome="admitted" if warming is None else warm_cause,
             )
         if warming is not None:
+            # A replayed terminal already committed; the refusal only withholds its reply.
+            replay_committed = (
+                isinstance(vocabulary_replay_terminal, Mapping)
+                and vocabulary_replay_terminal.get("state") == "committed"
+            )
             details: dict[str, Any] = {
                 "status": "retryable",
-                "committed": False,
+                "committed": replay_committed,
                 "retry_after_ms": 750,
                 "request_id": request_id,
                 "receipt_id": receipt,
@@ -7068,7 +7075,11 @@ class LeaseManager:
                     if warming == reserved_paths.IDENTITY_WARMING_COMPONENT
                     else "semantic corpus warm-up is still in progress"
                 ),
-                "Retry the same mutation after warm-up completes.",
+                (
+                    "The write already committed. Retry the same mutation after warm-up completes to get its result."
+                    if replay_committed
+                    else "Retry the same mutation after warm-up completes."
+                ),
                 details=details,
             )
             # Claimed after its row, so a commit that wraps this refusal does not journal it again.
