@@ -6682,13 +6682,6 @@ def pages_of_types(vault_root: Path, file_types: Collection[str], *, after: str 
     return get_store(vault_root).pages_of_types(file_types, after=after, limit=limit)
 
 
-def frontmatter_holding(vault_root: Path, field: str, *, file_types: Collection[str]) -> list[tuple[str, dict]] | None:
-    """(path, frontmatter) of each catalogued page of `file_types` whose frontmatter holds `field`; None while the catalogue cannot say."""
-    if not file_types or not _page_catalogue_answers(vault_root):
-        return None
-    return get_store(vault_root).frontmatter_holding(field, file_types=file_types)
-
-
 def page_eligibility_rows(
     vault_root: Path, rel_paths: Iterable[str]
 ) -> dict[str, tuple[str | None, ...] | None]:
@@ -14557,36 +14550,6 @@ class LexicalStore:
         except sqlite3.Error as error:
             self._note_query_failure(error, "lexical file-type listing declined (%s)")
             return None
-
-    def frontmatter_holding(self, field: str, *, file_types: Collection[str]) -> list[tuple[str, dict]] | None:
-        """See the module's `frontmatter_holding`; None when this catalogue cannot answer."""
-        from . import vault
-
-        if self._sidecar_unreadable():
-            return None
-        found: list[tuple[str, dict]] = []
-        try:
-            with self._query_connection() as conn:
-                if not self._schema_is_current(conn):
-                    return None
-                rows = conn.execute(
-                    "SELECT path, json_extract(ranking_json, '$.frontmatter_yaml') FROM pages "  # noqa: S608 - placeholders only
-                    f"WHERE file_type IN ({', '.join('?' for _ in file_types)}) "
-                    # Only a prefilter, so YAML is parsed for the few pages that may hold the field; the parse decides.
-                    "AND instr(json_extract(ranking_json, '$.frontmatter_yaml'), ?) > 0",
-                    (*sorted(file_types), f"{field}:"),
-                ).fetchall()
-        except sqlite3.Error as error:
-            self._note_query_failure(error, "lexical frontmatter read declined (%s)")
-            return None
-        for path, frontmatter_yaml in rows:
-            try:
-                frontmatter = vault.yaml_safe_load(frontmatter_yaml or "")
-            except Exception:  # noqa: BLE001 - a stored row that does not parse holds no field this read can name
-                continue
-            if isinstance(frontmatter, dict) and field in frontmatter:
-                found.append((str(path), frontmatter))
-        return found
 
     def page_eligibility_rows(
         self, rel_paths: list[str]

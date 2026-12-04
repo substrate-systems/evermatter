@@ -325,33 +325,28 @@ def page_digest(vault_root: Path, rel: str) -> str | None:
     return content_hash(content)
 
 
-def _linked_keys(vault_root: Path) -> set[str] | None:
-    """The link keys of every transcript that a recording's `transcripts` names, read from that field alone."""
-    from . import lexstore
-
-    held = lexstore.frontmatter_holding(vault_root, TRANSCRIPTS, file_types=media_engines.SPEECH_KINDS)
-    if held is None:
-        return None
-    return {link_key(vault_root, link) for _path, frontmatter in held for link in links_in(frontmatter.get(TRANSCRIPTS))}
-
-
 def free_transcripts(vault_root: Path) -> set[str] | None:
-    """The subtitles pages that no recording links to, which alone can supply text (D2); None when unknown."""
-    from . import lexstore
+    """The subtitles pages that no recording links to, which alone can supply text (D2); None when unknown.
 
-    linked = _linked_keys(vault_root)
-    if linked is None:
-        return None
-    free: set[str] = set()
+    A link counts only in a recording's `transcripts`, read through the edges that field projects, so a
+    transcript whose link a person removed is free again whatever else still names it.
+    """
+    from . import epistemic_graph, lexstore
+
+    subtitles: list[str] = []
     after = ""
     while True:
         page = lexstore.pages_of_types(vault_root, {media_types.SUBTITLES}, after=after, limit=500)
         if page is None:
             return None
-        free.update(rel for rel in page if link_key(vault_root, rel) not in linked)
+        subtitles += page
         if len(page) < 500:
-            return free
+            break
         after = page[-1]
+    if not subtitles:
+        return set()
+    linked = epistemic_graph.named_in_field(vault_root, TRANSCRIPTS, subtitles)
+    return None if linked is None else set(subtitles) - linked
 
 
 def _phrases(sample: transcript_match.Sample) -> list[tuple[str, ...]]:
