@@ -277,7 +277,7 @@ RUN case "${TARGETARCH}" in \
  && apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl bzip2 \
  && rm -rf /var/lib/apt/lists/* \
- && curl -fsSL -o /tmp/restic.bz2 \
+ && curl -fsSL --retry 4 --retry-all-errors -o /tmp/restic.bz2 \
       "https://github.com/restic/restic/releases/download/v${RESTIC_VERSION}/restic_${RESTIC_VERSION}_linux_${TARGETARCH}.bz2" \
  && echo "${restic_sha256}  /tmp/restic.bz2" | sha256sum -c - \
  && bunzip2 /tmp/restic.bz2 \
@@ -308,11 +308,11 @@ RUN case "${TARGETARCH}" in \
  && apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/* \
- && curl -fsSL -o /tmp/crictl.tar.gz \
+ && curl -fsSL --retry 4 --retry-all-errors -o /tmp/crictl.tar.gz \
       "https://github.com/kubernetes-sigs/cri-tools/releases/download/${CRICTL_VERSION}/crictl-${CRICTL_VERSION}-linux-${TARGETARCH}.tar.gz" \
  && echo "${crictl_sha256}  /tmp/crictl.tar.gz" | sha256sum -c - \
  && tar -xzf /tmp/crictl.tar.gz --no-same-owner -C /usr/local/bin crictl \
- && curl -fsSL -o /tmp/crictl-LICENSE \
+ && curl -fsSL --retry 4 --retry-all-errors -o /tmp/crictl-LICENSE \
       "https://raw.githubusercontent.com/kubernetes-sigs/cri-tools/${CRICTL_VERSION}/LICENSE" \
  && echo "${CRICTL_LICENSE_SHA256}  /tmp/crictl-LICENSE" | sha256sum -c - \
  && install -D -m644 /tmp/crictl-LICENSE /usr/share/doc/crictl/LICENSE \
