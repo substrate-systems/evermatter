@@ -10,7 +10,8 @@ keys and `unavailable`, and the block leaves it out only when none applies.
 
 A key a save or an auto-registration added within `NEW_WINDOW_DAYS` is listed
 under `new`, at most `NEW_KEYS` per registry, with the window's start date in
-`new_since`. The marker is how an agent that did not make a promotion learns
+`new_since`. Each listed key with a description has one line in `new_descriptions`.
+The marker is how an agent that did not make a promotion learns
 about it. Fourteen days is long enough that a client the owner opens weekly
 still sees a promotion at least once, and short enough that `new` stays a list
 of recent changes rather than a second copy of the registry. It asks for
@@ -28,6 +29,12 @@ from . import registry, registry_specs
 TOP_KEYS = 12
 NEW_WINDOW_DAYS = 14
 NEW_KEYS = 3
+NEW_DESCRIPTION_CHARS = 120
+
+
+def one_line(text: str, limit: int) -> str:
+    line = " ".join(text.split())
+    return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
 
 
 def added_entries(
@@ -88,6 +95,8 @@ def block(
 
     registries: dict[str, Any] = {}
     for name, spec in registry_specs().items():
+        if spec.cross_registry:
+            continue  # These keys and diagnostics belong to the admitted domain view.
         try:
             spec = instances.select(vault_root, spec, registry_scope)
         except registry.RegistryError as error:
@@ -127,9 +136,17 @@ def block(
         except HistoryAdmissionRefused:
             new = []
         if new:
-            row["new"] = new[:NEW_KEYS] + (
+            listed_new = new[:NEW_KEYS]
+            row["new"] = listed_new + (
                 [f"+{len(new) - NEW_KEYS} more"] if len(new) > NEW_KEYS else []
             )
+            descriptions = {
+                key: line
+                for key in listed_new
+                if (line := one_line(snapshot.entries[key].description, NEW_DESCRIPTION_CHARS))
+            }
+            if descriptions:
+                row["new_descriptions"] = descriptions
         # A registry without listed keys appears only when it has something to report.
         if row:
             registries[name] = row
