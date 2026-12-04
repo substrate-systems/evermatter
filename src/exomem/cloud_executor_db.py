@@ -12,6 +12,23 @@ from contextlib import asynccontextmanager
 
 import asyncpg
 
+# Backstops under the bounded helpers: a stalled statement ends on the server, and a dead peer ends on keepalive.
+_STATEMENT_TIMEOUT_MS = 2000
+_COMMAND_TIMEOUT = 3.0
+_POOL_SETTINGS = {
+    "tcp_keepalives_idle": "30",
+    "tcp_keepalives_interval": "10",
+    "tcp_keepalives_count": "3",
+    "statement_timeout": str(_STATEMENT_TIMEOUT_MS),
+}
+
+
+async def executor_pool(dsn: str) -> asyncpg.Pool:
+    """The executor's small pool. Every use goes through the bounded helpers below."""
+    return await asyncpg.create_pool(
+        dsn, min_size=1, max_size=4, timeout=5.0, command_timeout=_COMMAND_TIMEOUT, server_settings=_POOL_SETTINGS,
+    )
+
 
 @asynccontextmanager
 async def bounded_connection(pool: asyncpg.Pool, timeout: float) -> AsyncIterator[asyncpg.Connection]:
