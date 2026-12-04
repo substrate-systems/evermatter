@@ -14493,7 +14493,7 @@ def op_schema_memory(
             "valid": True,
             "findings": [],
             "why": why.strip(),
-            "vocabulary_receipt": vocabulary_contract.receipt_lines(
+            **vocabulary_contract.receipt(
                 entity_types_module.SPEC,
                 before,
                 after.entries,
@@ -14869,7 +14869,7 @@ def op_schema_memory(
                 "valid": True,
                 "why": why.strip(),
                 "changed_keys": changed_keys,
-                "vocabulary_receipt": vocabulary_contract.receipt_lines(
+                **vocabulary_contract.receipt(
                     relation_registry_module.SPEC,
                     before,
                     load_vocabulary(relation_registry_module.SPEC, vault_root).entries,

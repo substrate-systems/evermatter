@@ -362,9 +362,9 @@ class _Elsewhere:
 
 
 def tie_offer(spec: registry.RegistrySpec, added: Sequence[str], bound: int) -> str | None:
-    """The receipt line that names the call tying a save's new keys to a domain, within `bound` characters.
+    """The next step that names the call tying a save's new keys to a domain, within `bound` characters.
 
-    An agent that promotes a term rarely ties it unprompted, and the save's receipt is the one
+    An agent that promotes a term rarely ties it unprompted, and the save's response is the one
     place every promotion reads. The domain registry and this registry hold no tieable terms.
     """
     from . import capabilities, source_taxonomy
@@ -383,7 +383,7 @@ def tie_offer(spec: registry.RegistrySpec, added: Sequence[str], bound: int) -> 
         **scope,
     })
     subject = added[0] if len(added) == 1 else "each new key"
-    lead = (f"{NAME}: next, tie {subject} to the domain of the notes you are working in, so agents there "
+    lead = (f"Next, tie {subject} to the domain of the notes you are working in, so agents there "
             f"reuse it; skip this only for a term used across domains")
     full = f"{lead}. Read the hash with {inspect}, then {save}."
     short = f"{lead}. {inspect} shows the entry format."

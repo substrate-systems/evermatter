@@ -876,10 +876,7 @@ def receipt_lines(
     version: str,
     removal: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[str]:
-    """One line per key a write registered or changed, with its revert route.
-
-    A write that registered a key also gets one line naming the call that ties it to a domain.
-    """
+    """One line per key a write registered or changed, with its revert route."""
     lines: list[str] = []
     for key in touched:
         if removal and key in removal:
@@ -904,14 +901,29 @@ def receipt_lines(
             f"{spec.name}: {verb} {key} ({parent}); in effect now for every agent. "
             f"Revert: {_restore_route(spec, version)}"
         )
+    return lines
+
+
+def receipt(
+    spec: RegistrySpec,
+    before: Snapshot,
+    after_entries: Mapping[str, Entry],
+    touched: tuple[str, ...],
+    version: str,
+    removal: Mapping[str, Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """A registry save's receipt lines and, when it registered a key, the tie as its next step.
+
+    The step rides `next_action`, which agents act on; as a receipt line they read past it.
+    """
     from .. import mutation_terminal, vocabulary_topics
 
     added = [key for key in touched if key not in before.entries and key in after_entries]
-    offer = vocabulary_topics.tie_offer(spec, added, mutation_terminal._VOCABULARY_RECEIPT_CHARS)
-    # A receipt past the terminal's line count would drop whole, so the offer yields first.
-    if offer is not None and len(lines) < mutation_terminal._VOCABULARY_RECEIPT_LINES:
-        lines.append(offer)
-    return lines
+    step = vocabulary_topics.tie_offer(spec, added, mutation_terminal._VOCABULARY_RECEIPT_CHARS)
+    return {
+        "vocabulary_receipt": receipt_lines(spec, before, after_entries, touched, version, removal),
+        **({"next_action": step} if step is not None else {}),
+    }
 
 
 def first_use_lines(added: Mapping[str, Sequence[str]], version: str) -> list[str]:
@@ -1101,9 +1113,7 @@ def save(
         "why": why.strip(),
         "changed_keys": list(touched),
         **({"removal": removal} if removal else {}),
-        "vocabulary_receipt": receipt_lines(
-            spec, snapshot, after.entries, tuple(touched), history["version"], removal
-        ),
+        **receipt(spec, snapshot, after.entries, tuple(touched), history["version"], removal),
         "saved": {
             "path": spec.overlay(root).relative_to(root).as_posix(),
             "content_hash": after.content_hash,

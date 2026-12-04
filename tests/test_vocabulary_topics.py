@@ -91,8 +91,8 @@ def world(vault: Path) -> Path:
     return vault
 
 
-def test_a_promotion_receipt_names_the_tie_call_and_a_tie_receipt_does_not(world: Path) -> None:
-    """Agents that promoted a domain term never tied it while no response named the tie step."""
+def test_a_promotion_names_the_tie_as_its_next_step_and_a_tie_save_does_not(world: Path) -> None:
+    """Agents that promoted a domain term skipped the tie while only a receipt line named it."""
     with library_scope():
         inspected = commands.op_schema_memory(world, "inspect", subject="relations")
         promoted = commands.op_schema_memory(
@@ -102,9 +102,9 @@ def test_a_promotion_receipt_names_the_tie_call_and_a_tie_receipt_does_not(world
         )
     tied = _save_tie(world, "soothes-health", _tie("relations", "x.soothes", ["health"]))
 
-    offers = [line for line in promoted["vocabulary_receipt"] if line.startswith("vocabulary-topics:")]
-    assert len(offers) == 1 and "'key': 'x.soothes'" in offers[0], promoted["vocabulary_receipt"]
-    assert not [line for line in tied["vocabulary_receipt"] if line.startswith("vocabulary-topics: next, tie")]
+    assert "'key': 'x.soothes'" in promoted["next_action"], promoted
+    assert "subject='vocabulary-topics', operation='save'" in promoted["next_action"]
+    assert "next_action" not in tied
 
 
 def test_a_child_domain_lists_its_parents_ties_marked_inherited(world: Path) -> None:
