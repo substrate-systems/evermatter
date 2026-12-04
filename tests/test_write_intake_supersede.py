@@ -12,7 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item, setup_ledger_collection
+from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item
 from test_collection_store_writer import create, manifest_path
 from test_collection_store_writer import store as store  # noqa: F401 - the fixture, by name
 from test_write_intake import _pages_titled, _remember_kwargs, _send, _send_after_deadline
@@ -21,7 +21,7 @@ from test_write_intake import (
 )
 from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
-from test_write_intake_redeem import _kept_record
+from test_write_intake_redeem import _kept_record, _prepare_record_intake
 from test_write_intake_settle import _unknown_remember
 from test_write_no_loss import _command, _mcp_call
 
@@ -61,7 +61,7 @@ def test_a_later_record_with_the_same_natural_key_supersedes_the_kept_one(
 
 def test_an_exact_resend_also_supersedes_other_kept_input_for_its_target(vault: Path) -> None:
     """An exact resend applied its own row and left a different input for that record open."""
-    setup_ledger_collection(vault)
+    _prepare_record_intake(vault)
     command = _command("record_memory")
     sent = {"action": "append", "collection": LEDGER_COLLECTION_PATH, "why": "Log the entry",
             "item": ledger_item(word_count=43)}

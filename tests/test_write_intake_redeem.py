@@ -27,6 +27,7 @@ from test_write_no_loss import _command, _mcp, _mcp_call
 
 from exomem import (
     collection_refs,
+    structured_collections,
     write_intake,
     write_intake_access,
     write_intake_redeem,
@@ -51,9 +52,17 @@ def _ledger_entries(vault: Path) -> list[Path]:
     return sorted((vault / LEDGER_COLLECTION_PATH).parent.glob("Entries/*.md"))
 
 
+def _prepare_record_intake(vault: Path) -> None:
+    """Prepare Records and intake before the test checks how a kept save settles."""
+    manifest = setup_ledger_collection(vault)
+    structured_collections.load_manifest(vault, manifest)
+    with write_intake._write(vault, create=True) as conn:  # noqa: SLF001 - prepare the same store as the keeper
+        write_intake_access.ensure_index(conn)
+
+
 def _kept_record(vault: Path, monkeypatch) -> tuple[object, str]:
     """An `add_record` call refused for an unknown option, kept in the form its caller sent."""
-    setup_ledger_collection(vault)
+    _prepare_record_intake(vault)
     mcp = _mcp(monkeypatch)
     sent = {
         "collection": LEDGER_COLLECTION_PATH,
@@ -98,7 +107,7 @@ def test_a_redeem_cannot_replace_the_newer_values_of_its_kept_record(
     vault: Path, monkeypatch, override_version: bool,
 ) -> None:
     """The stale refusal must show current values, and an override cannot move its guard."""
-    setup_ledger_collection(vault)
+    _prepare_record_intake(vault)
     mcp = _mcp(monkeypatch)
     added = _add_ledger_row(mcp)
     ref = _keep_ledger_edit(mcp, added["id"])
