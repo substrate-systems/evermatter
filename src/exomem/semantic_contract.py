@@ -1610,19 +1610,14 @@ class _HeadingReuse:
             languages[instance] = (_language_hash(snapshot.typed), _language_hash(after.typed), after)
         return cls(memo[0].pages, memo[3], languages, frozenset(forms), listing)
 
-    def unchanged(
+    def previous(
         self, path: str, state: SemanticPageState,
     ) -> tuple[SemanticPageState, str, vocabulary_registry.Snapshot] | None:
-        """Return the retained page and its current language when it need not re-parse."""
+        """Return the earlier interpretation of the same raw page and its current language."""
         prior = self.enriched.get(path)
         earlier = self.structural.get(path)
         # A context rebuilt since the memo holds equal states for the pages it did not change.
         if prior is None or earlier is None or (earlier is not state and earlier != state):
-            return None
-        if self.listing and any(
-            semantic_units.lists_trait_kinds(item.code)
-            for item in (*prior.document.errors, *prior.document.warnings)
-        ):
             return None
         page = prior.definitions
         if page is None or prior.definitions_unavailable:
@@ -1630,23 +1625,56 @@ class _HeadingReuse:
         stamps = self.languages.get(page.instance_id)
         if stamps is None or prior.language_registry_hash != stamps[0]:
             return None
-        if not self.forms.isdisjoint(state.heading_forms):
-            return None
         return prior, stamps[1], stamps[2]
+
+    def needs_reparse(self, state: SemanticPageState, prior: SemanticPageState) -> bool:
+        return not self.forms.isdisjoint(state.heading_forms) or (
+            self.listing and any(
+                semantic_units.lists_trait_kinds(item.code)
+                for item in (*prior.document.errors, *prior.document.warnings)
+            )
+        )
 
     def keep_classification(
         self, state: SemanticPageState, prior: SemanticPageState, language_hash: str,
-        language: vocabulary_registry.Snapshot, type_basis: note_types.Basis,
+        language: vocabulary_registry.Snapshot, type_basis: note_types.Basis, *, reparse: bool,
     ) -> SemanticPageState | None:
         """Rebind unchanged structure and classes to the current admitted definitions."""
         definitions = prior.definitions
         if (self.structural.get(state.path) is not state or state.definitions_explicit
                 or prior.definitions_explicit or prior.status_unavailable or definitions is None):
             return None
-        # The caller matched the prior type, status and binding dependencies. Only categories
-        # changed, and the same raw page and document still have the same classifications.
+        # The caller matched the prior type, status and binding dependencies. A heading
+        # change can replace the document, while the same raw page keeps its classifications.
         bound = replace(definitions, snapshots={**definitions.snapshots, "categories": language})
-        return replace(prior, definitions=bound, language_registry_hash=language_hash, type_basis=type_basis)
+        document = prior.document
+        if reparse:
+            document = state.document
+            if (state.language_registry_hash, state.relation_registry_hash) != (
+                language_hash, prior.relation_registry_hash,
+            ):
+                document = _reparse_page_document(
+                    state, language.typed, definitions.snapshots["relations"].typed,
+                )
+        return replace(
+            prior, document=document, definitions=bound,
+            language_registry_hash=language_hash, type_basis=type_basis,
+        )
+
+
+def _reparse_page_document(
+    state: SemanticPageState, language: semantic_language_registry.SemanticLanguageRegistry,
+    relations: relation_registry.RelationRegistry,
+) -> SemanticUnitDocument:
+    # A page without an `exomem_id` derives its legacy path ref, as in the detached parse.
+    parent = memory_refs.memory_ref(state.identity) if state.identity_kind == "exomem_id" else None
+    attached = semantic_language_registry.for_attached_projects(language, state.projects)
+    return semantic_units.parse_semantic_units(
+        state.body, path=state.path, parent_ref=parent,
+        candidates=state.candidates, language_registry=attached,
+        relation_registry=relations, include_legacy_relations=True,
+        retain_unknown_relations=True, page_type=state.page_type,
+    )
 
 
 def enrich_page_state(
@@ -1716,18 +1744,7 @@ def enrich_page_state(
     if unchanged_parse is not None and unchanged_parse[:2] == (language_hash, relation_hash):
         document = unchanged_parse[2]
     elif (state.language_registry_hash, state.relation_registry_hash) != (language_hash, relation_hash):
-        # The same parent input as the detached parse: a page without an
-        # `exomem_id` derives its legacy path ref, which is not a memory ref.
-        document = semantic_units.parse_semantic_units(
-            state.body, path=state.path,
-            parent_ref=(
-                memory_refs.memory_ref(state.identity) if state.identity_kind == "exomem_id" else None
-            ),
-            candidates=state.candidates,
-            language_registry=semantic_language_registry.for_attached_projects(language, state.projects),
-            relation_registry=relation_definitions, include_legacy_relations=True,
-            retain_unknown_relations=True, page_type=state.page_type,
-        )
+        document = _reparse_page_document(state, language, relation_definitions)
     page_type = activation.normalized_page_type(state.page_type)
     governed = state.structurally_placed and type_basis.selects(
         page_type, note_types.governed_endpoint
@@ -5047,7 +5064,8 @@ def prepare_heading_enrichment(root: Path, change: instances.ProspectiveDefiniti
     # Ordinary reads and unrelated saves never wait for the candidate prepared here.
     checkpoint = request_budget.current_checkpoint()
     budget = foreground_priority.PassBudget(
-        independent=True, wait_share=0.9, max_waited=checkpoint.remaining() if checkpoint is not None else None,
+        independent=True, wait_share=0.75,
+        max_waited=checkpoint.remaining() if checkpoint is not None else None,
     )
     with (call_spans.span("preflight.heading_enrichment", {}) as measured,
           foreground_priority.bulk(budget=budget), foreground_priority.recording_waits(measured)):
@@ -5185,13 +5203,17 @@ def build_corpus_context_with_census(
 
         def enrich(path: str, state: SemanticPageState) -> SemanticPageState:
             parse = None
-            if reuse is not None and (unchanged := reuse.unchanged(path, state)) is not None:
-                prior, language_hash, language = unchanged
+            if reuse is not None and (previous_state := reuse.previous(path, state)) is not None:
+                prior, language_hash, language = previous_state
+                reparse = reuse.needs_reparse(state, prior)
                 if prospective is not None and supplied == (None, None):
-                    kept = reuse.keep_classification(state, prior, language_hash, language, type_basis)
+                    kept = reuse.keep_classification(
+                        state, prior, language_hash, language, type_basis, reparse=reparse,
+                    )
                     if kept is not None:
                         return kept
-                parse = (language_hash, prior.relation_registry_hash, prior.document)
+                if not reparse:
+                    parse = (language_hash, prior.relation_registry_hash, prior.document)
             return enrich_page_state(
                 root, state, basis, type_basis, relation_definitions=registry,
                 language=language_registry, require_status=False,

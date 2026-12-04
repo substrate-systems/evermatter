@@ -1,4 +1,4 @@
 ---
 title: Review new heading meanings
 ---
-Evermatter shows which pages a new heading would change before you save it, and lets you define a relation that marks an earlier decision as replaced.
+Evermatter previews the effect of new heading meanings before you save them and lets you mark an earlier decision as replaced.

@@ -963,7 +963,16 @@ def scan_semantic_units(
     """Extract structural candidates without consulting a vocabulary instance."""
     source = markdown or ""
     lines = _source_lines(source)
-    line_by_number = {line.number: line for line in lines}
+    return _scan_semantic_units(
+        source, lines, {line.number: line for line in lines}, path=path,
+        include_legacy_relations=include_legacy_relations,
+    )
+
+
+def _scan_semantic_units(
+    source: str, lines: tuple[_SourceLine, ...], line_by_number: dict[int, _SourceLine], *,
+    path: str, include_legacy_relations: bool,
+) -> SemanticUnitCandidates:
     rich: list[RichUnitCandidate] = []
     for heading in semantic_blocks.scan_semantic_blocks(source):
         span = _span_for_line_range(source, line_by_number, heading.line, heading.end_line)
@@ -1231,8 +1240,9 @@ def parse_semantic_units(
     lines = _source_lines(source)
     line_by_number = {line.number: line for line in lines}
     if candidates is None:
-        candidates = scan_semantic_units(
-            source, path=source_path, include_legacy_relations=include_legacy_relations,
+        candidates = _scan_semantic_units(
+            source, lines, line_by_number, path=source_path,
+            include_legacy_relations=include_legacy_relations,
         )
     units: list[SemanticUnit] = []
     errors: list[SemanticUnitDiagnostic] = []
