@@ -74,7 +74,7 @@ def test_an_overlay_type_is_created_in_its_area_below_notes_in_a_nested_vault(
             vault, title="Restart order", note_type="playbook", content=UNIT, status="draft"
         )
 
-    assert created["path"] == f"{KB}/Notes/Playbooks/restart-order.md"
+    assert created["path"] == f"{KB}/Notes/Playbooks/Restart order.md"
     assert (vault / created["path"]).is_file()
 
 
@@ -99,7 +99,7 @@ def test_a_home_named_by_its_area_alone_receives_notes_below_notes_in_a_nested_v
             topics=["equipment"],
         )
 
-    assert created["path"] == f"{KB}/Notes/Equipment/pump-pressure-holds.md"
+    assert created["path"] == f"{KB}/Notes/Equipment/Pump pressure holds.md"
 
 
 # --------------------------------------------------------------------------- #

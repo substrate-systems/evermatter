@@ -54,7 +54,7 @@ INTRO = (
 
 WELCOME_OPTIONS = (
     ("create", "Create a fresh vault at {path}", "a new folder, {n} files; nothing outside it is touched"),
-    ("existing", "Use an existing vault", "connect to a folder that already holds an Exomem vault"),
+    ("existing", "Use an existing vault", "connect to a folder that already holds an Evermatter vault"),
     ("scan", "Scan a folder first", "a read-only report before you decide anything"),
     ("skipall", "Skip for now", "everything stays reachable from Home"),
 )
@@ -415,7 +415,7 @@ class FirstRunScreen(ExomemScreen):
             if not state.initialized:
                 raise BackendError(
                     "NOT_A_VAULT",
-                    f"{folder} is not an Exomem vault yet",
+                    f"{folder} is not an Evermatter vault yet",
                     "create one here, or scan the folder first",
                 )
             return ("connected", state, {})
@@ -442,7 +442,7 @@ class FirstRunScreen(ExomemScreen):
             detail = self._receipt_detail("created", state.root, f"— {count} files, plain markdown")
         elif kind == "exists":
             detail = self._receipt_detail(
-                "connected", state.root, "— it already held an Exomem vault"
+                "connected", state.root, "— it already held an Evermatter vault"
             )
         else:
             detail = self._receipt_detail("connected", state.root, "— opened as it stands")
@@ -472,7 +472,7 @@ class FirstRunScreen(ExomemScreen):
             ]
             if error.code == "NOT_A_VAULT":
                 options = [
-                    ("create-here", "Create the governed layer here", "adds Exomem folders — your files are untouched"),
+                    ("create-here", "Create the governed layer here", "adds Evermatter folders — your files are untouched"),
                     ("scan", "Scan it first", "a read-only report before writing anything"),
                     ("relocate", "Choose another location", "back to the path, your typing is kept"),
                 ]
@@ -559,7 +559,7 @@ class FirstRunScreen(ExomemScreen):
             what="the scan changed nothing — what should happen next?",
             facts=[f"Likely packs: {suggested}"] if suggested else None,
             options=[
-                ("init-here", "Initialize the governed layer here", "adds Exomem folders alongside your notes — originals untouched"),
+                ("init-here", "Initialize the governed layer here", "adds Evermatter folders alongside your notes — originals untouched"),
                 ("elsewhere", "Create a fresh vault somewhere else", "leaves this folder exactly as it is"),
                 ("scan-other", "Scan another folder", "still read-only"),
             ],
