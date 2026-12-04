@@ -63,7 +63,8 @@ A read-only invocation routed to a vault's collection store, such as a Records, 
 
 - **WHEN** reads run beside the writer of a pending takeover and the vault replica arrives
 - **THEN** settlement waits up to 1 s for the borrows and release steps of those reads to end, and holds new ones until then
-- **AND** an adoption then waits, within what is left of that 1 s, for the reads that hold a slot of the reader gate, and holds new snapshots at the gate until its installation ends
+- **AND** an adoption first waits, within the same 1 s, for the reads that hold a slot of the reader gate, and holds new snapshots at the gate until its installation ends
+- **AND** an adoption whose slot holders outlast that 1 s keeps the writer open for the next read
 - **AND** when they end within that 1 s, the next write settles the takeover and commits
 - **AND** a read waits for the settlement, the installation included, only within its own deadline, then answers `COLLECTION_STORE_BUSY` that names the settlement, or the missing writer once its units ran, never `QUERY_TIMEOUT`
 - **AND** a read never waits for it while it holds the vault's receipt lock

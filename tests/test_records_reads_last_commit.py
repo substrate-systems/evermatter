@@ -1486,6 +1486,61 @@ def test_a_read_that_meets_the_gate_closed_for_an_adoption_answers_that_the_stor
     assert "settling a writer takeover" in refused.value.message, refused.value.message
 
 
+def test_an_adoption_that_an_open_snapshot_outlasts_keeps_the_writer_open_for_the_next_read(
+        service, monkeypatch):
+    """Defect: an adoption retired the writer before it closed the reader gate. When an open
+    snapshot read outlasted the gate's wait, the adoption refused with the writer already closed,
+    and the store had to open a new writer and rebuild what the old one held."""
+    from exomem.collection_store import connection, takeover
+    from exomem.collection_store.connection import CollectionStoreError
+
+    root, server = service.root, runtime._server(service.root)
+    pending_takeover(server, monkeypatch)
+    state = server.runtime._takeover
+    monkeypatch.setattr(takeover, "SETTLE_DRAIN_SECONDS", 0.2)
+
+    def decide(**facts):
+        # As when the vault replica carries the recorded head that this store lacks.
+        return ("stage" if facts["staged"] is None else "adopt"), "the replica has the head"
+
+    monkeypatch.setattr(takeover, "decide", decide)
+    release, opened, marks = threading.Event(), threading.Event(), threading.local()
+    pin = connection.pin_commit
+
+    def held_once_its_reader_opened(reader):
+        commit = pin(reader)
+        if getattr(marks, "hold", False):
+            marks.hold = False
+            opened.set()
+            assert release.wait(15)
+        return commit
+
+    monkeypatch.setattr(connection, "pin_commit", held_once_its_reader_opened)
+
+    def inspect():
+        marks.hold = True
+        return read_as(root, a_client("rest")[0], dict(action="inspect"))
+
+    writer = server.runtime._handle
+    with ThreadPoolExecutor(max_workers=1) as reader:
+        inspection = reader.submit(inspect)
+        assert opened.wait(10)
+        state.signature = ("arrived",)
+        try:
+            # The read keeps its reader open past the settlement's whole bound.
+            with pytest.raises((OpError, CollectionStoreError)) as refused:
+                call(root, "record_memory", action="append", collection=CID,
+                     item={"title": "While a snapshot read stays open"},
+                     why="a write whose adoption an open read outlasts")
+        finally:
+            release.set()
+        assert inspection.result(timeout=15)["collections"]
+
+    assert refused.value.code == takeover.BUSY, refused.value
+    assert "still open" in str(refused.value), refused.value
+    assert writer is not None and server.runtime._handle is writer, "the refused adoption closed the writer"
+
+
 def test_a_read_waits_out_a_settlement_drain_before_it_takes_the_receipt_lock(
         service, monkeypatch):
     """Defect: an owner read whose release waited out a takeover settlement's drain waited inside
@@ -1763,6 +1818,23 @@ def test_a_records_deadline_charges_row_visits_on_the_snapshot_route():
         query_runtime.charge_queued_record_visits(limit)
         with pytest.raises(query_runtime.RecordVisitLimit):
             query_runtime.charge_queued_record_visits(1)
+
+
+def test_a_queued_records_read_waits_for_the_sole_coordinator_slot_within_its_deadline(service):
+    """Defect: a Records read queued for the store thread failed at once when another read held the
+    sole passive coordinator slot, so restricted reads were refused whenever reads ran together."""
+    from exomem import request_budget
+    from exomem.query_engine import runtime as query_runtime
+
+    client, slot = service.manager.client, writer_lease._PASSIVE_COORDINATOR_READ
+    check = query_runtime.Deadline(5000).queued_checkpoint()
+    assert slot.acquire(timeout=5)
+    threading.Timer(0.2, slot.release).start()
+    started = time.monotonic()
+    with request_budget.checking(check):
+        status = client.status()
+    assert status.fencing_token == service.manager._fencing_token
+    assert time.monotonic() - started < 3
 
 
 def test_attention_findings_answer_while_the_store_thread_is_held(service, monkeypatch):
@@ -2790,6 +2862,32 @@ def test_the_due_copy_closes_the_gate_waits_out_open_snapshots_and_empties_the_w
         assert late.result(timeout=15)["rows"]
     _until(lambda: not wal.exists() or wal.stat().st_size <= runtime.wal_limit_bytes())
     assert not gate._closed
+
+
+def test_a_read_whose_deadline_ends_at_the_gate_closed_for_the_wal_copy_names_the_copy(service, monkeypatch):
+    """Defect: a read whose deadline ended at the reader gate that the store thread closed for its
+    truncating WAL copy answered that the store's readers were in use, though the copy was the cause."""
+    from exomem.collection_store import connection, reader_gate
+    from exomem.query_engine import runtime as query_runtime
+
+    monkeypatch.setattr(runtime, "CHECKPOINT_WAL_PAGES", 4)
+    monkeypatch.setattr(runtime, "WAL_RETRY_SECONDS", 0.05)
+    root, server = service.root, runtime._server(service.root)
+    store = connection.store_path(root)
+    gate = reader_gate.gate_for(store)
+    with query_runtime.query_snapshot(store, limits=query_runtime.QueryLimits()) as snapshot:
+        snapshot.connection.execute("SELECT count(*) FROM sqlite_master").fetchone()  # the snapshot is open
+        for number in range(12):
+            call(root, "record_memory", action="append", collection=CID, item={"title": f"Row {number}"},
+                 why="grow the WAL behind the open snapshot")
+        _until(lambda: server._wal_pending > runtime.CHECKPOINT_WAL_PAGES)
+        _until(lambda: gate._closed)  # the due turn waits for the open snapshot
+        with monkeypatch.context() as short, pytest.raises(OpError) as refused:
+            short.setattr(service.manager, "_mutation_timeout_seconds", 0.5)
+            call(root, "record_memory", **QUERY)
+
+    assert refused.value.code == "QUERY_BUSY"
+    assert "write-ahead log" in refused.value.message, refused.value.message
 
 
 def a_closed_gate(gate, *, drain=5, hold=10):

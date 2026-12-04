@@ -2492,7 +2492,7 @@ class StoreServer:
         A read inside a store read reuses the outer slot. Otherwise the read waits for a free slot, in FIFO
         order, up to its acceptance deadline, or ``until`` (a ``time.monotonic`` instant) when that comes first,
         and never queues for the store thread: a read with no slot then answers ``QUERY_BUSY``
-        (design D6), or the refusal of a gate that an adoption closed (D15).
+        (design D6), or the refusal of what closed the gate: the WAL copy (D7) or an adoption (D15).
         """
         if reader_gate.current() is not None:
             yield
@@ -3349,7 +3349,8 @@ class StoreServer:
                     # The gate is closed for the copy alone (design D7): the writer is bound and the record is
                     # written with it open. A truncating attempt follows the passive copy of the last turn, so it
                     # copies only the frames past the oldest snapshot's mark and the commits since.
-                    with (reader_gate.gate_for(runtime.path).closed_for_copy(reader_gate.default_lifetime())
+                    with (reader_gate.gate_for(runtime.path).closed_for_copy(
+                            reader_gate.default_lifetime(), refusal=connection.copying_busy)
                           if truncating else nullcontext()):
                         finished, self._wal_pending = writer.handle.checkpoint_frames(passive=not truncating)
                     metrics.set_gauge("exomem_store_wal_frames_last_copy", self._wal_pending)
