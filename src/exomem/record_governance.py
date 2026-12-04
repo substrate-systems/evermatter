@@ -2680,8 +2680,11 @@ def _inventory_coverage(
             observations = due_state.collection_observation_coverage(
                 root, str(manifest.path), authorize_path=authorize
             )
-        return {"committed": committed, "held": held,
-                "unreflected": len(observations["unreflected"])}, selection, frozenset()
+        unreflected = (
+            None if manifest.semantic_profile == "records" and not observations["complete"]
+            else len(observations["unreflected"])
+        )
+        return {"committed": committed, "held": held, "unreflected": unreflected}, selection, frozenset()
     snapshot = None
     try:
         snapshot = record_formats.load_adapter(root, manifest, authorize_path=authorize).read()

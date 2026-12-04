@@ -129,6 +129,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import lru_cache, wraps
+from itertools import chain
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
@@ -411,6 +412,7 @@ class AuditReport:
     #: collection id and claims signal, for the recompute to persist. Never
     #: serialized.
     backfill_cursors: dict | None = None
+    observation_signals: dict | None = None  # Internal authored signals for the projection.
 
     def as_dict(self) -> dict:
         value = {
@@ -670,6 +672,7 @@ def audit(
     metadata: dict = {}
     role_state = None
     backfill_cursors: dict[str, str] = {}
+    observation_signals: dict[str, dict[str, Any]] = {}
     completed: list[str] = []
 
     @contextmanager
@@ -841,6 +844,7 @@ def audit(
                     retain_reflected=retain_reflected_observations,
                     serve_records=serve_observation_records,
                     cursors_out=backfill_cursors,
+                    signals_out=observation_signals if retain_reflected_observations else None,
                     status_basis=status_basis,
                 )
             )
@@ -1003,6 +1007,7 @@ def audit(
         metadata=metadata or None,
         role_state=role_state,
         backfill_cursors=backfill_cursors,
+        observation_signals=observation_signals,
     )
 
 
@@ -6384,6 +6389,7 @@ def _check_unreflected_observations(
     retain_reflected: bool = False,
     serve_records: bool = False,
     cursors_out: dict[str, str] | None = None,
+    signals_out: dict[str, dict[str, Any]] | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
 ) -> list[AuditFinding]:
     """Claimed compiled/Evidence observations with no reflecting record.
@@ -6395,6 +6401,7 @@ def _check_unreflected_observations(
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     from . import collection_claims, due_state, memory_refs, record_formats
     from .collection_store import runtime
+    from .vault_store import mode, read
 
     root = Path(vault_root)
     effective_now = now or dt.datetime.now(dt.UTC)
@@ -6417,16 +6424,24 @@ def _check_unreflected_observations(
         }
 
     targets, manifests = read_records(record_targets)
-    if not targets:
-        return []
     language = semantic_language_registry.load_registry(root)
     relations = relation_registry.load_registry(root)
     projection = due_state.load(root) or {}
+    categories = projection.get("categories") or {}
+    unrouted = categories.get(due_state._UNROUTED_OBSERVATIONS) or {}
+    versions = {}
+    recover = runtime.worker_writes_enabled()
+    if signals_out is not None and (recover or unrouted) and mode.store_mode_for_reads(root):
+        with read.snapshot(root, holder="observation-rebuild") as view:
+            versions = view.page_metas(
+                page.rel_path for page in pages
+                if page.rel_path in unrouted or (recover and due_state._observation_path(page.rel_path))
+            )
+    if not targets and not versions:
+        return []
     stored_components = [
         component
-        for bucket in (
-            (projection.get("categories") or {}).get("unreflected_observations", {}).values()
-        )
+        for bucket in chain((categories.get("unreflected_observations") or {}).values(), unrouted.values())
         for entry in due_state._unbucket(bucket)
         if isinstance((component := entry.get("component")), Mapping)
     ]
@@ -6532,6 +6547,16 @@ def _check_unreflected_observations(
             if not charged:
                 continue
         terms, facets = _observation_page_signal(page, language=language, relations=relations)
+        version = due_state._page_version(versions.get(page.rel_path))
+        if signals_out is not None and not historical and version is not None and (
+            page.rel_path in unrouted or not due_state._observation_version_settled(projection, page.rel_path, version)
+        ):
+            signal = due_state._observation_signal(
+                page.rel_path, observation_ref, (artifact_path,), facets, version, observed_at,
+            )
+            reflectors = due_state._observation_reflectors(unrouted.get(page.rel_path), observation_ref)
+            signals_out[page.rel_path] = due_state._unrouted_observation(signal, terms, reflectors)
+            continue
         routing = collection_claims.route(terms, targets, facets=facets)
         if routing is None:
             continue

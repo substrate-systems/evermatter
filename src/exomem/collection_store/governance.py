@@ -2831,7 +2831,7 @@ class OperationAuthorization:
             return ()
         return catalog
 
-    def released_item_views(self, manifest, sources: set[tuple[str, str]]) -> set[tuple[str, str]]:
+    def released_item_views(self, manifest, sources: set[tuple[str, str]], *, record_visits) -> set[tuple[str, str]] | None:
         """Admit named (item key, item view) pairs from one canonical snapshot."""
         from .. import request_budget
 
@@ -2847,7 +2847,6 @@ class OperationAuthorization:
                      and owner["collection_id"] == cid and raw_protection.permits(self.root, path, self.who)]
             if not paths:
                 return set()
-            record_visits = _queued_record_visits()
             head = self.manifest_subject(cid)
             if self.decision(head).level < egress.LEVEL_FULL:
                 return set()
@@ -2883,7 +2882,7 @@ class OperationAuthorization:
                                 if subject.basis.domain == "row")
             return sources & admitted
         except _PROJECTION_RELEASE_ERRORS:
-            return set()
+            return None
 
     def projection_present(self, path: str) -> bool:
         """Which paths need the full projection release check, including unresolved paths."""

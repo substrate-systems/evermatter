@@ -1700,6 +1700,7 @@ def test_a_recovered_observation_routes_for_each_reader(stored, tmp_path, monkey
     from exomem import due_state
     from exomem.collection_store import capability
     from exomem.collection_store.preview import bound_writer
+    from exomem.governance import membership, policy
     from exomem.vocabulary import instances
 
     worker_writes(monkeypatch)
@@ -1769,6 +1770,13 @@ def test_a_recovered_observation_routes_for_each_reader(stored, tmp_path, monkey
         assert not coverage(visible, owner)["pending"]
         assert coverage(visible, restricted) == before
         assert coverage(visible, restricted.with_purpose("research")) == before
+        server.call(lambda: due_state.reconcile(stored))
+        assert coverage(hidden, owner)["pending"] == before["pending"]
+        assert coverage(visible, restricted) == before
+        due_state.state_path(stored).unlink()
+        server.call(lambda: due_state.reconcile(stored))
+        assert coverage(hidden, owner)["pending"] == before["pending"]
+        assert coverage(visible, restricted) == before
         due_at = dt.datetime.now(dt.UTC) + dt.timedelta(hours=due_state.OBSERVATION_GRACE_HOURS)
         with request_scope(restricted):
             rows = due_state.served_entries(
@@ -1778,6 +1786,82 @@ def test_a_recovered_observation_routes_for_each_reader(stored, tmp_path, monkey
         assert [(row["category"], row["path"]) for row in rows] == [
             ("unreflected_observations", saved["path"]),
         ]
+
+        def busy(_root, _work):
+            raise OpError("COLLECTION_STORE_BUSY", "the store snapshot is busy")
+
+        with monkeypatch.context() as cut:
+            cut.setattr(runtime, "read_served", busy)
+            coverage_status = []
+            with request_scope(restricted):
+                rows = due_state.served_entries(
+                    stored, now=due_at, paths=frozenset({saved["path"]}), recover=False,
+                    purpose="research", _unverified_observations=coverage_status,
+                )
+            assert rows == [] and coverage_status == [True]
+            scope = stored / "Knowledge Base/_Governance/scopes/lifecycle.yaml"
+            scope.write_text(scope.read_text().replace(
+                "Records/Fauna/**", saved["path"].removeprefix("Knowledge Base/"),
+            ))
+            policy._CACHE.clear()
+            membership.clear_memo()
+            coverage_status.clear()
+            with request_scope(restricted):
+                rows = due_state.served_entries(
+                    stored, now=due_at, paths=frozenset({saved["path"]}), recover=False,
+                    purpose="research", _unverified_observations=coverage_status,
+                )
+            assert rows == [] and coverage_status == []
+
+
+def test_a_record_saved_after_the_observation_worker_exits_settles_recovery(stored, monkeypatch):
+    from exomem import due_state
+    from exomem.collection_store.preview import bound_writer
+
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+
+    def no_advice_turn(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    def coverage(collection):
+        writer = bound_writer(stored)
+        with writer.read_snapshot():
+            return due_state.collection_observation_coverage(
+                stored, collection, authorize_path=writer._operation.allows_file,
+            )
+
+    background = due_state._in_background
+
+    def pause_repair(root, job, work):
+        if job != "observation-repair":
+            background(root, job, work)
+
+    monkeypatch.setattr(due_state, "_in_background", pause_repair)
+
+    with store_thread(stored), request_scope(owner_principal(surface="mcp")):
+        collection = claimed_work(stored)
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_advice", no_advice_turn)
+            saved = call(stored, "remember", **{**QUOKKA, "status": "active"})
+        assert saved["sync"] == {"state": "unavailable", "reason": "terminal_read_not_taken"}
+        receipt = call(stored, "record_memory", action="append", collection=collection,
+                       item={"title": "Quokka"}, why="record the census")
+        assert receipt["outcome"] == "committed"
+        unverified = []
+        assert not due_state.served_entries(
+            stored, paths=frozenset({saved["path"]}), recover=False, _unverified_observations=unverified,
+        )
+        assert unverified == [True]
+        due_state._repair_observations(stored)
+        complete = {"complete": True, "unreflected": [], "pending": []}
+        assert runtime.read_served(stored, lambda: coverage(collection)) == complete
+        with monkeypatch.context() as cap:
+            cap.setattr(due_state, "_REFLECTION_ROW_LIMIT", 1)
+            assert call(stored, "record_memory", action="inspect", collection=collection)["coverage"]["state"] == "unknown"
+        server.call(lambda: due_state.reconcile(stored))
+        assert runtime.read_served(stored, lambda: coverage(collection)) == complete
 
 
 def test_a_write_racing_the_first_records_projection_keeps_its_observation(stored, monkeypatch):
