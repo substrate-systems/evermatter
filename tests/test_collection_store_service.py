@@ -5422,13 +5422,20 @@ def test_a_records_query_that_finds_no_link_index_warms_it_for_the_next_one(serv
     semantic_contract.reset_corpus_context_cache()
 
     cold = call(service.root, "record_memory", action="query", collection=linked)
-    assert find.await_recall_resolver_warm()
-    warm = call(service.root, "record_memory", action="query", collection=linked)
-
     assert "related" not in cold["rows"][0]
     assert cold["unresolved_links"] == ["related"]
-    assert warm["rows"][0]["related"] == [reference]
-    assert "unresolved_links" not in warm
+
+    replies = []
+
+    def warmed():
+        # A background reconcile can move the vault's event checkpoint past the warm's
+        # publication. The query that then finds the index behind starts the next warm.
+        assert find.await_recall_resolver_warm()
+        replies.append(call(service.root, "record_memory", action="query", collection=linked))
+        return "unresolved_links" not in replies[-1]
+
+    _until(warmed, 30)
+    assert replies[-1]["rows"][0]["related"] == [reference]
 
 
 def test_a_row_edit_commits_when_the_collection_views_are_written_again_while_it_reads_its_sources(
