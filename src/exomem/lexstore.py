@@ -4013,6 +4013,8 @@ class _AdmittedStatisticsEntry:
     occurrences: Mapping[str, tuple[tuple[int, str, str], ...]] | None = None
     #: Page lengths and word postings over the same rows as `statistics`; page corpora only.
     postings: Any = None
+    #: Each occurrence's row id -> its ref: `occurrences` read the other way; unit corpora only.
+    occurrence_refs: Mapping[int, str] | None = None
 
 
 #: Unique-term references that one scope's admitted-corpus base may keep. A corpus past it keeps no base, so every
@@ -13482,6 +13484,9 @@ class LexicalStore:
             statistics, counted = _unit_corpus_statistics(corpus, earlier, changed if same_corpus else None)
             entry = _AdmittedStatisticsEntry(
                 current_fingerprint, statistics, MappingProxyType(representatives), MappingProxyType(occurrences),
+                occurrence_refs=MappingProxyType(
+                    {rowid: ref for ref, rows in occurrences.items() for rowid, _path, _key in rows}
+                ),
             )
             merge = None if private else _UnitMerge(
                 digest, dependency, revisions, kept_parents, corpus, representatives, occurrences,
@@ -15478,7 +15483,20 @@ class LexicalStore:
             # A filter's exact check waits for the BM25 order, so that `scan_limit` bounds it.
             deferred = filter_plan is not None
             checked: set[str] = set()
-            matching = iter(conn.execute("SELECT rowid, stemmed FROM unit_fts WHERE unit_fts MATCH ?", (match,)))
+            scan, scan_params = "SELECT rowid, stemmed FROM unit_fts WHERE unit_fts MATCH ?", [match]
+            refs_by_rowid = statistics.occurrence_refs
+            if plans is not None and refs_by_rowid is not None:
+                # A ref wins only through an occurrence that the candidate SQL admits, and named categories
+                # and kinds are indexed. So the scan reads only those refs' representatives, each a ref's
+                # first occurrence (`representatives`), instead of every unit that holds a query token.
+                proposed_refs = {
+                    ref for (rowid,) in conn.execute(f"SELECT u.rowid FROM semantic_units u{page_join} WHERE {where}", params)
+                    if (ref := refs_by_rowid.get(rowid)) is not None
+                    and (allowed_unit_refs is None or ref in allowed_unit_refs)
+                }
+                scan += " AND rowid IN (SELECT value FROM json_each(?))"
+                scan_params.append(json.dumps(sorted(occurrences[ref][0][0] for ref in proposed_refs)))
+            matching = iter(conn.execute(scan, scan_params))
             while batch := list(itertools.islice(matching, _OCCURRENCE_TRANSPORT_BATCH)):
                 selected = [(representative, str(stemmed), representatives.get(representative))
                             for representative, stemmed in batch]
