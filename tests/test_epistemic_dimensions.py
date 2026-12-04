@@ -476,7 +476,9 @@ def test_a_dimension_read_finds_a_vault_relation_by_the_behaviour_it_declares_it
     )
     relation_registry.save_registry(vault, relations)
     new = vault / NEW
-    new.write_text(new.read_text().replace("- supersedes [[", "- vault.overrules [["), encoding="utf-8")
+    new.write_text(
+        new.read_text().replace("- supersedes [[", "- vault.overrules [["), encoding="utf-8"
+    )
     _write(
         vault,
         FORECAST,
