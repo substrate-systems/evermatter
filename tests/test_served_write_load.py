@@ -57,7 +57,7 @@ from exomem.mutation_terminal import reply_leaf
 from exomem.request_latency_contract import load_contract
 from exomem.vault_store import derivation, projector, read, rederive, write
 from exomem.write_intake import ACCEPTED_REFUSALS, UNCERTAIN_REFUSALS
-from exomem.writer_lease import LeaseConfig, LeaseCoordinatorClient
+from exomem.writer_lease import TRANSIENT_WRITER_CODES, LeaseConfig, LeaseCoordinatorClient
 
 REPORT = os.environ.get("EXOMEM_SERVED_WRITE_DRILL_REPORT")
 WHY = "Measure the served write path on generated data."
@@ -71,6 +71,9 @@ CONFLICT_REFUSALS = {
     "same_title": ("DRAFT_DESTINATION_OCCUPIED", "PATH_GUARD_CHANGED"),
     "same_page": ("STALE_EDIT",),
 }
+# The warm-up waits out what a caller retries: the accepted refusals and the writer-authority
+# refusals that the product classes as transient. A measured save records each one instead.
+WARM_RETRIES = ACCEPTED_REFUSALS | TRANSIENT_WRITER_CODES
 
 
 @dataclass(frozen=True)
@@ -897,7 +900,7 @@ def warm_half(root, half, cell):
         try:
             semantic_contract.warm_corpus_context(root)
         except OpError as error:
-            if error.code not in ACCEPTED_REFUSALS:
+            if error.code not in WARM_RETRIES:
                 raise
             refusal = error.code
         else:
@@ -906,7 +909,7 @@ def warm_half(root, half, cell):
             if result["committed"] is True:
                 break
             refusal = result["code"]
-            assert refusal in ACCEPTED_REFUSALS, refusal
+            assert refusal in WARM_RETRIES, refusal
         assert time.monotonic() < deadline, ("the save path never warmed", cell, half, refusal)
         time.sleep(0.1)
     derived(root, seconds=WARM_TIMEOUT_SECONDS)
@@ -972,6 +975,9 @@ def measure_half(root, state, arm_dir, vault_id, cell, half, saves, pages, timeo
                 "EXOMEM_STORE_WRITE_WORKER": "1" if half[0] == "B" else "0",
                 "EXOMEM_WRITER_LEASE_VAULT_ID": vault_id,
                 "EXOMEM_WRITER_LEASE_STATE_DIR": str(arm_dir / "lease"),
+                # The product's lease floor and default (`doctor`, `writer_lease`): the fixture's
+                # shorter lease lets a starved renewal fence a live save, which no service runs.
+                "EXOMEM_WRITER_LEASE_TTL": "30",
             },
             timeout=timeout, check=False,
         )
