@@ -474,15 +474,14 @@ def test_a_graph_read_borrows_the_request_snapshot_and_hands_it_back_unchanged(
     with read.request_snapshot(stored):
         before = read.current_revision(stored)
         outer = index._open_read_snapshot()
-        assert outer.execute(
-            "SELECT COUNT(*) FROM graph_nodes WHERE path = ?", (CLAIM,)
-        ).fetchone()[0] >= 1
+        nodes = trusted_views.source(outer, "graph_nodes")
+        assert outer.execute(f"SELECT COUNT(*) FROM {nodes} WHERE path = ?", (CLAIM,)).fetchone()[0] >= 1
         outer.create_function("exomem_probe", 0, lambda: 1)
         outer.set_progress_handler(lambda: 1, 1)  # a deadline that has passed
         inner = index._open_read_snapshot()
         inner.close()
         with pytest.raises(sqlite3.OperationalError):
-            outer.execute("SELECT exomem_probe() FROM graph_nodes").fetchall()
+            outer.execute(f"SELECT exomem_probe() FROM {nodes}").fetchall()
         with pytest.raises(sqlite3.ProgrammingError):
             outer.rollback()
         with pytest.raises(sqlite3.ProgrammingError):
@@ -491,7 +490,9 @@ def test_a_graph_read_borrows_the_request_snapshot_and_hands_it_back_unchanged(
         write.commit(writer, put(EVIDENCE, PAGES[EVIDENCE].encode()))
         with read.snapshot(stored) as view:
             assert view.revision == before
-            assert view.connection.execute("SELECT COUNT(*) FROM graph_nodes").fetchone()
+            assert view.connection.execute(
+                f"SELECT COUNT(*) FROM {trusted_views.source(view.connection, 'graph_nodes')}"
+            ).fetchone()
             # SQLite keeps the name, but the reader's function and what it holds are gone.
             with pytest.raises(sqlite3.OperationalError, match="user-defined function raised"):
                 view.connection.execute("SELECT exomem_probe()")

@@ -745,7 +745,13 @@ def indexed_relation_observations(
     five distinct examples per returned group. ``None`` means a current
     projection was unavailable.
     """
-    from .epistemic_graph import CANDIDATE_STATUS, EpistemicGraphIndex, GraphView, edge_columns
+    from .epistemic_graph import (
+        CANDIDATE_STATUS,
+        EpistemicGraphIndex,
+        GraphView,
+        edge_columns,
+        trusted_source,
+    )
 
     relation_vocabulary.validate_candidate_limit(limit)
     if type(offset) is not int or offset < 0:
@@ -776,6 +782,9 @@ def indexed_relation_observations(
                 "WHERE name = 'metadata'"
             ).fetchone()
             has_authored_provenance = bool(metadata_row and metadata_row[0])
+            # The aliases keep the predicates' `graph_edges.source_path` valid over a trusted source.
+            edges = f"{trusted_source(snapshot, 'graph_edges')} AS graph_edges"
+            nodes = f"{trusted_source(snapshot, 'graph_nodes')} AS source"
             _register_indexed_relation_normalizer(snapshot)
             authored_line_sql = (
                 "json_extract(metadata, '$.line')"
@@ -806,14 +815,14 @@ def indexed_relation_observations(
                 parameters = requested
             if start is not None:
                 predicate += (
-                    " AND EXISTS (SELECT 1 FROM graph_nodes AS source "
+                    f" AND EXISTS (SELECT 1 FROM {nodes} "
                     "WHERE source.kind = 'file' AND source.path = graph_edges.source_path "
                     "AND source.origin_date >= ?)"
                 )
                 parameters = (*parameters, start.isoformat())
             if end is not None:
                 predicate += (
-                    " AND EXISTS (SELECT 1 FROM graph_nodes AS source "
+                    f" AND EXISTS (SELECT 1 FROM {nodes} "
                     "WHERE source.kind = 'file' AND source.path = graph_edges.source_path "
                     "AND source.origin_date <= ?)"
                 )
@@ -832,7 +841,7 @@ def indexed_relation_observations(
                 SELECT COUNT(*)
                 FROM (
                     SELECT {normalized_relation_sql} AS normalized_relation
-                    FROM graph_edges
+                    FROM {edges}
                     WHERE {predicate}
                     GROUP BY normalized_relation
                 )
@@ -844,7 +853,7 @@ def indexed_relation_observations(
                 f"""
                 SELECT {normalized_relation_sql} AS normalized_relation,
                        COUNT(*) AS occurrence_count
-                FROM graph_edges
+                FROM {edges}
                 WHERE {predicate}
                 GROUP BY normalized_relation
                 ORDER BY occurrence_count DESC, normalized_relation
@@ -870,7 +879,7 @@ def indexed_relation_observations(
                                {normalized_relation_sql} AS normalized_relation,
                                source_path,
                                source_anchor
-                        FROM graph_edges
+                        FROM {edges}
                         WHERE {predicate}
                           AND {normalized_relation_sql} IN (
                               {",".join("?" for _ in page_relations)}

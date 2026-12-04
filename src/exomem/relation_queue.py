@@ -740,13 +740,14 @@ def _body_wikilink_candidates(
     if connection is None:
         return []
     try:
+        edges = epistemic_graph_module.trusted_source(connection, "graph_edges")
         rows = connection.execute(
             "SELECT d.path, d.title, e.review_evidence "
-            "FROM graph_edges e JOIN graph_nodes d "
+            f"FROM {edges} e JOIN {epistemic_graph_module.trusted_source(connection, 'graph_nodes')} d "
             "ON d.node_key = e.dst_key AND d.kind = 'file' "
             "WHERE e.origin = 'wikilink' AND e.source_path = ? "
             "ORDER BY COALESCE(CAST(json_extract(e.review_evidence, "
-            "'$.internal.occurrence') AS INTEGER), e.rowid), d.path, e.rowid "
+            f"'$.internal.occurrence') AS INTEGER), e.rowid), d.path, e.rowid "
             "LIMIT ?",
             (page.rel_path, max(0, int(limit))),
         ).fetchall()
@@ -827,17 +828,19 @@ def _shared_source_candidates(
         # graph's copy also reads page-level extensions; folding the two changes suggestions and needs
         # its own evidence. The field and relation come from the binding, not from literals.
         field, relation = epistemic_graph_module.declared_sources_binding()
+        edges = epistemic_graph_module.trusted_source(connection, "graph_edges")
         rows = connection.execute(
             "SELECT e2.source_path, e1.dst_key "
-            "FROM graph_edges e1 JOIN graph_edges e2 ON e2.dst_key = e1.dst_key "
-            "JOIN graph_nodes d ON d.node_key = ('file:' || e2.source_path) "
+            f"FROM {edges} e1 JOIN {edges} e2 ON e2.dst_key = e1.dst_key "
+            f"JOIN {epistemic_graph_module.trusted_source(connection, 'graph_nodes')} d "
+            "ON d.node_key = ('file:' || e2.source_path) "
             "WHERE e1.source_path = ? "
             "AND e1.origin = 'frontmatter' AND e1.source_anchor = ? "
             "AND e1.relation_type = ? "
             "AND e2.origin = 'frontmatter' AND e2.source_anchor = ? "
             "AND e2.relation_type = ? "
             "AND e2.source_path <> e1.source_path "
-            "AND NOT EXISTS (SELECT 1 FROM graph_edges p "
+            f"AND NOT EXISTS (SELECT 1 FROM {edges} p "
             "WHERE p.src_key = ('file:' || e1.source_path) "
             "AND p.dst_page_key = ('file:' || e2.source_path) "
             "AND p.relation_type = ?) "
@@ -1014,7 +1017,7 @@ def _hinted_candidate_refs(
     try:
         placeholders = ",".join("?" for _ in paths)
         rows = connection.execute(
-            "SELECT path, exomem_id FROM graph_nodes "
+            f"SELECT path, exomem_id FROM {epistemic_graph_module.trusted_source(connection, 'graph_nodes')} "
             f"WHERE kind = 'file' AND path IN ({placeholders}) ORDER BY path",
             paths,
         ).fetchall()

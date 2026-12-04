@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 
 from .. import context_refs, metrics, semantic_units
 from ..cli_ops import OpError
-from ..governance import background_principal, principal
+from ..governance import background_principal, principal, trusted_views
 from ..governance.principal import RequestPrincipal
 from . import mode, relationships
 
@@ -529,7 +529,7 @@ def lookup_many(
     keys = {reference: context_refs.stored(reference) for reference in references}
     if not keys:
         return {}
-    units = "released_units" if governed else "store_unit_ids"
+    units = "released_units" if governed else trusted_views.source(tx, "store_unit_ids")
     try:
         found = {row[0]: relationships.UnitIdentity(*row[1:]) for row in tx.execute(f"""
             SELECT alias.old_ref, unit.id, unit.parent_path, unit.anchor, unit.parent_ref

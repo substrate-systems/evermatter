@@ -49,7 +49,7 @@ from . import (
     working_set_currency,
 )
 from .context_views import INDEX_WARMING, READY, UNAVAILABLE
-from .governance import connector_boundary, egress, principal
+from .governance import connector_boundary, egress, principal, trusted_views
 from .graph_released import governed_reads
 from .vocabulary import registry as vocabulary_registry
 
@@ -212,9 +212,11 @@ class _Graph:
             marks = ",".join("?" for _ in chunk)
             cut = "" if self.released is None else f" AND {self.released.node('graph_nodes.node_key')}"
             # The unary plus keeps `kind` out of index choice: left alone, the planner scans every file node through the `kind` index per chunk.
+            # Whole node rows: the narrow trusted source holds no lifecycle status. `cut` decides a restricted caller's rows.
             rows = self.conn.execute(
                 "SELECT path, exomem_id, title, page_type, lifecycle_status, updated_date, origin_date, source_hash "
-                f"FROM graph_nodes WHERE +kind = 'file' AND path IN ({marks}){cut}",
+                f"FROM {trusted_views.source(self.conn, 'graph_node_rows')} AS graph_nodes "
+                f"WHERE +kind = 'file' AND path IN ({marks}){cut}",
                 list(chunk),
             ).fetchall()
             for path, exomem_id, title, page_type, lifecycle, updated, captured, content_hash in rows:
@@ -234,8 +236,10 @@ class _Graph:
         held: dict[str, list[str]] = {}
         for chunk in _chunks(sorted(set(ids.values()))):
             marks = ",".join("?" for _ in chunk)
+            # Keyed by an id the caller named: `sees` decides each path it returns, below.
             for exomem_id, path in self.conn.execute(
-                f"SELECT exomem_id, path FROM graph_nodes WHERE +kind = 'file' AND exomem_id IN ({marks})", list(chunk),
+                f"SELECT exomem_id, path FROM {trusted_views.source(self.conn, 'graph_nodes')} AS graph_nodes "
+                f"WHERE +kind = 'file' AND exomem_id IN ({marks})", list(chunk),
             ):
                 held.setdefault(exomem_id, []).append(path)
         self._decide(path for paths in held.values() for path in paths)
@@ -249,7 +253,8 @@ class _Graph:
             where = "kind != 'file' AND " if units_only else ""
             cut = "" if self.released is None else f" AND {self.released.node('graph_nodes.node_key')}"
             for path, node_key in self.conn.execute(
-                f"SELECT path, node_key FROM graph_nodes WHERE {where}path IN ({marks}){cut}", list(chunk),
+                f"SELECT path, node_key FROM {trusted_views.source(self.conn, 'graph_nodes')} AS graph_nodes "
+                f"WHERE {where}path IN ({marks}){cut}", list(chunk),
             ):
                 keys[path].append(node_key)
         return keys
@@ -258,8 +263,10 @@ class _Graph:
         found: dict[str, str] = {}
         for chunk in _chunks(sorted(keys)):
             marks = ",".join("?" for _ in chunk)
+            # Keyed by the ends of edges the walk already took under the caller's cut, so it reads no other node.
             found.update(self.conn.execute(
-                f"SELECT node_key, path FROM graph_nodes WHERE node_key IN ({marks})", list(chunk),
+                f"SELECT node_key, path FROM {trusted_views.source(self.conn, 'graph_nodes')} "
+                f"WHERE node_key IN ({marks})", list(chunk),
             ).fetchall())
         return found
 

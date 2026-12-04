@@ -9,6 +9,7 @@ from itertools import groupby
 from sqlite3 import Connection
 
 from .. import semantic_index
+from ..governance import trusted_views
 
 TABLE = "store_unit_block_names"
 CONFLICTS = "store_unit_block_conflicts"
@@ -128,13 +129,14 @@ def review_conflicts(tx: Connection) -> Iterator[NameConflict]:
         request_budget.checkpoint()
         rows = tx.execute(
             "WITH conflicts AS ("
-            " SELECT path, name, units FROM store_unit_block_conflicts"
+            f" SELECT path, name, units FROM {trusted_views.source(tx, CONFLICTS)}"
             " WHERE (path, name) > (?, ?) ORDER BY path, name LIMIT ?"
             "), linked AS ("
             " SELECT c.path, c.name, l.source_path, l.occurrence, l.line,"
             " row_number() OVER (PARTITION BY c.path, c.name ORDER BY l.source_path, l.occurrence) AS position,"
             " count(*) OVER (PARTITION BY c.path, c.name) AS total"
-            " FROM conflicts AS c CROSS JOIN graph_unit_links AS l INDEXED BY idx_graph_unit_links_target"
+            # The target index holds an indexed probe here whatever the statistics of a hub page say.
+            f" FROM conflicts AS c CROSS JOIN {trusted_views.source(tx, 'graph_unit_links_by_target')} AS l"
             " ON l.target_path = c.path AND l.fragment = '^' || c.name AND l.resolution = 'ambiguous'"
             ") SELECT c.path, c.name, c.units, l.source_path, l.occurrence, l.line, COALESCE(l.total, 0)"
             " FROM conflicts AS c LEFT JOIN linked AS l ON l.path = c.path AND l.name = c.name AND l.position <= ?"
@@ -161,7 +163,7 @@ def review_link_page(tx: Connection, path: str, name: str, continuation: str) ->
     from ..cli_ops import OpError
 
     if not tx.execute(
-        "SELECT 1 FROM store_unit_block_conflicts WHERE path = ? AND name = ?", (path, name),
+        f"SELECT 1 FROM {trusted_views.source(tx, CONFLICTS)} WHERE path = ? AND name = ?", (path, name),
     ).fetchone():
         raise OpError("REVIEW_ITEM_CHANGED", "the block name conflict has resolved")
 
@@ -172,7 +174,10 @@ def review_link_page(tx: Connection, path: str, name: str, continuation: str) ->
     except (TypeError, ValueError) as error:
         raise OpError("INVALID_CURSOR", "use the continuation from this review item") from error
     parameters = path, "^" + name
-    where = " FROM graph_unit_links WHERE target_path = ? AND fragment = ? AND resolution = 'ambiguous'"
+    where = (
+        f" FROM {trusted_views.source(tx, 'graph_unit_links')}"
+        " WHERE target_path = ? AND fragment = ? AND resolution = 'ambiguous'"
+    )
     (count,) = tx.execute("SELECT count(*)" + where, parameters).fetchone()
     links = tx.execute(
         "SELECT source_path, occurrence, line" + where +

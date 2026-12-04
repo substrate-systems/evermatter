@@ -333,21 +333,21 @@ def _viewer_map(
                 principal=effective_principal(), purpose=purpose,
             ) as governed:
                 edge_source = trusted_views.source(governed, "graph_edges")
-                upper = "AND (e.source_path, e.edge_rowid) <= (?, ?)" if through is not None else ""
+                upper = "AND (e.source_path, e.rowid) <= (?, ?)" if through is not None else ""
                 return governed.execute(
                     f"""
                     WITH endpoints AS (SELECT value FROM json_each(?)),
                          unowned AS (SELECT value FROM json_each(?))
-                    SELECT e.source_path, e.edge_rowid, {graph.EDGE_COLUMNS}
+                    SELECT e.source_path, e.rowid, {graph.EDGE_COLUMNS}
                     FROM {edge_source} AS e
                     JOIN {node_source} AS s ON s.node_key = e.src_key
                     JOIN {node_source} AS d ON d.node_key = e.dst_key
                     WHERE e.source_path IN (SELECT value FROM json_each(?))
                     AND s.path IN endpoints AND d.path IN endpoints
-                    AND (e.source_path, e.edge_rowid) > (?, ?) {upper}
+                    AND (e.source_path, e.rowid) > (?, ?) {upper}
                     AND (e.source_path IN unowned OR s.path IN unowned OR d.path IN unowned
                          OR EXISTS (SELECT 1 FROM released_edges AS r WHERE r.edge_key = e.edge_key))
-                    ORDER BY e.source_path, e.edge_rowid LIMIT ?
+                    ORDER BY e.source_path, e.rowid LIMIT ?
                     """, (endpoints, unowned_path_keys, authors, *after, *(through or ()), _BATCH),
                 ).fetchall()
 

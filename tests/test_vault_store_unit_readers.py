@@ -270,4 +270,4 @@ def test_the_dreamers_statements_read_the_graph_tables_through_trusted_sources(v
     assert set(hydration["contributors"]) == {fx.CAVITATION, fx.SEAL_WEAR}
     assert linked == [fx.CAVITATION, fx.ENTITY]
     assert bare == []
-    assert any("edge_rowid" in sql for sql in statements)  # the edge rows were read in written order
+    assert any("e.rowid" in sql for sql in statements)  # the edge rows were read in written order

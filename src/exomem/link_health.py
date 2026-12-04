@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import epistemic_graph, relation_registry, request_budget, vault
+from .governance import trusted_views
 from .graph_released import Released
 from .kbdir import managed_join, managed_splitter
 
@@ -221,7 +222,7 @@ def _name_maps(
     by_path: dict[str, list[vault.WikilinkCandidate]] = {}
     stems: dict[str, list[vault.WikilinkCandidate]] = {}
     titles: dict[str, list[vault.WikilinkCandidate]] = {}
-    nodes = "graph_nodes" if released is None else released.nodes
+    nodes = trusted_views.source(connection, "graph_nodes")
     cut = "" if released is None else f" AND {released.node('n.node_key')}"
     for path, title in connection.execute(
         f"SELECT n.path, n.title FROM {nodes} AS n WHERE n.kind = 'file'{cut}"
@@ -246,8 +247,8 @@ def _by_source(
     With `released`, an author that the caller is not released has no rows here. An edge to such a page
     stays, so that its target counts as unresolved, the same as a target that does not exist.
     """
-    edge_table = "graph_edges" if released is None else released.edges
-    link_table = "graph_dependencies" if released is None else released.links
+    edge_table = trusted_views.source(connection, "graph_edges")
+    link_table = trusted_views.source(connection, "graph_dependencies")
     edge_cut = "" if released is None else f" AND {released.author('e')}"
     link_cut = "" if released is None else f" WHERE {released.author('d')}"
     edges = itertools.groupby(

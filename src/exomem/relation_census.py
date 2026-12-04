@@ -1020,7 +1020,13 @@ class _Reader:
     def __init__(
         self, vault_root: Path, connection: sqlite3.Connection, keep: Keep, *, governed: bool = False,
     ) -> None:
-        from .epistemic_graph import CANDIDATE_STATUS, EDGE_COLUMNS, NODE_SELECT, GraphView
+        from .epistemic_graph import (
+            CANDIDATE_STATUS,
+            EDGE_COLUMNS,
+            GraphView,
+            node_select,
+            trusted_source,
+        )
 
         self.connection = connection
         self._keep = keep
@@ -1029,8 +1035,8 @@ class _Reader:
         # as an edge to a page that does not exist, so the cut names the author and leaves the ends to `admitted`.
         self.released = Released.of(connection) if governed else None
         released = self.released
-        self._edges = "graph_edges" if released is None else released.edges
-        self._nodes = "graph_nodes" if released is None else released.nodes
+        self._edges = trusted_source(connection, "graph_edges")
+        self._nodes = trusted_source(connection, "graph_nodes")
         self._author_cut = "" if released is None else f" AND {released.author('e')}"
         self._node_cut = "" if released is None else f" AND {released.node('graph_nodes.node_key')}"
         self._verdicts: dict[str, bool] = {}
@@ -1044,7 +1050,8 @@ class _Reader:
             connection.execute(
                 "SELECT path, page_type, lifecycle_status, tags_json, origin_date, "
                 "access_tier, json_extract(metadata, '$.entity_type_raw'), "
-                f"json_extract(metadata, '$.scope') FROM graph_nodes WHERE kind = 'file'{self._node_cut}"
+                f"json_extract(metadata, '$.scope') FROM {trusted_source(connection, 'graph_node_rows')} AS graph_nodes "
+                f"WHERE kind = 'file'{self._node_cut}"
             )
         ):
             self.pages[path] = _Page(
@@ -1062,7 +1069,7 @@ class _Reader:
         self.view.register_relation_functions()
         self._columns = EDGE_COLUMNS
         self._candidate = CANDIDATE_STATUS
-        self._node_select = NODE_SELECT
+        self._node_select = node_select(connection)
         # Served unit endpoints as (page, kind, anchor); None when no unit here.
         self._units: dict[str, tuple[str, str, str | None] | None] = {}
         self._question_pages: dict[str, bool] = {}

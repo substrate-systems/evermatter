@@ -98,26 +98,19 @@ class _GraphTables:
     nodes: str
     edges: str
     dependencies: str
-    #: The column that orders edge rows as they were written: a trusted edge source names it, a table has `rowid`.
-    edge_rowid: str
 
     @classmethod
     def of(cls, graph: sqlite3.Connection) -> _GraphTables:
-        edges = trusted_views.source(graph, "graph_edges")
         return cls(
             nodes=trusted_views.source(graph, "graph_node_rows"),
-            edges=edges,
+            edges=trusted_views.source(graph, "graph_edges"),
             dependencies=trusted_views.source(graph, "graph_dependencies"),
-            edge_rowid="rowid" if edges == "graph_edges" else "edge_rowid",
         )
 
     @property
     def fields(self) -> dict[str, str]:
-        """The `{nodes}`, `{edges}`, `{dependencies}` and `{edge_rowid}` fields of a statement template."""
-        return {
-            "nodes": self.nodes, "edges": self.edges,
-            "dependencies": self.dependencies, "edge_rowid": self.edge_rowid,
-        }
+        """The `{nodes}`, `{edges}` and `{dependencies}` fields of a statement template."""
+        return {"nodes": self.nodes, "edges": self.edges, "dependencies": self.dependencies}
 
 
 @dataclass
@@ -724,7 +717,7 @@ def _contributors_sql(type_count: int) -> str:
         f"AND f.page_type IN ({','.join('?' for _ in range(type_count))}) "
         "AND NOT EXISTS (SELECT 1 FROM {edges} b WHERE b.source_path = ? "
         "AND b.dst_page_key = ('file:' || e.source_path)) "
-        "ORDER BY e.source_path, e.src_key, e.{edge_rowid}"
+        "ORDER BY e.source_path, e.src_key, e.rowid"
     )
 
 

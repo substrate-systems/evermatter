@@ -92,17 +92,44 @@ TRUSTED_SOURCES = {
     "prior_paths": "SELECT * FROM prior_paths WHERE path = path",
     # A keyed reader may need unowned candidates or metadata of already admitted graph nodes.
     "graph_nodes": f"SELECT {', '.join(_NODE_COLUMNS)} FROM graph_nodes WHERE node_key = node_key",
-    # An owner producer (the dreamer) reads whole node rows, the text and metadata of units included, and filters what
-    # it serves after; a restricted reader takes the narrow `graph_nodes` above, which holds no text.
+    # Whole node rows, the text and metadata of units included. An owner producer (the dreamer) filters what it serves
+    # after, and a restricted reader cuts them with `Released.node`; the narrow `graph_nodes` above holds no text.
     "graph_node_rows": "SELECT * FROM graph_nodes WHERE node_key = node_key",
-    # Edge metadata can be read by key after both ends and the author have been admitted.
-    "graph_edges": "SELECT rowid AS edge_rowid, * FROM graph_edges WHERE edge_key = edge_key",
-    "graph_dependencies": "SELECT * FROM graph_dependencies WHERE source_path = source_path",
+    # Edge metadata can be read by key after both ends and the author have been admitted. A trusted graph view names
+    # its `rowid` column `rowid`, so a statement that orders or pages by it reads the same over the table and a view.
+    "graph_edges": "SELECT rowid AS rowid, * FROM graph_edges WHERE edge_key = edge_key",
+    "graph_dependencies": "SELECT rowid AS rowid, * FROM graph_dependencies WHERE source_path = source_path",
     # Owner diagnostics and keyed unowned candidates still need their indexed parent references.
     "graph_parent_refs": "SELECT * FROM graph_parent_refs WHERE path = path",
     # The keyed fallback identifies eligible unowned sources and preserves their release checks.
     "inbound_links": "SELECT * FROM inbound_links WHERE source_path = source_path",
     "inbound_sources": "SELECT * FROM inbound_sources WHERE path = path",
+    # Owner readers, writers' existence checks and integrity proofs, and a caller's keyed reads that the per-path chain
+    # decides after: the unit identities, their typed relationships and the unit-link rows read whole.
+    "store_unit_ids": "SELECT * FROM store_unit_ids WHERE id = id",
+    "store_unit_block_names": "SELECT * FROM store_unit_block_names WHERE path = path",
+    "store_unit_block_conflicts": "SELECT * FROM store_unit_block_conflicts WHERE path = path",
+    "store_relationships": "SELECT * FROM store_relationships WHERE id = id",
+    "store_relationship_history": "SELECT * FROM store_relationship_history WHERE relationship_id = relationship_id",
+    "store_unit_referrer_reviews": "SELECT * FROM store_unit_referrer_reviews WHERE source_path = source_path",
+    "graph_unit_links": "SELECT * FROM graph_unit_links WHERE source_path = source_path",
+    "graph_dependency_coverage": (
+        "SELECT rowid AS rowid, * FROM graph_dependency_coverage WHERE source_path = source_path"
+    ),
+    # SQLite takes `INDEXED BY` on a table and refuses it on a view, so a reader that must hold an index (a hub's
+    # skewed statistics pick a scan otherwise) names a source that carries the hint. The key names no table.
+    "graph_unit_links_by_target": (
+        "SELECT * FROM graph_unit_links INDEXED BY idx_graph_unit_links_target WHERE source_path = source_path"
+    ),
+    "graph_unit_links_by_authored": (
+        "SELECT * FROM graph_unit_links INDEXED BY idx_graph_unit_links_authored WHERE source_path = source_path"
+    ),
+    "graph_dependencies_by_fragment": (
+        "SELECT * FROM graph_dependencies INDEXED BY idx_graph_fragment_dependencies WHERE source_path = source_path"
+    ),
+    "graph_edges_by_name_mention": (
+        "SELECT rowid AS rowid, * FROM graph_edges INDEXED BY idx_graph_name_mentions WHERE edge_key = edge_key"
+    ),
     "page_scope_set": "SELECT * FROM page_scope_set WHERE path = path",
     "scope_set": "SELECT * FROM scope_set WHERE scope_set_id = scope_set_id",
     "scope_set_queue": "SELECT * FROM scope_set_queue WHERE path = path",
@@ -113,6 +140,14 @@ UNGUARDED_SOURCES = {
     "store_pages_meta": f"(SELECT {META_COLUMNS} FROM store_pages INDEXED BY {META_INDEX})",
     # A trusted name that is no table: whole node rows are the table's own columns.
     "graph_node_rows": "graph_nodes",
+    "graph_unit_links_by_target": "(SELECT * FROM graph_unit_links INDEXED BY idx_graph_unit_links_target)",
+    "graph_unit_links_by_authored": "(SELECT * FROM graph_unit_links INDEXED BY idx_graph_unit_links_authored)",
+    "graph_dependencies_by_fragment": (
+        "(SELECT * FROM graph_dependencies INDEXED BY idx_graph_fragment_dependencies)"
+    ),
+    "graph_edges_by_name_mention": (
+        "(SELECT rowid AS rowid, * FROM graph_edges INDEXED BY idx_graph_name_mentions)"
+    ),
 }
 
 
