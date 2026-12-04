@@ -436,8 +436,9 @@ After a fix forward, the upgrade ends without an error.
 
 ### Manual fallback
 
-Use these steps when the command cannot run or a review step needs a hand check. An upgrade
-that crosses 0.147.0 also needs "Cross the backup key conversion" above, whichever path runs it.
+Use the platform upgrade command when enabling or running the independent image floor. If the command fails, correct the cause before continuing.
+
+For legacy image admission, use these manual steps when the platform upgrade command cannot run or a review step needs a hand check. An upgrade that crosses 0.147.0 also needs "Cross the backup key conversion" above.
 
 Helm loads the chart's own `values.yaml` as the defaults, so pass only the private values file and then the key retention render.
 The commands below pass the render through `retention`, which stays empty when `EXOMEM_KEY_RETENTION_VALUES` is unset.
@@ -510,7 +511,7 @@ and the dry run ends without an error.
      --values "$EXOMEM_PLATFORM_VALUES" "${retention[@]}" --show-only templates/namespaces.yaml | kubectl apply -f -
    ```
 
-2. If the upgrade does not cross the conversion, upgrade the release.
+2. With legacy image admission and no backup key conversion, upgrade the release and expect Helm to complete.
 
    ```bash
    helm upgrade --install exomem-platform infra/helm/platform --namespace exomem-platform \
