@@ -1267,8 +1267,8 @@ def _finish(live: _Live, state: str, error_code: str | None, outcome: dict[str, 
             _forget_live(live.run_id)
 
 
-def stop_all(vault_root: Path, *, wait: float = SHUTDOWN_JOIN_SECONDS) -> None:
-    """Ask every live job of one vault to stop at its next checkpoint and wait for them, for its runtime stopping.
+def stop_all(vault_root: Path, *, wait: float = SHUTDOWN_JOIN_SECONDS) -> bool:
+    """Stop one vault's jobs at their next checkpoint and report whether all exited.
 
     One process can serve several vault runtimes, so a runtime stops only its own vault's jobs.
     """
@@ -1282,6 +1282,7 @@ def stop_all(vault_root: Path, *, wait: float = SHUTDOWN_JOIN_SECONDS) -> None:
     for live in jobs:
         if live.thread is not None:
             live.thread.join(max(0.0, deadline - time.monotonic()))
+    return all(live.thread is not None and not live.thread.is_alive() for live in jobs)
 
 
 # --------------------------------------------------------------------------- leaf-side hooks

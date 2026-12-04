@@ -1396,6 +1396,68 @@ def test_a_collection_floor_reaches_every_row_and_a_row_adds_classes_but_never_r
     assert _sensitivity_of(store, KEY) == ["health", "identity"]
 
 
+def test_a_row_keeps_a_reverted_class_through_its_next_write_and_a_write_cannot_add_it(store):
+    """A revert that makes the next write to a labelled row fail, or that lets a write add the retired class."""
+    from exomem import sensitivity_classes
+    from exomem.vocabulary import registry
+
+    def overlay(status):
+        sensitivity_classes.registry_path(store.root).parent.mkdir(parents=True, exist_ok=True)
+        sensitivity_classes.registry_path(store.root).write_text(
+            f"schema_version: 1\nentries:\n  legal-hold:\n    label: Legal hold\n    status: {status}\n",
+            encoding="utf-8")
+        registry.invalidate(store.root)
+
+    store.create_collection(manifest_path(), _floored_manifest(), why="create")
+    overlay("active")
+    held = store.append_record(
+        CID, item={"title": "Held", "sensitivity": ["legal-hold"]}, item_key=KEY, why="capture")
+    plain = store.append_record(CID, item={"title": "Plain"}, item_key=OTHER, why="capture")
+    overlay("deprecated")
+
+    store.update_record(CID, item_key=KEY, changes={"count": 2}, why="change another field",
+                        expected_container_hash=store.current_guards(CID)[0],
+                        expected_item_version=held["after_item_hash"])
+    assert _sensitivity_of(store, KEY) == ["health", "legal-hold"]
+
+    with pytest.raises(collections.CollectionError, match="SENSITIVITY_CLASS_UNKNOWN"):
+        store.update_record(CID, item_key=OTHER, changes={"sensitivity": ["legal-hold"]}, why="add it",
+                            expected_container_hash=store.current_guards(CID)[0],
+                            expected_item_version=plain["after_item_hash"])
+    assert _sensitivity_of(store, OTHER) == ["health"]
+
+
+def test_a_revision_keeps_a_reverted_floor_class_and_cannot_add_it_back(store):
+    """A revert that refuses every revision of a collection whose floor carries the retired class, or that lets a
+    revision put it back on the floor."""
+    from exomem import sensitivity_classes
+    from exomem.vocabulary import registry
+
+    def overlay(status):
+        sensitivity_classes.registry_path(store.root).parent.mkdir(parents=True, exist_ok=True)
+        sensitivity_classes.registry_path(store.root).write_text(
+            f"schema_version: 1\nentries:\n  legal-hold:\n    label: Legal hold\n    status: {status}\n",
+            encoding="utf-8")
+        registry.invalidate(store.root)
+
+    overlay("active")
+    store.create_collection(manifest_path(), _floored_manifest("[health, legal-hold]"), why="create")
+    store.append_record(CID, item={"title": "Plain"}, item_key=KEY, why="capture")
+    overlay("deprecated")
+
+    def revise(floor, title, why):
+        guards = store.inspect_collection(CID)["lifecycle_guards"]
+        text = _floored_manifest(floor).replace("title: Work", f"title: {title}")
+        store.revise_collection(CID, manifest_text=text, why=why, **guards)
+
+    revise("[health, legal-hold]", "Renamed work", "rename")
+    assert _sensitivity_of(store, KEY) == ["health", "legal-hold"]
+    revise("[health]", "Renamed work", "drop the retired class")
+    with pytest.raises(collections.CollectionError, match="SENSITIVITY_CLASS_UNKNOWN"):
+        revise("[health, legal-hold]", "Renamed work", "put it back")
+    assert _sensitivity_of(store, KEY) == ["health"]
+
+
 def test_an_unregistered_class_refuses_a_collection_floor_and_a_row_and_writes_nothing(store):
     """A free-text class stored as a floor or on a row, which later governance could never resolve."""
     with pytest.raises(collections.CollectionError, match="SENSITIVITY_CLASS_UNKNOWN"):

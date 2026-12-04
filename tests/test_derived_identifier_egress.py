@@ -328,13 +328,18 @@ def test_the_owner_keeps_every_identifier(governed: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+# A prose link alone. A specific relation to the same page settles the plain link out of the queue,
+# so a fixture that needs a queue candidate keeps the link without one.
+_PROSE_LINK = "See [[{t}]] for background on the rollout.\n"
+
+
 def _stem_beats_title() -> tuple[dict[str, str], dict[str, str]]:
     """A visible title `gamma` loses to a withheld stem `gamma`."""
     base = {
         **_filler(),
         f"{NOTES}/alpha.md": _page(
             "Alpha",
-            "See [[gamma]] for background on the rollout.\n\n## Relations\n\n- supports [[gamma]]\n",
+            _PROSE_LINK.format(t="gamma"),
             type="insight",
         ),
         f"{NOTES}/g-page.md": _page("gamma", "Gamma rollout background.", type="insight", title="gamma"),
@@ -3125,7 +3130,7 @@ def test_a_caller_raw_withholds_from_gets_no_lane_ranks_or_scores(
 def _relation_review_fixture() -> tuple[dict[str, str], dict[str, str]]:
     base = {
         **_filler(),
-        f"{NOTES}/alpha.md": _page("Alpha", _LINKS_TO.format(t="beta"), type="insight"),
+        f"{NOTES}/alpha.md": _page("Alpha", _PROSE_LINK.format(t="beta"), type="insight"),
         f"{NOTES}/beta.md": _page("Beta", "Beta rollout background.", type="insight"),
     }
     withheld = {f"{WITHHELD_DIR}/other-page.md": _page("Hidden Draft", "Withheld body text.")}

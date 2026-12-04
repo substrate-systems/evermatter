@@ -59,6 +59,14 @@ def worker(root, socket_path, standby=False):
     vault_root = Path(os.environ["EXOMEM_VAULT_PATH"])
     if (root / "fail-start").exists():
         raise SystemExit(2)
+    # The shipped worker's startup step: prove the placement the supervisor pinned and offer the
+    # stop reservation that a supervisor needs before it stops a worker whose release supports one.
+    from exomem import managed_stop, server_runtime
+
+    paths = server_runtime.resolve_managed_placement()
+    expected = os.environ.pop(managed_stop.EXPECTED_PLACEMENT_ENV, None)
+    placement = server_runtime.checked_managed_placement(paths, expected, before="startup")
+    managed_stop.configure_worker(socket_path, paths[0], placement=placement)
     if standby:
         # Snapshot adoption is measured against a real vault in
         # tests/test_standby_handoff_writes.py; this fixture owns the supervisor
@@ -186,7 +194,10 @@ async def daemon(root, port, unit, env_file=None):
         verify_systemd_identity,
     )
 
-    Path(os.environ["EXOMEM_VAULT_PATH"]).mkdir(parents=True, exist_ok=True)
+    # The schema contract makes the directory a vault, which the placement proof resolves.
+    schema = Path(os.environ["EXOMEM_VAULT_PATH"]) / "Knowledge Base/_Schema"
+    schema.mkdir(parents=True, exist_ok=True)
+    (schema / "SKILL.md").write_text("# Schema\n")
     directory = private_directory(root / "managed")
     identity = verify_systemd_identity(unit) if unit else {"unit": "isolated-fixture"}
     enable_subreaper()
@@ -207,7 +218,8 @@ async def daemon(root, port, unit, env_file=None):
                 ]
                 if standby:
                     command.append("--standby")
-            elif "maintain" in command:
+            elif "--migrate-state" in command:
+                # Every migrator form passes this option: `maintain` and the placement-pinned entry point.
                 command = [sys.executable, __file__, "migrate", str(root)]
             await super()._spawn(command, standby=standby, **options)
 

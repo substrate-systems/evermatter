@@ -17,3 +17,16 @@ size(variables.np.egress[{{ .index }}].to) == 1 &&
               variables.np.egress[{{ .index }}].ports[0].port == {{ .port }} &&
               !has(variables.np.egress[{{ .index }}].ports[0].endPort)
 {{- end }}
+
+{{- /* A workload can resolve an internal service through the cluster DNS pods. */ -}}
+{{- define "exomem.cellctl.dnsEgressRule" -}}
+{{- $rule := printf "variables.np.egress[%d]" .index -}}
+size({{ $rule }}.to) == 1 &&
+              !has({{ $rule }}.to[0].ipBlock) &&
+              {{ $rule }}.to[0].namespaceSelector.matchLabels == {'kubernetes.io/metadata.name': 'kube-system'} &&
+              !has({{ $rule }}.to[0].namespaceSelector.matchExpressions) &&
+              {{ $rule }}.to[0].podSelector.matchLabels == {'k8s-app': 'kube-dns'} &&
+              !has({{ $rule }}.to[0].podSelector.matchExpressions) &&
+              size({{ $rule }}.ports) == 2 &&
+              {{ $rule }}.ports.all(p, p.protocol in ['UDP', 'TCP'] && p.port == 53 && !has(p.endPort))
+{{- end }}

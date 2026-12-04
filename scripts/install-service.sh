@@ -195,6 +195,12 @@ if [[ "$SEAMLESS" == 1 ]]; then
 fi
 
 SERVICE_DEFINITION="${PLIST_DEST:-${UNIT_DEST:-}}"
+if [[ "$OS" == Linux ]]; then
+    mkdir -p -- "${UNIT_DEST%/*}"
+    # Distinct service roots still share this unit and its configuration.
+    exomem_lock_file "$UNIT_DEST.install.lock" UNIT_INSTALL_FD \
+        || die "another installer holds $UNIT_DEST"
+fi
 EXISTING_SERVICE=0
 [[ -f "$SERVICE_DEFINITION" ]] && EXISTING_SERVICE=1
 if [[ "$EXISTING_SERVICE" == 1 ]]; then
@@ -243,8 +249,32 @@ if [[ "$MODE" == "release" ]]; then
     VENV_PYTHON="$VENV_DIR/bin/python"
     LOG_DIR="$SERVICE_ROOT/logs"
     WORKING_DIRECTORY="$SERVICE_ROOT"
-    if [[ "$MANAGED_BOOTSTRAP_RESUME" == 1 && ! -x "$VENV_PYTHON" ]]; then
-        die "failed-bootstrap resume requires the existing launcher interpreter; refusing venv recreation"
+    if [[ "$MANAGED_BOOTSTRAP_RESUME" == 1 ]]; then
+        [[ -x "$VENV_PYTHON" && "$(exomem_service_python "$SERVICE_DEFINITION")" == "$VENV_PYTHON" ]] \
+            || die "failed-bootstrap resume requires the installed launcher interpreter"
+    fi
+    if [[ "$SEAMLESS" == 1 ]]; then
+        MANAGED_INSTALL_RUNTIME="$(realpath -m "$SERVICE_ROOT/managed")"
+        if [[ "$MANAGED_BOOTSTRAP_RESUME" == 1 ]]; then
+            INSTALLED_RUNTIME="$(exomem_managed_runtime_dir "$SERVICE_DEFINITION" "$VENV_PYTHON")" \
+                || die "could not read the installed managed runtime"
+            [[ "$INSTALLED_RUNTIME" == /* && "$(realpath -m "$INSTALLED_RUNTIME")" == "$MANAGED_INSTALL_RUNTIME" ]] \
+                || die "failed-bootstrap resume requires the installed managed runtime"
+        fi
+        (umask 077; mkdir -p "$MANAGED_INSTALL_RUNTIME")
+        exomem_lock_managed_operator "$MANAGED_INSTALL_RUNTIME" MANAGED_INSTALL_LOCK \
+            || die "another managed operator holds the unit binding"
+        if [[ "$MANAGED_BOOTSTRAP_RESUME" == 1 ]]; then
+            [[ "$(exomem_service_python "$SERVICE_DEFINITION")" == "$VENV_PYTHON" &&
+               "$(exomem_managed_runtime_dir "$SERVICE_DEFINITION" "$VENV_PYTHON")" == "$INSTALLED_RUNTIME" ]] &&
+                "$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" verify-unit-runtime \
+                    "$MANAGED_INSTALL_RUNTIME" "$SERVICE_ID" "$SERVICE_DEFINITION" "$VENV_PYTHON" \
+                || die "could not confirm the loaded bootstrap unit and runtime"
+            exomem_assert_no_launcher_recovery "$VENV_PYTHON" "$MANAGED_INSTALL_RUNTIME" \
+                || die "finish the launcher refresh with scripts/upgrade.sh --refresh-launcher --resume-stopped-transition"
+        fi
+        [[ ! -e "$MANAGED_INSTALL_RUNTIME/stop-intent.json" ]] \
+            || die "finish the recorded managed stop before changing the unit"
     fi
     # Keep new runtime ancestors private, independent of the caller's umask.
     (umask 077; mkdir -p "$SERVICE_ROOT" "$LOG_DIR" "$CONFIG_ROOT")
@@ -422,10 +452,11 @@ if private_record("transition.json") is not None:
 active = private_record("active.json")
 if active is not None:
     target = json.loads(active.read_text(encoding="utf-8"))
-    if not isinstance(target, dict) or set(target) != {"python", "version"}:
+    if not isinstance(target, dict):
         raise SystemExit("managed active release record has an invalid shape")
-    version = target["version"]
-    if target["python"] != launcher or not isinstance(version, str) or not re.fullmatch(r"[0-9][A-Za-z0-9.!+_-]{0,79}", version):
+    # Bootstrap reads release identity. The supervisor owns the other fields.
+    version = target.get("version")
+    if target.get("python") != launcher or not isinstance(version, str) or not re.fullmatch(r"[0-9][A-Za-z0-9.!+_-]{0,79}", version):
         raise SystemExit("managed active release does not identify the launcher")
     print(version)
 PY
@@ -884,13 +915,39 @@ case "$OS" in
         LOG_COMMAND="tail -f '$LOG_DIR/service.out.log' '$LOG_DIR/service.err.log' '$LOG_DIR/exomem.log'"
         ;;
     Linux)
-        render_systemd_unit
+        STOP_CAPABILITY=""
+        if [[ "$SEAMLESS" == 1 ]]; then
+            if [[ "$EXISTING_SERVICE" == 0 ]]; then
+                TRANSITION_BEGAN=0
+                [[ ! -e "$UNIT_DEST" && ! -L "$UNIT_DEST" ]] || die "the unit path already exists: $UNIT_DEST"
+            fi
+            STOP_CAPABILITY="$("$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" capability)" \
+                || die "could not read the install's managed stop capability"
+            if [[ "$STOP_CAPABILITY" == supported && "$EXISTING_SERVICE" == 0 ]]; then
+                "$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" preflight-helper \
+                    || die "the host cannot install the managed stop helper"
+            fi
+            TRANSITION_BEGAN=1
+        fi
+        render_systemd_unit || die "could not publish the unit at $UNIT_DEST"
         SERVICE_DEFINITION="$UNIT_DEST"
         RENDERED_SERVICE_ID="$(exomem_service_id "$SERVICE_DEFINITION")" \
             || die "could not resolve identity from rendered service $SERVICE_DEFINITION"
         [[ "$RENDERED_SERVICE_ID" == "$SERVICE_ID" ]] \
             || die "rendered service identity changed from '$SERVICE_ID' to '$RENDERED_SERVICE_ID'"
         systemctl --user daemon-reload
+        if [[ "$STOP_CAPABILITY" == supported ]] &&
+            ! "$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" install-helper \
+                "$SERVICE_ROOT/managed" "$SERVICE_ID" "$UNIT_DEST" "$VENV_PYTHON"; then
+            if [[ "$EXISTING_SERVICE" == 0 ]]; then
+                TRANSITION_BEGAN=0
+                exomem_service_is_stopped "$SERVICE_ID" \
+                    || die "could not verify the managed stop helper or prove the new unit is stopped. Inspect $UNIT_DEST."
+                rm -f -- "$UNIT_DEST" && systemctl --user daemon-reload \
+                    || die "could not restore the systemd configuration after the managed stop helper failed. Inspect $UNIT_DEST."
+            fi
+            die "could not verify the loaded managed stop helper"
+        fi
         systemctl --user enable "$SERVICE_ID"
         if command -v loginctl >/dev/null 2>&1; then
             LINGER="$(loginctl show-user "$CURRENT_USER" -p Linger --value 2>/dev/null || true)"

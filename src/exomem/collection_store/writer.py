@@ -348,6 +348,7 @@ class CollectionWriter:
             ):
                 raise collections._unresolvable_reference_error(key)
             raise collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
+        connection.track_release_collection(self.connection, row["collection_id"])
         return row
 
     def _collection(
@@ -608,7 +609,8 @@ class CollectionWriter:
         """The ``links`` section of an inspection: only a collection that declares a link field has one."""
         if not collections.declared_links(visible.schema):
             return {}
-        return {"links": reference_report.check_links(self.root, self.handle.path, visible.collection_id)}
+        return {"links": reference_report.check_links(self.root, self.handle.path, visible.collection_id,
+                                                              handle=self.handle)}
 
     def inspect_collection(self, collection, *, facade_profile: str | None = None) -> dict[str, Any]:
         """Report the dark writer's canonical state without publishing or repairing.
@@ -616,23 +618,18 @@ class CollectionWriter:
         This preview contract supports guard refresh and writer wire goldens.
         Production reader routing belongs to later slices.
         """
-        self._require_operation_context()
-        self.handle.release_cache.check()
-        self.connection.execute("BEGIN")
-        try:
-            with self._authorization(mutation=False):
-                result, selection = self._inspect_collection(collection, facade_profile=facade_profile)
-                operation = self._operation
-                from .field_admission import public_basis
+        # ``read_snapshot`` joins the transaction a snapshot read already opened, as every other read here does.
+        with self.read_snapshot():
+            result, selection = self._inspect_collection(collection, facade_profile=facade_profile)
+            operation = self._operation
+            from .field_admission import public_basis
 
-                _, manifest, _ = self._collection(collection, facade_profile=facade_profile or self._facade_profile)
-                field_basis = public_basis(operation, manifest)
-                if field_basis is not None:
-                    result["field_release_basis"] = field_basis
-                evidence = operation.inspection_evidence(result, self.handle, selection)
-                vault_id = operation.logical_vault_id
-        finally:
-            self.connection.execute("ROLLBACK")
+            _, manifest, _ = self._collection(collection, facade_profile=facade_profile or self._facade_profile)
+            field_basis = public_basis(operation, manifest)
+            if field_basis is not None:
+                result["field_release_basis"] = field_basis
+            evidence = operation.inspection_evidence(result, self.handle, selection)
+            vault_id = operation.logical_vault_id
         from ..governance import egress
 
         entries = ((subject.basis.identity, subject, subject.basis.payload_hash, decision)
@@ -668,7 +665,7 @@ class CollectionWriter:
             )
             # Recipient inspection cannot publish full-state guards or import provenance; owners retain them below.
             references = (reference_report.check_collection(self.root, self.handle.path,
-                                                          manifest.collection_id)
+                                                          manifest.collection_id, handle=self.handle)
                           if collections.declared_references(field_plan.manifest.schema) else [])
             return {"kind": "collection", "report_only": True,
                     "references": references,
@@ -800,7 +797,7 @@ class CollectionWriter:
         guards = {"expected_manifest_hash": manifest.manifest_version.hash,
                   "expected_container_hash": self._container(row) if complete else visible_snapshot}
         references = (reference_report.check_collection(self.root, self.handle.path,
-                                                        manifest.collection_id)
+                                                        manifest.collection_id, handle=self.handle)
                       if collections.declared_references(field_plan.manifest.schema) else [])
         payload = {
             "kind": "collection", "report_only": True,
@@ -2300,6 +2297,14 @@ class CollectionWriter:
             self._precommit(manifest)
         return state
 
+    def _stored_floor(self, collection_id: str) -> tuple[str, ...]:
+        """The `sensitivity` floor of the collection's latest stored manifest, none before its first: the floor
+        a revision replaces."""
+        row = self.connection.execute(
+            "SELECT governance_json FROM collection_manifests WHERE collection_id=? "
+            "ORDER BY manifest_version DESC LIMIT 1", (collection_id,)).fetchone()
+        return governance.floor_of(row[0]) if row is not None and row[0] else ()
+
     def _manifest(
         self, manifest: collections.CollectionManifest, text: str, version: int, txn_id: int
     ):
@@ -2324,7 +2329,8 @@ class CollectionWriter:
                 _json(data["item_schema"]),
                 _json(list(manifest.schema.natural_key)),
                 txn_id,
-                governance.manifest_metadata(text, vault_root=self.root),
+                governance.manifest_metadata(
+                    text, vault_root=self.root, carried=self._stored_floor(manifest.collection_id)),
             ),
         )
         rendered = views.manifest_view(
@@ -2535,7 +2541,7 @@ class CollectionWriter:
                 planning._require_same_area_side(before, values)
         values = records._validate_values(manifest, values, written=written)
         if operation != "revise":
-            governance.require_registered(self.root, manifest.schema, values)
+            governance.require_registered(self.root, manifest.schema, values, before)
         if declared.validators and validate_graph:
             validators = [types.named_validator(name) for name in declared.validators]
             plans = None
@@ -2562,6 +2568,7 @@ class CollectionWriter:
             reference, refusals = records._validate_held_reference(held), True
         if reference is None:
             return None
+        connection.track_release_held(self.connection, cid, reference)
         row = _row(
             self.connection.execute(
                 "SELECT * FROM held_candidates WHERE held_id = ? AND collection_id = ? "
@@ -3543,7 +3550,7 @@ class CollectionWriter:
                     "RETRACT_UNAVAILABLE",
                     "a collection with one view file per row cannot retract a row; its file would remain")
             cid = manifest.collection_id
-            key = records._validate_item_key(item_key, manifest=manifest)
+            key = records._validate_item_key(item_key, manifest=manifest, for_edit=True)
             before = self._item(cid, key)
             if before is None:
                 raise collections.CollectionError("RECORD_NOT_FOUND", "record key does not exist")
@@ -3704,7 +3711,8 @@ class CollectionWriter:
         }
         for name in declared.validators:
             types.named_validator(name).validate(proposed, plans, write=None)
-        metadata = governance.manifest_metadata(manifest_text, vault_root=self.root)
+        metadata = governance.manifest_metadata(
+            manifest_text, vault_root=self.root, carried=self._stored_floor(current.collection_id))
         row_metadata = {key: governance.row_metadata(proposed.schema, values, metadata)
                         for key, values in plans.items()}
         return proposed, mode_change, plans, metadata, row_metadata

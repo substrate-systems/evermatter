@@ -18,14 +18,24 @@ from test_vault_store_migration import ALPHA, BETA, vault  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_rederive import (
     READ_ONLY_NOTES,
+    commit_language,
     commit_policy,
     project,
     settle_to_the_end,
 )
 from test_vault_store_write_cost import create, edit, grow, page_count
 
-from exomem import activation_manifest, delete_file, recover_from_trash
+from exomem import (
+    activation_manifest,
+    delete_file,
+    find,
+    freshness,
+    lexstore,
+    recover_from_trash,
+    semantic_units,
+)
 from exomem import semantic_contract as sc
+from exomem import vault as vault_module
 from exomem.governance import egress
 from exomem.governance.principal import request_scope
 from exomem.vault_store import rederive, write
@@ -302,3 +312,48 @@ def test_an_edit_parses_no_more_pages_in_a_vault_twice_the_size(
 
     small, large = sorted(parsed)
     assert parsed[large] == parsed[small], parsed
+
+
+def test_a_kind_save_reparses_only_the_stored_pages_holding_its_heading(
+    served, writer, monkeypatch, corpus_cache_on  # noqa: F811
+):
+    """A bound store gives the owner a release filter too. A build that treated that filter as a
+    restricted caller re-parsed every stored page after each kind or label save."""
+    drill = "Knowledge Base/Notes/Bell Drill.md"
+    tide = "Knowledge Base/Notes/Tide Table.md"
+    commit(writer, puts=[
+        (drill, b"---\ntitle: Bell Drill\ntype: note\n---\n# Bell Drill\n\n## Protocol\n\nRing twice.\n"),
+        (tide, b"---\ntitle: Tide Table\ntype: note\n---\n# Tide Table\n\n## Evidence\n\nHigh at noon.\n"),
+    ])
+
+    def index():
+        """What the watcher and the indexer do once the projector has written the files."""
+        walks = {"vault": vault_module.walk_vault_md(served), "kb": find._walk_md(served / "Knowledge Base")}
+        for scope, paths in walks.items():
+            freshness.seed(served, scope, [(str(path), freshness.stat_signature(path)) for path in paths])
+        lexstore.ensure_fresh(served)
+
+    project(writer, served)
+    index()
+    sc.build_corpus_context(served)
+    commit_language(writer, {}, {"protocol": {"description": "A fixed procedure to follow"}})
+    project(writer, served)
+    index()
+    parsed = []
+    real = semantic_units.parse_semantic_units
+
+    def recording(*args, **kwargs):
+        parsed.append(kwargs.get("path"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(semantic_units, "parse_semantic_units", recording)
+
+    assert egress.restricted_release_filter(served) is not None
+    selective = sc.build_corpus_context(served)
+    reparsed = {path for path in parsed if path in {drill, tide}}
+    rebuilt = cold(served, monkeypatch)
+
+    assert reparsed == {drill}
+    assert [unit.kind for unit in selective.pages[drill].document.units if unit.form == "rich"] == ["protocol"]
+    assert selective.pages[drill] == rebuilt.pages[drill]
+    assert selective.pages[tide] == rebuilt.pages[tide]

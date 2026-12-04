@@ -1688,6 +1688,8 @@ def test_update_with_a_natural_key_value_as_item_key_gets_remediation(
     assert error.code == "INVALID_RECORD_ID"
     assert error.details["natural_key"] == ["occurred_on", "asset", "provider"]
     assert error.details["received"] == "2026-08-03"
+    assert "versioned item_id" in error.details["remediation"]
+    assert "both current guards" in error.details["remediation"]
 
 
 # --------------------------------------------------------------------------

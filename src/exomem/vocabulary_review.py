@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -199,20 +198,13 @@ def _validate_live_choice(vault_root: Path, item: WorkItem, decision: Mapping[st
         if proposing:
             if registry.resolve(canonical) is not None:
                 raise ValueError("VOCABULARY_DECISION_INVALID: this canonical type already exists")
-            definitions = {}
-            for key, definition in registry.extensions.items():
-                value = asdict(definition)
-                value.pop("id")
-                value.pop("core")
-                definitions[key] = {
-                    field: list(entry) if isinstance(entry, tuple) else entry
-                    for field, entry in value.items()
-                    if entry is not None
-                }
-            definitions[canonical] = choice["definition"]
-            findings = entity_types.validate_proposal(
-                {"schema_version": 1, "entity_types": definitions}
-            )
+            adapter = entity_types.SPEC.adapter
+            proposal = adapter.document(None)
+            entries = adapter.entries(registry)
+            for key in registry.extensions:
+                adapter.put(proposal, key, entries[key], existing=False)
+            proposal["entity_types"][canonical] = choice["definition"]
+            findings = entity_types.validate_proposal(proposal)
         else:
             definition = registry.resolve(canonical)
             if definition is None or definition.id != canonical or definition.status != "active":

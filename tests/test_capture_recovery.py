@@ -57,16 +57,21 @@ def _page(seed: int, *, jitter: int = 0):
     return image.convert("RGB")
 
 
-def _jpeg(image, *, taken: str | None = None, size: tuple[int, int] | None = None, quality: int = 90) -> bytes:
+def _jpeg(
+    image, *, taken: str | None = None, size: tuple[int, int] | None = None, quality: int = 90,
+    gps: dict | None = None, xmp: bytes | None = None,
+) -> bytes:
     from PIL import Image
 
     exif = Image.Exif()
     if taken is not None:
         exif.get_ifd(0x8769)[0x9003] = taken
+    if gps is not None:
+        exif.get_ifd(0x8825).update(gps)
     if size is not None:
         image = image.resize(size, Image.Resampling.LANCZOS)
     out = io.BytesIO()
-    image.save(out, "JPEG", exif=exif, quality=quality)
+    image.save(out, "JPEG", exif=exif, quality=quality, xmp=xmp)
     return out.getvalue()
 
 
@@ -119,6 +124,51 @@ def _recover(vault: Path, archive: Path) -> tuple[dict, dict]:
     kwargs = {"recover": True, "originals_root": str(archive)}
     preview = _backfill(vault, **kwargs)
     return preview, _backfill(vault, dry_run=False, plan_id=preview["plan_id"], **kwargs)
+
+
+def test_recovery_keeps_original_day_precision_and_matches_a_utc_timestamp(vault):
+    photo = _scene(1)
+    day_packet = b"""
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                 xmlns:exif="http://ns.adobe.com/exif/1.0/">
+          <rdf:Description exif:DateTimeOriginal="2021-05-07"/>
+        </rdf:RDF>
+    """
+    _file(vault, "camera", _jpeg(photo, gps={7: (0.0, 4.0, 9.0), 29: "2021:05:06"}))
+    _, day_copy = _file(vault, "known-day", _jpeg(photo, size=(320, 240), xmp=day_packet))
+    _, undated_copy = _file(vault, "reencoded", _jpeg(photo, size=(320, 240), quality=70))
+    _, saved_copy = _file(vault, "IMG-20210508-WA0001", _jpeg(_scene(10)))
+
+    preview = _backfill(vault, recover=True)
+    written = _backfill(vault, recover=True, dry_run=False, plan_id=preview["plan_id"])
+
+    assert preview["dated_by_source"] == {"camera-exif": 2, "matched-original": 1, "saved-date": 1}
+    assert preview["undated"] == 0
+    assert [row["path"] for row in preview["matched_listed"]] == [undated_copy]
+    assert written["updated"] == 4
+    original_day = _fields(vault, day_copy)
+    assert original_day["capture_date"] == "2021-05-07"
+    assert original_day["capture_date_source"] == "camera-exif"
+    assert "capture_time" not in original_day
+    matched = _fields(vault, undated_copy)
+    assert matched["capture_time"] == "2021-05-06T00:04:09Z"
+    assert matched["capture_date_basis"] == "utc"
+    assert matched["capture_date_source"] == "matched-original"
+    saved = _fields(vault, saved_copy)
+    assert saved["capture_saved_date"] == "2021-05-08"
+    assert "capture_date" not in saved and "capture_time" not in saved
+    assert "A harbour at dusk." in (vault / saved_copy).read_text(encoding="utf-8")
+
+    _reset(vault)
+    hits = find_module.find(
+        vault, query="harbour", scope="kb-only", mode="keyword", graph=False, result_level="page",
+        filters={"$and": [
+            {"page.capture_date": {"$eq": "2021-05-08"}},
+            {"page.capture_date_source": {"$eq": "saved-date"}},
+        ]}, limit=10,
+    )
+    assert [hit.path for hit in hits] == [saved_copy]
+    assert hits[0].as_dict()["capture_date_source"] == "saved-date"
 
 
 def test_recovery_dates_each_photo_from_the_one_source_that_explains_it(vault, library, archive):

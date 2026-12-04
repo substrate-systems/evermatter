@@ -78,15 +78,17 @@ _OWNERSHIP_TEMP_RE = re.compile(r"^\.\.ownership-rotation\.json\.[a-z0-9_]{8}\.t
 _APP_UPDATE_NOTICES_TEMP_RE = re.compile(
     r"^\.\.app-update-notices\.json\.[a-z0-9_]{8}\.tmp$", re.ASCII
 )
-_LEXICAL_REBUILD_RE = re.compile(
-    r"^\.lexical\.sqlite\.rebuild-[0-9a-f]{32}\.tmp(?:-(?:wal|shm|journal))?$",
+_LEXICAL_REBUILD_PREFIX, _LEXICAL_REBUILD_SUFFIX = ".lexical.sqlite.rebuild-", ".tmp"
+_LEXICAL_STAGED_PREFIX, _LEXICAL_STAGED_SUFFIX = ".lexical-staged-", ".sqlite"
+_LEXICAL_REBUILD_RE = re.compile(  # nosemgrep: ep-word-search -- SQLite rebuild files have fixed sidecar suffixes.
+    rf"^{re.escape(_LEXICAL_REBUILD_PREFIX)}[0-9a-f]{{32}}{re.escape(_LEXICAL_REBUILD_SUFFIX)}(?:-(?:wal|shm|journal))?$",
     re.ASCII,
 )
 # Closed runtime filenames, not vocabulary or content classifiers.
 LEXICAL_STAGED_LOCK = ".lexical-staged-build.lock"
 # nosemgrep: ep-word-search -- Closed SQLite filenames and sidecars, not content meaning.
 _LEXICAL_STAGED_RE = re.compile(
-    r"^\.lexical-staged-[0-9a-f]{16}\.sqlite(?:-(?:wal|shm|journal))?$", re.ASCII
+    rf"^{re.escape(_LEXICAL_STAGED_PREFIX)}[0-9a-f]{{16}}{re.escape(_LEXICAL_STAGED_SUFFIX)}(?:-(?:wal|shm|journal))?$", re.ASCII
 )
 _LEXICAL_QUARANTINE_RE = re.compile(
     r"^\.lexical\.sqlite(?:-(?:wal|shm))?\.quarantine-[0-9a-f]{32}$",
@@ -486,6 +488,14 @@ def _sqlite_family(name: str) -> tuple[str, ...]:
     return tuple(f"{name}{suffix}" for suffix in _SQLITE_SUFFIXES)
 
 
+# restic reads globs. Use the same stems and sidecars the registry uses to name these rebuildable files.
+CATALOGUE_BACKUP_EXCLUDE_NAMES = (
+    *_sqlite_family(f"{_LEXICAL_STAGED_PREFIX}*{_LEXICAL_STAGED_SUFFIX}"),
+    *_sqlite_family(f"{_LEXICAL_REBUILD_PREFIX}*{_LEXICAL_REBUILD_SUFFIX}"),
+)
+FACE_INDEX_NAMES = _sqlite_family(FACE_INDEX_PATH)
+
+
 _REGISTRY = (
     InternalStateDescriptor(
         ORIGINAL_POOL_DESCRIPTOR_ID, ORIGINAL_POOL_OWNER, StatePlacement.VAULT_CANONICAL,
@@ -518,7 +528,7 @@ _REGISTRY = (
     InternalStateDescriptor(
         "face-index", "face_store", StatePlacement.EXTERNAL_STATE,
         rebuildable=True,
-        exact=_sqlite_family(FACE_INDEX_PATH),
+        exact=FACE_INDEX_NAMES,
     ),
     InternalStateDescriptor(
         "face-people", "face_store", StatePlacement.EXTERNAL_STATE,
@@ -1459,6 +1469,16 @@ def reserved_preflight(command: object, kwargs: Mapping[str, object]) -> Reserve
                 if collapsed is not None:
                     return ReservedPathHit(role, collapsed)
     return None
+
+
+def mutation_refusal(hit: ReservedPathHit):
+    """The spelling-only refusal shared by dispatch and write intake."""
+    from .cli_ops import OpError
+
+    return OpError(
+        "RESERVED_PATH", "path is reserved for its owning subsystem",
+        mutation_remediation(hit.classification.descriptor_id),
+    )
 
 
 def mutation_remediation(descriptor_id: str | None) -> str:

@@ -1029,6 +1029,10 @@ def commit(
         revision = row[1] + 1
         before = read.vault_triple(tx, row[1])
         check(tx, change.expect)
+        # Read before the puts land: the overlay's stored bytes are the version this commit replaces.
+        settle = overlay and rederive.changes_rows(
+            tx, writer.root, change.paths, {put.rel: put.body for put in change.puts},
+        )
         _refuse_owned_refresh(tx, change.refresh)
         retained_moves = _marked_moves(tx, change)
         prepared = allocations.enter_context(
@@ -1080,7 +1084,7 @@ def commit(
                 audit.intents[base.path] = ("delete", None)
         if change.anchor_landings:
             unit_anchors.land(tx, change.anchor_landings)
-        if overlay:
+        if settle:
             # The overlay job settles the rows that the registries under ``_Schema`` derive.
             rederive.record_overlay_change(tx, revision)
         _enqueue(tx, audit.intents, revision, now)

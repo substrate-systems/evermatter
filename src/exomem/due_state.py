@@ -1160,14 +1160,21 @@ def _has_entries(payload: Any) -> bool:
     return False
 
 
-def _page_exists(vault_root: Path, rel_path: str) -> bool:
-    """Whether a stored entry's page still exists in its canonical owner.
+def _page_exists(vault_root: Path, rel_path: str) -> bool | None:
+    """Whether a stored entry's page exists. None keeps an unreadable page's status unknown.
 
     Named rather than inlined so the drop it guards is a mechanism a test can
     remove: patching `Path.exists` wholesale also breaks reading the projection,
     which would make the removal test pass for the wrong reason.
     """
-    writer = selected_projection_writer(vault_root, rel_path)
+    from .structured_collections import CollectionError
+
+    try:
+        writer = selected_projection_writer(vault_root, rel_path)
+    except CollectionError as error:
+        if error.code != "COLLECTION_NOT_FOUND":
+            raise
+        return None
     if writer is not None:
         with writer.read_snapshot():
             if writer._projection_path_exists(rel_path):
@@ -2656,7 +2663,7 @@ def apply_observation_write_delta(
                                 if (
                                     not record_path
                                     or not record_key
-                                    or not _page_exists(Path(vault_root), record_path)
+                                    or _page_exists(Path(vault_root), record_path) is False
                                 ):
                                     continue
                                 support = record.get("support")
@@ -3160,7 +3167,7 @@ def _prune_missing_joined(
             if not stored:
                 rebuilt.append(row)
                 continue
-            survivors = [pair for pair in stored if _page_exists(vault_root, pair[0])]
+            survivors = [pair for pair in stored if _page_exists(vault_root, pair[0]) is not False]
             if len(survivors) == len(stored):
                 rebuilt.append(row)
                 continue

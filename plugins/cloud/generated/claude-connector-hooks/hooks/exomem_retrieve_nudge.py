@@ -2660,8 +2660,12 @@ def _map_request_max_chars(overhead: int) -> int:
 def _map_item_parts(item: dict) -> tuple[str, str]:
     """The prose and the ref of one map or turn slice item."""
     text = str(item.get("title") or "")
+    if item.get("collection_profile") == "planning":
+        text = f"Planning collection: {text}"
     if item.get("description"):
         text += f" — {item['description']}"
+    if item.get("collection_read_tool"):
+        text += f"; read current items with {item['collection_read_tool']} when relevant"
     state = item.get("state")
     if isinstance(state, dict) and state.get("statement"):
         text += f"; state: {state['statement']}"

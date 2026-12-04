@@ -7,8 +7,10 @@ replaced. Each subcommand declares here what it touches, and each declared handl
 vault it resolved, at the point where it resolves it. The declaration lives here, not in ``__main__``, because
 the handlers that resolve a vault sit in other modules, and the lean ``cell-media-*`` routes must not load the CLI.
 
-A ``PAGES`` entry refuses a store-mode vault because the command works outside the service.
-Each entry names the command or tool the owner can use.
+A ``STORE`` entry serves a store-mode vault itself. A ``RETIRED`` entry refuses one for good, because the
+service has its own route for the job. A ``PAGES`` entry is unfinished: it refuses a store-mode vault because the
+command works outside the service, and another task of the change owns its store route. A refusing entry names
+the command or tool the owner can use.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ import enum
 from dataclasses import dataclass
 from pathlib import Path
 
-#: The refusal code of a ``PAGES`` command on a store-mode vault.
+#: The refusal code of a ``PAGES`` or ``RETIRED`` command on a store-mode vault.
 REFUSED = "VAULT_STORE_CLI_REFUSED"
 
 
@@ -28,23 +30,38 @@ class VaultAccess(enum.Enum):
     PAGES = "pages"
     #: Reaches pages only through code that refuses a store-mode vault itself, at the steps that need it.
     SELF_FENCED = "self-fenced"
+    #: Serves a store-mode vault itself, reading and writing pages through the store or touching none, so
+    #: ``require`` still refuses an unreadable manifest, a displaced or unreadable store claim, and a file-mode
+    #: vault whose store another root holds.
+    STORE = "store"
+    #: Refuses a store-mode vault for good: the service has its own route for the job, which the remedy names.
+    RETIRED = "retired"
 
 
 @dataclass(frozen=True)
 class Declaration:
     access: VaultAccess
-    #: What the owner of a store-mode vault does instead, in a sentence that the refusal repeats. ``PAGES`` only.
+    #: What the owner of a store-mode vault does instead, in a sentence that the refusal repeats. ``PAGES`` and ``RETIRED`` only.
     remedy: str = ""
+    #: ``STORE`` only: the command reads collection ownership, which needs the writer-lease environment.
+    lease: bool = False
 
 
 _NONE = Declaration(VaultAccess.NONE)
 _SELF_FENCED = Declaration(VaultAccess.SELF_FENCED)
+_STORE = Declaration(VaultAccess.STORE)
+_STORE_WITH_LEASE = Declaration(VaultAccess.STORE, lease=True)
 _ROLLBACK = "Run `evermatter store-mode rollback` to return the pages to files, then run this command again."
 
 
 def _pages(remedy: str = _ROLLBACK) -> Declaration:
     """A command that works on pages outside the service. Without a service tool for its job, the owner rolls back."""
     return Declaration(VaultAccess.PAGES, remedy)
+
+
+def _retired(remedy: str) -> Declaration:
+    """A command whose job the service does on a store-mode vault, so the command never runs there."""
+    return Declaration(VaultAccess.RETIRED, remedy)
 
 
 # A family of subcommands declares each one as "<command> <subcommand>". The key is the CLI's own parser name.
@@ -54,17 +71,19 @@ ACCESS: dict[str, Declaration] = {
     "setup": _pages(),
     # Writes the scaffold into the vault.
     "init": _pages(),
-    # Deletes the superseded schema copy from the vault's note namespace.
-    "reclaim-schema": _pages(),
+    # Deletes the superseded schema copy from the vault's note namespace; a store-mode vault commits the deletion
+    # to the store as the offline owner (`init._reclaim_in_store`).
+    "reclaim-schema": _STORE,
     # Writes skill folders into client configuration, never into a vault.
     "install-skill": _NONE,
-    # With --vault it reads the vault's real project-keys file; without, it reads no vault.
-    "package-skills": _pages(),
-    # Scans the vault's top-level folders and writes its access file.
-    "personalize": _pages(),
+    # With --vault it reads the vault's real project-keys page from the store, and in store mode it refuses an output
+    # folder that the store owns; without --vault it reads no vault.
+    "package-skills": _STORE,
+    # Scans the vault's top-level folders and writes its access file, which the vault keeps on disk.
+    "personalize": _STORE_WITH_LEASE,
     "install-hook": _NONE,
     # With --vault it runs doctor, find, get and audit on that vault; without, on a bundled sample.
-    "demo": _pages("Run `evermatter ask_memory QUERY` or `evermatter read_memory PAGE` to read from the store."),
+    "demo": _retired("Run `evermatter ask_memory QUERY` or `evermatter read_memory PAGE` to read from the store."),
     # Prints a URL.
     "studio": _NONE,
     # The terminal UI backend calls require_servable when it starts its runtime.
@@ -79,17 +98,17 @@ ACCESS: dict[str, Declaration] = {
     # Reports resource posture and the store's own mode record.
     "status": _NONE,
     # With --vault it warms the vault's lexical caches, which are file-mode projections.
-    "warm": _pages("Run `evermatter` to start the service. It reads the store's rows directly."),
+    "warm": _retired("Run `evermatter` to start the service. It reads the store's rows directly."),
     # Per-machine settings.
     "mode": _NONE,
     "dreamer": _NONE,
     "prominence": _NONE,
     # Writes sidecar companions and indexes beside the vault's media files.
-    "backfill-media": _pages(
+    "backfill-media": _retired(
         "Call `manage_memory` with operation `media.process` and no path to process governed media."
     ),
     # Builds the file-mode vector index from the vault's Markdown.
-    "index": _pages(),
+    "index": _retired("Run `evermatter` to start the service. It embeds the store's pages itself."),
     # The voice-profile store is per-machine state.
     "enroll-speaker": _NONE,
     # Writes the face store in the state directory and reads pictures through the media store, never a page.
@@ -112,27 +131,31 @@ ACCESS: dict[str, Declaration] = {
     # Restore and downmigrate rewrite the governance store from its own backup, not from pages.
     "governance-schema restore-migration-backup": _NONE,
     "governance-schema downmigrate": _NONE,
-    # The census asks the service only without `--vault` or `--sample`; the route that this entry fences never
-    # does, so no "ask the service" remedy fits it.
-    "relations": _pages(),
+    # The census reads the store's graph rows in store mode, as the service does.
+    "relations": _STORE_WITH_LEASE,
     # `collections` is one parser whose subcommands differ in what they touch, so each declares its own access.
     "collections backup": _NONE,
-    "collections adopt-local": _pages(
+    "collections adopt-local": _retired(
         "Call `inspect_memory` with operation `maintenance.adopt_local` to preview recovery. "
         "Call `manage_memory` with the same operation to apply it.",
     ),
-    "collections create": _pages(),
+    "collections create": _retired("Call `manage_memory` with operation `records.create` to create the collection."),
     "collections rollback": _pages(),
     "collections migrate": _pages(),
     "collections export": _SELF_FENCED,
     "collections cutover": _pages(),
-    # Copies a folder into the vault's import folder.
-    "import": _pages(),
+    # Copies a folder into the vault's import folder, which lies outside the Knowledge Base and so outside the store.
+    "import": _STORE,
     # The backup copies the vault's files and staged state to a repository, and restore writes a separate
     # directory; none answers a question from the files, so a store-mode vault changes nothing for them.
     "backup status": _NONE,
     "backup run": _NONE,
     "backup restore": _NONE,
+    # The Cloud backup Job copies the cell volume. Its vault check follows the store's mode, and it reads companions
+    # only through the cell-media-* commands below.
+    "cell-backup": _SELF_FENCED,
+    # Replaces the vault and the store's state together, so a store-mode cell must stay restorable.
+    "cell-restore": _NONE,
     # The cloud client talks to the cloud service and reads no local vault.
     "cloud": _NONE,
     # The cell jobs: imports into and exports from the vault, and creates it when absent.
@@ -164,16 +187,17 @@ class StoreFenceRefusal(RuntimeError):
 
 
 def require(command: str, vault_root: Path) -> None:
-    """Refuse a store-mode vault for a subcommand that declares page access, and name what to do instead.
+    """Check the vault of a subcommand that serves or refuses pages, and name what to do instead of a refusal.
 
     ``command`` is the declared name, and an undeclared one raises ``KeyError``. A subcommand that creates its
-    vault passes because a missing vault is in file mode. The command refuses when the vault already
-    uses the store because it works outside the service. The message names the rollback or service
-    tool the owner can use. A file-mode vault refuses if another root holds the store.
-    An unreadable manifest refuses in one line, because an unknown mode must never pass for file mode.
+    vault passes because a missing vault is in file mode. A ``PAGES`` or ``RETIRED`` command refuses when the
+    vault already uses the store, and the message names the rollback or service tool the owner can use. A
+    ``STORE`` command serves a store-mode vault itself, once this root's store claim stands. Every one of the three
+    refuses a file-mode vault when another root holds the store, and an unreadable manifest in one line, because an
+    unknown mode must never pass for file mode.
     """
     declared = ACCESS[command]
-    if declared.access is not VaultAccess.PAGES:
+    if declared.access not in (VaultAccess.PAGES, VaultAccess.RETIRED, VaultAccess.STORE):
         return
     from .. import state_migration
     from ..collection_store.connection import CollectionStoreError
@@ -183,13 +207,31 @@ def require(command: str, vault_root: Path) -> None:
         in_store_mode = mode.store_mode_active(vault_root)
         if not in_store_mode:
             availability.require_servable(vault_root)
+        elif declared.access is VaultAccess.STORE:
+            if declared.lease:
+                # Collection ownership needs the lease manager, so a terminal without the environment gets this line
+                # that names what to set, not an unavailable error from deep in the read.
+                from .. import writer_lease
+
+                availability.require_supported_lease(writer_lease.LeaseConfig.from_env())
+            # Otherwise only the claim, not the lease environment: `import` and `package-skills` read nothing that
+            # the lease guards, so a terminal without it must still run them. A displaced root would serve another
+            # root's pages.
+            availability.require_claim_standing(vault_root)
     except CollectionStoreError as refused:
         raise StoreFenceRefusal(refused.code, refused.reason) from None
     except state_migration.StateMigrationManifestError as unreadable:
         raise StoreFenceRefusal(unreadable.code, str(unreadable)) from None
-    if in_store_mode:
+    if not in_store_mode or declared.access is VaultAccess.STORE:
+        return
+    if declared.access is VaultAccess.RETIRED:
         raise StoreFenceRefusal(
             REFUSED,
-            f"`evermatter {command}` works on pages, projections or file-mode indexes outside the service, "
-            f"and this vault keeps its pages in the collection store. {declared.remedy}",
+            f"`evermatter {command}` does not run on a vault that keeps its pages in the collection store, "
+            f"because the service does its job there. {declared.remedy}",
         )
+    raise StoreFenceRefusal(
+        REFUSED,
+        f"`evermatter {command}` works on pages, projections or file-mode indexes outside the service, "
+        f"and this vault keeps its pages in the collection store. {declared.remedy}",
+    )

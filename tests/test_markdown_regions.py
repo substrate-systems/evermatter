@@ -73,3 +73,13 @@ def test_local_links_reads_a_reference_link_whose_text_holds_no_inline_link() ->
         ("docs/guide.md", "top", False), ("img/chart.png", None, True),
     ]
     assert local_links("Plain prose with <https://example.org/a> and a [[wikilink]].") == ()
+
+
+def test_prose_masks_reference_links_and_images_without_inline_destinations() -> None:
+    from exomem.markdown_regions import markup_regions
+
+    text = "[guide] and ![chart][fig] beside [[A page]].\n\n[guide]: guide.md\n[fig]: chart.png\n"
+    regions = markup_regions(text)
+    excluded = {text[start:end] for start, end in regions.wikilink_exclusions}
+    assert {"[guide]", "![chart][fig]"} <= excluded
+    assert "[[A page]]" not in excluded

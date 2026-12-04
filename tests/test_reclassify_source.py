@@ -278,9 +278,14 @@ def test_served_large_preview_pages_complete_report_and_rejects_stale_approval(
                         assert "preview_digest" not in status and "result" not in status
                         await asyncio.sleep(0.1)
                 if allow_restart:
-                    stale = status.get("error", {}).get("code") == "RECLASSIFICATION_PREVIEW_STALE"
-                    warming = status.get("error_code") == "RECLASSIFICATION_PREVIEW_WARMING"
-                    if stale or warming:
+                    # A fresh run can lose audience admission before the poll. The API
+                    # asks its caller to start over without that run identifier.
+                    error = status.get("error", {}).get("code") or status.get("error_code")
+                    if error in {
+                        "RECLASSIFICATION_PREVIEW_STALE",
+                        "RECLASSIFICATION_PREVIEW_WARMING",
+                        "NOT_FOUND",
+                    }:
                         return None
                 assert status.get("state") == "completed", status
                 return status

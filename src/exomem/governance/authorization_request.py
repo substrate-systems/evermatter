@@ -47,23 +47,20 @@ class AuthorizationContextUnavailable(RuntimeError):
         return {"code": self.code, "message": str(self), "remediation": None}
 
 
-@dataclass
-class RecordsRelease:
-    """Carry the authenticated transport's release proof to the Records receipt."""
+@dataclass(frozen=True, slots=True)
+class WireOrigin:
+    """Recheck an authenticated request on the transport's own event loop."""
 
     loop: asyncio.AbstractEventLoop
     origin_active: Callable[[], Coroutine[Any, Any, bool]]
-    boundary_view: Callable[[], tuple[tuple, bool]]
-    before: tuple[tuple, bool]
-    committed: bool = False
 
-    def require_origin(self) -> None:
+    def require_current(self) -> None:
         check = request_budget.current_checkpoint()
         if check is None:
             raise AuthorizationContextUnavailable()
         check()
         # The dispatcher can run on the store's own thread. Check the live request
-        # origin on its original loop and keep the wait inside the Records budget.
+        # origin on its original loop and keep the wait inside the disclosure budget.
         origin = asyncio.run_coroutine_threadsafe(self.origin_active(), self.loop)
         try:
             active = origin.result(timeout=check.remaining())
@@ -73,6 +70,36 @@ class RecordsRelease:
         if not active:
             raise AuthorizationContextUnavailable()
         check()
+
+
+_WIRE_ORIGIN: ContextVar[WireOrigin | None] = ContextVar("exomem_wire_origin", default=None)
+
+
+@contextmanager
+def wire_origin_scope(origin: WireOrigin):
+    token = _WIRE_ORIGIN.set(origin)
+    try:
+        yield
+    finally:
+        _WIRE_ORIGIN.reset(token)
+
+
+def require_current_wire_origin() -> bool:
+    """Revalidate an origin and report whether it required a transport round trip."""
+    origin = _WIRE_ORIGIN.get()
+    if origin is None:
+        return False
+    origin.require_current()
+    return True
+
+
+@dataclass
+class RecordsRelease:
+    """Carry the authenticated transport's release proof to the Records receipt."""
+
+    boundary_view: Callable[[], tuple[tuple, bool]]
+    before: tuple[tuple, bool]
+    committed: bool = False
 
     def require_boundary(self, *, same_as: tuple | None = None) -> tuple:
         with state_paths.outside_resolution_scope():

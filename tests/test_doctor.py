@@ -364,6 +364,50 @@ def test_unattended_upgrade_check_does_not_read_an_unfinished_or_unconfirmed_run
     assert report["step"] in check.message
 
 
+def test_unattended_upgrade_check_names_the_resume_after_stop_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from exomem import managed_stop
+
+    runtime = _unattended_unit(tmp_path, monkeypatch)
+    _write_unattended_report(runtime, {"outcome": "running", "step": "maintenance:stop"})
+    managed_stop.write_intent(runtime, managed_stop.StopIntent(
+        attempt="attempt",
+        phase=managed_stop.StopPhase.DISPATCH_POSSIBLE,
+        boot="boot",
+        control_group="/unit",
+        worker=managed_stop.WorkerIdentity(pid=42, started=1, lock=(1, 2)),
+        unit="exomem",
+        binding="binding",
+        grace=30,
+    ))
+
+    check = doctor_module._check_unattended_upgrade()
+
+    assert check.status == "warn"
+    assert "journal" in check.remediation
+    assert "`bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`" in check.remediation
+
+
+def test_unattended_upgrade_check_reports_an_unreadable_stop_intent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from exomem import managed_stop
+
+    runtime = _unattended_unit(tmp_path, monkeypatch)
+    _write_unattended_report(runtime, {"outcome": "running", "step": "maintenance:stop"})
+    intent = runtime / managed_stop.INTENT_NAME
+    intent.write_text("{", encoding="utf-8")
+    intent.chmod(0o600)
+
+    check = doctor_module._check_unattended_upgrade()
+
+    assert check.status == "warn"
+    assert "managed stop intent cannot be read" in check.message
+    assert str(intent) in check.remediation
+    assert "--unattended" not in check.remediation
+
+
 def test_unattended_upgrade_check_refuses_a_report_other_users_can_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

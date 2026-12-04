@@ -15,7 +15,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
 from urllib.parse import unquote
 
-from . import call_spans, context_refs, foreground_priority, reserved_paths, state_paths
+from . import (
+    call_spans,
+    context_refs,
+    foreground_priority,
+    request_budget,
+    reserved_paths,
+    state_paths,
+)
 from . import vault as vault_module
 from .kbdir import managed_join, managed_root, managed_split
 
@@ -514,12 +521,19 @@ class ReferenceIndex:
 
     Every page identity is stored, including duplicate and malformed values.
     Uniqueness is checked when resolving, so incremental edits and deletes heal
-    ambiguity without requiring a corpus rebuild.
+    ambiguity without requiring a corpus rebuild. A caller-facing index can
+    admit settled duplicate owners before it attaches a reference to a reply.
     """
 
-    def __init__(self, vault_root: Path):
+    def __init__(
+        self,
+        vault_root: Path,
+        *,
+        admit_settled_owners: Callable[[Iterable[str]], Iterable[str]] | None = None,
+    ):
         self.vault_root = Path(vault_root)
         self.path = sidecar_path(self.vault_root)
+        self._admit_settled_owners = admit_settled_owners
 
     def _connect(self) -> sqlite3.Connection:
         with reserved_paths._subsystem_authority_scope("memory_refs"):
@@ -815,8 +829,7 @@ class ReferenceIndex:
 
         In store mode the store's identity rows answer for every path: a commit writes an owned
         page's row with the page, and the importer writes the row of a file that the store does not
-        own. No sidecar is read or rebuilt and no file is read to fill a miss, and the duplicate
-        check spans every row the store holds.
+        own. No sidecar is read or rebuilt and no file is read to fill a miss.
         """
         found = _from_store_identities(self.vault_root, lambda conn: self._store_refs(conn, wanted))
         if found is not None:
@@ -845,7 +858,10 @@ class ReferenceIndex:
         underived = _underived_identities(conn, self.vault_root, wanted)
         lagging = [path for path in wanted if path in underived]
         derived = [path for path in wanted if path not in underived]
-        refs = self._refs_from_connection(conn, derived)[0] if derived else {}
+        refs = (
+            self._refs_from_connection(conn, derived, admit_owners=self._admit_settled_owners)[0]
+            if derived else {}
+        )
         if not lagging:
             return refs
         ids: dict[str, str] = {}
@@ -947,10 +963,12 @@ class ReferenceIndex:
         self,
         conn: sqlite3.Connection,
         wanted: list[str],
+        *,
+        admit_owners: Callable[[Iterable[str]], Iterable[str]] | None = None,
     ) -> tuple[dict[str, str | None], set[str]]:
         placeholders = ",".join("?" for _ in wanted)
         db_rows = conn.execute(
-            f"SELECT path, exomem_id, status FROM identities "  # noqa: S608
+            f"SELECT path, exomem_id, status FROM {_identities(conn)} "  # noqa: S608
             f"WHERE path IN ({placeholders})",
             wanted,
         ).fetchall()
@@ -961,32 +979,31 @@ class ReferenceIndex:
         }
         duplicate_ids: set[str] = set()
         if ids:
-            id_placeholders = ",".join("?" for _ in ids)
+            id_values = ",".join("(?)" for _ in ids)
+            source = _identities(conn)
             duplicate_ids = {
                 str(row[0])
                 for row in conn.execute(
-                    f"SELECT exomem_id FROM identities "  # noqa: S608 - placeholders only
-                    f"WHERE status = 'valid' AND exomem_id IN ({id_placeholders}) "
-                    "GROUP BY exomem_id HAVING COUNT(*) > 1",
+                    f"WITH wanted(id) AS (VALUES {id_values}) "  # noqa: S608 - placeholders only
+                    "SELECT id FROM wanted WHERE EXISTS ("
+                    f"SELECT 1 FROM {source} WHERE status = 'valid' AND exomem_id = wanted.id "
+                    "LIMIT 1 OFFSET 1)",
                     sorted(ids),
                 ).fetchall()
             }
+        admitted_owners = (
+            _unique_admitted_owners(conn, sorted(duplicate_ids), admit_owners)
+            if duplicate_ids and admit_owners is not None else {}
+        )
         indexed_paths = {str(row[0]) for row in db_rows}
-        id_by_path = {
-            str(path): str(exomem_id)
-            for path, exomem_id, status in db_rows
-            if str(status) == "valid" and exomem_id is not None
+        unique_ids = {
+            str(path): str(identifier)
+            for path, identifier, status in db_rows
+            if status == "valid" and identifier is not None
+            and (identifier not in duplicate_ids or admitted_owners.get(identifier) == path)
         }
         return (
-            {
-                path: (
-                    memory_ref(id_by_path[path])
-                    if path in id_by_path
-                    and id_by_path[path] not in duplicate_ids
-                    else None
-                )
-                for path in wanted
-            },
+            {path: memory_ref(unique_ids[path]) if path in unique_ids else None for path in wanted},
             indexed_paths,
         )
 
@@ -1971,11 +1988,9 @@ def _owners_at(
     rows: list[tuple[str, str]] = []
     for start in range(0, len(wanted), REFS_QUERY_CHUNK):
         chunk = wanted[start : start + REFS_QUERY_CHUNK]
-        rows.extend((str(exomem_id), str(path)) for exomem_id, path in conn.execute(
-            "SELECT exomem_id, path FROM identities "  # noqa: S608 - placeholders only
-            f"WHERE status = 'valid' AND exomem_id IN ({','.join('?' for _ in chunk)})",
-            chunk,
-        ))
+        rows.extend(
+            (str(identifier), str(path)) for identifier, path in _query_indexed_owners(conn, chunk)
+        )
     # The rows name few pages (one per owner of a wanted id): a keyed read finds the pending ones.
     pending = _underived_identities(conn, root, {path for _id, path in rows})
     for exomem_id, path in rows:
@@ -1985,6 +2000,61 @@ def _owners_at(
         if row is not None and row[4] == "valid" and row[1] in found:
             found[row[1]].append(path)
     return {identifier: tuple(sorted(paths)) for identifier, paths in found.items()}
+
+
+def _query_indexed_owners(conn: sqlite3.Connection, ids: list[str]) -> sqlite3.Cursor:
+    placeholders = ",".join("?" for _ in ids)
+    return conn.execute(
+        f"SELECT exomem_id, path FROM {_identities(conn)} "  # noqa: S608 - placeholders only
+        f"WHERE status = 'valid' AND exomem_id IN ({placeholders})",
+        ids,
+    )
+
+
+def _unique_admitted_owners(
+    conn: sqlite3.Connection,
+    ids: list[str],
+    admit_owners: Callable[[Iterable[str]], Iterable[str]],
+) -> dict[str, str | None]:
+    """Find each duplicated id's sole visible owner. None marks several visible owners."""
+    owners: dict[str, str | None] = {}
+    undetermined = set(ids)
+    source = _identities(conn)
+    row_key = "rowid" if source == "identities" else "identity_rowid"
+    select = f"SELECT exomem_id, path, {row_key} FROM {source} WHERE status = 'valid'"  # noqa: S608
+    after_id, after_row = "", 0
+    while undetermined:
+        request_budget.checkpoint()
+        rows = []
+        # A separate equality seek lets SQLite use rowid in the id index instead of rescanning
+        # earlier owners of this id for every page, as the compound inequality would.
+        if after_id in undetermined:
+            rows = conn.execute(
+                f"{select} AND exomem_id = ? AND {row_key} > ? ORDER BY {row_key} LIMIT ?",
+                (after_id, after_row, REFS_QUERY_CHUNK),
+            ).fetchall()
+        remaining = REFS_QUERY_CHUNK - len(rows)
+        later = sorted(identifier for identifier in undetermined if identifier > after_id)
+        if remaining and later:
+            placeholders = ",".join("?" for _ in later)
+            rows.extend(conn.execute(
+                f"{select} AND exomem_id IN ({placeholders}) ORDER BY exomem_id, {row_key} LIMIT ?",
+                (*later, remaining),
+            ).fetchall())
+        if not rows:
+            break
+        admitted = set(admit_owners(path for _, path, _ in rows))
+        for identifier, path, _ in rows:
+            if path in admitted:
+                if identifier in owners:
+                    owners[identifier] = None
+                    undetermined.discard(identifier)
+                else:
+                    owners[identifier] = path
+        if len(rows) < REFS_QUERY_CHUNK:
+            break
+        after_id, _, after_row = rows[-1]
+    return owners
 
 
 def store_owners_by_prefix(vault_root: Path, prefix: str) -> tuple[str, ...] | None:
@@ -2004,7 +2074,7 @@ def store_owners_by_prefix(vault_root: Path, prefix: str) -> tuple[str, ...] | N
         found = {
             str(exomem_id)
             for exomem_id, path in conn.execute(
-                "SELECT exomem_id, path FROM identities "
+                f"SELECT exomem_id, path FROM {_identities(conn)} "  # noqa: S608
                 "WHERE status = 'valid' AND exomem_id >= ? AND exomem_id < ?",
                 (prefix, end),
             )
@@ -2019,15 +2089,23 @@ def store_owners_by_prefix(vault_root: Path, prefix: str) -> tuple[str, ...] | N
     return _from_store_identities(vault_root, owners)
 
 
+def _identities(conn: sqlite3.Connection) -> str:
+    """Read id rows from a trusted view on a store reader, or the table on a sidecar or writer."""
+    from .governance import trusted_views
+
+    return trusted_views.source(conn, "identities")
+
+
 def _identity_issues(conn: sqlite3.Connection) -> list[dict[str, str]]:
     """The duplicate and malformed identities that the rows of ``conn`` hold, in one read each."""
+    identities = _identities(conn)
     malformed = conn.execute(
-        "SELECT raw_id, path, status FROM identities WHERE status IN ('malformed', 'conflict') "
+        f"SELECT raw_id, path, status FROM {identities} WHERE status IN ('malformed', 'conflict') "  # noqa: S608
         "ORDER BY raw_id, path"
     ).fetchall()
     duplicates = conn.execute(
-        "SELECT exomem_id, path FROM identities WHERE exomem_id IN ("
-        "SELECT exomem_id FROM identities WHERE status = 'valid' "
+        f"SELECT exomem_id, path FROM {identities} WHERE exomem_id IN ("  # noqa: S608
+        f"SELECT exomem_id FROM {identities} WHERE status = 'valid' "
         "GROUP BY exomem_id HAVING COUNT(*) > 1) ORDER BY exomem_id, path"
     ).fetchall()
     issues = [
@@ -2043,7 +2121,7 @@ def _identity_issues(conn: sqlite3.Connection) -> list[dict[str, str]]:
 
 def _duplicate_ids(conn: sqlite3.Connection) -> list[str]:
     rows = conn.execute(
-        "SELECT exomem_id FROM identities "
+        f"SELECT exomem_id FROM {_identities(conn)} "  # noqa: S608
         "WHERE status = 'valid' GROUP BY exomem_id HAVING COUNT(*) > 1 "
         "ORDER BY exomem_id"
     ).fetchall()

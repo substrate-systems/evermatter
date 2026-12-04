@@ -23,6 +23,8 @@ from exomem import (
     claims,
     corpus_aware,
     embeddings,
+    entity_types,
+    note_types,
     recall_space,
     sidecar_store,
 )
@@ -87,6 +89,38 @@ def test_extract_decision_uses_decision_section() -> None:
     )
     assert "Use bge-base for retrieval." in out
     assert "Needed a model." not in out
+
+
+def test_extract_child_of_decision_keeps_its_conclusion_under_decision(vault: Path) -> None:
+    """A promoted child of `decision` inherits its claim sections, so the conclusion stays under `## Decision`."""
+    entity_types.save_registry(
+        vault,
+        {
+            "schema_version": 1,
+            "entity_types": {
+                "design-decision": {
+                    "folder": "DesignDecisions",
+                    "label": "Design decision",
+                    "aliases": [],
+                    "capture_guidance": "A design decision.",
+                    "parent": "decision",
+                }
+            },
+        },
+        expected_hash=None,
+        observed_ids=(),
+    )
+    # `## Conclusion` outranks `## Decision` in the type-agnostic scan, so only the inherited sections pick Decision.
+    body = "# Adopt bge\n\n## Conclusion\n\nA side remark.\n\n## Decision\n\nUse bge-base for retrieval.\n"
+    out = claims.extract_claim_text(
+        "Adopt bge",
+        body,
+        page_type="entity",
+        entity_type="design-decision",
+        basis=note_types.Basis(vault),
+    )
+    assert "Use bge-base for retrieval." in out
+    assert "A side remark." not in out
 
 
 def test_extract_type_agnostic_scan_finds_claim_when_type_unknown() -> None:
@@ -244,6 +278,101 @@ def test_upsert_claims_incremental_skips_unchanged(vault: Path, _claims_on) -> N
         assert calls["n"] == 2
     finally:
         emod.embed_texts = orig
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda vault, paths: claims.upsert_claims_after_write(vault, paths),
+        lambda vault, paths: claims.ClaimIndex(vault).rebuild_all(),
+    ],
+    ids=["after-write", "rebuild"],
+)
+def test_a_claim_build_loads_entity_types_once_whatever_its_page_count(
+    vault: Path, _claims_on, monkeypatch, build
+) -> None:
+    """Each entity page reads its claim sections from the registry the build loaded, never its own load."""
+    loads = []
+    real_load = entity_types.load_entity_types
+    monkeypatch.setattr(
+        entity_types, "load_entity_types", lambda *a, **k: loads.append(1) or real_load(*a, **k)
+    )
+
+    def loads_for(names: list[str]) -> int:
+        paths = [
+            vault / _seed_claim_md(
+                vault, f"Decisions/{name}.md", type_="entity", h1=name, claim=f"Pick {name}.",
+                section="Decision", entity_type="decision",
+            )
+            for name in names
+        ]
+        find_module.clear_cache()
+        claims.clear_claim_indexes()
+        loads.clear()
+        build(vault, paths)
+        return len(loads)
+
+    one_page = loads_for(["lantern"])
+    four_pages = loads_for(["lantern", "harbour", "meadow", "quarry"])
+    assert claims.get_claim_index(vault).checksums().keys() >= {
+        f"Knowledge Base/Decisions/{name}.md" for name in ("harbour", "meadow", "quarry")
+    }
+    assert four_pages == one_page
+
+
+def test_only_a_claim_section_edit_changes_the_claim_identity(vault: Path) -> None:
+    """A cue-noun edit picks no claim, so it keeps the claim store complete; a claim-section edit does not."""
+
+    def save(**attributes) -> None:
+        row = {
+            "folder": "DesignDecisions",
+            "label": "Design decision",
+            "aliases": [],
+            "capture_guidance": "A design decision.",
+            "parent": "decision",
+            **attributes,
+        }
+        current = entity_types.load_entity_types(vault)
+        entity_types.save_registry(
+            vault,
+            {"schema_version": 1, "entity_types": {"design-decision": row}},
+            expected_hash=current.extension_hash if current.extensions else None,
+            observed_ids=(),
+        )
+
+    save(cue_nouns=["ruling"])
+    before = claims.claim_identity(vault)
+    save(cue_nouns=["ruling", "verdict"])
+    assert claims.claim_identity(vault) == before
+    save(cue_nouns=["ruling", "verdict"], claim_sections=["rationale"])
+    assert claims.claim_identity(vault) != before
+
+
+def test_a_sectionless_entity_type_or_alias_keeps_the_claim_identity(vault: Path) -> None:
+    """A new type or alias that picks no claim section, which would otherwise rebuild and re-embed
+    every claim."""
+
+    def save(aliases: list[str]) -> None:
+        row = {
+            "folder": "FieldTeams",
+            "label": "Field team",
+            "aliases": aliases,
+            "capture_guidance": "A team that works on site.",
+            "parent": "organization",
+        }
+        current = entity_types.load_entity_types(vault)
+        entity_types.save_registry(
+            vault,
+            {"schema_version": 1, "entity_types": {"field-team": row}},
+            expected_hash=current.extension_hash if current.extensions else None,
+            observed_ids=(),
+        )
+
+    before = claims.claim_identity(vault)
+    save([])
+    assert claims.claim_identity(vault) == before
+    save(["crew"])
+    assert claims.claim_identity(vault) == before
 
 
 def test_upsert_claims_drops_non_compiled(vault: Path, _claims_on) -> None:

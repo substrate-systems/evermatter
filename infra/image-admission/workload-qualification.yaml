@@ -1,0 +1,47 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: exomem-qualified-cell-image
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: release.exomem.io/v1alpha1
+    kind: CellImageQualification
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [statefulsets]
+      - apiGroups: [batch]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [jobs]
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [UPDATE]
+        resources: [pods/ephemeralcontainers]
+  matchConditions:
+    # Stopping a workload and preserving its images do not select a new image.
+    - name: starts-or-changes-a-workload
+      expression: >-
+        request.operation != 'UPDATE' ||
+        (request.resource.resource == 'statefulsets'
+          ? object.spec.template != oldObject.spec.template || object.spec.replicas > oldObject.spec.replicas
+          : (has(request.subResource) && request.subResource == 'ephemeralcontainers') ||
+            object.spec.containers.map(c, c.image) != oldObject.spec.containers.map(c, c.image) ||
+            (has(object.spec.initContainers) ? object.spec.initContainers.map(c, c.image) : []) !=
+            (has(oldObject.spec.initContainers) ? oldObject.spec.initContainers.map(c, c.image) : []))
+  variables:
+    - name: pod
+      expression: "request.resource.resource == 'pods' ? dyn(object.spec) : dyn(object.spec.template.spec)"
+  validations:
+    - expression: >-
+        params != null && variables.pod.containers.all(c, c.image in params.spec.images) &&
+        (!has(variables.pod.initContainers) || variables.pod.initContainers.all(c, c.image in params.spec.images)) &&
+        (!has(variables.pod.ephemeralContainers) || variables.pod.ephemeralContainers.all(c, c.image in params.spec.images))
+      message: The workload needs an image qualified by the current cell release floor.

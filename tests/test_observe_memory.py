@@ -90,6 +90,21 @@ def _page_hash(page: Path) -> str:
     return vault.content_hash(page.read_bytes().decode("utf-8"))
 
 
+@pytest.mark.parametrize(
+    "argument", [*observe_memory._RELOCATION_FORBIDDEN, "unit", "span", "validate_only"]
+)
+def test_a_move_refuses_every_argument_that_only_an_edit_takes(
+    tmp_path: Path, argument: str
+) -> None:
+    """The move's check reads the call's arguments by name, so a renamed parameter would
+    leave it free to carry what only an edit takes."""
+    home = f"exomem://unit/{PAGE_ID}"
+    with pytest.raises(observe_memory.ObserveMemoryError, match="requires the destination path"):
+        observe_memory.observe_memory(
+            tmp_path, path=PAGE, operation="move", unit_ref=home, **{argument: "x"}
+        )
+
+
 def test_dated_and_compact_observations_share_a_section_before_references(tmp_path: Path) -> None:
     page = _write_page(tmp_path, source=_page_source(
         "# Observe\n\n## Observations\n\n- [rule] Earlier fact ^earlier\n\n"
@@ -1570,19 +1585,20 @@ def test_naming_the_compact_kind_with_a_date_on_a_rich_unit_does_not_offer_to_co
     assert "convert this unit to compact form" not in message, message
 
 
-def test_a_revisit_date_add_whose_relations_need_a_rich_kind_gets_the_relations_refusal(
+def test_a_revisit_date_add_with_relations_is_offered_only_the_rich_kind(
     tmp_path: Path,
 ) -> None:
-    """The early compact refusal must not answer for relations that only the page can judge.
+    """A compact unit's own revisit date condemns the save whatever its relations do.
 
-    A relation that cannot move to a page field is refused before the revisit date is read, so the
-    reply names the relations; advice to drop the date would lead straight into that refusal.
+    It is refused first, with the only exit that clears both refusals: a rich kind. Advice to drop
+    the date would lead straight into the relations refusal for a relation that cannot move to a
+    page field.
     """
     _write_source_page(tmp_path)
     page = _write_page(tmp_path)
     before = page.read_bytes()
 
-    with pytest.raises(ValueError, match="^COMPACT_RELATIONS_REQUIRE_RICH_KIND"):
+    with pytest.raises(ValueError, match="^COMPACT_METADATA_REQUIRES_RICH_KIND") as refused:
         commands.op_observe_memory(
             tmp_path,
             path=PAGE,
@@ -1593,6 +1609,8 @@ def test_a_revisit_date_add_whose_relations_need_a_rich_kind_gets_the_relations_
             check_by="2026-07-01",
         )
 
+    remediation = str(refused.value).partition("Remediation: ")[2]
+    assert "omit" not in remediation and "relations by passing a rich kind" in remediation
     assert page.read_bytes() == before
 
 
