@@ -160,7 +160,7 @@ def test_registration_waits_for_the_independent_mount_authority():
             },
         }})
 
-    async def lookup(pod_uid):
+    def lookup(pod_uid):
         return target if pod_uid == POD_UID else None
 
     async def check_mount(candidate):
@@ -211,29 +211,31 @@ def test_slow_node_cannot_take_all_import_registration_slots():
     ]
     by_pod = {target.worker.pod_uid: target for target in targets}
 
-    def token_review(request):
-        token = json.loads(request.content)["spec"]["token"]
-        pod_uid = jwt.decode(token, options={"verify_signature": False})["pod"]
-        worker = by_pod[pod_uid].worker
-        return httpx.Response(200, json={"status": {
-            "authenticated": True,
-            "audiences": [executor],
-            "user": {
-                "username": "system:serviceaccount:synthetic-cell:serving",
-                "uid": worker.service_account_uid,
-                "extra": {
-                    "authentication.kubernetes.io/pod-name": [worker.pod_name],
-                    "authentication.kubernetes.io/pod-uid": [pod_uid],
-                },
-            },
-        }})
-
-    async def lookup(pod_uid):
-        return by_pod.get(pod_uid)
-
     async def scenario():
         checking_slow_node = asyncio.Event()
         release_slow_node = asyncio.Event()
+        sibling_in_review = asyncio.Event()
+        release_sibling_review = asyncio.Event()
+
+        async def token_review(request):
+            token = json.loads(request.content)["spec"]["token"]
+            pod_uid = jwt.decode(token, options={"verify_signature": False})["pod"]
+            worker = by_pod[pod_uid].worker
+            if pod_uid == targets[1].worker.pod_uid:
+                sibling_in_review.set()
+                await release_sibling_review.wait()
+            return httpx.Response(200, json={"status": {
+                "authenticated": True,
+                "audiences": [executor],
+                "user": {
+                    "username": "system:serviceaccount:synthetic-cell:serving",
+                    "uid": worker.service_account_uid,
+                    "extra": {
+                        "authentication.kubernetes.io/pod-name": [worker.pod_name],
+                        "authentication.kubernetes.io/pod-uid": [pod_uid],
+                    },
+                },
+            }})
 
         async def check_mount(target):
             if target.node_uid == slow_node:
@@ -248,7 +250,7 @@ def test_slow_node_cannot_take_all_import_registration_slots():
             base_url="https://kubernetes.example.test", transport=httpx.MockTransport(token_review)
         ) as api:
             app = Starlette(routes=[protected_import_registration_route(
-                api=api, audience=executor, target_for_pod=lookup,
+                api=api, audience=executor, target_for_pod=by_pod.get,
                 mount_is_current=check_mount, store_key=store, concurrency=2,
             )])
 
@@ -262,18 +264,27 @@ def test_slow_node_cannot_take_all_import_registration_slots():
                     return await client.post(REGISTRATION_PATH, json=body, headers={"Authorization": f"Bearer {token}"})
 
             first = asyncio.create_task(submit(targets[0], "192.0.2.1"))
+            sibling = sibling_review = None
             try:
                 async with asyncio.timeout(2):
                     await checking_slow_node.wait()
                     same_peer = await submit(targets[2], "192.0.2.1")
-                    same_node = await submit(targets[1], "192.0.2.2")
+                    sibling = asyncio.create_task(submit(targets[1], "192.0.2.2"))
+                    sibling_review = asyncio.create_task(sibling_in_review.wait())
+                    await asyncio.wait((sibling, sibling_review), return_when=asyncio.FIRST_COMPLETED)
                     other_node = await submit(targets[2], "192.0.2.3")
-                for busy in (same_peer, same_node):
+                assert other_node.status_code == 200
+                assert not sibling_in_review.is_set()
+                for busy in (same_peer, sibling.result()):
                     assert busy.status_code == 429
                     assert busy.headers["Retry-After"] == "1"
-                assert other_node.status_code == 200
             finally:
                 release_slow_node.set()
+                release_sibling_review.set()
+                if sibling_review is not None:
+                    sibling_review.cancel()
+                await asyncio.gather(*(task for task in (sibling, sibling_review) if task is not None),
+                                     return_exceptions=True)
                 assert (await first).status_code == 200
             assert (await submit(targets[1], "192.0.2.2")).status_code == 200
 

@@ -9,7 +9,7 @@ import hashlib
 import json
 import time
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 
 import anyio
@@ -70,6 +70,15 @@ def _reserve_for_key(in_flight: dict[str, int], key: str, limit: int) -> Iterato
             del in_flight[key]
         else:
             in_flight[key] -= 1
+
+
+@contextmanager
+def _reserve_capacity(capacity: anyio.CapacityLimiter) -> Iterator[None]:
+    capacity.acquire_nowait()
+    try:
+        yield
+    finally:
+        capacity.release()
 
 
 def registration_request(key: Ed25519PrivateKey, *, pod_uid: str, token: bytes) -> dict[str, str]:
@@ -154,7 +163,7 @@ def protected_import_registration_route(
     *,
     api: httpx.AsyncClient,
     audience: str,
-    target_for_pod: Callable[[str], Awaitable[ImportRegistrationTarget | None]],
+    target_for_pod: Callable[[str], ImportRegistrationTarget | None],
     mount_is_current: Callable[[ImportRegistrationTarget], Awaitable[bool]],
     store_key: Callable[[ImportRegistrationTarget, VerifiedServingReplyKey], Awaitable[dict | None]],
     concurrency: int,
@@ -162,8 +171,9 @@ def protected_import_registration_route(
     """Expose the private executor's one serving registration operation."""
     if type(concurrency) is not int or concurrency < 2:
         raise ValueError("registration needs capacity for more than one node")
-    capacity = anyio.CapacityLimiter(concurrency)
-    peer_limit = concurrency // 2
+    verification_capacity = anyio.CapacityLimiter(concurrency)
+    mount_capacity = anyio.CapacityLimiter(concurrency)
+    per_source_limit = concurrency // 2
     in_flight_by_peer: dict[str, int] = {}
     in_flight_by_node: dict[str, int] = {}
     headers = {"Cache-Control": "no-store"}
@@ -175,18 +185,23 @@ def protected_import_registration_route(
         return JSONResponse({"code": "IMPORT_REGISTRATION_REFUSED"}, status_code=401, headers=headers)
 
     async def verify_and_store(request: Request, token: str, deadline: float) -> JSONResponse:
-        body, pod_uid = await _registration_body(request)
-        target = await target_for_pod(pod_uid)
-        if target is None or target.worker.pod_uid != pod_uid or not target.node_uid:
-            return unavailable()
-        verified = await verify_registration_request(
-            api=api, token=token, body=body, expected=target.worker, audience=audience, deadline=deadline,
-        )
-        with _reserve_for_key(in_flight_by_node, target.node_uid, peer_limit):
-            if not await mount_is_current(target):
-                return unavailable()
-            receipt = await store_key(target, verified)
-            return JSONResponse(receipt, headers=headers) if receipt is not None else unavailable()
+        with ExitStack() as node_lease:
+            with _reserve_capacity(verification_capacity):
+                body, pod_uid = await _registration_body(request)
+                # Read the platform's indexed Pod observation here. The node I/O follows TokenReview.
+                target = target_for_pod(pod_uid)
+                if target is None or target.worker.pod_uid != pod_uid or not target.node_uid:
+                    return unavailable()
+                node_lease.enter_context(_reserve_for_key(in_flight_by_node, target.node_uid, per_source_limit))
+                verified = await verify_registration_request(
+                    api=api, token=token, body=body, expected=target.worker, audience=audience, deadline=deadline,
+                )
+            # A stalled mount must leave the verification pool free.
+            with _reserve_capacity(mount_capacity):
+                if not await mount_is_current(target):
+                    return unavailable()
+                receipt = await store_key(target, verified)
+                return JSONResponse(receipt, headers=headers) if receipt is not None else unavailable()
 
     async def register(request: Request) -> JSONResponse:
         values = request.headers.getlist("authorization")
@@ -196,14 +211,10 @@ def protected_import_registration_route(
             return unavailable()
         # Run this route on a direct private listener with forwarded headers disabled.
         try:
-            with _reserve_for_key(in_flight_by_peer, request.client.host, peer_limit):
-                capacity.acquire_nowait()
-                try:
-                    deadline = asyncio.get_running_loop().time() + _REGISTRATION_TIMEOUT
-                    async with asyncio.timeout_at(deadline):
-                        return await verify_and_store(request, values[0][7:], deadline)
-                finally:
-                    capacity.release()
+            with _reserve_for_key(in_flight_by_peer, request.client.host, per_source_limit):
+                deadline = asyncio.get_running_loop().time() + _REGISTRATION_TIMEOUT
+                async with asyncio.timeout_at(deadline):
+                    return await verify_and_store(request, values[0][7:], deadline)
         except anyio.WouldBlock:
             return JSONResponse({"code": "IMPORT_REGISTRATION_BUSY"}, status_code=429,
                                 headers={**headers, "Retry-After": "1"})
