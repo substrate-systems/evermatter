@@ -217,6 +217,28 @@ def test_a_path_policy_applies_to_tie_authoring_and_registry_bytes(world: Path) 
             connector_boundary.require_write(world, overlay, content=b"schema_version: 1\n")
 
 
+def test_an_unreadable_tie_table_names_no_tied_key_to_a_caller_without_registry_access(world: Path) -> None:
+    """A refusal that copied the parse finding would name `x.prescribes`, which this caller may not read."""
+    import yaml
+    from test_governance_egress import write_rule, write_scope
+
+    from exomem.governance.principal import RequestPrincipal
+
+    assert _save_tie(world, "prescribes-health", _tie("relations", "x.prescribes", ["health"]))["valid"]
+    overlay = vocabulary_topics.registry_path(world)
+    document = yaml.safe_load(overlay.read_text(encoding="utf-8"))
+    document["entries"]["again-health"] = document["entries"]["prescribes-health"]
+    overlay.write_text(yaml.safe_dump(document), encoding="utf-8")
+    write_scope(world, paths="_Schema/relation-registry.yaml", name="Controlled relations")
+    write_rule(world, ceiling=0, audience="owner")
+
+    with request_scope(RequestPrincipal(audience_id="owner", surface="cli")):
+        with pytest.raises(ValueError, match="REGISTRY_UNAVAILABLE") as refused:
+            commands.op_schema_memory(world, "inspect", subject=vocabulary_topics.NAME)
+
+    assert "x.prescribes" not in str(refused.value) and "health" not in str(refused.value)
+
+
 def test_a_direct_alias_cannot_read_the_tie_table(world: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from test_governance_egress import write_rule, write_scope
 

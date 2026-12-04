@@ -223,30 +223,19 @@ def _usable_snapshot(snapshot: registry.Snapshot | None) -> bool:
     return snapshot is None or all(item.get("severity") != "error" for item in snapshot.findings)
 
 
-def _unread_entries(name: str, snapshot: registry.Snapshot | None) -> list[dict[str, str]]:
-    """A finding for a domain or tied registry that holds entries it could not read.
+def _unavailable(root: Path, spec: registry.RegistrySpec, snapshot: registry.Snapshot) -> registry.RegistryError:
+    """The error for a tie table that cannot be read; its finding is shown only to a caller who may read raw ties.
 
-    Such a registry still serves every entry it read, so the ties to those stay in use; a tie
-    to an unread entry is ignored, and this finding says where to look.
+    A finding names tie entries and tied keys, so a caller without complete registry access gets the remedy alone.
     """
-    errors = [] if snapshot is None else [item for item in snapshot.findings if item.get("severity") == "error"]
-    if not errors:
-        return []
-    first = errors[0]
-    return [{
-        "code": "TIED_REGISTRY_FINDINGS", "path": "entries", "severity": "warning",
-        "detail": f"{name} has {len(errors)} entr{'y' if len(errors) == 1 else 'ies'} it could not read "
-                  f"(first: {first.get('code')} at {first.get('path')}), so ties to those are ignored; "
-                  f"inspect {name} to fix them",
-    }]
+    from .vocabulary import contract
 
-
-def _unavailable(snapshot: registry.Snapshot) -> registry.RegistryError:
-    """The error that names why the tie table itself cannot be read."""
+    remedy = "fix the overlay or restore an earlier version"
+    if contract.raw_registry_refusal(root, spec) is not None:
+        return registry.RegistryError(f"REGISTRY_UNAVAILABLE: {NAME} could not be read; {remedy}")
     first = next(item for item in snapshot.findings if item.get("severity") == "error")
     return registry.RegistryError(
-        f"REGISTRY_UNAVAILABLE: {NAME} could not be read ({first.get('code')}: {first.get('detail')}); "
-        f"fix that overlay entry or restore an earlier version"
+        f"REGISTRY_UNAVAILABLE: {NAME} could not be read ({first.get('code')}: {first.get('detail')}); {remedy}"
     )
 
 
@@ -260,7 +249,6 @@ def _view(
     scope = None if snapshot.instance_id == registry.PUBLIC_INSTANCE else snapshot.instance_id
     admitted_domains = _admitted(root, source_taxonomy.DOMAIN_SPEC, scope)
     taxonomy = (admitted_domains or registry.load(source_taxonomy.DOMAIN_SPEC, None)).typed
-    findings: list[dict[str, str]] = _unread_entries(source_taxonomy.DOMAIN_SPEC.name, admitted_domains)
     grouped: dict[str, list[tuple[registry.Entry, frozenset[str]]]] = {}
     for entry in snapshot.entries.values():
         name = str(entry.attributes["registry"])
@@ -273,9 +261,9 @@ def _view(
         grouped.setdefault(name, []).append((entry, frozenset(topics.resolved)))
     specs = registry_specs()
     ties: list[_Resolved] = []
+    findings: list[dict[str, str]] = []
     for name, entries in grouped.items():
         held = _admitted(root, specs[name], scope)
-        findings.extend(_unread_entries(name, held))
         # A caller who cannot admit the overlay reads the shipped pack, as every other read does.
         tied = (held or registry.load(specs[name], None)).entries
         for entry, topics in entries:
@@ -668,7 +656,7 @@ class _Adapter(registry.FixedPackAdapter):
         A tie to an overlay key whose registry the caller cannot read is left out with no finding.
         """
         if not _usable_snapshot(snapshot):
-            raise _unavailable(snapshot)
+            raise _unavailable(Path(vault_root), spec, snapshot)
         view = _view(Path(vault_root), snapshot)
         if domain is None:
             return [tie.entry for tie in view.ties], {}, list(view.findings)
