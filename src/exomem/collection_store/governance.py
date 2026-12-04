@@ -2859,8 +2859,7 @@ class OperationAuthorization:
             if cid not in proof.admitted:
                 return set()
             paths = [path for path in sorted({path for _, path in sources})
-                     if (owner := proof.owner(self.root, path)) is not None
-                     and owner["collection_id"] == cid and raw_protection.permits(self.root, path, self.who)]
+                     if self._item_view_eligible(proof, cid, path)]
             if not paths:
                 return set()
             head = self.manifest_subject(cid)
@@ -2899,6 +2898,55 @@ class OperationAuthorization:
             return sources & admitted
         except _PROJECTION_RELEASE_ERRORS:
             return None
+
+    def _item_view_eligible(self, proof, cid, path):
+        owner = proof.owner(self.root, path)
+        return (owner is not None and owner["collection_id"] == cid
+                and raw_protection.permits(self.root, path, self.who))
+
+    def inspection_reflection_sources(self, manifest, selection, limit, record_visits):
+        """Use the inspector's held decisions and count only fully released item views."""
+        from itertools import islice
+
+        from .. import request_budget
+        from .reader import shared_row_source
+
+        pairs = ((subject.basis.identity.rsplit("/", 1)[-1], subject.basis.subject.path)
+                 for subject in selection.released if isinstance(subject.row_id, int))
+        if shared_row_source(manifest) is not None:
+            return tuple(islice(pairs, limit))
+        deadline, _ = record_visits
+        blocked = set()
+        for subject, decision in zip(selection.catalog, selection.notice_decisions, strict=True):
+            request_budget.checkpoint()
+            if deadline.expired() is not None:
+                return None
+            if subject.basis.domain == "held" and decision.level < egress.LEVEL_FULL:
+                blocked.add(subject.basis.subject.path)
+        proof = self.projection_ownership()
+        cid = manifest.collection_id
+        admitted = []
+        window = []
+        for key, path in pairs:
+            request_budget.checkpoint()
+            if deadline.expired() is not None:
+                return None
+            if path in blocked or not self._item_view_eligible(proof, cid, path):
+                continue
+            window.append((key, path))
+            if len(window) == limit - len(admitted):
+                released = self.released_item_views(manifest, set(window), record_visits=record_visits)
+                if released is None:
+                    return None
+                admitted.extend(pair for pair in window if pair in released)
+                if len(admitted) == limit:
+                    return tuple(admitted)
+                window.clear()
+        released = self.released_item_views(manifest, set(window), record_visits=record_visits)
+        if released is None:
+            return None
+        admitted.extend(pair for pair in window if pair in released)
+        return tuple(admitted)
 
     def projection_present(self, path: str) -> bool:
         """Which paths need the full projection release check, including unresolved paths."""

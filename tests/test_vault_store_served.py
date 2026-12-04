@@ -1740,7 +1740,7 @@ def test_a_recovered_observation_routes_for_each_reader(stored, tmp_path, monkey
     from exomem import due_state
     from exomem.collection_store import capability
     from exomem.collection_store.preview import bound_writer
-    from exomem.governance import membership, policy
+    from exomem.governance import membership, policy, raw_protection
     from exomem.vocabulary import instances
 
     worker_writes(monkeypatch)
@@ -1815,6 +1815,24 @@ def test_a_recovered_observation_routes_for_each_reader(stored, tmp_path, monkey
         server.call(lambda: due_state.reconcile(stored))
         assert coverage(hidden, owner) == before
         assert coverage(visible, restricted) == before
+
+        # A Record row and its raw item view can have different admission.
+        hidden_views = set()
+        for number in range(5):
+            receipt = call(stored, "record_memory", action="append", collection=visible,
+                           item={"title": f"Withheld view {number}"}, why="record an earlier event")
+            assert receipt["outcome"] == "committed"
+            hidden_views.add(receipt["affected_paths"][0])
+        permits_raw = raw_protection.permits
+
+        def permits_view(root, path, who, **kwargs):
+            return (False if path in hidden_views and who.audience_id == restricted.audience_id
+                    else permits_raw(root, path, who, **kwargs))
+
+        with monkeypatch.context() as cap:
+            cap.setattr(due_state, "_REFLECTION_ROW_LIMIT", 9)
+            cap.setattr(raw_protection, "permits", permits_view)
+            assert coverage(visible, restricted) == before
         due_at = dt.datetime.now(dt.UTC) + dt.timedelta(hours=due_state.OBSERVATION_GRACE_HOURS)
         coverage_status = []
         with request_scope(restricted):
@@ -1861,6 +1879,7 @@ def test_a_record_saved_after_the_observation_worker_exits_settles_recovery(stor
     from exomem import due_state, memory_refs, structured_collections, write_advice
     from exomem.collection_store import capability
     from exomem.collection_store.preview import bound_writer
+    from exomem.vocabulary import instances
 
     worker_writes(monkeypatch)
     monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
@@ -1876,6 +1895,7 @@ def test_a_record_saved_after_the_observation_worker_exits_settles_recovery(stor
             stored, tmp_path, monkeypatch, protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
             writable_paths=["Notes/**"], capture_paths=["Knowledge Base/Notes"], config_dir=tmp_path.parent,
         )("external")
+        monkeypatch.setattr(instances, "configuration", lambda _root: None)
 
     class WorkerExited(BaseException):
         pass

@@ -1834,6 +1834,7 @@ _RECOVERY_TARGETS: dict[tuple[Any, ...], tuple[Mapping, list[Any], bytes]] = {}
 _RECOVERY_TARGETS_LIMIT = 16
 # These are optional reads shared across all observations and collections in one answer.
 _REFLECTION_ROW_LIMIT = 128
+_NativeReflectionSources = Callable[[int, tuple[Any, int]], tuple[tuple[str, str], ...] | None]
 
 
 def _target_signature(targets: list[Any]) -> bytes:
@@ -1855,7 +1856,7 @@ class _ProjectionRouting:
     def __init__(self, root: Path, payload: dict[str, Any], keep: Callable[[str], bool],
                  file_snapshot: tuple[CollectionManifest, AdapterSnapshot] | None,
                  collections: frozenset[str] | None,
-                 native_sources: tuple[tuple[str, str], ...] | None) -> None:
+                 native_sources: _NativeReflectionSources | None) -> None:
         self.root = root
         self.payload = payload
         self.keep = keep
@@ -2108,8 +2109,10 @@ class _ProjectionRouting:
         if collection not in self.reflection_rows:
             if self.native_sources is None or self.collections != frozenset((collection,)):
                 return None
-            rows = self.native_sources
-            values, verified = self._current_reflectors(basis, rows[:limit])
+            rows = self.native_sources(limit + 1, (self._record_visits(), _REFLECTION_ROW_LIMIT))
+            if rows is None:
+                return None
+            values, verified = self._reflector_values(basis, set(rows[:limit]))
             self.reflection_rows[collection] = values, verified and len(rows) <= limit
         values, complete = self.reflection_rows[collection]
         reflected = self._matches_reflection(basis.manifest, values, component, matched)
@@ -2197,7 +2200,7 @@ def _routing_snapshot(
     vault_root: Path, payload: dict[str, Any], keep: Any, *,
     file_snapshot: tuple[CollectionManifest, AdapterSnapshot] | None = None,
     collections: frozenset[str] | None = None,
-    native_sources: tuple[tuple[str, str], ...] | None = None,
+    native_sources: _NativeReflectionSources | None = None,
 ) -> _ProjectionRouting:
     return _ProjectionRouting(vault_root, payload, keep, file_snapshot, collections, native_sources)
 
@@ -2209,7 +2212,7 @@ def collection_observation_coverage(
     authorize_path: Any,
     now: dt.datetime | None = None,
     file_snapshot: tuple[CollectionManifest, AdapterSnapshot] | None = None,
-    native_sources: tuple[tuple[str, str], ...] | None = None,
+    native_sources: _NativeReflectionSources | None = None,
 ) -> dict[str, Any]:
     """Count and name claimed observations after audience recomposition."""
     return _collection_observation_coverages(
@@ -2229,7 +2232,7 @@ def _collection_observation_coverages(
     now: dt.datetime | None = None,
     manifests: Mapping[str, CollectionManifest] | None = None,
     file_snapshot: tuple[CollectionManifest, AdapterSnapshot] | None = None,
-    native_sources: tuple[tuple[str, str], ...] | None = None,
+    native_sources: _NativeReflectionSources | None = None,
     unverified_file_links: set[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Share immutable projection data and lazy routing within one canonical read operation.

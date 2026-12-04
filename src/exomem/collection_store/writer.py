@@ -643,8 +643,6 @@ class CollectionWriter:
         return governance._seal_inspection_projection(result, evidence)
 
     def _inspect_collection(self, collection, *, facade_profile: str | None = None) -> tuple[dict[str, Any], governance._ReleaseSelection]:
-        from itertools import islice
-
         from .. import due_state, record_governance
 
         row, manifest, declared = self._collection(collection, facade_profile=facade_profile or self._facade_profile)
@@ -830,11 +828,11 @@ class CollectionWriter:
             # The closed planning contract refuses an extra key (PLAN_RESPONSE_TOO_LARGE); this hides a declared capture block.
             payload["contract"].pop("capture", None)
             return planning._project_inspection(payload, manifest), selection
-        native_sources = release.reflection_sources if release is not None else tuple(islice(
-            ((subject.basis.identity.rsplit("/", 1)[-1], subject.basis.subject.path)
-             for subject in allowed if isinstance(subject.row_id, int)),
-            due_state._REFLECTION_ROW_LIMIT + 1,
-        ))
+        def native_sources(limit, record_visits):
+            if release is not None:
+                return release.reflection_sources
+            return self._operation.inspection_reflection_sources(manifest, selection, limit, record_visits)
+
         observations = due_state.collection_observation_coverage(
             self.root, manifest.path, authorize_path=self._operation.allows_file,
             now=dt.datetime.fromtimestamp(self._operation.now, dt.UTC),
