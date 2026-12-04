@@ -46,6 +46,23 @@ async def bounded_connection(pool: asyncpg.Pool, timeout: float) -> AsyncIterato
             await pool.release(connection, timeout=max(0.0, deadline - loop.time()))
 
 
+@asynccontextmanager
+async def bounded_transaction(pool: asyncpg.Pool, timeout: float) -> AsyncIterator[asyncpg.Connection]:
+    """One transaction inside the same deadline. A timeout or cancel drops the connection without a rollback wait."""
+    async with bounded_connection(pool, timeout) as connection:
+        transaction = connection.transaction()
+        await transaction.start()
+        try:
+            yield connection
+        except (asyncio.CancelledError, TimeoutError):
+            raise
+        except Exception:
+            await transaction.rollback()
+            raise
+        else:
+            await transaction.commit()
+
+
 OBSERVED_COLUMNS = (
     "observed_generation",
     "observed_state",

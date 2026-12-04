@@ -63,6 +63,7 @@ class Fence:
     worker_pod_uid: UUID | None = field(default_factory=uuid4)
     writer_id: UUID = field(default_factory=uuid4)
     attempt_id: UUID = field(default_factory=uuid4)
+    cell_id: str = "cellabcdefgh2345"
     fence_generation: int = 4
     storage_binding_id: UUID = field(default_factory=uuid4)
     worker_account_uid: UUID | None = field(default_factory=uuid4)
@@ -119,7 +120,7 @@ def test_evidence_is_the_mount_that_the_node_reports_for_the_admitted_worker(tmp
 
     evidence = asyncio.run(_reader(asgi_app(_node_observer(tmp_path, fence)), fence)(fence))
 
-    assert (evidence.physical_device_id, evidence.fingerprint) == ("1234", FINGERPRINT)
+    assert (evidence.physical_device_id, evidence.fingerprint) == ("hetzner:1234", FINGERPRINT)
 
 
 def test_a_pod_that_replaced_the_admitted_worker_under_its_name_is_refused(tmp_path: Path) -> None:
@@ -157,7 +158,7 @@ def _replying(change: dict):
         reply = Observation(
             challenge=request.challenge, node_name="node-a", boot_id=REAL_BOOT, pod_uid=request.pod_uid, sandbox_id=SANDBOX,
             container_id=request.container_id, process=ProcessIdentity(pid=4242, start_ticks=777), mount_path=request.mount_path,
-            fingerprint=FINGERPRINT, binding=request.binding,
+            fingerprint=FINGERPRINT, binding=request.binding, physical_device_id=request.binding.physical_device_id,
         )
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": reply.model_copy(update=change).model_dump_json().encode()})
@@ -172,8 +173,9 @@ def _replying(change: dict):
         {"container_id": "d" * 64},
         {"fingerprint": FINGERPRINT.model_copy(update={"read_only": True})},
         {"binding": HetznerBinding(kind="hetzner", volume_id="9999", device_path="/dev/disk/by-id/scsi-0HC_Volume_9999")},
+        {"physical_device_id": "topolvm:" + lvm_uuid("c")},
     ],
-    ids=["a replayed challenge", "another container", "another mode", "another volume"],
+    ids=["a replayed challenge", "another container", "another mode", "another volume", "another provider's device"],
 )
 def test_a_reply_that_differs_from_the_expectation_is_refused(change: dict) -> None:
     fence = Fence()
@@ -366,7 +368,7 @@ def test_the_issuer_signs_the_mount_that_the_container_process_holds(tmp_path_fa
         # The permission carries the mount as the worker itself measures it inside its namespace.
         signed = jwt.decode(receipt, options={"verify_signature": False})["destination"]
         assert signed["fingerprint"] == container.mounts["w"].model_dump(mode="json")
-        assert signed["physical_device_id"] == lvm_uuid("c")
+        assert signed["physical_device_id"] == f"topolvm:{lvm_uuid('c')}"
 
         # The read-only bind of the same device and root inode is another mount, and the destination must be writable.
         read_only = expected._replace(mount_path=container.ro)

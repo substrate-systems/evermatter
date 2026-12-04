@@ -11,7 +11,7 @@ from __future__ import annotations
 from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from .cloud_mount import MountFingerprint
 from .cloud_restore_permission import CanonicalId
@@ -19,7 +19,11 @@ from .cloud_restore_permission import CanonicalId
 OBSERVATION_PATH = "/internal/v1/mount-observation"
 REQUEST_MAX_BYTES = 8 * 1024
 REPLY_MAX_BYTES = 8 * 1024
+# The longest snapshot and clone chain that a binding names, as the executor's journal bounds it too.
+MAX_ORIGINS = 8
 _BY_ID_DIRECTORY = PurePosixPath("/dev/disk/by-id")
+# The udev name that Hetzner's CSI driver finds an attached volume by; its volume ID is the CSI volume handle.
+_HETZNER_BY_ID_PREFIX = "scsi-0HC_Volume_"
 
 
 def _absolute_path(value: str) -> str:
@@ -35,6 +39,18 @@ def _by_id_device(value: str) -> str:
     if PurePosixPath(_absolute_path(value)).parent != _BY_ID_DIRECTORY:
         raise ValueError("the provider device path must be a /dev/disk/by-id name")
     return value
+
+
+def qualified_device_id(provider: str, identifier: str) -> str:
+    """A physical device's identity as the executor, the observer and Substrate carry it: the provider, then its own identifier.
+
+    Substrate signs this string as it is and never reads inside it, so one provider's identifier cannot pass for another's.
+    """
+    return f"{provider}:{identifier}"
+
+
+def hetzner_device_path(volume_id: str) -> str:
+    return f"{_BY_ID_DIRECTORY}/{_HETZNER_BY_ID_PREFIX}{volume_id}"
 
 
 class _Shape(BaseModel):
@@ -54,11 +70,11 @@ class TopoLvmBinding(_Shape):
 
     kind: Literal["topolvm"]
     physical_uuid: _LvmUuid
-    origins: Annotated[tuple[_LvmUuid, ...], Field(max_length=8)]
+    origins: Annotated[tuple[_LvmUuid, ...], Field(max_length=MAX_ORIGINS)]
 
     @property
     def physical_device_id(self) -> str:
-        return self.physical_uuid
+        return qualified_device_id(self.kind, self.physical_uuid)
 
 
 class HetznerBinding(_Shape):
@@ -68,9 +84,16 @@ class HetznerBinding(_Shape):
     volume_id: Annotated[str, Field(pattern=r"^[1-9][0-9]{0,18}$")]
     device_path: Annotated[str, AfterValidator(_by_id_device)]
 
+    @model_validator(mode="after")
+    def _device_path_names_the_volume(self) -> HetznerBinding:
+        # The node verifies the device path, so the path must be the volume's own name or the volume ID proves nothing.
+        if self.device_path != hetzner_device_path(self.volume_id):
+            raise ValueError("the device path must be the provider's name for the volume")
+        return self
+
     @property
     def physical_device_id(self) -> str:
-        return self.volume_id
+        return qualified_device_id(self.kind, self.volume_id)
 
 
 StorageBinding = Annotated[TopoLvmBinding | HetznerBinding, Field(discriminator="kind")]
@@ -102,6 +125,8 @@ class Observation(_Shape):
     mount_path: MountPath
     fingerprint: MountFingerprint
     binding: StorageBinding
+    # The identity the node itself found under the mount, qualified by provider. The binding above is the request's echo.
+    physical_device_id: Annotated[str, Field(min_length=1, max_length=512)]
 
 
 class Refusal(_Shape):

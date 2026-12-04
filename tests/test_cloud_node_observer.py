@@ -76,6 +76,7 @@ def test_a_clone_is_followed_through_encryption_to_its_physical_volume_and_linea
     assert (observation.challenge, observation.node_name, observation.pod_uid) == (CHALLENGE, "node-a", POD_UID)
     assert (observation.container_id, observation.process.pid, observation.process.start_ticks) == (CONTAINER_ID, PID, 777)
     assert (observation.fingerprint, observation.binding) == (MOUNTED, CLONE)
+    assert observation.physical_device_id == f"topolvm:{lvm_uuid('c')}"
 
 
 def test_a_mapping_that_points_at_another_volume_is_refused(tmp_path: Path) -> None:
@@ -129,7 +130,13 @@ def _hetzner_node(tmp_path: Path, *, attached: str = "sdb") -> Sysfs:
 def test_an_encrypted_hetzner_volume_matches_the_device_the_provider_attached(tmp_path: Path) -> None:
     observation = asyncio.run(_observer(tmp_path, _hetzner_node(tmp_path)).observe(_request(HETZNER)))
 
-    assert observation.binding.physical_device_id == "1234"
+    assert observation.physical_device_id == "hetzner:1234"
+
+
+def test_a_hetzner_binding_must_name_the_device_of_its_own_volume() -> None:
+    # The node verifies the device path and reports the volume ID; a path of another volume would make the ID prove nothing.
+    with pytest.raises(ValueError, match="name for the volume"):
+        HetznerBinding(kind="hetzner", volume_id="1234", device_path="/dev/disk/by-id/scsi-0HC_Volume_5678")
 
 
 def test_a_mount_of_another_attached_volume_is_refused(tmp_path: Path) -> None:

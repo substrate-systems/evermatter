@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
 import asyncpg
 
-from .db import bounded_connection
+from .db import bounded_connection, bounded_transaction
 
 
 @dataclass(frozen=True)
@@ -44,20 +42,8 @@ class WriterFenceJournal:
     def __init__(self, pool: asyncpg.Pool):
         self._pool = pool
 
-    @asynccontextmanager
-    async def _transaction(self) -> AsyncIterator[asyncpg.Connection]:
-        async with bounded_connection(self._pool, _WRITE_TIMEOUT) as connection:
-            transaction = connection.transaction()
-            await transaction.start()
-            try:
-                yield connection
-            except (asyncio.CancelledError, TimeoutError):
-                raise
-            except Exception:
-                await transaction.rollback()
-                raise
-            else:
-                await transaction.commit()
+    def _transaction(self) -> AbstractAsyncContextManager[asyncpg.Connection]:
+        return bounded_transaction(self._pool, _WRITE_TIMEOUT)
 
     async def active(self, cell_id: str) -> WriterFence | None:
         """Return the fence even when its permit expired. A failed read raises."""

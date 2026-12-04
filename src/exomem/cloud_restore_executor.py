@@ -62,7 +62,9 @@ class PermissionRequest(BaseModel):
 
 
 class MountEvidence(NamedTuple):
-    """The mounted storage the node observer reports for the admitted writer."""
+    """The mounted storage the node observer reports for the admitted writer.
+
+    `physical_device_id` is qualified by its provider; Substrate signs it as it is."""
 
     physical_device_id: str
     fingerprint: MountFingerprint
@@ -81,6 +83,8 @@ class Fence(Protocol):
     def writer_id(self) -> UUID: ...
     @property
     def attempt_id(self) -> UUID: ...
+    @property
+    def cell_id(self) -> str: ...
     @property
     def fence_generation(self) -> int: ...
     @property
