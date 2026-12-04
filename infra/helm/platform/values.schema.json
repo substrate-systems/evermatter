@@ -451,8 +451,7 @@
         "grantPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 2, "items": {"$ref": "#/$defs/ed25519PublicKeyPem"}},
         "proofPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 2, "items": {"$ref": "#/$defs/ed25519PublicKeyPem"}},
         "enforcePodTemplates": {"type": "boolean"},
-        "allowProtectedImportRegistration": {"type": "boolean"},
-        "hourlyRetentionFloor": {"type": "boolean"}
+        "allowProtectedImportRegistration": {"type": "boolean"}
       }
     },
     "artifactBroker": {

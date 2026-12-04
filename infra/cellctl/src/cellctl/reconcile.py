@@ -548,7 +548,6 @@ class ClusterConfig:
     cell_data_backup_bucket: str = ""
     cell_data_staging_bucket: str = ""
     cell_data_endpoint: str = ""
-    hourly_retention_floor: bool = False
     key_retention_sources: tuple[object, ...] = ()
     key_retention_max_age: int | None = None
     access_record_enabled: bool = False
@@ -1049,11 +1048,6 @@ def _stored_object_storage_key(row: CellRow, secrets_config: SecretsConfig) -> t
     return row.b2_key_id, secret
 
 
-# The passage matrix budget that the renderer hard-coded into every cell before the chart set it.
-# Remove it, and the exclusion in `_compute_render_digest`, at the next RENDER_VERSION bump.
-_HARD_CODED_PASSAGE_MATRIX_BUDGET = "512Mi"
-
-
 def _compute_render_digest(
     row: CellRow,
     cluster_config: ClusterConfig,
@@ -1069,14 +1063,9 @@ def _compute_render_digest(
     into the PVC and the quota, and it is part of the refusal park key."""
 
     resources, placement = cluster_config.workload_for_cell(row.cell_id)
-    resources_material = asdict(resources)
-    if resources.passage_matrix_budget == _HARD_CODED_PASSAGE_MATRIX_BUDGET:
-        # Left out at the value cells already run with, so the release that adds the budget
-        # restarts no cell; any other budget moves the digest, whatever the current default is.
-        del resources_material["passage_matrix_budget"]
     material = {
         "render_version": RENDER_VERSION,
-        "resources": resources_material,
+        "resources": asdict(resources),
         "model_env": cluster_config.model_env or {},
         "job_egress_except": sorted(cluster_config.job_egress_except),
         "cell_token_key_version": secrets_config.cell_token_key_version,
@@ -3921,7 +3910,7 @@ async def _reconcile_row(
                     render_backup_job(
                         spec,
                         **backup_job_store(cluster_config, stored_key=bool(spec.b2_key_id)),
-                        **_backup_source(decision, spec, hourly_retention_floor=cluster_config.hourly_retention_floor),
+                        **_backup_source(decision, spec),
                     ),
                     job_refused,
                 )
@@ -4259,13 +4248,13 @@ def _note_growth(memory: LoopMemory, row: CellRow, observation: ClusterObservati
                f" to {decision.grow_storage_gib} GiB" if decision.grow_storage_gib is not None else "")
 
 
-def _backup_source(decision, spec: CellManifestSpec, *, hourly_retention_floor: bool = False) -> dict[str, object]:
+def _backup_source(decision, spec: CellManifestSpec) -> dict[str, object]:
     """D3: the hourly hold reads its clone and prunes only on its first run
     after 02:00 UTC. No pre-upgrade backup prunes: on a cell without
     snapshot support the prune would hold restic's exclusive lock inside
     the stop (automate-cloud-releases D6). A planned move's stopped backup
-    never prunes either. Nightly backups keep their schedule and use the
-    hourly policy when the platform selects the retention floor."""
+    never prunes either. Every other backup keeps its claim and the nightly
+    prune, as before local storage."""
 
     if decision.hold_kind == SNAPSHOT_BACKUP:
         return {
@@ -4281,7 +4270,7 @@ def _backup_source(decision, spec: CellManifestSpec, *, hourly_retention_floor: 
         return {"retention": "none"}
     if decision.hold_kind == MOVE:
         return {"retention": "none"}
-    return {"retention": "hourly" if hourly_retention_floor else "daily"}
+    return {"retention": "daily"}
 
 
 def _touch_heartbeat(path: str) -> None:

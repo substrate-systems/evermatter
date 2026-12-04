@@ -61,7 +61,9 @@ artifact signing key and the deletion-grant key have their own custody paths.
 
 Stage a rotation by listing the current public PEM first and the next public PEM second.
 `cellOperations.proofPublicKeys` follows the same order for gateway proofs. Keep its keys distinct from the operation grant keys.
-Verify both public keys against the serving release before switching a signer. Keep the current key until its last signed request or grant expires.
+Install a broker release that accepts both gateway verification keys before rotating the gateway signer. The broker reads the pair from `cellOperations.proofPublicKeys`.
+Verify current and next proofs through both the serving release and the broker before switching the gateway signer.
+Keep the current key until its last signed request or grant expires. The broker restarts when its keys change. Artifact grants issued before that restart need a new request.
 
 ## Stage, preflight, activate
 

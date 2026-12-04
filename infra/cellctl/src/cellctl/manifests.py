@@ -63,7 +63,7 @@ logger = logging.getLogger("cellctl")
 # D4: part of every cell's render digest. Bump it whenever the manifests this
 # module renders change, so a new cellctl release reaches cells that have
 # already converged.
-RENDER_VERSION = 3
+RENDER_VERSION = 4
 
 GATEWAY_NAMESPACE = "exomem-cloud"
 IMPORT_EXECUTOR_NAME = "exomem-protected-executor"

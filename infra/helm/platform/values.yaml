@@ -390,8 +390,6 @@ cellOperations:
   enforcePodTemplates: false
   # Admit the serving registration projection only after the protected executor is qualified.
   allowProtectedImportRegistration: false
-  # Select the hourly retention policy for scheduled prunes after the fleet cost is measured.
-  hourlyRetentionFloor: false
 
 # D9: capacity is observed from the cluster (CSINode allocatable + live
 # VolumeAttachments), never a chart constant or a Hetzner server id. The old

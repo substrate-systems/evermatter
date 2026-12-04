@@ -254,7 +254,6 @@ def test_the_stopped_upgrade_backup_skips_prune_only_on_a_hetzner_volume() -> No
     upgrade = Decision(hold_kind="upgrade")
 
     assert _backup_source(upgrade, hetzner)["retention"] == "none"
-    assert _backup_source(upgrade, hetzner, hourly_retention_floor=True)["retention"] == "none"
     assert _backup_source(Decision(hold_kind=None), hetzner)["retention"] == "daily"
 
     local = CellManifestSpec(cell_id="aaaaaaaaaaaaaaaa", image=IMAGE_A, replicas=1, read_only=False,
