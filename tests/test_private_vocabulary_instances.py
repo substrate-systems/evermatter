@@ -246,7 +246,8 @@ def bound_private_session(private_instances, vault, tmp_path, monkeypatch, reque
     wire._configure_v4_authority(vault, custody_root, monkeypatch)
     custody_root.chmod(0o700)
     now = int(time.time())
-    _publish_floor_two(authorization_custody.load_authorization_custody(vault, now=now))
+    if policy_shape != "v1":
+        _publish_floor_two(authorization_custody.load_authorization_custody(vault, now=now))
     custody = authorization_custody.load_authorization_custody(vault, now=now)
     connection = store.open_authorization_session_connection(vault)
     try:

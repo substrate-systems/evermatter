@@ -425,6 +425,8 @@ def subject_pages(kind: str, subject: Mapping[str, Any]) -> list[str]:
 def subject_visible(
     vault_root: Path, kind: str, subject: Mapping[str, Any],
     keep: Callable[[str], bool] | None,
+    *,
+    complete_registry_access: dict[str, bool] | None = None,
 ) -> bool:
     """Admit the original subject before disclosing its stored identity binding."""
     from .governance import egress
@@ -439,6 +441,12 @@ def subject_visible(
             )
             if contract.admission_refusal(vault_root, spec) is not None:
                 return False
+            if spec.cross_registry:
+                access = {} if complete_registry_access is None else complete_registry_access
+                if spec.name not in access:
+                    access[spec.name] = contract.raw_registry_refusal(vault_root, spec) is None
+                if not access[spec.name]:
+                    return False
             if egress.caller_restricted(vault_root):
                 # Recycled storage cannot disclose a prior instance's private key.
                 version = str(subject.get("introduced_version") or "")
@@ -592,11 +600,14 @@ def served_rows(
         return []
     resolve = _Resolver(vault_root)
     rows: list[dict[str, Any]] = []
+    complete_registry_access: dict[str, bool] = {}
     for promotion_id, entry in open_entries:
         kind = str(entry.get("kind") or "")
         with request_scope((principal or effective_principal()).with_purpose(purpose)):
             visible = [
-                s for s in entry["subjects"] if subject_visible(vault_root, kind, s, keep)
+                s for s in entry["subjects"] if subject_visible(
+                    vault_root, kind, s, keep, complete_registry_access=complete_registry_access,
+                )
             ]
         if len(visible) != len(entry["subjects"]) or not visible:
             continue

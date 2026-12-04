@@ -2258,11 +2258,27 @@ def _container_parents_permit(vault_root: Path, path: str, who: RequestPrincipal
     )
 
 
+def _registry_bytes_permitted(vault_root: Path, path: str, who: RequestPrincipal) -> bool:
+    if not path.casefold().endswith(".yaml"):
+        return True
+    from ..vocabulary import instances
+
+    spec = instances.cross_registry_storage(Path(vault_root), path)
+    if spec is None:
+        return True
+    from ..vocabulary.contract import raw_registry_refusal
+
+    return raw_registry_refusal(Path(vault_root), spec, principal=who) is None
+
+
 def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                     snapshot: bytes | None = None, derived: bool = False,
                     artifact_copy: reserved_paths.GenericFileCopy | None = None,
-                    on_unavailable: Callable[[], None] | None = None) -> bool:
+                    on_unavailable: Callable[[], None] | None = None,
+                    _registry_projection: bool = False) -> bool:
     """Apply current container dependencies and independent content floors to a real path."""
+    if not _registry_projection and not _registry_bytes_permitted(vault_root, path, who):
+        return False
     if snapshot is None and artifact_copy is None and not derived:
         held = _held_fast_evidence(vault_root, path)
         if held is not None:
@@ -2311,7 +2327,7 @@ def content_permits_filter(
                 containers[path] = True
         return verdict
 
-    return lambda path: (containers_permit(path)
+    return lambda path: (_registry_bytes_permitted(vault_root, path, who) and containers_permit(path)
                          and boundary(path) and raw_protection.permits(vault_root, path, who))
 
 
@@ -8470,6 +8486,7 @@ def release_level_for_path_only(
     receipt_decision: str | None = None,
     policy: Any | None = None,
     tombstones: frozenset[str] | None = None,
+    _registry_projection: bool = False,
 ) -> int:
     """Decide an opaque candidate without parsing its bytes.
 
@@ -8497,6 +8514,7 @@ def release_level_for_path_only(
     return _release_level_for_path_only_snapshot(
         vault_root, rel_path, principal=principal, purpose=purpose,
         receipt_decision=receipt_decision, policy=policy, tombstones=tombstones,
+        _registry_projection=_registry_projection,
     )
 
 
@@ -8591,6 +8609,7 @@ def _release_level_for_path_only_snapshot(
     resolve_bytes: bool = True,
     place_by_bytes: bool = False,
     keep_unreadable_for_owner: bool = False,
+    _registry_projection: bool = False,
 ) -> int:
     """Continue internal publication admission against its verified raw preimage.
 
@@ -8609,7 +8628,7 @@ def _release_level_for_path_only_snapshot(
         policy = policy_module.load(vault_root)
     who = principal if principal is not None else effective_principal()
     if resolve_bytes:
-        if not content_permits(vault_root, rel_path, who):
+        if not content_permits(vault_root, rel_path, who, _registry_projection=_registry_projection):
             return DISCLOSURE_MIN
     else:
         from .. import document_containers
