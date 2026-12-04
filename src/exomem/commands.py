@@ -61,7 +61,21 @@ from . import client_config as client_config_module
 from . import cloud_cell as cloud_cell_module
 from . import compile_proposal as compile_proposal_module
 from . import context_pack as context_pack_module
-from . import context_refs
+from . import (
+    context_refs,
+    fastmcp_types,
+    find_types,
+    note_types,
+    operation_entries,
+    query_log,
+    retrieval_models,
+    semantic_census,
+    source_capture,
+    source_corrections,
+    upload_tokens,
+    vault,
+    vocabulary_resolution,
+)
 from . import context_roles as context_roles_module
 from . import context_views as context_views_module
 from . import contradiction_stance as contradiction_stance_module
@@ -85,20 +99,6 @@ from . import episode_nudge as episode_nudge_module
 from . import episode_workflow as episode_workflow_module
 from . import epistemic_graph as epistemic_graph_module
 from . import evolution as evolution_module
-from . import (
-    fastmcp_types,
-    find_types,
-    note_types,
-    operation_entries,
-    query_log,
-    retrieval_models,
-    semantic_census,
-    source_capture,
-    source_corrections,
-    upload_tokens,
-    vault,
-    vocabulary_resolution,
-)
 from . import find as find_module
 from . import foreground_priority as foreground_priority_module
 from . import freshness as freshness_module
@@ -107,6 +107,7 @@ from . import held_operation as held_operation_module
 from . import import_filing as import_filing_module
 from . import import_windows as import_windows_module
 from . import install_info as install_info_module
+from . import kind_takeover as kind_takeover_module
 from . import knowledge_packs as knowledge_packs_module
 from . import lifecycle_statuses as lifecycle_statuses_module
 from . import link as link_module
@@ -3420,7 +3421,7 @@ def op_find(
                 if not signals:
                     hit.pop("signals", None)
         if projection_runtime is None:
-            ref_index = memory_refs_module.ReferenceIndex(vault_root)
+            ref_index = egress_module.reply_reference_index(vault_root, purpose=purpose)
             # The recall serializer is the one caller the no-walk contract
             # governs: a cold sidecar here declines with the retryable warming
             # outcome and one background rebuild instead of scanning the corpus
@@ -3615,7 +3616,7 @@ def _snapshot_memory_ref(vault_root: Path, path: str, frontmatter: Mapping[str, 
     if normalized is None:
         return None
     expected = memory_refs_module.memory_ref(normalized)
-    indexed = memory_refs_module.ReferenceIndex(vault_root).ref_for_path(path)
+    indexed = egress_module.reply_reference_index(vault_root).ref_for_path(path)
     return expected if indexed == expected else None
 
 
@@ -6405,8 +6406,9 @@ def op_overview(
     tree (per-folder file counts, frontmatter coverage %, wikilink/md-link
     counts, dominant filename patterns, sample names), junk candidates
     (zero-byte files, sync-conflict duplicates like `note 2.md`), largest and
-    oldest-unmodified files, and exactly what was skipped. Lists are capped;
-    counts are always exact. Works on vaults with no initialized
+    oldest-unmodified files, and skipped items. Restricted store readers see
+    counts from admitted files and no skipped directory names. Lists are capped.
+    Works on vaults with no initialized
     `Knowledge Base/` (`kb.present` false).
 
     Args:
@@ -14042,10 +14044,18 @@ def op_maintain_memory(
         )
     from . import due_state as due_state_module
 
+    if mode in ("fix", "backfill-ids"):
+        from .vault_store.mode import store_mode_for_reads
+
+        _require_job_plan_arguments(mode, dry_run, plan_id, why)
+        if store_mode_for_reads(vault_root):
+            # These plans count or hash every page, including pages that the caller may not see.
+            refusal = egress_module.owner_only_aggregate(vault_root)
+            if refusal is not None:
+                return refusal
     if mode == "fix":
         from . import maintenance_jobs as maintenance_jobs_module
 
-        _require_job_plan_arguments(mode, dry_run, plan_id, why)
         # A fix pass rewrites every page it can repair, and reconcile rebuilds
         # the whole projection: both are batches, and neither should be able to
         # deliver one counters block per file it touched.
@@ -14086,7 +14096,6 @@ def op_maintain_memory(
     if mode == "backfill-ids":
         from . import maintenance_jobs as maintenance_jobs_module
 
-        _require_job_plan_arguments(mode, dry_run, plan_id, why)
         with due_state_module.batch_scope(vault_root):
             try:
                 report = memory_refs_module.backfill_ids(
@@ -14152,6 +14161,7 @@ def op_schema_memory(
     detail: Literal["counts", "keys"] | None = None,
     version: str | None = None,
     registry_scope: str | None = None,
+    review: str | None = None,
 ) -> dict:
     """Infer, validate, diff, or save governed memory schemas and workflow contracts.
 
@@ -14194,6 +14204,7 @@ def op_schema_memory(
         detail: Census detail; keys adds predicate keys.
         version: Kept version from `history`, for `restore`.
         registry_scope: Public instance token or canonical private Scope ID; grants no authority.
+        review: A registry save or restore that takes over headings returns a preview. Send the same call with its review_token.
     """
     operation = operation.strip().lower()
     subject = subject.strip().lower()
@@ -14272,6 +14283,7 @@ def op_schema_memory(
             limit=limit,
             continuation=continuation,
             registry_scope=registry_scope,
+            review=review,
             unexpected={
                 "name": name,
                 "project": project,
@@ -14454,9 +14466,8 @@ def op_schema_memory(
                 candidate = semantic_language_registry_module.load_registry(proposal=proposal)
                 from .vocabulary import instances
 
-                registry_file_exists = instances.select(
-                    vault_root, semantic_language_registry_module.CATEGORY_SPEC
-                ).overlay(vault_root).exists()
+                selected = instances.select(vault_root, semantic_language_registry_module.CATEGORY_SPEC, authoring=True)
+                registry_file_exists = selected.overlay(vault_root).exists()
                 for labels, dropped in semantic_language_registry_module.dropped_label_findings(
                     current, candidate
                 ):
@@ -14464,19 +14475,32 @@ def op_schema_memory(
                     raise ValueError(
                         f"CATEGORY_SAVE_{labels.noun.upper()}_DROPPED: {dropped['detail']}"
                     )
-                # Debt: this leg refuses every kind change but a label, an added kind too, and
+                # Debt: this leg refuses every change to an existing kind but a label, and
                 # validation does not report it; it predates the verdict leg above.
                 if (
                     registry_file_exists
                     and not candidate.findings
-                    and semantic_language_registry_module.kind_changes_beyond_labels(
+                    and semantic_language_registry_module.existing_kind_changes_beyond_labels(
                         current, candidate
                     )
                 ):
                     raise ValueError(
-                        "CATEGORY_SAVE_KIND_CHANGE: category governance must preserve "
-                        "the reviewed custom-kind namespace"
+                        "CATEGORY_SAVE_KIND_CHANGE: a categories save keeps each reviewed kind as "
+                        "it is, apart from its labels; change a kind through the kinds registry"
                     )
+                taken = kind_takeover_module.added_spellings(current, candidate)
+                invalid = any(finding.severity == "error" for finding in candidate.findings)
+                invalid = invalid or bool(semantic_language_registry_module.new_reserved_heading_findings(current, candidate))
+                # An invalid document skips the preview so the save refuses it as before. A wrong firing
+                # costs one more call; this route must not commit what the kinds route previews.
+                if taken and not invalid:
+                    preview = kind_takeover_module.preview_for_save(
+                        vault_root, spec=selected, operation="document",
+                        change=proposal, before=current, after=candidate, taken=taken,
+                        review=review,
+                    )
+                    if preview is not None:
+                        return preview
                 # Validation leads with the same sentences, read before the save changes the store.
                 outcome = memory_schema_module.kind_label_outcome(vault_root, current, candidate)
                 result["saved"] = semantic_language_registry_module.save_registry(
@@ -14573,6 +14597,7 @@ def op_schema_memory(
                 "projects",
                 "page_types",
                 "endpoints",
+                "behaviours",
                 "query",
             }
             if set(proposal) - allowed_proposal_fields:
@@ -14604,6 +14629,7 @@ def op_schema_memory(
                 "target_kinds",
                 "projects",
                 "page_types",
+                "behaviours",
             ):
                 supplied = proposal.get(field_name)
                 if supplied is not None and (
@@ -14672,6 +14698,7 @@ def op_schema_memory(
                 projects=proposal.get("projects"),
                 page_types=proposal.get("page_types"),
                 endpoints=proposal.get("endpoints"),
+                behaviours=proposal.get("behaviours"),
                 query=proposal.get("query"),
                 limit=limit,
                 observations=observations if observations is not None else (),
@@ -15016,6 +15043,7 @@ def _registry_schema_operation(
     continuation: str | None,
     unexpected: Mapping[str, Any],
     registry_scope: str | None = None,
+    review: str | None = None,
 ) -> dict[str, Any]:
     """One registry contract for every vocabulary subject."""
     from .vocabulary import contract, registry_spec
@@ -15026,9 +15054,9 @@ def _registry_schema_operation(
     allowed = {
         "inspect": {"limit", "continuation"},
         "propose": {"proposal"},
-        "save": {"proposal", "expected_hash", "why"},
+        "save": {"proposal", "expected_hash", "why", "review"},
         "history": set(),
-        "restore": {"version", "expected_hash", "why"},
+        "restore": {"version", "expected_hash", "why", "review"},
     }[operation]
     given = {
         "proposal": proposal,
@@ -15036,6 +15064,7 @@ def _registry_schema_operation(
         "why": why,
         "version": version,
         "continuation": continuation,
+        "review": review,
         "limit": None if limit == 20 else limit,
     }
     extra = supplied + sorted(
@@ -15060,7 +15089,7 @@ def _registry_schema_operation(
         return contract.history(vault_root, spec)
     if operation == "restore":
         return contract.restore(
-            vault_root, spec, version=version, expected_hash=expected_hash, why=why
+            vault_root, spec, version=version, expected_hash=expected_hash, why=why, review=review,
         )
     if proposal is None:
         raise ValueError(
@@ -15070,7 +15099,7 @@ def _registry_schema_operation(
     if operation == "propose":
         return contract.propose(vault_root, spec, proposal)
     return contract.save(
-        vault_root, spec, delta=proposal, expected_hash=expected_hash, why=why
+        vault_root, spec, delta=proposal, expected_hash=expected_hash, why=why, review=review
     )
 
 

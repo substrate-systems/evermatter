@@ -156,6 +156,16 @@ def _manifest() -> tuple[dict[str, Any], str]:
     return value, "ready"
 
 
+def managed_vault_root() -> Path | None:
+    """The vault root that the installer recorded for the managed service, if any.
+
+    `report()` never shows it: that surface stays free of vault locations.
+    """
+    manifest, status = _manifest()
+    value = _safe_string(manifest.get("vault_root")) if status == "ready" else None
+    return Path(value) if value is not None and Path(value).is_absolute() else None
+
+
 def configured_local_profile() -> str | None:
     manifest, status = _manifest()
     value = _safe_string(manifest.get("cli_profile")) if status == "ready" else None

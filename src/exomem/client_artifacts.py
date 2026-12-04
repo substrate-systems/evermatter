@@ -985,6 +985,8 @@ def _schedule_media(  # noqa: ANN001
                 defer_fanout_to_terminal=True,
             )
     except Exception:  # noqa: BLE001 - the committed original remains authoritative and recoverable
+        # The warning tells the caller; the log keeps the cause, which the warning cannot carry.
+        _log.warning("media reconciliation failed after %s for %s", operation, stored, exc_info=True)
         warnings.append(f"media reconciliation failed; {kept} remains recoverable")
 
 

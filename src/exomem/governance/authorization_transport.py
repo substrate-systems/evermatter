@@ -730,7 +730,7 @@ async def prepare_exact_receipt(
     `verify()` returns the bound principal and its arguments, `boundary(bound, require_details)` reads the
     host view, `invoke(bound, arguments)` runs the lookup and `render(candidate)` builds the reply.
     Return None to refuse the receipt as missing. Raise `write_intake_access.StatusUnavailable` when the
-    login or the store could not be checked before the lookup read a row.
+    login or the store could not be checked in time.
     """
     from ..command_surface import run_exact_receipt_work
 
@@ -760,7 +760,11 @@ async def prepare_exact_receipt(
         response = candidate if render is None else await render(candidate)
     if (await run_exact_receipt_work(boundary, bound, delivery.stored_details))[0] != revision:
         return None
-    if not await run_exact_receipt_work(write_intake_access.can_release, bound):
+    login = await run_exact_receipt_work(write_intake_access.release_state, bound)
+    if login is auth_sessions.OriginLogin.UNREADABLE:
+        # Own, foreign and missing references all reach this check: a retry answer reveals no row.
+        raise write_intake_access.StatusUnavailable
+    if login is not auth_sessions.OriginLogin.VALID:
         return None
     return response
 

@@ -147,8 +147,8 @@ def _prose_link_route(target: str) -> dict[str, str]:
     return {
         "do": (
             "When the evidence states no relation, drop the edge and keep the link in the body "
-            f"instead, for example `see [[{target}]]`: a prose link records a mention "
-            "and keeps the page connected."
+            f"instead, for example `see [[{target}]]`. A prose link to a page counts for "
+            "connectivity. A link to a Records collection needs a typed relation to count."
         )
     }
 

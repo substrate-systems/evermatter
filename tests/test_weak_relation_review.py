@@ -20,7 +20,14 @@ from test_relation_generator_options import (
     _shared_source_item,
 )
 
-from exomem import commands, edit
+from exomem import (
+    commands,
+    edit,
+    entity_types,
+    relation_endpoints,
+    relation_options,
+    relation_registry,
+)
 
 CODE = "FALLBACK_RELATION_NEEDS_REVIEW"
 
@@ -192,6 +199,13 @@ def test_a_vault_extension_of_a_weak_relation_commits_without_review(
 ) -> None:
     """An extension names a more specific meaning than `knows`, so it takes neither weak-relation step."""
     vault, call = _served(tmp_path, monkeypatch)
+    proposal = call("schema_memory", {
+        "subject": "relations", "operation": "propose",
+        "proposal": {"upsert": {"vault.acquainted_with": _extension("knows")}},
+    })
+    [entry] = proposal["entries"]
+    assert "behaviours" not in entry["inherited"]
+
     saved = _save_extension(call, "vault.acquainted_with", _extension("knows"))
     assert saved["diagnostics"]["operational"]["state"] == "committed", saved
     cy, ben = _two_people(call)
@@ -202,6 +216,41 @@ def test_a_vault_extension_of_a_weak_relation_commits_without_review(
 
     assert "error" not in committed, committed
     assert f"- vault.acquainted_with [[{ben}]]" in _page(vault, cy)
+
+
+def test_a_vault_relation_that_declares_fallback_ranks_last_and_needs_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, call = _served(tmp_path, monkeypatch)
+    proposal = call("schema_memory", {
+        "subject": "relations",
+        "operation": "propose-relation",
+        "proposal": {
+            "requested_label": "heard_of", "parent": "knows", "direction": "directed",
+            "description": "Has heard of another person.", "behaviours": ["fallback"],
+        },
+    })
+    assert proposal["valid"] is True, proposal
+    saved = call("schema_memory", {
+        "subject": "relations", "operation": "save-relations", "proposal": proposal["delta"],
+        "expected_hash": proposal["expected_hash"], "why": "record an indirect acquaintance",
+    })
+    assert "error" not in saved, saved
+
+    key = "vault.heard_of"
+    registry = relation_registry.load_registry(vault)
+    types = entity_types.core_registry()
+    person = relation_endpoints.page_kind(relation_endpoints.ENTITY_ROLE, "person", types)
+    menu = relation_options.ranked_options(registry, person, person, types, usage={key: 100}, limit=100)
+    assert {item["key"] for item in menu[-3:]} == {key, "knows", "mentions"}
+
+    cy, ben = _two_people(call)
+    refused = _add_knows(call, cy, ben, key)
+    assert refused["error"]["code"] == CODE, refused
+    preview = _add_knows(call, cy, ben, key, preview=True)
+    committed = _add_knows(call, cy, ben, key, review=preview["semantic"]["review_token"])
+    assert "error" not in committed, committed
+    assert f"- {key} [[{ben}]]" in _page(vault, cy)
 
 
 def test_a_successor_with_a_weak_relation_is_refused_with_the_edit_note_route(
