@@ -35,10 +35,17 @@ The platform SHALL pin a minimum cell release, and admission SHALL refuse a cell
 
 The platform SHALL qualify exact image references from signed release evidence before admission. Qualification SHALL cover subsequent native Pod starts and scratch restore. Ordinary deployment and rollback SHALL NOT lower the floor or change existing qualification evidence. The controller SHALL keep serving from the current image while the desired image is unqualified.
 
+Once the platform selects the independent floor, the upgrade command SHALL refuse a return to legacy admission and SHALL disable automatic rollback. Each supported platform rollback SHALL retain local image admission and the controller check before drain.
+
 #### Scenario: An existing workload reuses a release after the floor rises
 
 - **WHEN** a managed workload or scratch restore would start a Pod with an image outside the current qualification record
-- **THEN** admission refuses the start and permits an unchanged StatefulSet template to scale down.
+- **THEN** admission refuses the start and permits an unchanged StatefulSet template to scale down while the qualification record is present.
+
+#### Scenario: An operator stops a workload during a qualification outage
+
+- **WHEN** the qualification record is missing and an operator scales a managed StatefulSet to zero through its scale subresource
+- **THEN** the qualification policy permits the stop and refuses new Pods.
 
 #### Scenario: The controller swaps a verifying key
 

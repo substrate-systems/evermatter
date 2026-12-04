@@ -690,6 +690,18 @@ def test_current_qualification_controls_native_cell_and_scratch_starts(k3s: str)
                         assert result.returncode and "qualified by the current cell release floor" in result.stderr
                     else:
                         assert result.returncode == 0, result.stderr
+
+        _kubectl(k3s, ["patch", "validatingadmissionpolicybinding", "exomem-qualified-cell-image", "--type=merge",
+                       "-p", '{"spec":{"paramRef":{"name":"missing"}}}'])
+        deadline = time.monotonic() + 15
+        while True:
+            denied = _kubectl(k3s, ["create", "-f", "-", "--dry-run=server", "--request-timeout=5s"],
+                              documents=[pod(current, managed)], check=False)
+            if denied.returncode and "exomem-qualified-cell-image" in denied.stderr:
+                break
+            assert time.monotonic() < deadline, denied.stderr
+            time.sleep(0.25)
+        _kubectl(k3s, ["scale", "statefulset/cell", "-n", managed, "--replicas=0", "--dry-run=server"])
     finally:
         _kubectl(k3s, ["delete", "validatingadmissionpolicybinding", "exomem-qualified-cell-image",
                        "exomem-qualify-scratch-cell-images", "--ignore-not-found"], check=False)

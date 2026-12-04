@@ -102,7 +102,8 @@ class Recorded:
     def __init__(self, tmp_path: Path, *, barriers=(), schema_check=True, secret_changed=False,
                  deployments=None, statuses=None, detail=None, live_tag=LIVE_TAG,
                  failures=(), cronjobs=None, storage_class=True,
-                 status_fails=None, manifest_exists=None, schema_exit=0) -> None:
+                 status_fails=None, manifest_exists=None, schema_exit=0,
+                 live_manifest=LIVE_MANIFEST, new_manifest=NEW_MANIFEST) -> None:
         self.checkout = tmp_path / "upgrade" / "checkout"
         self.barriers = list(barriers)
         self.schema_check = schema_check
@@ -119,6 +120,8 @@ class Recorded:
         self.storage_class = storage_class
         self.status_fails = (live_tag is None) if status_fails is None else status_fails
         self.manifest_exists = (live_tag is not None) if manifest_exists is None else manifest_exists
+        self.live_manifest = live_manifest
+        self.new_manifest = new_manifest
         self.calls: list[list[str]] = []
         self.stdin_bodies: list[str] = []
 
@@ -177,11 +180,11 @@ class Recorded:
             case "helm" if argv[1] == "get":
                 if not self.manifest_exists:
                     return pu.Completed(1, "", "release: not found")
-                return pu.Completed(0, LIVE_MANIFEST)
+                return pu.Completed(0, self.live_manifest)
             case "helm" if argv[1] == "template":
-                return pu.Completed(0, NEW_MANIFEST)
+                return pu.Completed(0, self.new_manifest)
             case "helm" if argv[1] == "upgrade" and "--dry-run=server" in argv:
-                return pu.Completed(0, NEW_MANIFEST)
+                return pu.Completed(0, self.new_manifest)
             case "helm" if argv[1] == "upgrade":
                 return pu.Completed(0, "Release has been upgraded.")
             case "kubectl" if "exec" in argv:
@@ -294,16 +297,33 @@ def test_qualification_review_refuses_a_narrowed_scratch_binding() -> None:
             result = installed[tuple(argv[2:4])]
         return pu.Completed(0, json.dumps(result))
 
-    manifest = next(yaml.safe_load_all(LIVE_MANIFEST))
-    container, = manifest["spec"]["template"]["spec"]["containers"]
-    container["env"] = [{"name": "CELLCTL_MINIMUM_QUALIFIED_RELEASE", "value": "0.223.0"}]
-    rendered = yaml.safe_dump(manifest)
-    pu.review_cell_image_qualification(kubectl, ROOT, rendered)
+    pu.review_cell_image_qualification(kubectl, ROOT, "0.223.0")
 
     scratch = installed[("ValidatingAdmissionPolicyBinding", "exomem-qualify-scratch-cell-images")]
     scratch["spec"]["matchResources"]["namespaceSelector"]["matchExpressions"][0]["key"] = "fixture.io/other"
     with pytest.raises(pu.Stop, match="differs from the release's qualification policy"):
-        pu.review_cell_image_qualification(kubectl, ROOT, rendered)
+        pu.review_cell_image_qualification(kubectl, ROOT, "0.223.0")
+
+
+def test_qualification_mode_fixes_forward_after_a_failed_upgrade(tmp_path: Path, monkeypatch, capsys) -> None:
+    rendered = NEW_MANIFEST.replace("          image: cellctl@sha256:2222", """          image: cellctl@sha256:2222
+          env:
+            - name: CELLCTL_MINIMUM_QUALIFIED_RELEASE
+              value: '0.223.0'""")
+    checked = []
+    monkeypatch.setattr(pu, "review_cell_image_qualification", lambda _runner, _checkout, floor: checked.append(floor))
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=rendered, failures=["--timeout"])
+
+    assert result == 1
+    assert checked == ["0.223.0"]
+    upgrade = next(c for c in runner.calls if c[:2] == ["helm", "upgrade"] and "--dry-run=server" not in c)
+    assert "--atomic" not in upgrade
+    assert not any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)
+
+    runner = Recorded(tmp_path, live_manifest=rendered)
+    assert pu.platform_upgrade([TAG], env_for(tmp_path), runner) == 1
+    assert "Keep independent cell image qualification" in capsys.readouterr().err
+    assert runner.mutating() == []
 
 
 def test_the_schema_check_uses_the_local_dsn_when_set(tmp_path: Path) -> None:

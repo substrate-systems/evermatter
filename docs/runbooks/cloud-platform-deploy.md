@@ -218,6 +218,8 @@ Keep the image qualification record and admission bindings outside the Helm rele
 5. Account for live Pods, older revisions and pending Jobs. Drain any unqualified workload before enabling closed workload enforcement.
 6. Set `operatorDeploy.minimumRelease` to the verified floor and use the platform upgrade command. It checks the independent admission resources.
 
+The platform upgrade command omits `--atomic` when the independent floor is selected. If an upgrade fails, correct the cause and rerun it. Use a manual platform rollback only with a revision that preserves the independent admission mode and the controller's qualification check. Before activation, rehearse a failed upgrade and a supported rollback with the registry unavailable.
+
 The verifier adds an image only after its published proof qualifies. A desired image awaiting qualification leaves the current cell serving.
 To raise the floor, hold new upgrades and restores until existing attempts finish. Check their recovery images before changing the record.
 
