@@ -2659,6 +2659,7 @@ def _inventory_coverage(
     *,
     observations: Mapping[str, Any] | None = None,
     writer: Any,
+    unverified_file_links: bool = False,
 ) -> tuple[dict[str, Any], Any, frozenset[str]]:
     """Inventory-grade coverage: counts only, and `None` when items are unreadable.
 
@@ -2691,7 +2692,7 @@ def _inventory_coverage(
         root, manifest, committed=committed, authorize=authorize, references=False,
         observations=observations,
     )
-    if observations is not None and observations["complete"] is False:
+    if unverified_file_links:
         coverage["unreflected"] = None
     # "markdown-items" is a storage strategy the adapters implement, not a vocabulary entry:
     # only there is one record one file, so only there do the item paths name files the legacy
@@ -2892,12 +2893,14 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
             for m in dark))
     from . import due_state
 
+    unverified_file_links: set[str] = set()
     with call_spans.span("records.inventory_observations"):
         # Discovery loaded these manifests under this same read, so observations compare their
         # version hashes instead of loading each manifest again.
         observations = due_state._collection_observation_coverages(
             root, (str(manifest.path) for manifest, _ in released), authorize_path=authorize,
             manifests={str(manifest.path): manifest for manifest, _ in released},
+            unverified_file_links=unverified_file_links,
         )
     inventory, selections = [], []
     accounted: set[str] = set()
@@ -2932,7 +2935,7 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
             store_connection.track_release_files(_file_collection_proof(root, manifest))
         coverage, selection, items = _inventory_coverage(
             root, manifest, authorize, observations=observations[str(manifest.path)],
-            writer=store_writer)
+            writer=store_writer, unverified_file_links=str(manifest.path) in unverified_file_links)
         accounted |= items
         inventory.append({
             "collection_id": manifest.collection_id,

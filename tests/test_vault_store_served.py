@@ -1485,6 +1485,7 @@ def test_a_served_read_repairs_an_observation_missed_after_commit(
 
 @pytest.mark.parametrize("link,reflected", [
     ("destination", True), ("intermediate", False), ("original", False), ("reference", True),
+    ("overdue", False),
 ])
 def test_a_record_reflects_the_current_observation_across_move_windows(
     stored, monkeypatch, link, reflected,
@@ -1492,6 +1493,7 @@ def test_a_record_reflects_the_current_observation_across_move_windows(
     from test_collection_store_writer import CID, manifest_path, manifest_text
 
     from exomem import due_state, records
+    from exomem import vault as vault_module
     from exomem.collection_store import capability
     from exomem.collection_store.preview import bound_writer
 
@@ -1531,9 +1533,18 @@ def test_a_record_reflects_the_current_observation_across_move_windows(
         server = runtime._SERVERS[stored.resolve()]
         server.call(lambda: due_state.reconcile(stored))
         saved = call(stored, "remember", **{**QUOKKA, "status": "active", "tags": ["wildlife"]})
+        if link == "overdue":
+            original = read.owned_bytes(stored, saved["path"]).decode()
+            frontmatter, prose, _ = vault_module.parse_frontmatter(original, strict=True)
+            authored = dt.datetime.now(dt.UTC) - dt.timedelta(hours=due_state.OBSERVATION_GRACE_HOURS + 1)
+            for name in ("created", "updated"):
+                frontmatter[name] = authored.isoformat()
+            aged = f"---\n{vault_module.serialize_frontmatter(frontmatter)}\n---\n{prose}"
+            commit(stored, puts=(write.PagePut(saved["path"], aged.encode()),))
         due_state._repair_observations(stored)
         before = runtime.read_served(stored, coverage)
-        assert before["complete"] is True and len(before["pending"]) == 1
+        bucket = "unreflected" if link == "overdue" else "pending"
+        assert before["complete"] is True and len(before[bucket]) == 1
 
         def append(target):
             receipt = call(stored, "record_memory", action="append", collection=work,
@@ -1555,7 +1566,7 @@ def test_a_record_reflects_the_current_observation_across_move_windows(
         due_state._repair_observations(stored)
         after = runtime.read_served(stored, coverage)
         assert after["complete"] is True
-        assert after["pending"] == ([] if reflected else before["pending"])
+        assert after[bucket] == ([] if reflected else before[bucket])
 
 
 @pytest.mark.parametrize("file_change", ["none", "link_edited", "duplicate_id"])
@@ -1607,6 +1618,8 @@ def test_a_moved_observation_reuses_the_file_inspectors_current_records(stored, 
         assert partial == {"complete": False, "unreflected": [], "pending": []}
         if file_change == "none":
             assert call(stored, "bootstrap")["due_state"]["observation_coverage"] == "incomplete"
+            inventory = call(stored, "record_memory", action="inspect")["collections"]
+            assert next(row for row in inventory if row["manifest_path"] == legacy)["unreflected"] is None
         if file_change == "link_edited":
             item.write_text(record_formats.render_markdown_item(
                 manifest, {"title": "Field record", "observation": saved["path"]}, KEY,

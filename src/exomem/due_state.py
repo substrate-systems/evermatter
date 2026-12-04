@@ -1990,6 +1990,7 @@ def _collection_observation_coverages(
     now: dt.datetime | None = None,
     manifests: Mapping[str, CollectionManifest] | None = None,
     file_snapshot: tuple[CollectionManifest, AdapterSnapshot] | None = None,
+    unverified_file_links: set[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Share immutable projection data and lazy routing within one canonical read operation.
 
@@ -2010,13 +2011,16 @@ def _collection_observation_coverages(
     current = _observation_repairs_current(Path(vault_root), payload, authorize_path=authorize_path)
     routing = _routing_snapshot(vault_root, payload, authorize_path, file_snapshot=file_snapshot)
     neutral_entries: dict[str, dict[str, Any] | None] = {}
-    return {
+    coverage = {
         path: _observation_coverage(
             vault_root, path, payload, authorize_path, routing, effective_now, manifests,
             neutral_entries, current,
         )
         for path in paths
     }
+    if unverified_file_links is not None:
+        unverified_file_links.update(routing.unverified_links)
+    return coverage
 
 
 def _observation_coverage(
@@ -2306,7 +2310,7 @@ def _repair_observations(root: Path) -> None:
             ).live:
                 continue
             identity = memory_refs.read_identity(page.frontmatter).id
-            at = _datetime(stamps[path][1])
+            at = audit_module._observation_moment(page) or _datetime(stamps[path][1])
             if not identity or at is None:
                 continue
             terms, facets = audit_module._observation_page_signal(page, language=language, relations=relations)
