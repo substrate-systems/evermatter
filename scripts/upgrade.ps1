@@ -239,7 +239,8 @@ Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "started"
 # lean uv-tool command be aligned; -SkipRestart deliberately exits before this
 # point so it can never move the CLI ahead of the running service.
 $serviceTarget = "http://$($endpoint.Host):$($endpoint.Port)"
-Write-ExomemManagedManifest -ServiceVersion $served -ServiceProfile $Profile -ServiceTarget $serviceTarget
+Write-ExomemManagedManifest -ServiceVersion $served -ServiceProfile $Profile `
+    -ServiceTarget $serviceTarget -VaultRoot $resolvedVault
 $cliSynced = Sync-ExomemUvCli -Mode $CliSync -ServiceVersion $served
 if ($CliSync -ne "never") {
     Assert-ExomemVisibleCliVersions -ExpectedVersion $served -RequireOne ([bool]$cliSynced -or $CliSync -eq "always")

@@ -119,25 +119,25 @@ def test_rebuild_from_items_matches_an_independent_computation(world):
 # --- 2. replica warms instead of reading a copied index --------------------------------
 
 
-def test_a_collection_snapshot_holds_no_index_rows_and_a_restore_warms(world, tmp_path):
+def test_a_collection_snapshot_holds_no_index_rows_and_a_restore_warms(world, tmp_path, monkeypatch):
     """A copied index could read as complete on a restore; the copy carries none and warms."""
     store_ = ready(world)
     assert _indexed(store_)
     stage = tmp_path / "stage"
     stage.mkdir()
-    with snapshot._staged_copy(
-            snapshot._collection_fill(store_.handle.path), directory=stage,
-            deadline=_time.monotonic() + 10, attaches_source=True) as artifact:
-        copy = sqlite3.connect(artifact.path)
-        try:
-            assert copy.execute("SELECT count(*) FROM item_references").fetchone()[0] == 0
-            states = copy.execute(
-                "SELECT built_through, ready FROM item_reference_state").fetchall()
-            assert states and all(row == (0, 0) for row in states)
-            # The restored store's serving loop finds its warming collections through due().
-            assert DIARY in reference_index.due(copy)
-        finally:
-            copy.close()
+    with monkeypatch.context() as staging:
+        staging.setattr(connection, "store_path", lambda _root: store_.handle.path)
+        with snapshot.staged_collection_snapshot(store_.root, directory=stage, deadline=_time.monotonic() + 10) as artifact:
+            copy = sqlite3.connect(artifact.path)
+            try:
+                assert copy.execute("SELECT count(*) FROM item_references").fetchone()[0] == 0
+                states = copy.execute(
+                    "SELECT built_through, ready FROM item_reference_state").fetchall()
+                assert states and all(row == (0, 0) for row in states)
+                # The restored store's serving loop finds its warming collections through due().
+                assert DIARY in reference_index.due(copy)
+            finally:
+                copy.close()
     world.rebuild_references(DIARY)
     stale = run(world, {"related": [INVERSE], "select": ["slug"]})
     assert stale["rows"][0]["related"][f"inverse:{DIARY}:skills.skill_id"] == {"state": "warming"}

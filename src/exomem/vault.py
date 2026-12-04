@@ -576,6 +576,23 @@ def resolve_vault(env_var: str = "EXOMEM_VAULT_PATH") -> Path:
     return path
 
 
+def resolve_local_vault(explicit: str | None = None) -> Path | None:
+    """The vault a local command reads: `explicit`, EXOMEM_VAULT_PATH, then the managed service's.
+
+    The managed service gets EXOMEM_VAULT_PATH from its own environment file, so a login shell often
+    lacks it; the installer records the same vault in the managed-install manifest. Return None when
+    no source names a vault. Raise like `resolve_vault` when EXOMEM_VAULT_PATH is not a vault.
+    """
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    if os.environ.get("EXOMEM_VAULT_PATH"):
+        return resolve_vault()
+    from .install_info import managed_vault_root
+
+    recorded = managed_vault_root()
+    return recorded if recorded is not None and _is_vault(recorded) else None
+
+
 def shipped_schema_target(vault_root: Path) -> Path:
     """Where shipped governance markdown is WRITTEN. Always the new location.
 

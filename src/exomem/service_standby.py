@@ -1282,24 +1282,20 @@ def _promote_owned(
     )
     if catalogue is not None:
         record["lexical_catalogue"] = catalogue
-    # The private-identity inventory this process built while warming was proved
-    # against a generation the outgoing worker was still advancing, and that
-    # worker's publications are invisible here. The shared token is the only
-    # evidence the carried inventory still covers the vault; when it disagrees
-    # the inventory is dropped and rebuilt off the request thread, so the first
-    # interactive caller after promotion does not pay for a whole-vault walk.
+    # The outgoing worker may have changed private identities during standby.
+    # Record the carried inventory's generation check and require a fresh background proof.
     from . import reserved_paths
 
     identity_cause = reserved_paths.identity_catalogue_refusal(Path(vault_root))
     if identity_cause is None:
-        record["identity_catalogue"] = "current"
-    else:
-        # Name the cause: a vault that moved under the standby and a gate that
-        # was merely busy refuse identically, and the record is the only place
-        # the difference survives.
-        record["identity_catalogue"] = "rebuild-after-promotion"
-        record["identity_catalogue_cause"] = identity_cause
-        reserved_paths.schedule_identity_catalogue_warm(Path(vault_root))
+        # A previous release can change a private name without advancing the token.
+        # This handoff carries no producer capability, so equality cannot prove the inventory.
+        identity_cause = "producer-coverage-unverified"
+    record["identity_catalogue"] = "rebuild-after-promotion"
+    record["identity_catalogue_cause"] = identity_cause
+    # Arm the pause before starting any store publisher. Durable queues wait for a
+    # catalogue proved against a sample the promoted worker began after arming.
+    reserved_paths.schedule_identity_catalogue_warm(Path(vault_root), defer_projections=True)
     # Only now, after the graph seal: the store's takeover holds the boundary
     # and its view passes advance the commit generation, both of which the
     # sample and the seal compare. Nothing above this point uses the store.
