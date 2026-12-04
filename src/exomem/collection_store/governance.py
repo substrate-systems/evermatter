@@ -369,6 +369,7 @@ class SummaryRelease:
     released: int
     held: tuple[tuple[CanonicalSubject, Decision], ...]
     snapshot: str
+    reflection_sources: tuple[tuple[str, str], ...] | None = None
 
     @property
     def complete(self) -> bool:
@@ -1944,11 +1945,17 @@ class OperationAuthorization:
             query.charge_record_visits(rows, limit)
         # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         visible = hashlib.sha256(b"exomem.collection-summary-visible.v1\0" + selection.manifest.basis.fingerprint.encode())
+        reflection_sources = None
         if selection.uniform_rows_complete is not None:
             released = rows if selection.uniform_rows_complete else 0
+            if not released:
+                reflection_sources = ()
         else:
+            from ..due_state import _REFLECTION_ROW_LIMIT
+
             runtime.charge_queued_record_visits(rows)
             released = visited = 0
+            sources = []
             with closing(iter_subjects(self.conn, cid, self.logical_vault_id, identity=None, view_path=None,
                                        include_held=False)) as stream:
                 for subject in stream:
@@ -1962,10 +1969,14 @@ class OperationAuthorization:
                     if self.decision(_bound(subject, self.logical_vault_id)).level >= 6:
                         released += 1
                         visible.update(f"{subject.row_id}:{subject.basis.version}\n".encode())
+                        if len(sources) < _REFLECTION_ROW_LIMIT + 1:
+                            key = subject.basis.identity.removeprefix(selection.row_prefix)
+                            sources.append((key, subject.basis.subject.path))
+            reflection_sources = tuple(sources)
         if released == rows:
             visible.update(selection.container.encode())
         release = SummaryRelease(selection.manifest, selection.decision, selection.row_prefix,
-                                 rows, released, selection.held, "")
+                                 rows, released, selection.held, "", reflection_sources)
         release = replace(release, snapshot=selection.container if release.complete else visible.hexdigest())
         self.summary_memo = {memo: release}
         return release
@@ -2888,27 +2899,6 @@ class OperationAuthorization:
             return sources & admitted
         except _PROJECTION_RELEASE_ERRORS:
             return None
-
-    def cached_reflection_sources(self, cid, *, limit):
-        """Take a bounded prefix of the caller's released Records from an already read catalogue."""
-        from .. import request_budget
-
-        catalogue = self.catalogs.get(cid)
-        if catalogue is None:
-            self.cache.check()
-            state = self.cache.states.get(cid)
-            if state is None or not state.complete:
-                return None
-            catalogue = state.subjects.values()
-        undecided = self.undecided
-        sources = []
-        for subject in catalogue:
-            request_budget.checkpoint()
-            if isinstance(subject.row_id, int) and self.decision(subject).level >= egress.LEVEL_FULL:
-                sources.append((subject.basis.identity.rsplit("/", 1)[-1], subject.basis.subject.path))
-                if len(sources) == limit:
-                    break
-        return sources if not self.failed and self.undecided == undecided else None
 
     def projection_present(self, path: str) -> bool:
         """Which paths need the full projection release check, including unresolved paths."""

@@ -1849,7 +1849,8 @@ class _ProjectionRouting:
 
     def __init__(self, root: Path, payload: dict[str, Any], keep: Callable[[str], bool],
                  file_snapshot: tuple[CollectionManifest, AdapterSnapshot] | None,
-                 collections: frozenset[str] | None) -> None:
+                 collections: frozenset[str] | None,
+                 native_sources: tuple[tuple[str, str], ...] | None) -> None:
         self.root = root
         self.payload = payload
         self.keep = keep
@@ -1860,6 +1861,7 @@ class _ProjectionRouting:
         self.unverified_links: dict[str, set[str]] = {}
         self.file_snapshot = file_snapshot
         self.collections = collections
+        self.native_sources = native_sources
         self.recovery_targets: tuple[list[Any], tuple[bytes, ...]] | None = None
 
     def __call__(self) -> list[Any]:
@@ -2099,10 +2101,10 @@ class _ProjectionRouting:
     def _scoped_reflection(self, basis, component, matched, limit):
         collection = basis.manifest.path
         if collection not in self.reflection_rows:
-            rows = basis.writer._operation.cached_reflection_sources(basis.manifest.collection_id, limit=limit + 1)
-            if rows is None:
+            if self.native_sources is None or self.collections != frozenset((collection,)):
                 return None
-            values, verified = self._reflector_values(basis, set(rows[:limit]))
+            rows = self.native_sources
+            values, verified = self._current_reflectors(basis, rows[:limit])
             self.reflection_rows[collection] = values, verified and len(rows) <= limit
         values, complete = self.reflection_rows[collection]
         reflected = self._matches_reflection(basis.manifest, values, component, matched)
@@ -2190,8 +2192,9 @@ def _routing_snapshot(
     vault_root: Path, payload: dict[str, Any], keep: Any, *,
     file_snapshot: tuple[CollectionManifest, AdapterSnapshot] | None = None,
     collections: frozenset[str] | None = None,
+    native_sources: tuple[tuple[str, str], ...] | None = None,
 ) -> _ProjectionRouting:
-    return _ProjectionRouting(vault_root, payload, keep, file_snapshot, collections)
+    return _ProjectionRouting(vault_root, payload, keep, file_snapshot, collections, native_sources)
 
 
 def collection_observation_coverage(
@@ -2201,12 +2204,14 @@ def collection_observation_coverage(
     authorize_path: Any,
     now: dt.datetime | None = None,
     file_snapshot: tuple[CollectionManifest, AdapterSnapshot] | None = None,
+    native_sources: tuple[tuple[str, str], ...] | None = None,
 ) -> dict[str, Any]:
     """Count and name claimed observations after audience recomposition."""
     return _collection_observation_coverages(
         vault_root, (manifest_path,), authorize_path=authorize_path, now=now,
         manifests={manifest_path: file_snapshot[0]} if file_snapshot is not None else None,
         file_snapshot=file_snapshot,
+        native_sources=native_sources,
     )[manifest_path]
 
 
@@ -2219,6 +2224,7 @@ def _collection_observation_coverages(
     now: dt.datetime | None = None,
     manifests: Mapping[str, CollectionManifest] | None = None,
     file_snapshot: tuple[CollectionManifest, AdapterSnapshot] | None = None,
+    native_sources: tuple[tuple[str, str], ...] | None = None,
     unverified_file_links: set[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Share immutable projection data and lazy routing within one canonical read operation.
@@ -2240,6 +2246,7 @@ def _collection_observation_coverages(
     current = _observation_repairs_current(Path(vault_root), payload, authorize_path=authorize_path)
     routing = _routing_snapshot(
         vault_root, payload, authorize_path, file_snapshot=file_snapshot, collections=frozenset(paths),
+        native_sources=native_sources,
     )
     neutral_entries: dict[str, dict[str, Any] | None] = {}
     coverage = {

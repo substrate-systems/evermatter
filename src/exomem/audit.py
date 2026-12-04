@@ -6414,24 +6414,27 @@ def _check_unreflected_observations(
         targets = due_state.routing_targets(
             root, payload={"claims": claims}, authorize_path=authorize, projected=True,
         )
-        return targets, {
+        manifests = {
             str(target.collection): due_state._load_manifest(root, str(target.collection))
             for target in targets
         }
+        owned = {path for path, manifest in manifests.items()
+                 if manifest is not None and selected_writer(root, manifest) is not None}
+        return targets, manifests, owned
 
-    targets, manifests = read_records(record_targets)
+    targets, manifests, owned = read_records(record_targets)
     language = semantic_language_registry.load_registry(root)
     relations = relation_registry.load_registry(root)
     projection = due_state.load(root) or {}
     categories = projection.get("categories") or {}
     unrouted = categories.get(due_state._UNROUTED_OBSERVATIONS) or {}
     versions = {}
-    recover = runtime.worker_writes_enabled()
-    if signals_out is not None and (recover or unrouted) and mode.store_mode_for_reads(root):
+    recover_store = runtime.worker_writes_enabled()
+    if signals_out is not None and (recover_store or unrouted) and mode.store_mode_for_reads(root):
         with read.snapshot(root, holder="observation-rebuild") as view:
             versions = view.page_metas(
                 page.rel_path for page in pages
-                if page.rel_path in unrouted or (recover and due_state._observation_path(page.rel_path))
+                if page.rel_path in unrouted or (recover_store and due_state._observation_path(page.rel_path))
             )
     if not targets and not versions:
         return []
@@ -6544,19 +6547,23 @@ def _check_unreflected_observations(
                 continue
         terms, facets = _observation_page_signal(page, language=language, relations=relations)
         version = due_state._page_version(versions.get(page.rel_path))
-        if signals_out is not None and not historical and version is not None and (
+        recover = signals_out is not None and not historical and version is not None and (
             page.rel_path in unrouted or not due_state._observation_version_settled(projection, page.rel_path, version)
-        ):
+        )
+        if recover:
             signal = due_state._observation_signal(
                 page.rel_path, observation_ref, (artifact_path,), facets, version, observed_at,
             )
             reflectors = due_state._observation_reflectors(unrouted.get(page.rel_path), observation_ref)
             signals_out[page.rel_path] = due_state._unrouted_observation(signal, terms, reflectors)
-            continue
+            if page.rel_path in unrouted:
+                continue
         routing = collection_claims.route(terms, targets, facets=facets)
         if routing is None:
             continue
         collection = str(routing["collection"])
+        if recover and collection in owned:
+            continue
         if historical and (
             collection not in charged
             # Only a confident route joins the group: a moderate word overlap
@@ -6568,6 +6575,8 @@ def _check_unreflected_observations(
         if cached is None:
             continue
         manifest, snapshot = cached
+        if recover and (snapshot is None or snapshot.diagnostics):
+            continue
         matched = list(routing.get("matched_terms") or ())
         reflectors = []
         for record in snapshot.records if snapshot is not None else ():
@@ -6598,6 +6607,9 @@ def _check_unreflected_observations(
             continue
         if reflectors and not retain_reflected:
             continue
+        if recover:
+            # A stationary file-backed observation has the audit's admitted Records census.
+            signals_out.pop(page.rel_path)
         component = {
             "collection": collection,
             "collection_id": str(manifest.collection_id),

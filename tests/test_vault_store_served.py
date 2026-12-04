@@ -1784,43 +1784,40 @@ def test_a_recovered_observation_routes_for_each_reader(stored, tmp_path, monkey
         def coverage(collection, principal):
             def read_coverage():
                 writer = bound_writer(stored)
-                with writer.read_snapshot():
-                    return due_state.collection_observation_coverage(
-                        stored, collection, authorize_path=writer._operation.allows_file,
-                    )
+                inspected = writer.inspect_collection(collection)["coverage"]
+                return inspected["pending_refs"]
 
             with request_scope(principal):
                 return server.read_beside(read_coverage, initial=None, progress=False, queue=False)
 
-        _until(lambda: coverage(visible, restricted)["complete"])
+        _until(lambda: coverage(visible, restricted))
         before = coverage(visible, restricted)
-        assert len(before["pending"]) == 1
+        assert len(before) == 1
         assert visible in target_builds
         target_builds.clear()
         assert coverage(visible, restricted) == before
         assert visible not in target_builds
         call(stored, "record_memory", action="create", why="a wildlife collection",
              manifest_path=hidden, manifest_text=rival)
-        assert coverage(hidden, owner)["pending"] == before["pending"]
-        assert not coverage(visible, owner)["pending"]
+        assert coverage(hidden, owner) == before
+        assert not coverage(visible, owner)
         assert coverage(visible, restricted) == before
         assert coverage(visible, restricted.with_purpose("research")) == before
         server.call(lambda: due_state.reconcile(stored))
-        assert coverage(hidden, owner)["pending"] == before["pending"]
+        assert coverage(hidden, owner) == before
         assert coverage(visible, restricted) == before
         due_state.state_path(stored).unlink()
         server.call(lambda: due_state.reconcile(stored))
-        assert coverage(hidden, owner)["pending"] == before["pending"]
+        assert coverage(hidden, owner) == before
         assert coverage(visible, restricted) == before
         due_at = dt.datetime.now(dt.UTC) + dt.timedelta(hours=due_state.OBSERVATION_GRACE_HOURS)
+        coverage_status = []
         with request_scope(restricted):
             rows = due_state.served_entries(
                 stored, now=due_at, paths=frozenset({saved["path"]}), recover=False,
-                purpose="research",
+                purpose="research", _unverified_observations=coverage_status,
             )
-        assert [(row["category"], row["path"]) for row in rows] == [
-            ("unreflected_observations", saved["path"]),
-        ]
+        assert rows == [] and coverage_status == [True]
 
         def busy(_root, _work):
             raise OpError("COLLECTION_STORE_BUSY", "the store snapshot is busy")
@@ -1850,15 +1847,30 @@ def test_a_recovered_observation_routes_for_each_reader(stored, tmp_path, monkey
 
 
 @pytest.mark.parametrize("support", ["natural_key", "indexed_link"])
-def test_a_record_saved_after_the_observation_worker_exits_settles_recovery(stored, monkeypatch, support):
+def test_a_record_saved_after_the_observation_worker_exits_settles_recovery(stored, tmp_path, monkeypatch, support):
+    import uuid
+
+    from granted_writer import grant_writer
     from test_collection_store_writer import CID, manifest_path, manifest_text
 
-    from exomem import due_state, memory_refs, write_advice
+    from exomem import due_state, memory_refs, structured_collections, write_advice
     from exomem.collection_store import capability
     from exomem.collection_store.preview import bound_writer
 
     worker_writes(monkeypatch)
     monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    restricted = None
+    if support == "indexed_link":
+        summary_id = "66666666-6666-4666-8666-666666666666"
+        hidden_keys = [str(uuid.uuid4()) for _ in range(5)]
+        govern(stored, "Records/Unrelated/**")
+        scope = stored / "Knowledge Base/_Governance/scopes/lifecycle.yaml"
+        hidden_refs = [structured_collections.record_ref(summary_id, key) for key in hidden_keys]
+        scope.write_text(scope.read_text() + f"refs: [{', '.join(hidden_refs)}]\n")
+        restricted = grant_writer(
+            stored, tmp_path, monkeypatch, protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+            writable_paths=["Notes/**"], capture_paths=["Knowledge Base/Notes"], config_dir=tmp_path.parent,
+        )("external")
 
     class WorkerExited(BaseException):
         pass
@@ -1887,7 +1899,7 @@ def test_a_record_saved_after_the_observation_worker_exits_settles_recovery(stor
             monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
             collection = manifest_path().replace("Work", "Census")
             manifest = (
-                manifest_text().replace(CID, "66666666-6666-4666-8666-666666666666")
+                manifest_text().replace(CID, summary_id)
                 .replace("title: Work", "title: Census")
                 .replace("strategy: markdown-items\n  source: Items", "strategy: sqlite\n  source: Summary")
                 .replace("    count: {type: integer}", "    observation: {type: link}")
@@ -1895,10 +1907,12 @@ def test_a_record_saved_after_the_observation_worker_exits_settles_recovery(stor
             )
             call(stored, "record_memory", action="create", why="track the census",
                  manifest_path=collection, manifest_text=manifest)
-            for number in range(5):
+            for number, key in enumerate(hidden_keys):
                 call(stored, "record_memory", action="append", collection=collection,
-                     item={"title": f"Earlier record {number}"}, why="prior observations")
-            server.call(lambda: bound_writer(stored).backfill_derived(collection, projection=False, rollup=False))
+                     item={"title": f"Earlier record {number}"}, item_key=key, why="prior observations")
+            projector.store_thread_runner(stored)(lambda writer: writer.backfill_derived(
+                collection, projection=False, rollup=False,
+            ))
             server.call(lambda: due_state.reconcile(stored))
             monkeypatch.setattr(due_state, "_REFLECTION_ROW_LIMIT", 9)
         else:
@@ -1926,9 +1940,17 @@ def test_a_record_saved_after_the_observation_worker_exits_settles_recovery(stor
         due_state._repair_observations(stored)
         complete = {"complete": True, "unreflected": [], "pending": []}
         assert runtime.read_served(stored, lambda: coverage(collection)) == complete
+        if restricted is not None:
+            with request_scope(restricted):
+                inspected = runtime.read_served(stored, lambda: bound_writer(stored).inspect_collection(collection))
+            assert inspected["coverage"]["committed"] == 1
+            assert inspected["coverage"]["state"] == "complete"
+            assert inspected["coverage"]["pending_refs"] == []
         with monkeypatch.context() as cap:
             cap.setattr(due_state, "_REFLECTION_ROW_LIMIT", 1)
-            assert call(stored, "record_memory", action="inspect", collection=collection)["coverage"]["state"] == "unknown"
+            assert runtime.read_served(stored, lambda: coverage(collection)) == {
+                "complete": False, "unreflected": [], "pending": [],
+            }
         server.call(lambda: due_state.reconcile(stored))
         assert runtime.read_served(stored, lambda: coverage(collection)) == complete
 
