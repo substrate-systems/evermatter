@@ -158,17 +158,22 @@ Substrate SHALL sign a manual restore grant only after an authenticated operator
 
 ### Requirement: A restore writes only to its verified destination
 
-Before a restore writes, the cell SHALL verify that the grant matches the mounted source and destination. The platform SHALL keep those mounts stable and stop other writers during the restore. Restore permission SHALL end before the cell resumes. The prior contents SHALL remain available until acceptance.
+A restore SHALL write only to the confirmed destination's current storage binding, checked through the Kubernetes API before write permission. The cell SHALL write only through a verified mount root. Other writers SHALL stop during the restore. Restore permission SHALL end before the cell resumes. The prior contents SHALL remain available until acceptance.
 
 #### Scenario: A restore carries a grant for another source
 
 - **WHEN** the selected restic snapshot or clone source differs from the source bound to the signed grant
 - **THEN** the cell refuses the restore before changing its volume
 
-#### Scenario: An admitted worker mounts a different device
+#### Scenario: An admitted worker mounts storage other than the binding
 
-- **WHEN** the Pod and claim records match the attempt and the actual mount differs from the expected physical storage
+- **WHEN** the worker's mount names a claim, volume or provider volume other than the cell's current storage binding
 - **THEN** the executor withholds write permission and preserves the fence
+
+#### Scenario: A fence names a volume other than the confirmed destination
+
+- **WHEN** the fence's storage binding differs from the destination the operator confirmed
+- **THEN** Substrate signs no restore permission
 
 #### Scenario: An admitted worker restarts after permission was issued
 
