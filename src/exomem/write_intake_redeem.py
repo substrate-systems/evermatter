@@ -48,7 +48,7 @@ class _PendingSettlement:
 
 
 # Only a completed dispatch whose receipt update failed leaves a retry here. Its
-# row still holds its place under the kept limit. The prior reply may have lost release authority.
+# row still holds the input and counts its bytes. The prior reply may have lost release authority.
 _PENDING_SETTLEMENTS: dict[tuple[Path, str, str], _PendingSettlement] = {}
 _PENDING_SETTLEMENTS_LOCK = Lock()
 
