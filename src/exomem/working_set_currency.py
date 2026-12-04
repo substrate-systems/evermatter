@@ -21,7 +21,7 @@ from datetime import date
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
-from . import lifecycle_statuses, relation_registry, semantic_units, vault
+from . import context_refs, date_precision, lifecycle_statuses, relation_registry, semantic_units, vault
 from .kbdir import managed_split
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -43,7 +43,6 @@ _DEADLINE_CUE = re.compile(
     r"(?:\s+on)?[\s:,-]*$",
     re.IGNORECASE,
 )
-_VAULT_REF_PREFIX = "exomem://vault/"
 
 
 class CurrencyUnavailable(RuntimeError):
@@ -78,6 +77,40 @@ def relation_targets(relations: Sequence[Mapping[str, Any]] | None, *,
     return tuple(out)
 
 
+def same_page_supersessions(
+    document: semantic_units.SemanticUnitDocument,
+    path: str,
+    registry: relation_registry.RelationRegistry,
+    stored: Sequence[tuple[str, str]] = (),
+) -> tuple[tuple[semantic_units.SemanticUnit, semantic_units.SemanticUnit], ...]:
+    """Each (successor, target) pair that the page's own `supersedes` relations name.
+
+    `registry` is the page's selected relation registry. A target resolves as
+    recall resolves it (`annotate`): through the document's exact fragment
+    resolver, so `#anchor`, `#^anchor` and `#unit-<fingerprint>` all name a
+    unit. A unit that names itself is no pair.
+    """
+    pairs: dict[tuple[str | None, str | None], tuple[semantic_units.SemanticUnit, semantic_units.SemanticUnit]] = {}
+    for unit in document.units:
+        authored = ({"kind": relation.kind, "target": relation.target} for relation in unit.relations)
+        for target in relation_targets(authored, registry=registry):
+            fragment = _target_fragment(target, path)
+            resolved = document.resolve_fragment(fragment).unit if fragment else None
+            if resolved is not None and resolved is not unit:
+                pairs[(unit.unit_ref, resolved.unit_ref)] = (unit, resolved)
+    if stored:
+        current: dict[str, semantic_units.SemanticUnit] = {}
+        for source_ref, target_ref in stored:
+            for reference in (source_ref, target_ref):
+                if reference not in current:
+                    resolved = document.resolve_unit(reference)
+                    if resolved.status == "found" and resolved.unit is not None:
+                        current[reference] = resolved.unit
+            if source_ref != target_ref and source_ref in current and target_ref in current:
+                pairs.setdefault((source_ref, target_ref), (current[source_ref], current[target_ref]))
+    return tuple(pairs.values())
+
+
 def _page_names(path: str) -> frozenset[str]:
     """Every spelling that names `path` as a link target, casefolded."""
     folded = path.casefold()
@@ -100,7 +133,8 @@ def _target_fragment(
     page, separator, fragment = text.rpartition("#")
     if not separator or not fragment.strip():
         return ""
-    page = unquote(page.strip().removeprefix(_VAULT_REF_PREFIX))
+    encoded = context_refs.parse_ref(page.strip(), context_refs.VAULT)
+    page = unquote(page.strip() if encoded is None else encoded)
     if page and resolve_page is not None:
         if resolve_page(page) != path.removesuffix(".md"):
             return ""
@@ -119,7 +153,8 @@ def annotate(
     Units only; pages, records and pointers pass through untouched. Local
     anchors use selected units; qualified names require current resident evidence.
     """
-    from . import find, freshness
+    from . import find, freshness, unit_edges
+    from .vault_store import mode
 
     status_basis = status_basis or lifecycle_statuses.Basis(None)
     resolver = None
@@ -150,6 +185,9 @@ def annotate(
     for index, item in enumerate(items):
         if item.level == "unit" and item.path:
             by_page.setdefault(item.path, []).append(index)
+    root = status_basis.root
+    stored = (unit_edges.current_supersessions(root, by_page, relation_registry.load_registry(root))
+              if root is not None and by_page and mode.store_mode_for_reads(root) else {})
     superseded: set[int] = set()
     for path, indices in by_page.items():
         # Role copies share an exact identity; they are not ambiguous authored anchors.
@@ -157,6 +195,9 @@ def annotate(
         for index in indices:
             if reference := items[index].ref:
                 unit_indices.setdefault(reference, []).append(index)
+        for source, target in stored.get(path, ()):
+            if source in unit_indices:
+                superseded.update(unit_indices.get(target, ()))
         references = tuple(unit_indices)
         if not references:
             continue
@@ -199,8 +240,7 @@ def state(item: LaneItem, *, today: date | None = None, status_basis: lifecycle_
     if ordering is not None and ordering.historical:
         return True, None
     today = today or date.today()
-    until = item.provenance.get("until")
-    if until and date.fromisoformat(until) < today:
+    if date_precision.is_history(item.provenance.get("until"), item.provenance.get("until_precision"), today):
         return True, None
     check_by = item.provenance.get("check_by")
     return False, check_by if check_by and date.fromisoformat(check_by) < today else None

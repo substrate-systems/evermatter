@@ -15,6 +15,8 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from contextvars import copy_context
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from hard_kill import KILLED, kill_self
@@ -28,7 +30,14 @@ from test_vault_store_migration import (  # noqa: F401
     vault,
 )
 
-from exomem import reserved_paths, state_migration
+from exomem import (
+    commands,
+    epistemic_graph,
+    reserved_paths,
+    semantic_contract,
+    state_migration,
+    working_set,
+)
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection
@@ -70,6 +79,227 @@ def stored_body(root, rel):
     return rows(root, "SELECT body FROM store_pages WHERE path = ?", rel)[0][0]
 
 
+@pytest.mark.parametrize("store_rows", ["old_schema", "pending_derivation"])
+def test_replaying_a_full_index_receipt_keeps_store_recall_admitted(stored, writer, monkeypatch, store_rows):
+    from exomem import deferred_index, freshness, index_sync, lexstore, readiness
+    from exomem.vault_store import derivation
+
+    if store_rows == "old_schema":
+        with writer.handle.transaction() as tx:
+            tx.execute(
+                "UPDATE meta SET value = ? WHERE key = 'schema_version'",
+                (str(lexstore.SCHEMA_VERSION - 1),),
+            )
+    else:
+        original = stored_body(stored, ALPHA)
+        edited = original.replace(b"lighthouse keeper", b"lighthouse warden")
+        assert edited != original
+        with monkeypatch.context() as patch:
+            patch.setattr(derivation, "SLICE_SECONDS", 0)
+            write.commit(writer, put(ALPHA, edited))
+        assert rows(stored, "SELECT path FROM store_derivation_queue WHERE path = ?", ALPHA) == [(ALPHA,)]
+
+    file_catalogue = lexstore.lexical_path(stored)
+    with closing(sqlite3.connect(file_catalogue)) as old, old:
+        old.execute(
+            "UPDATE meta SET value = ? WHERE key = 'schema_version'",
+            (str(lexstore.SCHEMA_VERSION - 1),),
+        )
+    assert lexstore.store_rows_serve(stored)
+    assert deferred_index.add_full(stored, [ALPHA]) == 1
+
+    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(stored))
+    freshness.reset_custody_telemetry()
+    readiness.reset()
+    try:
+        readiness.mark_ready("retrieval_catalog")
+        index_sync.drain_deferred_work(stored)
+        assert readiness.is_ready("retrieval_catalog")
+    finally:
+        readiness.reset()
+
+    assert lexstore.repair_progress(stored) is None
+    assert deferred_index.snapshot_full(stored, paths={ALPHA}) == []
+    assert not any(report.mismatches for report in freshness.custody_reports_for(ALPHA))
+    assert lexstore.search_bm25(stored, "lighthouse", 3, scope="kb")
+
+
+@pytest.mark.parametrize("backend", ["auto", "python"])
+def test_replaying_a_suppressed_record_keeps_the_file_catalogue_idle(stored, monkeypatch, backend):
+    from test_records_recall_index_sync import _records_manifest
+
+    from exomem import deferred_index, index_sync, lexstore, readiness, recall_policy, warmup
+
+    raw = stored / "Knowledge Base" / "Records" / "Example" / "items" / "entry.md"
+    raw.parent.mkdir(parents=True)
+    (raw.parent.parent / "_collection.md").write_text(_records_manifest(), encoding="utf-8")
+    raw.write_text("Structured input\n", encoding="utf-8")
+    rel = raw.relative_to(stored).as_posix()
+    suppressed = recall_policy.partition_markdown_paths(stored, [raw]).suppressed_paths
+    assert [item.rel_path for item in suppressed] == [rel]
+    file_catalogue = lexstore.lexical_path(stored)
+    with closing(sqlite3.connect(file_catalogue)) as old, old:
+        old.execute(
+            "INSERT INTO pages(path, mtime_ns, updated, in_kb, in_vault, is_nav) "
+            "VALUES (?, 1, '2026-01-01', 1, 1, 0)",
+            (rel,),
+        )
+        old.execute("DROP TABLE semantic_units")
+    assert deferred_index.add_full(stored, [rel]) == 1
+
+    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(stored))
+    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", backend)
+    readiness.reset()
+    try:
+        readiness.manage_runtime()
+        readiness.begin_warm()
+        assert warmup.warm_retrieval_catalog(stored)
+        index_sync.drain_deferred_work(stored)
+        assert readiness.is_ready("retrieval_catalog")
+        assert lexstore.repair_progress(stored) is None
+        assert not deferred_index.snapshot_full(stored, paths={rel})
+
+        # An explicit cleanup must report that the same file catalogue could not be purged.
+        assert not index_sync.purge_semantic_only(stored, [rel])
+        assert lexstore.repair_progress(stored) is None
+        with closing(sqlite3.connect(file_catalogue)) as old:
+            assert old.execute("SELECT 1 FROM pages WHERE path = ?", (rel,)).fetchone() == (1,)
+    finally:
+        lexstore.await_repairs_idle(stored, timeout=5)
+        readiness.reset()
+
+
+def test_lexical_write_reports_incomplete_when_it_cannot_read_the_store_mode(
+    vault, monkeypatch,  # noqa: F811
+):
+    from exomem import find_corpus, lexstore
+
+    def unavailable(_vault):
+        raise OSError("temporary mode read failure")
+
+    monkeypatch.setattr(find_corpus, "store_serves", unavailable)
+
+    assert lexstore.upsert_after_write(vault, [vault / ALPHA]) is False
+
+
+def test_store_drain_derives_a_labelled_mention_from_canonical_entity_metadata(stored, writer):
+    untyped = "Knowledge Base/Entities/Libraries/Unclassified.md"
+    write.commit(writer, put(untyped, b"# Unclassified\n\nA page without frontmatter.\n"))
+    assert rows(stored, "SELECT frontmatter_json FROM store_pages WHERE path = ?", untyped) == [(None,)]
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    write.commit(writer, put(entity, (
+        b"---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n"
+        b"aliases: [Flint Catalogue]\n---\n"
+    )))
+    note = "Knowledge Base/Notes/Registry use.md"
+    source = b"---\ntitle: Registry use\ntype: insight\n---\n\nFlint Catalogue logged the change.\n"
+    write.commit(writer, put(note, source))
+
+    assert rows(stored, "SELECT relation_type, dst_key FROM graph_edges WHERE source_path = ? AND origin = ?",
+                note, "name_mention") == [("mentions", f"file:{entity}")]
+    assert stored_body(stored, note) == source
+    mentions = commands.op_list_inbound_links(stored, target=entity)["derived_mentions"]
+    assert [(row["path"], row["origin"]) for row in mentions["mentions"]] == [(note, "name_mention")]
+
+
+def test_store_drain_relinks_earlier_prose_as_entity_names_change(stored, writer, tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    original = "Knowledge Base/Entities/Libraries/Amber Registry.md"
+    other = "Knowledge Base/Entities/Libraries/Quartz Archive.md"
+    notes = (
+        ("Knowledge Base/Notes/Amber use.md", b"Amber Registry replied."),
+        ("Knowledge Base/Notes/Service use.md", "™ Services replied.".encode()),
+    )
+    raw_notes = [(rel, b"---\ntype: insight\n---\n\n" + sentence + b"\n") for rel, sentence in notes]
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test", puts=tuple(
+            write.PagePut(rel, raw) for rel, raw in raw_notes
+        ),
+    ))
+    semantic_contract.warm_corpus_context(stored)
+    published = semantic_contract.borrow_published_corpus(stored)
+    assert published is not None and published.store_revision is not None
+    files = tmp_path / "file-mode"
+    for rel, raw in raw_notes:
+        target = files / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(raw)
+
+    def entity(title, aliases, status="active"):
+        return (f"---\ntitle: {title}\ntype: entity\nentity_type: library\n"
+                f"status: {status}\naliases: [{aliases}]\n---\n").encode()
+
+    def mentions():
+        return rows(stored, "SELECT source_path, dst_page_key FROM graph_edges WHERE origin = ? "
+                            "ORDER BY source_path", "name_mention")
+
+    def put_and_compare(path, raw, expected):
+        write.commit(writer, put(path, raw))
+        resident = semantic_contract.borrow_published_corpus(stored)
+        assert resident is not None
+        assert resident.store_revision == rows(stored, "SELECT revision FROM store_mode WHERE id = 1")[0][0]
+        target = files / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(raw)
+        graph = epistemic_graph.EpistemicGraphIndex(files)
+        graph.rebuild_all()
+        file_mentions = sorted(
+            (edge["source_path"], edge["dst_key"]) for edge in graph.edges()
+            if edge["origin"] == "name_mention"
+        )
+        assert mentions() == file_mentions == expected
+
+    assert mentions() == []
+    put_and_compare(original, entity("Amber Registry", "TM Services"), [(rel, f"file:{original}") for rel, _ in notes])
+    put_and_compare(other, entity("Quartz Archive", "TM Services"), [(notes[0][0], f"file:{original}")])
+    put_and_compare(original, entity("Brass Registry", ""), [(notes[1][0], f"file:{other}")])
+    put_and_compare(other, entity("Quartz Archive", "TM Services", status="retired"), [])
+
+
+def test_a_store_an_older_build_set_up_serves_an_entitys_mentions_before_its_owner_pass(stored, writer):
+    """A store that an older build set up has no name-mention index until its owner pass creates it.
+    A connections read that named that index failed on every such store."""
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    note = "Knowledge Base/Notes/Registry use.md"
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(
+        write.PagePut(entity, b"---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n"),
+        write.PagePut(note, b"---\ntitle: Registry use\ntype: insight\n---\n\nFlint Registry logged the change.\n"),
+    )))
+    with writer.handle.transaction() as tx:
+        tx.execute("DROP INDEX idx_graph_name_mentions")
+    by_path = {path: SimpleNamespace(status="active", ref=path, title=path) for path in (entity, note)}
+
+    served = working_set.read_connections(stored, [entity], by_path=by_path, visible=None, per_seed=1)
+
+    assert {seed: [(item.target_path, item.origin) for item in listed] for seed, (listed, _omitted) in served.items()} == {
+        entity: [(note, "name_mention")],
+    }
+
+
+@pytest.mark.parametrize("related, linked", [
+    ("[[Flint Registry]]", "[[Flint Registry.md]]"),
+    ("[[Knowledge Base/Notes/target]]", "[[Knowledge Base/Notes/target.md]]"),
+])
+def test_store_drain_derives_a_page_whose_body_link_repeats_a_frontmatter_target(stored, writer, related, linked):
+    pages = [
+        (f"Knowledge Base/Entities/Libraries/{title}.md",
+         f"---\ntitle: {title}\ntype: entity\nentity_type: library\nstatus: active\n---\n".encode())
+        for title in ("Flint Registry", "Nacre Station")
+    ]
+    pages.append(("Knowledge Base/Notes/target.md", b"---\ntype: insight\n---\n\nA target note.\n"))
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test", puts=tuple(write.PagePut(rel, raw) for rel, raw in pages),
+    ))
+    note = "Knowledge Base/Notes/Repeated link.md"
+    write.commit(writer, put(note, (
+        f"---\ntype: insight\nrelated: ['{related}']\n---\n\nSee {linked}. Nacre Station opened.\n"
+    ).encode()))
+
+    assert rows(stored, "SELECT path, failed_code FROM store_derivation_queue") == []
+    assert rows(stored, "SELECT dst_key FROM graph_edges WHERE source_path = ? AND origin = ?",
+                note, "name_mention") == [("file:Knowledge Base/Entities/Libraries/Nacre Station.md",)]
+
+
 @pytest.mark.parametrize("committed", [False, True])
 def test_inherited_worker_snapshot_cannot_mix_revisions(stored, writer, committed):
     """A worker may join only the request's revision; a raced worker tells the caller to retry."""
@@ -92,7 +322,8 @@ def test_inherited_worker_snapshot_cannot_mix_revisions(stored, writer, committe
             else:
                 assert future.result() == pinned
     if committed:
-        assert body() == (pinned[0] + 1, EDITED)
+        # The commit's revision, and one more for the derivation of its rows.
+        assert body() == (pinned[0] + 2, EDITED)
 
 
 def test_fresh_mutation_read_preserves_the_pinned_request_and_inherited_worker(stored, writer):
@@ -106,9 +337,11 @@ def test_fresh_mutation_read_preserves_the_pinned_request_and_inherited_worker(s
             with read.snapshot(stored, join_request=False) as view:
                 return view.revision, view.page(ALPHA).body
 
+        # The commit's revision, and one more for the derivation of its rows.
+        latest = earlier[0] + 2
         with ThreadPoolExecutor(max_workers=1) as pool:
-            assert pool.submit(copy_context().run, current).result(timeout=10) == (earlier[0] + 1, EDITED)
-        assert current() == (earlier[0] + 1, EDITED)
+            assert pool.submit(copy_context().run, current).result(timeout=10) == (latest, EDITED)
+        assert current() == (latest, EDITED)
         with read.snapshot(stored) as unchanged:
             assert (unchanged.revision, unchanged.page(ALPHA).body) == earlier
 
@@ -265,10 +498,11 @@ def test_a_page_committed_but_not_yet_projected_is_listed_among_its_folders_chil
     assert listed["Gamma.md"] is False
 
 
-def test_a_folders_children_are_its_direct_pages_and_folders_each_listed_once(stored, writer):
+def test_a_folders_children_are_its_direct_pages_and_folders_each_listed_once(stored, writer, monkeypatch):
     """A listing that shows a deep page as a child, repeats a folder once per page below it, or
     skips the sibling that sorts right after the folder."""
-    pages = ("Deep/One.md", "Deep/Two.md", "Deep0.md", "Deep.md")
+    monkeypatch.setattr(read, "KEYS_PER_QUERY", 2)
+    pages = ("Deep/One.md", "Deep/Two.md", "Deep/Three.md", "Deep0.md", "Deep.md")
     write.commit(
         writer,
         write.StoreChange(
@@ -284,6 +518,31 @@ def test_a_folders_children_are_its_direct_pages_and_folders_each_listed_once(st
         ("Deep", True),
         ("Deep0.md", False),
     ]
+
+
+def test_a_folder_existence_check_does_not_read_its_descendants(tmp_path, monkeypatch):
+    """Checking whether a folder exists must stop at its first stored path."""
+    root = tmp_path / "vault"
+    monkeypatch.setattr(read.mode, "store_mode_for_reads", lambda _root: True)
+    with closing(sqlite3.connect(tmp_path / "pages.sqlite")) as db:
+        db.execute("CREATE TABLE store_pages (path TEXT PRIMARY KEY)")
+        db.executemany(
+            "INSERT INTO store_pages VALUES (?)",
+            ((f"Folder/Child/Page-{page:05d}.md",) for page in range(20_000)),
+        )
+        snapshot = read.StoreSnapshot(1, db)
+        steps = 0
+
+        def count_step():
+            nonlocal steps
+            steps += 1
+            return 0
+
+        db.set_progress_handler(count_step, 1)
+        with read.pinned(root, snapshot):
+            assert read.holds_folder(root, "Folder")
+            assert not read.holds_folder(root, "Missing")
+        assert steps < 250
 
 
 def test_a_projection_that_lags_the_store_is_not_what_the_byte_readers_return(stored, writer):
@@ -309,6 +568,23 @@ def test_the_text_reader_bounds_a_stored_page_by_its_stored_size_not_its_files(s
     assert not (stored / NEW).exists()
     assert vault_module.read_guarded_text(stored, stored / ALPHA)[0] == grown.decode()
     assert vault_module.read_guarded_text(stored, stored / NEW)[0] == EDITED.decode()
+
+
+def test_a_bounded_store_read_refuses_an_oversize_page_before_selecting_its_body(stored, writer):
+    write.commit(writer, put(ALPHA, EDITED * 50))
+
+    def refuse_body(action, table, column, _database, _source):
+        if action == sqlite3.SQLITE_READ and (table, column) == ("store_pages", "body"):
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    with read.request_snapshot(stored), read.snapshot(stored) as view:
+        view.connection.set_authorizer(refuse_body)
+        try:
+            with pytest.raises(vault_module.PathGuardError, match="over the .* read limit"):
+                vault_module.read_bounded_guarded_bytes(stored, ALPHA, limit=len(EDITED))
+        finally:
+            view.connection.set_authorizer(None)
 
 
 def test_a_dotdot_spelling_reads_the_stored_page_and_a_symlink_never_names_a_page_by_its_target(
@@ -398,7 +674,7 @@ def test_a_commit_stamps_its_rows_with_one_new_revision_and_leaves_the_transacti
             puts=(write.PagePut(ALPHA, EDITED), write.PagePut(NEW, b"# Gamma\n")),
         ),
     )
-    assert result.revision == before + 1 == read.current_revision(stored)
+    assert result.revision == before + 1
     assert set(result.written) == {ALPHA, NEW}
     assert rows(stored, "SELECT max(commit_seq) FROM txns") == chain
     # The migration's own audit row is seq 1; the commit's rows follow it.
@@ -429,7 +705,7 @@ def test_two_commits_to_one_page_leave_one_intent_with_the_oldest_age_and_the_la
     second = write.commit(writer, put(ALPHA, EDITED + b"More.\n"))
     queue = rows(stored, "SELECT path, revision, operation, queued_at FROM store_projection_queue")
     assert queue == [(ALPHA, second.revision, "write", "2030-01-01T00:00:01Z")]
-    assert second.revision == first.revision + 1
+    assert second.revision > first.revision
 
 
 def test_a_commit_whose_expectation_fails_changes_nothing(stored, writer):

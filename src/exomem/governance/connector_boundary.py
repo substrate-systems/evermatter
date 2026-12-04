@@ -127,13 +127,23 @@ def _manifest_location(root: Path) -> Path:
     return found
 
 
-def _input_signature(root: Path, configured: str) -> tuple:
-    """Every input `_read_snapshot` decides from, without reading any of them."""
+def _configuration_signature(root: Path, configured: str) -> tuple:
+    """The independent host inputs to the connector ceiling."""
     config = _file_signature(Path(configured)) if configured else None
     requirement = _file_signature(Path(root) / requirement_relative_path(), follow=False)
     manifest = _file_signature(_manifest_location(root))
+    return configured, config, requirement, manifest
+
+
+def release_stamp(root: Path) -> tuple:
+    return _configuration_signature(root, os.environ.get(CONFIG_ENV, "").strip())
+
+
+def _input_signature(root: Path, configured: str) -> tuple:
+    """Every input `_read_snapshot` decides from, without reading any of them."""
+    configuration = _configuration_signature(root, configured)
     fingerprint = policy.load(root).fingerprint if configured else None
-    return (configured, config, requirement, manifest, fingerprint)
+    return (*configuration, fingerprint)
 
 
 def snapshot(root: Path, compiled: policy.Policy | None = None, *, maintenance: bool = False) -> Snapshot | None:
@@ -261,10 +271,19 @@ def _read_snapshot(
         raise BoundaryUnavailable() from error
 
 
-def cache_identity(root: Path, who: RequestPrincipal, compiled: policy.Policy | None = None) -> tuple:
-    current = snapshot(root, compiled)
+def _principal_identity(who: RequestPrincipal, current: Snapshot | None) -> tuple:
     return (who.client_binding, who.origin_session, who.administrative_ingress,
             current.revision if current is not None else None)
+
+
+def cache_identity(root: Path, who: RequestPrincipal, compiled: policy.Policy | None = None) -> tuple:
+    return _principal_identity(who, snapshot(root, compiled))
+
+
+def release_view(root: Path, who: RequestPrincipal) -> tuple[tuple, bool]:
+    """Read the connector revision and access decision from one host snapshot."""
+    current = snapshot(root)
+    return _principal_identity(who, current), current is None or not current.denied_scopes(who)
 
 
 def ceiling_identity(root: Path, who: RequestPrincipal) -> tuple[str, ...] | None:
@@ -370,12 +389,18 @@ def capture_membership(root: Path, path: str, compiled: policy.Policy) -> frozen
 _ADMISSION_REFUSALS = (*UNDECIDED, reserved_paths.ReservedPathLeafError)
 
 
-def permits(root: Path, path: str, who: RequestPrincipal, *, content: bytes | None = None, artifact_copy: reserved_paths.GenericFileCopy | None = None) -> bool:
+def permits(root: Path, path: str, who: RequestPrincipal, *, content: bytes | None = None,
+            artifact_copy: reserved_paths.GenericFileCopy | None = None, resolve_bytes: bool = True) -> bool:
     """Admit a named file through the shared membership kernel before disclosure."""
     try:
         root = Path(root)
         current = snapshot(root)
         denied = current.denied_scopes(who) if current is not None else frozenset()
+        if denied and not resolve_bytes and content is None:
+            if root / path == activation_manifest.manifest_path(root):
+                return False
+            scopes = membership.evaluate_path_only(root, path, policy.load(root), resolve_bytes=False)
+            return permits_scopes(denied, scopes.require_classified())
         return _permits_denied(root, path, denied, who, content=content, artifact_copy=artifact_copy)
     except _ADMISSION_REFUSALS:
         return False
@@ -413,12 +438,53 @@ def permits_filter(root: Path, who: RequestPrincipal) -> Callable[[str], bool]:
     return admit
 
 
-def _permits_denied(root: Path, path: str, denied: frozenset[str], who: RequestPrincipal,
-                    *, content: bytes | None = None, artifact_copy: reserved_paths.GenericFileCopy | None = None) -> bool:
+def _ceiling_gate(root: Path, path: str, denied: frozenset[str]) -> bool | None:
+    """The ceiling's fast answers: an empty ceiling admits, the activation manifest refuses."""
     if not denied:
         return True
     if root / path == activation_manifest.manifest_path(root):
         return False
+    return None
+
+
+def permits_scope_sets(root: Path, path: str, who: RequestPrincipal,
+                       scope_sets: tuple[frozenset[str], ...]) -> bool:
+    """`permits` for a caller that already holds the subject scope sets: no bytes, no parse."""
+    return _scope_sets_filter(root, who)(path, scope_sets)
+
+
+def scopes_filter(root: Path, who: RequestPrincipal) -> Callable[[str, frozenset[str]], bool]:
+    """`permits_scope_sets` for each page of one batch with its one scope set, reading the ceiling once.
+
+    An unreadable ceiling refuses every page, as `permits` does.
+    """
+    admit_sets = _scope_sets_filter(root, who)
+    return lambda path, scopes: admit_sets(path, (scopes,))
+
+
+def _scope_sets_filter(root: Path, who: RequestPrincipal) -> Callable[[str, tuple[frozenset[str], ...]], bool]:
+    """The one rule behind `permits_scope_sets` and `scopes_filter`; it reads the ceiling once."""
+    root = Path(root)
+    try:
+        current = snapshot(root)
+        denied = current.denied_scopes(who) if current is not None else frozenset()
+    except _ADMISSION_REFUSALS:
+        return lambda _path, _scope_sets: False
+
+    def admit(path: str, scope_sets: tuple[frozenset[str], ...]) -> bool:
+        gated = _ceiling_gate(root, path, denied)
+        if gated is not None:
+            return gated
+        return bool(scope_sets) and all(permits_scopes(denied, scopes) for scopes in scope_sets)
+
+    return admit
+
+
+def _permits_denied(root: Path, path: str, denied: frozenset[str], who: RequestPrincipal,
+                    *, content: bytes | None = None, artifact_copy: reserved_paths.GenericFileCopy | None = None) -> bool:
+    gated = _ceiling_gate(root, path, denied)
+    if gated is not None:
+        return gated
     compiled = policy.load(root)
     return _permits_membership(root, path, denied, compiled, content=content, who=who, artifact_copy=artifact_copy)
 
@@ -436,7 +502,12 @@ def _membership_sets(root: Path, path: str, compiled: policy.Policy,
             operation = writer._operation
             if who != operation.who:
                 raise BoundaryUnavailable()
-            targets = operation.projection_subjects(path)
+            try:
+                targets = operation.projection_subjects(path)
+            except collections.CollectionError:
+                # The store refuses an owned path that it cannot release to this caller, such as a
+                # summary withheld from it. No subject is admitted, as `projection_decision` holds.
+                return ()
             if targets is not None:
                 return tuple(membership.evaluate_metadata(target.basis.subject, compiled) for target in targets)
     if path.lower().endswith(".md") and artifact_copy is None:

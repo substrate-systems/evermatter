@@ -672,3 +672,291 @@ A batch SHALL be authorised over the complete collection item set and every path
 #### Scenario: A generic client bulk-loads from describe alone
 - **WHEN** a client authors a batch only from the `describe` example against a fresh sample collection
 - **THEN** the batch is accepted without a guessed field, code or limit
+
+### Requirement: Required values and natural keys are non-null
+A `required` field SHALL be present and non-null. A `null` natural-key component SHALL NOT complete the natural key.
+
+On append, update, bulk upsert and import, a written value that is `null` in a required field, including a required child of a nested object, SHALL be rejected `SCHEMA_REQUIRED_FIELD`, naming the field path. An update checks the values it writes. A row whose optional natural-key component is `null` SHALL take the generated identity that an incomplete natural key already receives. No stored natural key SHALL be written with a `null` component.
+
+The rule SHALL apply to written values only. A row stored before it with a `null` required value or key part SHALL stay readable, and a revise or rebaseline SHALL NOT be refused for it, unless the revise newly makes that field required. An update that completes a stored row's incomplete natural key SHALL be refused when another row already holds that key.
+
+#### Scenario: A null required key part is rejected
+- **WHEN** an import with `on_invalid: skip` maps 4,061 rows with integer positions and 734 rows whose required `position` is `null`, into a collection whose natural key includes `position`
+- **THEN** 4,061 rows are imported, 734 are rejected `SCHEMA_REQUIRED_FIELD` naming `position` and their source coordinates, and no row is counted as a duplicate
+
+#### Scenario: The default policy stops at the first invalid row
+- **WHEN** the same import runs with the default `on_invalid: stop`
+- **THEN** the job fails `SCHEMA_REQUIRED_FIELD` at the first `null` position, keeps the batches committed before it, and stores no `null` key part
+
+#### Scenario: A null optional key part does not collapse rows
+- **WHEN** a bulk upsert submits two rows that differ in other fields and both carry `null` in an optional natural-key field
+- **THEN** both are `inserted` with `identity: "generated"`, and neither is `updated`, `unchanged` or reported as a duplicate
+
+#### Scenario: A stored null does not block other writes
+- **WHEN** a collection holds a row stored earlier with `null` in a required field, and the owner revises the collection's title
+- **THEN** the revision commits, and a query still returns that row
+
+### Requirement: Import preview counts the source within its hold budget
+An import `preview` SHALL apply the job's own mapping, validation and identity derivation to the rows of the source, write nothing, and report:
+
+- `rows_total`;
+- `would_insert`;
+- `would_reject` by code, with the first 20 source coordinates of each code;
+- `would_collapse`, the rows whose identity another row of the same source also produces, with up to 20 sample keys;
+- `coverage`.
+
+Preview runs on the collection store thread, so it SHALL stop reading when its elapsed time reaches the documented preview budget, checked between rows. Coverage SHALL be `full` when every row was read. A read that the budget or a malformed row stopped SHALL report `coverage: partial` with the rows read, the budget and its counts so far as `partial_counts`, and SHALL NOT present those counts as the source's. A preview without a valid mapping SHALL report `coverage: sampled`.
+
+#### Scenario: A malformed tail is found before the job starts
+- **WHEN** preview reads a 1.6 MB source, which holds its 734 invalid rows after 4,061 valid ones, within its budget
+- **THEN** preview reports `coverage: full`, `rows_total: 4795`, `would_insert: 4061` and `would_reject` `SCHEMA_REQUIRED_FIELD: 734` with the first coordinates
+
+#### Scenario: A source too large for the budget
+- **WHEN** preview reaches its budget before the end of the source
+- **THEN** it reports `coverage: partial` with the rows read and the budget, `rows_total` and every `would_*` count are `null`, and its counts so far appear only as `partial_counts`
+
+#### Scenario: Preview and import agree
+- **WHEN** a job runs over a source that preview read in full
+- **THEN** the job's inserted, rejected and collapsed counts equal the preview's
+
+### Requirement: Import counts distinguish collapse from restatement
+Import status and receipts SHALL report `collapsed_in_source` for rows whose identity an earlier row of the same job produced, and `restated_existing` for rows that restated a row already stored. `duplicates` SHALL equal their sum.
+
+A batch that commits rows SHALL write its counts in its receipt. A batch that commits no row writes no receipt, so status SHALL report its counts in `uncommitted`. For a job on a store collection, each total SHALL equal the sum of the same field over the job's batch receipts plus `uncommitted`. `uncommitted` SHALL be `null` on a derived collection and for a job that an earlier release recorded.
+
+#### Scenario: Totals equal receipts plus the batches that committed nothing
+- **WHEN** a job on a store collection finishes after batches that commit rows and a last batch that holds only rejected rows
+- **THEN** its inserted, updated, unchanged, rejected, collapsed and restated totals each equal the sum of the same field over its batch receipts plus `uncommitted`, and `uncommitted` holds the last batch's rejections
+
+### Requirement: A row id resolves one row
+`edit_record` and every action that takes a row id SHALL resolve the id to one row without rendering or returning the other rows of the collection.
+
+- On a store collection of up to 100,000 rows, for a caller who reads every field, the id SHALL resolve with one key-and-version read, filtered by the caller's read decision on each matching row. This includes a caller to whom some rows are withheld. The guards SHALL be the row's item version and the collection snapshot that the caller's query returns.
+- A derived collection, a collection above 100,000 rows, a caller limited to some fields, and a collection the store does not serve SHALL resolve the id through the collection's query, in pages that each fit the response cap.
+
+A row withheld from the caller SHALL be reported exactly as an absent row. A stale id SHALL be refused with the row's current id. The mutation receipt SHALL describe only the edited row.
+
+#### Scenario: Editing one row of a 755-row collection
+- **WHEN** a caller edits one field of a row in a 755-row store collection by the id a query returned
+- **THEN** the edit commits, the receipt names that row only, and no response-size refusal occurs
+
+#### Scenario: A withheld row is not revealed by its id
+- **WHEN** a caller who cannot read a row submits that row's id
+- **THEN** the refusal is identical to the refusal for an id that names no row
+
+### Requirement: Filtered and sorted Records queries are bounded by the page
+`query_records` with filters, a sort or an aggregate on a store collection SHALL decide them in the store service, within the `records` query profile, over released rows only. It SHALL read only the values that its filters, sort, date bounds and aggregate decide on, and SHALL rebuild only the rows it returns and, when the request names no columns, the leading rows that name the default columns. Its rows, order, totals, continuation and aggregates SHALL equal the legacy evaluation of the same request. Where a selected answer could differ from the whole read, the query SHALL keep the whole read under the same deadline.
+
+#### Scenario: A filter on a small collection does not time out
+- **WHEN** a caller filters a 154-row store collection by `startswith` on a string field while background passes run
+- **THEN** the matching rows return within the interactive profile, with no `QUERY_TIMEOUT`
+
+#### Scenario: A filter on a 5,000-row collection
+- **WHEN** a caller filters a 5,000-row store collection with a limit of 10
+- **THEN** the page returns at p95 within 300 ms, and its rows equal the legacy evaluation of the same request
+
+### Requirement: Import work holds the write boundary briefly and status stays available
+An import batch of new rows SHALL take a number of store `execute` calls bounded by the tables it writes, not by its rows. Its fetched rows SHALL be a fixed number plus at most one per row written. A batch that updates or restates existing rows is outside this bound. An import batch on a store collection SHALL close at its row and byte limits, or once reading its rows has taken the documented read budget, measured before the batch takes the vault mutation boundary. Between batches it SHALL end its hold for a waiting interactive writer.
+
+Import `status` SHALL answer from a read snapshot without waiting for the collection store thread. It SHALL report:
+
+- `phase` and the current batch;
+- per-phase timings;
+- the boundary wait and hold of the last and the longest batch;
+- rows per second;
+- an ETA once two batches give a rate;
+- whether the job can be resumed and cancelled.
+
+#### Scenario: A batch of new rows
+- **WHEN** an import commits a batch of 500 new rows into a summary collection that declares no references
+- **THEN** the batch takes fewer `execute` calls than it has rows, and its fetched rows are at most the rows written plus a fixed number, as the benchmark records in `executes` and `rows_fetched`
+
+#### Scenario: An unrelated write during an import
+- **WHEN** a 4,795-row import runs while background passes that yield to foreground requests keep the process busy, and the agent saves an unrelated note
+- **THEN** the note commits without `MUTATION_BUSY`, and no import batch holds the boundary longer than the load target's bound for a single hold, except the first batch after the process starts
+
+#### Scenario: Status during a batch
+- **WHEN** a caller asks for status while a batch is running
+- **THEN** status answers within 250 ms with the job's phase, counts and timings, and is never refused `COLLECTION_STORE_BUSY`
+
+### Requirement: Records records its load target
+The Records bounds SHALL hold for a store collection of up to 100,000 rows on one personal service under the shipped query profiles:
+
+| Operation | Bound |
+|---|---|
+| Edit by id | p95 ≤ 300 ms |
+| Filtered query with a limit of 100 or less | p95 ≤ 300 ms at 5,000 rows; ≤ 1 s at 100,000 rows |
+| A 5,000-row import | ≤ 30 s end to end |
+| Any single boundary hold by import work | p99 ≤ 0.5 s |
+| Import status | p95 ≤ 250 ms while an import runs |
+
+Derived collections keep their own bounds.
+
+#### Scenario: The bounds are measured, not assumed
+- **WHEN** a release changes the Records write, query or import path
+- **THEN** the Records benchmark runs on a generated fixture of the documented shape, and its recorded results show each bound before and after the change
+
+### Requirement: A committed record can be retracted with history
+`record_memory(action="retract")` SHALL take a store-backed Records collection, a row id or item key, the current item and container guards, and a `why`. It SHALL take the row out of the collection's current state under the same write authority as an update, and SHALL keep every version and audit effect of the row. It SHALL write a `retract` audit effect that row history reports with its reason.
+
+After retraction, queries, counts, inspect and row-id binding SHALL treat the row as absent. Retracting an absent or already retracted row SHALL be refused identically, `RECORD_NOT_FOUND`. A caller who cannot read the whole collection SHALL receive the same refusal as for an update. A stale guard SHALL be refused and SHALL write nothing.
+
+A later write with the same natural key SHALL bring the row back into current state as its next version.
+
+#### Scenario: Retracting a wrongly admitted row
+- **WHEN** an owner retracts a row whose natural key holds a `null` component, with the current guards and a reason
+- **THEN** the collection's current count falls by one, the row no longer appears in queries, its id is refused like an absent id, and its history shows its versions and the retraction with the reason
+
+#### Scenario: Re-admitting a retracted row
+- **WHEN** a later append or import writes a row with the natural key of a retracted row
+- **THEN** the row is current again as its next version, and its history shows the retraction and the re-admission
+
+#### Scenario: An absent row and a retracted row are indistinguishable
+- **WHEN** an owner retracts an item key that names no row, and separately retracts an item key that was already retracted
+- **THEN** both refusals are identical
+
+### Requirement: Retraction is limited to collections whose current state is the store
+Retraction SHALL be refused `RETRACT_UNAVAILABLE` on a file-canonical collection and on a collection that renders one view per row, after the collection resolves under the caller's authority. Derived collections SHALL keep their existing refusal.
+
+#### Scenario: A file-canonical collection
+- **WHEN** an owner asks to retract a row of a file-canonical Records collection
+- **THEN** the request is refused `RETRACT_UNAVAILABLE` and nothing is written
+
+### Requirement: Retraction keeps derived state and history consistent
+When a row is retracted or re-admitted, the collection's typed rows, query projections, rollups, reference index, import row counts and history verification SHALL agree with its current rows. A cold reopen of the store SHALL verify the full history chain, including `retract` effects.
+
+#### Scenario: A typed collection with an index, a rollup and an inverse reference
+- **WHEN** an owner retracts a row of a typed collection that has a declared index, a rollup and a row that references it, and later re-admits it
+- **THEN** after the retraction the typed query, the rollup and the reference resolve without the row, and after the re-admission they include it again
+
+#### Scenario: History verifies after a retraction
+- **WHEN** the store is reopened cold after a retraction
+- **THEN** history verification succeeds from the first transaction, and a later write commits
+
+### Requirement: Create assigns a new collection's id when the manifest names none
+The Records command's `create` and `validate` of a new collection SHALL accept a manifest with no `exomem_id` line. `create` SHALL assign an id and return it as `collection_id`; `validate` SHALL warn `COLLECTION_ID_ASSIGNED_AT_CREATE`. A present `exomem_id` that is not a UUID SHALL still be refused with `INVALID_COLLECTION_ID`. `describe` SHALL mark `exomem_id` optional for a new collection and show no fixed id in its examples.
+
+#### Scenario: A client with no UUID source creates a collection
+- **WHEN** a client creates a collection from a manifest that has no `exomem_id` line
+- **THEN** the create commits, the written manifest carries a new id, and the receipt's `collection_id` names it
+
+#### Scenario: A malformed id is refused, not replaced
+- **WHEN** a client creates a collection from a manifest whose `exomem_id` is not a UUID
+- **THEN** the create is refused with `INVALID_COLLECTION_ID` and nothing is written
+
+#### Scenario: A revision with the text the collection was created from
+- **WHEN** a client validates or revises an existing collection with a manifest that has no `exomem_id` line
+- **THEN** the manifest takes that collection's own id, and a manifest that names another id is still refused
+
+### Requirement: The default query_records reply carries one copy of its rows
+
+A `query_records` reply SHALL include governed rows and metadata and omit `rendered` unless the caller requests a supported `options.output_format`. Typed and derived replies, direct `record_memory` replies, query bounds and disclosure checks SHALL retain their current contracts.
+
+#### Scenario: A default query returns structured rows
+- **WHEN** `query_records` reads a collection without `options.output_format`
+- **THEN** the reply contains the released rows and their normal identifiers, provenance and continuation
+- **AND** it omits `rendered`
+
+#### Scenario: An export specifies a format
+- **WHEN** the caller requests JSON, Markdown or CSV with `options.output_format` on a query supporting that format
+- **THEN** the reply includes the requested rendering and the governed structured result
+
+### Requirement: Exact-title lookup returns matching Records rows
+
+`query_records` SHALL accept an exact work title, with optional collection, limit and continuation. The lookup SHALL use the declared string field and typed equality index. A match SHALL carry its title, fully released scalar identifying details, and released collection and row provenance. Distinct matching rows SHALL remain distinct.
+
+#### Scenario: Two collections hold the same title
+
+- **WHEN** a caller looks up an exact title found in two eligible collections
+- **THEN** one reply returns both matches with their provenance and admitted details
+
+#### Scenario: The caller lists or queries Records without an exact title
+
+- **WHEN** the caller omits the exact title
+- **THEN** the existing catalogue and named-collection queries keep their normal behavior
+
+#### Scenario: A lookup supplies filters or sorting
+
+- **WHEN** a caller combines an exact title with arguments outside title mode
+- **THEN** the reply names the conflicting arguments for the caller to remove
+
+### Requirement: Exact-title lookup reports admitted coverage
+
+The lookup SHALL prove collection-wide row admission before seeking titles, independently of current rows or holds. Coverage SHALL distinguish complete, partial and unavailable reads of the visible native Records collections, counting a visible collection without a readable title declaration, or one stored as files, as not checked. A reply that a retry cannot change SHALL name the change that would. The system SHALL bound ownership intake before reading manifest bodies.
+
+#### Scenario: A visible collection has mixed row access
+
+- **WHEN** a visible title-declared collection needs row-specific admission and another is eligible
+- **THEN** the reply returns matches from the eligible collection and reports partial coverage
+
+#### Scenario: A visible collection is not set up for title lookup
+
+- **WHEN** a visible native Records collection has no title declaration
+- **THEN** the reply reports partial coverage and the number of collections not set up, or, when no collection is set up, names the declaration that would set one up
+
+#### Scenario: The named collection does not exist or is withheld
+
+- **WHEN** the caller names a collection that it cannot see as a native Records collection
+- **THEN** the lookup refuses with the same not-found answer for both cases
+
+#### Scenario: A collection or title field is withheld
+
+- **WHEN** a withheld collection or an unreadable title could otherwise supply a match
+- **THEN** matches, order, limits and provenance reflect only the values the caller may read
+
+#### Scenario: No searched collection has a matching title
+
+- **WHEN** the lookup returns zero matches
+- **THEN** coverage shows whether the requested scope was fully checked, partly checked, or unavailable
+
+#### Scenario: The canonical ownership catalogue exceeds the bound
+
+- **WHEN** the bounded identifier read finds more collections than it can certify
+- **THEN** the lookup returns unavailable without loading the manifest bodies or releasing matches
+
+### Requirement: Exact-title pages bind their searched scope
+
+The lookup SHALL apply its page limit after admission and produce deterministic pages. Each continuation SHALL bind the title to the searched scope and its release proof. The reply SHALL verify that proof before releasing results, including coverage for collections with no matches.
+
+#### Scenario: A title lookup reaches its result limit
+
+- **WHEN** the requested page is smaller than the admitted matches
+- **THEN** the reply returns a deterministic page and a continuation under the same scope and release rules
+
+#### Scenario: The searched scope changes before release
+
+- **WHEN** a collection's admission or relevant indexed values change after lookup, including in a collection with no matches
+- **THEN** the reply rechecks the current scope before releasing matches or a continuation
+
+### Requirement: A Records collection declares how a page's rows add up
+
+A Records manifest MAY declare `subject`, a closed mapping. `field` SHALL name a `link` field and `measure` an `integer` or `number` field. `state` MAY name an `enum`, `string`, `boolean` or `integer` field. `order` MAY name a `date` or `datetime` field. `show` MAY list up to four fields, each once and none a `link`. `recent` SHALL be 0 to 10, default 3. A field MAY carry a `description`. The server SHALL take each field name and state value from the declaration and never guess one.
+
+#### Scenario: A declaration with only its required keys
+
+- **WHEN** a Records manifest declares `subject` with a link `field` and a number `measure`
+- **THEN** the manifest parses with no `state`, no `order`, no `show` and `recent` 3
+
+### Requirement: A malformed subject is refused with what to change
+
+A collection create, `revise` and `validate_revision` SHALL refuse a `subject` with an unknown key, a missing required key, a key that names no declared field or a field of another type, or a `show` or `recent` outside its bound. The refusal SHALL name the key and say what to change, and list the declared fields that a wrong field's key accepts. A Planning or derived collection SHALL NOT declare `subject`. A reader SHALL treat a refused `subject` as none.
+
+#### Scenario: A measure that is not a number is refused
+
+- **WHEN** a revise sets `subject.measure` to a declared `string` field
+- **THEN** the revise is refused, and the message names `subject.measure`, the field's type and the declared number fields
+
+#### Scenario: A link field is refused in show
+
+- **WHEN** a revise lists a declared `link` field in `subject.show`
+- **THEN** the revise is refused, and the message names `subject.show`, the link field and the fields that `show` accepts
+
+#### Scenario: A Planning collection cannot declare a subject
+
+- **WHEN** a create or revise gives a Planning manifest a `subject`
+- **THEN** it is refused, and the message says that only a Records collection declares `subject`
+
+#### Scenario: A manifest that used subject for something else stays readable
+
+- **WHEN** a stored manifest holds a `subject` value that is not a declaration, such as a plain word
+- **THEN** the collection reads with no ledger, and a revise that keeps the value is refused with what to change

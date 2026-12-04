@@ -478,26 +478,21 @@ def test_product_metadata_and_bound_signature_advertise_only_primary_form() -> N
     command = next(
         item for item in product_commands_for("mcp") if item.name == "edit_memory"
     )
-    assert [param.name for param in command.params] == [
+    expected = [
         "path",
         "why",
         "operation",
         "validate_only",
         "identity_decision",
+        "retire_units",
         "response_detail",
     ]
+    assert [param.name for param in command.params] == expected
     assert command.params[2].required is True
 
     bound = command_surface.bind_vault(command.leaf, Path("/vault"), command=command)
     signature = inspect.signature(bound)
-    assert list(signature.parameters) == [
-        "path",
-        "why",
-        "operation",
-        "validate_only",
-        "identity_decision",
-        "response_detail",
-    ]
+    assert list(signature.parameters) == expected
     assert signature.parameters["operation"].default is inspect.Parameter.empty
 
 

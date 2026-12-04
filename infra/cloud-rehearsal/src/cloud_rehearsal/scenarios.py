@@ -19,6 +19,7 @@ import base64
 import datetime as dt
 import json
 import secrets
+import subprocess
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -27,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 import asyncpg
 import boto3
+import httpx
 from botocore.config import Config
 from cellctl.manifests import (
     OBJECT_STORE_KEY_SECRET,
@@ -60,11 +62,12 @@ from .report import (
     innermost,
     stage,
 )
-from .shell import run, wait_for
+from .shell import wait_for
 from .substrate import PUBLIC_BASE_URL, Substrate
 
 if TYPE_CHECKING:
     from .catalogue_prewarm import CataloguePlan
+    from .home_import import HomeImportPlan
     from .large_import import LargeImportPlan
     from .original_fixity import FixityPlan
     from .raw_import import RawImportPlan
@@ -157,17 +160,27 @@ class Context:
     large_import: LargeImportPlan | None = None
     # The raw-data import mode (raw_import.py): what to run after provisioning.
     raw_import: RawImportPlan | None = None
+    # The Home-import mode (home_import.py): what to run after provisioning.
+    home_import: HomeImportPlan | None = None
     # The original-fixity mode (original_fixity.py): what to seed after provisioning.
     original_fixity: FixityPlan | None = None
     # The catalogue-prewarm mode (catalogue_prewarm.py): the scenarios to run after provisioning.
     catalogue_prewarm: CataloguePlan | None = None
     a: Tenant = field(default_factory=lambda: Tenant("A", f"owner-{secrets.token_hex(3)}@rehearsal.test", paid=True))
     b: Tenant = field(default_factory=lambda: Tenant("B", f"friend-{secrets.token_hex(3)}@rehearsal.test", paid=False))
+    # The release mode's third cell (release_rollout.py); no other mode provisions it.
+    c: Tenant = field(default_factory=lambda: Tenant("C", f"neighbour-{secrets.token_hex(3)}@rehearsal.test", paid=False))
+    # The release mode: run the rollout proofs after provisioning (release_rollout.py).
+    release_rollout: bool = False
     browser: HeadlessBrowser = field(init=False)
     log_snapshots: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.browser = HeadlessBrowser(self.resolver)
+
+    @property
+    def tenants(self) -> tuple[Tenant, ...]:
+        return (self.a, self.b, self.c)
 
     # --- control database, read as the operator ---
 
@@ -207,13 +220,34 @@ class Context:
 
     # --- Substrate surfaces ---
 
-    async def admin_release(self, payload: dict[str, Any]) -> dict[str, Any]:
+    async def release_request(self, token: str, payload: dict[str, Any]) -> httpx.Response:
+        """A single PUT of the release route as the holder of `token`, answered whatever the status."""
+
         async with self.resolver.async_client() as client:
-            response = await client.put(
+            return await client.put(
                 f"{PUBLIC_BASE_URL}/api/exomem/admin/cloud-release",
                 json=payload,
+                headers={"authorization": f"Bearer {token}"},
+            )
+
+    async def admin_capacity(self) -> dict[str, Any]:
+        """Substrate's admission count, as GET /api/exomem/admin/capacity serves it to the operator."""
+
+        async with self.resolver.async_client() as client:
+            response = await client.get(
+                f"{PUBLIC_BASE_URL}/api/exomem/admin/capacity",
                 headers={"authorization": f"Bearer {self.substrate.secrets.admin_token}"},
             )
+        if response.status_code != 200:
+            raise CrossLaneDefect(
+                f"GET /api/exomem/admin/capacity answered {response.status_code}",
+                component="Substrate admin capacity route", owner=SUBSTRATE_REPO,
+                evidence={"status": response.status_code, "body": _safe_body(response)},
+            )
+        return response.json()["capacity"]
+
+    async def admin_release(self, payload: dict[str, Any]) -> dict[str, Any]:
+        response = await self.release_request(self.substrate.secrets.admin_token, payload)
         if response.status_code != 200:
             raise CrossLaneDefect(
                 f"PUT /api/exomem/admin/cloud-release answered {response.status_code}",
@@ -221,6 +255,46 @@ class Context:
                 evidence={"status": response.status_code, "body": _safe_body(response)},
             )
         return response.json()
+
+    async def deploy_call(self, action: Callable[[Any], Any]) -> Any:
+        """Run `action` on the cloud-deploy workflow's own Substrate client, as the deploy principal.
+
+        The principal may read the rollout view and set the release image, and send nothing else;
+        a request Substrate refuses outright is a cross-lane finding."""
+
+        from .release_rollout import deploy_settings, deploy_transport, load_cloud_deploy
+
+        deploy = load_cloud_deploy()
+        settings = deploy_settings(deploy, self.substrate.secrets.deploy_token)
+
+        def send() -> Any:
+            with self.resolver.client() as client:
+                return action(deploy.Substrate(settings, deploy_transport(client)))
+
+        try:
+            return await asyncio.to_thread(send)
+        except deploy.Stop as stop:
+            raise CrossLaneDefect(
+                f"the deploy principal's request to the release route was refused: {stop.code}",
+                component="Substrate admin cloud-release route (deploy principal)", owner=SUBSTRATE_REPO,
+                evidence={"code": stop.code},
+            ) from stop
+
+    async def deploy_release(self, image: str, release: str) -> None:
+        """Set the release image the way the workflow does, with its tag and nothing else."""
+
+        refused = await self.deploy_call(lambda substrate: substrate.set_image(image, release))
+        if refused is not None:
+            raise CrossLaneDefect(
+                f"the deploy principal's PUT of the release image was refused: {refused}",
+                component="Substrate admin cloud-release route (deploy principal)", owner=SUBSTRATE_REPO,
+                evidence={"code": refused, "release": release},
+            )
+
+    async def deploy_rollout(self) -> dict[str, Any]:
+        """The bounded rollout view the workflow reads."""
+
+        return await self.deploy_call(lambda substrate: substrate.rollout())
 
     async def paddle(self, event: dict[str, Any]) -> dict[str, Any]:
         raw = json.dumps(event, separators=(",", ":")).encode()
@@ -264,7 +338,21 @@ class Context:
     # --- the cluster, read as the operator ---
 
     def kubectl(self, *args: str, check: bool = True, input_text: str | None = None):
-        return self.stack.k3s.kubectl(*args, check=check, input_text=input_text)
+        plan = self.large_import
+        what = f"kubectl {args[0]}"
+        # Bound mailbox reads, including the volume sampler's last read during teardown.
+        if plan is not None:
+            limit = plan.call_limit(what)
+        elif self.home_import is not None and self.home_import.mailbox_volume_gib is not None and args[0] in ("get", "exec"):
+            limit = 30
+        else:
+            limit = None
+        try:
+            return self.stack.k3s.kubectl(*args, check=check, input_text=input_text, timeout=limit)
+        except subprocess.TimeoutExpired:
+            if plan is None or limit is None:
+                raise
+            raise plan.call_timed_out(what, limit) from None
 
     def kube_json(self, *args: str) -> dict[str, Any]:
         return json.loads(self.kubectl(*args, "--output=json").stdout)
@@ -496,11 +584,19 @@ async def step_2_provision(ctx: Context, record: StepRecord) -> None:
     await redeem_invite(ctx, ctx.a, ctx.a.notes.pop(0))
     # The owner's cell is the canary (D6): the lowest rollout_priority.
     await ctx.execute("UPDATE exomem_cloud_cells SET rollout_priority = 0 WHERE cell_id = $1", ctx.a.cell_id)
-    if ctx.large_import is not None:
+    fixed_volume_gib = ctx.large_import.volume_gib if ctx.large_import is not None else None
+    if ctx.home_import is not None and ctx.home_import.mailbox_volume_gib is not None:
+        fixed_volume_gib = ctx.home_import.mailbox_volume_gib
+    if fixed_volume_gib is not None:
         # The row is stopped until checkout, so the claim is not rendered yet: the volume is
         # created at this size and cellctl, capped at it by the chart, cannot grow it.
         await ctx.execute("UPDATE exomem_cloud_cells SET storage_gib = $2 WHERE cell_id = $1",
-                          ctx.a.cell_id, ctx.large_import.volume_gib)
+                          ctx.a.cell_id, fixed_volume_gib)
+    elif ctx.release_rollout:
+        # The same, for the release mode's pool, which Substrate's default cell size would leave without a slot.
+        from .release_rollout import size_cell
+
+        await size_cell(ctx, ctx.a)
     admitted = await ctx.cell(ctx.a.cell_id)
     record.evidence["admitted"] = cell_summary(admitted)
     if admitted["desired_state"] != "stopped":
@@ -1048,8 +1144,10 @@ def restore_into_scratch(ctx: Context, cell_id: str, snapshot: str, scratch: str
     )
     scratch_key = {"apiVersion": "v1", "kind": "Secret", "type": object_store_key.get("type", "Opaque"),
                    "metadata": {"name": OBJECT_STORE_KEY_SECRET}, "data": object_store_key["data"]}
+    endpoint = ctx.stack.object_store.endpoint(from_host=False)
     documents = render_cell_manifests(spec) + [scratch_key] + [
-        render_restore_job(spec, bucket_name=BACKUP_BUCKET, endpoint=ctx.stack.object_store.endpoint(from_host=False), snapshot_id=snapshot)
+        render_restore_job(spec, bucket_name=BACKUP_BUCKET, endpoint=endpoint, snapshot_id=snapshot,
+                           backup_endpoint=endpoint, backup_bucket=BACKUP_BUCKET)
     ]
     for document in documents:
         if document["kind"] == "Namespace":
@@ -1303,6 +1401,13 @@ async def run_steps(ctx: Context, *, only: set[int] | None = None) -> None:
                 if record.status != PASSED:
                     raise StepFailure("the raw-data import needs the provisioned cell, and step 2 did not pass")
                 await run_raw_import(ctx, ctx.raw_import)
+        if number == 2 and ctx.home_import is not None:
+            from .home_import import run_home_import
+
+            with stage(ctx.report, "home_import"):
+                if record.status != PASSED:
+                    raise StepFailure("the Home import needs the provisioned cell, and step 2 did not pass")
+                await run_home_import(ctx, ctx.home_import)
         if number == 2 and ctx.original_fixity is not None:
             from .original_fixity import run_original_fixity
 
@@ -1310,6 +1415,15 @@ async def run_steps(ctx: Context, *, only: set[int] | None = None) -> None:
                 if record.status != PASSED:
                     raise StepFailure("the original-fixity mode needs the provisioned cell, and step 2 did not pass")
                 await run_original_fixity(ctx, ctx.original_fixity)
+        if number == 3 and ctx.release_rollout:
+            from .release_rollout import run_release_rollout
+
+            # Not wrapped in `stage`: the proofs are step records and the stage's own status says which failed,
+            # so the report and the post-checks are still written when a proof fails.
+            if record.status != PASSED:
+                with stage(ctx.report, "release_rollout"):
+                    raise StepFailure("the release proofs need the canary's connector, and step 3 did not pass")
+            await run_release_rollout(ctx)
         if number == 2 and ctx.catalogue_prewarm is not None:
             from .catalogue_prewarm import run_catalogue_prewarm
 
@@ -1329,16 +1443,22 @@ async def run_steps(ctx: Context, *, only: set[int] | None = None) -> None:
     if ctx.raw_import is not None and "raw_import" not in ctx.report.stages:
         with stage(ctx.report, "raw_import"):
             raise StepFailure("the requested raw-data import stage requires provisioning at step 2")
+    if ctx.home_import is not None and "home_import" not in ctx.report.stages:
+        with stage(ctx.report, "home_import"):
+            raise StepFailure("the requested Home import stage requires provisioning at step 2")
     if ctx.original_fixity is not None and "original_fixity" not in ctx.report.stages:
         with stage(ctx.report, "original_fixity"):
             raise StepFailure("the requested original-fixity stage requires provisioning at step 2")
+    if ctx.release_rollout and "release_rollout" not in ctx.report.stages:
+        with stage(ctx.report, "release_rollout"):
+            raise StepFailure("the requested release proofs require the canary's connector at step 3")
     if ctx.catalogue_prewarm is not None and "catalogue_prewarm" not in ctx.report.stages:
         with stage(ctx.report, "catalogue_prewarm"):
             raise StepFailure("the requested catalogue-prewarm stage requires provisioning at step 2")
 
 
 async def close_clients(ctx: Context) -> None:
-    for tenant in (ctx.a, ctx.b):
+    for tenant in ctx.tenants:
         if tenant.client is not None:
             await tenant.client.aclose()
 
@@ -1363,17 +1483,23 @@ def snapshot_logs(ctx: Context) -> None:
     snapshots, taken after every step, not only what survives to the end.
     """
 
+    # The large-import run reads these in its post checks, when a cluster that stopped answering would cost the usual
+    # fifteen minutes a read: each read is cut at the plan's evidence limit. Other scenarios keep the usual limit.
+    limit = ctx.large_import.read_seconds if ctx.large_import is not None else None
     for namespace, selector in [
         (CLOUD_NAMESPACE, "app.kubernetes.io/name=exomem-cloud-gateway"),
         (CLOUD_NAMESPACE, "app.kubernetes.io/name=cellctl"),
-        *[(namespace_name(t.cell_id), "app.kubernetes.io/name=exomem-cell") for t in (ctx.a, ctx.b) if t.cell_id],
+        *[(namespace_name(t.cell_id), "app.kubernetes.io/name=exomem-cell") for t in ctx.tenants if t.cell_id],
     ]:
         for previous in ((), ("--previous",)):
-            result = run(
-                ["docker", "exec", ctx.stack.k3s.container, "kubectl", "logs", "--namespace", namespace,
-                 f"--selector={selector}", "--all-containers", "--tail=-1", "--prefix", *previous],
-                check=False,
-            )
+            try:
+                result = ctx.stack.k3s.kubectl(
+                    "logs", "--namespace", namespace, f"--selector={selector}", "--all-containers", "--tail=-1", "--prefix",
+                    *previous, check=False, timeout=limit)
+            except subprocess.TimeoutExpired:
+                if limit is None:
+                    raise
+                raise StepFailure(f"kubectl logs of {namespace} did not return within {limit:.0f} s") from None
             if result.stdout:
                 ctx.log_snapshots.append(result.stdout)
 
@@ -1382,7 +1508,8 @@ def post_checks(ctx: Context) -> dict[str, Any]:
     """Content-free logs: no distinctive phrase in any cell, gateway or cellctl log."""
 
     snapshot_logs(ctx)
-    phrases = [ctx.a.phrase, ctx.b.phrase]
+    # A tenant that never got a cell wrote no phrase, so it counts as no check.
+    phrases = [tenant.phrase for tenant in ctx.tenants if tenant.cell_id]
     haystack = "\n".join(ctx.log_snapshots)
     leaked = [phrase for phrase in phrases if phrase in haystack]
     return {"log_bytes_scanned": len(haystack), "phrases_checked": len(phrases), "phrases_leaked": len(leaked)}
@@ -1392,7 +1519,7 @@ async def ready_matches_pods(ctx: Context) -> list[dict[str, Any]]:
     """D4: a row's `ready` must be what its pod's Ready condition says."""
 
     mismatches = []
-    for tenant in (ctx.a, ctx.b):
+    for tenant in ctx.tenants:
         if not tenant.cell_id:
             continue
         row = await ctx.fetchrow("SELECT ready, observed_state, observed_at FROM exomem_cloud_cells WHERE cell_id = $1", tenant.cell_id)

@@ -1,8 +1,9 @@
-# The released Exomem image the platform's own jobs run on: the scheduler
+# The released Evermatter image the platform's own jobs run on: the scheduler
 # requests, the scheduler collector and alert evaluator. Each job runs a
 # script the chart mounts, so set the current
-# Cloud cell image, ghcr.io/artexis10/exomem@sha256:<digest>. Always a digest,
-# never a tag.
+# Cloud cell image, ghcr.io/substrate-systems/evermatter@sha256:<digest>. The
+# schema also accepts ghcr.io/artexis10/exomem@sha256:<digest>, the name of every
+# release cut before the repository moved. Always a digest, never a tag.
 platformJobs:
   image: ""
 
@@ -119,7 +120,7 @@ traefik:
       port: 8000
       exposedPort: 80
     websecure:
-      # D11: the Exomem Cloud MCP hostname is served here, exposed only
+      # D11: the Evermatter Cloud MCP hostname is served here, exposed only
       # through this entrypoint on the node's real port 443 via hostPort.
       # servicelb stays disabled and no trustedIPs are set, so Traefik
       # overwrites X-Real-Ip with the peer address hostPort preserves; the
@@ -145,7 +146,7 @@ traefik:
   accessLog:
     enabled: false
 
-# --- Exomem Cloud (adopt-exomem-cloud-plain-cells) ---
+# --- Evermatter Cloud (adopt-exomem-cloud-plain-cells) ---
 #
 # Cloud cellctl and its gateway run in their own namespace (exomem-cloud)
 # with their own StorageClass, separate from the `storage` block above.
@@ -155,9 +156,18 @@ cellctl:
   accessRecord:
     enabled: false
     readerSecretName: ""
-  # Observed deployed retention policies; missing windows remain unknown.
+  # The deployed backup stores' retention windows, written by infra/scripts/render_key_retention_sources.py
+  # and passed after the private values file; missing windows remain unknown. Each window already includes
+  # the provider's delay. `starts` is `last_live_key` for a provider-enforced window and `observed_hide` for the
+  # locked bucket's, which counts from the hide that cellctl's listing observed.
   keyRetentionSources: []
+  # Whole seconds above zero: the longest a source may have been read back before a deleted cell's last live
+  # key. cellctl checks it once, at that moment. Keep it longer than the usual time between platform upgrades,
+  # each of which renders the sources again.
+  keyRetentionMaxAge: 2592000
   enabled: false
+  # Apply the same model settings to every cell. cellctl accepts only its documented runtime options.
+  modelEnvironment: {}
   # Operator-selected cells reserve agents carrying their own cell ID.
   dedicatedCellIds: []
   # Media engine -> the cells it is switched on in (cloud-multimodal-processing
@@ -176,17 +186,28 @@ cellctl:
   # only when its owner enables erasure. A change restarts only the cells it names.
   # There is no fleet default: every cell not named here keeps erasure off.
   sourceErasureCellIds: {}
+  # The cells where the operator enabled face search (add-face-search), e.g. ["<cell id>"].
+  # Faces stay unavailable in every other cell, whatever its owner chooses. A change
+  # restarts only the cells it names.
+  facesHostedCellIds: []
   # Qualified values are operator supplied only after shared-worker acceptance.
   sharedWorker:
     mode: "off"
-  # ghcr.io/artexis10/exomem-cellctl@sha256:<digest>, built from
+  # ghcr.io/substrate-systems/evermatter-cellctl@sha256:<digest>, built from
   # infra/cellctl/Dockerfile and recorded in the release notes on each release
   # tag (release-please.yml). Always a digest, never a tag.
   image: ""
-  # <cell repository>@sha256:<digest> the ValidatingAdmissionPolicy pins
-  # cellctl's own writes to (D4). cellctl itself resolves the per-cell image
-  # to run from the database, not from this value.
-  cellImageRepository: ""
+  # The cell image repositories the ValidatingAdmissionPolicy pins cellctl's
+  # own writes to (D4), each as <repository>@sha256:<digest> and matched in
+  # full. Each entry pairs a repository with the GitHub repository (owner/name)
+  # whose release workflow built it; the image admission profile
+  # (operatorDeploy) checks that pairing. List every repository a running cell
+  # or a rollback target uses: releases cut before the repository moved stay in
+  # ghcr.io/artexis10/exomem, built by Artexis10/exomem, and later ones are in
+  # ghcr.io/substrate-systems/evermatter, built by substrate-systems/evermatter.
+  # cellctl itself resolves the per-cell image to run from the database, not
+  # from this value.
+  cellImageRepositories: []
   namespace: exomem-cloud
   replicas: 1
   # The founder-account bucket of the cells created before D9 (those with a stored
@@ -211,6 +232,8 @@ cellctl:
   # Requests cover steady progress and non-reclaimable memory with headroom; the limits cover the
   # peak and larger production vaults. The timeout covers a build several times that long.
   cataloguePrewarm: false
+  # Empty until verification is explicitly activated for these cells.
+  resticVerificationCellIds: []
   catalogueBuildTimeoutSeconds: 1800
   catalogueBuildResources:
     requests:
@@ -273,11 +296,16 @@ cellctl:
   # shared across cells, and 14-28 m CPU. The 0.108 matched pair qualified
   # 512Mi/125m: a large owner-sized cell saved and queried the same as at
   # 1Gi/250m on the same host (add-cloud-service-resource-policy task 3.9).
+  # passageMatrixBudget is the share of memoryLimit that passage search may hold as a resident
+  # matrix in each cell (EXOMEM_PASSAGE_MATRIX_BYTES), shared-worker cells included. 512Mi is the
+  # budget the 2026-11-14 qualification measured at 3Gi; raise or lower it with memoryLimit.
+  # 0Mi turns the matrix off.
   cellResources:
     cpuRequest: 125m
     cpuLimit: "2"
     memoryRequest: 512Mi
     memoryLimit: 3Gi
+    passageMatrixBudget: 512Mi
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {cpu: 500m, memory: 512Mi}
@@ -292,16 +320,49 @@ cellData:
   stagingBucketName: ""
   endpoint: ""
 
-# D9: the key custodian, the one workload that creates object-store keys. It runs the cellctl image
+# D9: the key custodian, the one workload that creates object-store keys. It runs its own image
 # from its own namespace and credential, so a compromise of cellctl reaches no key-creating
 # credential. Off until the cell-data account exists; with it off, a new cell has no backup key.
 keyCustodian:
   enabled: false
+  # ghcr.io/substrate-systems/evermatter-key-custodian@sha256:<digest>, built from
+  # infra/key-custodian/Dockerfile on each release tag (release-please.yml). Take the
+  # digest from the release's key custodian attestation asset
+  # (docs/runbooks/cloud-key-custody.md). Always a digest, never a tag; the schema
+  # refuses to render the custodian without one.
+  image: ""
   namespace: exomem-key-custody
   # Holds the keys keyId and applicationKey of the custodian's own account-scoped B2 key.
   secretName: exomem-key-custodian-b2
   nodeSelector:
     node-role.kubernetes.io/control-plane: "true"
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {cpu: 200m, memory: 192Mi}
+
+# lock-cloud-backups-against-deletion D2: the lock extender, a daily CronJob that keeps every current
+# backup version's compliance lock at least the margin ahead. It runs the key custodian's image
+# (keyCustodian.image, which must be a digest) from its own namespace, with its own extend-only
+# credential. Off until the cell-data account exists and the key watcher's pinned set names the margin.
+lockExtender:
+  enabled: false
+  namespace: exomem-lock-extension
+  # Holds the keys keyId and applicationKey of the extender's own B2 key, limited to the backup bucket.
+  secretName: exomem-lock-extender-b2
+  # R: the backup bucket's default retention in days. The extender refuses to run when it is longer than the
+  # bucket's, and never sets a lock more than a day beyond it. Raise it here only after Terraform raised the
+  # bucket's (docs/runbooks/cloud-key-custody.md).
+  retentionDays: 30
+  # M: the margin every current version's lock keeps. The key watcher's pinned set holds its own copy.
+  marginDays: 23
+  # W: the run window in hours, 1 to 23. The extender stops at the scheduled time plus W.
+  windowHours: 6
+  # The daily scheduled time, UTC, as HH:MM.
+  runAt: "03:30"
+  # The updates in flight at once.
+  parallelism: 8
+  # Qualify the provider's delimiter listing before selecting parallel prefixes.
+  parallelListing: false
   resources:
     requests: {cpu: 20m, memory: 64Mi}
     limits: {cpu: 200m, memory: 192Mi}
@@ -316,6 +377,19 @@ cellDeletion:
   # The hold list: the cell IDs that neither executor purges. Add a cell during its grace to stop a wrong
   # deletion; take it off to resume the purge on its existing grant.
   holdCells: []
+
+# contain-cloud-controller-compromise D4: a cell moves its data only on an operation grant that the control
+# plane signed.
+cellOperations:
+  # Operation grant public keys in Ed25519 PEM form. List the current key first and stage a next key for rotation.
+  # An empty list renders no key, so every cell's operation check reports grant_unconfigured.
+  grantPublicKeys: []
+  # Gateway proof public keys in the same order. An empty list retains the Secret reference for older installs.
+  proofPublicKeys: []
+  # Activate after the workload rollout proves the new command vectors and supported recovery images.
+  enforcePodTemplates: false
+  # Admit the serving registration projection only after the protected executor is qualified.
+  allowProtectedImportRegistration: false
 
 # D9: capacity is observed from the cluster (CSINode allocatable + live
 # VolumeAttachments), never a chart constant or a Hetzner server id. The old
@@ -359,8 +433,10 @@ artifactBroker:
   endpoint: ""
   cellIds: []
   allCells: false
-  # The public half of the gateway's artifact signing pair. The broker verifies grants
-  # with it, and cellctl gives it to the cells cloudGateway.uploadCellIds selects.
+  # The public half of the gateway's artifact signing pair. The broker verifies grants with it.
+  # cellctl holds it whenever the gateway signs (cloudGateway.artifactTransportEnabled or a
+  # non-empty cloudGateway.uploadCellIds), gives every cell it as the proof key, and gives the
+  # cells cloudGateway.uploadCellIds selects it as the upload key too.
   publicKeySecretName: exomem-artifact-broker-public-key
   publicKeySecretKey: public-key
   resources:
@@ -451,12 +527,15 @@ cloudGateway:
   # Cells that serve the exact-byte upload handoff (docs/runbooks/cloud-upload-handoff.md).
   # This one list selects them for the gateway (EXOMEM_CLOUD_UPLOAD_CELL_IDS) and for
   # cellctl, which gives exactly these cells the public half of the signing pair
-  # (artifactBroker.publicKeySecretName), so the two selections cannot differ. The
-  # gateway has no all-cells switch for uploads. Empty is off and renders as before.
+  # (artifactBroker.publicKeySecretName) as their upload key, so the two selections cannot
+  # differ. Every cell gets that public half as its proof key, whenever the gateway holds
+  # the private half: with this list or with artifactTransportEnabled. The gateway has no
+  # all-cells switch for uploads, and an empty list selects no cell for them.
   # A non-empty list needs cloudGateway.enabled, cellctl.enabled, the signing key
   # Secret above, and traefik.ports.websecure.transport.respondingTimeouts.readTimeout
   # of at least 900s: Traefik reads a whole request body within that time, 60s by default.
-  # The chart checks the timeout only when cloudIngress.enabled; it never checks the Secrets.
+  # The chart checks the timeout only when cloudIngress.enabled; it never checks the Secrets,
+  # and cellctl does not start without the public-key Secret whenever the gateway signs.
   uploadCellIds: []
   # Enable only after the matched web/gateway release, reviewer schema/grants,
   # and dedicated complimentary sample account are verified. Ordinary Cloud
@@ -467,8 +546,8 @@ cloudGateway:
   # body, every intervalMs plus up to jitterMs, for budgetSeconds. It then
   # answers 503 CELL_NOT_READY with Retry-After: retryAfterSeconds. Held
   # requests count against max and maxPerTenant, not the in-flight caps.
-  # budgetSeconds: 0 turns the hold off; the first value follows the client
-  # timeout measurement.
+  # budgetSeconds: 0 turns the hold off. Task 1.4 measured the clients; production
+  # sets the first value (40 s) as a values change, automate-cloud-releases task 2.3.
   hold:
     budgetSeconds: 0
     intervalMs: 500
@@ -488,9 +567,37 @@ cloudGateway:
   image: ""
   replicas: 1
   hostname: ""
+  # Further public hostnames that the gateway serves and accepts, after `hostname`.
+  # Each gets the same routes and a place in the certificate and the DNS-01 solver, and
+  # the gateway accepts its MCP URL (EXOMEM_CLOUD_MCP_URLS: `hostname` first, then these in
+  # order). `hostname` stays the one that discovery offers new clients and that
+  # EXOMEM_CLOUD_MCP_URL names. Empty renders exactly as with one hostname.
+  # A token is bound to the resource URL it was issued for, so a host change keeps
+  # the old host served and accepted until its tokens are gone:
+  #   Before cutover: hostname = the old host, additionalHostnames = [the new host].
+  #     The new host is served and accepted; the old one is still offered.
+  #   At cutover: swap them. hostname = the new host, additionalHostnames = [the old host].
+  #     The new host is offered first; the old one is still served and accepted.
+  # cloudIngress.hostname must equal `hostname`. The Cloudflare DNS-01 token
+  # (cloudIngress.cloudflareApiTokenSecretName) must be able to edit the DNS zone of
+  # every listed hostname, and every listed hostname's DNS record must be DNS-only
+  # (not proxied), as the primary's is.
+  # Before setting this list, the gateway image and the Substrate web app must both run
+  # a release that reads EXOMEM_CLOUD_MCP_URLS, with the same list on both. An older
+  # gateway reads only EXOMEM_CLOUD_MCP_URL, so the swap would make it refuse every token
+  # issued for the old host and sign out every connected client.
+  # One certificate covers every listed name, and cert-manager renews none of them while
+  # any one fails DNS-01. After each change, check that the Certificate is Ready with every
+  # name; remove a name that fails.
+  additionalHostnames: []
   # Substrate's public origin (EXOMEM_PUBLIC_BASE_URL), and the MCP path on
   # `hostname` the gateway serves (EXOMEM_CLOUD_MCP_URL is https://hostname+path).
   publicBaseUrl: ""
+  # The product site's origin (EVERMATTER_SITE_ORIGIN), such as https://evermatter.ai.
+  # The gateway names the OAuth issuer of the app origin that each accepted MCP host
+  # sits under, and builds the Home links in tool replies from this origin. Empty
+  # renders no setting. The web app must carry the same value.
+  siteOrigin: ""
   mcpPath: /mcp
   cellProtocolVersion: "1"
   databaseSecretName: exomem-cloud-gateway-database
@@ -657,6 +764,10 @@ cloudIngress:
   acmeEmail: ""
   cloudflareApiTokenSecretName: exomem-cloudflare-dns-token
   cloudflareApiTokenSecretKey: token
+  # How long Traefik keeps an idle connection to the Cloud gateway. Keep it below the
+  # gateway's Node keep-alive close (5 s plus a 1 s buffer), so Traefik never reuses a
+  # connection the gateway has closed: a POST on a closed connection fails with a 502 and is not retried.
+  gatewayIdleConnTimeout: 4s
 
 cert-manager:
   enabled: true
@@ -693,17 +804,49 @@ cert-manager:
     image:
       digest: sha256:20bc1106514032737873e8d46afacfbcc61d6ffe0e29f47b9d914b28e18ad521
 
+# make-cloud-cells-operator-resistant D6 amendment (task 4.8): break-glass reaches
+# one cell per opening, and the cluster ends it. Each value below is the one place
+# the chart, the reaper and cellctl's overdue check read it. The mint script reads
+# them from the ConfigMap exomem-break-glass (operator-access.yaml); the access
+# runbook's audit search names the group and the common name's prefix by hand.
+breakGlass:
+  # Held by the opening's certificate only, because the connect guard admits exec in a
+  # cell for it. No binding may name it (operator-access.yaml).
+  group: exomem:break-glass
+  # The ClusterRole an opening's per-namespace RoleBinding names.
+  role: exomem-break-glass-cell
+  # The RoleBinding label that holds the opening's TTL, such as 45m or 3000s.
+  ttlLabel: exomem.io/break-glass-ttl
+  # An opening's certificate has the common name <prefix>:<cell id>:<opening id>.
+  commonNamePrefix: exomem-break-glass
+  # The longest TTL admission accepts. 55 leaves the reaper's period and the pods'
+  # termination grace inside the certificate's one hour. The mint ends every binding
+  # of an opening this long after its certificate began.
+  maxTtlMinutes: 55
+  # cellctl alerts when a binding stays this long past its TTL, because the reaper stopped.
+  overdueAfterMinutes: 5
+  reaperPeriodSeconds: 30
+
 # Enable only after receipt, publisher and repository custody prerequisites pass.
 operatorDeploy:
   enabled: false
   group: exomem:deploy
+  # The GitHub repository (owner/name) whose release workflow built the
+  # workload images below (cellctl.image). Cell images take their builder from
+  # cellctl.cellImageRepositories.
   sourceRepository: ""
   workflow: .github/workflows/release-please.yml
   cellFamily: cloud
+  # Set after every running cell and supported restore and rollback image meet the floor.
+  minimumRelease: ""
   registryReadSecretName: ""
   # Family comes from the release build plan; gateway has a different producer.
   workloads:
     - name: cellctl
+      namespace: exomem-cloud
+      family: cellctl
+    # The break-glass reaper runs the cellctl image, so a release that rolls cellctl rolls it too.
+    - name: exomem-break-glass-reaper
       namespace: exomem-cloud
       family: cellctl
 kyverno:

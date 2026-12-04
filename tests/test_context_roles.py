@@ -36,6 +36,7 @@ SHIPPED_VOCABULARY = (
     "baseline",
     "evidence",
     "open_questions",
+    "connections",
 )
 
 
@@ -60,7 +61,7 @@ def test_shipped_registry_loads_with_the_declared_vocabulary() -> None:
     assert registry.source == "shipped"
     assert registry.findings == ()
     assert tuple(registry.roles) == SHIPPED_VOCABULARY
-    assert len(registry.roles) == 16
+    assert len(registry.roles) == 17
     for role in registry.roles.values():
         assert role.description
         assert role.lane in context_roles.LANES
@@ -71,7 +72,7 @@ def test_shipped_registry_loads_with_the_declared_vocabulary() -> None:
 def test_scaffold_and_plugin_copies_are_byte_identical() -> None:
     repo = Path(__file__).resolve().parents[1]
     scaffold = repo / "src" / "exomem" / "_scaffold" / "_Schema" / "context-roles.yaml"
-    plugin = repo / "plugins" / "claude-code" / "skills" / "exomem" / "context-roles.yaml"
+    plugin = repo / "plugins" / "claude-code" / "skills" / "evermatter" / "context-roles.yaml"
 
     assert scaffold.is_file()
     assert plugin.is_file()
@@ -153,9 +154,12 @@ def test_a_fresh_vault_packet_carries_no_roles_warnings(
     restates the shipped roles, so the packet must not report it as an invalid override."""
     _vault, call = _served(tmp_path, monkeypatch)
 
-    generation = call("activate_context", {"turn": "What should I remember about the budget?"})[
-        "generation"
-    ]
+    from exomem import recall_summary
+
+    generation = recall_summary.expand(call(
+        "activate_context",
+        {"turn": "What should I remember about the budget?", "response_detail": "full"},
+    ))["generation"]
 
     assert generation["roles_source"] == "vault", "the vault holds its copy as the override"
     assert "roles_warnings" not in generation, generation.get("roles_warnings")
@@ -273,7 +277,26 @@ def test_selection_is_bounded_to_six_roles() -> None:
         analysis=analysis,
     )
 
-    assert len(selected) <= context_roles.MAX_SELECTED_ROLES == 6
+    assert len(context_roles.lenses(selected)) == context_roles.MAX_SELECTED_ROLES == 6
+    assert "connections" in [role["id"] for role in selected]
+
+
+def test_only_one_graph_lane_runs_beside_the_six(vault: Path) -> None:
+    """A second graph role an override adds is an ordinary lens, so a packet holds seven roles at most."""
+    from exomem import working_set_resolve
+
+    _override(vault, {"schema_version": 1, "roles": {"neighbours": {
+        "description": "More typed neighbours.", "lane": "graph",
+        "anchor_defaults": ["resource", "entity", "hub", "plan", "collection", "project"],
+    }}})
+    selected = context_roles.select_roles(
+        context_roles.load_roles(vault),
+        anchor_kinds=("resource", "entity", "hub", "plan", "collection", "project"),
+        analysis=working_set_resolve.analyze_turn("I'm planning to, how do I, currently, prefer, last time"),
+    )
+
+    assert len(selected) == context_roles.MAX_SELECTED_ROLES + 1
+    assert len(context_roles.lenses(selected)) == context_roles.MAX_SELECTED_ROLES
 
 
 def test_same_turn_same_roles() -> None:

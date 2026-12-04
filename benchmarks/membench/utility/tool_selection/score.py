@@ -334,6 +334,7 @@ def _canonical_checks(key: Key, before: Mapping, after: Mapping, *, final: bool)
         relation_review,
         semantic_contract,
     )
+    from exomem.adoption_run import SAVE_STAMPS
     from exomem.kbdir import kb_dirname
 
     reasons = []
@@ -349,8 +350,9 @@ def _canonical_checks(key: Key, before: Mapping, after: Mapping, *, final: bool)
             actual = actual_runs.get(path, {})
             allowed.add(path)
             # Only these source-owned plan fields change; inventory, selection and outcomes stay frozen.
-            # The run's seal of filed Source names is apply bookkeeping that planning may refresh.
-            changed_fields = {"updated", "phase", "plan", "plan_draft", "sources_seal"}
+            # The run's seal of filed Source names is apply bookkeeping that planning may refresh. The save stamps
+            # are the run object's own per-save fields, which every full save renews.
+            changed_fields = {*SAVE_STAMPS, "phase", "plan", "plan_draft", "sources_seal"}
             if ({name: value for name, value in prior.items() if name not in changed_fields}
                     != {name: value for name, value in actual.items() if name not in changed_fields}):
                 reasons.append("adoption planning changed the prepared run outside its plan")
@@ -534,8 +536,14 @@ def _canonical_checks(key: Key, before: Mapping, after: Mapping, *, final: bool)
     for domain in ("media", "machine", "registry_paths", "other_preferences", "governance"):
         if before.get(domain) != after.get(domain):
             reasons.append(f"{domain} changed outside the request")
+    # History belongs to a registry file, and several subjects can share one file: a save to the
+    # requested subject's file is that save's own history under every subject stored there.
+    paths = after.get("registry_paths", {})
+    requested = paths.get(key.registry["subject"], {}).get("history") if key.registry is not None else None
     for subject in set(before.get("registry_history", {})) | set(after.get("registry_history", {})):
         if key.registry is not None and subject == key.registry["subject"]:
+            continue
+        if requested is not None and paths.get(subject, {}).get("history") == requested:
             continue
         if before.get("registry_history", {}).get(subject) != after.get("registry_history", {}).get(subject):
             reasons.append(f"registry history for {subject} changed outside the request")

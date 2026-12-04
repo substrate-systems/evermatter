@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -19,14 +21,27 @@ from typing import Any
 import pytest
 from conftest import initialize_vault_state_offline
 from test_activate_context_surface import _surface_server
+from test_activation_related_pages import AXIS, FINGERPRINT, _toward_turn
 from test_connector_boundary import configured_boundary as configured_boundary
 from test_governance_egress import _external, _reset_caches, write_rule
 from test_graph_deferred_queue import _seed_live_freshness
 from test_private_vocabulary_instances import private_instances as private_instances
 from test_working_set_withheld_twins import _withhold
 
-from exomem import commands, epistemic_graph, index_sync, lexstore, topic_brief
+from exomem import (
+    commands,
+    embeddings,
+    epistemic_graph,
+    freshness,
+    index_sync,
+    lexstore,
+    readiness,
+    recall_space,
+    request_budget,
+    topic_brief,
+)
 from exomem import find as find_module
+from exomem.embedding_index import EmbeddingIndex
 from exomem.governance import egress, principal
 
 NOTES = "Knowledge Base/Notes/Insights"
@@ -256,6 +271,153 @@ def test_a_walk_stops_two_hops_from_the_seed(tmp_path, monkeypatch) -> None:
 
     assert {item["path"] for item in brief["items"] if item["kind"] == "note"} == {f"{NOTES}/post-{n}.md" for n in range(3)}
     assert "related" not in brief  # a page subject runs no search
+
+
+def _survey_world(vault: Path) -> list[str]:
+    """A lagoon note linking one survey note that links eight spokes: the spokes are the lagoon's second hop.
+
+    The newest spokes are the furthest from the lagoon in meaning, so similarity and recency keep different ones.
+    """
+    _note(vault, "lagoon", "Surveyed in [[survey]].\n\n## Claim\n\nThe lagoon silts up each spring.\n")
+    _note(vault, "survey", " ".join(f"[[spoke-{n}]]" for n in range(8)) + "\n\n## Claim\n\nThe survey covers eight sites.\n")
+    for n in range(8):
+        _note(vault, f"spoke-{n}", f"## Claim\n\nSite {n} was measured.\n", updated=f"2026-09-0{n + 1}")
+    _index(vault)
+    return [f"{NOTES}/spoke-{n}.md" for n in range(8)]
+
+
+def _plant_vectors(vault: Path, monkeypatch: pytest.MonkeyPatch, vectors: dict[str, Any]) -> None:
+    """One resident recall chunk per page: the sidecar and the matrix are real, the encoder is out of the loop."""
+    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setattr(readiness, "should_defer", lambda component: False)
+    monkeypatch.setattr(recall_space, "resident_fingerprint", lambda model: FINGERPRINT)
+    recall = embeddings.get_embedding_index(vault)
+    for rel, vector in vectors.items():
+        recall.upsert_file(rel, [f"chunk of {rel}"], vector[None, :], 1.0)
+    recall.all_vectors()
+
+
+def test_a_second_hop_keeps_the_notes_nearest_the_seed_and_counts_the_rest(tmp_path, monkeypatch) -> None:
+    """A broad member links many notes; only the second-hop notes nearest the seed join, whatever their age."""
+    vault = _vault(tmp_path, monkeypatch)
+    spokes = _survey_world(vault)
+    _plant_vectors(vault, monkeypatch, {
+        f"{NOTES}/lagoon.md": AXIS, f"{NOTES}/survey.md": _toward_turn(0.5),
+        **{spoke: _toward_turn(0.9 - 0.1 * n) for n, spoke in enumerate(spokes)},
+    })
+
+    brief = _read(vault, f"{NOTES}/lagoon.md")
+
+    notes = [item["path"] for item in brief["items"] if item["kind"] == "note"]
+    assert notes == [f"{NOTES}/lagoon.md", f"{NOTES}/survey.md", *spokes[:topic_brief.SECOND_HOP_CAP]]  # nearest first
+    assert brief["ranked_by"] == "similarity"
+    (cut,) = brief["missing"]
+    # The walk inspected every second-hop candidate and nothing lies behind the last hop, so the count is exact.
+    assert (cut["role"], cut["reason"], cut["count"], cut["exact"]) == (
+        "compiled_note", "cap", 8 - topic_brief.SECOND_HOP_CAP, True
+    )
+
+
+def test_a_note_embedded_after_the_last_read_takes_its_place_on_the_next_read(tmp_path, monkeypatch) -> None:
+    """A write is embedded after the graph has it; the owner's kept walk must not keep the order from before."""
+    vault = _vault(tmp_path, monkeypatch)
+    spokes = _survey_world(vault)
+    _plant_vectors(vault, monkeypatch, {
+        f"{NOTES}/lagoon.md": AXIS, **{spoke: _toward_turn(0.9 - 0.1 * n) for n, spoke in enumerate(spokes[:-1])},
+    })
+    assert spokes[-1] not in {item["path"] for item in _read(vault, f"{NOTES}/lagoon.md")["items"]}
+
+    _plant_vectors(vault, monkeypatch, {spokes[-1]: _toward_turn(0.95)})
+
+    notes = [item["path"] for item in _read(vault, f"{NOTES}/lagoon.md")["items"] if item["kind"] == "note"]
+    assert notes[2] == spokes[-1]  # now the nearest second-hop note
+
+
+def test_a_kept_walk_follows_the_matrix_that_ranked_it(tmp_path, monkeypatch) -> None:
+    """The owner's kept walk is keyed by the matrix that ranked it: a lag on one page, then on another, then none."""
+    vault = _vault(tmp_path, monkeypatch)
+    spokes = _survey_world(vault)
+    newest = spokes[-1]
+    _plant_vectors(vault, monkeypatch, {
+        f"{NOTES}/lagoon.md": AXIS, newest: _toward_turn(0.95),
+        **{spoke: _toward_turn(0.9 - 0.1 * n) for n, spoke in enumerate(spokes[:-1])},
+    })
+    current = EmbeddingIndex.require_resident_matrix
+
+    def lagging(*stale: str) -> None:
+        """A matrix that lags the sidecar on these pages' rows, as a service serves one until it catches up."""
+        monkeypatch.setattr(EmbeddingIndex, "require_resident_matrix", lambda self: current(self)._replace(stale_paths=frozenset(stale)))
+
+    def second_hop() -> tuple[str, list[str]]:
+        brief = _read(vault, f"{NOTES}/lagoon.md")
+        return brief["ranked_by"], [item["path"] for item in brief["items"] if item["kind"] == "note"][2:]
+
+    lagging(newest)
+    assert second_hop() == ("similarity", spokes[:5])  # the newest spoke's rows changed since this matrix
+    lagging(spokes[0])
+    assert second_hop() == ("similarity", [newest, *spokes[1:5]])
+
+    def cold(self: EmbeddingIndex) -> None:
+        raise recall_space.CorpusMatrixCold("loading")
+
+    monkeypatch.setattr(EmbeddingIndex, "require_resident_matrix", cold)
+    assert second_hop() == ("recency", spokes[3:][::-1])
+
+
+def test_on_a_profile_with_no_resident_matrix_a_warm_read_reads_no_edge(tmp_path, monkeypatch) -> None:
+    """A profile that keeps no recall matrix ranks by recency on every read, and still keeps the owner's walk."""
+    vault = _vault(tmp_path, monkeypatch)
+    spokes = _survey_world(vault)
+    _plant_vectors(vault, monkeypatch, {f"{NOTES}/lagoon.md": AXIS, **{spoke: _toward_turn(0.5) for spoke in spokes}})
+    monkeypatch.setattr(EmbeddingIndex, "resident_matrix", lambda self: None)
+    monkeypatch.setattr(EmbeddingIndex, "require_resident_matrix", lambda self: None)
+    edge_reads: list[int] = []
+    real = epistemic_graph.GraphView.neighbor_edges
+    monkeypatch.setattr(
+        epistemic_graph.GraphView, "neighbor_edges", lambda *args, **kwargs: edge_reads.append(1) or real(*args, **kwargs)
+    )
+
+    cold = _read(vault, f"{NOTES}/lagoon.md")
+    walked = len(edge_reads)
+    warm = _read(vault, f"{NOTES}/lagoon.md")
+
+    assert walked > 0 and len(edge_reads) == walked  # the warm read read no edge
+    assert cold["ranked_by"] == warm["ranked_by"] == "recency"
+
+
+@pytest.mark.parametrize("vectors", [True, False], ids=["vectors", "no-vectors"])
+def test_a_seed_whose_only_neighbour_is_withheld_reads_as_one_with_none(tmp_path, monkeypatch, vectors) -> None:
+    """Whether nearness ranks a restricted caller's walk is decided without the pages it may not see."""
+
+    def world(name: str, *, with_withheld: bool) -> str:
+        vault = _vault(tmp_path, monkeypatch, name)
+        _note(vault, "hub", "Berths: [[classified]].\n\n## Claim\n- id: hub-claim\n\nThe quay has eight berths.\n")
+        if with_withheld:
+            _note(vault, "classified", "## Claim\n- id: secret-claim\n\nThe quay safe holds the spare key.\n")
+        _withhold(vault, f"{NOTES}/classified.md", ceiling=0)
+        _index(vault)
+        if vectors:
+            planted = {f"{NOTES}/hub.md": AXIS}
+            if with_withheld:
+                planted[f"{NOTES}/classified.md"] = _toward_turn(0.9)
+            _plant_vectors(vault, monkeypatch, planted)
+        _reset_caches()
+        return json.dumps(_read(vault, f"{NOTES}/hub.md", _external()), sort_keys=True)
+
+    served = world("with", with_withheld=True)
+    assert served == world("without", with_withheld=False)
+    assert json.loads(served)["ranked_by"] == ("similarity" if vectors else "recency")
+
+
+def test_with_no_vector_reading_the_second_hop_keeps_the_newest_and_says_so(tmp_path, monkeypatch) -> None:
+    vault = _vault(tmp_path, monkeypatch)
+    spokes = _survey_world(vault)
+
+    brief = _read(vault, f"{NOTES}/lagoon.md")
+
+    kept = {item["path"] for item in brief["items"] if item["kind"] == "note"} - {f"{NOTES}/lagoon.md", f"{NOTES}/survey.md"}
+    assert kept == set(spokes[-topic_brief.SECOND_HOP_CAP:])
+    assert brief["ranked_by"] == "recency"
 
 
 def test_a_topic_read_names_the_hits_it_did_not_walk_as_related(tmp_path, monkeypatch) -> None:
@@ -744,6 +906,7 @@ def test_the_mcp_surface_serves_the_brief_the_library_serves(vault: Path, monkey
 
     async def read() -> dict[str, Any]:
         async with Client(mcp) as client:
+            assert epistemic_graph.EpistemicGraphIndex(vault).validate_startup_snapshot() is True
             result = await client.call_tool("read_page", {"page": f"{NOTES}/hub.md", "part": "brief"})
         return result.structured_content
 
@@ -753,3 +916,59 @@ def test_the_mcp_surface_serves_the_brief_the_library_serves(vault: Path, monkey
     drop = ("changed_since",)  # the first read advanced the watermark both calls share
     assert over_mcp["ref"].startswith("exomem://brief/") and over_mcp["items"]
     assert {k: v for k, v in over_mcp.items() if k not in drop} == {k: v for k, v in in_process.items() if k not in drop}
+
+
+@pytest.mark.parametrize("lock", [
+    pytest.param(find_module._RESOLVER_LOCK, id="resolver"),
+    pytest.param(freshness._lock, id="freshness"),
+])
+def test_a_topic_brief_reports_its_deadline_during_a_held_title_lookup(vault: Path, monkeypatch, lock) -> None:
+    from fastmcp import Client
+
+    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EXOMEM_DISABLE_RESOLVER_WARM", "1")
+    _hub_world(vault)
+    mcp = _surface_server(monkeypatch)
+    holding = threading.Event()
+    release = threading.Event()
+    seconds = 2.0
+
+    def hold_lock() -> None:
+        with lock:
+            holding.set()
+            # Keep the lookup waiting past the call's delivery reserve.
+            release.wait(seconds + request_budget.DELIVERY_RESERVE_SECONDS + 2)
+
+    async def read_both() -> None:
+        async with Client(mcp) as client:
+            assert epistemic_graph.EpistemicGraphIndex(vault).validate_startup_snapshot() is True
+            find_module._evict_resolver(vault)
+            holder = threading.Thread(target=hold_lock, daemon=True)
+            resolve = find_module.shared_resolver
+
+            def resolve_with_lock_held(root, **options):
+                # Start the hold inside title resolution so it tests the lookup, rather than request setup.
+                if not holding.is_set():
+                    holder.start()
+                    assert holding.wait(2.0)
+                return resolve(root, **options)
+
+            try:
+                with monkeypatch.context() as patch:
+                    patch.setattr(find_module, "shared_resolver", resolve_with_lock_held)
+                    patch.setenv("EXOMEM_MCP_REQUEST_BUDGET_SECONDS", str(seconds))
+                    started = time.monotonic()
+                    cut = await client.call_tool("read_page", {"page": "hub", "part": "brief"})
+                    assert time.monotonic() - started < seconds + request_budget.DELIVERY_RESERVE_SECONDS
+            finally:
+                release.set()
+                if holding.is_set():
+                    holder.join()
+            brief = cut.structured_content
+            assert brief["state"] == "unavailable" and brief["items"] == [] and brief["continuation"] is None
+            assert brief["budget"]["truncated"] == ["topic_brief.subject"]
+            complete = await client.call_tool("read_page", {"page": "hub", "part": "brief"})
+            assert complete.structured_content["seed"]["path"] == f"{NOTES}/hub.md"
+            assert complete.structured_content["items"] and "budget" not in complete.structured_content
+
+    asyncio.run(read_both())

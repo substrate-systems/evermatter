@@ -34,6 +34,7 @@ from typing import Any
 
 from . import (
     activation,
+    build_record,
     call_spans,
     episode_capture,
     find_corpus,
@@ -41,6 +42,7 @@ from . import (
     freshness,
     lifecycle_statuses,
     note_types,
+    page_fields,
     recap_folder,
     sidecar_store,
     source_taxonomy,
@@ -54,6 +56,7 @@ from .activation_result import DISABLED, UNAVAILABLE
 from .activation_result import INDEX_WARMING as WARMING
 from .kbdir import managed_split
 from .state_paths import vault_state_dir
+from .vocabulary import registry as vocabulary_registry
 from .working_set_runtime import READY
 
 log = logging.getLogger(__name__)
@@ -62,7 +65,8 @@ log = logging.getLogger(__name__)
 #: 3: the raw boolean stance mark narrows global-unit reads without a corpus walk.
 #: 4: a skill page stores its frontmatter name and its authored description, so skill rows rebuild.
 #: 5: a page of a profile note type carries a marker, so profile serving reads no corpus walk.
-SCHEMA_VERSION = 5
+#: 6: the owner's self mark (a page field with the identity role) and the page's entity type are indexed, so the owner's page is read without a scan.
+SCHEMA_VERSION = 6
 SIDECAR_NAME = ".context-catalogue.sqlite"
 
 # The catalogue's entry kinds. A closed set the schema declares; topics are the
@@ -82,9 +86,6 @@ ORIGIN_NONE = "none"
 # inline update left it for the background pass.
 PENDING_CHANGED = "changed_during_fold"
 PENDING_DEFERRED = "deferred"
-
-# `Basis.dependency` leads with this word when the status registry could not be read.
-STATUS_UNAVAILABLE = "unavailable"
 
 # `RelationEdgeResult.status` when the graph answered with its authoritative edge set,
 # and when its sidecar is missing or still being built.
@@ -124,6 +125,8 @@ class TaskEntry:
     ref: str | None
     title: str
     status: str
+    #: The entry's kind (`KIND_ANCHOR`, `KIND_COLLECTION`, ...), so a task lead's link can tell a collection.
+    kind: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,10 +153,19 @@ class Entry:
     #: The page's frontmatter tags in carrier form (`topic_carriers.tag_form`).
     tags: tuple[str, ...] = ()
     stance: bool = False
+    #: Whether the page carries the raw boolean mark of an identity-role page field (the owner's `self: true`).
+    #: Whether its type may carry it is judged when the owner's page is resolved (`owner_identity.resolve`), by
+    #: this row's `entity_type`, never here.
+    self_mark: bool = False
+    #: The page's raw `entity_type` frontmatter value, empty when it has none. Which types may carry the mark is
+    #: the entity-types registry's call, read when the owner's page is resolved.
+    entity_type: str = ""
     #: The frontmatter `name` of an Agent Skills page (`vault_skills.recognise`), empty for any other page.
     skill: str = ""
     #: Whether the page's note type is a profile type. Which domain it covers is read from `topics` when served.
     profile: bool = False
+    #: The manifest's semantic profile, carried only for collection entries.
+    collection_profile: str = ""
 
     def digest(self) -> str:
         """Identity of everything this entry stores, to diff a stored row without loading it."""
@@ -163,6 +175,7 @@ class Entry:
                 self.description_origin, self.status, self.lifecycle_class, self.activity,
                 self.thread_key, self.thread_order, self.source_signature,
                 self.topics, self.projects, self.sources, self.tags, self.stance, self.skill, self.profile,
+                self.self_mark, self.entity_type, self.collection_profile,
             ],
             separators=(",", ":"),
         )
@@ -197,6 +210,7 @@ class _Stored:
     status: str
     lifecycle_class: str | None
     source_signature: str
+    collection_profile: str
 
 
 def disabled() -> bool:
@@ -288,6 +302,9 @@ class ContextCatalogue:
                 stance INTEGER NOT NULL DEFAULT 0,
                 skill TEXT NOT NULL DEFAULT '',
                 profile INTEGER NOT NULL DEFAULT 0,
+                self_mark INTEGER NOT NULL DEFAULT 0,
+                entity_type TEXT NOT NULL DEFAULT '',
+                collection_profile TEXT NOT NULL DEFAULT '',
                 entry_digest TEXT NOT NULL
             )
             """
@@ -299,10 +316,15 @@ class ContextCatalogue:
             conn.execute("ALTER TABLE entries ADD COLUMN skill TEXT NOT NULL DEFAULT ''")
         if "profile" not in columns:
             conn.execute("ALTER TABLE entries ADD COLUMN profile INTEGER NOT NULL DEFAULT 0")
+        if "self_mark" not in columns:
+            conn.execute("ALTER TABLE entries ADD COLUMN self_mark INTEGER NOT NULL DEFAULT 0")
+        if "entity_type" not in columns:
+            conn.execute("ALTER TABLE entries ADD COLUMN entity_type TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_thread ON entries(thread_key)")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_stance ON entries(stance) WHERE stance = 1")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_skill ON entries(skill) WHERE skill != ''")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_profile ON entries(profile) WHERE profile = 1")
+        conn.execute("CREATE INDEX IF NOT EXISTS entries_self_mark ON entries(self_mark) WHERE self_mark = 1")
         for table, column in (
             ("declared_topics_raw", "raw"),
             ("entry_projects", "project_key"),
@@ -318,6 +340,15 @@ class ContextCatalogue:
             conn.execute(f"CREATE INDEX IF NOT EXISTS {table}_{column} ON {table}({column})")
         conn.execute("CREATE TABLE IF NOT EXISTS pending (path TEXT PRIMARY KEY, reason TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS catalogue_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        if "collection_profile" not in columns:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                if "collection_profile" not in {row[1] for row in conn.execute("PRAGMA table_info(entries)")}:
+                    conn.execute("ALTER TABLE entries ADD COLUMN collection_profile TEXT NOT NULL DEFAULT ''")
+                    conn.execute(
+                        "INSERT OR IGNORE INTO pending (path, reason) SELECT path, ? FROM entries WHERE kind = ?",
+                        (PENDING_DEFERRED, KIND_COLLECTION),
+                    )
         sidecar_store.ensure_meta_table(conn, "entries", self.path.name)
         stored = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         if stored is None:
@@ -405,7 +436,7 @@ class ContextCatalogue:
         if conn is None:
             return ()
         return tuple(TaskEntry(*row) for row in conn.execute(
-            "SELECT entry_id, anchor_kind, path, ref, title, status FROM entries ORDER BY entry_id",
+            "SELECT entry_id, anchor_kind, path, ref, title, status, kind FROM entries ORDER BY entry_id",
         ))
 
     def stance_ids(self) -> list[str]:
@@ -413,10 +444,63 @@ class ContextCatalogue:
         conn = self._connect()
         return [] if conn is None else [row[0] for row in conn.execute("SELECT entry_id FROM entries WHERE stance = 1")]
 
+    def has_pending(self) -> bool:
+        """Whether any page's entry may be behind the vault, without reading the table."""
+        conn = self._connect()
+        return conn is not None and conn.execute("SELECT EXISTS (SELECT 1 FROM pending)").fetchone()[0] == 1
+
+    def self_mark_ids(self) -> list[str]:
+        """Only entries that carry the owner's self mark, without loading declarations."""
+        conn = self._connect()
+        return [] if conn is None else [row[0] for row in conn.execute("SELECT entry_id FROM entries WHERE self_mark = 1")]
+
     def skill_ids(self) -> list[str]:
         """Only the entries recognised as skill pages, without loading declarations."""
         conn = self._connect()
         return [] if conn is None else [row[0] for row in conn.execute("SELECT entry_id FROM entries WHERE skill != ''")]
+
+    def skill_file_rows(self) -> list[tuple[str, str, str | None]]:
+        """Each `SKILL.md` page's `(path, skill name, status class)`, by path; the name is empty for a page that is no skill.
+
+        One native filter over the stored paths reads no page, but it scans every row of the catalogue once, because no
+        index serves the path pattern; the work grows with the catalogue, and the result with the skills. Only an audit
+        calls it, so no turn pays for it. Add an index only after a measured need.
+        """
+        conn = self._connect()
+        if conn is None:
+            return []
+        # GLOB is case-sensitive, as the format's file name is; `SKILL_FILE` holds no wildcard character.
+        return [
+            (str(path), str(skill), None if lifecycle_class is None else str(lifecycle_class))
+            for path, skill, lifecycle_class in conn.execute(
+                "SELECT path, skill, lifecycle_class FROM entries WHERE path GLOB ? ORDER BY path",
+                (f"*/{vault_skills.SKILL_FILE}",),
+            )
+        ]
+
+    def current_skill_rows(self, paths: Iterable[str]) -> dict[str, tuple[str, str | None, str | None]]:
+        """`path -> (skill name, page ref, status class)` for the named skill pages whose row still matches the file.
+
+        One query reads the rows and one stat per page checks them, so a page the file has outrun, a page the catalogue
+        names as pending and a page held in the store (whose signature is not a file's) are left out for the caller to
+        read itself.
+        """
+        conn = self._connect()
+        wanted = sorted(set(paths))
+        if conn is None or not wanted:
+            return {}
+        rows: dict[str, tuple[str, str | None, str | None]] = {}
+        for start in range(0, len(wanted), SQL_VARIABLE_CHUNK):
+            chunk = wanted[start : start + SQL_VARIABLE_CHUNK]
+            for path, skill, ref, lifecycle_class, signature in conn.execute(
+                "SELECT path, skill, ref, lifecycle_class, source_signature FROM entries "
+                f"WHERE skill != '' AND path IN ({', '.join('?' * len(chunk))}) "
+                "AND path NOT IN (SELECT path FROM pending)",
+                chunk,
+            ):
+                if signature == working_set_index._source_signature(self.vault_root / path):  # noqa: SLF001 - the signature the catalogue's own fold stored
+                    rows[str(path)] = (str(skill), ref, None if lifecycle_class is None else str(lifecycle_class))
+        return rows
 
     def profile_ids(self) -> list[str]:
         """Only the entries of a profile note type, without loading declarations."""
@@ -758,7 +842,7 @@ class ContextCatalogue:
 _ENTRY_COLUMNS = (
     "entry_id", "kind", "anchor_kind", "path", "ref", "title", "description", "description_origin",
     "status", "lifecycle_class", "activity", "thread_key", "thread_order", "source_signature", "stance", "skill",
-    "profile",
+    "profile", "self_mark", "entity_type", "collection_profile",
 )
 
 
@@ -816,6 +900,7 @@ def _load(
         values = dict(zip(columns, row, strict=True))
         values["stance"] = bool(values["stance"])
         values["profile"] = bool(values["profile"])
+        values["self_mark"] = bool(values["self_mark"])
         entry_id = values["entry_id"]
         out.append(
             Entry(
@@ -841,6 +926,8 @@ class _Fold:
         from . import activation_conventions
 
         self.root = vault_root
+        # The frontmatter keys of the identity role, read once: a fold judges every page by them.
+        self.identity_fields = page_fields.identity_fields(vault_root)
         self.prove = prove
         self.registry = activation_conventions.load_conventions(vault_root)
         self.skip_folders = self.registry.conventions.skip_folders
@@ -936,7 +1023,7 @@ class _Fold:
         for rel in ordered[len(to_fold):]:
             self.pending[rel] = PENDING_DEFERRED
             self.deferred += 1
-        for rel in to_fold:
+        for rel in foreground_priority.yielding_in_bulk(to_fold):
             foreground_priority.check_cancelled()
             self._fold_path(rel)
         self._mirror_other_anchors()
@@ -990,7 +1077,7 @@ class _Fold:
             return "moved"
         if self.basis.matches(stored):  # type: ignore[arg-type]  # a two-string dependency
             return "holds"
-        return "unclassified" if stored[0] == STATUS_UNAVAILABLE else "moved"
+        return "unclassified" if vocabulary_registry.dependency_unavailable(stored) else "moved"
 
     def _relative(self, path: str | Path) -> str:
         candidate = Path(path)
@@ -1014,7 +1101,12 @@ class _Fold:
             if kind is None:
                 continue
             row = self.stored.get(rel)
-            if row is None or (row.kind, row.anchor_kind) != kind or row.source_signature != self._signature(rel):
+            if (
+                row is None
+                or (row.kind, row.anchor_kind) != kind
+                or row.source_signature != self._signature(rel)
+                or (kind[0] == KIND_COLLECTION and row.collection_profile != self._collection_profile(rel))
+            ):
                 out.add(rel)
         return out
 
@@ -1023,7 +1115,11 @@ class _Fold:
         out.update(self.stored_pending)
         for rel in self.collections:
             row = self.stored.get(rel)
-            if row is None or row.source_signature != self._signature(rel):
+            if (
+                row is None
+                or row.source_signature != self._signature(rel)
+                or row.collection_profile != self._collection_profile(rel)
+            ):
                 out.add(rel)
         if self.meta.get("activation_token") != json.dumps(list(self.activation_token)):
             # Anchors moved, so a stored page may have become or stopped being one.
@@ -1071,6 +1167,10 @@ class _Fold:
         ):
             return None
         return KIND_NOTE, ""
+
+    def _collection_profile(self, rel: str) -> str:
+        manifest = self.collections.get(rel)
+        return manifest[0].semantic_profile if manifest is not None else ""
 
     def _stored_signature(self, rel: str) -> freshness.FileSignature | None:
         """The store's signature for a page it serves, None for a page a file answers for.
@@ -1176,8 +1276,11 @@ class _Fold:
             sources=_sorted_values(frontmatter.get("sources")),
             tags=_tags(frontmatter.get("tags")),
             stance=frontmatter.get("stance") is True,
+            self_mark=any(frontmatter.get(name) is True for name in self.identity_fields),
+            entity_type=str(frontmatter.get("entity_type") or "").strip(),
             skill=skill.name if skill else "",
             profile=self.types.selects(activation.normalized_page_type(frontmatter.get("type")), note_types.profile),
+            collection_profile=self._collection_profile(rel),
         )
 
     def _mirror_other_anchors(self) -> None:
@@ -1407,7 +1510,7 @@ def _stored(conn: sqlite3.Connection) -> list[_Stored]:
     return [
         _Stored(*row)
         for row in conn.execute(
-            "SELECT entry_id, kind, anchor_kind, path, status, lifecycle_class, source_signature "
+            "SELECT entry_id, kind, anchor_kind, path, status, lifecycle_class, source_signature, collection_profile "
             "FROM entries"
         )
     ]
@@ -1547,6 +1650,9 @@ def ensure_unlisted(
     if not catalogue.built():
         if _managed() and fold != FOLD_BACKGROUND:
             _schedule(root, freshness_stamp)
+            build_record.note_warming(
+                build_record.WAITING_ON_CONTEXT_CATALOGUE, working_set_runtime.background_build_state(root)
+            )
             return WARMING, None, False
         with _inline_lock(root.absolute()):
             if not catalogue.built():
@@ -1611,7 +1717,11 @@ def _advance_delta(
         from . import epistemic_graph
 
         background = fold == FOLD_BACKGROUND
-        with call_spans.span("recall.working_set.catalogue.fold", {}) as measured:
+        # The span counts a background fold's waits for requests as work; `waited_ms` takes them apart.
+        with (
+            call_spans.span("recall.working_set.catalogue.fold", {}) as measured,
+            foreground_priority.recording_waits(measured),
+        ):
             result = catalogue.update(
                 delta.changed,
                 delta.deleted,
@@ -1672,7 +1782,10 @@ def _fold_all(root: Path, freshness_stamp: str) -> dict[str, Any]:
     """
     key = root.absolute()
     checkpoint = freshness.consumer_checkpoint(root, "kb") if freshness.is_live(root, "kb") else None
-    with call_spans.span("recall.working_set.catalogue.fold", {}) as measured:
+    with (
+        call_spans.span("recall.working_set.catalogue.fold", {}) as measured,
+        foreground_priority.recording_waits(measured),
+    ):
         result = ContextCatalogue(root).update(freshness_stamp=freshness_stamp or None, fill_tags=True)
         _measure_fold(measured, result)
     if checkpoint is not None and not result.get("unavailable"):

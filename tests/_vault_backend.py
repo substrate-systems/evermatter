@@ -1,7 +1,9 @@
 """Run release-boundary fixtures against files and real canonical store rows."""
 
+import tempfile
 from contextlib import contextmanager
 from contextvars import ContextVar
+from pathlib import Path
 
 import pytest
 from conftest import initialize_vault_state_offline
@@ -12,7 +14,7 @@ from exomem import epistemic_graph, lexstore, memory_refs, state_migration
 from exomem.collection_store import connection, preview
 from exomem.collection_store.writer import CollectionWriter
 from exomem.governance.principal import library_scope
-from exomem.vault_store import availability, migrate, mode, read, rederive, write
+from exomem.vault_store import migrate, mode, read, rederive, write
 
 _BACKEND = ContextVar("test_vault_backend", default="file")
 
@@ -24,8 +26,6 @@ def vault_backend(request, monkeypatch):
         url = request.getfixturevalue("coordinator_url")
         for key, value in _lease_environment(request.getfixturevalue("tmp_path"), url).items():
             monkeypatch.setenv(key, value)
-        # PR 1 proves readers while the rollout guard still forbids a production store-mode start.
-        monkeypatch.setattr(availability, "require_servable", lambda _root: None)
     try:
         yield request.param
     finally:
@@ -53,8 +53,11 @@ def prepare_vault(root):
         if not epistemic_graph.sidecar_path(root).exists():
             epistemic_graph.EpistemicGraphIndex(root).rebuild_all()
         memory_refs.ReferenceIndex(root).rebuild_all()
-        with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
-            migrate.stage(root, handle.connection)
+        with (
+            tempfile.TemporaryDirectory() as scratch,
+            connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle,
+        ):
+            migrate.stage(root, handle.connection, Path(scratch) / "expected.sqlite")
             with handle.transaction() as tx:
                 tx.execute(
                     "INSERT INTO store_mode(id, mode, revision, changed_at, release) "

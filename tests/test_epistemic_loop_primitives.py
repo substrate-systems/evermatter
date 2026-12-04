@@ -19,11 +19,13 @@ import pytest
 from exomem import (
     commands,
     note,
+    note_types,
     semantic_blocks,
     semantic_labels,
     semantic_language_registry,
     semantic_units,
     set_frontmatter_field,
+    workflow_skills,
 )
 from exomem import (
     find as find_module,
@@ -1009,14 +1011,16 @@ def test_the_shipped_help_states_the_reconstruction_asymmetry_truthfully() -> No
     )
     properties = schemas["edit_note"]["inputSchema"]["properties"]
 
-    assert "`verdict`, `check_by` and the unit id persist" in section
+    assert "`verdict`, `check_by` and `as_of` persist when you omit them" in section
     assert "`tags`, `context` and `links` are replace-on-omit" in section
     assert "never discards an authored metadata row" not in section
     for replaced in ("tags", "links"):
         assert "the full list" in properties[replaced]["description"]
-    # `edit_note` takes no governed row: an observation edit leaves each one as written, so the
-    # section's "persist" is true because no argument can clear one.
-    assert not set(properties) & set(semantic_units.GOVERNED_UNIT_METADATA_KEYS)
+    # Each governed row `edit_note` accepts is one the section names as persisting on omission, so
+    # its "persist" stays true: only an argument the caller sends changes the row.
+    assert set(properties) & set(semantic_units.GOVERNED_UNIT_METADATA_KEYS) <= {
+        "verdict", "check_by", "as_of",
+    }
 
 
 # --------------------------------------------------------------------------
@@ -1282,11 +1286,10 @@ def test_page_status_still_governs_a_judged_unit() -> None:
 
 
 def test_concluded_is_an_accepted_experiment_status() -> None:
-    assert "concluded" in note.STATUS_EXPERIMENT
-    assert "archived" in note.STATUS_EXPERIMENT
-    assert note.STATUS_EXPERIMENT.index("concluded") != note.STATUS_EXPERIMENT.index(
-        "archived"
-    )
+    statuses = note_types.shipped_registry().types["experiment"].statuses
+    assert "concluded" in statuses
+    assert "archived" in statuses
+    assert statuses.index("concluded") != statuses.index("archived")
 
 
 def test_experiment_outcome_shares_the_unit_verdict_vocabulary() -> None:
@@ -1421,6 +1424,47 @@ def test_a_vault_added_verdict_is_a_valid_experiment_outcome(vault: Path) -> Non
     assert "outcome: retracted" in (vault / path).read_text(encoding="utf-8")
 
 
+def test_an_experiment_keeps_a_deprecated_verdict_outcome_and_no_other_page_gains_it(
+    vault: Path,
+) -> None:
+    """Catches a retired verdict that refuses every rewrite of the experiment that stores it, or that
+    another experiment may still take."""
+    path = _experiment_page(vault)
+    other = "Knowledge Base/Notes/Experiments/Workflow/2026-07-other.md"
+    plain = (vault / path).read_text(encoding="utf-8")
+    (vault / other).write_text(
+        plain.replace(_EXPERIMENT_ID, "00000000-0000-4000-8000-0000000000f3")
+        .replace("Outcome fixture", "Second outcome fixture"),
+        encoding="utf-8",
+    )
+    (vault / path).write_text(
+        plain.replace("status: active\n", "status: active\noutcome: retracted\n"), encoding="utf-8"
+    )
+    (vault / REGISTRY_PATH).parent.mkdir(parents=True, exist_ok=True)
+    (vault / REGISTRY_PATH).write_text(RETRACTED_OVERLAY + "    status: deprecated\n", encoding="utf-8")
+
+    restated = set_frontmatter_field.set_frontmatter_field(
+        vault, path=path, field="outcome", value="retracted",
+        why="Restating the experiment result.", today=TODAY,
+    )
+    commands.op_manage_memory_file(
+        vault, operation="create", path=path, overwrite=True, validate_only=True,
+        content="# Outcome fixture\n\n## Observations\n\n- [finding] Batching cut context switches #workflow\n",
+        frontmatter={
+            "type": "experiment", "exomem_id": _EXPERIMENT_ID, "status": "active", "domain": "workflow",
+            "outcome": "retracted",
+        },
+    )
+    with pytest.raises(set_frontmatter_field.SetFrontmatterError) as caught:
+        set_frontmatter_field.set_frontmatter_field(
+            vault, path=other, field="outcome", value="retracted",
+            why="Recording the experiment result.", today=TODAY,
+        )
+
+    assert restated.new_value == "retracted"
+    assert caught.value.code == "INVALID_OUTCOME"
+
+
 def test_outcome_belongs_only_to_experiments(vault: Path) -> None:
     with pytest.raises(set_frontmatter_field.SetFrontmatterError) as caught:
         set_frontmatter_field.set_frontmatter_field(
@@ -1547,11 +1591,11 @@ _PLUGIN = (
     / "plugins"
     / "claude-code"
     / "skills"
-    / "exomem"
+    / workflow_skills.CORE_SKILL_NAME
 )
 
 
-@pytest.mark.parametrize("name", ["frontmatter.md", "page-types.md"])
+@pytest.mark.parametrize("name", ["page-types.md"])
 def test_scaffold_and_plugin_references_stay_byte_identical(name: str) -> None:
     scaffold = (_SCAFFOLD / "_Schema" / "references" / name).read_bytes()
     plugin = (_PLUGIN / "references" / name).read_bytes()
@@ -1559,8 +1603,8 @@ def test_scaffold_and_plugin_references_stay_byte_identical(name: str) -> None:
     assert scaffold == plugin
 
 
-def test_shipped_frontmatter_reference_teaches_the_loop_contract() -> None:
-    text = (_SCAFFOLD / "_Schema" / "references" / "frontmatter.md").read_text(
+def test_shipped_field_reference_teaches_the_loop_contract() -> None:
+    text = (_SCAFFOLD / "_Schema" / "references" / "page-types.md").read_text(
         encoding="utf-8"
     )
 

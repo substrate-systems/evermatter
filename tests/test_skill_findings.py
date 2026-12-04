@@ -1,0 +1,181 @@
+"""The owner finds out which skills are broken and which a status switched off, and a write says when it leaves a page that is no skill."""
+# Imported fixtures are requested by the tests.
+# ruff: noqa: F401, F811
+
+from __future__ import annotations
+
+import datetime as dt
+from pathlib import Path
+
+import pytest
+from test_context_catalogue import _write
+from test_governance_egress import _external
+from test_skill_block import CHECK, MEETING, _skill_page
+from test_skills_context import KB, _activate, _names, _refresh, skills_vault
+
+from exomem import audit as audit_module
+from exomem import create_file, set_frontmatter_field, skill_findings, vault_skills
+from exomem.governance import principal
+
+BAD = f"{KB}/Skills/bad/SKILL.md"
+
+
+def _findings(root: Path) -> list[audit_module.AuditFinding]:
+    report = audit_module.audit(root, categories=[skill_findings.CATEGORY])
+    return [finding for finding in report.findings if finding.category == skill_findings.CATEGORY]
+
+
+def _of(root: Path, kind: str) -> list[audit_module.AuditFinding]:
+    return [finding for finding in _findings(root) if (finding.meta or {}).get("class") == kind]
+
+
+def test_a_link_to_a_skill_page_that_does_not_exist_is_reported_and_the_catalogue_still_lists_the_skill(skills_vault):
+    _skill_page(skills_vault, MEETING, "meeting", "1. Run [[Skills/check-earlier-notes/SKILL]].\n")
+    _refresh(skills_vault)
+
+    (found,) = _of(skills_vault, skill_findings.BROKEN_LINK)
+
+    assert found.path == MEETING
+    assert (found.meta["target"], found.meta["cause"]) == ("Skills/check-earlier-notes/SKILL", "missing")
+    assert "meeting" in _names(_activate(skills_vault)["skills"])
+
+
+def test_a_link_to_a_skill_that_is_switched_off_is_reported(skills_vault):
+    _skill_page(skills_vault, CHECK, "check-earlier-notes", status="archived")
+    _skill_page(skills_vault, MEETING, "meeting", "1. Run [[Skills/check-earlier-notes/SKILL]].\n")
+    _refresh(skills_vault)
+
+    (found,) = _of(skills_vault, skill_findings.BROKEN_LINK)
+
+    assert (found.path, found.meta["cause"]) == (MEETING, "switched_off")
+
+
+def test_a_link_to_a_live_skill_and_a_bare_title_that_names_nothing_are_not_reported(skills_vault):
+    _skill_page(skills_vault, CHECK, "check-earlier-notes")
+    _skill_page(
+        skills_vault, MEETING, "meeting",
+        "1. Run [[Skills/check-earlier-notes/SKILL]] and [[SKILL]]; see [[Skills/gone/notes]] and [[a title nobody wrote]].\n",
+    )
+    _refresh(skills_vault)
+
+    assert _of(skills_vault, skill_findings.BROKEN_LINK) == []
+
+
+def test_two_live_skills_with_one_name_are_one_finding_and_a_switched_off_twin_is_not_counted(skills_vault):
+    _skill_page(skills_vault, CHECK, "twin")
+    _skill_page(skills_vault, MEETING, "twin")
+    _skill_page(skills_vault, f"{KB}/Skills/old-twin/SKILL.md", "twin", status="superseded")
+    _refresh(skills_vault)
+
+    (found,) = _of(skills_vault, skill_findings.DUPLICATE_NAME)
+
+    assert found.paths == sorted([CHECK, MEETING])
+    assert found.meta["count"] == 2
+
+
+def test_a_skill_page_without_its_fields_is_reported_and_a_captured_one_in_sources_is_not(skills_vault):
+    found = _of(skills_vault, skill_findings.MISSING_FIELDS)
+
+    assert [finding.path for finding in found] == [BAD]
+
+
+def _report(root: Path) -> dict:
+    return audit_module.audit(root, categories=[skill_findings.CATEGORY]).as_public_dict()
+
+
+@pytest.mark.parametrize(
+    ("switched_off", "sentence"),
+    [
+        (1, "1 skill is switched off by status, so no turn offers it."),
+        (3, "3 skills are switched off by status, so no turn offers them."),
+        (7, "7 skills are switched off by status, so no turn offers them."),
+    ],
+)
+def test_skills_a_status_switched_off_are_information_with_their_count_and_no_work(skills_vault, switched_off, sentence):
+    for number in range(switched_off):
+        _skill_page(skills_vault, f"{KB}/Skills/off-{number}/SKILL.md", f"off-{number}", status="archived")
+    _refresh(skills_vault)
+
+    report = _report(skills_vault)
+    info = report["metadata"][skill_findings.SWITCHED_OFF]
+
+    assert info["count"] == switched_off
+    listed = min(switched_off, skill_findings._SHOWN)
+    assert info["paths"] == [f"{KB}/Skills/off-{number}/SKILL.md" for number in range(listed)]
+    assert info["detail"].startswith(sentence)
+    # A cut list says that it is cut.
+    assert info["detail"].endswith(f"The first {listed} of {switched_off} paths are listed.") == (switched_off > listed)
+    # A status is the owner's to set, so it is no finding and adds to no count of work.
+    assert [finding for finding in report["findings"] if finding["path"].startswith(f"{KB}/Skills/off-")] == []
+    assert report["presentation"]["actionable_count"] == len(_findings(skills_vault))
+
+
+def test_a_vault_that_switched_no_skill_off_reports_no_such_information(skills_vault):
+    _skill_page(skills_vault, MEETING, "meeting")
+    _refresh(skills_vault)
+
+    assert skill_findings.SWITCHED_OFF not in _report(skills_vault).get("metadata", {})
+
+
+def test_a_kind_lists_its_cap_and_counts_the_rest(skills_vault, monkeypatch):
+    monkeypatch.setattr(skill_findings, "PER_KIND", 2)
+    for number in range(4):
+        _write(skills_vault, f"{KB}/Skills/nameless-{number}/SKILL.md", "---\nname: only-a-name\n---\n\n# x\n")
+    _refresh(skills_vault)
+
+    missing = _of(skills_vault, skill_findings.MISSING_FIELDS)
+    (omitted,) = _of(skills_vault, skill_findings.OMITTED)
+    _findings_list, coverage, _switched_off = skill_findings.check(skills_vault)
+
+    assert len(missing) == 2
+    assert (omitted.meta["kind"], omitted.meta["omitted"]) == (skill_findings.MISSING_FIELDS, 3)
+    assert coverage == "partial"
+
+
+def test_a_vault_without_a_built_catalogue_says_unknown_and_never_none_found(tmp_path):
+    assert skill_findings.check(tmp_path) == ([], "unknown", None)
+
+
+def test_a_caller_that_is_not_the_owner_gets_no_findings(skills_vault):
+    with principal.request_scope(_external()):
+        assert skill_findings.check(skills_vault) == ([], "unknown", None)
+
+
+def test_a_write_that_drops_a_skill_description_succeeds_and_says_the_page_is_not_a_skill(skills_vault):
+    _skill_page(skills_vault, MEETING, "meeting")
+    _refresh(skills_vault)
+
+    result = set_frontmatter_field.set_frontmatter_field(
+        skills_vault, path=MEETING, field="description", value="", why="Test an edit that blanks the description.",
+        today=dt.date(2026, 5, 24),
+    )
+
+    assert vault_skills.NOT_A_SKILL in result.warnings
+    assert vault_skills.recognise(MEETING, {"name": "meeting", "description": ""}) is None
+
+
+@pytest.mark.parametrize(
+    ("frontmatter", "warned"),
+    [
+        ({"title": "Draft", "name": "draft"}, True),
+        ({"title": "Draft", "name": "draft", "description": "Use when drafting."}, False),
+    ],
+)
+def test_a_new_skill_page_is_warned_about_only_when_it_lacks_its_fields(skills_vault, frontmatter, warned):
+    result = create_file.create_file(
+        skills_vault, path=f"{KB}/Skills/draft/SKILL.md", content="# Draft\n\n1. Do it.\n", frontmatter=frontmatter,
+        today=dt.date(2026, 5, 24),
+    )
+
+    assert (vault_skills.NOT_A_SKILL in result.warnings) is warned
+
+
+def test_an_ordinary_page_write_carries_no_skill_warning(skills_vault):
+    result = create_file.create_file(
+        skills_vault, path=f"{KB}/Notes/Insights/plain.md",
+        content="# Plain\n\n## Observations\n\n- [constraint] Keep generated output sealed.\n",
+        frontmatter={"type": "insight", "title": "Plain", "status": "active"}, today=dt.date(2026, 5, 24),
+        relation_disposition="reviewed_none", relation_review_reason="A standalone test page.",
+    )
+
+    assert vault_skills.NOT_A_SKILL not in result.warnings

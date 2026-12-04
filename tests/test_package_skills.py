@@ -37,6 +37,13 @@ def _assert_contract(text: str) -> None:
     assert contract.content_digest in normalized
 
 
+def _assert_workflow_contract(skill: str, reference: str) -> None:
+    """A workflow skill links the one shipped authoring reference, and that reference holds the contract."""
+    assert workflow_skills.AUTHORING_REFERENCE in skill
+    assert semantic_authoring.render_concise() not in _normalized(skill)
+    _assert_contract(reference)
+
+
 def test_release_version_reads_pyproject() -> None:
     """The pin source is the tree's own version, so committed artifacts are stable."""
     expected = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["project"]["version"]
@@ -61,10 +68,12 @@ def test_every_packaged_skill_pins_install_lines_to_the_release(tmp_path: Path) 
                 if name.endswith(".md")
             )
         assert package_module.RELEASE_PLACEHOLDER not in text
+        assert "evermatter@latest" not in text
         assert "exomem@latest" not in text
+        assert "pip install evermatter)" not in text
         assert "pip install exomem)" not in text
-        assert f"uvx exomem@{release}" in text
-        assert f"exomem=={release}" in text
+        assert f"uvx evermatter@{release}" in text
+        assert f"evermatter=={release}" in text
 
 
 def test_scaffold_never_hardcodes_a_release_pin() -> None:
@@ -73,7 +82,9 @@ def test_scaffold_never_hardcodes_a_release_pin() -> None:
     text = "\n".join(
         path.read_text(encoding="utf-8") for path in scaffold.rglob("*.md")
     )
+    assert "evermatter@latest" not in text
     assert "exomem@latest" not in text
+    assert "pip install evermatter)" not in text
     assert "pip install exomem)" not in text
     assert package_module.RELEASE_PLACEHOLDER in text
 
@@ -81,7 +92,7 @@ def test_scaffold_never_hardcodes_a_release_pin() -> None:
 def test_packages_every_skill_not_just_the_core_one(tmp_path: Path) -> None:
     report = package_module.package_skills(tmp_path)
 
-    expected = {"exomem"} | {str(s["name"]) for s in workflow_skills.list_skills()}
+    expected = {"evermatter"} | {str(s["name"]) for s in workflow_skills.list_skills()}
     produced = {a["name"] for a in report["archives"]}
     assert produced == expected
     assert report["count"] == len(expected)
@@ -98,7 +109,7 @@ def test_skill_md_sits_at_the_archive_root(tmp_path: Path) -> None:
     """Web uploaders expect SKILL.md at the root, not nested under a folder."""
     package_module.package_skills(tmp_path)
 
-    for name in ("exomem", "exomem-capture"):
+    for name in ("evermatter", "evermatter-capture"):
         with zipfile.ZipFile(tmp_path / f"{name}.zip") as archive:
             assert "SKILL.md" in archive.namelist()
 
@@ -107,7 +118,7 @@ def test_core_archive_carries_its_references(tmp_path: Path) -> None:
     """The web clients cannot reach the repo, so references must travel with it."""
     package_module.package_skills(tmp_path)
 
-    with zipfile.ZipFile(tmp_path / "exomem.zip") as archive:
+    with zipfile.ZipFile(tmp_path / "evermatter.zip") as archive:
         names = archive.namelist()
     assert any(n.startswith("references/") for n in names)
     assert "project-keys.yaml" in names
@@ -116,7 +127,7 @@ def test_core_archive_carries_its_references(tmp_path: Path) -> None:
 def test_capture_archive_carries_its_linked_writing_reference(tmp_path: Path) -> None:
     package_module.package_skills(tmp_path)
 
-    with zipfile.ZipFile(tmp_path / "exomem-capture.zip") as archive:
+    with zipfile.ZipFile(tmp_path / "evermatter-capture.zip") as archive:
         assert "references/writing.md" in archive.namelist()
         assert archive.read("references/writing.md") == (
             Path(package_module.__file__).parent
@@ -127,26 +138,32 @@ def test_capture_archive_carries_its_linked_writing_reference(tmp_path: Path) ->
 def test_capture_archive_closes_writing_reference_dependencies(tmp_path: Path) -> None:
     package_module.package_skills(tmp_path)
 
-    with zipfile.ZipFile(tmp_path / "exomem-capture.zip") as archive:
+    with zipfile.ZipFile(tmp_path / "evermatter-capture.zip") as archive:
         writing = archive.read("references/writing.md").decode("utf-8")
-        for name in ("frontmatter.md", "supersession.md", "write-scope.md", "page-types.md"):
+        for name in ("supersession.md", "write-scope.md", "page-types.md"):
             assert f"`{name}`" in writing
             assert f"references/{name}" in archive.namelist()
 
 
 def test_every_packaged_skill_respects_live_capability_exclusions(tmp_path: Path) -> None:
+    """The core skill states the rule; a workflow defers to the core skill, or to the served profile
+    when a client cannot load it, so a workflow alone never stands in for the live capability list."""
     report = package_module.package_skills(tmp_path)
     for item in report["archives"]:
         with zipfile.ZipFile(item["path"]) as archive:
             skill = archive.read("SKILL.md").decode("utf-8")
-        assert "Do not invoke tools absent from `available_product_tools`" in skill
+        if item["name"] == workflow_skills.CORE_SKILL_NAME:
+            assert "Do not invoke tools absent from `available_product_tools`" in skill
+        else:
+            assert f"builds on the `{workflow_skills.CORE_SKILL_NAME}` skill" in skill
+            assert 'read_instructions(profile="compact")' in skill
 
 
 def test_generic_build_ships_the_scaffold_keys(tmp_path: Path) -> None:
     """Without a vault the archive must stay shareable - no personal registry."""
     package_module.package_skills(tmp_path)
 
-    with zipfile.ZipFile(tmp_path / "exomem.zip") as archive:
+    with zipfile.ZipFile(tmp_path / "evermatter.zip") as archive:
         packaged = archive.read("project-keys.yaml").decode("utf-8")
     scaffold = (
         Path(package_module.__file__).parent / "_scaffold" / "_Schema" / "project-keys.yaml"
@@ -163,7 +180,7 @@ def test_vault_overlay_replaces_only_the_project_key_registry(tmp_path: Path) ->
     output = vault / "private-skills"
     package_module.package_skills(output, vault=vault)
 
-    with zipfile.ZipFile(output / "exomem.zip") as archive:
+    with zipfile.ZipFile(output / "evermatter.zip") as archive:
         assert "real-one" in archive.read("project-keys.yaml").decode("utf-8")
         assert package_module.PRIVATE_OUTPUT_MARKER in archive.namelist()
         # SKILL.md still comes from the scaffold, never from the vault.
@@ -173,12 +190,12 @@ def test_vault_overlay_replaces_only_the_project_key_registry(tmp_path: Path) ->
 def test_rebuild_overwrites_a_previous_archive(tmp_path: Path) -> None:
     """Re-running must replace, not append into, an existing zip."""
     package_module.package_skills(tmp_path)
-    first = (tmp_path / "exomem.zip").stat().st_size
+    first = (tmp_path / "evermatter.zip").stat().st_size
 
     package_module.package_skills(tmp_path)
 
-    assert (tmp_path / "exomem.zip").stat().st_size == first
-    with zipfile.ZipFile(tmp_path / "exomem.zip") as archive:
+    assert (tmp_path / "evermatter.zip").stat().st_size == first
+    with zipfile.ZipFile(tmp_path / "evermatter.zip") as archive:
         assert archive.namelist().count("SKILL.md") == 1
 
 
@@ -204,7 +221,10 @@ def test_every_authoring_archive_is_standalone(tmp_path: Path) -> None:
         if item["name"] not in authoring:
             continue
         with zipfile.ZipFile(item["path"]) as archive:
-            _assert_contract(archive.read("SKILL.md").decode("utf-8"))
+            _assert_workflow_contract(
+                archive.read("SKILL.md").decode("utf-8"),
+                archive.read(workflow_skills.AUTHORING_REFERENCE).decode("utf-8"),
+            )
 
 
 def test_packaging_rejects_authoring_workflow_that_only_references_core(
@@ -218,7 +238,7 @@ def test_packaging_rejects_authoring_workflow_that_only_references_core(
     fake = tmp_path / authoring
     fake.mkdir()
     (fake / "SKILL.md").write_text(
-        f"---\nname: {authoring}\n---\n\nSee the exomem core skill.\n",
+        f"---\nname: {authoring}\n---\n\nSee the core skill.\n",
         encoding="utf-8",
     )
     original = workflow_skills.source_dir
@@ -243,7 +263,7 @@ def test_builds_and_unpacks_every_public_contract_distribution(
     # Generic uploadable archives.
     archive_dir = tmp_path / "skills"
     package_module.package_skills(archive_dir)
-    with zipfile.ZipFile(archive_dir / "exomem.zip") as archive:
+    with zipfile.ZipFile(archive_dir / "evermatter.zip") as archive:
         _assert_contract(
             archive.read("SKILL.md").decode("utf-8")
             + archive.read("references/semantic-authoring.md").decode("utf-8")
@@ -252,18 +272,24 @@ def test_builds_and_unpacks_every_public_contract_distribution(
         assert "project-keys.yaml" in archive.namelist()
     for name in skills:
         with zipfile.ZipFile(archive_dir / f"{name}.zip") as archive:
-            _assert_contract(archive.read("SKILL.md").decode("utf-8"))
+            _assert_workflow_contract(
+                archive.read("SKILL.md").decode("utf-8"),
+                archive.read(workflow_skills.AUTHORING_REFERENCE).decode("utf-8"),
+            )
 
     # Generated plugin output.
     plugin = tmp_path / "plugin"
     package_module.sync_plugin(plugin)
     _assert_contract(
-        (plugin / "skills" / "exomem" / "SKILL.md").read_text("utf-8")
-        + (plugin / "skills" / "exomem" / "references" / "semantic-authoring.md").read_text("utf-8")
+        (plugin / "skills" / "evermatter" / "SKILL.md").read_text("utf-8")
+        + (plugin / "skills" / "evermatter" / "references" / "semantic-authoring.md").read_text("utf-8")
     )
-    assert (plugin / "skills" / "exomem" / "references" / "page-types.md").is_file()
+    assert (plugin / "skills" / "evermatter" / "references" / "page-types.md").is_file()
     for name in skills:
-        _assert_contract((plugin / "skills" / name / "SKILL.md").read_text("utf-8"))
+        _assert_workflow_contract(
+            (plugin / "skills" / name / "SKILL.md").read_text("utf-8"),
+            (plugin / "skills" / name / workflow_skills.AUTHORING_REFERENCE).read_text("utf-8"),
+        )
     plugin_files = [path for path in plugin.rglob("*") if path.is_file()]
     assert_public_artifacts_clean(
         plugin_files,
@@ -314,9 +340,13 @@ def test_builds_and_unpacks_every_public_contract_distribution(
         )
         assert "exomem/_scaffold/_Schema/references/page-types.md" in built.namelist()
         assert "exomem/semantic_authoring.py" in built.namelist()
+        assert "exomem/_plugins/claude-server.zip" in built.namelist()
         for name in skills:
             path = f"exomem/_scaffold/_Schema/workflow-skills/{name}/SKILL.md"
-            _assert_contract(built.read(path).decode("utf-8"))
+            _assert_workflow_contract(
+                built.read(path).decode("utf-8"),
+                built.read("exomem/_scaffold/_Schema/references/semantic-authoring.md").decode("utf-8"),
+            )
 
     sdist = next(dist.glob("*.tar.gz"))
     assert_public_artifacts_clean((sdist,), labels={sdist: f"sdist/{sdist.name}"})
@@ -343,7 +373,20 @@ def test_builds_and_unpacks_every_public_contract_distribution(
             path = f"{prefix}/src/exomem/_scaffold/_Schema/workflow-skills/{name}/SKILL.md"
             member = built.extractfile(path)
             assert member is not None
-            _assert_contract(member.read().decode("utf-8"))
+            # The one reference was checked above; each workflow only links it.
+            assert workflow_skills.AUTHORING_REFERENCE in member.read().decode("utf-8")
 
     assert f"v{contract.version}" in concise
     assert contract.content_digest in concise
+
+
+def test_every_workflow_carries_the_same_preamble() -> None:
+    """Each workflow repeats the lines that send the agent to the core skill and the authoring contract, so a
+    workflow read alone still finds them. This keeps the nine copies in step: an edit to one must reach all."""
+    root = Path(__file__).resolve().parents[1] / "src" / "exomem" / "_scaffold" / "_Schema" / "workflow-skills"
+    preambles = {}
+    for skill in sorted(root.glob("*/SKILL.md")):
+        body = skill.read_text(encoding="utf-8").split("\n---\n", 1)[1]
+        preambles[skill.parent.name] = body.split(f"# {skill.parent.name}\n", 1)[1].split("\n## ", 1)[0].strip()
+    assert len(preambles) == 9
+    assert len(set(preambles.values())) == 1, preambles

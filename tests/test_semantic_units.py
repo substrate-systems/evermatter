@@ -17,6 +17,47 @@ from exomem.semantic_units import canonicalize_category, parse_semantic_units
 STABLE_PARENT_REF = "exomem://memory/12345678-1234-5678-1234-567812345678"
 
 
+def test_rich_block_names_leave_content_and_fingerprint_unchanged() -> None:
+    heading = "## Claim\n- id: tide\n- category: rule\n\n"
+    paragraph = "Check the tide.\nKeep the literal `^inline` intact."
+    table = "| Gate |\n| --- |\n| West |"
+    fence = "~~~text\nLeave this ^code alone.\n~~~"
+    tail = "Read the schedule."
+    plain = heading + "\n\n".join((paragraph, table, fence, tail))
+    marked = heading + "\n\n".join((
+        paragraph + " ^first-para", table, "^table-name", fence, "^code-name", tail,
+    ))
+    baseline = parse_semantic_units(plain, parent_ref=STABLE_PARENT_REF).units[0]
+    document = parse_semantic_units(marked, parent_ref=STABLE_PARENT_REF)
+    unit = document.units[0]
+    assert unit.content == baseline.content
+    assert unit.unit_ref == baseline.unit_ref
+    assert unit.fingerprint == baseline.fingerprint
+    assert unit.block_names == ("first-para", "table-name", "code-name")
+    for name in unit.block_names:
+        assert document.resolve_fragment("^" + name).unit == unit
+    assert document.resolve_fragment("^code").status == "missing"
+    assert document.resolve_fragment("^inline").status == "missing"
+
+    summary = semantic_units.structural_summary(semantic_units.scan_semantic_units(marked))
+    selected = semantic_units.interpret_structural_summary(
+        summary, language_registry=semantic_language_registry.core_registry(),
+        relation_registry=relation_registry.core_registry(), parent_ref=STABLE_PARENT_REF,
+    )
+    assert selected.units[0].block_names == unit.block_names
+    assert selected.resolve_fragment("^table-name").index == 0
+
+
+def test_a_block_name_that_matches_another_units_anchor_is_ambiguous() -> None:
+    source = (
+        "- [rule] The first gate. ^west\n\n"
+        "## Claim\n- id: east\n- category: rule\n\nThe second gate. ^west\n"
+    )
+    document = parse_semantic_units(source, parent_ref=STABLE_PARENT_REF)
+    assert document.resolve_fragment("^west").status == "ambiguous"
+    assert document.resolve_fragment("^east").unit.anchor == "east"
+
+
 def test_neutral_units_keep_compact_fallback_before_private_heading_recognition() -> None:
     source = (
         "## Private procedure\n- category: Rule\n- category: invalid!\n"

@@ -13,6 +13,7 @@ from test_collection_store_service import (
     DAILY,
     DAILY_PATH,
     DAILY_TEXT,
+    ROW,
     Service,
     _published,
     _served_vault,
@@ -652,7 +653,7 @@ def test_replica_verification_checks_containment_of_collections_omitted_by_the_h
         authority.marker_path(root).unlink()
     source = replica.replica_path(root)
     with sqlite3.connect(source) as writer:
-        writer.execute("UPDATE items SET view_path=? WHERE collection_id=?",
+        writer.execute("UPDATE item_rows SET view_path=? WHERE collection_id=?",
                        ("Knowledge Base/Notes/Outside.md", DAILY))
     before = source.read_bytes()
     with pytest.raises(connection.CollectionStoreError, match="outside canonical ownership"):
@@ -808,7 +809,8 @@ def test_a_read_routed_before_a_namespace_change_is_withheld_after_its_queue_wai
 
     monkeypatch.setattr(runtime.StoreServer, "call", create_while_queued)
     with pytest.raises(OpError) as refused:
-        call(root, "record_memory", action="query", collection=CID)
+        # A named row uses the store queue even when maintenance is active.
+        call(root, "record_memory", action="query", collection=CID, item_key=ROW)
     assert created and refused.value.code == "COLLECTION_STORE_UNAVAILABLE"
     assert not any(outcome.get("command") == "record_query"
                    and outcome["decision"] in ("released", "release_authorized")

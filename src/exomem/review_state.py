@@ -87,10 +87,12 @@ def recovery_read_limit() -> int:
     return _STATE_READ_LIMIT * _RECOVERY_READ_LIMIT_FACTOR
 
 
-REVIEW_PREFIX = "exomem://review/"
+REVIEW_NAMESPACE = "review/"
+REVIEW_PREFIX = f"{context_refs.SCHEME}://{REVIEW_NAMESPACE}"
 #: The family namespace, alongside `corpus_aware`'s write-advisory namespace. A
 #: family reference addresses a KIND of signal rather than one occurrence of it.
-FAMILY_PREFIX = f"{REVIEW_PREFIX}family/"
+FAMILY_NAMESPACE = f"{REVIEW_NAMESPACE}family/"
+FAMILY_PREFIX = f"{context_refs.SCHEME}://{FAMILY_NAMESPACE}"
 VALID_ACTIONS = frozenset({"dismiss", "snooze", "reopen", "competing"})
 VALID_VIEWS = frozenset({"open", "all", "snoozed", "dismissed", "competing"})
 #: The three dispositions a registered signal family can be in. `normal` is the
@@ -189,7 +191,12 @@ def state_path(vault_root: Path) -> Path:
     return state_paths.vault_state_dir(vault_root) / STATE_FILENAME
 
 
-def item_id(target_ref: str) -> str:
+def item_id(target_ref: str, *, partition: str | None = None) -> str:
+    # Hashed in the stored spelling, so an item keeps its id when the emitted scheme changes. A
+    # caller that writes a reference inside a longer key passes that reference through `stored`.
+    target_ref = context_refs.stored(target_ref)
+    if partition is not None:
+        target_ref = f"{target_ref}:{partition}"
     return hashlib.sha256(target_ref.encode("utf-8")).hexdigest()[:24]
 
 
@@ -201,10 +208,10 @@ def review_ref(value: str) -> str:
 
 
 def parse_review_ref(value: str) -> str:
-    raw = str(value or "").strip()
-    if not raw.lower().startswith(REVIEW_PREFIX):
+    rest = context_refs.parse_ref(str(value or "").strip(), REVIEW_NAMESPACE)
+    if rest is None:
         raise ValueError(f"INVALID_REVIEW_REFERENCE: expected {REVIEW_PREFIX}<id>")
-    raw_id = raw[len(REVIEW_PREFIX) :].lower()
+    raw_id = rest.lower()
     if len(raw_id) != 24 or any(char not in "0123456789abcdef" for char in raw_id):
         raise ValueError(f"INVALID_REVIEW_REFERENCE: invalid review reference {value!r}")
     return raw_id
@@ -221,7 +228,7 @@ def family_ref(family: str) -> str:
 
 
 def is_family_ref(value: str) -> bool:
-    return str(value or "").strip().lower().startswith(FAMILY_PREFIX)
+    return context_refs.parse_ref(str(value or "").strip(), FAMILY_NAMESPACE) is not None
 
 
 def parse_family_ref(value: str) -> str:
@@ -231,10 +238,10 @@ def parse_family_ref(value: str) -> str:
     assembled from three modules and a second opinion about what a family IS is
     exactly how a disposition could be recorded that nothing ever reads.
     """
-    raw = str(value or "").strip()
-    if not raw.lower().startswith(FAMILY_PREFIX):
+    rest = context_refs.parse_ref(str(value or "").strip(), FAMILY_NAMESPACE)
+    if rest is None:
         raise ValueError(f"INVALID_REVIEW_REFERENCE: expected {FAMILY_PREFIX}<family>")
-    family = raw[len(FAMILY_PREFIX) :].strip()
+    family = rest.strip()
     registered = registered_families()
     if family not in registered:
         raise ValueError(
@@ -376,10 +383,11 @@ def fingerprint(
                 "related_paths": sorted(reason.get("related_paths") or []),
             }
         )
+    # References enter in the stored spelling, so a decision holds when the emitted scheme changes.
     payload = {
-        "target_ref": target_ref,
+        "target_ref": context_refs.stored(target_ref),
         "categories": sorted(categories),
-        "related_refs": sorted(related_refs),
+        "related_refs": sorted(context_refs.stored(ref) for ref in related_refs),
         "reasons": sorted(
             reason_versions,
             key=lambda row: (str(row["category"]), str(row["version"])),
@@ -862,6 +870,33 @@ class ReviewStateStore:
             _compact_if_due(payload, now=moment, path=self.path)
             self._write(payload, vocabulary_refs=(), vocabulary_families=vocabulary_families)
         return {key: value for key, value in stored.items() if key != "_quiet_offer_carrier"}
+
+    def remove_disposition(
+        self,
+        family: str,
+        *,
+        now: dt.datetime | None = None,
+    ) -> dict[str, Any] | None:
+        """Drop `family`'s explicit record, returning the family to its default.
+
+        Unlike `set_disposition(family, "normal")` nothing is recorded: a reset
+        is the absence of a decision, not a normal one — so a shipped
+        DEFAULT_DISPOSITIONS disposition (such as the episode backlog's `off`)
+        takes the family back rather than being overridden by a stored
+        `normal`. No reason is required because no decision is being recorded.
+        """
+        moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
+        with self.locked():
+            payload = self.load()
+            record = payload["dispositions"].pop(family, None)
+            if record is None:
+                return None
+            from .vocabulary_notifications import PROJECTION_FAMILIES
+
+            vocabulary_families = (family,) if family in PROJECTION_FAMILIES else ()
+            _compact_if_due(payload, now=moment, path=self.path)
+            self._write(payload, vocabulary_refs=(), vocabulary_families=vocabulary_families)
+        return {key: value for key, value in record.items() if key != "_quiet_offer_carrier"}
 
     def arm_quiet_offer(
         self,

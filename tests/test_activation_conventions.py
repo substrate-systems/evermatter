@@ -77,7 +77,7 @@ def test_raw_material_folders_constant_still_names_sources_and_evidence() -> Non
 def test_scaffold_and_plugin_copies_are_byte_identical() -> None:
     repo = Path(__file__).resolve().parents[1]
     scaffold = repo / "src" / "exomem" / "_scaffold" / "_Schema" / ac.REGISTRY_FILENAME
-    plugin = repo / "plugins" / "claude-code" / "skills" / "exomem" / ac.REGISTRY_FILENAME
+    plugin = repo / "plugins" / "claude-code" / "skills" / "evermatter" / ac.REGISTRY_FILENAME
 
     assert scaffold.is_file()
     assert plugin.is_file()
@@ -146,6 +146,19 @@ def test_stopwords_add(vault: Path) -> None:
     registry = ac.load_conventions(vault)
     assert {"der", "die", "das"} <= registry.conventions.stopwords
     assert registry.conventions.stopwords >= STOPWORDS
+
+
+def test_an_owner_marker_is_one_word_and_changes_only_the_turn_digest() -> None:
+    """A marker joins the turn digest, so adding one rebuilds no index; a marker of two words could never match."""
+    shipped = ac.shipped_conventions()
+    added = ac.load_conventions(
+        proposal={"schema_version": 1, "owner_markers": {"add": ["Mein", "my own"]}}
+    )
+
+    assert added.conventions.owner_markers == (*shipped.conventions.owner_markers, "mein")
+    assert [finding["code"] for finding in added.findings] == ["marker_not_one_word"]
+    assert added.conventions_hash == shipped.conventions_hash
+    assert added.turn_hash != shipped.turn_hash
 
 
 # --------------------------------------------------------------------------- #

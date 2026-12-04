@@ -33,15 +33,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import asyncpg
+from cellctl.control_test_contract import key_expiry_test_sql
 
 from . import images, tls
 from .infra import PG_DATABASE, PG_ROLES, Stack, docker_labels
 from .shell import run, wait_for
 
 # The full rehearsal and controller fixtures must use the same companion schema.
-_SUBSTRATE_CONTRACT = json.loads(
-    (images.REPO_ROOT / "infra/cellctl/tests/fixtures/substrate-contract.json").read_text(encoding="utf-8")
-)
+_FIXTURES = images.REPO_ROOT / "infra/cellctl/tests/fixtures"
+_SUBSTRATE_CONTRACT = json.loads((_FIXTURES / "substrate-contract.json").read_text(encoding="utf-8"))
 SUBSTRATE_REPOSITORY = f"https://github.com/{_SUBSTRATE_CONTRACT['repository']}.git"
 SUBSTRATE_COMMIT = _SUBSTRATE_CONTRACT["ref"]
 NODE_IMAGE = "node:24.18.1-bookworm-slim@sha256:235600a8101ab264e117b1768e925532262668dc9b581ef1dd7d96ced463b8e7"
@@ -71,6 +71,9 @@ class SubstrateSecrets:
     # characters, cellctl as base64. Same bytes, three encodings.
     cell_token_key: bytes = field(default_factory=lambda: secrets.token_bytes(32))
     admin_token: str = field(default_factory=lambda: b64url(secrets.token_bytes(32)))
+    # The workflow's principal: it may set the release image and nothing else. Its own value, so a
+    # request sent with it can never pass as the admin token.
+    deploy_token: str = field(default_factory=lambda: b64url(secrets.token_bytes(32)))
     scheduler_secret: str = field(default_factory=lambda: b64url(secrets.token_bytes(32)))
     paddle_webhook_secret: str = field(default_factory=lambda: "pdl_ntfset_" + secrets.token_hex(16))
     ingress_source_value: str = field(default_factory=lambda: b64url(secrets.token_bytes(24)))
@@ -162,6 +165,24 @@ def migrate(stack: Stack, source: Path) -> str:
     return result.stdout[-4000:]
 
 
+async def control_database(stack: Stack, source: Path) -> str:
+    """The role set, Substrate's own migrations at the pin, then the Substrate migrations that cellctl requires
+    and the pin lacks. Returns the tail of the runner's output.
+
+    The last step runs the same SQL as cellctl's live suite: migration 0100 read from its own commit, and its
+    grants stanza. It fails on a duplicate column once the pin reaches that commit, so the pin update removes it.
+    """
+
+    await bootstrap_database(stack)
+    tail = migrate(stack, source)
+    owner = await asyncpg.connect(stack.postgres.dsn("substrate_owner", from_host=True))
+    try:
+        await owner.execute(key_expiry_test_sql(_FIXTURES))
+    finally:
+        await owner.close()
+    return tail
+
+
 def _app_environment(stack: Stack, substrate_secrets: SubstrateSecrets, cell_image_repository: str,
                      *, exports_enabled: bool = False) -> dict[str, str]:
     env = {
@@ -176,6 +197,7 @@ def _app_environment(stack: Stack, substrate_secrets: SubstrateSecrets, cell_ima
         "EXOMEM_CLOUD_CELL_TOKEN_KEY": substrate_secrets.cell_token_key.hex(),
         "EXOMEM_CLOUD_CELL_IMAGE_REPOSITORY": cell_image_repository,
         "EXOMEM_ADMIN_TOKEN": substrate_secrets.admin_token,
+        "EXOMEM_DEPLOY_TOKEN": substrate_secrets.deploy_token,
         "EXOMEM_HOSTED_SCHEDULER_SECRET": substrate_secrets.scheduler_secret,
         "PADDLE_ENVIRONMENT": "sandbox",
         "PADDLE_WEBHOOK_SECRET": substrate_secrets.paddle_webhook_secret,

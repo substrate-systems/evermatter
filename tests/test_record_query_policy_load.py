@@ -24,8 +24,9 @@ def test_query_loads_release_policy_once_for_a_thousand_authorization_checks(
 
     manifest = SimpleNamespace(
         semantic_profile="records",
-        storage=SimpleNamespace(source="Knowledge Base/Records/Items"),
+        storage=SimpleNamespace(strategy="markdown-items", source="Knowledge Base/Records/Items"),
         schema=SimpleNamespace(fields={}),
+        child_tables=(),
         record_presentation=None,
     )
 
@@ -42,16 +43,19 @@ def test_query_loads_release_policy_once_for_a_thousand_authorization_checks(
         assert policy is expected_policy
         return egress.LEVEL_FULL
 
-    def query(*_args: object, **kwargs: object) -> SimpleNamespace:
+    def query(*_args: object, **kwargs: object) -> record_governance.record_formats.RecordQueryResult:
         authorize = kwargs["authorize_path"]
         for number in range(1000):
             assert authorize(f"Knowledge Base/Records/Items/{number}.md")
-        return SimpleNamespace(rows=())
+        return record_governance.record_formats.RecordQueryResult(
+            collection_id="items", snapshot="", rows=[], returned=0, total_matched=0,
+            truncated=False, continuation=None, derived=False, rendered="",
+        )
 
     expected_policy = policy
     monkeypatch.setattr(egress.policy_module, "load", load)
     monkeypatch.setattr(record_governance, "_resolve_released_collection", resolve)
-    monkeypatch.setattr(egress, "release_level_for_path_only", release)
+    monkeypatch.setattr(egress, "release_level_for_file", release)
     monkeypatch.setattr(record_governance.record_formats, "query_collection", query)
 
     record_governance.query_collection(tmp_path, "Knowledge Base/Records/_collection.md")

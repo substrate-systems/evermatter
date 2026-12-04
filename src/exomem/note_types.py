@@ -19,6 +19,8 @@ code fixed before the registry existed:
 - I, captured Sources whose compilation the attention queue tracks: `captured_source`.
 - J, pages whose file name follows their frontmatter title: `titled_name`.
 - K, entity pages: `entity`.
+- L, a collection's manifest page, a relation target only where the relation names collections:
+  `collection_manifest`.
 
 The lookup is exact. Each call site keeps its own normalisation of the
 authored value before the lookup, and the lookup adds none.
@@ -35,7 +37,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from . import kbdir
+from . import capabilities, kbdir
 from .cli_ops import OpError
 from .vocabulary import registry
 
@@ -43,8 +45,11 @@ if TYPE_CHECKING:
     from .layout import Managed
 
 PACK = "note-types.yaml"
-# nosemgrep: ep-word-set -- The note-type registry schema fixes these four closed roles.
-ROLES = frozenset({"compiled", "entity", "source", "evidence"})
+# nosemgrep: ep-word-set -- The note-type registry schema fixes these five closed roles.
+ROLES = frozenset({"compiled", "entity", "source", "evidence", "collection"})
+#: The role only the shipped pack declares, like the `profile` attribute: it marks a collection's
+#: manifest page, and only the product writes one.
+PACK_ONLY_ROLE = "collection"
 # The note-type registry schema fixes the two `sources` values.
 SOURCES_VALUES = frozenset({"required", "optional"})
 # nosemgrep: ep-word-set -- The typed writer implements these partition kinds; a pack entry picks one.
@@ -53,6 +58,32 @@ PARTITIONS = frozenset({"project", "domain", "medium", "none"})
 STEMS = frozenset({"slug", "dated", "started"})
 #: The parent folder that a compiled area sits in under the `nested` layout.
 NOTES_FOLDER = "Notes"
+# nosemgrep: ep-word-set -- The typed writer renders these project shapes; a pack entry picks one.
+PROJECT_FIELDS = frozenset({"single", "list"})
+#: The typed arguments the writer renders, each at the position code fixes: `lead` after `updated`,
+#: `tail` after the project list. A pack entry names which of them its pages carry.
+WRITER_FIELDS: Mapping[str, str] = MappingProxyType(
+    {
+        "started": "lead",
+        "duration": "lead",
+        "concluded": "lead",
+        "outcome": "lead",
+        "n": "lead",
+        "hypothesis": "lead",
+        "recorded": "lead",
+        "published": "lead",
+        "host": "lead",
+        "editor": "lead",
+        "severity": "tail",
+        "pattern_type": "tail",
+    }
+)
+
+
+@cache
+def default_statuses() -> tuple[str, ...]:
+    """The statuses a type takes when its entry names none, from the shipped pack."""
+    return tuple(yaml.safe_load(registry.pack_text(PACK))["default_statuses"])
 
 
 def folder_below_notes(folder: str) -> tuple[str, ...]:
@@ -103,6 +134,8 @@ class NoteType:
     key: str
     role: str | None = None
     folder: str | None = None
+    #: The registry entry's one-line description.
+    description: str = ""
     time_bounded: bool = False
     sources: str = "optional"
     #: What splits the type folder into sub-folders: the page's project, domain or medium.
@@ -114,6 +147,43 @@ class NoteType:
     index_row: str = ""
     #: Whether the type's pages are the owner's preference profiles. Only the shipped pack sets it.
     profile: bool = False
+    #: The registered type this type was promoted under; "" for a root type.
+    parent: str = ""
+    #: The registry entry's status: `active`, or `deprecated` once the owner retires the type.
+    status: str = "active"
+    #: The type that replaces a deprecated one; "" when the deprecation named none.
+    replaced_by: str = ""
+    #: The statuses the typed writer accepts; the first is the write default. `_note_type` fills
+    #: in the pack's `default_statuses` when the entry names none.
+    statuses: tuple[str, ...] = ()
+    #: How pages record their projects: `project` (one key), `projects` (a list) or neither.
+    project_field: str | None = None
+    #: The writer fields the type's pages carry, in render order, and the ones a write must name.
+    fields: tuple[str, ...] = ()
+    required_fields: tuple[str, ...] = ()
+    #: A field's accepted values: (field, values) rows. A field without a row takes any value.
+    field_values: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    #: The H2 sections, lower-cased, that carry a page's conclusion, in priority order.
+    claim_sections: tuple[str, ...] = ()
+    #: The headings of a draft scaffold for the type.
+    outline: tuple[str, ...] = ()
+    #: The frontmatter fields the audit expects on every page of the type.
+    required_frontmatter: tuple[str, ...] = ()
+    #: Pages store their projects only as the plural `projects`; a singular `project` is a finding.
+    projects_only: bool = False
+    #: Pages that legitimately gather many candidates, so the episode sink report skips them.
+    sink_exempt: bool = False
+    #: Pages that record one bounded trial: a start, a window and an outcome.
+    trial: bool = False
+
+    def values_of(self, field_name: str) -> tuple[str, ...] | None:
+        """The values the type accepts for a field, or None when it takes any."""
+        return next((values for name, values in self.field_values if name == field_name), None)
+
+
+def _strings(attributes: Mapping[str, Any], name: str, default: tuple[str, ...] = ()) -> tuple[str, ...]:
+    value = attributes.get(name)
+    return default if value is None else tuple(value)
 
 
 def _note_type(entry: registry.Entry) -> NoteType:
@@ -127,6 +197,7 @@ def _note_type(entry: registry.Entry) -> NoteType:
         )
     return NoteType(
         key=entry.key,
+        description=entry.description or "",
         role=attributes.get("role"),
         folder=attributes.get("folder"),
         time_bounded=bool(attributes.get("time_bounded", False)),
@@ -135,6 +206,22 @@ def _note_type(entry: registry.Entry) -> NoteType:
         stem=stem,
         index_row=str(attributes.get("index_row") or entry.key),
         profile=bool(attributes.get("profile", False)),
+        parent=entry.parent or "",
+        status=entry.status,
+        replaced_by=entry.replaced_by or "",
+        statuses=_strings(attributes, "statuses", default_statuses()),
+        project_field=attributes.get("project_field"),
+        fields=_strings(attributes, "fields"),
+        required_fields=_strings(attributes, "required_fields"),
+        field_values=tuple(
+            (name, tuple(values)) for name, values in (attributes.get("field_values") or {}).items()
+        ),
+        claim_sections=_strings(attributes, "claim_sections"),
+        outline=_strings(attributes, "outline"),
+        required_frontmatter=_strings(attributes, "required_frontmatter"),
+        projects_only=bool(attributes.get("projects_only", False)),
+        sink_exempt=bool(attributes.get("sink_exempt", False)),
+        trial=bool(attributes.get("trial", False)),
     )
 
 
@@ -151,6 +238,20 @@ def ranks_as_compiled(note_type: NoteType) -> bool:
 def compiled(note_type: NoteType) -> bool:
     """Set B: destination-bound conclusions that carry the semantic-unit obligation."""
     return note_type.role == "compiled"
+
+
+def writable(note_type: NoteType) -> bool:
+    """A type a new typed page may use: a compiled type the owner has not deprecated."""
+    return compiled(note_type) and note_type.status != "deprecated"
+
+
+def entity_role(note_type: NoteType) -> bool:
+    return note_type.role == "entity"
+
+
+def accepts_unit_writes(note_type: NoteType) -> bool:
+    """Set J: pages `observe_memory` mutates at unit level: compiled pages and entity hubs."""
+    return compiled(note_type) or note_type.role == "entity"
 
 
 def governed_endpoint(note_type: NoteType) -> bool:
@@ -203,6 +304,16 @@ def entity(note_type: NoteType) -> bool:
     return note_type.role == "entity"
 
 
+def sink_exempt(note_type: NoteType) -> bool:
+    """Pages that gather many candidates by design, so the episode sink report skips them."""
+    return note_type.sink_exempt
+
+
+def trial(note_type: NoteType) -> bool:
+    """Pages that record one bounded trial, whose window can close without an outcome."""
+    return note_type.trial
+
+
 def titled_name(note_type: NoteType) -> bool:
     """Set J: pages whose file name is built from their frontmatter title.
 
@@ -210,6 +321,11 @@ def titled_name(note_type: NoteType) -> bool:
     both stay out. The root layout re-derives the names of this set and keeps every other name.
     """
     return note_type.role == "compiled" or note_type.role == "entity" or note_type.role == "source"
+
+
+def collection_manifest(note_type: NoteType) -> bool:
+    """Set L: a structured collection's manifest page, which no other role predicate selects."""
+    return note_type.role == PACK_ONLY_ROLE
 
 
 Predicate = Callable[[NoteType], bool]
@@ -243,13 +359,13 @@ def _folder_name(folder: object, key: str) -> str:
     return below[0].casefold()
 
 
-def _check_attributes(entry: registry.Entry) -> None:
+def _check_attributes(entry: registry.Entry, *, shipped: bool = False) -> None:
     attributes = entry.attributes
     role = attributes.get("role")
-    if role is not None and role not in ROLES:
+    if role is not None and (role not in ROLES or (role == PACK_ONLY_ROLE and not shipped)):
         raise registry.RegistryError(
             f"INVALID_NOTE_TYPE_ROLE: {entry.key} has note-type role {role!r}; "
-            f"a role is one of {', '.join(sorted(ROLES))}"
+            f"a role is one of {', '.join(sorted(ROLES - {PACK_ONLY_ROLE}))}"
         )
     if not isinstance(attributes.get("time_bounded", False), bool):
         raise registry.RegistryError(
@@ -263,6 +379,22 @@ def _check_attributes(entry: registry.Entry) -> None:
         raise registry.RegistryError(
             f"INVALID_NOTE_TYPE_ATTRIBUTE: {entry.key} sources must be required or optional"
         )
+    if attributes.get("partition", "none") not in PARTITIONS or attributes.get(
+        "stem", "slug"
+    ) not in STEMS:
+        raise registry.RegistryError(
+            f"INVALID_NOTE_TYPE_ATTRIBUTE: {entry.key} has partition "
+            f"{attributes.get('partition')!r} or stem {attributes.get('stem')!r} "
+            "that the typed writer does not implement"
+        )
+    _check_writer_shape(entry)
+    index_row = attributes.get("index_row")
+    if index_row is not None and (
+        not isinstance(index_row, str) or registry.token(index_row) != index_row
+    ):
+        raise registry.RegistryError(
+            f"INVALID_NOTE_TYPE_ATTRIBUTE: {entry.key} index_row must be a token"
+        )
     # Only a compiled type must name its area. A source, evidence or entity type may name an area,
     # and a type with no role has no area that anything reads.
     if (role == "compiled" and "folder" not in attributes) or (
@@ -272,6 +404,42 @@ def _check_attributes(entry: registry.Entry) -> None:
             f"INVALID_NOTE_TYPE_FOLDER: {entry.key} must declare a folder when its note-type role "
             "is compiled, and may declare a folder only with a note-type role"
         )
+
+
+def _check_writer_shape(entry: registry.Entry) -> None:
+    """Refuse a writer attribute that has the wrong shape; only the shipped pack sets them."""
+    attributes = entry.attributes
+
+    def refuse(detail: str) -> registry.RegistryError:
+        return registry.RegistryError(f"INVALID_NOTE_TYPE_ATTRIBUTE: {entry.key} {detail}")
+
+    for name in ("projects_only", "sink_exempt", "trial"):
+        if not isinstance(attributes.get(name, False), bool):
+            raise refuse(f"{name} must be true or false")
+    for name in (
+        "statuses", "fields", "required_fields", "claim_sections", "outline", "required_frontmatter"
+    ):
+        value = attributes.get(name)
+        if value is not None and not (
+            isinstance(value, list | tuple) and value and all(isinstance(item, str) for item in value)
+        ):
+            raise refuse(f"{name} must be a list of strings")
+    if attributes.get("project_field") not in {None, *PROJECT_FIELDS}:
+        raise refuse(f"project_field must be one of {', '.join(sorted(PROJECT_FIELDS))}")
+    fields = _strings(attributes, "fields")
+    if unknown := sorted(set(fields) - set(WRITER_FIELDS)):
+        raise refuse(f"fields {', '.join(unknown)} are not writer fields")
+    if unnamed := sorted(set(_strings(attributes, "required_fields")) - set(fields)):
+        raise refuse(f"required_fields {', '.join(unnamed)} are not in fields")
+    values = attributes.get("field_values") or {}
+    if not isinstance(values, Mapping) or any(
+        name not in fields
+        or not isinstance(rows, list | tuple)
+        or not rows
+        or not all(isinstance(row, str) for row in rows)
+        for name, rows in values.items()
+    ):
+        raise refuse("field_values must map each field in fields to a list of strings")
 
 
 def _check_routable(entry: registry.Entry) -> None:
@@ -286,6 +454,26 @@ def _check_routable(entry: registry.Entry) -> None:
             f"NOTE_TYPE_FOLDER_RESERVED: the write gate never routes {folder}, so no "
             f"{entry.key} page could be written there"
         )
+
+
+def _resolved_entry(
+    entry: registry.Entry, entries: Mapping[str, registry.Entry]
+) -> registry.Entry:
+    """The entry with its parent's attributes underneath its own, except three that never inherit.
+
+    A promoted type files in its own folder, counts in its own notes-index row and is never a
+    preference profile, so `folder`, `index_row` and `profile` stay with the parent.
+    """
+    parent = entries.get(entry.parent) if entry.parent else None
+    if parent is None:
+        return entry
+    inherited = {
+        key: value
+        for key, value in parent.attributes.items()
+        # nosemgrep: ep-word-set -- The note-type registry schema fixes these attribute names.
+        if key not in {"folder", "index_row", "profile"}
+    }
+    return replace(entry, attributes={**inherited, **entry.attributes})
 
 
 def _index(
@@ -311,8 +499,17 @@ def _index(
     return types, folders, frozenset(held)
 
 
-def _registry(entries: Mapping[str, registry.Entry], findings: tuple = ()) -> NoteTypeRegistry:
-    types, folders, held = _index(entries)
+def _registry(
+    entries: Mapping[str, registry.Entry],
+    findings: tuple = (),
+    resolved: Mapping[str, registry.Entry] | None = None,
+) -> NoteTypeRegistry:
+    """The registry over its raw entries, typed from each entry with its parent's attributes.
+
+    `entries` stays as the overlay wrote it, so a later save patches the vault's own row and
+    never writes an inherited pack-only attribute back.
+    """
+    types, folders, held = _index(entries if resolved is None else resolved)
     return NoteTypeRegistry(
         MappingProxyType(dict(entries)),
         findings,
@@ -369,6 +566,7 @@ class _Adapter:
 
     def parse_document(self, document: Mapping[str, Any]) -> NoteTypeRegistry:
         entries = {entry.key: entry for entry in registry.pack_entries(PACK)}
+        overlay_keys: list[str] = []
         for raw_key, row in document["entries"].items():
             if not isinstance(raw_key, str) or self.normalize_key(raw_key) != raw_key:
                 raise registry.RegistryError("INVALID_REGISTRY_KEY: note-type key is not canonical")
@@ -377,12 +575,36 @@ class _Adapter:
                     "PACK_ENTRY_FIXED: shipped note types cannot be overridden"
                 )
             entry = registry._patch(SPEC, raw_key, row, None)
-            _check_attributes(entry)
             entries[raw_key] = entry
+            overlay_keys.append(raw_key)
+        findings: list[Mapping[str, Any]] = []
+        resolved = dict(entries)
+        for key in overlay_keys:
+            entry = entries[key]
+            parent = entries.get(entry.parent) if entry.parent else None
+            if entry.parent and (
+                parent is None
+                or parent.parent
+                or (parent.status or "active") != "active"
+            ):
+                findings.append(
+                    {
+                        "code": "invalid_parent",
+                        "path": key,
+                        "severity": "error",
+                        "detail": (
+                            f"{key} names parent {entry.parent!r}; a parent must be a "
+                            "registered type with no parent of its own"
+                        ),
+                    }
+                )
+            else:
+                resolved[key] = _resolved_entry(entry, entries)
+            _check_attributes(resolved[key])
         registry.validate_replacements(SPEC, entries)
-        typed = _registry(entries)
-        for key in document["entries"]:
-            _check_routable(entries[key])
+        typed = _registry(entries, tuple(findings), resolved)
+        for key in overlay_keys:
+            _check_routable(resolved[key])
         return typed
 
     def entries(self, typed: NoteTypeRegistry) -> Mapping[str, registry.Entry]:
@@ -452,13 +674,17 @@ SPEC = registry.RegistrySpec(
     stem="note-types",
     overlay=registry_path,
     adapter=_Adapter(),
-    fields=frozenset({"label", "description", "status", "replaced_by", "attributes", "guidance"}),
-    # The note-type registry schema fixes these attribute names.
+    fields=frozenset(
+        {"label", "description", "status", "replaced_by", "attributes", "guidance", "parent"}
+    ),
+    # The note-type registry schema fixes these attribute names. A vault type takes `partition`
+    # and `stem` from its parent only, because the fields they file by come from the pack, and
+    # counts in the notes-index row its own key names, so it never shares a shipped row.
     attributes=frozenset({"role", "folder", "time_bounded", "sources"}),
-    # Pages and derived rows already rely on a type's role, folder and period.
+    # Pages and derived rows already rely on a type's lineage, role, folder and period.
     immutable=frozenset(
         # The note-type registry schema fixes these attribute names.
-        {"attributes.role", "attributes.folder", "attributes.time_bounded"}
+        {"parent", "attributes.role", "attributes.folder", "attributes.time_bounded"}
     ),
     usage=_usage,
     # The authoring contract and search guidance already list the shipped keys.
@@ -471,7 +697,7 @@ def shipped_registry() -> NoteTypeRegistry:
     """The shipped pack alone; a malformed pack is a build defect and raises."""
     entries = {entry.key: entry for entry in registry.pack_entries(PACK)}
     for entry in entries.values():
-        _check_attributes(entry)
+        _check_attributes(entry, shipped=True)
     return _registry(entries)
 
 
@@ -505,7 +731,8 @@ def unavailable_error(*, unassigned: bool = False) -> NoteTypeUnavailable:
     return NoteTypeUnavailable(
         "NOTE_TYPE_DEFINITION_UNAVAILABLE",
         "The note-type overlay is invalid, so the definition this write needs is unavailable.",
-        'Fix the findings that schema_memory(subject="note-types", operation="inspect") '
+        "Fix the findings that "
+        f"{capabilities.active_call_text('schema_memory', {'subject': 'note-types', 'operation': 'inspect'})} "
         "reports, or use a shipped note type.",
     )
 
@@ -643,13 +870,15 @@ class Basis:
     def resolve(self, value: object) -> Resolution:
         if not isinstance(value, str) or not value:
             return _UNTYPED
-        shipped_type = shipped_registry().types.get(value)
+        # Every lookup case-folds and strips; `type: Insight ` resolves to `insight`.
+        key = value.strip().casefold()
+        shipped_type = shipped_registry().types.get(key)
         if shipped_type is not None:
             return Resolution(shipped_type)
         extension = self._extension()
         if extension is None:
             return self._withheld()
-        note_type = extension.types.get(value)
+        note_type = extension.types.get(key)
         return Resolution(note_type) if note_type is not None else _UNREGISTERED
 
     def selects(self, value: object, predicate: Predicate) -> bool:
@@ -690,7 +919,7 @@ class Basis:
             return (
                 ("effective", self._snapshot.effective_digest)
                 if self._snapshot is not None and not self._snapshot.findings
-                else ("unavailable", "")
+                else (registry.UNAVAILABLE, "")
             )
         return ("public", registry.load(SPEC, None).effective_digest)
 
@@ -721,3 +950,45 @@ class Basis:
             and not self._snapshot.findings
             and dependency == self.dependency
         )
+
+
+def write_refusal(basis: Basis, value: object, definition: NoteType | None) -> str | None:
+    """Why the typed writer refuses `value` for a new page, naming what to write instead.
+
+    None when the type is writable. A deprecated type refuses a new page only; a page that already
+    has the type keeps reading, ranking and updating as before.
+    """
+    if definition is not None and writable(definition):
+        return None
+    valid = list(basis.keys(writable))
+    if definition is None or not compiled(definition):
+        return f"note_type {value!r} is not supported. Valid: {valid}."
+    # The replacement first, else the parent; a replacement may itself be deprecated, and the
+    # registry makes every replacement chain end in an active type.
+    current, seen = definition, set()
+    while current.status == "deprecated" and current.key not in seen:
+        seen.add(current.key)
+        successor = basis.resolve(current.replaced_by or current.parent).note_type
+        if successor is None:
+            break
+        current = successor
+    if current is definition or not writable(current):
+        return f"note_type {value!r} is deprecated. Write new pages as one of {valid}."
+    named = "its replacement" if definition.replaced_by else "its parent type"
+    return f"note_type {value!r} is deprecated. Write new pages as {current.key!r}, {named}."
+
+
+def entity_hub(value: object) -> bool:
+    """Whether a page's `type` value makes a page in `Entities/` an entity hub.
+
+    The shipped pack decides, because every hub reader must agree with the recurrence index, which
+    reads fact rows that carry no vault root. `manage_memory_file create` can still file a page of
+    a type promoted under `entity` in `Entities/`. Such a page is no hub: hub lists, entity-type
+    counts and the recurrence index leave it out.
+    """
+    return Basis(None).selects(value, entity_role)
+
+
+def entity_hub_keys() -> tuple[str, ...]:
+    """The `type` keys `entity_hub` selects, for a query over stored type keys."""
+    return Basis(None).keys(entity_role)

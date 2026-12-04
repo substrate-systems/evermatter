@@ -16,10 +16,20 @@ import logging
 import re
 import shlex
 from dataclasses import dataclass, field
+from typing import Literal, Protocol
 from urllib.parse import urlsplit
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+# The key custodian package defines a cell's namespace name and the Secret that holds its
+# object-store key. cellctl reads them from there, so the two cannot drift.
+from keycustodian.cells import (
+    OBJECT_STORE_KEY_ID_FIELD,
+    OBJECT_STORE_KEY_SECRET,
+    OBJECT_STORE_KEY_SECRET_FIELD,
+    namespace_name,
+)
 
 from .backup_source import (
     MEDIA_COLLECT_START,
@@ -28,7 +38,9 @@ from .backup_source import (
     media_census_command,
     media_collect_command,
     media_manifest_command,
+    media_storage_command,
 )
+from .backup_source import SNAPSHOT_ID_RE as SNAPSHOT_ID_RE
 from .cell_readiness import CELL_HEALTH_PORT, CELL_HEALTH_PORT_ENV, CELL_READINESS_PATH
 from .export_layout import (
     ARCHIVE_BOUND,
@@ -42,6 +54,7 @@ from .export_layout import (
     staging_claim_name,
     verification_secret_name,
 )
+from .setting_alias import canonical_name
 from .storage.topolvm import FamilyRequest
 from .storage_config import GROWTH_THRESHOLD_PERCENT, LEGACY_CLASS
 
@@ -50,18 +63,12 @@ logger = logging.getLogger("cellctl")
 # D4: part of every cell's render digest. Bump it whenever the manifests this
 # module renders change, so a new cellctl release reaches cells that have
 # already converged.
-RENDER_VERSION = 3
+RENDER_VERSION = 4
 
-NAMESPACE_PREFIX = "exo-cell-"
-# The one pattern of a cell namespace: the prefix and a base32 cell id. The key custodian and
-# the cellctl admission policy read the same shape.
-CELL_NAMESPACE_RE = re.compile(re.escape(NAMESPACE_PREFIX) + r"[a-z2-7]{16}")
-# contain-cloud-controller-compromise D9: the key custodian writes this Secret in a new
-# cell's namespace, and the backup and restore Jobs read it. cellctl never writes it.
-OBJECT_STORE_KEY_SECRET = "cell-object-store-key"
-OBJECT_STORE_KEY_ID_FIELD = "keyId"
-OBJECT_STORE_KEY_SECRET_FIELD = "applicationKey"
 GATEWAY_NAMESPACE = "exomem-cloud"
+IMPORT_EXECUTOR_NAME = "exomem-protected-executor"
+IMPORT_EXECUTOR_PORT = 8770
+IMPORT_REGISTRATION_LABEL = "exomem.io/import-registration"
 GATEWAY_POD_LABEL = "app.kubernetes.io/name"
 GATEWAY_POD_LABEL_VALUE = "exomem-cloud-gateway"
 CELL_PORT = 8765
@@ -135,6 +142,12 @@ CATALOGUE_BUILD_JOB_ANNOTATION = "exomem.io/catalogue-build-job"
 # automate-cloud-releases D9: the kubelet pulls the image; the pod needs no
 # egress of its own.
 JOB_KIND_PREPARE = "prepare"
+# require-attested-cloud-deploys task 4.9: the one label that asks the deploy tier's Job policy to verify
+# a Job's image. The chart's image-admission profile holds this row (`jobImageCheck`); cellctl's image does
+# not carry the chart's files, so a test pins the two equal. Only the Jobs that run a target release's
+# image carry it: the prepare Job and the catalogue build Job.
+JOB_IMAGE_CHECK_LABEL = "exomem.io/image-check"
+JOB_IMAGE_CHECK_RELEASE = "release"
 NO_PUBLIC_EGRESS_JOB_KINDS = (JOB_KIND_EXPORT_PACK, JOB_KIND_EXPORT_PAUSE, JOB_KIND_PREPARE)
 JOB_EGRESS_POLICY = "job-egress"
 EXPORT_STAGING_DIR = "/staging"
@@ -202,17 +215,6 @@ def upgrade_start_annotations(started_at: str, previous_image: str, target: str)
 UPGRADE_START_ANNOTATION_KEYS = frozenset(upgrade_start_annotations("", "", ""))
 
 
-def namespace_name(cell_id: str) -> str:
-    return f"{NAMESPACE_PREFIX}{cell_id}"
-
-
-def cell_id_from_namespace(namespace: str | None) -> str | None:
-    """The cell id of a cell namespace, or None for any other namespace."""
-    if namespace and CELL_NAMESPACE_RE.fullmatch(namespace):
-        return namespace[len(NAMESPACE_PREFIX):]
-    return None
-
-
 def _check_literal_service_url(endpoint: str, port: int, name: str) -> None:
     """The preflighted Service IPv4 address needs neither runtime DNS nor discovery."""
     if not endpoint:
@@ -242,16 +244,17 @@ def check_media_slot_url(endpoint: str) -> None:
     _check_literal_service_url(endpoint, MEDIA_SLOT_PORT, "media slot")
 
 
-def _check_ed25519_public_key(pem: str, name: str) -> None:
+def _check_ed25519_public_key(pem: str, name: str) -> Ed25519PublicKey | None:
     """Like the cell, accept only an Ed25519 public key PEM, and never echo the value."""
     if not pem:
-        return
+        return None
     try:
         key = serialization.load_pem_public_key(pem.strip().encode("ascii"))
     except (ValueError, TypeError, UnicodeError):
         key = None
     if not isinstance(key, Ed25519PublicKey):
         raise ValueError(f"{name} must be an Ed25519 public key PEM")
+    return key
 
 
 def check_upload_public_key(pem: str) -> None:
@@ -259,9 +262,19 @@ def check_upload_public_key(pem: str) -> None:
     _check_ed25519_public_key(pem, "cell upload public key")
 
 
-def check_grant_public_key(pem: str) -> None:
-    """The key that verifies the signed grants of an import and an export; empty leaves them unverified."""
-    _check_ed25519_public_key(pem, "cell grant public key")
+def check_operation_key_rotation(*, proof: str, proof_next: str, grant: str, grant_next: str) -> None:
+    """Keep the proof and grant signers separate, even when the proof key comes from a Secret."""
+    if (proof_next and not proof) or (grant_next and not grant):
+        raise ValueError("a next operation key requires a current key of the same kind")
+    keys = (
+        _check_ed25519_public_key(proof, "cell proof public key"),
+        _check_ed25519_public_key(proof_next, "cell next proof public key"),
+        _check_ed25519_public_key(grant, "cell grant public key"),
+        _check_ed25519_public_key(grant_next, "cell next grant public key"),
+    )
+    identities = [key.public_bytes_raw() for key in keys if key is not None]
+    if len(set(identities)) != len(identities):
+        raise ValueError("cell proof and grant keys must all be distinct")
 
 
 @dataclass(frozen=True)
@@ -270,6 +283,10 @@ class ResourceSettings:
     cpu_limit: str = "2"
     memory_request: str = "512Mi"
     memory_limit: str = "3Gi"
+    # The resident passage matrix ceiling of the serving pod, rendered as
+    # EXOMEM_PASSAGE_MATRIX_BYTES. It sits with the memory limit because it is a share of it:
+    # 512Mi is the budget the 2026-11-14 qualification measured in the default 3Gi cell.
+    passage_matrix_budget: str = "512Mi"
 
 
 # limits.memory of one backup/restore/init Job pod (`_job_pod_spec` and the
@@ -289,7 +306,7 @@ def _memory_mib(quantity: str) -> int:
     for suffix, factor in (("Gi", 1024), ("Mi", 1)):
         if quantity.endswith(suffix) and quantity.removesuffix(suffix).isdigit():
             return int(quantity.removesuffix(suffix)) * factor
-    raise ValueError(f"memory limit must be a whole number of Gi or Mi, got {quantity!r}")
+    raise ValueError(f"memory quantity must be a whole number of Gi or Mi, got {quantity!r}")
 
 
 def _quota_memory_limit(memory_limit: str, jobs: int) -> str:
@@ -378,17 +395,23 @@ class CellManifestSpec:
     # contain-cloud-controller-compromise D1: the same public key, for the proof the gateway signs for every
     # cell. It selects no feature, so every cell receives it and the upload key still marks the upload cells.
     proof_public_key: str = ""
+    proof_next_public_key: str = ""
     # contain-cloud-controller-compromise D2/D4: the anchors an import or export Job checks its grant and
     # presigned URLs against. Only those Jobs receive them. The endpoint and the bucket are the ones
     # cellctl itself presigns for; the grant key is "" until Substrate signs grants.
     object_store_endpoint: str = ""
     object_store_bucket: str = ""
     grant_public_key: str = ""
+    grant_next_public_key: str = ""
+    enforce_pod_templates: bool = False
+    import_registration_url: str = ""
     # cloud-multimodal-processing D7: the media engines switched on in this cell,
     # comma-separated, or "" to leave the image's default (every engine off).
     media_engines: str = ""
     # erase-captured-source: the cell's Source erasure policy JSON, or "" to keep erasure off.
     source_erasure_policy: str = ""
+    # add-face-search D9a: whether the operator enabled face search for this cell.
+    faces_hosted: bool = False
     # add-cloud-media-store D4-D6: a cell the media edge serves. The URL selects the
     # cell; the rest is its standard-mode key bundle and edge credential, all or none.
     media_edge_url: str = ""
@@ -417,8 +440,10 @@ class CellManifestSpec:
         check_media_edge_url(self.media_edge_url)
         check_media_slot_url(self.media_slot_url)
         check_upload_public_key(self.upload_public_key)
-        _check_ed25519_public_key(self.proof_public_key, "cell proof public key")
-        check_grant_public_key(self.grant_public_key)
+        check_operation_key_rotation(
+            proof=self.proof_public_key, proof_next=self.proof_next_public_key,
+            grant=self.grant_public_key, grant_next=self.grant_next_public_key,
+        )
         if self.media_edge_url and not (
             self.media_edge_credential and self.media_age_identity and self.media_recipient
             and len(self.media_name_key) == 32 and self.media_key_version > 0 and self.media_max_object_bytes > 0
@@ -646,6 +671,13 @@ def render_network_policies(spec: CellManifestSpec) -> list[dict]:
     # metadata-service targets. The local rehearsal overrides the value so
     # its in-cluster S3 double stays reachable.
     egress_443_to: list[dict] = [{"ipBlock": {"cidr": "0.0.0.0/0", "except": list(spec.job_egress_except)}}]
+    dns_egress = {
+        "to": [{
+            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+            "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
+        }],
+        "ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}],
+    }
     job_egress = {
         "apiVersion": "networking.k8s.io/v1",
         "kind": "NetworkPolicy",
@@ -665,20 +697,7 @@ def render_network_policies(spec: CellManifestSpec) -> list[dict]:
             "policyTypes": ["Egress"],
             "egress": [
                 {"to": egress_443_to, "ports": [{"protocol": "TCP", "port": 443}]},
-                {
-                    "to": [
-                        {
-                            "namespaceSelector": {
-                                "matchLabels": {"kubernetes.io/metadata.name": "kube-system"}
-                            },
-                            "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
-                        }
-                    ],
-                    "ports": [
-                        {"protocol": "UDP", "port": 53},
-                        {"protocol": "TCP", "port": 53},
-                    ],
-                },
+                dns_egress,
             ],
         },
     }
@@ -692,7 +711,28 @@ def render_network_policies(spec: CellManifestSpec) -> list[dict]:
             }],
             "ports": [{"protocol": "TCP", "port": MEDIA_EDGE_PORT}],
         })
-    return [default_deny, runtime_ingress, job_egress]
+    policies = [default_deny, runtime_ingress, job_egress]
+    if spec.import_registration_url:
+        policies.append({
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {"name": "import-registration", "namespace": spec.namespace, "labels": _labels(spec)},
+            "spec": {
+                "podSelector": {
+                    "matchLabels": {**_selector_labels(spec), IMPORT_REGISTRATION_LABEL: "true"},
+                    "matchExpressions": [{"key": JOB_KIND_LABEL, "operator": "DoesNotExist"}],
+                },
+                "policyTypes": ["Egress"],
+                "egress": [
+                    {"to": [{
+                        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": GATEWAY_NAMESPACE}},
+                        "podSelector": {"matchLabels": {GATEWAY_POD_LABEL: IMPORT_EXECUTOR_NAME}},
+                    }], "ports": [{"protocol": "TCP", "port": IMPORT_EXECUTOR_PORT}]},
+                    dns_egress,
+                ],
+            },
+        })
+    return policies
 
 
 def _b64(value: str) -> str:
@@ -811,14 +851,18 @@ def render_service(spec: CellManifestSpec) -> dict:
     }
 
 
-def _pod_security_context() -> dict:
+def _pod_security_fields() -> dict:
     return {
-        "runAsNonRoot": True,
-        "runAsUser": RUNTIME_UID,
-        "runAsGroup": RUNTIME_GID,
-        "fsGroup": RUNTIME_GID,
-        "fsGroupChangePolicy": "OnRootMismatch",
-        "seccompProfile": {"type": "RuntimeDefault"},
+        "automountServiceAccountToken": False,
+        "enableServiceLinks": False,
+        "securityContext": {
+            "runAsNonRoot": True,
+            "runAsUser": RUNTIME_UID,
+            "runAsGroup": RUNTIME_GID,
+            "fsGroup": RUNTIME_GID,
+            "fsGroupChangePolicy": "OnRootMismatch",
+            "seccompProfile": {"type": "RuntimeDefault"},
+        },
     }
 
 
@@ -835,77 +879,27 @@ def _container_security_context() -> dict:
 MEDIA_ENGINES_ENV = "EXOMEM_MEDIA_ENGINES"
 # The per-cell Source erasure policy, the variable the runtime's source_erasure module reads.
 SOURCE_ERASURE_POLICY_ENV = "EXOMEM_SOURCE_ERASURE_POLICY"
+# The per-cell face search switch, the variable the runtime's face_store module reads.
+FACES_HOSTED_ENV = "EXOMEM_FACES_HOSTED"
+DISABLE_CLIP_ENV = "EVERMATTER_DISABLE_CLIP"
+# The resident passage matrix ceiling, the variable the runtime's passage_matrix module
+# reads. The platform chart sets it for every cell in cellctl.cellResources.passageMatrixBudget,
+# next to the cell memory limit. The runtime still admits it against the pod's memory headroom
+# and scores from disk when it does not fit. A model_env entry for the same variable replaces
+# it in every cell, because model_env is cluster-wide.
+PASSAGE_MATRIX_BYTES_ENV = "EXOMEM_PASSAGE_MATRIX_BYTES"
 
 
-# NEW-2: model_env is operator-only chart configuration, so this stays a
-# denylist rather than an allowlist (which would make every new model setting
-# a cellctl change). It refuses what relocates state, config or a writable
-# directory in src/exomem -- cloud-mode state roots follow HOME and XDG_*,
-# so the image's passwd home stays in charge -- and every variable cellctl
-# renders itself, which a duplicate entry would silently shadow.
-MODEL_ENV_FORBIDDEN_KEYS = frozenset(
-    {
-        "HOME",
-        "TMPDIR",
-        "EXOMEM_VAULT_PATH",
-        "EXOMEM_LOG_DIR",
-        "EXOMEM_STATE_ROOT",
-        "EXOMEM_HOSTED_STATE_ROOT",
-        "EXOMEM_WRITER_LEASE_STATE_DIR",
-        "EXOMEM_CONFIG_PATH",
-        "EXOMEM_CALL_LEDGER_DIR",
-        "EXOMEM_KB_DIRNAME",
-        # Rendered per cell from the media engine selection, never chart-wide.
-        MEDIA_ENGINES_ENV,
-        # Rendered per cell from the erasure selection: a chart-wide value would enable every owner's cell.
-        SOURCE_ERASURE_POLICY_ENV,
-        # Names the cell's media store and holds its key paths; cellctl renders it per cell.
-        MEDIA_STORE_CONFIG_ENV,
-        # `inline` would run media extraction inside the serving process, which a
-        # cell must never do (cloud-multimodal-processing): media stays in its child.
-        "EXOMEM_MEDIA_WORKER_MODE",
-        "EXOMEM_LEASE_COORDINATOR_DB",
-        "EXOMEM_RANKING_CONFIG",
-        "EXOMEM_HOOK_HOME",
-        "EXOMEM_SERVICE_ENV",
-        "CODEX_HOME",
-        "CLAUDE_CONFIG_DIR",
-        "HF_HOME",
-        "HF_HUB_CACHE",
-    }
-)
-# Also refused: anything that picks the code the cell runs (the loader, the
-# interpreter, helper executables), changes the process's mode or carries a
-# credential or an endpoint.
-MODEL_ENV_FORBIDDEN_KEYS = MODEL_ENV_FORBIDDEN_KEYS | {"PATH", "EXOMEM_UV", "EXOMEM_MODE"}
-MODEL_ENV_FORBIDDEN_PREFIXES = (
-    "XDG_",
-    "LD_",
-    "PYTHON",
-    "EXOMEM_CLOUD_",
-    "EXOMEM_MEDIA_EDGE_",
-    "EXOMEM_HOSTED_",
-    "EXOMEM_WRITER_LEASE_",
-    "EXOMEM_LEASE_",
-    "EXOMEM_OAUTH_",
-    "EXOMEM_AUTH_",
-)
-MODEL_ENV_FORBIDDEN_SUFFIXES = (
-    "_CMD",
-    "_PYTHON",
-    "_BIN",
-    "_KEY",
-    "_TOKEN",
-    "_SECRET",
-    "_URL",
-    "_URLS",
-    "_FILE",
-    "_PATH",
-    "_DIR",
-    "_HOME",
-    "_ROOT",
-    "_DB",
-)
+# The fixed runtime options exposed to Cloud operators through model_env.
+# Each name selects a model/backend, a recall view or a memory ceiling.
+MODEL_ENV_KEYS = frozenset({
+    "EXOMEM_ACTIVATION_PACKET",
+    "EXOMEM_ACTIVATION_TURN_SLICE",
+    "EXOMEM_EMBED_BACKEND",
+    "EXOMEM_WHISPER_MODEL",
+    canonical_name(DISABLE_CLIP_ENV),
+    PASSAGE_MATRIX_BYTES_ENV,
+})
 _MODEL_ENV_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]*")
 
 
@@ -916,17 +910,18 @@ def check_model_env(model_env: object) -> None:
 
     if not isinstance(model_env, dict):
         raise ValueError("cell model environment must be a JSON object")
+    validated: set[str] = set()
     for key in sorted(model_env, key=str):
         if not isinstance(key, str) or not _MODEL_ENV_NAME_RE.fullmatch(key):
             raise ValueError(f"cell model environment has an invalid name: {key!r}")
         if not isinstance(model_env[key], str):
             raise ValueError(f"cell model environment value for {key} must be a string")
-        if (
-            key in MODEL_ENV_FORBIDDEN_KEYS
-            or key.startswith(MODEL_ENV_FORBIDDEN_PREFIXES)
-            or key.endswith(MODEL_ENV_FORBIDDEN_SUFFIXES)
-        ):
+        internal = canonical_name(key)
+        if internal not in MODEL_ENV_KEYS:
             raise ValueError(f"cell model environment may not set {key}")
+        if internal in validated:
+            raise ValueError(f"cell model environment repeats {internal} under an alias")
+        validated.add(internal)
 
 
 # The longest signed object the cell reads (src/exomem/cloud_origin.py MAX_TOKEN_CHARS). cellctl is a separate
@@ -952,9 +947,16 @@ def _grant_args(grant: str | None, *, kind: str, operation_id: str) -> list[str]
     return [f"--grant={grant}"]
 
 
-def _cell_command(command: list[str], *, scratch: bool = True) -> list[str]:
+def _cell_command(
+    command: list[str], *, scratch: bool = True, fallback: str | None = None,
+) -> list[str]:
     """Disable core files before any cell process; content scratch stays outside backup roots."""
     setup = "ulimit -c 0 && "
+    if fallback is not None:
+        # Task 4.2 removes this probe once admission excludes images that lack the subcommands.
+        probe = ("from importlib.util import find_spec; "
+                 "raise SystemExit(find_spec('exomem') is None or find_spec('exomem.cell_backup') is None)")
+        setup += f"{{ python3 -c {shlex.quote(probe)} || {{ {fallback}; exit $?; }}; }} && "
     if scratch:
         setup += "mkdir -p /data/scratch/tmp /data/scratch/cache /data/scratch/export && "
     return ["sh", "-c", setup + 'exec "$@"', "cell-process", *command]
@@ -1003,6 +1005,8 @@ def _runtime_env(spec: CellManifestSpec) -> list[dict]:
         env.append({"name": "EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY", "value": spec.upload_public_key})
     if spec.proof_public_key:
         env.append({"name": "EXOMEM_CLOUD_PROOF_PUBLIC_KEY", "value": spec.proof_public_key})
+    if spec.proof_next_public_key:
+        env.append({"name": "EXOMEM_CLOUD_PROOF_NEXT_PUBLIC_KEY", "value": spec.proof_next_public_key})
     env.extend(
         [
             {"name": "EXOMEM_VAULT_PATH", "value": CELL_VAULT_PATH},
@@ -1012,12 +1016,25 @@ def _runtime_env(spec: CellManifestSpec) -> list[dict]:
     )
     # Defence in depth: settings load already refused these (main.py).
     check_model_env(spec.model_env)
+    # A model_env entry that names the budget under an alias reaches the cell as this name, so it
+    # replaces the default as well; two entries would leave the value to the order of the list.
+    if not any(canonical_name(key) == PASSAGE_MATRIX_BYTES_ENV for key in spec.model_env):
+        budget_mib = _memory_mib(spec.resources.passage_matrix_budget)
+        env.append({"name": PASSAGE_MATRIX_BYTES_ENV, "value": str(budget_mib * 1024 * 1024)})
     for key, value in sorted(spec.model_env.items()):
+        if spec.faces_hosted and canonical_name(key) == canonical_name(DISABLE_CLIP_ENV):
+            continue
         env.append({"name": key, "value": value})
     if spec.media_engines:
         env.append({"name": MEDIA_ENGINES_ENV, "value": spec.media_engines})
     if spec.source_erasure_policy:
         env.append({"name": SOURCE_ERASURE_POLICY_ENV, "value": spec.source_erasure_policy})
+    if spec.faces_hosted:
+        env.extend([
+            {"name": FACES_HOSTED_ENV, "value": "1"},
+            # The face step runs alongside CLIP. An empty value overrides the image default.
+            {"name": DISABLE_CLIP_ENV, "value": ""},
+        ])
     return env
 
 
@@ -1046,6 +1063,7 @@ def _containment_env(spec: CellManifestSpec) -> list[dict]:
         "EXOMEM_CLOUD_OBJECT_STORE_ENDPOINT": spec.object_store_endpoint,
         "EXOMEM_CLOUD_OBJECT_STORE_BUCKET": spec.object_store_bucket,
         "EXOMEM_CLOUD_GRANT_PUBLIC_KEY": spec.grant_public_key,
+        "EXOMEM_CLOUD_GRANT_NEXT_PUBLIC_KEY": spec.grant_next_public_key,
     }
     return [{"name": name, "value": value} for name, value in anchors.items() if value]
 
@@ -1086,6 +1104,46 @@ def _dedicated_placement(spec: CellManifestSpec) -> dict:
 def render_statefulset(spec: CellManifestSpec) -> dict:
     r = spec.resources
     annotations: dict[str, str] = {}
+    serving_labels = _selector_labels(spec)
+    registration_account: dict = {}
+    registration_env: list[dict] = []
+    registration_mounts: list[dict] = []
+    registration_volumes: list[dict] = []
+    if spec.import_registration_url:
+        if not spec.enforce_pod_templates:
+            raise ValueError("import registration requires closed pod templates")
+        # The platform owns the serving account and the CA ConfigMap.
+        registration_account = {"serviceAccountName": "exomem-import-serving"}
+        serving_labels[IMPORT_REGISTRATION_LABEL] = "true"
+        registration_env = [
+            {"name": "EXOMEM_CLOUD_SERVING_POD_UID",
+             "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.uid"}}},
+            {"name": "EXOMEM_CLOUD_IMPORT_REGISTRATION_URL", "value": spec.import_registration_url},
+        ]
+        registration_mounts = [
+            {"name": "import-recipient", "mountPath": "/run/exomem/import-recipient", "readOnly": True},
+            {"name": "import-reply", "mountPath": "/run/exomem/import-reply"},
+        ]
+        registration_volumes = [
+            {
+                "name": "import-recipient",
+                "projected": {
+                    "defaultMode": 0o440,
+                    "sources": [
+                        {"serviceAccountToken": {
+                            "audience": spec.import_registration_url,
+                            "expirationSeconds": 600,
+                            "path": "token",
+                        }},
+                        {"configMap": {
+                            "name": "exomem-import-executor-ca",
+                            "items": [{"key": "ca.pem", "path": "ca.pem"}],
+                        }},
+                    ],
+                },
+            },
+            {"name": "import-reply", "emptyDir": {"medium": "Memory", "sizeLimit": "64Ki"}},
+        ]
     if spec.hold_kind:
         annotations[HOLD_ANNOTATION] = spec.hold_kind
         if spec.hold_started_at:
@@ -1148,15 +1206,15 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
                 # D4: the digest is also a pod-template annotation, so a digest
                 # change restarts the pod and the new environment reaches it.
                 "metadata": {
-                    "labels": _selector_labels(spec),
+                    "labels": serving_labels,
                     "annotations": {RENDER_DIGEST_ANNOTATION: spec.render_digest} if spec.render_digest else {},
                 },
                 "spec": {
                     **_dedicated_placement(spec),
-                    "automountServiceAccountToken": False,
+                    **_pod_security_fields(),
+                    **registration_account,
                     "restartPolicy": "Always",
                     "terminationGracePeriodSeconds": 30,
-                    "securityContext": _pod_security_context(),
                     "initContainers": [
                         {
                             "name": INIT_CONTAINER_NAME,
@@ -1199,7 +1257,7 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
                                 {"name": "http", "containerPort": CELL_PORT, "protocol": "TCP"},
                                 {"name": "health", "containerPort": CELL_HEALTH_PORT, "protocol": "TCP"},
                             ],
-                            "env": _runtime_env(spec),
+                            "env": [*_runtime_env(spec), *registration_env],
                             "resources": {
                                 "requests": {
                                     "cpu": r.cpu_request,
@@ -1242,6 +1300,7 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
                                 {"name": "data", "mountPath": "/data"},
                                 {"name": "tmp", "mountPath": "/tmp"},
                                 *_media_mounts(spec),
+                                *registration_mounts,
                             ],
                         }
                     ],
@@ -1252,6 +1311,7 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
                         },
                         {"name": "tmp", "emptyDir": {"medium": "Memory", "sizeLimit": "64Mi"}},
                         *_media_volumes(spec),
+                        *registration_volumes,
                     ],
                 },
             },
@@ -1277,12 +1337,25 @@ def render_cell_manifests(spec: CellManifestSpec) -> list[dict]:
 
 JOB_KIND_BACKUP = "backup"
 JOB_KIND_RESTORE = "restore"
+JOB_KIND_RESTIC_VERIFY = "restic-verify"
 BACKUP_JOB_NAME = "cell-backup"
 RESTORE_JOB_NAME = "cell-restore"
+# The closed Job attempt name and annotations shared by the renderer and observer.
+RESTIC_VERIFICATION_JOB_NAME_RE = re.compile(re.escape(JOB_KIND_RESTIC_VERIFY) + r"-[0-9a-f]{32}")
+RESTIC_VERIFICATION_MAX_DEADLINE_SECONDS = 300
+# The verifier's fixed restic environment excludes executable and shell overrides.
+RESTIC_VERIFICATION_ENV_NAMES = frozenset({
+    "RESTIC_REPOSITORY", "RESTIC_PASSWORD", "RESTIC_CACHE_DIR", "TMPDIR", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+})
+RESTIC_VERIFICATION_ANNOTATION = "exomem.io/restic-verification"
+RESTIC_VERIFICATION_MAX_PARTS = 256  # restic 0.19.1 bounds n/N by the first pack-ID byte.
+RESTIC_VERIFICATION_GRACE_SECONDS = 30
 # D3: an hourly hold's VolumeSnapshot and the read-only clone claim made from it.
 SNAPSHOT_NAME = "cell-snapshot"
 CLONE_CLAIM_NAME = "cell-clone"
+# Task 4.2 removes these copies once the old-image fallback and the restore tools no longer read them.
 RETENTION_ARGS = ["--keep-daily", "7", "--keep-weekly", "4"]
+BackupRetention = Literal["daily", "hourly", "none"]
 # D3: cells backed up hourly also keep the last day's hourly snapshots.
 HOURLY_RETENTION_ARGS = ["--keep-hourly", "24", *RETENTION_ARGS]
 # D8: what a backup covers and a restore rewrites. The volume root, including
@@ -1295,6 +1368,13 @@ CATALOGUE_BACKUP_EXCLUDES = tuple(
     for name in (".lexical-staged-*.sqlite", ".lexical.sqlite.rebuild-*.tmp")
     for suffix in ("", "-wal", "-shm", "-journal")
 )
+# The face index holds face vectors, which a re-scan rebuilds and no backup may keep. Mirrors the rebuildable
+# `face-index` family; tests/test_face_store.py pins this mirror to the registry.
+FACE_INDEX_BACKUP_EXCLUDES = tuple(
+    f"/data/host/.local/state/exomem/state/*/faces/index.sqlite{suffix}"
+    for suffix in ("", "-wal", "-shm", "-journal")
+)
+STATE_BACKUP_EXCLUDES = (*CATALOGUE_BACKUP_EXCLUDES, *FACE_INDEX_BACKUP_EXCLUDES)
 
 
 # move-cloud-cells-to-local-storage D10: the backed-up filesystem's used and
@@ -1305,7 +1385,6 @@ FILESYSTEM_USE_COMMAND = (
     "python3 -c 'import os; s = os.statvfs(\"/data\"); "
     "print(\" %d %d\" % ((s.f_blocks - s.f_bfree) * s.f_frsize, s.f_blocks * s.f_frsize), end=\"\")'"
 )
-SNAPSHOT_ID_RE = re.compile(r"[0-9a-f]{64}")  # always fullmatch: `$` accepts a trailing newline
 
 
 def hold_job_name(base: str, hold_started_at: str) -> str:
@@ -1357,11 +1436,77 @@ def _job_name_for_hold(spec: CellManifestSpec, base: str) -> str:
     return hold_job_name(base, spec.hold_started_at)
 
 
-def _restic_repo(spec: CellManifestSpec, bucket_name: str, endpoint: str) -> str:
+def _restic_repo(cell_id: str, bucket_name: str, endpoint: str) -> str:
     # D8 amendment: restic reaches B2 through its S3-compatible endpoint, not
     # its native "b2:" backend, so a local S3 server (MinIO in 3.10) is a
     # faithful test double for the real thing.
-    return f"s3:{endpoint}/{bucket_name}/cells/{spec.cell_id}"
+    return f"s3:{endpoint}/{bucket_name}/cells/{cell_id}"
+
+
+def restic_verification_repository(cell_id: str, *, bucket_name: str, endpoint: str) -> str:
+    """Identify the checked repository without copying its URL into the receipt."""
+    return hashlib.sha256(_restic_repo(cell_id, bucket_name, endpoint).encode()).hexdigest()
+
+
+def restic_verification_command(part: int, total: int, download_kib_per_second: int, start_before: int) -> list[str]:
+    """A delayed Job cannot start restic after its issuing controller's launch window."""
+    return [
+        "sh", "-c", 'ulimit -c 0 && [ "$(date -u +%s)" -lt "$1" ] && shift && exec "$@"',
+        "cell-process", str(start_before), "restic", "check", "--no-lock",
+        f"--read-data-subset={part}/{total}", f"--limit-download={download_kib_per_second}",
+    ]
+
+
+def is_restic_verification_command(command: object) -> bool:
+    """Parse only the exact argv format emitted for a read-only verifier."""
+    if not isinstance(command, list) or len(command) != 10:
+        return False
+    if not all(isinstance(arg, str) for arg in command):
+        return False
+    part, slash, total = command[-2].removeprefix("--read-data-subset=").partition("/")
+    rate = command[-1].removeprefix("--limit-download=")
+    deadline = command[4]
+    if not (slash and all(0 < len(s) <= 19 and s.isascii() and s.isdecimal() for s in (part, total, rate, deadline))):
+        return False
+    n, count, kib, start_before = map(int, (part, total, rate, deadline))
+    return (1 <= n <= count <= RESTIC_VERIFICATION_MAX_PARTS and 0 < kib and 0 < start_before
+            and command == restic_verification_command(n, count, kib, start_before))
+
+
+def is_restic_verification_pod_spec(pod: dict) -> bool:
+    """Check the admitted command and scratch-only access before trusting a verifier Pod."""
+    if (pod.get("automountServiceAccountToken") is not False or pod.get("initContainers")
+            or pod.get("ephemeralContainers") or pod.get("hostNetwork") or pod.get("hostPID") or pod.get("hostIPC")):
+        return False
+    containers = pod.get("containers") or []
+    if len(containers) != 1:
+        return False
+    container, = containers
+    security = container.get("securityContext") or {}
+    env = container.get("env") or []
+    if (container.get("name") != JOB_KIND_RESTIC_VERIFY
+            or not is_restic_verification_command(container.get("command")) or container.get("args")
+            or container.get("envFrom") or len(env) != len(RESTIC_VERIFICATION_ENV_NAMES)
+            or {entry["name"] for entry in env} != RESTIC_VERIFICATION_ENV_NAMES
+            or any(container.get(key) for key in ("volumeDevices", "lifecycle", "livenessProbe", "readinessProbe", "startupProbe"))
+            or security.get("privileged")
+            or any(security.get(key) != value for key, value in _container_security_context().items())):
+        return False
+    volumes = pod.get("volumes") or []
+    mounts = container.get("volumeMounts") or []
+    return (len(volumes) == len(mounts) == 2
+            and {v["name"] for v in volumes if v.keys() == {"name", "emptyDir"}} == {"cache", "tmp"}
+            and {m["name"] for m in mounts if m == {"name": m["name"], "mountPath": "/" + m["name"]}}
+            == {"cache", "tmp"})
+
+
+def restic_verification_invocation(image: str, command: list[str], repository: str) -> str:
+    """Bind the exact executable arguments, image, and repository fingerprint."""
+    return hashlib.sha256(json.dumps([image, command, repository], separators=(",", ":")).encode()).hexdigest()
+
+
+def restic_verification_job_name(attempt_id: str) -> str:
+    return JOB_KIND_RESTIC_VERIFY + "-" + hashlib.sha256(attempt_id.encode()).hexdigest()[:32]
 
 
 def _restic_env(spec: CellManifestSpec, repo: str) -> list[dict]:
@@ -1455,7 +1600,7 @@ CORDON_TOLERATION = {"key": "node.kubernetes.io/unschedulable", "operator": "Exi
 def _job_pod_spec(
     spec: CellManifestSpec, *, job_kind: str, command: list[str], data_read_only: bool, repo: str,
     claim_name: str | None = None, tolerate_cordon: bool = False,
-    snapshot_claim: str | None = None, scratch_dirs: bool = True,
+    snapshot_claim: str | None = None,
 ) -> dict:
     placement = _dedicated_placement(spec)
     if tolerate_cordon and not placement:
@@ -1471,17 +1616,13 @@ def _job_pod_spec(
     return {
         **placement,
         "restartPolicy": "Never",
-        "automountServiceAccountToken": False,
-        "securityContext": _pod_security_context(),
+        **_pod_security_fields(),
         "containers": [
             {
                 "name": job_kind,
                 "image": spec.image,
                 "imagePullPolicy": "IfNotPresent",
-                "command": ["sh", "-c", "ulimit -c 0 && " +
-                            ("mkdir -p /data/scratch/tmp /data/scratch/cache && "
-                             if not data_read_only and scratch_dirs else "") +
-                            " && ".join(command)],
+                "command": command,
                 "env": [({"name": entry["name"], "value": "/tmp"} if data_read_only and entry["name"] == "TMPDIR"
                          else {"name": entry["name"], "value": "/data/scratch/cache"}
                          if not data_read_only and entry["name"] == "RESTIC_CACHE_DIR" else entry)
@@ -1539,8 +1680,7 @@ def render_catalogue_build_job(spec: CellManifestSpec, *, deadline_seconds: int,
     pod = {
         **_dedicated_placement(spec),
         "restartPolicy": "Never",
-        "automountServiceAccountToken": False,
-        "securityContext": _pod_security_context(),
+        **_pod_security_fields(),
         "affinity": {"podAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [{
             "labelSelector": {"matchLabels": {"statefulset.kubernetes.io/pod-name": "cell-0"}},
             "topologyKey": "kubernetes.io/hostname",
@@ -1563,10 +1703,48 @@ def render_catalogue_build_job(spec: CellManifestSpec, *, deadline_seconds: int,
                     {"name": "tmp", "emptyDir": {}}],
     }
     return {"apiVersion": "batch/v1", "kind": "Job",
-            "metadata": {"name": catalogue_build_name(spec.image), "namespace": spec.namespace, "labels": labels,
+            "metadata": {"name": catalogue_build_name(spec.image), "namespace": spec.namespace,
+                         "labels": {**labels, JOB_IMAGE_CHECK_LABEL: JOB_IMAGE_CHECK_RELEASE},
                          "annotations": {CATALOGUE_BUILD_NODE_ANNOTATION: node}},
             "spec": {"backoffLimit": 0, "activeDeadlineSeconds": deadline_seconds,
                      "template": {"metadata": {"labels": labels}, "spec": pod}}}
+
+
+def _render_backup_restore_job(
+    spec: CellManifestSpec, *, kind: str, arguments: list[str], legacy_commands: list[str], repo: str,
+    backup_endpoint: str, backup_bucket: str, claim_name: str | None = None, snapshot_claim: str | None = None,
+) -> dict:
+    backup = kind == JOB_KIND_BACKUP
+    base = BACKUP_JOB_NAME if backup else RESTORE_JOB_NAME
+    pod = _job_pod_spec(
+        spec, job_kind=kind, data_read_only=backup, repo=repo, claim_name=claim_name,
+        tolerate_cordon=backup and spec.local_volume, snapshot_claim=snapshot_claim,
+        command=_cell_command(["exomem", base, *arguments], scratch=not backup and snapshot_claim is None,
+                              fallback=None if spec.enforce_pod_templates else " && ".join(legacy_commands)),
+    )
+    env = pod["containers"][0]["env"]
+    env.append({"name": "EXOMEM_CLOUD_CELL_ID", "value": spec.cell_id})
+    if backup_endpoint:
+        env.append({"name": "EXOMEM_CLOUD_BACKUP_ENDPOINT", "value": backup_endpoint})
+    if backup_bucket:
+        env.append({"name": "EXOMEM_CLOUD_BACKUP_BUCKET", "value": backup_bucket})
+    if backup and spec.media_collector_url:
+        _with_media_collector(pod, spec)
+    return {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+            "name": _job_name_for_hold(spec, base),
+            "namespace": spec.namespace,
+            "labels": {**_labels(spec), JOB_KIND_LABEL: kind},
+        },
+        "spec": {
+            "backoffLimit": 0,
+            "activeDeadlineSeconds": 900,  # D6/D8's 15-minute deadline
+            "ttlSecondsAfterFinished": 300,
+            "template": {"metadata": {"labels": {**_selector_labels(spec), JOB_KIND_LABEL: kind}}, "spec": pod},
+        },
+    }
 
 
 def render_backup_job(
@@ -1575,17 +1753,18 @@ def render_backup_job(
     bucket_name: str,
     endpoint: str,
     claim_name: str | None = None,
-    retention: list[str] | None = RETENTION_ARGS,
+    retention: BackupRetention = "daily",
+    backup_endpoint: str = "",
+    backup_bucket: str = "",
 ) -> dict:
     """`claim_name` is the hourly hold's clone; by default the Job reads the
-    stopped cell's own claim. `retention` None skips `forget --prune`, the
+    stopped cell's own claim. Retention `none` skips `forget --prune`, the
     expensive call that needs restic's exclusive lock (D3).
 
     A collecting cell's backup also stores the media manifest of its source in
     the snapshot, and its pruning backup then collects (collect-released-media D5)."""
 
-    job_name = _job_name_for_hold(spec, BACKUP_JOB_NAME)
-    repo = _restic_repo(spec, bucket_name, endpoint)
+    legacy_retention = {"daily": RETENTION_ARGS, "hourly": HOURLY_RETENTION_ARGS, "none": None}[retention]
     # D8 amendment: the Job has no ServiceAccount token and cannot call back
     # to the API to report the snapshot id it produced, so it writes the id
     # restic's own `--json` summary line reports to its termination message
@@ -1616,7 +1795,7 @@ def render_backup_job(
         "restic snapshots || restic init",
         # Without --host restic records the Job pod's random hostname.
         f"restic backup --json --host {shlex.quote(spec.cell_id)}"
-        f"{''.join(' --exclude ' + shlex.quote(pattern) for pattern in CATALOGUE_BACKUP_EXCLUDES)} {' '.join(backed_up)} "
+        f"{''.join(' --exclude ' + shlex.quote(pattern) for pattern in STATE_BACKUP_EXCLUDES)} {' '.join(backed_up)} "
         "> /tmp/backup.json || exit 1",
         (
             "SNAPSHOT_ID=$(grep -o '\"snapshot_id\":\"[a-f0-9]\\{64\\}\"' /tmp/backup.json "
@@ -1627,7 +1806,7 @@ def render_backup_job(
         # snapshots. restic's default grouping (host, paths) put each earlier
         # snapshot, taken under a random pod hostname, in a group of its own,
         # and the policy then never forgot any of them.
-        *([f"restic forget --group-by '' {' '.join(retention)} --prune"] if retention is not None else []),
+        *([f"restic forget --group-by '' {' '.join(legacy_retention)} --prune"] if legacy_retention is not None else []),
         "printf '%s' \"$SNAPSHOT_ID\" > /dev/termination-log",
         # D10: "<id> <used bytes> <total bytes>". A failed measurement leaves
         # the id alone and the Job successful: the backup itself succeeded.
@@ -1635,31 +1814,86 @@ def render_backup_job(
         # D12: the cell's drain record, "<evicted count> <evicted bytes> <census time>", on a line of its own.
         # The census time is the cell's. A record that the Job cannot read reports unknown at the hold start.
         media_census_command(spec.hold_started_at),
-        # collect-released-media D5: only after the prune succeeded, and last, once the termination message is whole.
-        *([media_collect_command()] if collects and retention is not None else []),
+        # add-cloud-media-store D10: the cell's storage record, a JSON line of its own after the census. A record that
+        # the Job cannot read reports both figures null at the hold start.
+        media_storage_command(spec.hold_started_at),
+        # collect-released-media D5: only after the prune succeeded, and last, once the termination message is whole. Its
+        # result is the fourth line (k8s_client._media_collection).
+        *([media_collect_command()] if collects and legacy_retention is not None else []),
     ]
-    pod_spec = _job_pod_spec(
-        spec, job_kind=JOB_KIND_BACKUP, command=commands, data_read_only=True, repo=repo,
-        claim_name=claim_name, tolerate_cordon=spec.local_volume,
+    return _render_backup_restore_job(
+        spec, kind=JOB_KIND_BACKUP, arguments=["--retention", retention, "--captured-at", spec.hold_started_at],
+        legacy_commands=commands, repo=_restic_repo(spec.cell_id, bucket_name, endpoint), claim_name=claim_name,
+        backup_endpoint=backup_endpoint, backup_bucket=backup_bucket,
     )
+
+
+def render_restic_verify_job(
+    spec: CellManifestSpec, *, bucket_name: str, endpoint: str, attempt_id: str, part: int, total: int,
+    download_kib_per_second: int, deadline_seconds: int, start_before: int, statefulset_uid: str,
+) -> dict:
+    """Check the repository in a bounded Job that needs no cell volume."""
+    if not 1 <= part <= total <= RESTIC_VERIFICATION_MAX_PARTS:
+        raise ValueError("invalid restic verification slice")
+    if download_kib_per_second <= 0 or not 1 <= deadline_seconds <= RESTIC_VERIFICATION_MAX_DEADLINE_SECONDS:
+        raise ValueError("restic verification needs a positive rate and a bounded time limit")
+
+    repo = _restic_repo(spec.cell_id, bucket_name, endpoint)
+    pod = _job_pod_spec(spec, job_kind=JOB_KIND_RESTIC_VERIFY, command=[], data_read_only=True, repo=repo)
+    container = pod["containers"][0]
+    container["command"] = restic_verification_command(part, total, download_kib_per_second, start_before)
+    container["volumeMounts"] = [{"name": "cache", "mountPath": "/cache"}, {"name": "tmp", "mountPath": "/tmp"}]
+    pod["volumes"] = [{"name": mount["name"], "emptyDir": {"sizeLimit": _memory(JOB_MEMORY_LIMIT_MIB)}}
+                      for mount in container["volumeMounts"]]
+    pod["terminationGracePeriodSeconds"] = RESTIC_VERIFICATION_GRACE_SECONDS
+    # An orphaned Pod keeps its process deadline if its Job has disappeared.
+    pod["activeDeadlineSeconds"] = deadline_seconds
+    labels = {**_selector_labels(spec), JOB_KIND_LABEL: JOB_KIND_RESTIC_VERIFY}
     return {
         "apiVersion": "batch/v1",
         "kind": "Job",
         "metadata": {
-            "name": job_name,
-            "namespace": spec.namespace,
-            "labels": {**_labels(spec), JOB_KIND_LABEL: JOB_KIND_BACKUP},
+            "name": restic_verification_job_name(attempt_id), "namespace": spec.namespace,
+            "labels": {**_labels(spec), JOB_KIND_LABEL: JOB_KIND_RESTIC_VERIFY},
+            "ownerReferences": [{"apiVersion": "apps/v1", "kind": "StatefulSet", "name": "cell", "uid": statefulset_uid}],
         },
         "spec": {
             "backoffLimit": 0,
-            "activeDeadlineSeconds": 900,  # D6/D8's 15-minute backup deadline
+            "activeDeadlineSeconds": deadline_seconds,
+            # Kubernetes can clean up a terminal Job whose create acknowledgement was lost.
             "ttlSecondsAfterFinished": 300,
-            "template": {
-                "metadata": {"labels": {**_selector_labels(spec), JOB_KIND_LABEL: JOB_KIND_BACKUP}},
-                "spec": _with_media_collector(pod_spec, spec) if collects else pod_spec,
-            },
+            "template": {"metadata": {"labels": labels}, "spec": pod},
         },
     }
+
+
+class BackupStores(Protocol):
+    """The two object stores cellctl's configuration names for cell backups."""
+
+    @property
+    def object_storage_bucket(self) -> str: ...
+    @property
+    def object_storage_endpoint(self) -> str: ...
+    @property
+    def cell_data_backup_bucket(self) -> str: ...
+    @property
+    def cell_data_endpoint(self) -> str: ...
+
+
+def backup_store(stores: BackupStores, *, stored_key: bool) -> dict[str, str]:
+    """The bucket and S3 endpoint a cell's backup and restore Jobs reach. An old cell keeps the
+    founder-account bucket its stored key was minted for; a new cell reads the custodian's key,
+    which only the locked cell-data bucket accepts (D9). The operator restore tools use this rule too."""
+
+    if stored_key:
+        return {"bucket_name": stores.object_storage_bucket, "endpoint": stores.object_storage_endpoint}
+    return {"bucket_name": stores.cell_data_backup_bucket, "endpoint": stores.cell_data_endpoint}
+
+
+def backup_job_store(stores: BackupStores, *, stored_key: bool) -> dict[str, str]:
+    """The Job's repository location and the independent report-mode anchors."""
+    return {**backup_store(stores, stored_key=stored_key),
+            "backup_endpoint": stores.cell_data_endpoint, "backup_bucket": stores.cell_data_backup_bucket}
 
 
 def render_restore_job(
@@ -1668,6 +1902,8 @@ def render_restore_job(
     bucket_name: str,
     endpoint: str,
     snapshot_id: str,
+    backup_endpoint: str = "",
+    backup_bucket: str = "",
 ) -> dict:
     if not SNAPSHOT_ID_RE.fullmatch(snapshot_id):
         # SR-L12: validated before it ever reaches the shell string below,
@@ -1675,8 +1911,6 @@ def render_restore_job(
         # never forge this, since it never becomes the snapshot id, but a
         # caller bug must not get the chance to build an injectable command.
         raise ValueError(f"not a restic snapshot id: {snapshot_id!r}")
-    job_name = _job_name_for_hold(spec, RESTORE_JOB_NAME)
-    repo = _restic_repo(spec, bucket_name, endpoint)
     # restic (0.17+) rejects `--delete` without a scoping filter -- "must be
     # combined with an include or exclude filter" -- since without one it
     # would consider deleting anything under the target root. The filter is
@@ -1684,30 +1918,17 @@ def render_restore_job(
     # `--delete` reach the root-owned lost+found, which restic running as
     # UID 10001 cannot remove (exit 1, measured with restic 0.19.1).
     includes = " ".join(f"--include {path}" for path in BACKUP_PATHS)
-    commands = [f"restic restore {snapshot_id} --target / --delete {includes}"]
-    return {
-        "apiVersion": "batch/v1",
-        "kind": "Job",
-        "metadata": {
-            "name": job_name,
-            "namespace": spec.namespace,
-            "labels": {**_labels(spec), JOB_KIND_LABEL: JOB_KIND_RESTORE},
-        },
-        "spec": {
-            "backoffLimit": 0,
-            "activeDeadlineSeconds": 900,
-            "ttlSecondsAfterFinished": 300,
-            "template": {
-                "metadata": {"labels": {**_selector_labels(spec), JOB_KIND_LABEL: JOB_KIND_RESTORE}},
-                "spec": _job_pod_spec(
-                    spec, job_kind=JOB_KIND_RESTORE, command=commands, data_read_only=False, repo=repo
-                ),
-            },
-        },
-    }
+    return _render_backup_restore_job(
+        spec, kind=JOB_KIND_RESTORE, arguments=["--snapshot", snapshot_id],
+        legacy_commands=["mkdir -p /data/scratch/tmp /data/scratch/cache",
+                         f"restic restore {snapshot_id} --target / --delete {includes}"],
+        repo=_restic_repo(spec.cell_id, bucket_name, endpoint), backup_endpoint=backup_endpoint, backup_bucket=backup_bucket,
+    )
 
 
-def render_clone_restore_job(spec: CellManifestSpec, *, snapshot_claim: str) -> dict:
+def render_clone_restore_job(
+    spec: CellManifestSpec, *, snapshot_claim: str, backup_endpoint: str = "", backup_bucket: str = "",
+) -> dict:
     """automate-cloud-releases D6: restore from the attempt's own clone instead
     of restic. The Job mounts the clone read-only at /snapshot beside the
     cell's read-write volume at /data, then replaces the two backup paths
@@ -1727,27 +1948,10 @@ def render_clone_restore_job(spec: CellManifestSpec, *, snapshot_claim: str) -> 
         *[f"find {path} -mindepth 1 -delete" for path in BACKUP_PATHS],
         *[f"cp -a /snapshot/{path.rsplit('/', 1)[-1]}/. {path}/" for path in BACKUP_PATHS],
     ]
-    return {
-        "apiVersion": "batch/v1",
-        "kind": "Job",
-        "metadata": {
-            "name": _job_name_for_hold(spec, RESTORE_JOB_NAME),
-            "namespace": spec.namespace,
-            "labels": {**_labels(spec), JOB_KIND_LABEL: JOB_KIND_RESTORE},
-        },
-        "spec": {
-            "backoffLimit": 0,
-            "activeDeadlineSeconds": 900,
-            "ttlSecondsAfterFinished": 300,
-            "template": {
-                "metadata": {"labels": {**_selector_labels(spec), JOB_KIND_LABEL: JOB_KIND_RESTORE}},
-                "spec": _job_pod_spec(
-                    spec, job_kind=JOB_KIND_RESTORE, command=commands, data_read_only=False, repo="",
-                    snapshot_claim=snapshot_claim, scratch_dirs=False
-                ),
-            },
-        },
-    }
+    return _render_backup_restore_job(
+        spec, kind=JOB_KIND_RESTORE, arguments=["--from-clone"], legacy_commands=commands, repo="",
+        snapshot_claim=snapshot_claim, backup_endpoint=backup_endpoint, backup_bucket=backup_bucket,
+    )
 
 
 def render_prepare_job(spec: CellManifestSpec, *, node: str, image: str) -> dict:
@@ -1765,7 +1969,8 @@ def render_prepare_job(spec: CellManifestSpec, *, node: str, image: str) -> dict
         "metadata": {
             "name": name,
             "namespace": spec.namespace,
-            "labels": {**_labels(spec), JOB_KIND_LABEL: JOB_KIND_PREPARE},
+            "labels": {**_labels(spec), JOB_KIND_LABEL: JOB_KIND_PREPARE,
+                       JOB_IMAGE_CHECK_LABEL: JOB_IMAGE_CHECK_RELEASE},
         },
         "spec": {
             "backoffLimit": 0,
@@ -1779,8 +1984,7 @@ def render_prepare_job(spec: CellManifestSpec, *, node: str, image: str) -> dict
                 "spec": {
                     "nodeName": node,
                     "restartPolicy": "Never",
-                    "automountServiceAccountToken": False,
-                    "securityContext": _pod_security_context(),
+                    **_pod_security_fields(),
                     "containers": [
                         {
                             "name": JOB_KIND_PREPARE,
@@ -1821,11 +2025,12 @@ def render_import_job(spec: CellManifestSpec, item, phase: str, *, deadline_seco
     pod = _job_pod_spec(spec, job_kind="import", command=[], data_read_only=False, repo="")
     container = pod["containers"][0]
     container["command"] = _cell_command(command)
-    container["env"] = _init_env(spec) + [
+    # A closed workload uses the image's import defaults. Older installations keep their render contract.
+    limits = [] if spec.enforce_pod_templates else [
         {"name": "EXOMEM_IMPORT_MAX_MEMBERS", "value": str(MAX_MEMBERS)},
         {"name": "EXOMEM_IMPORT_RESERVE_BYTES", "value": str(RESERVE_BYTES)},
-        *_containment_env(spec),
     ]
+    container["env"] = _init_env(spec) + limits + _containment_env(spec)
     labels = {**_selector_labels(spec), JOB_KIND_LABEL: "import"}
     return {
         "apiVersion": "batch/v1", "kind": "Job",

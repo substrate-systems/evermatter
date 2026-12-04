@@ -18,7 +18,17 @@ from pathlib import Path
 
 import pytest
 
-from exomem import audit, call_spans, entity_evidence, find, markdown_relations
+from exomem import (
+    access,
+    audit,
+    call_spans,
+    entity_evidence,
+    entity_recurrence,
+    find,
+    find_corpus,
+    markdown_relations,
+    request_budget,
+)
 from exomem import vault as vault_module
 from exomem.governance import egress, membership, policy, raw_protection
 from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
@@ -30,8 +40,7 @@ RESTRICTED = RequestPrincipal(audience_id="external", surface="mcp", resolved=Tr
 SCOPE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 RULE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FB0"
 LATENCY_CORPUS_SIZE = 2_000
-WARM_TO_COLD_CPU_RATIO_CEILING = 0.9
-# The ratio cannot catch a slowdown shared by both sweeps; allow ample runner headroom.
+# The work counts cannot catch a slower walk or aggregation; allow ample runner headroom.
 WARM_CPU_SECONDS_CEILING = 6.0
 #: Far past the store's racy window, so a fixture file never looks freshly written.
 LONG_AGO_NS = 1_600_000_000_000_000_000
@@ -341,7 +350,13 @@ def test_store_path_matches_a_full_sweep_for_every_audience_across_edits(
         assert again["pages_reextracted"] == 0, f"{name}: a repeat sweep re-extracted {again}"
 
 
-def test_a_warm_sweep_of_a_large_vault_extracts_no_page_and_stays_cheap(tmp_path: Path) -> None:
+def test_a_warm_sweep_of_a_large_vault_extracts_no_page_and_stays_cheap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A change time cannot be backdated, so close the racy window: the cold sweep's rows then stand
+    # on their stat identity, as the rows of pages that nobody edited in the last seconds do.
+    monkeypatch.setattr(vault_module, "STAT_GENERATION_TRUSTED", True)
+    monkeypatch.setattr(entity_evidence, "RACY_WINDOW_NS", 0)
     vault = tmp_path / "vault"
     _write(
         vault, f"{KB}/Entities/Organizations/amber-guild.md", _entity("Amber Guild", ("Amber Co",))
@@ -358,20 +373,77 @@ def test_a_warm_sweep_of_a_large_vault_extracts_no_page_and_stays_cheap(tmp_path
             _page(f"Note {index}", body, sources=(f"Source {index}",)),
         )
 
-    cold_started = time.thread_time()
-    _stored_sweep(vault, None)
-    cold_cpu = time.thread_time() - cold_started
+    _, cold = _stored_sweep(vault, None)
+    reads = 0
+    read_page_bytes = find_corpus.read_page_bytes
+
+    def counted_read(*args, **kwargs):
+        nonlocal reads
+        reads += 1
+        return read_page_bytes(*args, **kwargs)
+
+    monkeypatch.setattr(find_corpus, "read_page_bytes", counted_read)
     started = time.thread_time()
     _, fields = _stored_sweep(vault, None)
     warm_cpu = time.thread_time() - started
 
-    assert fields["pages_reextracted"] == 0
+    assert cold["pages_reextracted"] == LATENCY_CORPUS_SIZE + 1
+    # The warm sweep answers from the stored rows: it extracts no page and reads no page's bytes,
+    # also not to compare a page whose stat identity changed.
+    assert fields["pages_reextracted"] == 0, fields
+    assert reads == 0, f"the warm sweep read {reads} pages"
     assert warm_cpu < WARM_CPU_SECONDS_CEILING, (
         f"warm sweep {warm_cpu:.3f}s exceeds the {WARM_CPU_SECONDS_CEILING:.1f}s CPU ceiling"
     )
-    assert warm_cpu < WARM_TO_COLD_CPU_RATIO_CEILING * cold_cpu, (
-        f"warm sweep {warm_cpu:.3f}s at {warm_cpu / cold_cpu:.3f}x the cold sweep's {cold_cpu:.3f}s"
+
+
+def test_a_sweep_its_deadline_stops_keeps_the_pages_it_extracted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request that the deadline stops mid-sweep must not throw away the pages it read.
+
+    After a release reset the store, each review request re-read the whole vault and lost it all.
+    """
+    # Each read can be cached, regardless of the order the filesystem returns the pages.
+    vault = tmp_path / "vault"
+    bodies = (
+        "Cobalt Works is an organization.",
+        "organization: Cobalt Works.",
+        "Membership: Cobalt Works.",
     )
+    for index, body in enumerate(bodies):
+        _write(
+            vault,
+            f"{NOTES}/note-{index}.md",
+            _page(f"Note {index}", body, sources=(f"Source {index}",)),
+        )
+    _, cold = _stored_sweep(vault, None)
+    entity_evidence.reset(vault)
+    budget = request_budget.RequestBudget(seconds=50)
+    cached_paths: list[str] = []
+    page_evidence = entity_recurrence.page_evidence
+
+    def stop_after_two(page, **kwargs):
+        evidence = page_evidence(page, **kwargs)
+        # An excluded or raw-protected page is read live and cannot be reused by the next sweep.
+        if access.is_indexable(vault, page.rel_path) and not raw_protection.marked(page.rel_path):
+            cached_paths.append(page.rel_path)
+            if len(cached_paths) == 2:
+                request_budget.current().deadline = 0.0
+        return evidence
+
+    monkeypatch.setattr(entity_recurrence, "page_evidence", stop_after_two)
+    _reset_caches()
+    stopped = audit.audit(vault, categories=["entity_recurrence"], budget=budget)
+    monkeypatch.undo()
+
+    assert "audit.entity_recurrence" in budget.truncated
+    assert stopped.findings == []
+    findings, warm = _stored_sweep(vault, None)
+    assert warm["pages_reextracted"] == cold["pages_reextracted"] - 2
+    expected = _full_sweep(vault, None)
+    assert json.loads(expected)
+    assert findings == expected
 
 
 def test_a_stored_row_that_does_not_decode_never_changes_an_answer(tmp_path: Path) -> None:

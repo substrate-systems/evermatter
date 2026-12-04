@@ -62,6 +62,7 @@ def evidence_version(content: str) -> str:
     try:
         frontmatter, body, _ = parse_frontmatter(content, strict=True)
         material = {key: value for key, value in frontmatter.items() if key != "ingested_into"}
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         encoded = _canonical_json(["exomem-evidence-v1", _canonical_value(material), body])
     except (
         FrontmatterError, TypeError, ValueError, OverflowError, RecursionError,
@@ -245,8 +246,7 @@ def _origin_fragment(value: object) -> str:
 def _origin_reference(value: object, *, allow_unit: bool = True) -> str:
     text = _origin_text(value)
     parent, marker, fragment = text.partition("#")
-    identity = memory_refs.parse_memory_ref(parent)
-    if identity is None or memory_refs.memory_ref(identity) != parent:
+    if not memory_refs.is_canonical_ref(parent):
         raise _origin_invalid("expected a canonical memory reference")
     if marker:
         if not allow_unit:
@@ -404,25 +404,27 @@ def match_origin_scope(
             if document is None or document.parent_ref is None:
                 return OriginScopeMatch("unavailable")
             parent = document.parent_ref
+            # The owner's reference may be stored; compare it with the page's in the stored spelling.
+            stored_parent, stored_owner = context_refs.stored(parent), context_refs.stored(owner_ref)
             if document._record_profile is not None:  # noqa: SLF001
                 from . import structured_collections
 
-                if record_identity is None or owner_ref != parent or parent != structured_collections._profile_item_ref(document._record_profile, *record_identity):  # noqa: SLF001
+                if record_identity is None or stored_owner != stored_parent or stored_parent != context_refs.stored(structured_collections._profile_item_ref(document._record_profile, *record_identity)):  # noqa: SLF001
                     return OriginScopeMatch("unavailable")
-            elif parent.startswith("exomem://vault/"):
+            elif (encoded := context_refs.parse_ref(parent, context_refs.VAULT)) is not None:
                 # File Records already use the parser's path label, not a memory
                 # UUID. Only their owning adapter may supply that exact label.
-                path = unquote(parent.removeprefix("exomem://vault/"))
+                path = unquote(encoded)
                 if (
                     record_identity is None
-                    or owner_ref != parent
+                    or stored_owner != stored_parent
                     or not path
-                    or context_refs.vault_ref(path) != parent
+                    or stored_parent != context_refs.stored(context_refs.vault_ref(path))
                 ):
                     return OriginScopeMatch("unavailable")
             else:
                 parent = _origin_reference(parent, allow_unit=False)
-            if owner_ref is not None and parent != owner_ref:
+            if owner_ref is not None and stored_parent != stored_owner:
                 return OriginScopeMatch("unavailable")
             resolution = document.resolve_unit(
                 parent + target["unit_ref"], expected_fingerprint=target.get(fingerprint)

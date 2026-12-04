@@ -24,9 +24,8 @@ from _public_call import public_call
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from jsonschema import Draft202012Validator
-from starlette.middleware import Middleware
 
-from exomem import cloud_origin, server
+from exomem import cloud_cell, cloud_containment, cloud_origin, server
 from exomem.__main__ import _attach_main
 
 CELL_ID = "cellabcdefgh2345"
@@ -124,12 +123,11 @@ def _cell_with_keys(monkeypatch, *, upload_key: bool, proof_key: bool):
 
 @pytest.fixture
 def enforcing_cell(vault, monkeypatch):
-    """The same cell with the proof gate in enforce mode, selected by the middleware's parameter."""
+    """The same cell with the proof gate in enforce mode."""
     key = _configure_cell(monkeypatch)
+    monkeypatch.setattr(cloud_containment, "ENFORCE", True)
     mcp = server.build_server(require_auth=True)
-    middleware = [entry for entry in server.http_middleware(mcp) if entry.cls is not cloud_origin.CloudOriginMiddleware]
-    middleware.append(Middleware(cloud_origin.CloudOriginMiddleware, enforce=True))
-    app = mcp.http_app(stateless_http=True, json_response=True, middleware=middleware)
+    app = mcp.http_app(stateless_http=True, json_response=True, middleware=server.http_middleware(mcp))
     try:
         yield key, app
     finally:
@@ -146,12 +144,13 @@ def _run(app, scenario):
     return asyncio.run(wrapped())
 
 
-async def _tool(client, name, arguments, origin):
+async def _tool(client, name, arguments, origin, *, bearer=True):
     name, arguments = public_call(name, arguments)
     response = await client.post(
         "/mcp",
         headers={"accept": "application/json, text/event-stream", "content-type": "application/json",
-                 "authorization": f"Bearer {TOKEN}", "mcp-protocol-version": "2025-11-25", **origin},
+                 "mcp-protocol-version": "2025-11-25", **({"authorization": f"Bearer {TOKEN}"} if bearer else {}),
+                 **origin},
         json={"jsonrpc": "2.0", "id": 2, "method": "tools/call",
               "params": {"name": name, "arguments": arguments}},
     )
@@ -202,9 +201,25 @@ class _Gateway(httpx.BaseTransport):
                               content=response.content)
 
 
+def test_cloud_reports_its_one_shot_cap_for_a_large_source(cell):
+    from exomem import upload_handoff
+
+    key, app, _ = cell
+
+    async def scenario(client):
+        requested = {**_prepare_arguments(), "hold": False, "size_bytes": upload_handoff.MAX_BYTES + 1}
+        result = await _tool(client, "upload_files", requested, _mcp_origin(key, LOGIN_A))
+        assert result["error"]["code"] == "TOO_LARGE"
+        assert f"{upload_handoff.MAX_BYTES:,}" in result["error"]["message"]
+        assert "token" not in result
+
+    _run(app, scenario)
+
+
 def test_agent_handoff_cli_upload_and_capture_keep_exact_bytes_for_one_login(cell, tmp_path, capsys):
     key, app, vault = cell
     digest = hashlib.sha256(ORIGINAL).hexdigest()
+    filename = 'meeting "spring".bin'
 
     async def prepare(client):
         listed = await client.post(
@@ -217,12 +232,15 @@ def test_agent_handoff_cli_upload_and_capture_keep_exact_bytes_for_one_login(cel
         media = Draft202012Validator(tools["inspect_memory"]["inputSchema"])
         assert media.is_valid({"operation": "media.status", "arguments": {}})
         assert not media.is_valid({"operation": "media.video", "arguments": {"path": "sample.mp4"}})
-        return await _tool(client, "upload_files", _prepare_arguments(), _mcp_origin(key, LOGIN_A))
+        return await _tool(client, "upload_files", {
+            **_prepare_arguments(), "size_bytes": len(ORIGINAL), "filename": filename,
+        }, _mcp_origin(key, LOGIN_A))
 
     # The descriptor the agent saves has passed the cell's real output filter.
     descriptor = _run(app, prepare)
     assert set(descriptor) == {"token", "upload_url", "ttl_seconds", "hold", "lane", "expected_sha256",
-                               "max_bytes", "handoff_status", "committed", "next"}
+                               "max_bytes", "handoff_status", "committed", "outcome", "if_transfer_fails", "next",
+                               "filename"}
     assert descriptor["upload_url"] == UPLOAD_URL and descriptor["committed"] is False
     assert 0 < descriptor["ttl_seconds"] <= 900
     (tmp_path / "handoff.json").write_text(json.dumps(descriptor))
@@ -234,6 +252,7 @@ def test_agent_handoff_cli_upload_and_capture_keep_exact_bytes_for_one_login(cel
     ) == 0
     assert [{name: route[name] for name in LOGIN_A} for route in gateway.capsules] == [LOGIN_A]
     held = json.loads(capsys.readouterr().out)
+    assert held["file"]["file_name"] == filename
     capture = {"title": "Exact meeting original", "source_kind": "session",
                "files": [held["file"]], "expected_sha256": digest}
 
@@ -258,7 +277,7 @@ def test_the_replys_own_send_line_holds_the_file_through_the_gateway(cell, tmp_p
     descriptor = _run(app, lambda client: _tool(
         client, "upload_files", _prepare_arguments(), _mcp_origin(key, LOGIN_A)))
     (tmp_path / "original.bin").write_bytes(ORIGINAL)
-    send, _ = descriptor["next"]
+    send = next(step for step in descriptor["next"] if step["step"] == "send")
 
     url, request = curl_request(send["shell"], token=descriptor["token"], file=str(tmp_path / "original.bin"))
     with httpx.Client(transport=_Gateway(key, app)) as gateway:
@@ -365,15 +384,15 @@ def test_another_logins_proof_cannot_spend_a_ticket(cell):
     assert replayed.status_code == 401
 
 
-@pytest.mark.parametrize("refusal", ["cell_bearer", "other_ticket", "mcp_proof", "read_only"])
+@pytest.mark.parametrize("refusal", ["no_proof", "other_ticket", "mcp_proof", "read_only"])
 def test_receiver_refuses_before_claiming_the_ticket(cell, monkeypatch, refusal):
     key, app, _ = cell
 
     async def scenario(client):
         ticket = _ticket(await _tool(client, "upload_files", _prepare_arguments(), _mcp_origin(key, LOGIN_A)))
         headers = _upload_origin(key, LOGIN_A, ticket)
-        if refusal == "cell_bearer":
-            headers["authorization"] = "Bearer exomem-upload:" + ticket.split(":")[1]
+        if refusal == "no_proof":
+            del headers["x-exomem-cloud-origin"]
         elif refusal == "other_ticket":
             headers["x-exomem-cloud-origin"] = _upload_origin(key, LOGIN_A, "exomem-upload:" + "0" * 64)[
                 "x-exomem-cloud-origin"]
@@ -383,7 +402,9 @@ def test_receiver_refuses_before_claiming_the_ticket(cell, monkeypatch, refusal)
             monkeypatch.setenv("EXOMEM_CLOUD_READ_ONLY", "1")
         refused = await _hold(client, headers, ticket)
         monkeypatch.delenv("EXOMEM_CLOUD_READ_ONLY", raising=False)
-        accepted = await _hold(client, _upload_origin(key, LOGIN_A, ticket), ticket)
+        proved = _upload_origin(key, LOGIN_A, ticket)
+        del proved["authorization"]
+        accepted = await _hold(client, proved, ticket)
         return refused, accepted
 
     refused, accepted = _run(app, scenario)
@@ -421,8 +442,12 @@ def test_a_proof_without_a_route_capsule_binds_the_login_and_publishes_no_handof
 
     assert listed.status_code == 200
     # Each of the two MCP requests reports a valid proof alongside its bearer.
+    request_ids = [record.fields["request_id"] for record in caplog.records
+                   if getattr(record, "event", None) == "http_request"]
+    assert len(set(request_ids)) == 2
     assert [record.fields for record in _credential_events(caplog)] == [
-        {"credential": "both", "proof": "valid", "verdict": "pass", "cell_id": CELL_ID}] * 2
+        {"credential": "both", "proof": "valid", "verdict": "pass", "cell_id": CELL_ID, "request_id": request_id}
+        for request_id in request_ids]
     # Refused as an unavailable handoff, not as a missing login: the proof bound the origin, and no ticket was issued.
     assert "UPLOAD_HANDOFF_UNAVAILABLE" in json.dumps(handoff) and "no verified gateway origin" not in json.dumps(handoff)
     assert cloud_origin.verify_request(proof_only) == cloud_origin.RequestOrigin(cloud_origin.Origin(**LOGIN_A), None)
@@ -442,7 +467,8 @@ def test_a_cell_with_only_the_proof_key_verifies_proofs_and_serves_no_upload_rou
 
     assert listed.status_code == 200
     assert _one_credential_event(caplog) == {
-        "credential": "both", "proof": "valid", "verdict": "pass", "cell_id": CELL_ID}
+        "credential": "both", "proof": "valid", "verdict": "pass", "cell_id": CELL_ID,
+        "request_id": listed.headers["x-exomem-request-id"]}
     assert (upload.status_code, download.status_code) == (404, 404)
 
 
@@ -466,6 +492,19 @@ def test_two_different_keys_verify_with_the_proof_key_and_never_try_both(vault, 
 
         assert cloud_origin.verify_request(_mcp_origin(proof_signer, LOGIN_A)) is not None
         assert cloud_origin.verify_request(_mcp_origin(upload_signer, LOGIN_A)) is None
+
+
+def test_staging_a_proof_key_keeps_both_gateway_signers_valid(vault, monkeypatch):
+    with _cell_with_keys(monkeypatch, upload_key=False, proof_key=True) as (current, _app):
+        next_signer = Ed25519PrivateKey.generate()
+        next_proof = _mcp_origin(next_signer, LOGIN_A)
+        assert cloud_origin.verify_request(next_proof) is None
+
+        monkeypatch.setenv("EXOMEM_CLOUD_PROOF_NEXT_PUBLIC_KEY", next_signer.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo,
+        ).decode())
+        assert cloud_origin.verify_request(next_proof).origin == cloud_origin.Origin(**LOGIN_A)
+        assert cloud_origin.verify_request(_mcp_origin(current, LOGIN_A)) is not None
 
 
 @pytest.mark.parametrize("capsule", ["not.a.jwt", ""])
@@ -530,8 +569,7 @@ def test_cli_refuses_an_altered_cloud_token_before_sending(tmp_path, token):
     ) == 2
 
 
-# Report mode (contain-cloud-controller-compromise D1): every MCP request logs the credential it used and is
-# served exactly as before. The proof gate itself only refuses when the middleware is told to enforce.
+# Report mode accepts either credential on MCP. The same event records the credential in both modes.
 PROOF_GATE_EVENT = "cloud_request_credential"
 
 
@@ -562,18 +600,24 @@ def test_report_mode_serves_a_bearer_alone_and_logs_it(cell, caplog):
 
     assert response.status_code == 200
     assert _one_credential_event(caplog) == {
-        "credential": "bearer_only", "proof": "absent", "verdict": "would_refuse", "cell_id": CELL_ID}
+        "credential": "bearer_only", "proof": "absent", "verdict": "would_refuse", "cell_id": CELL_ID,
+        "request_id": response.headers["x-exomem-request-id"]}
 
 
 def test_report_mode_logs_a_bearer_with_a_valid_proof_as_both(cell, caplog):
     key, app, _vault = cell
     caplog.set_level(logging.INFO)
 
-    response = _run(app, lambda client: _list_tools(client, headers=_mcp_origin(key, LOGIN_A)))
+    headers = {**_mcp_origin(key, LOGIN_A), "x-exomem-request-id": "unusable-correlation-id"}
+    response = _run(app, lambda client: _list_tools(client, headers=headers))
 
     assert response.status_code == 200
+    request_id = response.headers["x-exomem-request-id"]
+    (access_log,) = [record.fields for record in caplog.records if getattr(record, "event", None) == "http_request"]
+    assert access_log["request_id"] == request_id
+    assert access_log["status"] == 200
     assert _one_credential_event(caplog) == {
-        "credential": "both", "proof": "valid", "verdict": "pass", "cell_id": CELL_ID}
+        "credential": "both", "proof": "valid", "verdict": "pass", "cell_id": CELL_ID, "request_id": request_id}
 
 
 def test_report_mode_serves_a_forged_proof_as_bearer_only_and_names_the_proof_invalid(cell, caplog):
@@ -585,18 +629,116 @@ def test_report_mode_serves_a_forged_proof_as_bearer_only_and_names_the_proof_in
 
     assert response.status_code == 200
     assert _one_credential_event(caplog) == {
-        "credential": "bearer_only", "proof": "invalid", "verdict": "would_refuse", "cell_id": CELL_ID}
+        "credential": "bearer_only", "proof": "invalid", "verdict": "would_refuse", "cell_id": CELL_ID,
+        "request_id": response.headers["x-exomem-request-id"]}
 
 
-def test_report_mode_still_refuses_a_request_without_a_bearer(cell, caplog):
+def test_report_mode_accepts_a_verified_gateway_proof_without_a_bearer(cell, caplog):
     key, app, _vault = cell
     caplog.set_level(logging.INFO)
 
-    proof_only = _run(app, lambda client: _list_tools(client, bearer=False, headers=_mcp_origin(key, LOGIN_A)))
-    neither = _run(app, lambda client: _list_tools(client, bearer=False))
+    async def scenario(client):
+        proofs = _mcp_origin(key, LOGIN_A)
+        wrong_cell = _mcp_origin(key, {**LOGIN_A, "cell_id": "cellzzzzzzzz2345"})
+        return (await _list_tools(client, bearer=False, headers=proofs),
+                await _list_tools(client, bearer=False, headers=wrong_cell),
+                await _list_tools(client, bearer=False))
 
-    assert (proof_only.status_code, neither.status_code) == (401, 401)
-    assert [record.fields["credential"] for record in _credential_events(caplog)] == ["proof_only", "neither"]
+    proof_only, wrong_cell, neither = _run(app, scenario)
+
+    assert (proof_only.status_code, wrong_cell.status_code, neither.status_code) == (200, 401, 401)
+    assert [record.fields["credential"] for record in _credential_events(caplog)] == [
+        "proof_only", "neither", "neither",
+    ]
+
+
+def test_cell_without_either_authentication_method_refuses_startup(vault, monkeypatch):
+    _configure_cell(monkeypatch)
+    monkeypatch.delenv("EXOMEM_CLOUD_CELL_TOKEN")
+    monkeypatch.delenv("EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY")
+    monkeypatch.delenv("EXOMEM_CLOUD_PROOF_PUBLIC_KEY", raising=False)
+
+    with pytest.raises(cloud_cell.CloudConfigError, match="requires a gateway proof key or a cell bearer"):
+        server.build_server(require_auth=True)
+
+
+def test_stateful_cloud_mcp_keeps_the_bearer_gate(vault, monkeypatch, caplog):
+    key = _configure_cell(monkeypatch)
+    caplog.set_level(logging.INFO)
+    mcp = server.build_server(require_auth=True)
+    try:
+        app = mcp.http_app(stateless_http=False, json_response=True)
+
+        async def scenario(client):
+            headers = {"accept": "application/json, text/event-stream", **_mcp_origin(key, LOGIN_A)}
+            initialize = {
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                           "clientInfo": {"name": "cloud-test", "version": "1"}},
+            }
+            proof_only = await client.post("/mcp", headers=headers, json=initialize)
+            both = await client.post("/mcp", headers={**headers, "authorization": f"Bearer {TOKEN}"},
+                                     json=initialize)
+            return proof_only.status_code, both.status_code
+
+        assert _run(app, scenario) == (401, 200)
+        assert _credential_events(caplog) == []
+    finally:
+        mcp._exomem_local_runtime_activation._shutdown.set()
+
+
+@pytest.mark.parametrize("transport", ["http", "sse"])
+def test_bearer_free_cell_refuses_a_stateful_transport(vault, monkeypatch, transport):
+    _configure_cell(monkeypatch)
+    monkeypatch.delenv("EXOMEM_CLOUD_CELL_TOKEN")
+    mcp = server.build_server(require_auth=True)
+    try:
+        with pytest.raises(cloud_cell.CloudConfigError, match="requires a cell bearer"):
+            mcp.http_app(transport=transport, stateless_http=False)
+    finally:
+        mcp._exomem_local_runtime_activation._shutdown.set()
+
+
+def test_cell_without_a_bearer_starts_and_accepts_a_proof(vault, monkeypatch):
+    key = _configure_cell(monkeypatch)
+    monkeypatch.delenv("EXOMEM_CLOUD_CELL_TOKEN")
+    mcp = server.build_server(require_auth=True)
+    try:
+        app = mcp.http_app(stateless_http=True, json_response=True)
+
+        async def scenario(client):
+            handoff = await _tool(client, "upload_files", _prepare_arguments(), _mcp_origin(key, LOGIN_A),
+                                  bearer=False)
+            return (handoff,
+                    await _list_tools(client, bearer=False))
+
+        handoff, neither = _run(app, scenario)
+    finally:
+        mcp._exomem_local_runtime_activation._shutdown.set()
+
+    assert handoff["upload_url"] == UPLOAD_URL and handoff["committed"] is False
+    assert neither.status_code == 401
+
+
+def test_a_gateway_proof_must_satisfy_the_routes_required_scopes(vault, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    key = _configure_cell(monkeypatch)
+    mcp = server.build_server(require_auth=True)
+    try:
+        mcp.auth.required_scopes.append("cloud:extra-test-scope")
+        app = mcp.http_app(stateless_http=True, json_response=True, middleware=server.http_middleware(mcp))
+        response = _run(app, lambda client: _list_tools(client, bearer=False, headers=_mcp_origin(key, LOGIN_A)))
+    finally:
+        mcp._exomem_local_runtime_activation._shutdown.set()
+
+    assert response.status_code == 403
+    assert response.json()["error"] == "insufficient_scope"
+    request_id = response.headers["x-exomem-request-id"]
+    (access_log,) = [record.fields for record in caplog.records if getattr(record, "event", None) == "http_request"]
+    assert access_log["request_id"] == request_id
+    assert access_log["status"] == 403
+    assert _one_credential_event(caplog)["request_id"] == request_id
+    assert _one_credential_event(caplog)["proof"] == "valid"
 
 
 def test_report_mode_without_a_gateway_key_logs_a_bearer_as_bearer_only_with_the_proof_unconfigured(
@@ -609,7 +751,8 @@ def test_report_mode_without_a_gateway_key_logs_a_bearer_as_bearer_only_with_the
 
     assert response.status_code == 200
     assert _one_credential_event(caplog) == {
-        "credential": "bearer_only", "proof": "unconfigured", "verdict": "would_refuse", "cell_id": CELL_ID}
+        "credential": "bearer_only", "proof": "unconfigured", "verdict": "would_refuse", "cell_id": CELL_ID,
+        "request_id": response.headers["x-exomem-request-id"]}
 
 
 def test_credential_event_carries_no_token_or_claim(cell, caplog):

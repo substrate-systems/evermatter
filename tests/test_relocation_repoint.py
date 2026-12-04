@@ -165,7 +165,7 @@ def test_a_move_whose_commit_fails_leaves_no_pointer_record(
 
 def test_a_move_rewrites_the_moved_path_in_a_records_row_and_a_planning_item(vault: Path) -> None:
     """A move that leaves a Records row or a Planning item on the old path, so it reaches the moved
-    note only through the lineage, which is the fallback for references Exomem cannot rewrite."""
+    note only through the lineage, which is the fallback for references Evermatter cannot rewrite."""
     _with_identity(vault, NOTE)
     _write(vault, PLANNING_PATH, planning_manifest())
     pages = [
@@ -198,7 +198,7 @@ def test_a_preview_names_the_outcome_of_rows_the_collection_store_keeps(env, mon
         new = f"{folder}/Tuning/{name}"
         work = call(root, "record_memory", action="query", collection=WORK)
         row = next(row for row in work["rows"] if row["title"] == "One")
-        # A plain path under the knowledge-base folder, as a row an agent wrote may hold it.
+        # A plain path under the knowledge-base folder, as an agent may write it.
         link = old.removeprefix("Knowledge Base/")
         call(root, "record_memory", action="update", collection=WORK, item_key=row["record_id"],
              changes={"related": link}, why="link the note",
@@ -214,8 +214,12 @@ def test_a_preview_names_the_outcome_of_rows_the_collection_store_keeps(env, mon
         call(root, "manage_memory_file", operation="move", old_path=old, new_path=new)
 
         assert preview["store_rows"] == sealed["store_rows"] == move_file.KEPT
-        rows = call(root, "record_memory", action="query", collection=WORK)["rows"]
-        assert next(row for row in rows if row["title"] == "One").get("related") == link
+        (moved_row,) = call(root, "record_memory", action="query", collection=WORK, item_key=row["record_id"])["rows"]
+        # The write stored the note's ref for the path it was given, so the link follows the note.
+        related = moved_row.get("related")
+        moved = call(root, "read_memory", path=new)
+        assert related == moved["ref"]
+        assert call(root, "read_memory", path=related)["path"] == new
         assert call(root, "read_memory", path=link)["path"] == new
     finally:
         service.stop()
@@ -268,6 +272,35 @@ def test_a_move_that_repoints_a_source_commits_only_with_a_current_preview_diges
     connector("manage_memory", "files.move", {**move, "preview_digest": second["preview_digest"]})
 
     assert source.read_text(encoding="utf-8") == captured.replace(_link(NOTE), _link(MOVED_NOTE))
+
+
+def test_a_move_repoints_only_the_live_links_of_an_append_only_source(vault: Path) -> None:
+    """A Source that quotes the moved page's link in code, refused as "text outside a link target".
+
+    The move rewrote every link by one grammar and the pointer-write proof counted them by
+    another, so a link in code or after an unclosed fence made the proof refuse the whole move.
+    """
+    _with_identity(vault, NOTE)
+    source = vault / SOURCE
+    live = f"See {_link(NOTE)} for tuning."
+    quoted = f"Written as `{_link(NOTE)}` in running text."
+    unclosed = f"```text\n{_link(NOTE)}\n"
+    source.write_text(
+        source.read_text(encoding="utf-8") + f"\n{live}\n\n{quoted}\n\n{unclosed}", encoding="utf-8"
+    )
+    before = source.read_text(encoding="utf-8")
+
+    preview = move_file.move_file(vault, old_path=NOTE, new_path=MOVED_NOTE, preview=True)
+    moved = move_file.move_file(
+        vault, old_path=NOTE, new_path=MOVED_NOTE, preview_digest=preview.preview_digest
+    )
+
+    repointed = live.replace(_link(NOTE), _link(MOVED_NOTE))
+    assert source.read_text(encoding="utf-8") == before.replace(live, repointed)
+    [record_id] = moved.pointer_writes
+    assert [span["after"] for span in pointer_write.load_record(vault, record_id)["spans"]] == [
+        MOVED_NOTE.removesuffix(".md")
+    ]
 
 
 def test_a_committed_move_names_the_append_only_pages_it_repointed(vault: Path, connector) -> None:

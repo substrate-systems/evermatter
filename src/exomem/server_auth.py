@@ -1,4 +1,4 @@
-"""OAuth wiring for Exomem's HTTP transport."""
+"""OAuth wiring for Evermatter's HTTP transport."""
 
 from __future__ import annotations
 
@@ -35,12 +35,25 @@ from .writer_lease import LeaseConfig
 log = logging.getLogger(__name__)
 
 
+CLOUD_CELL_SCOPE = "cloud:cell"
+
+
 class CloudCellAccessToken(AccessToken):
-    """Verified C4 credential provenance; copying claims does not copy this type."""
+    """Verified Cloud credential provenance; copying claims does not copy this type."""
+
+    @classmethod
+    def for_cell(cls, cell_id: str) -> CloudCellAccessToken:
+        # Keep the existing identity bytes. No bearer or signed proof reaches the principal.
+        return cls(
+            token="exomem-cloud-cell",
+            client_id=cell_id,
+            scopes=[CLOUD_CELL_SCOPE],
+            claims={"sub": cell_id, "iss": "exomem-cloud-cell"},
+        )
 
 
 class CloudCellTokenVerifier(TokenVerifier):
-    """FastMCP bearer verifier for one Exomem Cloud cell's per-cell bearer (D1).
+    """FastMCP bearer verifier for one Evermatter Cloud cell's per-cell bearer (D1).
 
     Accepts a bearer equal to the current token, or, during rotation, the
     previous one, each compared in constant time (fixed-length digest
@@ -53,25 +66,27 @@ class CloudCellTokenVerifier(TokenVerifier):
         self,
         *,
         cell_id: str,
-        token: str,
+        token: str | None,
         previous_token: str | None = None,
     ) -> None:
-        super().__init__(required_scopes=["cloud:cell"])
+        super().__init__(required_scopes=[CLOUD_CELL_SCOPE])
         if not cell_id.strip():
             raise ValueError("cell_id is required")
-        if not token:
-            raise ValueError("token is required")
         self._cell_id = cell_id
-        self._expected = hashlib.sha256(token.encode("utf-8")).digest()
+        self._expected = hashlib.sha256(token.encode("utf-8")).digest() if token else None
         self._previous = (
             hashlib.sha256(previous_token.encode("utf-8")).digest()
             if previous_token
             else None
         )
 
+    @property
+    def has_bearer(self) -> bool:
+        return self._expected is not None or self._previous is not None
+
     def matches(self, presented: str) -> bool:
         candidate = hashlib.sha256(presented.encode("utf-8")).digest()
-        matched_current = hmac.compare_digest(self._expected, candidate)
+        matched_current = self._expected is not None and hmac.compare_digest(self._expected, candidate)
         matched_previous = self._previous is not None and hmac.compare_digest(
             self._previous, candidate
         )
@@ -80,12 +95,7 @@ class CloudCellTokenVerifier(TokenVerifier):
     async def verify_token(self, token: str) -> AccessToken | None:
         if not token or not self.matches(token):
             return None
-        return CloudCellAccessToken(
-            token="exomem-cloud-cell",
-            client_id=self._cell_id,
-            scopes=["cloud:cell"],
-            claims={"sub": self._cell_id, "iss": "exomem-cloud-cell"},
-        )
+        return CloudCellAccessToken.for_cell(self._cell_id)
 
 
 class SingleUserGitHubVerifier(GitHubTokenVerifier):
@@ -209,7 +219,7 @@ def _allowed_github_user_id() -> int | None:
     return value if value > 0 else None
 
 
-def build_session_authority(*, base_url: str) -> SessionAuthority:
+def build_session_authority(*, base_url: str, authoritative_only: bool = False) -> SessionAuthority:
     """Build the authoritative durable session store for this deployment."""
     signing_root = _required_signing_root()
     allowed_github_user_id = _allowed_github_user_id()
@@ -218,7 +228,7 @@ def build_session_authority(*, base_url: str) -> SessionAuthority:
     shared = _shared_storage_settings()
     if shared is not None:
         storage_url, namespace, storage_token, timeout = shared
-        stale_grace_seconds = _session_stale_grace_seconds()
+        stale_grace_seconds = 0.0 if authoritative_only else _session_stale_grace_seconds()
         state_raw = os.environ.get("EXOMEM_WRITER_LEASE_STATE_DIR", "").strip()
         state_dir = (
             Path(state_raw).expanduser()

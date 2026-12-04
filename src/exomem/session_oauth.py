@@ -1,4 +1,4 @@
-"""FastMCP adapter for durable Exomem-owned OAuth sessions."""
+"""FastMCP adapter for durable Evermatter-owned OAuth sessions."""
 
 from __future__ import annotations
 
@@ -36,6 +36,7 @@ from .auth_sessions import (
     SessionAuthority,
     SessionIdentity,
     SessionStoreUnavailable,
+    defer_validation_cache,
 )
 from .governance.principal import OriginSessionBinding
 
@@ -58,6 +59,7 @@ class ExomemSessionAccessToken(AccessToken):
     # The authority that verified this bearer, so the request revalidates its
     # origin through the same store and stale-grace cache. Never serialized.
     _verifier: Any = PrivateAttr(default=None)
+    _login_family: str | None = PrivateAttr(default=None)
 
 
 class SessionStoreUnavailableMiddleware:
@@ -87,7 +89,7 @@ class SessionStoreUnavailableMiddleware:
 
 
 class ExomemSessionOAuthProxy(OAuthProxy):
-    """Use GitHub once for identity, then issue and validate Exomem sessions."""
+    """Use GitHub once for identity, then issue and validate Evermatter sessions."""
 
     def __init__(
         self,
@@ -182,7 +184,8 @@ class ExomemSessionOAuthProxy(OAuthProxy):
         # dying server-side, the second is a client that has stopped
         # presenting one. Without this line, silence is ambiguous rather than
         # reassuring.
-        record = await self._session_authority.validate(token)
+        with defer_validation_cache():
+            record = await self._session_authority.validate(token)
         if record is None:
             logger.info("event=credential_presented outcome=rejected")
             return None
@@ -207,6 +210,7 @@ class ExomemSessionOAuthProxy(OAuthProxy):
             },
         )
         verified._verifier = self._session_authority
+        verified._login_family = record.family_id
         return verified
 
     @override
@@ -215,7 +219,7 @@ class ExomemSessionOAuthProxy(OAuthProxy):
         client: OAuthClientInformationFull,
         refresh_token: str,
     ) -> RefreshToken | None:
-        """Load only an Exomem-owned refresh grant, never FastMCP legacy state."""
+        """Load only an Evermatter-owned refresh grant, never FastMCP legacy state."""
         if client.client_id is None:
             return None
         # Whether the client even attempts a refresh is the other half of the
@@ -243,7 +247,7 @@ class ExomemSessionOAuthProxy(OAuthProxy):
         refresh_token: RefreshToken,
         scopes: list[str],
     ) -> OAuthToken:
-        """Rotate an Exomem refresh token through the shared session authority."""
+        """Rotate an Evermatter refresh token through the shared session authority."""
         if client.client_id is None:
             raise TokenError("invalid_client", "Client ID is required")
         normalized_scopes = list(dict.fromkeys(scopes))
@@ -314,7 +318,7 @@ class ExomemSessionOAuthProxy(OAuthProxy):
         txn_id: str,
         transaction: dict[str, Any],
     ) -> str:
-        """Keep Exomem protocol scopes out of the GitHub identity request."""
+        """Keep Evermatter protocol scopes out of the GitHub identity request."""
         upstream = super()._build_upstream_authorize_url(
             txn_id,
             {**transaction, "scopes": []},
@@ -327,7 +331,7 @@ class ExomemSessionOAuthProxy(OAuthProxy):
 
     @override
     def _prepare_scopes_for_token_exchange(self, scopes: list[str]) -> list[str]:
-        """GitHub proves identity only; downstream Exomem scopes stay local."""
+        """GitHub proves identity only; downstream Evermatter scopes stay local."""
         del scopes
         return []
 

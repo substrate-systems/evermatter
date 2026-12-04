@@ -26,7 +26,14 @@ from ..query_engine.scalars import (
     NUMBER_TAG,
     STRING_TAG,
 )
-from . import native_identity, native_numbers, native_operands, native_rows, native_tables
+from . import (
+    native_identity,
+    native_numbers,
+    native_operands,
+    native_rows,
+    native_tables,
+    title_fold,
+)
 from .native_layout import MASK_BITS, Codec, NativeLayout
 from .query_indexes import ProjectionPlan
 from .typed_storage import TYPED_V2, _AnyValue, canonical_json
@@ -44,8 +51,8 @@ class NativeProjectionPlan(ProjectionPlan):
         if type(self.role) is not native_operands.FileRole:
             raise ValueError("native projection requires its physical file role")
 
-    def band_column(self, field: str) -> str:
-        return self.key_columns(field)[0].removesuffix("_tag") + "_band"
+    def band_column(self, field: str, fold: str | None = None) -> str:
+        return self.key_columns(field, fold)[0].removesuffix("_tag") + "_band"
 
     def read_relation(self, schema: str, *, index: str | None = None, not_indexed: bool = False) -> str:
         """Expose shared index expressions while keeping hints on their physical table."""
@@ -87,7 +94,7 @@ class NativeProjectionPlan(ProjectionPlan):
                 else:
                     value = MISSING
                     break
-            rank, tag, band, key = native_operands.ranked_operand(value, scalar.kind)
+            rank, tag, band, key = native_operands.ranked_operand(value, scalar.kind, scalar.fold)
             result.update({f"k{ordinal}_rank": rank, f"k{ordinal}_tag": tag, f"k{ordinal}_band": band,
                            f"k{ordinal}_key": key})
         return result
@@ -108,13 +115,16 @@ def _expressions(plan, table, scalar):
     else:
         ordinal, codec, cell, absent, path = -1, Codec.JSON, table.c.r, table.c.r.is_(None), scalar.path
     parts = []
+    # A folded key folds in SQL even when the cell is plain text; its tag and band are the exact key's.
+    function = native_operands.FUNCTION if scalar.fold is None else title_fold.FUNCTION
     for component in native_operands.COMPONENTS:
-        fallback = getattr(func, native_operands.FUNCTION)(
+        fallback = getattr(func, function)(
             codec.value, plan.collection_id, layout.generation, ordinal, operand_family,
             canonical_json(list(path)), plan.role.value, cell, table.c.values_bytes, component)
         shortcut = None
         # These type checks describe the closed wire, not authored field vocabulary.
-        if not path and codec is Codec.TEXT and operand_family in ("string", "link"):
+        if not path and codec is Codec.TEXT and operand_family in ("string", "link") and not (
+                scalar.fold is not None and component == "key"):
             shortcut = (func.typeof(cell) == "text", {"tag": STRING_TAG if operand_family == "string" else LINK_TAG,
                                                    "band": 0, "key": cell}[component])
         elif not path and codec is Codec.BOOLEAN and operand_family == "boolean":
@@ -173,10 +183,11 @@ def declaration(plan: NativeProjectionPlan, temporary: bool = False) -> Table:
     for name, index in zip(plan.index_names, plan.indexes, strict=True):
         keys = []
         for key in index.keys:
-            tag, payload = plan.key_columns(key.field)
+            tag, payload = plan.key_columns(key.field, key.fold)
             direction = "desc" if key.direction == "desc" else "asc"
-            keys.extend((operands[plan.rank_column(key.field)].asc(), operands[tag].asc(),
-                         getattr(operands[plan.band_column(key.field)], direction)(), getattr(operands[payload], direction)()))
+            keys.extend((operands[plan.rank_column(key.field, key.fold)].asc(), operands[tag].asc(),
+                         getattr(operands[plan.band_column(key.field, key.fold)], direction)(),
+                         getattr(operands[payload], direction)()))
         Index(name, *keys, table.c.item_key.asc())
     return table
 

@@ -800,6 +800,13 @@ def _delete_in_store(
                 code="PATH_GUARD_LIMIT",
                 reason="directory exceeds the bounded trash census",
             )
+        # File mode classifies the folder and every entry below it by name before it counts or lists
+        # anything; a reserved family is its owning subsystem's, whoever holds its pages.
+        if any(reserved_paths.classify_logical(rel).blocked for rel in (rel_path, *pages)):
+            raise DeleteDirectoryError(
+                code="RESERVED_PATH", reason="directory is reserved for its owning subsystem"
+            )
+        store_targets.refuse_text_pages_below(root, "delete_directory", pages)
         with store_read.snapshot(root) as view:
             stored = view.bodies(pages)
             listing = store_targets.folder_files(
@@ -975,9 +982,7 @@ def _delete_in_store(
         except UnicodeDecodeError:
             continue
     due_state.refresh_after_writes(root, trashed_pages)
-    index = governed.settle(
-        root, deletion, store_batch.row_report("delete", [*pages, *listing.files]), warnings
-    )
+    index = governed.settle(root, deletion, "delete", [*pages, *listing.files], warnings)
     store_targets.publish_catalog(
         catalog_target, error_class=DeleteDirectoryError, what="the directory was trashed"
     )

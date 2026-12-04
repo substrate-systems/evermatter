@@ -10,8 +10,8 @@ from dataclasses import dataclass, replace
 from itertools import islice
 from pathlib import Path
 
-from .. import mutation_terminal, records
-from . import chain, tokens, typed_storage, types, version_sources
+from .. import context_refs, mutation_terminal, records
+from . import chain, timeline, tokens, typed_storage, types, version_sources
 
 # A6 fixes the generated history page limits.
 MAIN_ENTRIES = 200
@@ -62,7 +62,7 @@ def _refuse_unbound_effects(conn, txn):
         "WHEN e.version_before IS NULL THEN 1 ELSE e.version_before + 1 END "
         "OR (NOT :moved AND v.txn_id IS NOT :txn) THEN 'effect version binding differs' "
         "WHEN p.payload_hash IS NOT e.hash_before THEN 'effect predecessor payload differs' END AS reason "
-        "FROM audit_effects e LEFT JOIN items i ON i.row_id=e.row_id "
+        "FROM audit_effects e LEFT JOIN item_rows i ON i.row_id=e.row_id "
         "LEFT JOIN version_identity v ON v.row_id=e.row_id AND v.row_version=e.version_after "
         "LEFT JOIN version_identity p ON p.row_id=e.row_id AND p.row_version=e.version_before "
         "WHERE e.txn_id=:txn) WHERE reason IS NOT NULL ORDER BY ordinal LIMIT 1",
@@ -80,7 +80,7 @@ def _effect_material(conn, txn):
     groups = conn.execute(
         "SELECT v.encoding, v.payload_generation, i.collection_id FROM audit_effects e "
         "JOIN version_identity v ON v.row_id=e.row_id AND v.row_version=e.version_after "
-        "JOIN items i ON i.row_id=e.row_id WHERE e.txn_id=? "
+        "JOIN item_rows i ON i.row_id=e.row_id WHERE e.txn_id=? "
         "GROUP BY v.encoding, v.payload_generation, i.collection_id ORDER BY MIN(e.ordinal)",
         (txn["txn_id"],)).fetchall()
     material = {}
@@ -100,7 +100,7 @@ def _effect_material(conn, txn):
             "(SELECT json_group_array(json_array(s.ordinal,s.source_ref)) FROM item_sources s "
             f"WHERE s.row_id=e.row_id AND s.row_version=e.version_after),{columns} "
             "FROM audit_effects e JOIN version_identity v ON v.row_id=e.row_id AND v.row_version=e.version_after "
-            f"JOIN items i ON i.row_id=e.row_id {payload} "
+            f"JOIN item_rows i ON i.row_id=e.row_id {payload} "
             "WHERE e.txn_id=? AND v.encoding=? AND v.payload_generation IS ? AND i.collection_id=? "
             "ORDER BY e.ordinal", (txn["txn_id"], encoding, generation, collection_id))
         for ordinal, key, hash_after, payload_hash, schema_version, sources, *stored in cursor.fetchall():
@@ -118,9 +118,31 @@ def _effect_material(conn, txn):
     return [material[ordinal] for ordinal in sorted(material)]
 
 
+def _retract_material(conn, txn):
+    """A retraction's key, retracted version and payload hash, proven against that immutable version.
+
+    The row is read from ``item_rows``, since a later re-admission makes it current again.
+    """
+    found = conn.execute(
+        "SELECT e.item_key,e.version_before,e.hash_before,e.effect,e.version_after,e.hash_after,"
+        "i.collection_id,i.item_key,p.payload_hash FROM audit_effects e "
+        "LEFT JOIN item_rows i ON i.row_id=e.row_id "
+        "LEFT JOIN version_identity p ON p.row_id=e.row_id AND p.row_version=e.version_before "
+        "WHERE e.txn_id=? ORDER BY e.ordinal", (txn["txn_id"],)).fetchall()
+    if len(found) != 1:
+        _fail(txn, "a retraction has exactly one effect")
+    key, version, digest, effect, after, hash_after, collection, row_key, predecessor = found[0]
+    if (effect != "retract" or version is None or after is not None or hash_after is not None
+            or collection != txn["collection_id"] or row_key != key or predecessor != digest):
+        _fail(txn, "retraction effect differs from its immutable predecessor")
+    return {"key": key, "retracted_version": version, "payload_hash": digest}
+
+
 def effects(conn, txn):
     """Reconstruct precisely the native v1 event's effect material."""
     receipt = json.loads(txn["receipt_json"])
+    if txn["operation"] == "retract":
+        return _retract_material(conn, txn)
     if txn["operation"] in mutation_terminal.CONTROL_OPERATIONS:
         return {name: receipt[name] for name in ("counts", "ids")}
     if txn["operation"] == "rebaseline":
@@ -161,10 +183,12 @@ def verify_event(conn, txn):
                     _fail(txn, "imported envelope binding differs")
             if envelope["imported_at"] != txn["committed_at"]:
                 _fail(txn, "imported time binding differs")
+            if txn.get("timeline_version") is not None:
+                _fail(txn, "an imported event carries a timeline marker")
             if original is None:
                 for row_id, key, version, payload, schema_version in conn.execute(
                     "SELECT v.row_id,i.item_key,v.row_version,v.payload_hash,v.schema_version FROM version_identity v "
-                    "JOIN items i ON i.row_id=v.row_id WHERE v.txn_id=?", (txn["txn_id"],)):
+                    "JOIN item_rows i ON i.row_id=v.row_id WHERE v.txn_id=?", (txn["txn_id"],)):
                     values, body = typed_storage.version_values(conn, row_id, version)
                     if tokens.payload_hash(schema_version, key, values, body) != payload:
                         _fail(txn, "imported version payload differs")
@@ -182,6 +206,9 @@ def verify_event(conn, txn):
             version = txn.get("event_version", 1)
             if version == 2:
                 event.update(version_sources.event_fields(conn, txn))
+            if txn.get("timeline_version") is not None:
+                # `verify` finds a fact whose transaction carries no marker, set-based.
+                event["timeline"] = timeline.stored_member(conn, txn)
             digest = tokens.event_hash(event, version=version)
         if digest != txn["event_hash"]:
             _fail(txn, "event hash differs from immutable material")
@@ -216,8 +243,13 @@ def verify(conn, cid, *, proofs=None, pending=None):
             "SELECT 1 FROM txns WHERE txn_id=? AND collection_id=?", (watermark, cid)).fetchone() is None:
         through, business, generation = 0, None, 0
     txns = conn.execute("SELECT * FROM txns WHERE collection_id=? AND txn_id>? ORDER BY txn_id", (cid, through))
+    # A store before the timeline schema has no marker column and no facts.
+    unmarked = (timeline.unmarked_facts(conn, cid, through)
+                if any(column[0] == "timeline_version" for column in txns.description) else frozenset())
     for txn in _rows(txns):
         verify_event(conn, txn)
+        if txn["txn_id"] in unmarked:
+            _fail(txn, "a timeline fact without its marker")
         if txn["prev_event_hash"] != business or txn["generation_before"] != generation:
             _fail(txn, "collection predecessor differs")
         if txn["generation_after"] != generation:
@@ -348,16 +380,16 @@ def agent_history(writer, manifest):
     events, complete = [], assessment["status"] != "history_incomplete"
     control_release = {}
     field_plan = writer._operation.field_plan(manifest)
-    if not field_plan.owner and field_plan.whole_fields != set(manifest.schema.fields):
+    if not field_plan.holds_every_field(manifest):
         return {"status": "history_incomplete", "complete": False, "truncated": False, "events": []}
 
     def released(row_id):
-        item = writer.connection.execute("SELECT item_key FROM items WHERE row_id=? AND collection_id=?",
+        item = writer.connection.execute("SELECT item_key FROM item_rows WHERE row_id=? AND collection_id=?",
                                         (row_id, manifest.collection_id)).fetchone()
         if item is None:
             return False
         subject = next(iter(governance.iter_subjects(writer.connection, manifest.collection_id,
-            writer._operation.logical_vault_id, row_key=item[0])), None)
+            writer._operation.logical_vault_id, row_key=item[0], retained=True)), None)
         return subject is not None and writer._operation.decision(subject).level >= 6
 
     for txn in transactions(writer.connection, manifest.collection_id):
@@ -390,11 +422,11 @@ def agent_history(writer, manifest):
             legacy_event = json.loads(txn["legacy_event_json"])
             key = legacy_event.get("item_key")
             if key is not None:
-                current = writer.connection.execute("SELECT row_id FROM items WHERE collection_id=? AND item_key=?",
+                current = writer.connection.execute("SELECT row_id FROM item_rows WHERE collection_id=? AND item_key=?",
                                                      (manifest.collection_id, key)).fetchone()
                 if current is None:
                     # Only unrestricted readers can release an imported event with no current row metadata.
-                    identity = f"exomem://{types.type_for_manifest(manifest).item_type}/{manifest.collection_id}/{key}"
+                    identity = f"{context_refs.SCHEME}://{types.type_for_manifest(manifest).item_type}/{manifest.collection_id}/{key}"
                     permitted = (egress.unrestricted_content_access(writer.root, writer._operation.who)
                                  and governance.content_available(
                                      legacy_event["canonical_path"], identity,
@@ -418,8 +450,37 @@ def agent_history(writer, manifest):
             **{name: assessment[name] for name in ("discontinuity", "discontinuities") if name in assessment}}
 
 
-def row_history(writer, manifest, *, item_key, limit=None, continuation=None):
-    """Merge retained legacy corrections with canonical versions in the existing envelope."""
+def _natural_key_item(writer, manifest, natural_key):
+    """The item key of the row that `natural_key` names: the current row that holds it, else the retracted one.
+
+    A retraction clears the row's stored natural key but not its identity, which derives from that key,
+    so the retracted row is found by the key its natural key derives. A caller to whom any natural-key
+    field is withheld cannot match: each match would confirm a hidden value, so that caller, like a key
+    that names no row, is refused RECORD_NOT_FOUND, and before the key's shape can name a hidden field.
+    """
+    from .. import record_history
+    from .. import structured_collections as collections
+
+    if writer._operation.field_plan(manifest).natural_key_withheld:
+        raise collections.CollectionError("RECORD_NOT_FOUND", "record key does not exist")
+    serialized = record_history.natural_key_text(manifest, natural_key)
+    cid, conn = manifest.collection_id, writer.connection
+    found = conn.execute("SELECT item_key FROM items WHERE collection_id=? AND natural_key=?",
+                         (cid, serialized)).fetchone()
+    if found is None:
+        found = conn.execute("SELECT item_key FROM item_rows WHERE collection_id=? AND item_key=? "
+                             "AND retracted_txn IS NOT NULL",
+                             (cid, collections.derived_item_key(manifest, natural_key))).fetchone()
+    if found is None:
+        raise collections.CollectionError("RECORD_NOT_FOUND", "record key does not exist")
+    return found[0]
+
+
+def row_history(writer, manifest, *, item_key=None, natural_key=None, limit=None, continuation=None):
+    """Merge retained legacy corrections with canonical versions in the existing envelope.
+
+    The row is named by its `item_key` or its `natural_key`.
+    """
     from .. import record_governance, record_history, registry_history
     from .. import structured_collections as collections
     from ..governance import egress
@@ -427,12 +488,20 @@ def row_history(writer, manifest, *, item_key, limit=None, continuation=None):
     page_size, after = record_history._page_bounds(limit, continuation)
     cid, conn = manifest.collection_id, writer.connection
     manifest = writer._collection_manifest(writer._collection_row(manifest))[0]
+    if natural_key is not None:
+        item_key = _natural_key_item(writer, manifest, natural_key)
     from . import governance
 
-    subject = next(iter(governance.iter_subjects(conn, cid, writer._operation.logical_vault_id, row_key=item_key)), None)
+    subject = next(iter(governance.iter_subjects(
+        conn, cid, writer._operation.logical_vault_id, row_key=item_key, retained=True)), None)
     if not writer._operation.reads_whole_row(cid, subject):
         raise collections.CollectionError("RECORD_NOT_FOUND", "record key does not exist")
-    item = writer._item(cid, item_key)
+    # A retracted row keeps its history, so this lookup reads the table of every row.
+    item = conn.execute("SELECT row_id FROM item_rows WHERE collection_id=? AND item_key=?",
+                        (cid, item_key)).fetchone()
+    if item is None:
+        raise collections.CollectionError("RECORD_NOT_FOUND", "record key does not exist")
+    item = {"row_id": item[0]}
     assessment = audit(writer, writer._collection_row(manifest))
     relative = record_history.history_dir(cid, item_key)
     names = registry_history.kept_names(writer.root, relative, suffix=record_history._SUFFIX) or []
@@ -455,9 +524,12 @@ def row_history(writer, manifest, *, item_key, limit=None, continuation=None):
                 continue
             legacy[event["transition_id"]] = event
             continue
-        effect = conn.execute("SELECT version_before,version_after,hash_before,hash_after FROM audit_effects "
+        effect = conn.execute("SELECT version_before,version_after,hash_before,hash_after,effect FROM audit_effects "
                               "WHERE txn_id=? AND row_id=?", (txn["txn_id"], item["row_id"])).fetchone()
-        if effect is None or effect[0] is None or effect[2] == effect[3]:
+        # A re-admission with unchanged content is still an event of its own, so only an update is skipped,
+        # unless it records a timeline fact: a write that changed only past points is a revision.
+        if effect is None or effect[0] is None or (effect[2] == effect[3] and effect[4] != "insert"
+                                                   and txn.get("timeline_version") is None):
             continue
         if any(not writer._operation.allows_history_path(path) for path in event_paths(txn)):
             withheld = True
@@ -501,7 +573,7 @@ def row_history(writer, manifest, *, item_key, limit=None, continuation=None):
     # The public version is a position, so locate that position in canonical order.
     position = next((index + 1 for index, revision in enumerate(candidates) if revision["version"] == after), len(candidates))
     older = candidates if after is None else candidates[position:]
-    page = []
+    page, line = [], None
     for candidate in older[:page_size]:
         version = candidate["version"]
         if "name" in candidate:
@@ -521,11 +593,16 @@ def row_history(writer, manifest, *, item_key, limit=None, continuation=None):
             txn, effect = candidate["txn"], candidate["effect"]
             values, body = typed_storage.version_values(conn, item["row_id"], effect[0])
             receipt = json.loads(txn["receipt_json"])
+            if line is None:
+                # One set-based read of the row's versions and facts serves every revision of the page.
+                versions, facts = timeline.histories(conn, [item["row_id"]])[item["row_id"]]
+                line, stated = timeline.fold(versions, facts), {version.txn_id: version.stated for version in versions}
             revision = {"version": version, "status": "available", "at": txn["committed_at"],
                 "operation": txn["profile_operation"] or txn["operation"], "why": txn["why"],
                 "transition_id": txn["transition_id"], "before_item_hash": receipt.get("before_item_hash"),
                 "after_item_hash": receipt.get("after_item_hash"),
                 "prior": {"values": values, "body": body, "payload_hash": effect[2]},
+                **timeline.revision(line, txn["txn_id"], txn["committed_at"], stated.get(txn["txn_id"])),
                 "binding": None, "actor": {"audience": txn["actor"]}}
         page.append(record_history.project_revision(writer.root, writer._operation.policy, writer._operation.who, revision))
     truncated = len(older) > len(page)
@@ -572,6 +649,15 @@ class _FileInputs:
     access_blocked: bool
     key: tuple
 
+    @property
+    def digest(self):
+        """One digest over every input; it moves when any of them does."""
+        from .. import layout
+
+        digest = hashlib.sha256(json.dumps([self.policy.fingerprint, *self.key]).encode()).hexdigest()
+        # A `root` vault reads a governance path selector through its registered areas, which no policy file holds.
+        return layout.fold_selector_identity(digest)
+
 
 def _file_inputs(root):
     """Read a release's file-held inputs once; a page's epoch and the repair key both come from here, so they cannot drift."""
@@ -580,6 +666,11 @@ def _file_inputs(root):
 
     loaded, tombstones = policy.load(root), lifecycle.tombstoned_paths(root)
     access_fingerprint, rules, blocked = access._policy_state(root)
+    return inputs_of(loaded, tombstones, access_fingerprint, rules, blocked)
+
+
+def inputs_of(loaded, tombstones, access_fingerprint, rules, blocked):
+    """The file-held inputs of a history release from inputs already read, such as an operation's snapshot."""
     return _FileInputs(loaded, tombstones, rules, blocked, (access_fingerprint, blocked, tuple(sorted(tombstones))))
 
 
@@ -589,12 +680,7 @@ def release_inputs(root):
     The store thread keys its history repair on this, so a changed policy, access file, blocked flag
     or tombstone marks the pages pending without a census render. It reads no history.
     """
-    from .. import layout
-
-    found = _file_inputs(root)
-    digest = hashlib.sha256(json.dumps([found.policy.fingerprint, *found.key]).encode()).hexdigest()
-    # A `root` vault reads a governance path selector through its registered areas, which no policy file holds.
-    return layout.fold_selector_identity(digest)
+    return _file_inputs(root).digest
 
 
 class PageContext:
@@ -609,6 +695,8 @@ class PageContext:
         found = _file_inputs(root)
         self.policy, self.tombstones, self.access, self.access_blocked = (
             found.policy, found.tombstones, found.access, found.access_blocked)
+        # The `release_inputs` of this context's own read, so a proof of its render names what it rendered from.
+        self.inputs = found.digest
         # A failed policy read cannot turn its empty scopes into permission to publish history.
         if self.policy.blocked:
             governance.OperationAuthorization.refuse()
@@ -653,7 +741,7 @@ class PageContext:
         if meta["projects"] != self.metadata["projects"]:
             raise ValueError("canonical row project differs from its manifest")
         path = self.path if self.view_mode == "summary" else self.source if self.layout == "markdown-log" else view_path
-        subject = self.make(f"exomem://{self.declared.item_type}/{self.manifest.collection_id}/{key}",
+        subject = self.make(f"{context_refs.SCHEME}://{self.declared.item_type}/{self.manifest.collection_id}/{key}",
                             row_id, path, self.declared.item_type, raw, version, digest, "row")
         self.subjects[row_id] = subject
         while len(self.subjects) > 128:
@@ -701,7 +789,7 @@ class PageContext:
             key = original.get("item_key")
             if key is not None:
                 row = self.conn.execute("SELECT row_id,item_key,row_version,payload_hash,view_path,governance_json "
-                    "FROM items WHERE collection_id=? AND item_key=?", (self.manifest.collection_id, key)).fetchone()
+                    "FROM item_rows WHERE collection_id=? AND item_key=?", (self.manifest.collection_id, key)).fetchone()
                 if row is None:
                     self.unresolved = True
                     return None
@@ -721,7 +809,9 @@ class PageContext:
         return {"at": ("Imported " if txn["operation"] == "legacy_import" else "") + txn["committed_at"],
                 "operation": original["operation"] if original else txn["profile_operation"] or txn["operation"],
                 "actor": "agent", "why": None if omitted else original["rationale"] if original else txn["why"],
-                "paths": paths}
+                "paths": paths,
+                # A row this page withholds keeps its stated time too, as it keeps its why.
+                "effective": [] if original or omitted else _stated_times(txn)}
 
     def events(self, readers, *, after=0, ids=None, newest=False):
         iterator = iter(transactions(self.conn, self.manifest.collection_id, newest=newest, after=after,
@@ -730,7 +820,7 @@ class PageContext:
             effects = {}
             for row in self.conn.execute(
                 "SELECT e.txn_id,i.row_id,i.item_key,i.row_version,i.payload_hash,i.view_path,i.governance_json "
-                "FROM audit_effects e LEFT JOIN items i ON i.row_id=e.row_id "
+                "FROM audit_effects e LEFT JOIN item_rows i ON i.row_id=e.row_id "
                 "WHERE e.txn_id IN (SELECT value FROM json_each(?)) ORDER BY e.txn_id,e.ordinal",
                 (json.dumps([txn["txn_id"] for txn in batch]),),
             ):
@@ -870,6 +960,16 @@ def render_page(conn, root, manifest, path, *, cache=None):
     return PageContext(conn, root, manifest, cache=cache).render_many((path,))[path]
 
 
+def _stated_times(txn):
+    """The stated effective times a write's receipt reports for its rows, also one that a correction inherits.
+
+    A write whose every time has basis `written` shows none."""
+    receipt = json.loads(txn["receipt_json"])
+    blocks = [receipt.get("timeline"), *(receipt.get("rows") or ())]
+    return sorted({block["effective_at"] for block in blocks
+                   if isinstance(block, dict) and block.get("effective_basis") == timeline.STATED})
+
+
 def _render(content, navigation):
     lines = ["# Collection history", "", "Generated history. Changes to this page are replaced.", ""]
     for path, label in navigation:
@@ -878,6 +978,8 @@ def _render(content, navigation):
         lines.extend((f"## {event['at']} {event['operation']}", "", f"Actor: {event['actor']}", ""))
         if event["why"] is not None:
             lines.extend(("Reason: " + event["why"].replace("\n", " "), ""))
+        if event["effective"]:
+            lines.extend(("Effective: " + ", ".join(event["effective"]), ""))
         for target in event["paths"]:
             lines.append("- [[" + target + "]]")
         if event["paths"]:

@@ -68,12 +68,16 @@ def _shared_source_item(
     raise AssertionError(f"no shared-source candidate {from_page} -> {to_page}: {queue}")
 
 
-def _person_and_organization(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """A person and an organization that cite one source, and the queue's candidate between them."""
+def _person_and_organization(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    other: tuple[str, str] = ("organization", "Birch Works"),
+):
+    """A person and another entity (an organization by default) that cite one source."""
     vault, call = _served(tmp_path, monkeypatch)
     epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
     person = _page_path(_entity(call, "person", "Ada Marsh"))
-    organization = _page_path(_entity(call, "organization", "Birch Works"))
+    organization = _page_path(_entity(call, *other))
     source = _page_path(
         call(
             "capture_source",
@@ -127,12 +131,29 @@ def test_accepting_without_naming_a_relation_is_refused_and_writes_nothing(
     refused = _accept(call, group, item)
 
     assert refused["error"]["code"] == "RELATION_CHOICE_REQUIRED", refused
-    # The agent reads five names: the top four options, with the plain link in the last slot.
-    assert refused["error"]["candidates"] == [
-        *(o["key"] for o in item["options"][:4]),
-        item["plain_link"],
-    ]
+    # No pair takes a plain link: the agent reads the top five options and no plain link.
+    assert "plain_link" not in item
+    assert refused["error"]["candidates"] == [o["key"] for o in item["options"][:5]]
     assert refused["error"]["message"].endswith("Nothing was saved.")
+    assert (vault / person).read_bytes() == before
+
+
+def test_a_candidate_between_two_people_offers_no_plain_link_and_refuses_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, call, person, other = _person_and_organization(
+        tmp_path, monkeypatch, other=("person", "Bram Wick")
+    )
+    group, item = _shared_source_item(call, person, other)
+    before = (vault / person).read_bytes()
+
+    assert "plain_link" not in item
+    assert "dismiss" in item["when_none_is_stated"]
+    refused = _accept_requesting(call, group, item, "links_to")
+
+    assert refused["error"]["code"] == "UNTYPED_ENTITY_RELATION_REFUSED", refused
+    assert "friend_of" in refused["error"]["candidates"]
+    assert "links_to" not in refused["error"]["candidates"]
     assert (vault / person).read_bytes() == before
 
 
@@ -184,7 +205,7 @@ def _decided_choice(
 
 
 def _accept_as(
-    call, group: dict[str, Any], item: dict[str, Any], relation: str, binding: dict[str, str]
+    vault: Path, call, group: dict[str, Any], item: dict[str, Any], relation: str, binding: dict[str, str]
 ) -> dict[str, Any]:
     """Accept with a chosen relation. A vocabulary-bound write needs an explicit idempotency key."""
     arguments = {
@@ -197,6 +218,7 @@ def _accept_as(
 
     async def keyed() -> dict[str, Any]:
         async with Client(call.mcp) as client:
+            assert epistemic_graph.EpistemicGraphIndex(vault).validate_startup_snapshot() is True
             result = await client.call_tool(
                 "decide_review_item",
                 arguments,
@@ -216,7 +238,7 @@ def test_an_offered_relation_the_agent_decided_is_written_as_one_typed_edge(
     group, item = _shared_source_item(call, person, organization)
     binding = _decided_choice(call, group, item, "member_of")
 
-    accepted = _accept_as(call, group, item, "member_of", binding)
+    accepted = _accept_as(vault, call, group, item, "member_of", binding)
 
     assert "error" not in accepted, accepted
     relations = [
@@ -236,7 +258,7 @@ def test_a_choice_recorded_before_the_registry_changed_is_refused_and_writes_not
     before = (vault / person).read_bytes()
     _save_extension(call, "vault.keeps", _extension("owns"))
 
-    refused = _accept_as(call, group, item, "member_of", binding)
+    refused = _accept_as(vault, call, group, item, "member_of", binding)
 
     assert refused["error"]["code"] == "VOCABULARY_DECISION_STALE", refused
     assert (vault / person).read_bytes() == before
@@ -299,11 +321,11 @@ def test_a_relation_the_candidate_does_not_offer_still_needs_a_recorded_choice(
 ) -> None:
     vault, call, person, organization = _person_and_organization(tmp_path, monkeypatch)
     candidate = _suggested_candidate(call, person, organization)
-    # `owns` is active and joins a person to an organization, but only eight relations are offered.
-    assert "owns" not in [option["key"] for option in candidate["options"]]
+    # `compatible_with` is active and joins any two entities, but only eight relations are offered.
+    assert "compatible_with" not in [option["key"] for option in candidate["options"]]
     before = (vault / person).read_bytes()
 
-    refused = _accept_suggested(call, person, candidate, "owns")
+    refused = _accept_suggested(call, person, candidate, "compatible_with")
 
     assert refused["error"]["code"] == "VOCABULARY_APPLICATION_INVALID", refused
     assert "vocabulary question" in refused["diagnostics"]["error"]["remediation"]
@@ -513,7 +535,7 @@ def _accept_requesting(call, group: dict[str, Any], item: dict[str, Any], relati
     return call("decide_review_item", arguments)
 
 
-def test_a_candidate_between_two_plain_notes_offers_relations_and_the_plain_link(
+def test_a_candidate_between_two_plain_notes_offers_relations_and_no_plain_link(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault, call, pages, group, item = _two_plain_notes(tmp_path, monkeypatch)
@@ -522,11 +544,14 @@ def test_a_candidate_between_two_plain_notes_offers_relations_and_the_plain_link
     assert 0 < len(item["options"]) <= 8
     assert item["bullet"] is None
     assert item["relation_type"] is None
-    assert item["plain_link"] == "links_to"
+    # A pair with no stated relation is dismissed; no answer keeps a plain link.
+    assert "plain_link" not in item
+    assert "dismiss" in item["when_none_is_stated"]
     refused = _accept_requesting(call, group, item, None)
 
     assert refused["error"]["code"] == "RELATION_CHOICE_REQUIRED", refused
-    assert refused["error"]["candidates"][-1] == item["plain_link"]
+    assert refused["error"]["candidates"] == [option["key"] for option in item["options"][:5]]
+    assert "links_to" not in refused["error"]["candidates"]
     assert (vault / pages[0]).read_bytes() == before
 
 
@@ -544,17 +569,17 @@ def test_an_offered_relation_between_two_plain_notes_is_accepted_without_a_recor
     )
 
 
-def test_the_plain_link_between_two_plain_notes_is_accepted_as_the_last_resort(
+def test_naming_the_plain_link_for_a_candidate_between_two_notes_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault, call, pages, group, item = _two_plain_notes(tmp_path, monkeypatch)
+    before = (vault / pages[0]).read_bytes()
 
-    accepted = _accept_requesting(call, group, item, item["plain_link"])
+    refused = _accept_requesting(call, group, item, "links_to")
 
-    assert "error" not in accepted, accepted
-    assert f"- links_to [[{pages[1].removesuffix('.md')}]]" in (vault / pages[0]).read_text(
-        encoding="utf-8"
-    )
+    assert refused["error"]["code"] == "PLAIN_LINK_REFUSED", refused
+    assert "links_to" not in refused["error"]["candidates"]
+    assert (vault / pages[0]).read_bytes() == before
 
 
 def test_naming_the_generic_relation_for_a_candidate_is_refused(

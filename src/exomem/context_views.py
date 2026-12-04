@@ -42,8 +42,10 @@ from urllib.parse import quote, unquote
 
 from . import (
     activation_conventions,
+    build_record,
     capabilities,
     context_catalogue,
+    context_refs,
     context_roles,
     domain_profiles,
     find_types,
@@ -52,6 +54,7 @@ from . import (
     lifecycle_statuses,
     profile_selection,
     project_keys,
+    published_admission,
     skills_context,
     source_taxonomy,
     stance,
@@ -74,13 +77,21 @@ from .vocabulary import registry
 from .working_set_resolve import AnchorFacts, ResolvedAnchor, anchor_ref, anchor_visible
 from .working_set_runtime import CACHE_SIZE, READY, UNAVAILABLE
 
-MAP_REF = "exomem://map"
-UNFILED_REF = "exomem://map/unfiled"
-TOPIC_REF_PREFIX = "exomem://map/topic/"
-PROFILE_REF_PREFIX = "exomem://profile/"
-BRIEF_REF_PREFIX = "exomem://brief/"
-ANCHOR_PROFILE_PREFIX = PROFILE_REF_PREFIX + "anchor/"
-TOPIC_PROFILE_PREFIX = PROFILE_REF_PREFIX + "topic/"
+# The view references' namespaces; `parse_view_ref` reads them after the scheme, in either scheme.
+_MAP = "map"
+_UNFILED = "map/unfiled"
+_TOPIC = "map/topic/"
+_PROFILE = "profile/"
+_BRIEF = "brief/"
+_ANCHOR_PROFILE = _PROFILE + "anchor/"
+_TOPIC_PROFILE = _PROFILE + "topic/"
+MAP_REF = f"{context_refs.SCHEME}://{_MAP}"
+UNFILED_REF = f"{context_refs.SCHEME}://{_UNFILED}"
+TOPIC_REF_PREFIX = f"{context_refs.SCHEME}://{_TOPIC}"
+PROFILE_REF_PREFIX = f"{context_refs.SCHEME}://{_PROFILE}"
+BRIEF_REF_PREFIX = f"{context_refs.SCHEME}://{_BRIEF}"
+ANCHOR_PROFILE_PREFIX = f"{context_refs.SCHEME}://{_ANCHOR_PROFILE}"
+TOPIC_PROFILE_PREFIX = f"{context_refs.SCHEME}://{_TOPIC_PROFILE}"
 # Profile sections are the existing packet sections fixed by the read contract.
 PROFILE_SECTIONS = ("current_state", "units", "pointers")
 # The two reasons a profile marker may give: the working-set contract's truncation and disclosure notices.
@@ -134,7 +145,7 @@ MAP_KIND_SHARES: dict[str, float] = {
 #: The map then always compiles into what is left, so it is the same on every turn. The slice is on
 #: by default (design D13), and `EXOMEM_ACTIVATION_TURN_SLICE=off` is the rollback. A budget whose
 #: share cannot hold one line holds back nothing (`_slice_reserve`).
-TURN_SLICE_SHARE = 0.25
+TURN_SLICE_SHARE = 0.5
 
 #: The key a turn slice's record is kept under. It names no view and is never served.
 SLICE_REF = "exomem://turn-slice"
@@ -186,27 +197,31 @@ class ViewTarget:
 
 def in_view_namespace(ref: str) -> bool:
     """Whether `ref` belongs to the views. A ref that does but names no view is NOT_FOUND."""
-    return ref == MAP_REF or ref.startswith((MAP_REF + "/", PROFILE_REF_PREFIX, BRIEF_REF_PREFIX))
+    rest = context_refs.parse_ref(ref)
+    return rest is not None and (rest == _MAP or rest.startswith((_MAP + "/", _PROFILE, _BRIEF)))
 
 
 def parse_view_ref(ref: str) -> ViewTarget | None:
     """The view a ref names, or None when it matches none of the supported ref shapes."""
-    if ref == MAP_REF:
+    rest = context_refs.parse_ref(ref)
+    if rest is None:
+        return None
+    if rest == _MAP:
         return ViewTarget(VIEW_MAP)
-    if ref == UNFILED_REF:
+    if rest == _UNFILED:
         return ViewTarget(VIEW_UNFILED)
-    for prefix, kind in ((TOPIC_REF_PREFIX, VIEW_TOPIC), (TOPIC_PROFILE_PREFIX, PROFILE_TOPIC)):
-        if not ref.startswith(prefix):
+    for prefix, kind in ((_TOPIC, VIEW_TOPIC), (_TOPIC_PROFILE, PROFILE_TOPIC)):
+        if not rest.startswith(prefix):
             continue
-        key = ref[len(prefix):]
+        key = rest[len(prefix):]
         if key and len(key) <= TOPIC_KEY_MAX_CHARS and "/" not in key:
             return ViewTarget(kind, key)
-    if ref.startswith(BRIEF_REF_PREFIX):
-        key = ref[len(BRIEF_REF_PREFIX):]
+    if rest.startswith(_BRIEF):
+        key = rest[len(_BRIEF):]
         if key and len(key) <= TOPIC_KEY_MAX_CHARS and "/" not in key:
             return ViewTarget(VIEW_BRIEF, key)
-    if ref.startswith(ANCHOR_PROFILE_PREFIX):
-        encoded = ref[len(ANCHOR_PROFILE_PREFIX):]
+    if rest.startswith(_ANCHOR_PROFILE):
+        encoded = rest[len(_ANCHOR_PROFILE):]
         if encoded and len(encoded) <= ANCHOR_REF_MAX_CHARS and "/" not in encoded:
             try:
                 key = unquote(encoded, errors="strict")
@@ -379,6 +394,7 @@ class Row:
     topics: tuple[str, ...]
     lifecycle_class: str | None
     activity: str
+    collection_profile: str = ""
 
     def item(self) -> dict[str, Any]:
         item: dict[str, Any] = {
@@ -398,6 +414,12 @@ class Row:
             item["anchor_kind"] = self.anchor_kind
         if self.kind == KIND_ANCHOR:
             item["profile"] = anchor_profile_ref(self.ref)
+        if self.collection_profile:
+            item["collection_profile"] = self.collection_profile
+        if self.collection_profile == "planning":
+            tool, _ = capabilities.active_spell_call("plan_memory", {"action": "query", "collection": self.ref})
+            if tool in capabilities.active_tools("plan_memory", "read"):
+                item["collection_read_tool"] = tool
         if self.path:
             item["path"] = self.path
         return item
@@ -496,6 +518,7 @@ def _row(entry: context_catalogue.Entry, topics: tuple[str, ...], activity: str)
         topics=topics,
         lifecycle_class=entry.lifecycle_class,
         activity=activity,
+        collection_profile=entry.collection_profile,
     )
 
 
@@ -547,6 +570,9 @@ def _world(
             among = catalogue.entries()
             # Every entry is decided here, and each read of the view decides them all again.
             egress.reserve_decision_memo(len(among))
+        # A page the collection store owns is decided on the store thread. Naming every entry to the command
+        # first lets the first such decision answer all of them in one store request, not one per entry.
+        published_admission.announce(entry.path for entry in among if entry.path)
         entries = [
             entry for entry in among
             if _admits(entry, caller.visible)
@@ -686,6 +712,9 @@ def _usable(prepared: _Prepared) -> View | None:
     if prepared.caller.restricted and prepared.unlisted:
         # The catalogue is behind by work it cannot list, so it cannot say whether that work
         # touches a page this caller may see. It answers warming, never a guess at stale.
+        build_record.note_warming(
+            build_record.WAITING_ON_CONTEXT_CATALOGUE, working_set_runtime.background_build_state(prepared.root)
+        )
         return _abstention(prepared, INDEX_WARMING)
     return None
 
@@ -841,7 +870,13 @@ def _compile_profile(prepared: _Prepared) -> View:
     visible = egress.reader_view(root, purpose=caller.purpose, unit_identity_only=True)
     anchors = _profile_anchors(root, anchor_rows, caller)
     analysis = working_set_resolve.analyze_turn("", vocabulary=conventions.conventions.referential)
-    roles = context_roles.select_roles(registry, anchor_kinds=[row.kind for row in anchors], analysis=analysis)
+    # A profile serves its declared members, so it runs no graph lane. `lane` is a closed registry
+    # attribute, so this drops every graph role, not only the one that `lenses` sets aside.
+    roles = tuple(
+        role
+        for role in context_roles.select_roles(registry, anchor_kinds=[row.kind for row in anchors], analysis=analysis)
+        if role.get("lane") != "graph"
+    )
     if prepared.target.kind == PROFILE_TOPIC and not anchors:
         # Declared notes have no anchor kind; the existing page selector uses their visible categories.
         by_page = working_set._unit_categories(root, tuple(neighbourhood or ()), visible)
@@ -870,6 +905,7 @@ def _compile_profile(prepared: _Prepared) -> View:
     missing = packet["missing"]
     if any(entry.get("reason") == "lane_failed" for entry in missing):
         # A failed lane leaves knowledge unknown; warming costs a retry instead of silently serving omissions.
+        build_record.note_warming(build_record.WAITING_ON_CONTEXT_LANE)
         return _abstention(prepared, INDEX_WARMING)
     if packet.get("abstained"):
         return _abstention(prepared, UNAVAILABLE)
@@ -885,6 +921,9 @@ def _compile_profile(prepared: _Prepared) -> View:
     generation = _digest(json.dumps([row.item() for row in rows], sort_keys=True))
     # A losing build cannot publish lines from an obsolete catalogue state.
     if catalogue.token() != token:
+        build_record.note_warming(
+            build_record.WAITING_ON_CONTEXT_CATALOGUE, working_set_runtime.background_build_state(prepared.root)
+        )
         return _abstention(prepared, INDEX_WARMING)
     return View(prepared.ref, READY, generation, stale, rows,
                 missing=tuple(entry for entry in missing if entry.get("reason") == MISSING_TRUNCATED))
@@ -897,9 +936,12 @@ def _compile_profile(prepared: _Prepared) -> View:
 
 def map_item_line(item: Mapping[str, Any]) -> str:
     """Render one map item, including the current state's own date and source when present."""
-    text = f"{item['kind']} {item['title']}"
+    kind = "Planning collection" if item.get("collection_profile") == "planning" else item["kind"]
+    text = f"{kind} {item['title']}"
     if item.get("description"):
         text += f": {item['description']}"
+    if item.get("collection_read_tool"):
+        text += f"; read current items with {item['collection_read_tool']} when relevant"
     state = item.get("state")
     if isinstance(state, Mapping) and state.get("statement"):
         text += f"; {state['statement']}"
@@ -1233,6 +1275,24 @@ def map_packet_chars(block: Mapping[str, Any]) -> int:
     return len("\n".join(line for line in lines if line))
 
 
+ANCHORS_MODE_ARRAYS = (  # nosemgrep: ep-word-set -- The anchors packet specification fixes these wire fields.
+    "recent_context", "anchors", "roles", "units", "pointers", "current_state", "missing", "ambiguity",
+)
+
+
+def drop_empty_anchors_mode_arrays(packet: dict[str, Any]) -> None:
+    """Remove the anchors packet's arrays that a `maps` packet leaves empty.
+
+    A maps packet answers through `map` and `turn_slice`. Its shell still carried the anchors arrays,
+    all empty, and an agent read `anchors: []` as a recall that found nothing. A non-empty array stays.
+    """
+    if "map" not in packet:
+        return
+    for key in ANCHORS_MODE_ARRAYS:
+        if packet.get(key) == []:
+            del packet[key]
+
+
 def serialized_chars(packet: Mapping[str, Any]) -> int:
     """The length of the packet's compact JSON form, the form the MCP layer sends, without a `serialized_chars` field."""
     value = dict(packet)
@@ -1249,6 +1309,140 @@ def count_attached(packet: dict[str, Any], chars: int) -> None:
         # The packet grew after its length was measured; the field names what is sent.
         held.pop("serialized_chars")
         held["serialized_chars"] = serialized_chars(packet)
+
+
+def _recurrence_block(
+    root: Path, caller: CallerView, packet: Mapping[str, Any]
+) -> tuple[dict[str, Any], int] | None:
+    """At most two prior-attempt pointers from the recurrence projection.
+
+    A group qualifies when its group page is already served in this packet
+    (an anchor, a task-context lead or a method), or, for a caller admitted to
+    the project registry, when a served page or a resolved `project:` anchor
+    has a project the bound collection's `claims.match.project` declares. Each
+    pointer is charged against the packet's remaining budget; one that does not
+    fit leaves its ref as an overflow reference. No other lane's items or order
+    change, and nothing here touches unit text.
+    """
+    from . import audit as audit_module
+    from . import collection_claims, due_state, recurrence
+
+    groups = due_state.recurrence_view(root, caller.sees)
+    if not groups:
+        return None
+    served = _served_paths_and_refs(packet)
+    served_pages = _served_project_pages(packet)
+    projects_cache: dict[str, frozenset[str]] = {}
+
+    def page_projects(path: str) -> frozenset[str]:
+        if path not in projects_cache:
+            frontmatter = audit_module._page_frontmatter(root, path)  # noqa: SLF001
+            projects_cache[path] = (
+                recurrence.page_facets(frontmatter or {}).get("project", frozenset())
+                if frontmatter
+                else frozenset()
+            )
+        return projects_cache[path]
+
+    qualified: list[Mapping[str, Any]] = []
+    for group in groups:
+        if (
+            group["path"] in served
+            or group["ref"] in served
+            # The bound collection's manifest is evidence of the same
+            # relevance: a packet that serves it serves this group's topic.
+            or str(group.get("collection") or "") in served
+        ):
+            qualified.append(group)
+            continue
+        if not caller.projects_admitted or not group["match_project"]:
+            continue
+        wanted = collection_claims.normalize_match(
+            {"project": list(group["match_project"])}
+        ).get("project", frozenset())
+        if not wanted:
+            continue
+        anchors = [
+            item
+            for item in packet.get("anchors") or ()
+            if isinstance(item, Mapping) and str(item.get("ref") or "").startswith("project:")
+        ]
+        if any(
+            collection_claims.fold_value(str(item["ref"])[len("project:"):]) in wanted
+            for item in anchors
+        ) or any(page_projects(path) & wanted for path in served_pages):
+            qualified.append(group)
+    if not qualified:
+        return None
+    qualified.sort(key=recurrence.group_order)
+    limit = int((packet.get("budget") or {}).get("limit_chars") or 0)
+    used = int((packet.get("budget") or {}).get("used_chars") or 0)
+    items: list[dict[str, Any]] = []
+    overflow_refs: list[str] = []
+    omitted = 0
+    for group in qualified[:2]:
+        pointer = {
+            "line": recurrence.pointer_line(group),
+            "title": group["title"],
+            "ref": group["ref"],
+            "open_count": group["open_count"],
+            "first_open": group.get("first_open"),
+            "last_open": group.get("last_open"),
+            **({"regressed": True} if group.get("regressed") else {}),
+            "rows": list(group.get("latest_rows") or ()),
+        }
+        chars = len(json.dumps(pointer, ensure_ascii=False)) + 1
+        if used + chars <= limit:
+            items.append(pointer)
+            used += chars
+            continue
+        ref_chars = len(str(group["ref"])) + 4
+        if used + ref_chars <= limit:
+            overflow_refs.append(str(group["ref"]))
+            used += ref_chars
+        else:
+            omitted += 1
+    if not items and not overflow_refs:
+        return None
+    return (
+        {"items": items, "overflow_refs": overflow_refs, "omitted": omitted},
+        used - int((packet.get("budget") or {}).get("used_chars") or 0),
+    )
+
+
+def _served_paths_and_refs(packet: Mapping[str, Any]) -> set[str]:
+    """Every path or ref the packet already serves: anchors, task-context leads, methods."""
+    out: set[str] = set()
+    for item in packet.get("anchors") or ():
+        if isinstance(item, Mapping):
+            out.update(str(item[key]) for key in ("path", "ref") if item.get(key))
+    task = packet.get("task_context") or {}
+    candidates = task.get("candidates") or () if isinstance(task, Mapping) else ()
+    methods = (task.get("methods") or {}).get("items") or () if isinstance(task, Mapping) else ()
+    for item in (*candidates, *methods):
+        if isinstance(item, Mapping):
+            out.update(
+                str(item[key])
+                for key in ("source_ref", "read_ref", "ref", "path")
+                if item.get(key)
+            )
+    return out
+
+
+def _served_project_pages(packet: Mapping[str, Any]) -> set[str]:
+    """The served pages whose frontmatter may name a project: task-context leads and page anchors."""
+    out: set[str] = set()
+    task = packet.get("task_context") or {}
+    if isinstance(task, Mapping):
+        leads = list(task.get("candidates") or ())
+        leads.extend((task.get("methods") or {}).get("items") or ())
+        for item in leads:
+            if isinstance(item, Mapping) and item.get("source_ref"):
+                out.add(str(item["source_ref"]))
+    for item in packet.get("anchors") or ():
+        if isinstance(item, Mapping) and str(item.get("path") or "").endswith(".md"):
+            out.add(str(item["path"]))
+    return out
 
 
 def _map_description() -> str:
@@ -1269,6 +1463,8 @@ def activation_packet(
     spent_after: int = 0,
     native_skills: Collection[str] = (), known_skills: str | None = None, known_stance: str | None = None,
     known_profiles: Mapping[str, str] | None = None, turn: str = "", snapshot: Any = None,
+    positions: Callable[[CallerView], dict[str, Any]] | None = None,
+    reached: Callable[[], Collection[str]] | None = None,
 ) -> dict[str, Any]:
     """Serve the turn-independent map from the published catalogue for this caller.
 
@@ -1286,13 +1482,20 @@ def activation_packet(
 
     `native_skills` names the skills the caller loads itself; the skills block omits them. `known_skills` is the
     skills generation the caller holds: the block repeats no item when it is still current. The block has its own
-    bound and takes nothing from `max_chars`. `known_stance` does the same for the stance block.
+    bound and takes nothing from `max_chars`. It lists the Records collections beside the skills. Only a catalogue that
+    overflows its bound reads the turn: it leads with
+    the domains the profiles block selected and with `reached`, which returns the paths the task context reached,
+    so the block compiles once the task context and the profiles are. `known_stance` does the same for the stance block.
 
     `known_profiles` maps each domain whose profile the caller holds to the generation it holds. `turn` is the
     request's turn: the domain profiles block selects the profiles that it touches, from the turn vector the
     slice already encoded and from one keyword query, and repeats no held profile. The block has its own bound
     that takes nothing from `max_chars`. `snapshot` is the request's freshness snapshot: the keyword query reads the
     lexical catalogue at its pinned checkpoint, as the turn slice does, and walks no vault. Without one it does not run.
+
+    `positions` compiles the recorded-positions block once the task context is served, from the caller view. It
+    reads no page that supplies the stance or a domain profile. The block has its own bound and takes nothing from
+    `max_chars`.
     """
     with working_set_runtime.turn_vector_scope():
         if purpose is not None:
@@ -1301,13 +1504,15 @@ def activation_packet(
                     vault_root, max_chars, purpose, generation, timings, turn_leads, known_generation,
                     packet_limit=packet_limit, task_context=task_context, spent_after=spent_after,
                     native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
-                    known_profiles=known_profiles, turn=turn, snapshot=snapshot,
+                    known_profiles=known_profiles, turn=turn, snapshot=snapshot, positions=positions,
+                    reached=reached,
                 )
         return _activation_packet(
             vault_root, max_chars, purpose, generation, timings, turn_leads, known_generation,
             packet_limit=packet_limit, task_context=task_context, spent_after=spent_after,
             native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
-            known_profiles=known_profiles, turn=turn, snapshot=snapshot,
+            known_profiles=known_profiles, turn=turn, snapshot=snapshot, positions=positions,
+            reached=reached,
         )
 
 
@@ -1320,6 +1525,8 @@ def _activation_packet(
     spent_after: int = 0,
     native_skills: Collection[str] = (), known_skills: str | None = None, known_stance: str | None = None,
     known_profiles: Mapping[str, str] | None = None, turn: str = "", snapshot: Any = None,
+    positions: Callable[[CallerView], dict[str, Any]] | None = None,
+    reached: Callable[[], Collection[str]] | None = None,
 ) -> dict[str, Any]:
     freshness_key = str(generation.get("freshness_key") or "")
     with find_types.timing_span(timings, "working_set.catalogue"):
@@ -1400,16 +1607,6 @@ def _activation_packet(
         packet["map"] = block
         if stance_block is not None:
             packet["stance"] = stance_block
-        if vault_skills.enabled():
-            # The skills block has its own bound, so it neither reduces `max_chars` nor counts as spent from it.
-            with find_types.timing_span(timings, "working_set.skills"):
-                try:
-                    packet["skills"] = skills_context.compile_block(
-                        root, caller, native=native_skills, known_generation=known_skills, catalogue=catalogue,
-                    )
-                except Exception:  # noqa: BLE001 - optional skills must leave the map, stance and turn context available
-                    log.warning("skills unavailable", exc_info=True)
-                    packet["skills"] = skills_context._empty("unavailable")  # noqa: SLF001
         packet["budget"]["used_chars"] = map_packet_chars(block)
         cached_leads = None
 
@@ -1447,6 +1644,31 @@ def _activation_packet(
                 prepare_slice()
             packet["turn_slice"] = slice_block
             packet["budget"]["used_chars"] += slice_packet_chars(slice_block)
+        if positions is not None:
+            from . import positions as positions_block
+
+            # Compiled as soon as the task context has recorded its reach, before the recurrence pointers, the
+            # profiles and the skills. Those are optional catalogues, and the positions answer for the pages the
+            # task context served, so a spent budget cuts them first. The block has its own bound, the vault's
+            # `positions_max_chars`, so it neither reduces `max_chars` nor counts as spent from it.
+            with find_types.timing_span(timings, "working_set.positions"):
+                try:
+                    packet["positions"] = positions(prepared.caller)
+                except Exception:  # noqa: BLE001 - optional positions must leave the map and the task context available
+                    log.warning("positions unavailable", exc_info=True)
+                    packet["positions"] = positions_block._empty("unavailable")  # noqa: SLF001
+        # Attached last of the turn-reading blocks: the pointers size from what
+        # is LEFT after the map, the task context and the slice, so they never
+        # cost another lane an item.
+        try:
+            recurrence_block = _recurrence_block(root, prepared.caller, packet)
+        except Exception:  # noqa: BLE001 - optional pointers cannot break recall
+            log.warning("recurrence pointers unavailable", exc_info=True)
+            recurrence_block = None
+        if recurrence_block is not None:
+            packet["recurrence"], recurrence_chars = recurrence_block
+            count_attached(packet, recurrence_chars)
+        reading = None
         if domain_profiles.enabled():
             # Compiled after the slice and the task context, which encode the turn when they run; the selection
             # reads the vector either one held. Its own bound neither reduces `max_chars` nor counts in `used_chars`,
@@ -1458,13 +1680,30 @@ def _activation_packet(
                 else:
                     try:
                         with _profile_keyword_basis(root, caller, purpose, snapshot) as lexical:
-                            packet["domain_profiles"] = domain_profiles.compile_block(
+                            # One reading serves the profiles and, below, the skills catalogue's overflow order.
+                            reading = domain_profiles.read(
                                 root, caller, turn=turn, turn_vector=working_set_runtime.remembered_turn_vector(turn),
-                                catalogue=catalogue, known_generations=known_profiles, lexical=lexical,
+                                catalogue=catalogue, lexical=lexical,
+                            )
+                            packet["domain_profiles"] = domain_profiles.compile_block(
+                                root, caller, turn=turn, catalogue=catalogue, known_generations=known_profiles, reading=reading,
                             )
                     except Exception:  # noqa: BLE001 - optional profiles must leave the map, stance, skills and turn context available
                         log.warning("domain profiles unavailable", exc_info=True)
                         packet["domain_profiles"] = domain_profiles._empty("unavailable")  # noqa: SLF001
+        if vault_skills.enabled():
+            # The skills block has its own bound, so it neither reduces `max_chars` nor counts as spent from it. It
+            # compiles last among the blocks that read the turn: an overflowing catalogue leads with the domains the
+            # profiles selected and the pages the task context reached, and a catalogue that fits reads neither.
+            with find_types.timing_span(timings, "working_set.skills"):
+                try:
+                    packet["skills"] = skills_context.compile_block(
+                        root, caller, native=native_skills, known_generation=known_skills, catalogue=catalogue,
+                        domains=() if reading is None else reading.domains(), reached=() if reached is None else reached(),
+                    )
+                except Exception:  # noqa: BLE001 - optional skills must leave the map, stance and turn context available
+                    log.warning("skills unavailable", exc_info=True)
+                    packet["skills"] = skills_context._empty("unavailable")  # noqa: SLF001
         packet["abstained"] = False
         packet.pop("abstention", None)
         return packet
@@ -1782,10 +2021,15 @@ def _sign(secret: bytes, body: str) -> str:
     return hmac.new(secret, body.encode("ascii"), hashlib.sha256).hexdigest()
 
 
+def _token_view(ref: str) -> str:
+    """The view a token binds: its ref hashed in the stored spelling, to survive a scheme change."""
+    return _digest(context_refs.stored(ref))
+
+
 def _mint(secret: bytes, ref: str, caller: CallerView, generation: str, offset: int) -> str:
     payload = {
         "v": _TOKEN_VERSION,
-        "view": _digest(ref),
+        "view": _token_view(ref),
         "caller": caller.binding,
         "generation": generation,
         "offset": offset,
@@ -1812,7 +2056,7 @@ def _open(secret: bytes, token: str, ref: str, caller: CallerView) -> tuple[str,
             or type(minted) is not int
             or offset < 0
             or payload["caller"] != caller.binding
-            or payload["view"] != _digest(ref)
+            or payload["view"] != _token_view(ref)
         ):
             raise ValueError("token is not for this view and caller")
         if not 0 <= _clock() - minted <= CONTINUATION_TTL_SECONDS:
@@ -1870,9 +2114,10 @@ def read_view(
     continuation for the next page. A view that cannot be served yet answers with its readiness state
     and no items. Raises NOT_FOUND, INVALID_CONTINUATION or CONTINUATION_STALE.
     """
-    # The view decides every entry it reads. Like `find`, it resolves placement and reads the connector
-    # ceiling once for all of them, and the terminal guard reads both again, live.
-    with state_paths.resolution_scope():
+    from .vault_store import read as store_read
+
+    # All readers use the same store revision throughout this view.
+    with state_paths.resolution_scope(), store_read.request_snapshot(Path(vault_root)):
         if purpose is None:
             return _read_view(Path(vault_root), path, continuation, None)
         # The readers under the view (a record's current state) take the purpose from the bound principal.

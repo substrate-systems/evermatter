@@ -153,7 +153,7 @@ resource "b2_application_key" "database_backup_restore" {
 # Object Lock parameters, and a bucket with a default retention applies those
 # parameters to every upload. k3s's uploader sends neither, so every snapshot
 # was rejected with "Content-MD5 OR x-amz-checksum- HTTP header is required".
-# Exomem's own durability workers are unaffected because boto3 sets Content-MD5
+# Evermatter's own durability workers are unaffected because boto3 sets Content-MD5
 # for locked PUTs; this is specific to k3s.
 #
 # Object Lock cannot be disabled once enabled on a B2 bucket, so sharing the
@@ -175,10 +175,13 @@ resource "b2_bucket" "etcd_snapshot" {
     algorithm = "AES256"
   }
 
+  # The cancel term bounds the parts of a snapshot upload that stopped halfway, which B2 otherwise keeps with no
+  # limit. The key-retention render refuses this bucket without it (make-cloud-cells-operator-resistant D2).
   lifecycle_rules {
-    file_name_prefix              = ""
-    days_from_uploading_to_hiding = 30
-    days_from_hiding_to_deleting  = 1
+    file_name_prefix                                       = ""
+    days_from_uploading_to_hiding                          = 30
+    days_from_hiding_to_deleting                           = 1
+    days_from_starting_to_canceling_unfinished_large_files = 1
   }
 
   lifecycle {

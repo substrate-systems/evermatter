@@ -23,7 +23,7 @@ def test_release_please_keeps_root_package_version_locked() -> None:
     assert {"type": "generic", "path": "uv.lock"} in extra_files
 
     match = re.search(
-        r'\[\[package\]\]\nname = "exomem"\n'
+        r'\[\[package\]\]\nname = "evermatter"\n'
         r'version = "(?P<version>[^"]+)"(?P<suffix>[^\n]*)',
         _read("uv.lock"),
     )
@@ -41,6 +41,8 @@ def test_uv_writer_version_is_pinned_across_repository_surfaces() -> None:
     assert f'UV_VERSION: "{UV_VERSION}"' in _read(
         ".github/workflows/hosted-infrastructure.yml"
     )
+    for dockerfile in ("infra/cellctl/Dockerfile", "infra/key-custodian/Dockerfile"):
+        assert f"'uv=={UV_VERSION} --hash=" in _read(dockerfile), dockerfile
 
 
 def test_ci_checks_and_never_rewrites_the_root_lockfile() -> None:
@@ -56,3 +58,16 @@ def test_ci_checks_and_never_rewrites_the_root_lockfile() -> None:
                 assert "uv run --frozen" in line or "uv run --no-project" in line, (
                     f"{workflow.relative_to(ROOT)}:{line_number} may rewrite uv.lock"
                 )
+
+
+def test_cloud_python_images_share_one_pinned_base() -> None:
+    """A base-image bump in one Dockerfile must not leave the key custodian, which
+    holds the key-creating credential, on an older base."""
+    pinned = re.search(r"^PYTHON_SLIM_IMAGE=(\S+)$", _read("infra/tool-versions.env"), re.M)
+    assert pinned is not None
+
+    for dockerfile in ("infra/cellctl/Dockerfile", "infra/key-custodian/Dockerfile"):
+        assert f"ARG PYTHON_IMAGE={pinned.group(1)}\n" in _read(dockerfile), dockerfile
+    assert f'PYTHON_IMAGE = "{pinned.group(1)}"' in _read(
+        "infra/cloud-rehearsal/src/cloud_rehearsal/build.py"
+    )

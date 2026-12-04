@@ -17,14 +17,19 @@ timeout.
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager, suppress
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from .. import request_budget
 from . import schema
 
 if TYPE_CHECKING:
@@ -41,9 +46,15 @@ UNSUPPORTED_WRITERS = (
     "COLLECTION_STORE_DIVERGED until the owner runs adopt-local, while reads and knowledge writes continue."
 )
 
+
+class _StoreConnection(sqlite3.Connection):
+    """A store connection. A plain ``sqlite3.Connection`` takes no attributes, and a plain reader of the
+    vault store keeps the slot of its governed views on one (``vault_store.governed_views``)."""
+
+
 #: Connection class used for every store connection (a test seam for engines
 #: whose journal mode does not take effect).
-_CONNECTION_FACTORY: type[sqlite3.Connection] = sqlite3.Connection
+_CONNECTION_FACTORY: type[sqlite3.Connection] = _StoreConnection
 
 # Process-local connection ownership; the existing vault lease remains the
 # cross-process authority. Reserve before opening, release on failure or close.
@@ -88,12 +99,77 @@ class CollectionStoreError(RuntimeError):
         self.reason = message
 
 
-def busy(message: str):
-    """The one shape of every COLLECTION_STORE_BUSY a caller sees: retryable, nothing committed."""
+def busy(message: str, *, admission: str | None = None):
+    """The one shape of every COLLECTION_STORE_BUSY a caller sees: retryable, nothing committed.
+
+    ``admission`` names why the store refused admission, for the terminal read's fallback. It stays
+    on the error (``store_admission``) and off the details, so the caller's shape never changes.
+    """
     from ..cli_ops import OpError
 
-    return OpError("COLLECTION_STORE_BUSY", message, "Retry shortly.",
+    error = OpError("COLLECTION_STORE_BUSY", message, "Retry shortly.",
+                    details={"status": "retryable", "committed": False})
+    error.store_admission = admission
+    return error
+
+
+def settling_busy():
+    """The refusal of a read that waited for a writer takeover's settlement until its own deadline:
+    for the drain of the reads beside the writer, or at the reader gate that an adoption closed
+    (design D15). Retryable, nothing committed."""
+    return busy("the store was settling a writer takeover until this read's deadline; "
+                "send the same read again")
+
+
+#: What the caller of a refused store read does next, by code. The query route's refusals
+#: (`query_engine.route._REPAIRS`) read their remedies for these codes here.
+READ_REMEDIES = {
+    "QUERY_RELEASE_CHANGED": "The collection, the rules or the writer changed while this read ran; "
+                             "send the same read again.",
+    "QUERY_BUSY": "Send the same read again shortly.",
+}
+
+
+def release_changed(message: str):
+    """The refusal of a read whose collection kept changing, or whose release changed twice: retryable, nothing committed."""
+    from ..cli_ops import OpError
+
+    return OpError("QUERY_RELEASE_CHANGED", message, READ_REMEDIES["QUERY_RELEASE_CHANGED"],
                    details={"status": "retryable", "committed": False})
+
+
+def readers_busy(message: str):
+    """The refusal of a read that could not start in time, because no snapshot reader was free
+    or a save sent over the caller's connection still ran: retryable, nothing committed."""
+    from ..cli_ops import OpError
+
+    return OpError("QUERY_BUSY", message, READ_REMEDIES["QUERY_BUSY"],
+                   details={"status": "retryable", "committed": False})
+
+
+def read_allowance_spent(message: str):
+    """The refusal of a read whose policy or Access check outran its read allowance: retryable, nothing committed."""
+    from ..cli_ops import OpError
+
+    return OpError("QUERY_TIMEOUT", message, "Retry shortly, or narrow the read.",
+                   details={"status": "retryable", "committed": False})
+
+
+def basis_moved(message: str):
+    """Another write or a native edit moved what this call prepared: retryable, nothing committed.
+
+    A changed request or a replaced store stays COLLECTION_STORE_INPUT_CHANGED, which no retry fixes.
+    """
+    from ..cli_ops import OpError
+
+    return OpError("COLLECTION_STORE_BASIS_MOVED", message, details={"status": "retryable", "committed": False})
+
+
+def refuse_locked_release(error: BaseException) -> None:
+    """Give SQLite busy and locked results one retryable release refusal."""
+    primary = getattr(error, "sqlite_errorcode", 0) & 0xff
+    if primary in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        raise readers_busy("the collection store release read is busy") from None
 
 
 def store_path(vault_root: Path) -> Path:
@@ -144,7 +220,7 @@ def _apply_writer_pragmas(conn: sqlite3.Connection) -> None:
     if mode is None or str(mode[0]).lower() != "wal":
         raise CollectionStoreUnavailable(
             "wal_unavailable",
-            "WAL journaling did not take effect on the state root. Keep the Exomem "
+            "WAL journaling did not take effect on the state root. Keep the Evermatter "
             "state root on a local filesystem (not a network or synced share).",
         )
     conn.execute("PRAGMA synchronous=FULL")
@@ -167,25 +243,28 @@ def _writer_engine(database: str):
 
 
 @contextmanager
-def checked_sql(conn, check):
-    """Keep the caller's interruption when SQLite or a migration wraps its progress error."""
+def checked_sql(conn, check, *, on_steps=None):
+    """Keep the caller's interruption and optionally account for SQL work."""
     if check is None:
         yield
         return
     from sqlalchemy.exc import DBAPIError
 
     interrupted = None
+    interval = 1000
 
     def progress():
         nonlocal interrupted
         try:
+            if on_steps is not None:
+                on_steps(interval)
             check()
         except BaseException as error:  # noqa: BLE001 - SQLite otherwise discards the caller's interruption
             interrupted = error
             return 1
         return 0
 
-    conn.set_progress_handler(progress, 1000)
+    conn.set_progress_handler(progress, interval)
     try:
         check()
         yield
@@ -193,6 +272,10 @@ def checked_sql(conn, check):
         if interrupted is not None:
             raise interrupted from error
         raise
+    else:
+        # A passive proof must not claim certainty if a fallback caught SQLite's interruption.
+        if on_steps is not None and interrupted is not None:
+            raise interrupted
     finally:
         conn.set_progress_handler(None, 0)
 
@@ -264,7 +347,7 @@ class WriterConnection:
         self._owner_thread = threading.get_ident()
         self._closed = False
         self._release_cache = None
-        self._inspection_identity = object()
+        self._inspection_identity = self.writer_identity = object()
         self._write_scope, self._owns_transaction = None, False
         # Host-local import job facts (``importer``), keyed by job id: this handle's
         # proofs of bound source bytes, the store refusal blocking a running job, and
@@ -338,22 +421,36 @@ class WriterConnection:
             )
 
     @contextmanager
-    def transaction(self, *, resolve_divergence: bool = False) -> Iterator[sqlite3.Connection]:
-        """One ``BEGIN IMMEDIATE`` transaction: commit on success, else roll back."""
+    def transaction(
+        self, *, resolve_divergence: bool = False, before_commit: Callable[[], None] | None = None,
+        collection_free: bool = False,
+    ) -> Iterator[sqlite3.Connection]:
+        """One ``BEGIN IMMEDIATE`` transaction: commit on success, else roll back.
+
+        ``collection_free`` declares that the body writes only the vault store's own tables, never a row
+        that a collection's release reads, so the release cache keeps what it holds across the commit
+        (``ReleaseCache.begin``).
+        """
         from sqlalchemy.exc import DBAPIError
 
         self.require_write_authority(allow_diverged=resolve_divergence)
+        from .. import write_intake
+
+        # The store's commit gate: a queued save's replay records that it reached its commit first.
+        write_intake.mark_replay_reached_commit()
         cache = self.release_cache
         cache.check()
         try:
             self.core.begin()
         except DBAPIError as error:
             raise error.orig from error
-        cache.begin()
+        cache.begin(collection_free=collection_free)
         self._owns_transaction = True
         try:
             yield self.connection
             cache.prepare()
+            if before_commit is not None:
+                before_commit()
             self.core.commit()
             cache.finish(True)
         except BaseException as error:
@@ -394,23 +491,30 @@ class WriterConnection:
         except DBAPIError as error:
             raise error.orig from error
 
-    def checkpoint(self) -> bool:
+    def checkpoint(self, *, passive: bool = False) -> bool:
         """Copy every WAL commit into the store file and empty the WAL (design §11).
 
         Closing the writer does this only as the last connection: another open reader,
         even an idle one, keeps the commits in the WAL beside a store file that lacks
         them. It never waits, so a release or shutdown keeps its deadline: a reader's
         open read transaction holds the copy back at once, and it returns False with
-        every commit still in the WAL.
+        every commit still in the WAL. ``passive`` copies the commits that no reader
+        still needs and keeps the WAL file, as SQLite's own autocheckpoint does.
         """
+        return self.checkpoint_frames(passive=passive)[0]
+
+    def checkpoint_frames(self, *, passive: bool = False) -> tuple[bool, int]:
+        """``checkpoint``, and the frames that it left in the WAL: a reader on an older snapshot holds them."""
         self.require_write_authority()
         conn = self.connection
         conn.execute("PRAGMA busy_timeout=0")
         try:
-            blocked, _, _ = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            blocked, log, copied = conn.execute(
+                "PRAGMA wal_checkpoint(PASSIVE)" if passive else "PRAGMA wal_checkpoint(TRUNCATE)"
+            ).fetchone()
         finally:
             conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
-        return blocked == 0
+        return blocked == 0, max(0, log - copied)
 
     def close(self) -> None:
         if not self._closed:
@@ -440,6 +544,252 @@ class WriterConnection:
         self.close()
 
 
+class RecordsSnapshotIneligible(Exception):
+    """The detached reader cannot prove the release without ordinary store work.
+
+    ``reason`` is a fixed label that the raising site defines (a closed set that describes this
+    protocol, never vault data). The read records it as its exit (``note_read_exit``).
+    ``beside`` is the raising site's declaration that the ordinary path can run over this same commit on the
+    read's own thread, so the read stays on the snapshot route; without it the read queues for the store thread.
+    """
+
+    def __init__(self, reason: str = "unlabelled", *, beside: bool = False) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.beside = beside
+
+
+class CommitMoved(Exception):
+    """A reader opened inside a read saw a later commit than the commit that the read pinned (design D6).
+
+    Raised by ``session_at_pin``. It is a signal between the read body and ``StoreServer._read_beside``, never
+    a ``CollectionStoreError``: a query session turns those into ``QUERY_UNAVAILABLE`` on its way out.
+    """
+
+
+def pin_commit(conn: sqlite3.Connection) -> int:
+    """The newest transaction row that ``conn``'s open transaction reads: the pin a reader opened later compares.
+
+    Changes to rows and manifests commit a ``txns`` row in the same transaction. Held metadata can
+    change independently and has its own release comparison. This first read of a deferred ``BEGIN``
+    pins that transaction's snapshot.
+    """
+    return conn.execute("SELECT COALESCE(MAX(txn_id), 0) FROM txns").fetchone()[0]
+
+
+def collections_moved(conn: sqlite3.Connection, pinned: int, collection_ids) -> bool:
+    """Whether a transaction landed on one of ``collection_ids`` after ``pinned``, as ``conn``'s snapshot reads it.
+
+    ``None`` asks about every collection, for a reader that enumerates the vault's collections. One index probe
+    per collection, however many transactions the store holds.
+    """
+    if collection_ids is None:
+        return conn.execute("SELECT EXISTS (SELECT 1 FROM txns WHERE txn_id > ?)", (pinned,)).fetchone()[0] == 1
+    ids = sorted(set(collection_ids))
+    return bool(ids) and conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM txns WHERE collection_id IN (SELECT value FROM json_each(?)) AND txn_id > ?)",
+        (json.dumps(ids), pinned),
+    ).fetchone()[0] == 1
+
+
+@dataclass(slots=True)
+class _ReleaseContributors:
+    collections: set[str] = field(default_factory=set)
+    held_collections: set[str] = field(default_factory=set)
+    held_ids: dict[str, str] = field(default_factory=dict)
+    inventory_views: list[tuple[tuple[str, ...], frozenset[str]]] = field(default_factory=list)
+    whole_vault: bool = False
+    # One check per file collection that the release read: True while its files are unchanged.
+    file_proofs: list[Callable[[], bool]] = field(default_factory=list)
+
+    def include(self, other: _ReleaseContributors) -> None:
+        self.collections.update(other.collections)
+        self.held_collections.update(other.held_collections)
+        self.held_ids.update(other.held_ids)
+        self.inventory_views.extend(other.inventory_views)
+        self.whole_vault |= other.whole_vault
+        self.file_proofs.extend(other.file_proofs)
+
+    def collections_moved(self, conn: sqlite3.Connection, pinned: int) -> bool:
+        return collections_moved(conn, pinned, None if self.whole_vault else self.collections)
+
+    def holds_current(self, original: sqlite3.Connection, fresh: sqlite3.Connection) -> bool:
+        if not self.held_collections and not self.held_ids:
+            return True
+        from .governance import held_release_current
+
+        return held_release_current(
+            original, fresh, self.held_collections,
+            (held_id for held_id, cid in self.held_ids.items() if cid not in self.held_collections),
+        )
+
+    def views_current(self, fresh: sqlite3.Connection) -> bool:
+        if not self.inventory_views:
+            return True
+        from .views import owned_view_paths
+
+        return all(owned_view_paths(fresh, candidates) == owned for candidates, owned in self.inventory_views)
+
+
+_RELEASE_READERS: ContextVar[dict[sqlite3.Connection, _ReleaseContributors] | None] = ContextVar(
+    "collection_store_release_readers", default=None,
+)
+
+
+@contextmanager
+def preparing_link_index():
+    """Preparing a resolver visits unrelated views. Only its selected targets contribute."""
+    token = _RELEASE_READERS.set(None)
+    try:
+        yield
+    finally:
+        _RELEASE_READERS.reset(token)
+
+
+def _release_witness(conn) -> _ReleaseContributors | None:
+    """Find this request's witness through a live checkout or the connection it wraps."""
+    readers = _RELEASE_READERS.get()
+    if readers is None:
+        return None
+    if not isinstance(conn, sqlite3.Connection):
+        from .runtime import _Borrowed
+
+        if isinstance(conn, _Borrowed):
+            conn._scope.check()
+            conn = conn._value
+    return readers.get(conn)
+
+
+def tracks_release(conn: sqlite3.Connection) -> bool:
+    return _release_witness(conn) is not None
+
+
+def track_release_collection(conn: sqlite3.Connection, cid: str) -> None:
+    if (witness := _release_witness(conn)) is not None:
+        witness.collections.add(cid)
+
+
+def track_release_held(conn: sqlite3.Connection, cid: str, held_id: str | None = None) -> None:
+    """Track a hold by key, or the held membership of a collection whose release enumerates it."""
+    if (witness := _release_witness(conn)) is not None:
+        witness.collections.add(cid)
+        if held_id is None:
+            witness.held_collections.add(cid)
+        elif cid not in witness.held_collections:
+            witness.held_ids[held_id] = cid
+
+
+def track_release_files(proof: Callable[[], bool]) -> None:
+    """Track a file collection that this read's release reads; ``proof`` says it is unchanged.
+
+    File collections live outside the store on every route, so the proof needs no reader.
+    """
+    for witness in (_RELEASE_READERS.get() or {}).values():
+        witness.file_proofs.append(proof)
+
+
+def track_inventory_views(conn: sqlite3.Connection, candidates: tuple[str, ...], owned: frozenset[str]) -> None:
+    """Track the ownership decisions for the paths a detached inventory considered."""
+    if (witness := _release_witness(conn)) is not None:
+        witness.inventory_views.append((candidates, owned))
+
+
+@contextmanager
+def session_at_pin(handle, root: Path, *, limits=None, deadline=None, snapshot=None, collections=(),
+                   whole_vault=False):
+    """A query session for a body that already reads the commit ``handle`` pinned, or ``CommitMoved``.
+
+    A body on a snapshot writer opens its own query session beside the outer reader. A session that joins the
+    outer ``QuerySnapshot`` (``snapshot``) reads its commit by construction. Any other opens a second reader, whose
+    first read could land after a later commit. The session is then refused only when a commit after the pin
+    landed on a collection it reads (``collections``, known at the open, and every collection the session admits
+    by the time the body ends) or, for ``whole_vault``, on any collection. A commit elsewhere in the vault reads
+    the same rows at either snapshot and refuses nothing. A handle with no pin (the writer's own handle on the
+    store thread, where nothing else commits) is not compared.
+    """
+    from ..query_engine import runtime
+
+    pinned = getattr(handle, "pinned_commit", None)
+    compared = snapshot is None and pinned is not None
+    with runtime.read_session(root, handle.path, limits=limits, deadline=deadline, snapshot=snapshot) as session:
+        named = set() if whole_vault else set(collections)
+        if compared and collections_moved(session.connection, pinned, None if whole_vault else named):
+            raise CommitMoved
+        readers = _RELEASE_READERS.get()
+        outer = None if readers is None else readers.get(handle.connection)
+        if outer is None and not compared:
+            yield session
+            return
+        witness = None if outer is None else readers.get(session.connection)
+        added = witness is None
+        if witness is None:
+            witness = _ReleaseContributors()
+            if outer is not None:
+                readers[session.connection] = witness
+        try:
+            yield session
+            witness.whole_vault |= whole_vault
+            witness.collections.update(named)
+            witness.collections.update(session.read_collections())
+            if compared and (witness.collections_moved(session.connection, pinned)
+                             or not witness.holds_current(handle.connection, session.connection)
+                             or not witness.views_current(handle.connection)):
+                raise CommitMoved
+            if outer is not None and witness is not outer:
+                outer.include(witness)
+        finally:
+            if outer is not None and added:
+                del readers[session.connection]
+
+
+def note_read_exit(reason: str) -> None:
+    """Record, in the current call's spans, that a store read left the snapshot route for ``reason``."""
+    from .. import call_spans
+
+    call_spans.record_span(f"store.read_exit.{reason}", 0.0)
+
+
+def note_read_again(reason: str) -> None:
+    """Record, in the current call's spans, that a store read started again from a fresh pin for ``reason``."""
+    from .. import call_spans
+
+    call_spans.record_span(f"store.read_again.{reason}", 0.0)
+
+
+def note_read_inside(reason: str) -> None:
+    """Record, in the current call's spans, that a store read took the ordinary path on its own snapshot for ``reason``."""
+    from .. import call_spans
+
+    call_spans.record_span(f"store.read_inside.{reason}", 0.0)
+
+
+def records_snapshot_exit(reader: sqlite3.Connection, cid: str) -> RecordsSnapshotIneligible | None:
+    """The first prerequisite of a budgeted summary proof that ``cid`` misses, else None.
+
+    A collection whose rows the store holds but that is no summary, such as one migrated from
+    Markdown items or a log, is a whole-collection adapter read: its ``beside`` exit reads it by
+    the ordinary release path on the read's own snapshot (design D5). Derived and typed-v1
+    collections leave the route; they move with their shapes (S3). Reads no collection row.
+    """
+    from .typed_storage import TYPED_V1
+
+    found = reader.execute(
+        "SELECT view_mode, derived, encoding FROM collections WHERE collection_id=?", (cid,),
+    ).fetchone()
+    # Held candidates no longer decide the route: the release's census reads this collection's held rows through
+    # their index, within the read's row-visit allowance (`governance._queued_held_subjects`).
+    if found is None or found[1] or found[2] == TYPED_V1:
+        return RecordsSnapshotIneligible("collection_not_served")
+    if found[0] != "summary":
+        return RecordsSnapshotIneligible("whole_collection_read", beside=True)
+    return None
+
+
+def records_snapshot_eligible(reader: sqlite3.Connection, cid: str) -> bool:
+    """Whether a budgeted summary proof can serve ``cid`` beside the store thread."""
+    return records_snapshot_exit(reader, cid) is None
+
+
 class SnapshotHandle:
     """A read-only stand-in for the writer handle: one pooled reader, on the thread that opened it.
 
@@ -450,17 +800,36 @@ class SnapshotHandle:
     """
 
     def __init__(self, path: Path, conn: sqlite3.Connection, live: WriterConnection, *,
-                 derived: bool = True) -> None:
+                 derived: bool = True, query_snapshot=None, release_query_reader=None,
+                 own_reader: bool = False) -> None:
         from types import MappingProxyType
 
         from . import derived_rows
 
         self.path = path
         self.connection = conn
+        self.query_snapshot = query_snapshot
+        # Whether ``conn`` is a reader of its own, not one of the writer handle's pool: binding it then takes no
+        # checkout, so no handoff refuses it and no lease move or sourced append waits for it (design D2, D12, D15).
+        self.own_reader = own_reader
+        # The commit this reader's transaction reads, when the read opens other readers beside it
+        # (`StoreServer._read_beside` pins it with `pin_commit`, `session_at_pin` compares it).
+        self.pinned_commit = None
+        self._release_contributors = None
+        self.query_deadline = None
+        self.release_query_reader = release_query_reader
+        self.verify_release_writer = None
+        self.pin_release = None
+        self.admit_release = None
+        # Whether this snapshot is the one fresh read that a first change of the release allowed.
+        self.refreshing = False
         self._owner_thread = threading.get_ident()
         self._closed = False
         self._release_cache = None
         self._inspection_identity = object()
+        # The live handle this snapshot reads beside: coverage evidence names it, so that a later pass on the store
+        # thread, which holds the live handle and not this snapshot, still recognises the evidence as its own.
+        self.writer_identity = live._inspection_identity
         self.import_proofs = MappingProxyType(live.import_proofs)
         self.import_blocked = MappingProxyType(live.import_blocked)
         self.import_telemetry = MappingProxyType(live.import_telemetry)
@@ -485,11 +854,61 @@ class SnapshotHandle:
                 "COLLECTION_STORE_WRITER_THREAD", "only the thread that opened a snapshot may read through it"
             )
 
+    @contextmanager
+    def tracks_release(self):
+        """Record the canonical contributors to the answer this snapshot reads."""
+        self.require_owner_thread()
+        if self.pinned_commit is None:
+            raise RuntimeError("release tracking requires a pinned commit")
+        self._release_contributors = _ReleaseContributors()
+        token = _RELEASE_READERS.set({self.connection: self._release_contributors})
+        try:
+            yield
+        finally:
+            _RELEASE_READERS.reset(token)
+
+    def release_contributors_current(self, fresh_connection: sqlite3.Connection) -> bool:
+        """Compare selected contributors in the original and the fresh release snapshots."""
+        self.require_owner_thread()
+        witness = self._release_contributors
+        pinned = self.pinned_commit
+        if (witness is None or pinned is None or fresh_connection is self.connection
+                or not self.connection.in_transaction or not fresh_connection.in_transaction):
+            raise RuntimeError("release comparison requires two pinned snapshots")
+        return (not witness.collections_moved(fresh_connection, pinned)
+                and witness.holds_current(self.connection, fresh_connection)
+                and witness.views_current(fresh_connection)
+                and all(proof() for proof in witness.file_proofs))
+
+    def refresh_for_release(self) -> None:
+        """End selection before the release filter checks contributors afresh."""
+        self.require_owner_thread()
+        if self.query_deadline is None:
+            from .ownership import unavailable
+
+            raise unavailable()
+        self.connection.rollback()
+        self._release_cache = None
+        self.query_deadline.limit_release_sql(self.connection)
+
+    def release_checkpoint(self):
+        return self.query_deadline.release_checkpoint() if self.query_deadline is not None else None
+
+    def expired_query_refusal(self):
+        """A fixed timeout carries only the query budget, with no rows or vault data."""
+        if self.query_deadline is None or (error := self.query_deadline.expired()) is None:
+            return None
+        from ..cli_ops import OpError
+        from ..query_engine.runtime import records_refusal
+
+        refusal = records_refusal(error, self.query_deadline)
+        return OpError(refusal.code, refusal.reason, details=refusal.details)
+
     def require_write_authority(self, *, allow_diverged: bool = False) -> None:
         raise CollectionStoreError("COLLECTION_STORE_SNAPSHOT_READ_ONLY", "a store snapshot cannot write")
 
     # The writer's two write entry points (``WriterConnection``), so a write refuses as designed.
-    def transaction(self, *, resolve_divergence: bool = False) -> None:
+    def transaction(self, *, resolve_divergence: bool = False, collection_free: bool = False) -> None:
         self.require_write_authority()
 
     def execute(self, statement, parameters=None) -> None:
@@ -569,10 +988,12 @@ def open_writer(
         raise
 
 
-def open_reader(path: Path, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS) -> sqlite3.Connection:
-    """Open an existing store read-only at the current schema version."""
-    conn, found = _open_read_only(path, busy_timeout_ms)
-    if found < schema.SCHEMA_VERSION:
+def open_reader(
+    path: Path, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS, oldest: int | None = None, governed: bool = True,
+) -> sqlite3.Connection:
+    """Open an existing store read-only at schema ``oldest`` or later, by default the current schema version."""
+    conn, found = _open_read_only(path, busy_timeout_ms, governed=governed)
+    if found < (schema.SCHEMA_VERSION if oldest is None else oldest):
         conn.close()
         raise CollectionStoreError(
             "COLLECTION_STORE_SCHEMA_PENDING",
@@ -695,8 +1116,16 @@ def recorded_schema(path: Path) -> int | None:
         return None
 
 
-def _open_read_only(path: Path, busy_timeout_ms: int) -> tuple[sqlite3.Connection, int]:
-    """An existing store opened read-only at any schema up to the current one, with that schema."""
+def _open_read_only(
+    path: Path, busy_timeout_ms: int, *, checkpoint=None, governed: bool = False, settled_busy_ms: int | None = None,
+) -> tuple[sqlite3.Connection, int]:
+    """An existing store opened read-only at any schema up to the current one, with that schema.
+
+    A ``governed`` reader, one that serves store-mode page reads, gets the governed page views
+    (``vault_store.governed_views``). They are created before ``query_only`` refuses DDL. Its authorizer
+    (``vault_store.store_guard``) comes last, after the opening reads, and refuses a PRAGMA that writes: a reader
+    that keeps another busy timeout once open names it as ``settled_busy_ms``.
+    """
     if type(busy_timeout_ms) is not int or busy_timeout_ms < 0:
         raise ValueError("busy_timeout_ms must be a non-negative integer")
     check_sqlite_version()
@@ -710,18 +1139,84 @@ def _open_read_only(path: Path, busy_timeout_ms: int) -> tuple[sqlite3.Connectio
     try:
         conn.execute("PRAGMA recursive_triggers=ON")
         conn.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
+        if governed:
+            from ..vault_store import governed_views
+
+            governed_views.install(conn)
         conn.execute("PRAGMA query_only=ON")
         conn.execute("PRAGMA foreign_keys=ON")
         try:
-            found = schema.schema_version(conn, ceiling=schema.SCHEMA_VERSION)
+            with checked_sql(conn, checkpoint, on_steps=None if checkpoint is None else checkpoint.store_sql_progress):
+                found = schema.schema_version(conn, ceiling=schema.SCHEMA_VERSION)
         except schema.SchemaMetadataError as error:
             raise CollectionStoreError("COLLECTION_STORE_SCHEMA_INVALID", str(error)) from error
         except schema.SchemaVersionError as error:
             raise CollectionStoreError("COLLECTION_STORE_SCHEMA_NEWER", str(error)) from error
+        if settled_busy_ms is not None:
+            conn.execute(f"PRAGMA busy_timeout={settled_busy_ms}")
+        if governed:
+            from ..vault_store import store_guard
+
+            store_guard.install(conn)
     except BaseException:
         conn.close()
         raise
     return conn, found
+
+
+@contextmanager
+def _budgeted_reader(path, *, head: bool, oldest: int, checkpoint):
+    """An exclusive lend for a busy proof. A locked reader leaves the save to replay."""
+    checkpoint()
+    # A first reader can meet a brief lock as it opens: another connection rebuilding the WAL index, or
+    # the last one checkpointing as it closes. A Records read waits it out within its allowance.
+    allowance = max(0.0, min(BUSY_TIMEOUT_MS / 1000, checkpoint.remaining()))
+    wait_ms = int(allowance * 1000) if checkpoint.waits_for_store_locks else 0
+    conn, version = _open_read_only(
+        path, wait_ms, checkpoint=checkpoint, governed=not head, settled_busy_ms=0 if wait_ms else None,
+    )
+    with closing(conn), checked_sql(conn, checkpoint, on_steps=checkpoint.store_sql_progress):
+        if version < oldest:
+            raise CollectionStoreError(
+                "COLLECTION_STORE_SCHEMA_PENDING", "the collection store has not been migrated by its writer yet")
+        if head:
+            conn.set_authorizer(_head_only)
+        yield conn
+
+
+_PINS_GUARD = threading.Lock()
+_PINS: dict[object, tuple[Path, float, str]] = {}
+
+
+@contextmanager
+def pinned_read(path: Path, holder: str) -> Iterator[None]:
+    """Record one open read snapshot of the store at ``path``, named ``holder``, for the block's length.
+
+    A reader on an older snapshot keeps the commits made after it in the WAL, and the store thread's
+    bound on the WAL (``runtime.StoreServer._checkpoint``) names the oldest such reader. ``holder``
+    is a fixed label such as a tool's name, never caller data.
+    """
+    key = object()
+    with _PINS_GUARD:
+        _PINS[key] = (Path(path), time.monotonic(), holder)
+    try:
+        yield
+    finally:
+        with _PINS_GUARD:
+            del _PINS[key]
+
+
+def oldest_pin(path: Path) -> tuple[float, str] | None:
+    """The age in seconds and the holder of the longest-open read snapshot of ``path`` in this process."""
+    target = Path(path).resolve()
+    with _PINS_GUARD:
+        pins = list(_PINS.values())
+    # A pin is recorded as its opener named the path, which costs no stat; only this rare look resolves it.
+    held = [(started, holder) for where, started, holder in pins if where == target or where.resolve() == target]
+    if not held:
+        return None
+    started, holder = min(held)
+    return time.monotonic() - started, holder
 
 
 def _file_identity(path: Path) -> tuple[int, int]:
@@ -733,7 +1228,7 @@ def _recorded_version(conn: sqlite3.Connection) -> int:
     """The schema version a store records, read from ``store_meta`` alone so a head reader may ask.
 
     A lend checks this number only, where a fresh open also checks the alembic revision: a migration
-    changes both in one transaction, so only an edit from outside Exomem can set them apart.
+    changes both in one transaction, so only an edit from outside Evermatter can set them apart.
     """
     rows = conn.execute("SELECT value FROM store_meta WHERE key = ?", (schema.META_SCHEMA_VERSION,)).fetchall()
     try:
@@ -776,19 +1271,23 @@ class ReaderPool:
         self._lock = threading.Lock()
         self._closed = False
         # Two protection classes, fixed by code and not a vocabulary: True is the head reader (authorizer
-        # ``_head_only``), False the plain one (no authorizer). A reader keeps its class for life.
+        # ``_head_only``), False the plain one (the store guard's authorizer once its governed views exist). A reader keeps its class for life.
         self._idle: dict[bool, list[_Idle]] = {True: [], False: []}
 
     @contextmanager
-    def lend(self, *, head: bool, current: bool) -> Iterator[sqlite3.Connection]:
-        """Lend a head or plain reader; ``current`` also refuses a store that awaits its writer's migration."""
+    def lend(self, *, head: bool, oldest: int = 0) -> Iterator[sqlite3.Connection]:
+        """Lend a head or plain reader that refuses a store whose recorded schema is below ``oldest``."""
+        if (checkpoint := request_budget.store_read_checkpoint()) is not None:
+            with _budgeted_reader(self.path, head=head, oldest=oldest, checkpoint=checkpoint) as conn:
+                yield conn
+            return
         conn, version, identity = self._take(head)
         healthy = False
         try:
             if version > schema.SCHEMA_VERSION:
                 raise CollectionStoreError(
                     "COLLECTION_STORE_SCHEMA_NEWER", str(schema.SchemaVersionError(version, schema.SCHEMA_VERSION)))
-            if current and version < schema.SCHEMA_VERSION:
+            if version < oldest:
                 raise CollectionStoreError(
                     "COLLECTION_STORE_SCHEMA_PENDING", "the collection store has not been migrated by its writer yet")
             yield conn
@@ -829,7 +1328,10 @@ class ReaderPool:
             before = _file_identity(self.path)
         except OSError:
             before = None
-        conn, version = (_open_head if head else _open_read_only)(self.path, BUSY_TIMEOUT_MS)
+        conn, version = (
+            _open_head(self.path, BUSY_TIMEOUT_MS) if head
+            else _open_read_only(self.path, BUSY_TIMEOUT_MS, governed=True)
+        )
         try:
             after = _file_identity(self.path)
         except OSError:
@@ -862,29 +1364,42 @@ def _quiet(conn: sqlite3.Connection) -> bool:
 
 def head_reader(path: Path, pool: ReaderPool | None = None):
     """A head reader for one ``with`` block: lent by ``pool`` when given, else freshly opened and closed."""
-    return closing(open_head_reader(path)) if pool is None else pool.lend(head=True, current=False)
+    if pool is None and (checkpoint := request_budget.store_read_checkpoint()) is not None:
+        return _budgeted_reader(path, head=True, oldest=0, checkpoint=checkpoint)
+    return closing(open_head_reader(path)) if pool is None else pool.lend(head=True)
 
 
 def ownership_reader(path: Path, pool: ReaderPool | None = None):
     """A plain reader at any supported schema (ownership declarations ride the unchanged metadata wire)."""
-    return closing(_open_read_only(path, BUSY_TIMEOUT_MS)[0]) if pool is None else pool.lend(head=False, current=False)
+    if pool is None and (checkpoint := request_budget.store_read_checkpoint()) is not None:
+        return _budgeted_reader(path, head=False, oldest=0, checkpoint=checkpoint)
+    return closing(_open_read_only(path, BUSY_TIMEOUT_MS)[0]) if pool is None else pool.lend(head=False)
 
 
-def store_reader(path: Path, pool: ReaderPool | None = None):
-    """A plain reader at the current schema, as ``open_reader`` opens it."""
-    return closing(open_reader(path)) if pool is None else pool.lend(head=False, current=True)
+def store_reader(path: Path, pool: ReaderPool | None = None, *, oldest: int | None = None):
+    """A plain reader at schema ``oldest`` or later, by default the current schema, as ``open_reader`` opens it."""
+    oldest = schema.SCHEMA_VERSION if oldest is None else oldest
+    if pool is None:
+        if (checkpoint := request_budget.store_read_checkpoint()) is not None:
+            return _budgeted_reader(path, head=False, oldest=oldest, checkpoint=checkpoint)
+        return closing(open_reader(path, oldest=oldest))
+    return pool.lend(head=False, oldest=oldest)
 
 
 def open_query_reader(path: Path, *, busy_timeout_ms: int = 200) -> sqlite3.Connection:
     """A dedicated read-only main database with private, disk-backed TEMP."""
     # This is a new connection, never a pooled reader whose protection changes.
-    conn = open_reader(path, busy_timeout_ms=busy_timeout_ms)
+    conn = open_reader(path, busy_timeout_ms=busy_timeout_ms, governed=False)
     try:
         conn.execute("PRAGMA query_only=OFF")
         conn.execute("PRAGMA cache_size=-8192")
         conn.execute("PRAGMA mmap_size=0")
         conn.execute("PRAGMA temp_store=FILE")
         conn.execute("PRAGMA temp.cache_size=-1024")
+        # Changing `temp_store` deletes every TEMP object, so the governed views come after it.
+        from ..vault_store import governed_views
+
+        governed_views.install(conn)
     except BaseException:
         conn.close()
         raise

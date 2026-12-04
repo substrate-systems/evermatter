@@ -109,7 +109,7 @@ def page_key(rel_path: str, frontmatter: Mapping[Any, Any]) -> str:
     """
     from . import memory_refs
 
-    return memory_refs.normalize_id(frontmatter.get("exomem_id")) or rel_path
+    return memory_refs.read_identity(frontmatter).id or rel_path
 
 
 @dataclass(slots=True)

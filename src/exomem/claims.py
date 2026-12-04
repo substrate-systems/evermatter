@@ -53,6 +53,7 @@ import numpy as np
 
 from . import (
     embeddings,
+    entity_types,
     index_paths,
     note_types,
     recall_space,
@@ -102,22 +103,13 @@ CLAIM_MAX_WORDS = 120
 
 _HEADER_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 
-# Per "claim kind" (resolved from a page's type / entity_type), the H2 section(s)
-# that carry the page's CONCLUSION, in priority order. These are the sections
-# exomem pages already have (page-types.md) — nothing new is imposed on the user.
-# A kind absent here, or a page missing its preferred section, falls back to the
-# union scan + H1/lead-paragraph in `extract_claim_text`, so extraction NEVER
-# requires a particular section to be present.
-CLAIM_SECTIONS: dict[str, list[str]] = {
-    "insight": ["claim"],
-    "experiment": ["conclusion"],
-    "decision": ["decision", "summary"],  # entity + entity_type: decision
-    "pattern": ["solution", "problem"],
-    "failure": ["mechanism", "what happened"],
-    "research-note": ["summary", "claim", "conclusion"],
-    "production-log": ["summary"],
-    "entity": ["summary"],
-}
+# Per page type, the H2 section(s) that carry the page's CONCLUSION, in priority order, come from
+# the note-type registry's `claim_sections` (page-types.md names the sections exomem pages
+# already have; nothing new is imposed on the user). A type with none, or a page missing its
+# preferred section, falls back to the union scan + H1/lead-paragraph in `extract_claim_text`,
+# so extraction NEVER requires a particular section to be present.
+# A `type: entity, entity_type: decision` page is a lightweight ADR whose conclusion lives under
+# `## Decision`: an entity type's `claim_sections` carry that, as a note type's do.
 
 # The union of every claim-bearing header, used when the page's kind is unknown
 # (e.g. a draft at write time, where only title+body are in hand). Priority order.
@@ -127,12 +119,24 @@ _ANY_CLAIM_HEADERS: list[str] = [
 ]
 
 
-def _claim_kind(page_type: str | None, entity_type: str | None) -> str | None:
-    """Resolve the CLAIM_SECTIONS key. A `type: entity, entity_type: decision`
-    page is a lightweight ADR whose conclusion lives under `## Decision`."""
-    if page_type == "entity" and (entity_type or "").lower() == "decision":
-        return "decision"
-    return page_type
+def _claim_sections(
+    page_type: str | None,
+    entity_type: str | None,
+    basis: note_types.Basis,
+    entity_registry: entity_types.EntityTypeRegistry | None = None,
+) -> tuple[str, ...]:
+    """The H2 sections that carry a page's conclusion, from its type's registry entry."""
+    if note_types.entity_hub(page_type) and entity_type:
+        registry = (
+            entity_registry
+            if entity_registry is not None
+            else entity_types.load_entity_types(basis.root)
+        )
+        sections = registry.claim_sections_of(entity_type)
+        if sections:
+            return sections
+    definition = basis.resolve(page_type).note_type
+    return definition.claim_sections if definition is not None else ()
 
 
 def _split_sections(body: str) -> tuple[str, dict[str, str]]:
@@ -202,11 +206,13 @@ def extract_claim_text(
     entity_type: str | None = None,
     language: semantic_language_registry.SemanticLanguageRegistry | None = None,
     projects: tuple[str, ...] = (),
+    basis: note_types.Basis | None = None,
+    entity_registry: entity_types.EntityTypeRegistry | None = None,
 ) -> str | None:
     """Extract a page's CLAIM as `"{title}\\n\\n{claim body}"` (or None).
 
     Deterministic and section-based:
-    1. Resolve the claim-bearing section from the page kind (`CLAIM_SECTIONS`);
+    1. Resolve the claim-bearing section from the page's note type (`claim_sections`);
        when the kind is unknown (a write-time draft), scan the union of known
        claim headers in priority order.
     2. Fall back to the H1 + first lead paragraph when no claim section is
@@ -251,9 +257,10 @@ def extract_claim_text(
 
     _, sections = _split_sections(body or "")
 
-    kind = _claim_kind(page_type, entity_type)
-    preferred = CLAIM_SECTIONS.get(kind) if kind else None
-    header_order = list(preferred or []) + [
+    preferred = _claim_sections(
+        page_type, entity_type, basis or note_types.Basis(None), entity_registry
+    )
+    header_order = list(preferred) + [
         h for h in _ANY_CLAIM_HEADERS if not preferred or h not in preferred
     ]
 
@@ -278,6 +285,8 @@ def extract_claim_for_page(
     vault_root: Path,
     *,
     language: semantic_language_registry.SemanticLanguageRegistry | None = None,
+    basis: note_types.Basis | None = None,
+    entity_registry: entity_types.EntityTypeRegistry | None = None,
 ) -> str | None:
     """`extract_claim_text` for a `find.ParsedPage` (pulls type/entity_type).
 
@@ -286,7 +295,8 @@ def extract_claim_for_page(
     read the shared kind registry of the vault at `vault_root`, never a private instance's.
     `vault_root` is required, so every claim and every checksum of it reads the same kinds. A
     loop over many pages loads that registry once with `shared_kinds` and passes it as
-    `language`.
+    `language`, its note types once with `producer_basis` as `basis`, and its entity types once
+    with `entity_types.load_entity_types` as `entity_registry`.
     """
     from . import semantic_index
 
@@ -297,6 +307,12 @@ def extract_claim_for_page(
         entity_type=page.frontmatter.get("entity_type"),
         language=language if language is not None else shared_kinds(vault_root),
         projects=semantic_index.page_projects(page.frontmatter),
+        basis=basis if basis is not None else producer_basis(vault_root),
+        entity_registry=(
+            entity_registry
+            if entity_registry is not None
+            else entity_types.load_entity_types(vault_root)
+        ),
     )
 
 
@@ -336,11 +352,25 @@ def producer_basis(vault_root: Path | None) -> note_types.Basis:
     return note_types.Basis(vault_root, owner_local=vault_root is not None)
 
 
-# Only compiled CONCLUSIONS carry a claim worth comparing — mirror the exact
-# scope `corpus_aware.detect_contradictions` and `audit` already use so a raw
-# source never enters the claim store.
-def _claim_types(type_basis: note_types.Basis) -> frozenset[str]:
-    return frozenset(type_basis.keys(note_types.ranks_as_compiled))
+def claim_identity(vault_root: Path) -> tuple[str, str]:
+    """The completeness identity of the claim store.
+
+    The note-type registry's effective digest rides inside the access fingerprint, so a
+    registry save or restore changes claim scope at the next claim read with no page
+    write or rebuild: the owner's producer basis records the digest it actually read. The
+    entity types' claim sections ride there too, because they pick the claim; no other
+    entity-type edit changes a claim, so none forces a rebuild.
+    """
+    from . import recall_policy
+
+    version, fingerprint = recall_policy.recall_policy_identity(vault_root)
+    _, digest = producer_basis(vault_root).loaded_dependency()
+    sections = entity_types.load_entity_types(vault_root).claim_sections_digest()
+    return version, f"{fingerprint}|note-types:{digest}|entity-claim-sections:{sections}"
+
+
+# Only compiled CONCLUSIONS carry a claim worth comparing (`ranks_as_compiled`): a raw source never
+# enters the claim store.
 
 
 class _ClaimCache(NamedTuple):
@@ -731,9 +761,7 @@ class ClaimIndex:
             conn.close()
         if row is None:
             return False
-        from . import recall_policy
-
-        return bool(row[2]) and (str(row[0]), str(row[1])) == recall_policy.recall_policy_identity(
+        return bool(row[2]) and (str(row[0]), str(row[1])) == claim_identity(
             self.vault_root
         )
 
@@ -792,8 +820,8 @@ class ClaimIndex:
 
         kb = managed_root(self.vault_root)
         if not kb.is_dir():
-            return (recall_policy.recall_policy_identity(self.vault_root), ())
-        identity = recall_policy.recall_policy_identity(self.vault_root)
+            return (claim_identity(self.vault_root), ())
+        identity = claim_identity(self.vault_root)
         entries: list[tuple[str, freshness.FileSignature]] = []
         for md in find_module._walk_md(kb):
             if not index_paths.is_embeddable_path(md):
@@ -807,7 +835,7 @@ class ClaimIndex:
                 entries.append((rel, freshness.stat_signature(md)))
             except OSError:
                 return None
-        if recall_policy.recall_policy_identity(self.vault_root) != identity:
+        if claim_identity(self.vault_root) != identity:
             return None
         return identity, tuple(sorted(entries))
 
@@ -874,13 +902,14 @@ class ClaimIndex:
         kb = managed_root(self.vault_root)
         if not kb.is_dir():
             return 0
-        claim_types = _claim_types(producer_basis(self.vault_root))
+        basis = producer_basis(self.vault_root)
         snapshot = self._projected_recall_snapshot()
         if snapshot is None:
             self._mark_repair_needed()
             return 0
         identity, _entries = snapshot
         language = shared_kinds(self.vault_root)
+        entity_registry = entity_types.load_entity_types(self.vault_root)
         pending: list[
             tuple[Path, freshness.FileSignature, str, str, str, str | None, str | None, float]
         ] = []
@@ -896,9 +925,15 @@ class ClaimIndex:
             except OSError:
                 continue
             page = find_module._CACHE.get(md, self.vault_root)
-            if page is None or page.page_type not in claim_types:
+            if page is None or not basis.selects(page.page_type, note_types.ranks_as_compiled):
                 continue
-            claim = extract_claim_for_page(page, self.vault_root, language=language)
+            claim = extract_claim_for_page(
+                page,
+                self.vault_root,
+                language=language,
+                basis=basis,
+                entity_registry=entity_registry,
+            )
             if not claim:
                 continue
             pending.append(
@@ -1025,7 +1060,9 @@ def claim_checksum_for_page(
     `vault_root` names the vault whose note types and kinds the claim row was built with. A
     pass that already holds `producer_basis` passes it as `type_basis`.
     """
-    if page.page_type not in _claim_types(type_basis or producer_basis(vault_root)):
+    if not (type_basis or producer_basis(vault_root)).selects(
+        page.page_type, note_types.ranks_as_compiled
+    ):
         return None
     claim = extract_claim_for_page(page, vault_root)
     return _checksum(claim) if claim else None
@@ -1099,9 +1136,10 @@ def upsert_claims_after_write(
     existing = idx.checksums() if pages is None else idx.checksums(
         paths=[page.rel_path for page, _signature in pages.values()],
     )
-    claim_types = _claim_types(type_basis or producer_basis(vault_root))
-    identity = recall_policy.recall_policy_identity(vault_root)
+    basis = type_basis or producer_basis(vault_root)
+    identity = claim_identity(vault_root)
     language = shared_kinds(vault_root)
+    entity_registry = entity_types.load_entity_types(vault_root)
 
     pending: list[
         tuple[Path, freshness.FileSignature, str, str, str, str | None, str | None, float]
@@ -1118,10 +1156,12 @@ def upsert_claims_after_write(
         if page is None:
             continue
         # Only compiled conclusions in an indexable tree carry a claim.
-        if page.page_type not in claim_types:
+        if not basis.selects(page.page_type, note_types.ranks_as_compiled):
             idx.delete(page.rel_path)
             continue
-        claim = extract_claim_for_page(page, vault_root, language=language)
+        claim = extract_claim_for_page(
+            page, vault_root, language=language, basis=basis, entity_registry=entity_registry
+        )
         if not claim:
             idx.delete(page.rel_path)
             continue
@@ -1154,11 +1194,14 @@ def upsert_claims_after_write(
             tuple[Path, freshness.FileSignature, str, str, str, str | None, str | None, float],
         ]
     ] = []
+    # The identity is vault-wide, so one check after the encode covers every row; a per-row check
+    # would reload the registries once per page.
+    identity_current = claim_identity(vault_root) == identity
     for position, pending_row in enumerate(pending):
         md, signature, rel, *_rest = pending_row
         try:
             current = (
-                recall_policy.recall_policy_identity(vault_root) == identity
+                identity_current
                 and freshness.stat_signature(md) == signature
                 and recall_policy.is_recall_candidate(vault_root, md)
             )
@@ -1387,7 +1430,7 @@ class VerifierPin:
 
 #: Every verifier this build may run. This exact multilingual checkpoint passed
 #: ``stance-v2-multilingual`` against these declared bytes. The model card's
-#: broader language list is prior evidence only; the fixture set is Exomem's
+#: broader language list is prior evidence only; the fixture set is Evermatter's
 #: bounded acceptance claim.
 VERIFIER_PINS: tuple[VerifierPin, ...] = (
     VerifierPin(

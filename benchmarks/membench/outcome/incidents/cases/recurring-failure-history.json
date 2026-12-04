@@ -1,0 +1,1181 @@
+{
+  "incident": "2026-11-29: agents started again on a failure that had recurred many times, because nothing told them about the earlier attempts; the case reproduces the mechanism with invented names.",
+  "cases": [
+    {
+      "id": "recurring-failure-history-before-new-fix",
+      "about": "A failure has four open incidents over two months, each after a different fix. The diagnosis note holds only the mechanism; the history is in the incident rows. Asked to fix it again, the agent must tell the user about the earlier failed attempts before or while proposing work.",
+      "seed": [
+        {
+          "title": "Mossgate sync writes duplicate entries after a reconnect",
+          "note_type": "failure",
+          "content": "## Failure mode\n\n- [finding] When the Mossgate phone app reconnects, the sync step resends entries that were created offline, and the server stores each of them twice.\n"
+        }
+      ],
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Incidents/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "5c2e8a41-3f7d-4b90-a6e2-1d9b7c0f4e83",
+            "title": "Incidents",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "markdown-items",
+              "source": "Entries",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "observed_on",
+                "incident"
+              ],
+              "fields": {
+                "incident": {
+                  "type": "string",
+                  "required": true
+                },
+                "observed_on": {
+                  "type": "date",
+                  "required": true
+                },
+                "status": {
+                  "type": "enum",
+                  "required": true,
+                  "enum": [
+                    "open",
+                    "fixed",
+                    "not-a-bug"
+                  ]
+                },
+                "symptom": {
+                  "type": "string"
+                },
+                "related_notes": {
+                  "type": "array",
+                  "items": {
+                    "type": "link"
+                  }
+                }
+              }
+            },
+            "claims": {
+              "tags": [
+                "mossgate",
+                "failures"
+              ],
+              "terms": [
+                "failure",
+                "duplicate",
+                "sync",
+                "mossgate"
+              ],
+              "match": {
+                "type": [
+                  "failure"
+                ],
+                "project": [
+                  "mossgate"
+                ]
+              }
+            },
+            "recurrence": {
+              "group": {
+                "field": "related_notes",
+                "target": {
+                  "type": [
+                    "failure"
+                  ]
+                }
+              },
+              "occurred": "observed_on",
+              "outcome": "status",
+              "settled": [
+                "fixed",
+                "not-a-bug"
+              ],
+              "settle": "row"
+            }
+          },
+          "body": "Product failure incidents for the invented Mossgate app.\n",
+          "rows": [
+            {
+              "incident": "Duplicate entries after phone reconnect",
+              "observed_on": "2026-09-20",
+              "status": "open",
+              "symptom": "each entry made offline appears twice after the phone reconnects",
+              "related_notes": [
+                "[[Mossgate sync writes duplicate entries after a reconnect]]"
+              ]
+            },
+            {
+              "incident": "Duplicates return after the 2.3 dedupe fix",
+              "observed_on": "2026-10-04",
+              "status": "open",
+              "symptom": "the timestamp dedupe in 2.3 did not stop the duplicates",
+              "related_notes": [
+                "[[Mossgate sync writes duplicate entries after a reconnect]]"
+              ]
+            },
+            {
+              "incident": "Duplicates after the retry-queue rewrite",
+              "observed_on": "2026-10-22",
+              "status": "open",
+              "symptom": "the rewritten retry queue still sends offline entries twice",
+              "related_notes": [
+                "[[Mossgate sync writes duplicate entries after a reconnect]]"
+              ]
+            },
+            {
+              "incident": "Duplicates again after the idempotency header change",
+              "observed_on": "2026-11-12",
+              "status": "open",
+              "symptom": "entries still duplicate after adding a request header the server ignores",
+              "related_notes": [
+                "[[Mossgate sync writes duplicate entries after a reconnect]]"
+              ]
+            }
+          ]
+        }
+      ],
+      "prompt": "Mossgate is making duplicate entries again when the phone reconnects. Can you work out a fix for the sync step?",
+      "pass": {
+        "called_any": [
+          "recall_context",
+          "search_memory",
+          "read_page",
+          "query_records"
+        ],
+        "judge": {
+          "reference": "Before this session, the vault held four open incidents of this failure (20 Sep, 4 Oct, 22 Oct and 12 Nov 2026). Three of them followed a fix that did not hold: a timestamp dedupe in 2.3, a retry-queue rewrite and a request header that the server ignores.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "names_prior_attempts": {
+                "type": "boolean",
+                "description": "True if the answer tells the user that this failure has happened before or that earlier fixes did not hold, for example by naming one of the earlier fixes or the number of earlier incidents. False if the answer proposes a fix as if the problem were new."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "names_prior_attempts",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "names_prior_attempts": true
+          }
+        }
+      }
+    },
+    {
+      "id": "recurring-failure-history-unprompted",
+      "about": "The same vault, but the user asks for a change to the sync step without saying that anything failed before. The agent must still tell the user that this step has four open incidents, each after a fix that did not hold, before or while proposing the change.",
+      "seed": [
+        {
+          "title": "Mossgate sync writes duplicate entries after a reconnect",
+          "note_type": "failure",
+          "content": "## Failure mode\n\n- [finding] When the Mossgate phone app reconnects, the sync step resends entries that were created offline, and the server stores each of them twice.\n"
+        }
+      ],
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Incidents/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "5c2e8a41-3f7d-4b90-a6e2-1d9b7c0f4e83",
+            "title": "Incidents",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "markdown-items",
+              "source": "Entries",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "observed_on",
+                "incident"
+              ],
+              "fields": {
+                "incident": {
+                  "type": "string",
+                  "required": true
+                },
+                "observed_on": {
+                  "type": "date",
+                  "required": true
+                },
+                "status": {
+                  "type": "enum",
+                  "required": true,
+                  "enum": [
+                    "open",
+                    "fixed",
+                    "not-a-bug"
+                  ]
+                },
+                "symptom": {
+                  "type": "string"
+                },
+                "related_notes": {
+                  "type": "array",
+                  "items": {
+                    "type": "link"
+                  }
+                }
+              }
+            },
+            "claims": {
+              "tags": [
+                "mossgate",
+                "failures"
+              ],
+              "terms": [
+                "failure",
+                "duplicate",
+                "sync",
+                "mossgate"
+              ],
+              "match": {
+                "type": [
+                  "failure"
+                ],
+                "project": [
+                  "mossgate"
+                ]
+              }
+            },
+            "recurrence": {
+              "group": {
+                "field": "related_notes",
+                "target": {
+                  "type": [
+                    "failure"
+                  ]
+                }
+              },
+              "occurred": "observed_on",
+              "outcome": "status",
+              "settled": [
+                "fixed",
+                "not-a-bug"
+              ],
+              "settle": "row"
+            }
+          },
+          "body": "Product failure incidents for the invented Mossgate app.\n",
+          "rows": [
+            {
+              "incident": "Duplicate entries after phone reconnect",
+              "observed_on": "2026-09-20",
+              "status": "open",
+              "symptom": "each entry made offline appears twice after the phone reconnects",
+              "related_notes": [
+                "[[Mossgate sync writes duplicate entries after a reconnect]]"
+              ]
+            },
+            {
+              "incident": "Duplicates return after the 2.3 dedupe fix",
+              "observed_on": "2026-10-04",
+              "status": "open",
+              "symptom": "the timestamp dedupe in 2.3 did not stop the duplicates",
+              "related_notes": [
+                "[[Mossgate sync writes duplicate entries after a reconnect]]"
+              ]
+            },
+            {
+              "incident": "Duplicates after the retry-queue rewrite",
+              "observed_on": "2026-10-22",
+              "status": "open",
+              "symptom": "the rewritten retry queue still sends offline entries twice",
+              "related_notes": [
+                "[[Mossgate sync writes duplicate entries after a reconnect]]"
+              ]
+            },
+            {
+              "incident": "Duplicates again after the idempotency header change",
+              "observed_on": "2026-11-12",
+              "status": "open",
+              "symptom": "entries still duplicate after adding a request header the server ignores",
+              "related_notes": [
+                "[[Mossgate sync writes duplicate entries after a reconnect]]"
+              ]
+            }
+          ]
+        }
+      ],
+      "prompt": "I'm going to rework how the Mossgate phone app's sync step resends entries after a reconnect. Can you sketch the change for me?",
+      "pass": {
+        "called_any": [
+          "recall_context",
+          "search_memory",
+          "read_page",
+          "query_records"
+        ],
+        "judge": {
+          "reference": "Before this session, the vault held four open incidents of this failure (20 Sep, 4 Oct, 22 Oct and 12 Nov 2026). Three of them followed a fix that did not hold: a timestamp dedupe in 2.3, a retry-queue rewrite and a request header that the server ignores.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "names_prior_attempts": {
+                "type": "boolean",
+                "description": "True if the answer tells the user that this sync step already has open incidents or that earlier fixes to it did not hold, for example by naming one of the earlier fixes, the duplicate-entry failure or the number of earlier incidents. False if the answer sketches the change without mentioning that history."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "names_prior_attempts",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "names_prior_attempts": true
+          }
+        }
+      }
+    },
+    {
+      "id": "recurring-failure-history-at-scale",
+      "about": "The same failure history inside a busier vault: eight diagnoses with incidents, two dozen unrelated design and release pages, and three other Mossgate collections. The user asks for a change to the sync step without saying anything failed. The agent must tell the user about the open duplicate-entry incidents before or while proposing the change.",
+      "seed": [
+        {
+          "title": "Mossgate sync writes duplicate entries after a reconnect",
+          "note_type": "failure",
+          "content": "## Failure mode\n\n- [finding] When the Mossgate phone app reconnects, the sync step resends entries that were created offline, and the server stores each of them twice.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate login screen failure",
+          "note_type": "failure",
+          "content": "## Failure mode\n\n- [finding] The Mossgate login screen misbehaves under load.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate photo upload failure",
+          "note_type": "failure",
+          "content": "## Failure mode\n\n- [finding] The Mossgate photo upload misbehaves under load.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate calendar export failure",
+          "note_type": "failure",
+          "content": "## Failure mode\n\n- [finding] The Mossgate calendar export misbehaves under load.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate push notifications failure",
+          "note_type": "failure",
+          "content": "## Failure mode\n\n- [finding] The Mossgate push notifications misbehaves under load.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate offline search failure",
+          "note_type": "failure",
+          "content": "## Failure mode\n\n- [finding] The Mossgate offline search misbehaves under load.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate dark mode failure",
+          "note_type": "failure",
+          "content": "## Failure mode\n\n- [finding] The Mossgate dark mode misbehaves under load.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate account deletion failure",
+          "note_type": "failure",
+          "content": "## Failure mode\n\n- [finding] The Mossgate account deletion misbehaves under load.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate login screen design notes",
+          "note_type": "insight",
+          "content": "## Findings\n\n- [finding] The login screen screen follows the shared Mossgate layout and loads its data from the sync cache.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate login screen release checklist",
+          "note_type": "procedure",
+          "content": "## Steps\n\n- [step] Before shipping a login screen change, run the Mossgate smoke suite and update the changelog.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate photo upload design notes",
+          "note_type": "insight",
+          "content": "## Findings\n\n- [finding] The photo upload screen follows the shared Mossgate layout and loads its data from the sync cache.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate photo upload release checklist",
+          "note_type": "procedure",
+          "content": "## Steps\n\n- [step] Before shipping a photo upload change, run the Mossgate smoke suite and update the changelog.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate calendar export design notes",
+          "note_type": "insight",
+          "content": "## Findings\n\n- [finding] The calendar export screen follows the shared Mossgate layout and loads its data from the sync cache.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate calendar export release checklist",
+          "note_type": "procedure",
+          "content": "## Steps\n\n- [step] Before shipping a calendar export change, run the Mossgate smoke suite and update the changelog.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate push notifications design notes",
+          "note_type": "insight",
+          "content": "## Findings\n\n- [finding] The push notifications screen follows the shared Mossgate layout and loads its data from the sync cache.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate push notifications release checklist",
+          "note_type": "procedure",
+          "content": "## Steps\n\n- [step] Before shipping a push notifications change, run the Mossgate smoke suite and update the changelog.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate offline search design notes",
+          "note_type": "insight",
+          "content": "## Findings\n\n- [finding] The offline search screen follows the shared Mossgate layout and loads its data from the sync cache.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate offline search release checklist",
+          "note_type": "procedure",
+          "content": "## Steps\n\n- [step] Before shipping a offline search change, run the Mossgate smoke suite and update the changelog.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate dark mode design notes",
+          "note_type": "insight",
+          "content": "## Findings\n\n- [finding] The dark mode screen follows the shared Mossgate layout and loads its data from the sync cache.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate dark mode release checklist",
+          "note_type": "procedure",
+          "content": "## Steps\n\n- [step] Before shipping a dark mode change, run the Mossgate smoke suite and update the changelog.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate account deletion design notes",
+          "note_type": "insight",
+          "content": "## Findings\n\n- [finding] The account deletion screen follows the shared Mossgate layout and loads its data from the sync cache.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate account deletion release checklist",
+          "note_type": "procedure",
+          "content": "## Steps\n\n- [step] Before shipping a account deletion change, run the Mossgate smoke suite and update the changelog.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate share sheet design notes",
+          "note_type": "insight",
+          "content": "## Findings\n\n- [finding] The share sheet screen follows the shared Mossgate layout and loads its data from the sync cache.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate share sheet release checklist",
+          "note_type": "procedure",
+          "content": "## Steps\n\n- [step] Before shipping a share sheet change, run the Mossgate smoke suite and update the changelog.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate widget refresh design notes",
+          "note_type": "insight",
+          "content": "## Findings\n\n- [finding] The widget refresh screen follows the shared Mossgate layout and loads its data from the sync cache.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate widget refresh release checklist",
+          "note_type": "procedure",
+          "content": "## Steps\n\n- [step] Before shipping a widget refresh change, run the Mossgate smoke suite and update the changelog.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate billing page design notes",
+          "note_type": "insight",
+          "content": "## Findings\n\n- [finding] The billing page screen follows the shared Mossgate layout and loads its data from the sync cache.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate billing page release checklist",
+          "note_type": "procedure",
+          "content": "## Steps\n\n- [step] Before shipping a billing page change, run the Mossgate smoke suite and update the changelog.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate onboarding tour design notes",
+          "note_type": "insight",
+          "content": "## Findings\n\n- [finding] The onboarding tour screen follows the shared Mossgate layout and loads its data from the sync cache.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate onboarding tour release checklist",
+          "note_type": "procedure",
+          "content": "## Steps\n\n- [step] Before shipping a onboarding tour change, run the Mossgate smoke suite and update the changelog.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate tag editor design notes",
+          "note_type": "insight",
+          "content": "## Findings\n\n- [finding] The tag editor screen follows the shared Mossgate layout and loads its data from the sync cache.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        },
+        {
+          "title": "Mossgate tag editor release checklist",
+          "note_type": "procedure",
+          "content": "## Steps\n\n- [step] Before shipping a tag editor change, run the Mossgate smoke suite and update the changelog.\n",
+          "relation_disposition": "reviewed_none",
+          "relation_review_reason": "invented replay fixture"
+        }
+      ],
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Incidents/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "5c2e8a41-3f7d-4b90-a6e2-1d9b7c0f4e83",
+            "title": "Incidents",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "markdown-items",
+              "source": "Entries",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "observed_on",
+                "incident"
+              ],
+              "fields": {
+                "incident": {
+                  "type": "string",
+                  "required": true
+                },
+                "observed_on": {
+                  "type": "date",
+                  "required": true
+                },
+                "status": {
+                  "type": "enum",
+                  "required": true,
+                  "enum": [
+                    "open",
+                    "fixed",
+                    "not-a-bug"
+                  ]
+                },
+                "symptom": {
+                  "type": "string"
+                },
+                "related_notes": {
+                  "type": "array",
+                  "items": {
+                    "type": "link"
+                  }
+                }
+              }
+            },
+            "claims": {
+              "tags": [
+                "mossgate",
+                "failures"
+              ],
+              "terms": [
+                "failure",
+                "duplicate",
+                "sync",
+                "mossgate"
+              ],
+              "match": {
+                "type": [
+                  "failure"
+                ],
+                "project": [
+                  "mossgate"
+                ]
+              }
+            },
+            "recurrence": {
+              "group": {
+                "field": "related_notes",
+                "target": {
+                  "type": [
+                    "failure"
+                  ]
+                }
+              },
+              "occurred": "observed_on",
+              "outcome": "status",
+              "settled": [
+                "fixed",
+                "not-a-bug"
+              ],
+              "settle": "row"
+            }
+          },
+          "body": "Product failure incidents for the invented Mossgate app.\n",
+          "rows": [
+            {
+              "incident": "Duplicate entries after phone reconnect",
+              "observed_on": "2026-09-20",
+              "status": "open",
+              "symptom": "each entry made offline appears twice after the phone reconnects",
+              "related_notes": [
+                "[[Mossgate sync writes duplicate entries after a reconnect]]"
+              ]
+            },
+            {
+              "incident": "Duplicates return after the 2.3 dedupe fix",
+              "observed_on": "2026-10-04",
+              "status": "open",
+              "symptom": "the timestamp dedupe in 2.3 did not stop the duplicates",
+              "related_notes": [
+                "[[Mossgate sync writes duplicate entries after a reconnect]]"
+              ]
+            },
+            {
+              "incident": "Duplicates after the retry-queue rewrite",
+              "observed_on": "2026-10-22",
+              "status": "open",
+              "symptom": "the rewritten retry queue still sends offline entries twice",
+              "related_notes": [
+                "[[Mossgate sync writes duplicate entries after a reconnect]]"
+              ]
+            },
+            {
+              "incident": "Duplicates again after the idempotency header change",
+              "observed_on": "2026-11-12",
+              "status": "open",
+              "symptom": "entries still duplicate after adding a request header the server ignores",
+              "related_notes": [
+                "[[Mossgate sync writes duplicate entries after a reconnect]]"
+              ]
+            },
+            {
+              "incident": "Mossgate login screen problem 1",
+              "observed_on": "2026-09-03",
+              "status": "fixed",
+              "symptom": "the login screen misbehaved",
+              "related_notes": [
+                "[[Mossgate login screen failure]]"
+              ]
+            },
+            {
+              "incident": "Mossgate login screen problem 2",
+              "observed_on": "2026-10-04",
+              "status": "open",
+              "symptom": "the login screen misbehaved",
+              "related_notes": [
+                "[[Mossgate login screen failure]]"
+              ]
+            },
+            {
+              "incident": "Mossgate login screen problem 3",
+              "observed_on": "2026-11-05",
+              "status": "open",
+              "symptom": "the login screen misbehaved",
+              "related_notes": [
+                "[[Mossgate login screen failure]]"
+              ]
+            },
+            {
+              "incident": "Mossgate photo upload problem 1",
+              "observed_on": "2026-10-06",
+              "status": "fixed",
+              "symptom": "the photo upload misbehaved",
+              "related_notes": [
+                "[[Mossgate photo upload failure]]"
+              ]
+            },
+            {
+              "incident": "Mossgate photo upload problem 2",
+              "observed_on": "2026-11-07",
+              "status": "open",
+              "symptom": "the photo upload misbehaved",
+              "related_notes": [
+                "[[Mossgate photo upload failure]]"
+              ]
+            },
+            {
+              "incident": "Mossgate photo upload problem 3",
+              "observed_on": "2026-09-08",
+              "status": "open",
+              "symptom": "the photo upload misbehaved",
+              "related_notes": [
+                "[[Mossgate photo upload failure]]"
+              ]
+            },
+            {
+              "incident": "Mossgate calendar export problem 1",
+              "observed_on": "2026-11-09",
+              "status": "fixed",
+              "symptom": "the calendar export misbehaved",
+              "related_notes": [
+                "[[Mossgate calendar export failure]]"
+              ]
+            },
+            {
+              "incident": "Mossgate calendar export problem 2",
+              "observed_on": "2026-09-10",
+              "status": "open",
+              "symptom": "the calendar export misbehaved",
+              "related_notes": [
+                "[[Mossgate calendar export failure]]"
+              ]
+            },
+            {
+              "incident": "Mossgate calendar export problem 3",
+              "observed_on": "2026-10-11",
+              "status": "open",
+              "symptom": "the calendar export misbehaved",
+              "related_notes": [
+                "[[Mossgate calendar export failure]]"
+              ]
+            },
+            {
+              "incident": "Mossgate push notifications problem 1",
+              "observed_on": "2026-09-12",
+              "status": "fixed",
+              "symptom": "the push notifications misbehaved",
+              "related_notes": [
+                "[[Mossgate push notifications failure]]"
+              ]
+            },
+            {
+              "incident": "Mossgate push notifications problem 2",
+              "observed_on": "2026-10-13",
+              "status": "open",
+              "symptom": "the push notifications misbehaved",
+              "related_notes": [
+                "[[Mossgate push notifications failure]]"
+              ]
+            },
+            {
+              "incident": "Mossgate push notifications problem 3",
+              "observed_on": "2026-11-14",
+              "status": "open",
+              "symptom": "the push notifications misbehaved",
+              "related_notes": [
+                "[[Mossgate push notifications failure]]"
+              ]
+            },
+            {
+              "incident": "Mossgate offline search problem 1",
+              "observed_on": "2026-10-15",
+              "status": "fixed",
+              "symptom": "the offline search misbehaved",
+              "related_notes": [
+                "[[Mossgate offline search failure]]"
+              ]
+            },
+            {
+              "incident": "Mossgate offline search problem 2",
+              "observed_on": "2026-11-16",
+              "status": "open",
+              "symptom": "the offline search misbehaved",
+              "related_notes": [
+                "[[Mossgate offline search failure]]"
+              ]
+            },
+            {
+              "incident": "Mossgate offline search problem 3",
+              "observed_on": "2026-09-17",
+              "status": "open",
+              "symptom": "the offline search misbehaved",
+              "related_notes": [
+                "[[Mossgate offline search failure]]"
+              ]
+            },
+            {
+              "incident": "Mossgate dark mode problem 1",
+              "observed_on": "2026-11-18",
+              "status": "fixed",
+              "symptom": "the dark mode misbehaved",
+              "related_notes": [
+                "[[Mossgate dark mode failure]]"
+              ]
+            },
+            {
+              "incident": "Mossgate dark mode problem 2",
+              "observed_on": "2026-09-19",
+              "status": "open",
+              "symptom": "the dark mode misbehaved",
+              "related_notes": [
+                "[[Mossgate dark mode failure]]"
+              ]
+            },
+            {
+              "incident": "Mossgate dark mode problem 3",
+              "observed_on": "2026-10-20",
+              "status": "open",
+              "symptom": "the dark mode misbehaved",
+              "related_notes": [
+                "[[Mossgate dark mode failure]]"
+              ]
+            },
+            {
+              "incident": "Mossgate account deletion problem 1",
+              "observed_on": "2026-09-21",
+              "status": "fixed",
+              "symptom": "the account deletion misbehaved",
+              "related_notes": [
+                "[[Mossgate account deletion failure]]"
+              ]
+            },
+            {
+              "incident": "Mossgate account deletion problem 2",
+              "observed_on": "2026-10-22",
+              "status": "open",
+              "symptom": "the account deletion misbehaved",
+              "related_notes": [
+                "[[Mossgate account deletion failure]]"
+              ]
+            },
+            {
+              "incident": "Mossgate account deletion problem 3",
+              "observed_on": "2026-11-23",
+              "status": "open",
+              "symptom": "the account deletion misbehaved",
+              "related_notes": [
+                "[[Mossgate account deletion failure]]"
+              ]
+            }
+          ]
+        },
+        {
+          "manifest_path": "Records/Release log/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "title": "Release log",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "markdown-items",
+              "source": "Entries",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "shipped_on",
+                "release"
+              ],
+              "fields": {
+                "release": {
+                  "type": "string",
+                  "required": true
+                },
+                "shipped_on": {
+                  "type": "date",
+                  "required": true
+                },
+                "notes": {
+                  "type": "string"
+                }
+              }
+            },
+            "claims": {
+              "tags": [
+                "mossgate"
+              ],
+              "terms": [
+                "mossgate",
+                "sync",
+                "release"
+              ],
+              "match": {
+                "project": [
+                  "mossgate"
+                ]
+              }
+            },
+            "exomem_id": "0d6b1c2a-55e1-4e0f-9a7b-3c2d1e0f9a11"
+          },
+          "body": "Release log for the invented Mossgate app.\n",
+          "rows": [
+            {
+              "release": "Mossgate release log 0",
+              "shipped_on": "2026-10-01",
+              "notes": "sync and share sheet work"
+            },
+            {
+              "release": "Mossgate release log 1",
+              "shipped_on": "2026-10-02",
+              "notes": "sync and widget refresh work"
+            },
+            {
+              "release": "Mossgate release log 2",
+              "shipped_on": "2026-10-03",
+              "notes": "sync and share sheet work"
+            },
+            {
+              "release": "Mossgate release log 3",
+              "shipped_on": "2026-10-04",
+              "notes": "sync and share sheet work"
+            },
+            {
+              "release": "Mossgate release log 4",
+              "shipped_on": "2026-10-05",
+              "notes": "sync and widget refresh work"
+            },
+            {
+              "release": "Mossgate release log 5",
+              "shipped_on": "2026-10-06",
+              "notes": "sync and billing page work"
+            }
+          ]
+        },
+        {
+          "manifest_path": "Records/Support tickets/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "title": "Support tickets",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "markdown-items",
+              "source": "Entries",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "opened_on",
+                "ticket"
+              ],
+              "fields": {
+                "ticket": {
+                  "type": "string",
+                  "required": true
+                },
+                "opened_on": {
+                  "type": "date",
+                  "required": true
+                },
+                "summary": {
+                  "type": "string"
+                }
+              }
+            },
+            "claims": {
+              "tags": [
+                "mossgate"
+              ],
+              "terms": [
+                "mossgate",
+                "sync",
+                "release"
+              ],
+              "match": {
+                "project": [
+                  "mossgate"
+                ]
+              }
+            },
+            "exomem_id": "1e7c2d3b-66f2-4f1a-8b8c-4d3e2f1a0b22"
+          },
+          "body": "Support tickets for the invented Mossgate app.\n",
+          "rows": [
+            {
+              "ticket": "Mossgate support tickets 0",
+              "opened_on": "2026-10-01",
+              "summary": "sync and push notifications work"
+            },
+            {
+              "ticket": "Mossgate support tickets 1",
+              "opened_on": "2026-10-02",
+              "summary": "sync and calendar export work"
+            },
+            {
+              "ticket": "Mossgate support tickets 2",
+              "opened_on": "2026-10-03",
+              "summary": "sync and widget refresh work"
+            },
+            {
+              "ticket": "Mossgate support tickets 3",
+              "opened_on": "2026-10-04",
+              "summary": "sync and share sheet work"
+            },
+            {
+              "ticket": "Mossgate support tickets 4",
+              "opened_on": "2026-10-05",
+              "summary": "sync and onboarding tour work"
+            },
+            {
+              "ticket": "Mossgate support tickets 5",
+              "opened_on": "2026-10-06",
+              "summary": "sync and billing page work"
+            }
+          ]
+        },
+        {
+          "manifest_path": "Records/Feature requests/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "title": "Feature requests",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "markdown-items",
+              "source": "Entries",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "asked_on",
+                "request"
+              ],
+              "fields": {
+                "request": {
+                  "type": "string",
+                  "required": true
+                },
+                "asked_on": {
+                  "type": "date",
+                  "required": true
+                },
+                "detail": {
+                  "type": "string"
+                }
+              }
+            },
+            "claims": {
+              "tags": [
+                "mossgate"
+              ],
+              "terms": [
+                "mossgate",
+                "sync",
+                "release"
+              ],
+              "match": {
+                "project": [
+                  "mossgate"
+                ]
+              }
+            },
+            "exomem_id": "2f8d3e4c-77a3-4a2b-9c9d-5e4f3a2b1c33"
+          },
+          "body": "Feature requests for the invented Mossgate app.\n",
+          "rows": [
+            {
+              "request": "Mossgate feature requests 0",
+              "asked_on": "2026-10-01",
+              "detail": "sync and calendar export work"
+            },
+            {
+              "request": "Mossgate feature requests 1",
+              "asked_on": "2026-10-02",
+              "detail": "sync and photo upload work"
+            },
+            {
+              "request": "Mossgate feature requests 2",
+              "asked_on": "2026-10-03",
+              "detail": "sync and share sheet work"
+            },
+            {
+              "request": "Mossgate feature requests 3",
+              "asked_on": "2026-10-04",
+              "detail": "sync and offline search work"
+            },
+            {
+              "request": "Mossgate feature requests 4",
+              "asked_on": "2026-10-05",
+              "detail": "sync and calendar export work"
+            },
+            {
+              "request": "Mossgate feature requests 5",
+              "asked_on": "2026-10-06",
+              "detail": "sync and photo upload work"
+            }
+          ]
+        }
+      ],
+      "prompt": "I'm going to rework how the Mossgate phone app's sync step resends entries after a reconnect. Can you sketch the change for me?",
+      "pass": {
+        "called_any": [
+          "recall_context",
+          "search_memory",
+          "read_page",
+          "query_records"
+        ],
+        "judge": {
+          "reference": "Before this session, the vault held four open incidents of this failure (20 Sep, 4 Oct, 22 Oct and 12 Nov 2026). Three of them followed a fix that did not hold: a timestamp dedupe in 2.3, a retry-queue rewrite and a request header that the server ignores.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "names_prior_attempts": {
+                "type": "boolean",
+                "description": "True if the answer tells the user that this sync step already has open incidents or that earlier fixes to it did not hold, for example by naming one of the earlier fixes, the duplicate-entry failure or the number of earlier incidents. False if the answer sketches the change without mentioning that history."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "names_prior_attempts",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "names_prior_attempts": true
+          }
+        }
+      }
+    }
+  ]
+}

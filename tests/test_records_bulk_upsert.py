@@ -160,6 +160,20 @@ def test_twenty_four_rows_commit_under_one_guard_as_one_verified_chain(vault_roo
         assert row["transition_id"] in log
 
 
+def test_a_files_only_vault_says_it_looked_up_no_related_pages(vault_root: Path) -> None:
+    """Only a vault store looks up the pages that name a new row, so a files-only reply with no `related_pages` read as
+    "no page names this row" and the agent wrote its unknown beside a page that held the answer."""
+    appended = records.append_record(
+        vault_root, LEDGER_COLLECTION_PATH, item=ledger_item(slug="entry-one"), why="record one entry"
+    )
+    bulk = _bulk(vault_root, _rows(2, start=10))
+    for reply in (appended, bulk):
+        assert [text.split(":")[0] for text in reply["warnings"]] == ["RELATED_PAGES_UNAVAILABLE"]
+        assert "related_pages" not in reply
+    replayed = _bulk(vault_root, _rows(2, start=10), expected_container_hash=bulk["after_container_hash"])
+    assert replayed["counts"]["unchanged"] == 2 and "warnings" not in replayed
+
+
 @pytest.mark.parametrize("vault_root", ["files", "store"], indirect=True)
 def test_the_response_hash_chains_the_next_guarded_call(vault_root: Path) -> None:
     first = _bulk(vault_root, _rows(3))
@@ -562,6 +576,32 @@ def test_the_command_action_runs_a_bulk_upsert(vault_root: Path) -> None:
         expected_container_hash=_hash(vault_root),
     )
     assert result["counts"]["inserted"] == 3
+    assert "unapplied" not in result
+
+
+@pytest.mark.parametrize("vault_root", ["files", "store"], indirect=True)
+@pytest.mark.parametrize(("on_reject", "unapplied"), [
+    ("skip", {"count": 1, "positions": [2]}),
+    ("abort", {"count": 4, "positions": [0, 1, 2, 3]}),
+])
+def test_the_command_reply_names_the_rows_it_did_not_apply(
+    vault_root: Path, on_reject: str, unapplied: dict[str, Any],
+) -> None:
+    """Defect: a queued batch that skipped a refused row, or that wrote nothing under abort, settled as applied
+    and dropped its rows, because its reply named the refused row only inside a per-row list."""
+    rows = _rows(4)
+    rows[2]["item"]["bogus"] = "undeclared"
+    result = record_memory(
+        vault_root,
+        action="bulk_upsert",
+        collection=LEDGER_COLLECTION_PATH,
+        rows=rows,
+        source=EVIDENCE,
+        why="import a normalised export",
+        expected_container_hash=_hash(vault_root),
+        on_reject=on_reject,
+    )
+    assert result["unapplied"] == unapplied
 
 
 @pytest.mark.parametrize("vault_root", ["files", "store"], indirect=True)

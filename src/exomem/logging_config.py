@@ -5,8 +5,11 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import threading
+from copy import copy
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from queue import Full, Queue
 
 from .log_events import JsonLinesFormatter
 
@@ -22,6 +25,8 @@ _LOG_FILENAMES: dict[str, str] = {
     "cli": "exomem-cli.log",
     "media": "exomem-media.log",
 }
+_HTTP_LOG_QUEUE_SIZE = 256
+_HTTP_LOG_DRAIN_SECONDS = 0.5
 
 
 def _is_source_checkout(candidate_root: Path) -> bool:
@@ -247,24 +252,125 @@ class _ReopeningRotatingFileHandler(RotatingFileHandler):
         self.stream = self._open()
 
 
+class _QueuedRotatingFileHandler(_ReopeningRotatingFileHandler):
+    """Let the HTTP loop enqueue records while one daemon owns the rotating file."""
+
+    def __init__(self, filename: Path, *, maxBytes: int, backupCount: int) -> None:
+        super().__init__(filename, maxBytes=maxBytes, backupCount=backupCount, encoding="utf-8")
+        self._records: Queue[logging.LogRecord | None] = Queue(maxsize=_HTTP_LOG_QUEUE_SIZE)
+        self._gate = threading.Lock()
+        self._closing = False
+        self._dropped = 0
+        self._write_failed = False
+        self._writer = threading.Thread(target=self._write_pending, name="exomem-http-log-writer", daemon=True)
+        self._writer.start()
+
+    def handle(self, record: logging.LogRecord) -> bool | logging.LogRecord:
+        # Keep formatters, exception rendering and the file's logging lock out of request threads.
+        accepted = self.filter(record)
+        if not accepted:
+            return accepted
+        if isinstance(accepted, logging.LogRecord):
+            record = accepted
+        with self._gate:
+            if self._closing:
+                return False
+            try:
+                self._records.put_nowait(copy(record))
+            except Full:
+                self._dropped += 1
+        return accepted
+
+    def _write_pending(self) -> None:
+        try:
+            while True:
+                with self._gate:
+                    if self._closing and self._records.empty():
+                        return
+                record = self._records.get()
+                try:
+                    if record is None:
+                        return
+                    if self._write_record(record):
+                        self._report_drops()
+                    else:
+                        with self._gate:
+                            self._dropped += 1
+                finally:
+                    self._records.task_done()
+        finally:
+            if self.stream is not None:
+                try:
+                    self.stream.close()
+                except OSError:
+                    pass
+                finally:
+                    self.stream = None
+
+    def _write_record(self, record: logging.LogRecord) -> bool:
+        self._write_failed = False
+        try:
+            self.emit(record)
+        except Exception:  # noqa: BLE001 - a failed diagnostic counts as a dropped record
+            return False
+        return not self._write_failed
+
+    def handleError(self, record: logging.LogRecord) -> None:  # noqa: N802 - stdlib name
+        self._write_failed = True
+
+    def _report_drops(self) -> None:
+        with self._gate:
+            dropped, self._dropped = self._dropped, 0
+        if not dropped:
+            return
+        summary = logging.LogRecord(
+            __name__, logging.WARNING, __file__, 0, "Dropped %d HTTP log records", (dropped,), None,
+        )
+        summary.event = "log_write_error"
+        summary.fields = {"dropped_records": dropped}
+        if not self._write_record(summary):
+            with self._gate:
+                self._dropped += dropped
+
+    def flush(self) -> None:
+        # logging.shutdown also calls this. A caller never flushes the worker's file.
+        if threading.current_thread() is self._writer and self.stream is not None:
+            self.stream.flush()
+
+    def close(self) -> None:
+        with self._gate:
+            if self._closing:
+                return
+            self._closing = True
+            try:
+                self._records.put_nowait(None)
+            except Full:
+                pass  # The worker exits after the already queued records.
+        if threading.current_thread() is not self._writer:
+            self._writer.join(timeout=_HTTP_LOG_DRAIN_SECONDS)
+        logging.Handler.close(self)
+
+
 def configure_logging(
-    log_dir: Path, level: int = logging.INFO, *, process: str = "server"
-) -> None:
+    log_dir: Path, level: int = logging.INFO, *, process: str = "server", queued: bool = False
+) -> _QueuedRotatingFileHandler | None:
     """Configure root JSONL file logging for one process role.
 
     `process` selects the per-process-role log file
     (`server`/`cli`/`media`, default `server`) under `log_dir`.
+    HTTP callers select `queued` and close the returned handler after serving.
     """
     level = _resolve_level(level)
     filename = _LOG_FILENAMES.get(process, _LOG_FILENAMES["server"])
     max_bytes = int(_positive_float_env("EXOMEM_LOG_MAX_MB", 5.0) * 1024 * 1024)
     backup_count = _positive_int_env("EXOMEM_LOG_BACKUPS", 5)
     log_dir.mkdir(parents=True, exist_ok=True)
-    handler = _ReopeningRotatingFileHandler(
-        log_dir / filename,
-        maxBytes=max_bytes,
-        backupCount=backup_count,
-        encoding="utf-8",
+    handler = (
+        _QueuedRotatingFileHandler(log_dir / filename, maxBytes=max_bytes, backupCount=backup_count)
+        if queued
+        else _ReopeningRotatingFileHandler(
+            log_dir / filename, maxBytes=max_bytes, backupCount=backup_count, encoding="utf-8",
+        )
     )
     handler.setFormatter(JsonLinesFormatter())
     root = logging.getLogger()
@@ -273,9 +379,12 @@ def configure_logging(
     for existing in list(root.handlers):
         if isinstance(existing, RotatingFileHandler):
             root.removeHandler(existing)
+            if isinstance(existing, _QueuedRotatingFileHandler):
+                existing.close()
     root.addHandler(handler)
     if process == "server":
         _silence_uvicorn_access()
+    return handler if isinstance(handler, _QueuedRotatingFileHandler) else None
 
 
 def _silence_uvicorn_access() -> None:

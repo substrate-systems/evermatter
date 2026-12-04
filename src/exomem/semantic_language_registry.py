@@ -8,10 +8,11 @@ category aliases and custom rich headings.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from functools import lru_cache
 from pathlib import Path
 from types import MappingProxyType
@@ -32,6 +33,7 @@ _SEPARATORS_RE = re.compile(r"[\s_-]+")
 _DEFINITION_FIELDS = frozenset(
     {"description", "aliases", "status", "replaced_by", "scope"}
 )
+_CATEGORY_DEFINITION_FIELDS = _DEFINITION_FIELDS | {"traits"}
 _KIND_DEFINITION_FIELDS = _DEFINITION_FIELDS | {"heading_aliases", "traits", "labels"}
 
 
@@ -69,9 +71,16 @@ class CategoryDefinition:
     page_types: frozenset[str] = frozenset()
     status: str = "active"
     replaced_by: str | None = None
+    # Members of the closed trait set (`semantic_kinds.KIND_TRAITS`) that units of this category have.
+    traits: frozenset[str] = frozenset()
+    # Pack-only: spellings a working-set heading may use for this category, never a claim marker.
+    heading_labels: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
-        return _definition_dict(self)
+        out = _definition_dict(self)
+        if self.traits:
+            out["traits"] = sorted(self.traits)
+        return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -285,6 +294,9 @@ class SemanticLanguageRegistry:
     # The labels a vault wrote under a shipped kind's key, which carry nothing else: key to its
     # (language tag, label) pairs. A vault kind keeps its labels in its own definition.
     kind_label_entries: Mapping[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
+    # The traits a vault wrote under a core category's key, which carry nothing else. They add to the
+    # core category's traits; its definition, aliases and description stay code-owned.
+    category_trait_entries: Mapping[str, frozenset[str]] = field(default_factory=dict)
     # Each label registry's effective entries and its folded-spelling index, built on first
     # use. The registry is immutable and one instance serves a whole pass, so a unit row
     # resolves by one lookup instead of a rebuild. The kinds are one more entry under
@@ -304,6 +316,7 @@ class SemanticLanguageRegistry:
             "core_categories",
             "core_category_aliases",
             "kind_label_entries",
+            "category_trait_entries",
         ):
             object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
         for name in ("core_label_entries", "label_entries"):
@@ -347,23 +360,64 @@ class SemanticLanguageRegistry:
             if trait in definition.traits
         )
 
-    def label_definitions(self, registry: LabelRegistry) -> dict[str, LabelDefinition]:
-        """The entries of `registry` a reader may use, by key: the shipped ones, then the vault's.
+    def categories_with(self, trait: str) -> frozenset[str]:
+        """Every core category and every vault category that has `trait`, whatever its status or scope.
+
+        The keys are canonical. A unit written under an alias resolves to its category's key, so the
+        alias carries the category's traits. A core category has its own traits and those the vault
+        adds to it (`added_category_traits`); a vault category that shadows a core key adds nothing
+        else. A name outside `KIND_TRAITS` raises instead of answering with an empty set."""
+        semantic_kinds.require_trait(trait)
+        added = self.added_category_traits()
+        return frozenset(
+            key for key, definition in self.core_categories.items()
+            if trait in definition.traits or trait in added.get(key, ())
+        ) | frozenset(
+            key for key, definition in self.categories.items()
+            if trait in definition.traits and key not in _all_core_category_labels()
+        )
+
+    def added_category_traits(self) -> dict[str, frozenset[str]]:
+        """The traits the vault adds to core categories, by canonical key.
+
+        They come from an entry under a core key that carries only `traits`, and from the `traits` of
+        a core-key entry whose other fields stay inert. They apply as a vault category's traits do.
+        """
+        added = dict(self.category_trait_entries)
+        for key, definition in self.categories.items():
+            if key in self.core_categories and definition.traits:
+                added[key] = added.get(key, frozenset()) | definition.traits
+        return added
+
+    def label_definitions(
+        self, registry: LabelRegistry, *, include_deprecated: bool = False,
+    ) -> dict[str, LabelDefinition]:
+        """The entries of `registry` a list may offer, by key: the shipped ones, then the vault's.
 
         A vault entry for a shipped key carries only labels; each replaces the shipped label in
         its language. The vault's own entries are unavailable while the registry has an error
-        finding, as its kinds are; the shipped entries always resolve.
+        finding, as its kinds are; the shipped entries always resolve. A deprecated entry is not
+        offered. An explicit reference may request it.
         """
+        return {
+            key: definition
+            for key, definition in self._labels(registry)[0].items()
+            if include_deprecated or definition.status == "active"
+        }
+
+    def all_label_definitions(self, registry: LabelRegistry) -> dict[str, LabelDefinition]:
+        """Every entry of `registry` the vault's registry holds, deprecated ones included."""
         return dict(self._labels(registry)[0])
 
     def label_keys(self, registry: LabelRegistry) -> tuple[str, ...]:
-        """The keys a unit row of `registry` may hold, sorted."""
-        return tuple(self._labels(registry)[0])
+        """The keys a unit row of `registry` may be offered, sorted; a deprecated key is not."""
+        return tuple(self.label_definitions(registry))
 
     def resolve_label(self, registry: LabelRegistry, raw: str) -> str | None:
         """The key that `raw` spells in `registry`, as its key or a label in any language, or None.
 
         The comparison is NFKC-normalised and casefolded, so the matched value is always a key.
+        A deprecated entry still resolves, so a page that stores its key keeps reading.
         """
         return self._labels(registry)[1].get(semantic_labels.fold(raw))
 
@@ -453,6 +507,9 @@ class SemanticLanguageRegistry:
             "kinds": {key: self.kinds[key].as_dict() for key in sorted(self.kinds)},
             "kind_label_entries": {
                 key: dict(labels) for key, labels in sorted(self.kind_label_entries.items())
+            },
+            "category_trait_entries": {
+                key: sorted(traits) for key, traits in sorted(self.category_trait_entries.items())
             },
             "category_aliases": dict(sorted(self.category_aliases.items())),
             "kind_aliases": dict(sorted(self.kind_aliases.items())),
@@ -558,9 +615,14 @@ class SemanticLanguageRegistry:
         if labelled is not None:
             return labelled
         canonical = self.heading_aliases.get(key) or self._kind_labels()[1].get(key, key)
-        return self._resolve_custom_kind(
+        resolution = self._resolve_custom_kind(
             raw, key, canonical, project=project, page_type=page_type
         )
+        if (resolution.definition is not None and resolution.definition.status == "deprecated"
+                and not resolution.replacement):
+            # A reverted kind captures no heading: its sections are plain Markdown again.
+            return replace(resolution, status="deprecated", resolved=None, findings=())
+        return resolution
 
     def _resolve_custom_kind(
         self,
@@ -803,10 +865,10 @@ def registry_proposal(registry: SemanticLanguageRegistry) -> dict[str, Any]:
     }
     proposal: dict[str, Any] = {
         "schema_version": registry.schema_version,
-        "categories": {
-            key: _definition_proposal(registry.categories[key])
-            for key in sorted(registry.categories)
-        },
+        "categories": dict(sorted({
+            **{key: _definition_proposal(definition) for key, definition in registry.categories.items()},
+            **{key: {"traits": sorted(traits)} for key, traits in registry.category_trait_entries.items()},
+        }.items())),
         "kinds": dict(sorted(kinds.items())),
     }
     for labels in semantic_labels.REGISTRIES:
@@ -829,6 +891,8 @@ def _label_proposal(definition: LabelDefinition) -> dict[str, Any]:
         out["members"] = {name: list(values) for name, values in definition.members}
     if definition.display:
         out["display"] = list(definition.display)
+    if definition.status != "active":
+        out["status"] = definition.status
     return out
 
 
@@ -893,6 +957,9 @@ def save_registry(
     spec = instances.select(Path(vault_root), CATEGORY_SPEC, authoring=True)
     path = spec.overlay(Path(vault_root))
     inspected = vocabulary_registry.load(spec, Path(vault_root))
+    reserved = new_reserved_heading_findings(inspected.typed, registry)
+    if reserved:
+        raise ValueError(f"INVALID_SEMANTIC_LANGUAGE_REGISTRY: {reserved!r}")
     current_hash: str | None = None
     if inspected.overlay_text is not None:
         current_hash = inspected.content_hash
@@ -911,11 +978,29 @@ def save_registry(
             "expected_hash was provided but the registry does not exist"
         )
 
+    # Only a revert deprecates a category or kind with no replacement; this route keeps one.
+    for registry_spec in (spec, KIND_SPEC):
+        vocabulary_registry.validate_replacements(
+            registry_spec,
+            registry_spec.adapter.entries(registry),
+            unreplaced=vocabulary_registry.unreplaced(
+                registry_spec.adapter.entries(inspected.typed)
+            ),
+        )
+
     rendered = yaml.safe_dump(
         registry_proposal(registry),
         allow_unicode=True,
         sort_keys=True,
     )
+    also_added = []
+    for related in (KIND_SPEC, *LABEL_SPECS.values()):
+        added = vocabulary_registry.added_keys(
+            related.adapter.entries(inspected.typed), related.adapter.entries(registry),
+        )
+        if added:
+            scope = None if spec.instance_id == vocabulary_registry.PUBLIC_INSTANCE else spec.instance_id
+            also_added.append((instances.select(vault_root, related, scope, authoring=True), added))
     history = vocabulary_registry.commit(
         spec,
         Path(vault_root),
@@ -928,6 +1013,7 @@ def save_registry(
             inspected.entries,
             spec.adapter.entries(registry),
         ),
+        also_added=tuple(also_added),
     )
     return {
         "path": path.relative_to(vault_root).as_posix(),
@@ -994,8 +1080,9 @@ def _parse_registry_data(
             findings,
         )
 
+    category_trait_entries, raw_categories = _split_category_traits(raw_categories, findings)
     categories = _parse_definitions(
-        raw_categories, "categories", CategoryDefinition, _DEFINITION_FIELDS, findings
+        raw_categories, "categories", CategoryDefinition, _CATEGORY_DEFINITION_FIELDS, findings
     )
     kinds = _parse_definitions(
         raw_kinds, "kinds", KindDefinition, _KIND_DEFINITION_FIELDS, findings
@@ -1047,7 +1134,26 @@ def _parse_registry_data(
         core_label_entries=core.core_label_entries,
         label_entries=label_entries,
         kind_label_entries=kind_label_entries,
+        category_trait_entries=category_trait_entries,
     )
+
+
+def _split_category_traits(
+    raw_categories: dict[Any, Any], findings: list[RegistryFinding],
+) -> tuple[dict[str, frozenset[str]], dict[Any, Any]]:
+    """The traits a vault wrote under a core category's key, and the other category entries.
+
+    An entry under a core key that carries anything but `traits` stays among the others, which
+    report it as shadowing the core category, as they always did; its traits still apply.
+    """
+    traits: dict[str, frozenset[str]] = {}
+    others: dict[Any, Any] = {}
+    for raw_key, value in raw_categories.items():
+        if raw_key in _core_categories() and isinstance(value, dict) and set(value) == {"traits"}:
+            traits[raw_key] = _traits(value["traits"], f"categories.{raw_key}", findings)
+        else:
+            others[raw_key] = value
+    return traits, others
 
 
 def _split_kind_labels(
@@ -1114,16 +1220,190 @@ def _check_kind_labels(
             ))
 
 
-def kind_changes_beyond_labels(
+def written_headings(registry: SemanticLanguageRegistry) -> dict[str, tuple[str, str]]:
+    """Each heading spelling the vault wrote: its normal form to the kind key and the spelling as written.
+
+    A spelling is a vault kind's key, alias, heading alias or language label, or a language label that
+    the vault added to a shipped kind. The normal form is what the lexical store keeps for a heading.
+    """
+    spellings = [
+        (key, text)
+        for key, kind in registry.kinds.items()
+        for text in (key, *kind.aliases, *kind.heading_aliases, *(label for _lang, label in kind.labels))
+    ]
+    spellings += [
+        (key, label) for key, labels in registry.kind_label_entries.items() for _lang, label in labels
+    ]
+    written: dict[str, tuple[str, str]] = {}
+    for key, text in sorted(spellings):
+        written.setdefault(normalize_label(text), (key, text))
+    return written
+
+
+#: The registry fields that hold kind and label heading data. `changed_heading_forms` compares every
+#: other field, so a field that a later schema adds counts as a change beside the headings.
+#: (C6: the registry dataclass's own field names, a closed set that this module defines.)
+_HEADING_FIELDS = frozenset({"kinds", "kind_aliases", "heading_aliases", "kind_label_entries"})
+
+
+def changed_heading_forms(
+    before: SemanticLanguageRegistry, after: SemanticLanguageRegistry
+) -> frozenset[str] | None:
+    """The heading forms whose meaning differs between two registries, or None for a wider change.
+
+    A page parse reads the registry through each heading's resolution and through the fields beside
+    the kinds (categories, the label registries, findings). When only kind and label heading data
+    differ, a page whose stored rich headings spell none of these forms parses the same under both
+    registries. A form counts when its status, resolved kind, replacement or kind definition differs,
+    which covers an added, removed, deprecated or reverted kind, alias or label and a kind whose
+    traits or scope changed. The forms are in the normal form that the lexical store keeps for a
+    heading. None when anything beside kind and label heading data differs: the caller re-parses all.
+    """
+    if _plain(_beside_headings(before)) != _plain(_beside_headings(after)):
+        return None
+    forms = _vault_heading_forms(before) | _vault_heading_forms(after)
+    return frozenset(
+        form for form in forms if _heading_meaning(before, form) != _heading_meaning(after, form)
+    )
+
+
+def overlay_heading_change(before: str | None, after: str | None) -> frozenset[str] | None:
+    """`changed_heading_forms` between two texts of the overlay file, None meaning no file."""
+
+    def parsed(text: str | None) -> SemanticLanguageRegistry:
+        return _parse_overlay_text(text, "" if text is None else _content_hash(text))
+
+    return changed_heading_forms(parsed(before), parsed(after))
+
+
+def trait_listing(registry: SemanticLanguageRegistry) -> dict[str, frozenset[str]]:
+    """Every kind trait with the kinds that carry it (`kinds_with`).
+
+    A parser message that names where a row belongs lists these kinds, so a page that holds such a
+    message parses differently once a save changes them, whatever its headings spell.
+    """
+    return {trait: registry.kinds_with(trait) for trait in semantic_kinds.KIND_TRAITS}
+
+
+def beside_headings_digest(registry: SemanticLanguageRegistry) -> str:
+    """A digest of everything `changed_heading_forms` compares beside the kind and label headings.
+
+    Two registries with the same digest differ in heading data alone, so a store derived only from
+    categories (`working_set_index`) stays valid across them.
+    """
+    encoded = json.dumps(_plain(_beside_headings(registry)), sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _plain(value: Any) -> Any:
+    """`value` as JSON data in one order: mappings by key, sets sorted, dataclasses by field.
+
+    An empty mapping under a key says what an absent key says (a label section with no entries).
+    """
+    if isinstance(value, Mapping):
+        plain = {str(key): _plain(item) for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))}
+        return {key: item for key, item in plain.items() if item != {}}
+    if hasattr(value, "__dataclass_fields__"):
+        return {item.name: _plain(getattr(value, item.name)) for item in fields(value) if item.compare}
+    if isinstance(value, (set, frozenset)):
+        return sorted((_plain(item) for item in value), key=lambda item: json.dumps(item, sort_keys=True))
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    return value
+
+
+def _beside_headings(registry: SemanticLanguageRegistry) -> dict[str, Any]:
+    return {
+        item.name: getattr(registry, item.name)
+        for item in fields(registry)
+        if item.compare and item.name != "content_hash" and item.name not in _HEADING_FIELDS
+    }
+
+
+def _vault_heading_forms(registry: SemanticLanguageRegistry) -> set[str]:
+    """Every heading form whose resolution the vault's kind and label data can reach.
+
+    The label index counts as a whole: a vault label under a shipped kind replaces that kind's
+    shipped label in the same language, so the shipped spelling changes meaning too.
+    """
+    return {
+        *written_headings(registry),
+        *registry.heading_aliases,
+        *(normalize_label(key) for key in registry.kinds),
+        *registry._kind_labels()[1],
+    }
+
+
+def _heading_meaning(registry: SemanticLanguageRegistry, form: str) -> tuple:
+    resolution = registry.resolve_heading(form)
+    definition = resolution.definition
+    if isinstance(definition, KindDefinition):
+        # A kind's spelling lists are compared through the forms themselves; another spelling of
+        # the same kind leaves this heading's parse unchanged.
+        definition = replace(definition, aliases=(), heading_aliases=(), labels=())
+    return (resolution.status, resolution.resolved, resolution.replacement, definition,
+            resolution.findings)
+
+
+def _reserved_heading_findings(registry: SemanticLanguageRegistry) -> list[dict[str, str]]:
+    """Refuse a vault spelling of a kind that the relation parser reads as its own section.
+
+    A kind's key, alias, heading alias or label would capture the relation-section heading, which
+    the markdown-relations grammar declares and consumes structurally. Note-type sections and claim
+    sections are not reserved: shipped kinds such as `claim` and `decision` share their names by design.
+    """
+    from . import markdown_relations
+
+    kinds = registry.kinds
+    written = [(f"kinds.{key}", key, key) for key in kinds]
+    for key, kind in kinds.items():
+        written.extend((f"kinds.{key}.aliases", key, alias) for alias in kind.aliases)
+        written.extend((f"kinds.{key}.heading_aliases", key, alias) for alias in kind.heading_aliases)
+    written += [
+        (f"kinds.{key}.labels.{language}", key, text)
+        for key, labels in (*registry.kind_label_entries.items(), *((k, d.labels) for k, d in kinds.items()))
+        for language, text in labels
+    ]
+    reserved = normalize_label(markdown_relations.RELATIONS_HEADING)
+    return [
+        _finding(
+            "reserved_heading",
+            where,
+            f"{spelling!r} on {key!r} spells the heading {markdown_relations.RELATIONS_HEADING!r}, "
+            "which the note's relation section owns; choose another spelling",
+        ).as_dict()
+        for where, key, spelling in sorted(written) if normalize_label(spelling) == reserved
+    ]
+
+
+def new_reserved_heading_findings(
+    before: SemanticLanguageRegistry, after: SemanticLanguageRegistry,
+) -> list[dict[str, str]]:
+    """Reject new spellings without making existing registries unreadable on upgrade."""
+    after_findings = _reserved_heading_findings(after)
+    if not after_findings:
+        return []
+    findings = vocabulary_registry.new_findings(_reserved_heading_findings(before), after_findings)
+    if findings:
+        return findings
+    from . import kind_takeover, markdown_relations
+
+    reserved = normalize_label(markdown_relations.RELATIONS_HEADING)
+    captured = kind_takeover.added_spellings(before, after).get(reserved)
+    return after_findings if captured is not None else []
+
+
+def existing_kind_changes_beyond_labels(
     current: SemanticLanguageRegistry, candidate: SemanticLanguageRegistry
 ) -> bool:
-    """Whether `candidate` changes a vault kind in any way but its labels.
+    """Whether `candidate` changes or drops a vault kind that `current` holds, in any way but its labels.
 
-    Adding or changing a label, and adding or removing a labels-only entry under a shipped
-    kind's key, are the one change that a reviewed categories save makes to the kinds. Such an
-    entry is no vault kind, so it is not among `kinds` here.
+    A categories save keeps a reviewed kind as it is: it may add a label, add a kind, or add or
+    remove a labels-only entry under a shipped kind's key (such an entry is no vault kind, so it is
+    not among `kinds` here). Any other rewrite of an existing kind goes through a kinds save.
     """
-    return kinds_without_labels(current) != kinds_without_labels(candidate)
+    after = kinds_without_labels(candidate)
+    return any(after.get(key) != row for key, row in kinds_without_labels(current).items())
 
 
 def kinds_without_labels(registry: SemanticLanguageRegistry) -> dict[str, dict[str, Any]]:
@@ -1173,6 +1453,15 @@ def _parse_label_entries(
         members, display = (
             _parse_members(labels, key, span, value, findings) if labels.has_members else ((), ())
         )
+        status = value.get("status", "active")
+        if not isinstance(status, str) or status not in semantic_labels.ENTRY_STATUSES:
+            findings.append(
+                _finding(
+                    "invalid_status", f"{span}.status",
+                    f"must be one of {', '.join(sorted(semantic_labels.ENTRY_STATUSES))}",
+                )
+            )
+            continue
         if core is not None:
             # Kept as written, so a save preserves the entry; `_effective_label` ignores it.
             raw_description = value.get("description")
@@ -1181,6 +1470,7 @@ def _parse_label_entries(
                 name
                 for name, written in (
                     ("description", description), ("members", members), ("display", display),
+                    ("status", status if status != "active" else ""),
                 )
                 if written
             ]
@@ -1215,7 +1505,7 @@ def _parse_label_entries(
                 continue
         entries[key] = LabelDefinition(
             key=key, labels=entry_labels, description=description, core=core is not None,
-            members=members, display=display,
+            members=members, display=display, status=status,
         )
     _check_label_spellings(labels, shipped, entries, findings)
     return entries
@@ -1351,7 +1641,7 @@ def _effective_label(
     """
     if shipped is None:
         return entry
-    if entry.description or entry.members or entry.display:
+    if entry.description or entry.members or entry.display or entry.status != "active":
         return None
     merged = {**dict(shipped.labels), **dict(entry.labels)}
     return LabelDefinition(
@@ -1538,8 +1828,10 @@ def _parse_definitions(
             "page_types": page_types,
             "status": status,
             "replaced_by": replaced_by,
+            "traits": _traits(value.get("traits", []), span, findings),
         }
         if definition_type is KindDefinition:
+            common["traits"] = _without_shipped_only_traits(common["traits"], span, findings)
             common["heading_aliases"] = tuple(
                 normalize_label(item)
                 for item in _strings(
@@ -1548,7 +1840,6 @@ def _parse_definitions(
                     findings,
                 )
             )
-            common["traits"] = _kind_traits(value.get("traits", []), span, findings)
             common["labels"] = _read_labels(value.get("labels", {}), span, findings)
         definitions[key] = definition_type(**common)
     return definitions
@@ -1632,12 +1923,8 @@ def _validate_replacements(
         definition = definitions[key]
         span = f"{namespace}.{key}.replaced_by"
         replacement = definition.replaced_by
+        # A revert deprecates a kind or category with no replacement; pages keep reading it under its own key.
         if definition.status == "deprecated" and not replacement:
-            findings.append(
-                _finding(
-                    "missing_replacement", span, "deprecated definitions require a replacement"
-                )
-            )
             continue
         if definition.status != "deprecated" and replacement:
             findings.append(
@@ -1766,7 +2053,7 @@ def _definition_proposal(
         out["labels"] = dict(definition.labels)
     if isinstance(definition, KindDefinition) and definition.heading_aliases:
         out["heading_aliases"] = sorted(definition.heading_aliases)
-    if isinstance(definition, KindDefinition) and definition.traits:
+    if definition.traits:
         out["traits"] = sorted(definition.traits)
     if definition.status != "active":
         out["status"] = definition.status
@@ -1782,8 +2069,9 @@ def _definition_proposal(
     return out
 
 
-def _kind_traits(raw: Any, span: str, findings: list[RegistryFinding]) -> frozenset[str]:
-    """The traits a vault kind declares; one outside `KIND_TRAITS` is an error naming the rest."""
+def _traits(raw: Any, span: str, findings: list[RegistryFinding]) -> frozenset[str]:
+    """The traits a vault kind or category declares; one outside `KIND_TRAITS` is an error naming
+    the rest."""
     names = _strings(raw, f"{span}.traits", findings)
     unknown = sorted(set(names) - semantic_kinds.KIND_TRAITS)
     if unknown:
@@ -1791,10 +2079,35 @@ def _kind_traits(raw: Any, span: str, findings: list[RegistryFinding]) -> frozen
             _finding(
                 "unknown_trait",
                 f"{span}.traits",
-                f"{unknown} are not kind traits; use any of {sorted(semantic_kinds.KIND_TRAITS)}",
+                f"{unknown} are not traits; use any of {sorted(semantic_kinds.KIND_TRAITS)}",
             )
         )
     return frozenset(names) - set(unknown)
+
+
+# Traits that only the shipped pack may give a kind. `dated_default` names the one kind a dated
+# observation takes when the caller names none; the shipped carrier is always admitted, so a vault
+# kind carrying it too would leave two carriers and refuse every dated save.
+# nosemgrep: ep-word-set -- a trait is a closed code-implemented set, not vocabulary
+_SHIPPED_ONLY_TRAITS = frozenset({"dated_default"})
+
+
+def _without_shipped_only_traits(
+    traits: frozenset[str], span: str, findings: list[RegistryFinding]
+) -> frozenset[str]:
+    """`traits` less the ones a vault may not declare, each reported as a warning so the vault
+    still loads."""
+    ignored = sorted(traits & _SHIPPED_ONLY_TRAITS)
+    if ignored:
+        findings.append(
+            _finding(
+                "trait_ignored",
+                f"{span}.traits",
+                f"{ignored} are set by the shipped kinds only and are ignored here",
+                severity="warning",
+            )
+        )
+    return traits - _SHIPPED_ONLY_TRAITS
 
 
 def _strings(value: Any, path: str, findings: list[RegistryFinding]) -> list[str]:
@@ -1814,46 +2127,39 @@ def _valid_label(label: str) -> bool:
     return all(char.isalpha() or char.isdigit() or char == "_" for char in label)
 
 
-# The sixteen code-owned core categories and their exact built-in alias table.
-# Descriptions are deliberately generic and public-safe; no vault identifiers.
-_CORE_CATEGORY_DEFINITIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    ("decision", "A choice that was made together with its rationale.", ("decisions",)),
-    ("fact", "A verified statement taken to be true.", ("facts",)),
-    ("finding", "Something learned from investigation or observation.", ("findings",)),
-    ("insight", "A non-obvious realization or interpretation.", ("insights",)),
-    ("constraint", "A limit or boundary that must be respected.", ("constraints",)),
-    ("requirement", "Something that must be satisfied.", ("requirements",)),
-    ("assumption", "Something taken as given without proof.", ("assumptions",)),
-    ("risk", "A possible future problem and its potential impact.", ("risks",)),
-    ("problem", "A described issue that needs resolution.", ("problems",)),
-    (
-        "question",
-        "An open question awaiting an answer.",
-        ("questions", "open_question", "open_questions"),
-    ),
-    ("action", "A task or next step to carry out.", ("actions",)),
-    ("technique", "A reusable method or approach.", ("techniques",)),
-    ("preference", "A stated inclination or choice of style.", ("preferences",)),
-    ("code", "A code snippet or code-level detail.", ()),
-    ("design", "A design description, plan, or approach.", ("designs",)),
-    (
-        "config",
-        "A configuration value or setting.",
-        ("configs", "configuration", "configurations"),
-    ),
-)
-
-
 def _core_label_entries() -> dict[str, dict[str, LabelDefinition]]:
     return {labels.section: semantic_labels.pack(labels) for labels in semantic_labels.REGISTRIES}
 
 
 @lru_cache(maxsize=1)
 def _core_categories() -> dict[str, CategoryDefinition]:
+    """The core categories, their alias table and traits, from the shipped `categories.yaml` pack."""
     return {
-        key: CategoryDefinition(key=key, description=description, aliases=aliases)
-        for key, description, aliases in _CORE_CATEGORY_DEFINITIONS
+        entry.key: CategoryDefinition(
+            key=entry.key,
+            description=entry.description,
+            aliases=entry.aliases,
+            traits=frozenset(
+                semantic_kinds.require_trait(trait) for trait in entry.attributes.get("traits") or ()
+            ),
+            heading_labels=tuple(entry.attributes.get("heading_labels") or ()),
+        )
+        for entry in vocabulary_registry.pack_entries("categories.yaml")
     }
+
+
+@lru_cache(maxsize=1)
+def _core_heading_categories() -> dict[str, str]:
+    return {
+        label: key
+        for key, definition in _core_categories().items()
+        for label in definition.heading_labels
+    }
+
+
+def core_heading_category(raw: str) -> str | None:
+    """The core category a working-set heading spelling names, from the pack's `heading_labels`."""
+    return _core_heading_categories().get(normalize_label(raw))
 
 
 @lru_cache(maxsize=1)
@@ -1884,11 +2190,13 @@ def _core_category_shadow_findings(
     for key in sorted(categories):
         definition = categories[key]
         if key in core_labels:
+            applies = key in _core_categories() and definition.traits
             findings.append(
                 _finding(
                     "core_category_shadowed",
                     f"categories.{key}",
-                    f"category {key!r} shadows a built-in core category and is ignored",
+                    f"category {key!r} shadows a built-in core category; "
+                    + ("only its traits apply" if applies else "it is ignored"),
                     severity="warning",
                 )
             )
@@ -1951,6 +2259,7 @@ class _CategoryAdapter:
 
     def entries(self, typed: SemanticLanguageRegistry) -> dict[str, vocabulary_registry.Entry]:
         out: dict[str, vocabulary_registry.Entry] = {}
+        added = typed.added_category_traits()
         for origin, definitions in (("pack", typed.core_categories), ("vault", typed.categories)):
             for key, definition in definitions.items():
                 scope = {
@@ -1958,13 +2267,17 @@ class _CategoryAdapter:
                     for name in ("projects", "page_types")
                     if getattr(definition, name)
                 }
+                attributes: dict[str, Any] = {"scope": scope} if scope else {}
+                traits = definition.traits | (added.get(key, frozenset()) if origin == "pack" else frozenset())
+                if traits:
+                    attributes["traits"] = sorted(traits)
                 out[key] = vocabulary_registry.Entry(
                     key=key,
                     description=definition.description,
                     aliases=definition.aliases,
                     status=definition.status,
                     replaced_by=definition.replaced_by,
-                    attributes=MappingProxyType({"scope": scope} if scope else {}),
+                    attributes=MappingProxyType(attributes),
                     origin=origin,
                 )
         return out
@@ -2001,10 +2314,10 @@ class _CategoryAdapter:
         *,
         existing: bool,
     ) -> None:
-        if key in _core_categories():
-            raise vocabulary_registry.RegistryError(
-                f"PACK_ENTRY_FIXED: {key!r} is a core semantic category"
-            )
+        core = _core_categories().get(key)
+        if core is not None:
+            self._put_core_traits(document, core, entry)
+            return
         row: dict[str, Any] = {"description": entry.description}
         if entry.aliases:
             row["aliases"] = sorted(normalize_label(alias) for alias in entry.aliases)
@@ -2015,7 +2328,40 @@ class _CategoryAdapter:
         scope = entry.attributes.get("scope")
         if scope:
             row["scope"] = {name: sorted(values) for name, values in dict(scope).items()}
+        traits = entry.attributes.get("traits")
+        if traits:
+            # A malformed value is written as given, so the parse names it instead of this writer.
+            row["traits"] = sorted(traits) if isinstance(traits, list | tuple) else traits
         document["categories"][key] = row
+
+    @staticmethod
+    def _put_core_traits(
+        document: dict[str, Any], core: CategoryDefinition, entry: vocabulary_registry.Entry
+    ) -> None:
+        """Write the traits a save adds to a core category; the rest of it stays code-owned."""
+        key = core.key
+        traits = entry.attributes.get("traits") or []
+        fixed = (
+            entry.description != core.description
+            or set(entry.aliases) != set(core.aliases)
+            or entry.status != core.status
+            or entry.replaced_by != core.replaced_by
+            or entry.attributes.get("scope")
+            or (isinstance(traits, list | tuple) and not core.traits <= set(traits))
+        )
+        if fixed:
+            raise vocabulary_registry.RegistryError(
+                f"PACK_ENTRY_FIXED: {key!r} is a core semantic category; a save may only add traits"
+            )
+        if not isinstance(traits, list | tuple):
+            # A malformed value is written as given, so the parse names it instead of this writer.
+            document["categories"][key] = {"traits": traits}
+            return
+        added = sorted(set(traits) - core.traits)
+        if added:
+            document["categories"][key] = {"traits": added}
+        else:
+            document["categories"].pop(key, None)
 
     def remove(self, document: dict[str, Any], key: str) -> None:
         document["categories"].pop(key, None)
@@ -2044,7 +2390,343 @@ CATEGORY_SPEC = vocabulary_registry.RegistrySpec(
     overlay=registry_path,
     adapter=_CategoryAdapter(),
     fields=frozenset({"description", "aliases", "status", "replaced_by", "attributes"}),
-    attributes=frozenset({"scope"}),
+    attributes=frozenset({"scope", "traits"}),
+    replacement_required=True,
+    root_revert=lambda entry: True,  # a category or kind has no parent to fall back on
     cap=512,
     usage=_category_usage,
 )
+
+
+# --------------------------------------------------------------------------- #
+# Kinds and label registries on the shared contract (`promote-vocabulary-with-domain-registers`)
+#
+# These registries share the categories' file and history, so they read the one parse of it and
+# write the one document: each writes its own section and leaves the others as they were.
+# --------------------------------------------------------------------------- #
+
+
+class _SectionAdapter:
+    """The registry contract for one section of the semantic-language file."""
+
+    def __init__(self, name: str, section: str) -> None:
+        self._name, self._section = name, section
+        self._file = _CategoryAdapter()
+
+    def parse(self, text: str | None, digest: str) -> SemanticLanguageRegistry:
+        return self._file.parse(text, digest)
+
+    def parse_document(self, document: Mapping[str, Any]) -> SemanticLanguageRegistry:
+        return self._file.parse_document(document)
+
+    def document(self, text: str | None) -> dict[str, Any]:
+        return self._file.document(text)
+
+    def render(self, document: Mapping[str, Any]) -> str:
+        return self._file.render(document)
+
+    def findings(self, typed: SemanticLanguageRegistry) -> tuple[dict[str, str], ...]:
+        """The findings under this section; the categories registry reports the whole file's."""
+        return tuple(
+            item.as_dict()
+            for item in typed.findings
+            if item.path == self._section or item.path.startswith(f"{self._section}.")
+        )
+
+    def _rows(self, document: dict[str, Any]) -> dict[str, Any]:
+        """This section's rows in `document`, created when the file has none yet."""
+        rows = document.get(self._section)
+        if not isinstance(rows, dict):
+            rows = document[self._section] = {}
+        return rows
+
+    def _tidy(self, document: dict[str, Any]) -> None:
+        """Drop an emptied label section, so a document without entries reads and writes as it did."""
+        if self._section not in ("categories", "kinds") and not document.get(self._section):
+            document.pop(self._section, None)
+
+    def remove(self, document: dict[str, Any], key: str) -> None:
+        self._rows(document).pop(key, None)
+        self._tidy(document)
+
+
+def _written_labels(entry: vocabulary_registry.Entry, shipped: Mapping[str, str]) -> Any:
+    """The labels a save writes for `entry`: those that differ from the shipped ones."""
+    labels = entry.attributes.get("labels")
+    if not isinstance(labels, Mapping):
+        # A malformed value is written as given, so the parse names it instead of this writer.
+        return labels
+    return {language: text for language, text in labels.items() if shipped.get(language) != text}
+
+
+def _fixed_for_pack(
+    entry: vocabulary_registry.Entry, shipped: vocabulary_registry.Entry
+) -> list[str]:
+    """The fields of a shipped entry that `entry` changes: a save may only add labels to it."""
+    changed = [
+        name
+        for name in ("description", "status", "replaced_by")
+        if getattr(entry, name) != getattr(shipped, name)
+    ]
+    if set(entry.aliases) != set(shipped.aliases):
+        changed.append("aliases")
+    for name in sorted(set(entry.attributes) | set(shipped.attributes)):
+        if name != "labels" and vocabulary_registry._plain(entry.attributes.get(name)) != (
+            vocabulary_registry._plain(shipped.attributes.get(name))
+        ):
+            changed.append(f"attributes.{name}")
+    return changed
+
+
+class _KindAdapter(_SectionAdapter):
+    def __init__(self) -> None:
+        super().__init__("kinds", "kinds")
+
+    def put(
+        self,
+        document: dict[str, Any],
+        key: str,
+        entry: vocabulary_registry.Entry,
+        *,
+        existing: bool,
+    ) -> None:
+        rows = self._rows(document)
+        shipped = self.entries(core_registry()).get(key)
+        if shipped is not None:
+            fixed = _fixed_for_pack(entry, shipped)
+            if fixed:
+                raise vocabulary_registry.RegistryError(
+                    f"PACK_ENTRY_FIXED: {key!r} is a shipped kind; a save may only add labels "
+                    f"to it, and this one changes {', '.join(fixed)}"
+                )
+            written = _written_labels(entry, dict(shipped.attributes.get("labels", {})))
+            if written:
+                rows[key] = {"labels": written}
+            else:
+                rows.pop(key, None)
+            return
+        row: dict[str, Any] = {"description": entry.description}
+        if entry.aliases:
+            row["aliases"] = sorted(normalize_label(alias) for alias in entry.aliases)
+        if entry.status != "active":
+            row["status"] = entry.status
+        if entry.replaced_by:
+            row["replaced_by"] = entry.replaced_by
+        for name in ("labels", "heading_aliases", "traits", "scope"):
+            if name not in entry.attributes:
+                continue
+            value = entry.attributes[name]
+            # A malformed value is written as given, so the parse names it instead of this writer.
+            if name == "labels" and isinstance(value, Mapping):
+                value = dict(value)
+            elif name in ("heading_aliases", "traits"):
+                value = _sorted_kind_strings(value)
+            elif name == "scope" and isinstance(value, Mapping):
+                value = {scope: _sorted_kind_strings(values) for scope, values in value.items()}
+            row[name] = value
+        rows[key] = row
+
+    def continuity(
+        self,
+        before: SemanticLanguageRegistry,
+        after: SemanticLanguageRegistry,
+        gone: set[str],
+    ) -> list[dict[str, str]]:
+        """A kind keeps every spelling it had: a save adds a label or a heading alias and drops none.
+
+        A dropped spelling would turn the headings that use it into plain Markdown at the next
+        parse, which only a reverted kind may do.
+        """
+        out = new_reserved_heading_findings(before, after)
+        now_entries = self.entries(after)
+        for key, was in self.entries(before).items():
+            now = now_entries.get(key)
+            if now is None or key in gone:
+                continue
+            kept = {
+                "aliases": (set(was.aliases), set(now.aliases)),
+                "heading_aliases": (
+                    set(was.attributes.get("heading_aliases", ())),
+                    set(now.attributes.get("heading_aliases", ())),
+                ),
+                "labels": (
+                    {f"{lang}: {text}" for lang, text in dict(was.attributes.get("labels", {})).items()},
+                    {f"{lang}: {text}" for lang, text in dict(now.attributes.get("labels", {})).items()},
+                ),
+            }
+            for name, (had, has) in kept.items():
+                if had - has:
+                    out.append({
+                        "code": "kind_spelling_dropped",
+                        "path": f"kinds.{key}.{name}",
+                        "severity": "error",
+                        "detail": (
+                            f"{key} keeps its {name}: send {', '.join(sorted(had - has))} again, "
+                            "or revert the kind to release its headings"
+                        ),
+                    })
+        return out
+
+    def takeover(
+        self, before: SemanticLanguageRegistry, after: SemanticLanguageRegistry
+    ) -> dict[str, tuple[str, str]]:
+        """The heading spellings this save adds, which take over stored headings at the next parse."""
+        from . import kind_takeover
+
+        return kind_takeover.added_spellings(before, after)
+
+    def entries(self, typed: SemanticLanguageRegistry) -> dict[str, vocabulary_registry.Entry]:
+        labelled = typed.kind_label_definitions()
+        shipped_aliases: dict[str, list[str]] = {}
+        for alias, canonical in sorted(_core_heading_aliases().items()):
+            shipped_aliases.setdefault(canonical, []).append(alias)
+        out: dict[str, vocabulary_registry.Entry] = {}
+        for origin, definitions in (("pack", typed.core_kinds), ("vault", typed.kinds)):
+            for key, definition in definitions.items():
+                attributes: dict[str, Any] = {}
+                if definition.traits:
+                    attributes["traits"] = sorted(definition.traits)
+                labels = labelled.get(key)
+                if labels is not None and labels.labels:
+                    attributes["labels"] = dict(labels.labels)
+                if definition.heading_aliases:
+                    attributes["heading_aliases"] = sorted(definition.heading_aliases)
+                scope = {
+                    name: sorted(getattr(definition, name))
+                    for name in ("projects", "page_types")
+                    if getattr(definition, name)
+                }
+                if scope:
+                    attributes["scope"] = scope
+                out[key] = vocabulary_registry.Entry(
+                    key=key,
+                    description=definition.description,
+                    aliases=tuple(definition.aliases) or tuple(shipped_aliases.get(key, ())),
+                    status=definition.status,
+                    replaced_by=definition.replaced_by,
+                    attributes=MappingProxyType(attributes),
+                    origin=origin,
+                )
+        return out
+
+    def normalize_key(self, raw: str) -> str:
+        key = normalize_label(raw)
+        if not _valid_label(key):
+            raise vocabulary_registry.RegistryError(
+                f"INVALID_REGISTRY_KEY: {raw!r} is not a semantic kind label"
+            )
+        return key
+
+
+def _sorted_kind_strings(value: Any) -> Any:
+    if isinstance(value, (list, tuple)) and all(isinstance(item, str) for item in value):
+        return sorted(value)
+    return value
+
+
+class _LabelRegistryAdapter(_SectionAdapter):
+    def __init__(self, labels: LabelRegistry) -> None:
+        super().__init__(labels.section.replace("_", "-"), labels.section)
+        self._labels = labels
+
+    def entries(self, typed: SemanticLanguageRegistry) -> dict[str, vocabulary_registry.Entry]:
+        out: dict[str, vocabulary_registry.Entry] = {}
+        for key, definition in typed.all_label_definitions(self._labels).items():
+            attributes: dict[str, Any] = {}
+            if definition.labels:
+                attributes["labels"] = dict(definition.labels)
+            if definition.members:
+                attributes["members"] = {name: list(values) for name, values in definition.members}
+            if definition.display:
+                attributes["display"] = list(definition.display)
+            out[key] = vocabulary_registry.Entry(
+                key=key,
+                description=definition.description,
+                status=definition.status,
+                attributes=MappingProxyType(attributes),
+                origin="pack" if definition.core else "vault",
+            )
+        return out
+
+    def put(
+        self,
+        document: dict[str, Any],
+        key: str,
+        entry: vocabulary_registry.Entry,
+        *,
+        existing: bool,
+    ) -> None:
+        rows = self._rows(document)
+        if entry.replaced_by:
+            raise vocabulary_registry.RegistryError(
+                f"LABEL_REPLACEMENT_NOT_STORED: a {self._labels.entry_words} entry records no "
+                "replacement; deprecate the key without one"
+            )
+        shipped = self.entries(core_registry()).get(key)
+        if shipped is not None:
+            fixed = _fixed_for_pack(entry, shipped)
+            if fixed:
+                raise vocabulary_registry.RegistryError(
+                    f"PACK_ENTRY_FIXED: {key!r} is a shipped {self._labels.entry_words}; a save "
+                    f"may only add labels to it, and this one changes {', '.join(fixed)}"
+                )
+            written = _written_labels(entry, dict(shipped.attributes.get("labels", {})))
+            if written:
+                rows[key] = {"labels": written}
+            else:
+                rows.pop(key, None)
+                self._tidy(document)
+            return
+        row: dict[str, Any] = {"description": entry.description}
+        if entry.status != "active":
+            # The entry stays readable, and no list offers it.
+            row["status"] = entry.status
+        labels = entry.attributes.get("labels")
+        if labels:
+            row["labels"] = dict(labels) if isinstance(labels, Mapping) else labels
+        for name in ("members", "display"):
+            value = entry.attributes.get(name)
+            if value:
+                row[name] = value
+        rows[key] = row
+
+    def normalize_key(self, raw: str) -> str:
+        key = raw.strip()
+        if not semantic_labels.KEY_RE.match(key) or len(key) > semantic_labels.MAX_SPELLING:
+            raise vocabulary_registry.RegistryError(
+                f"INVALID_REGISTRY_KEY: {raw!r} is not a {self._labels.entry_words} key; use "
+                "lower-case letters, digits and underscores"
+            )
+        return key
+
+
+KIND_SPEC = vocabulary_registry.RegistrySpec(
+    name="kinds",
+    stem=CATEGORY_SPEC.stem,
+    overlay=registry_path,
+    adapter=_KindAdapter(),
+    fields=frozenset({"description", "aliases", "status", "replaced_by", "attributes"}),
+    attributes=frozenset({"traits", "heading_aliases", "labels", "scope"}),
+    replacement_required=True,
+    root_revert=lambda entry: True,  # a category or kind has no parent to fall back on
+    cap=512,
+    summarize_keys=False,
+)
+
+# A label registry's entries carry labels and a description, and no behaviour code reads.
+LABEL_SPECS = {
+    labels.section: vocabulary_registry.RegistrySpec(
+        name=labels.section.replace("_", "-"),
+        stem=CATEGORY_SPEC.stem,
+        overlay=registry_path,
+        adapter=_LabelRegistryAdapter(labels),
+        fields=frozenset({"description", "attributes"}),
+        attributes=(
+            frozenset({"labels", "members", "display"}) if labels.has_members else frozenset({"labels"})
+        ),
+        promotion="auto-register",
+        cap=512,
+        summarize_keys=False,
+    )
+    for labels in semantic_labels.REGISTRIES
+}

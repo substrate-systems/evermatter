@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import logging
 import sqlite3
+import threading
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -117,6 +118,89 @@ async def _issue_offline(authority: SessionAuthority) -> tuple[str, Any, str]:
         scopes=("offline_access", "exomem:read"),
         identity=SessionIdentity(github_user_id=123456, github_login="Person"),
     )
+
+
+@pytest.mark.anyio
+async def test_hosted_validation_cache_contention_does_not_delay_exact_receipt(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from exomem import write_intake_access
+    from exomem.governance.principal import (
+        ClientBinding,
+        OriginSessionBinding,
+        local_owner_principal,
+    )
+
+    authority, _, cache, _ = _stale_authority(tmp_path, now=[1000.0])
+    bearer, record = await _issue(authority)
+    caller = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding(authority.issuer, record.client_id),
+                     origin_session=OriginSessionBinding(record.session_id, record.generation, authority.audience))
+    entered, release, released = (threading.Event() for _ in range(3))
+    real_upsert = cache.upsert_digest
+
+    def upsert(*args, **kwargs):
+        entered.set()
+        return real_upsert(*args, **kwargs)
+
+    def hold_database():
+        with sqlite3.connect(cache.path) as lock:
+            lock.execute("BEGIN IMMEDIATE")
+            ready.set()
+            release.wait(3)
+            lock.rollback()
+            released.set()
+
+    ready = threading.Event()
+    holder = threading.Thread(target=hold_database)
+    monkeypatch.setattr(cache, "upsert_digest", upsert)
+    holder.start()
+    validation = None
+    try:
+        assert await asyncio.to_thread(ready.wait, 2)
+        validation = asyncio.create_task(authority.validate(bearer))
+        assert await asyncio.to_thread(entered.wait, 2)
+        assert await write_intake_access.bounded_reference_response(caller, _exact_payload) == "receipt"
+        assert await asyncio.wait_for(validation, 1) == record
+        assert not released.is_set()
+        assert cache.get(bearer) is None
+    finally:
+        release.set()
+        await asyncio.to_thread(holder.join, 4)
+        if validation is not None:
+            assert await validation == record
+    assert await authority.validate(bearer) == record
+    assert cache.get(bearer) is not None
+
+
+async def _exact_payload():
+    return "receipt"
+
+
+@pytest.mark.anyio
+async def test_delayed_authoritative_success_cannot_reseed_a_replaced_generation(tmp_path, monkeypatch):
+    from exomem.auth_sessions import _validation_cache_io
+
+    authority, _, cache, _ = _stale_authority(tmp_path, now=[1000.0])
+    bearer, record = await _issue(authority)
+    checked, finish = asyncio.Event(), asyncio.Event()
+    validate = authority._validate_authoritatively
+
+    async def delay_after_authority(token):
+        result = await validate(token)
+        checked.set()
+        await finish.wait()
+        return result
+
+    monkeypatch.setattr(authority, "_validate_authoritatively", delay_after_authority)
+    old_request = asyncio.create_task(authority.validate(bearer, defer_cache=True))
+    try:
+        await asyncio.wait_for(checked.wait(), 2)
+        assert await authority.replace_generation() != record.generation
+    finally:
+        finish.set()
+        assert await old_request == record
+    assert await _validation_cache_io(cache.get, bearer) is None
 
 
 @pytest.mark.anyio

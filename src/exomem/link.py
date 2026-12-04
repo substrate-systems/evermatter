@@ -15,7 +15,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -26,10 +26,13 @@ from . import (
     indexes,
     markdown_relations,
     memory_refs,
+    note_types,
     origin_bindings,
     promotions,
     provenance,
+    relation_endpoints,
     relation_registry,
+    semantic_contract,
     semantic_writes,
     tag_variants,
     temporal,
@@ -54,8 +57,10 @@ from .vault import (
     kb_root,
     normalize_body_wikilinks,
     normalize_wikilink,
+    parse_frontmatter,
     plan_log_writes,
     read_guarded_text,
+    relative_posix,
     render_wikilink_target,
     resolve_filename_slug,
     sibling_name_variants,
@@ -66,9 +71,6 @@ from .vault import (
 )
 
 log = logging.getLogger(__name__)
-
-
-DECISION_STATUS_VALUES = ("proposed", "accepted", "superseded")
 
 
 @dataclass
@@ -295,9 +297,7 @@ class _Err:
     reason: str
 
 
-def _validate(
-    *, entity_type: str, name: str, summary: str, decision_status: str | None
-) -> _Err | None:
+def _validate(*, name: str, summary: str) -> _Err | None:
     missing: list[str] = []
     reasons: list[str] = []
     if not name or not name.strip():
@@ -306,18 +306,33 @@ def _validate(
     if not summary or not summary.strip():
         missing.append("summary")
         reasons.append("summary is empty")
-    if entity_type == "decision" and decision_status is not None:
-        if decision_status not in DECISION_STATUS_VALUES:
-            return _Err(
-                code="INVALID_LINK",
-                missing=["decision_status"],
-                reason=(
-                    f"decision_status {decision_status!r} not valid. "
-                    f"Valid: {list(DECISION_STATUS_VALUES)}"
-                ),
-            )
     if missing:
         return _Err(code="INVALID_LINK", missing=missing, reason="; ".join(reasons))
+    return None
+
+
+def _validate_field_values(
+    registry: EntityTypeRegistry,
+    definition: EntityTypeDefinition,
+    optional_values: Mapping[str, str | list[str] | None],
+) -> _Err | None:
+    """Refuse a value that the type's `frontmatter_values` does not allow for a field it takes.
+
+    Only a field the type declares in `optional_frontmatter` is read into the page, so only
+    that field is checked.
+    """
+    for field_name in definition.optional_frontmatter:
+        value = optional_values.get(field_name)
+        allowed = registry.allowed_values(definition.id, field_name)
+        if value is None or allowed is None:
+            continue
+        for item in value if isinstance(value, list) else [value]:
+            if item not in allowed:
+                return _Err(
+                    code="INVALID_LINK",
+                    missing=[field_name],
+                    reason=f"{field_name} {item!r} not valid. Valid: {list(allowed)}",
+                )
     return None
 
 
@@ -333,6 +348,7 @@ def _render_entity(
     date_iso: str,
     tags: list[str],
     connections: list[str],
+    prose_links: tuple[str, ...] = (),
     relations: tuple[tuple[str, str], ...] = (),
     affiliation: str | None,
     relationship: str | None,
@@ -352,7 +368,7 @@ def _render_entity(
 ) -> str:
     lines = ["---"]
     lines.append("type: entity")
-    lines.append(f"exomem_id: {exomem_id}")
+    lines.append(": ".join(memory_refs.identity_entry(exomem_id)))
     lines.append(f"title: {yaml_scalar(name)}")
     lines.append(f"entity_type: {entity_type}")
     lines.append("status: active")
@@ -406,6 +422,13 @@ def _render_entity(
         lines.append("## Why in the KB")
         lines.append("")
         lines.append(why_in_kb.strip())
+    if prose_links:
+        # A prose link is a mention: it connects the page without a `## Relations` bullet.
+        lines.append("")
+        lines.append("## See also")
+        lines.append("")
+        for target in prose_links:
+            lines.append(f"- [[{target}]]")
     if relations or connections:
         lines.append("")
         lines.append("## Relations")
@@ -416,6 +439,32 @@ def _render_entity(
             lines.append(_relation_line(relation_registry.link_relation_key(), c))
     lines.append("")
     return "\n".join(lines)
+
+
+def _entity_pages(vault_root: Path, targets: list[str]) -> set[str]:
+    """The canonical vault-relative targets that name an entity page the writer can see, by its role.
+
+    A target the writer cannot see, one that names no page yet, and one whose note type cannot say
+    read alike: none is an entity page, so nothing about a withheld page leaks.
+    """
+    if not targets:
+        return set()
+    visible = writer_link_visibility(vault_root)
+    basis = note_types.Basis(vault_root)
+    found: set[str] = set()
+    for target in targets:
+        rel = split_wikilink_target(target)[0] + ".md"
+        if visible is not None and not visible(rel):
+            continue
+        try:
+            text, _guard = read_guarded_text(vault_root, vault_root / rel)
+            frontmatter, _body, _marker = parse_frontmatter(text)
+        except (OSError, ValueError):
+            continue
+        resolved = basis.resolve(semantic_contract.normalized_compiled_type(frontmatter.get("type")))
+        if resolved.note_type is not None and resolved.note_type.role == relation_endpoints.ENTITY_ROLE:
+            found.add(target)
+    return found
 
 
 def _entity_writer_optional_values(
@@ -484,7 +533,7 @@ def _normalize_connections(
         if not c:
             continue
         target, anchor = split_wikilink_target(c)
-        if target.lower().startswith(memory_refs.REF_PREFIX):
+        if memory_refs.has_ref_prefix(target):
             try:
                 c = egress.resolve_visible_identifier(vault_root, target) + anchor
             except memory_refs.ReferenceError as exc:
@@ -492,11 +541,9 @@ def _normalize_connections(
         canonical, warning = normalize_wikilink(
             c, vault_root, resolver=resolver, strict=False, visible=visible
         )
-        if bullet_kind is not None and len(
-            _scan_relation_line(
-                bullet_kind, render_wikilink_target(canonical, vault_root, resolver=resolver)
-            )
-        ) != 1:
+        if bullet_kind is not None and not _is_one_relation_line(
+            bullet_kind, render_wikilink_target(canonical, vault_root, resolver=resolver)
+        ):
             raise LinkError(
                 "INVALID_LINK",
                 ["connections"],
@@ -521,6 +568,18 @@ def _scan_relation_line(
     return markdown_relations.scan_markdown_relations(
         f"## Relations\n{_relation_line(kind, target)}\n"
     ).candidates
+
+
+def _is_one_relation_line(kind: str, target: str) -> bool:
+    """Whether one rendered bullet reads back as exactly one valid relation to a single target.
+
+    A value that packs two links, or breaks the line, reads back as a malformed relation, so it
+    is refused whether the entry ends as a typed bullet or as a prose link.
+    """
+    document = markdown_relations.parse_markdown_relations(
+        f"## Relations\n{_relation_line(kind, target)}\n", relation_types={kind}
+    )
+    return document.is_valid and len(document.canonical_relations) == 1
 
 
 def _normalize_relations(
@@ -636,14 +695,15 @@ def _activity_summary(
     rel_entity_no_ext: str,
     name: str,
     entity_type: str,
+    fields: Collection[str],
     domain: str | None,
     project: str | None,
 ) -> str:
     path_part = managed_relative(rel_entity_no_ext)
     modifier_parts: list[str] = [entity_type]
-    if entity_type == "concept" and domain:
+    if "domain" in fields and domain:
         modifier_parts.append(domain)
-    if entity_type == "decision" and project:
+    if "project" in fields and project:
         modifier_parts.append(project)
     modifier = ", ".join(modifier_parts)
     return (
@@ -654,6 +714,7 @@ def _activity_summary(
 def _log_entry_body(
     *,
     entity_type: str,
+    fields: Collection[str],
     name: str,
     domain: str | None,
     project: str | None,
@@ -665,13 +726,12 @@ def _log_entry_body(
     parts.append(
         f"Mobile link via exomem. entity_type={entity_type}. \"{name}\"."
     )
-    if entity_type == "concept" and domain:
+    if "domain" in fields and domain:
         parts.append(f"domain={domain}.")
-    if entity_type == "decision":
-        if project:
-            parts.append(f"project={project}.")
-        if decision_status:
-            parts.append(f"decision_status={decision_status}.")
+    if "project" in fields and project:
+        parts.append(f"project={project}.")
+    if "decision_status" in fields and decision_status:
+        parts.append(f"decision_status={decision_status}.")
     if tags:
         parts.append(f"tags: {tags}.")
     if origin is not None:
@@ -801,11 +861,21 @@ def link(
             summary, origin_block = origin_bindings.extract_origin_metadata(summary)
         except provenance.OriginError as error:
             raise LinkError(error.code, [], error.reason) from error
-    err = _validate(
-        entity_type=entity_type,
-        name=name,
-        summary=summary,
-        decision_status=decision_status,
+    err = _validate(name=name, summary=summary) or _validate_field_values(
+        registry,
+        definition,
+        _entity_writer_optional_values(
+            affiliation=affiliation,
+            relationship=relationship,
+            domain=domain,
+            language=language,
+            repo=repo,
+            license=license,
+            used_in=used_in,
+            decided=decided,
+            project=project,
+            decision_status=decision_status,
+        ),
     )
     if err is not None:
         raise LinkError(err.code, err.missing, err.reason)
@@ -817,7 +887,7 @@ def link(
     try:
         key_plan = project_keys_module.plan_project_keys(
             vault_root,
-            [project] if entity_type == "decision" and project else [],
+            [project] if "project" in definition.optional_frontmatter and project else [],
         )
     except project_keys_module.ProjectKeyTypoError as error:
         raise LinkError("PROJECT_KEY_TYPO", ["project"], str(error)) from error
@@ -988,9 +1058,22 @@ def link(
                 f"{field} must not carry a Relations heading; "
                 "pass edges as `relations` or `connections`",
             )
-    connection_targets = [
-        render_wikilink_target(item, vault_root, resolver=resolver) for item in connections_norm
+    # An entry that names an entity page is written as the plain link that the barrier refuses between
+    # two entities, so the agent gets its menu and names the relation in `relations`. Any other entry is
+    # a prose link.
+    # Entity-ness is judged on the canonical vault-relative target: a rendered target is relative to the
+    # managed root when Obsidian opens that folder, so it names no file from the vault root.
+    entity_pages = _entity_pages(vault_root, connections_norm)
+    entity_connections = [
+        render_wikilink_target(item, vault_root, resolver=resolver)
+        for item in connections_norm
+        if item in entity_pages
     ]
+    prose_connections = tuple(
+        render_wikilink_target(item, vault_root, resolver=resolver)
+        for item in connections_norm
+        if item not in entity_pages
+    )
     source = _render_entity(
         entity_type=entity_type,
         name=display_name,
@@ -998,7 +1081,8 @@ def link(
         why_in_kb=why_clean,
         date_iso=stamp_iso,
         tags=_clean_tags(tags),
-        connections=connection_targets,
+        connections=entity_connections,
+        prose_links=prose_connections,
         relations=tuple(relation_pairs),
         affiliation=affiliation,
         relationship=relationship,
@@ -1028,7 +1112,7 @@ def link(
         }
 
     authored_block = (
-        source.rsplit("\n## Relations\n", 1)[1] if relation_pairs or connection_targets else ""
+        source.rsplit("\n## Relations\n", 1)[1] if relation_pairs or entity_connections else ""
     )
     if not _edges("## Relations\n" + authored_block) <= _edges(source):
         raise LinkError(
@@ -1036,8 +1120,6 @@ def link(
             ["summary", "why_in_kb"],
             "summary or why_in_kb hides the Relations section; close every code fence",
         )
-    from .vault import parse_frontmatter
-
     written_metadata, _body, _marker = parse_frontmatter(source)
     if instances.page_scope(vault_root, rel_entity, written_metadata) != selected_scope:
         raise LinkError("REGISTRY_UNAVAILABLE", [], "authored page uses a different registry instance")
@@ -1084,11 +1166,15 @@ def link(
         rel_entity_no_ext=rel_entity_no_ext,
         name=display_name,
         entity_type=entity_type,
+        fields=definition.optional_frontmatter,
         domain=domain,
         project=project,
     )
     top_index = kb / "index.md"
-    if not top_index.is_file():
+    # A store-mode top index is a stored page that may have no file yet, so the store answers first.
+    from .vault_store import read as store_read
+
+    if not store_read.holds_file(vault_root, relative_posix(top_index, vault_root)):
         warnings.append(f"{managed_join('index.md')} missing; skipped Recent activity bump")
     elif connector_boundary.effect_admission(vault_root)(top_index):
         top_text, top_guard = read_guarded_text(vault_root, top_index)
@@ -1114,6 +1200,7 @@ def link(
             rel_path_no_ext=rel_entity_no_ext,
             body=_log_entry_body(
                 entity_type=entity_type,
+                fields=definition.optional_frontmatter,
                 name=display_name,
                 domain=domain,
                 project=project,

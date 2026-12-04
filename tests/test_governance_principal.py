@@ -11,6 +11,7 @@ closed to the most-restrictive audience — never to the owner and never to OPEN
 from __future__ import annotations
 
 import hashlib
+from dataclasses import asdict
 
 import pytest
 
@@ -384,3 +385,22 @@ def test_bind_vault_wrapper_refuses_unbound_remote_adapter() -> None:
 
     with pytest.raises(AuthorizationContextUnavailable):
         command_surface.bind_vault(leaf, "/vault")()
+
+
+# --------------------------------------------------------------------------
+# Stored form: signed tokens and stored records carry `asdict(principal)`
+# --------------------------------------------------------------------------
+
+
+def test_a_principals_stored_form_keeps_the_fields_that_an_earlier_release_reads() -> None:
+    """Catches a new principal field. Signed download and artifact capabilities, stored upload
+    handoffs and the reclassification preview digest carry `asdict(principal)`, and an earlier
+    release's `RequestPrincipal(**values)` refuses a key that it lacks. A rollback, or an older
+    replica in a rolling deploy, would then refuse those tokens and records. Context that the
+    principal does not carry, such as a replayed save's login (`write_intake.replay_scope`),
+    travels beside it."""
+    assert set(asdict(owner_principal(surface="mcp"))) == {
+        "audience_id", "surface", "session_id", "authorization_session_id", "purpose", "resolved",
+        "issuer_family", "verified_authorization_session", "remote_owner", "local_owner",
+        "client_binding", "origin_session", "administrative_ingress",
+    }

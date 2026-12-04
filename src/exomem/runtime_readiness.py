@@ -10,12 +10,18 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
+from .install_info import installed_version
+
 RUNTIME_CONTRACT = 1
 HTTP_TRANSPORT = "streamable-http-stateless"
+SERVICE_NAME = "evermatter"
+LEGACY_SERVICE_NAME = "exomem"
+# Every service name a reader of the readiness payload accepts: a doctor must read replicas on
+# either side of the name switch. Writers emit SERVICE_NAME only.
+SERVICE_NAMES = (SERVICE_NAME, LEGACY_SERVICE_NAME)
 #: The `retrieval.state` of a proven process whose catalogue trails a live
 #: projection that recall still serves. It exists only in this payload, never in
 #: `readiness.retrieval_admission`, whose states `find` routes on.
@@ -364,7 +370,7 @@ def package_release() -> str:
     global _package_release
     if _package_release is None:
         try:
-            _package_release = version("exomem")
+            _package_release = installed_version()
         except Exception:  # noqa: BLE001 - metadata failure must become diagnostic state
             return "0+unknown"
     return _package_release
@@ -384,12 +390,14 @@ _LEXICAL_REPAIR_RESULTS = frozenset(
         "published",
         "targeted",
         "advanced",
+        "deferred",
         "delta_unavailable",
         "identity_changed",
         "source_changed",
         "publish_conflict",
         "wal_busy",
         "fold_failed",
+        "waiting_for_space",
         "transient_failure",
         "error",
     }
@@ -411,6 +419,8 @@ def _public_lexical_repair(value: object) -> dict[str, object] | None:
             return None
         return round(min(max(float(raw), 0.0), 604800.0), 3)
 
+    # A waiting rebuild shows its result only. The bytes it needs and the volume's free bytes stay in the
+    # `lexical_repair_finished` log event: the readiness route is unauthenticated.
     return {
         "phase": phase,
         "age_seconds": duration("age_seconds"),
@@ -454,6 +464,7 @@ def build_runtime_readiness(
     cutover: Mapping[str, Any] | None = None,
     originals: Mapping[str, Any] | None = None,
     original_storage: Mapping[str, Any] | None = None,
+    matrix_warm: str | None = None,
 ) -> dict[str, Any]:
     """Build the public readiness payload from already-measured coordination state.
 
@@ -463,6 +474,9 @@ def build_runtime_readiness(
     ``original_storage`` is present only while this process holds a new archive's
     shared storage, and names the action. It never gates ``status`` either: the
     archive serves from ordinary storage meanwhile.
+
+    ``matrix_warm`` is where the embedding matrix warm stands (`running`, `deferred`, `finished`, `skipped` or `failed`);
+    it is absent before the runtime began activating. It never gates ``status``: recall serves while it runs.
 
     ``cutover`` is the standby/promotion component set (`seamless-managed-worker-handoff`
     D9).  It never gates the serving ``status``: a standby answers its own probe
@@ -542,7 +556,7 @@ def build_runtime_readiness(
         coordination_payload["graph_sync"] = graph_sync
     payload = {
         "status": "ready" if takeover_eligible and retrieval_serving else "not_ready",
-        "service": "exomem",
+        "service": SERVICE_NAME,
         "release": release,
         "mcp_tool_surface_sha256": mcp_tool_surface_sha256,
         "runtime_contract": RUNTIME_CONTRACT,
@@ -568,6 +582,8 @@ def build_runtime_readiness(
         payload["originals"] = _public_originals(originals)
     if original_storage is not None:
         payload["original_storage"] = dict(original_storage)
+    if matrix_warm is not None:
+        payload["matrix_warm"] = {"state": matrix_warm}
     return payload
 
 
@@ -878,6 +894,7 @@ def runtime_readiness(
         cutover=service_standby.readiness_payload(),
         originals=_measure_originals(configured_vault),
         original_storage=original_pool.held_activation(),
+        matrix_warm=readiness.matrix_warm_state(),
     )
 
 

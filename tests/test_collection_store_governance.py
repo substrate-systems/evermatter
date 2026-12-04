@@ -1,5 +1,6 @@
 """Canonical collection authorization, exercised without projected files."""
 
+import hashlib
 import json
 from dataclasses import replace
 
@@ -7,7 +8,7 @@ import pytest
 from test_authorization_session_authority import NOW, _custody, _open, _seed
 from test_collection_store_writer import CID, KEY, OTHER, create, manifest_path, manifest_text
 from test_collection_store_writer import store as store
-from test_governance_egress import _external, write_rule, write_scope
+from test_governance_egress import SCOPE_ID, _external, write_rule, write_scope
 
 from exomem import structured_collections as collections
 from exomem.collection_store.preview import preview_store
@@ -308,6 +309,26 @@ def test_withheld_preserved_source_refuses_before_storing_provenance(store, tmp_
                                 sources=(source,), why="capture")
     assert tuple(store.connection.iterdump()) == before
 
+
+def test_a_guarded_proof_of_other_bytes_than_a_metadata_scope_classified_refuses_the_file(store):
+    """A tag scope places a Markdown source from the bytes it reads, so a guarded digest must name them.
+
+    Bytes that change between that read and the guarded one would release the second bytes on the
+    first bytes' classification.
+    """
+    source = "Knowledge Base/Sources/note.md"
+    page = store.root / source
+    page.parent.mkdir(parents=True)
+    page.write_text("---\ntype: source\n---\nEvidence\n")
+    scope = store.root / "Knowledge Base/_Governance/scopes/patterns.yaml"
+    scope.parent.mkdir(parents=True)
+    scope.write_text(f'governance_version: 1\nid: {SCOPE_ID}\nname: Patterns\ntags: ["secret"]\n')
+    current = hashlib.sha256(page.read_bytes()).hexdigest()
+    other = hashlib.sha256(b"other").hexdigest()
+    with (request_scope(owner_principal()), store.handle.transaction(),
+          store._authorization(mutation=False) as authorization):
+        assert authorization.allows_file(source, content_sha256=lambda: current)
+        assert not authorization.allows_file(source, content_sha256=lambda: other)
 
 def test_raw_source_cannot_enter_guest_provenance_without_policy(request):
     """Canonical collection admission must not inherit the file-mode owner shortcut."""
@@ -615,6 +636,24 @@ def test_literal_hash_paths_keep_template_and_collection_authority_separate(stor
     with request_scope(_external()):
         with pytest.raises(collections.CollectionError, match="COLLECTION_NOT_FOUND"):
             store.inspect_collection(CID)
+
+
+def test_store_inspection_reports_a_capture_method_the_caller_cannot_be_pointed_to(store):
+    """A withheld method page and a missing one give one finding, so the finding never shows the page exists."""
+    page = "Knowledge Base/Notes/Dock capture method.md"
+    text = manifest_text().replace("\n---\n", f'\ncapture:\n  method: "[[{page}]]"\n---\n')
+    store.create_collection(manifest_path(), text, why="create")
+    finding = "CAPTURE_METHOD_UNAVAILABLE"
+    with request_scope(_external()):
+        assert finding in str(store.inspect_collection(CID))
+    (store.root / page).parent.mkdir(parents=True, exist_ok=True)
+    (store.root / page).write_text("# Dock capture method\n\nRecord the berth first.\n")
+    with request_scope(_external()):
+        assert finding not in str(store.inspect_collection(CID))
+    write_scope(store.root, paths=page.removeprefix("Knowledge Base/"))
+    write_rule(store.root, ceiling=0)
+    with request_scope(_external()):
+        assert finding in str(store.inspect_collection(CID))
 
 
 def test_discarded_held_saved_view_cannot_fall_back_to_stale_file_authority(store):
@@ -959,7 +998,7 @@ def test_ten_thousand_subjects_use_one_real_authority_catalog_read(store, monkey
     encoded = json.dumps({"title": "Row"})
     with store.handle.transaction() as conn:
         conn.executemany(
-            "INSERT INTO items(collection_id,item_key,row_version,schema_version,values_json,body,"
+            "INSERT INTO item_rows(collection_id,item_key,row_version,schema_version,values_json,body,"
             "payload_hash,view_path,created_txn,updated_txn,governance_json) VALUES(?,?,1,1,?,'',?,?,1,1,?)",
             ((CID, str(uuid.UUID(int=index + 1)), encoded,
               tokens.payload_hash(1, str(uuid.UUID(int=index + 1)), {"title": "Row"}, ""),
@@ -997,7 +1036,7 @@ def test_missing_or_corrupt_identity_metadata_never_defaults_open(store, metadat
     create(store)
     store.append_record(CID, item={"title": "One"}, item_key=KEY, why="capture")
     with store.handle.transaction() as conn:
-        conn.execute("UPDATE items SET governance_json=?", (metadata,))
+        conn.execute("UPDATE item_rows SET governance_json=?", (metadata,))
     before = tuple(store.connection.iterdump())
     with pytest.raises(collections.CollectionError, match="COLLECTION_NOT_FOUND"):
         store.inspect_collection(CID)
@@ -1286,3 +1325,140 @@ def test_hidden_row_allocation_cannot_change_limited_collection_observations(tmp
     query, inspection = observations[0]
     assert [row["title"] for row in query["rows"]] == ["Allowed"]
     assert inspection["coverage"]["committed"] == 1
+
+
+def _sensitivity_of(store, key):
+    """The `sensitivity` classes the row's stored governance metadata carries."""
+    raw = store.connection.execute("SELECT governance_json FROM items WHERE item_key=?", (key,)).fetchone()[0]
+    return json.loads(raw).get("sensitivity", [])
+
+
+def _floored_manifest(floor="[health]"):
+    text = manifest_text().replace("title: Work", f"title: Work\nsensitivity: {floor}")
+    return text.replace("    count:", "    sensitivity: {type: array, items: {type: string}}\n    count:")
+
+
+def test_a_collection_floor_reaches_every_row_and_a_row_adds_classes_but_never_removes_one(store):
+    """A row that misses the collection's class, a row edit that drops the floor, an added class that is lost
+    when the row changes, or a floor change that leaves a stored row on the old floor."""
+    store.create_collection(manifest_path(), _floored_manifest(), why="create")
+
+    plain = store.append_record(CID, item={"title": "Plain"}, item_key=KEY, why="capture")
+    extended = store.append_record(
+        CID, item={"title": "Extended", "sensitivity": ["financial"]}, item_key=OTHER, why="capture")
+
+    assert _sensitivity_of(store, KEY) == ["health"]
+    assert plain["sensitivity"]["classes"] == ["health"] and plain["sensitivity"]["basis"] == "collection-floor"
+    assert _sensitivity_of(store, OTHER) == ["financial", "health"]
+    assert extended["sensitivity"]["classes"] == ["financial", "health"]
+    assert extended["sensitivity"]["basis"] == "declared"
+
+    store.update_record(CID, item_key=OTHER, changes={"sensitivity": []}, why="drop the class",
+                        expected_container_hash=extended["after_container_hash"],
+                        expected_item_version=extended["after_item_hash"])
+    assert _sensitivity_of(store, OTHER) == ["health"]
+
+    guards = store.inspect_collection(CID)["lifecycle_guards"]
+    store.revise_collection(CID, manifest_text=_floored_manifest("[health, identity]"), why="widen", **guards)
+    assert _sensitivity_of(store, KEY) == ["health", "identity"]
+
+
+def test_a_row_keeps_a_reverted_class_through_its_next_write_and_a_write_cannot_add_it(store):
+    """A revert that makes the next write to a labelled row fail, or that lets a write add the retired class."""
+    from exomem import sensitivity_classes
+    from exomem.vocabulary import registry
+
+    def overlay(status):
+        sensitivity_classes.registry_path(store.root).parent.mkdir(parents=True, exist_ok=True)
+        sensitivity_classes.registry_path(store.root).write_text(
+            f"schema_version: 1\nentries:\n  legal-hold:\n    label: Legal hold\n    status: {status}\n",
+            encoding="utf-8")
+        registry.invalidate(store.root)
+
+    store.create_collection(manifest_path(), _floored_manifest(), why="create")
+    overlay("active")
+    held = store.append_record(
+        CID, item={"title": "Held", "sensitivity": ["legal-hold"]}, item_key=KEY, why="capture")
+    plain = store.append_record(CID, item={"title": "Plain"}, item_key=OTHER, why="capture")
+    overlay("deprecated")
+
+    store.update_record(CID, item_key=KEY, changes={"count": 2}, why="change another field",
+                        expected_container_hash=store.current_guards(CID)[0],
+                        expected_item_version=held["after_item_hash"])
+    assert _sensitivity_of(store, KEY) == ["health", "legal-hold"]
+
+    with pytest.raises(collections.CollectionError, match="SENSITIVITY_CLASS_UNKNOWN"):
+        store.update_record(CID, item_key=OTHER, changes={"sensitivity": ["legal-hold"]}, why="add it",
+                            expected_container_hash=store.current_guards(CID)[0],
+                            expected_item_version=plain["after_item_hash"])
+    assert _sensitivity_of(store, OTHER) == ["health"]
+
+
+def test_a_revision_keeps_a_reverted_floor_class_and_cannot_add_it_back(store):
+    """A revert that refuses every revision of a collection whose floor carries the retired class, or that lets a
+    revision put it back on the floor."""
+    from exomem import sensitivity_classes
+    from exomem.vocabulary import registry
+
+    def overlay(status):
+        sensitivity_classes.registry_path(store.root).parent.mkdir(parents=True, exist_ok=True)
+        sensitivity_classes.registry_path(store.root).write_text(
+            f"schema_version: 1\nentries:\n  legal-hold:\n    label: Legal hold\n    status: {status}\n",
+            encoding="utf-8")
+        registry.invalidate(store.root)
+
+    overlay("active")
+    store.create_collection(manifest_path(), _floored_manifest("[health, legal-hold]"), why="create")
+    store.append_record(CID, item={"title": "Plain"}, item_key=KEY, why="capture")
+    overlay("deprecated")
+
+    def revise(floor, title, why):
+        guards = store.inspect_collection(CID)["lifecycle_guards"]
+        text = _floored_manifest(floor).replace("title: Work", f"title: {title}")
+        store.revise_collection(CID, manifest_text=text, why=why, **guards)
+
+    revise("[health, legal-hold]", "Renamed work", "rename")
+    assert _sensitivity_of(store, KEY) == ["health", "legal-hold"]
+    revise("[health]", "Renamed work", "drop the retired class")
+    with pytest.raises(collections.CollectionError, match="SENSITIVITY_CLASS_UNKNOWN"):
+        revise("[health, legal-hold]", "Renamed work", "put it back")
+    assert _sensitivity_of(store, KEY) == ["health"]
+
+
+def test_an_unregistered_class_refuses_a_collection_floor_and_a_row_and_writes_nothing(store):
+    """A free-text class stored as a floor or on a row, which later governance could never resolve."""
+    with pytest.raises(collections.CollectionError, match="SENSITIVITY_CLASS_UNKNOWN"):
+        store.create_collection(manifest_path(), _floored_manifest("[passport-ish]"), why="create")
+    assert store.connection.execute("SELECT COUNT(*) FROM collection_manifests").fetchone()[0] == 0
+
+    store.create_collection(manifest_path(), _floored_manifest(), why="create")
+    with pytest.raises(collections.CollectionError, match="SENSITIVITY_CLASS_UNKNOWN"):
+        store.append_record(CID, item={"title": "One", "sensitivity": ["passport-ish"]}, item_key=KEY, why="capture")
+    assert store.connection.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 0
+
+
+def test_a_bulk_upsert_rejects_a_row_with_an_unregistered_class_and_canonicalises_a_registered_one(store):
+    """A bulk write (a table import goes through it) that stores a free-text class the row-by-row path refuses."""
+    from test_records_bulk_upsert import EVIDENCE, _evidence
+
+    store.create_collection(manifest_path(), _floored_manifest(), why="create")
+    _evidence(store.root)
+    receipt = store.bulk_upsert_records(
+        CID, rows=[{"item": {"title": "X", "sensitivity": ["passport-ish"]}},
+                   {"item": {"title": "Y", "sensitivity": ["Financial"]}}],
+        expected_container_hash=store.current_guards(CID)[0], source=EVIDENCE, why="capture", on_reject="skip")
+
+    assert receipt["counts"]["inserted"] == 1, receipt
+    stored = [json.loads(row[0]) for row in store.connection.execute("SELECT governance_json FROM items")]
+    assert [sorted(entry["sensitivity"]) for entry in stored] == [["financial", "health"]], stored
+
+
+def test_a_text_column_named_sensitivity_stays_an_ordinary_column(store):
+    """A collection that already has a free-text `sensitivity` column, whose words would become classes or
+    whose rows would refuse."""
+    text = manifest_text().replace("    count:", "    sensitivity: {type: string}\n    count:")
+    store.create_collection(manifest_path(), text, why="create")
+
+    store.append_record(CID, item={"title": "One", "sensitivity": "high"}, item_key=KEY, why="capture")
+
+    assert _sensitivity_of(store, KEY) == []

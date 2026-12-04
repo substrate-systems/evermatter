@@ -528,9 +528,10 @@ def test_the_header_routes_by_kind() -> None:
     from exomem._hooks import exomem_retrieve_nudge as hook
 
     for kind in ("unit", "pointer", "state", "session"):
-        assert f"`{kind}`" in hook._WORKING_SET_HEADER, hook._WORKING_SET_HEADER
+        assert kind in hook._WORKING_SET_HEADER, hook._WORKING_SET_HEADER
     assert "read_page" in hook._WORKING_SET_HEADER
-    assert "recall_context(anchor=...)" in hook._WORKING_SET_HEADER
+    assert "recall_context" in hook._WORKING_SET_HEADER
+    assert "anchor" in hook._WORKING_SET_HEADER
 
 
 def test_a_resolved_packet_still_shows_its_answer_at_a_small_hook_ceiling() -> None:
@@ -716,7 +717,9 @@ def test_a_small_ceiling_still_renders_a_recent_line(carried_by: str) -> None:
 
     packet = _carried_hook_packet(carried_by)
 
-    for ceiling in (400, 600):
+    # The plain-worded header (speak-plainly-to-agents) is ~366 chars: below a
+    # 700 ceiling it leaves no room for a recent line beside the answer.
+    for ceiling in (700, 900):
         block = hook._format_working_set_block(packet, ceiling)
         kinds = [line[2:].split(":", 1)[0] for line in block.splitlines() if line.startswith("- ")]
         assert len(block) <= ceiling, (ceiling, block)

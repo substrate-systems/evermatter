@@ -18,7 +18,9 @@ import pytest
 from _public_call import public_call
 from starlette.testclient import TestClient
 
-from exomem import capture_carrier, commands, server, working_set_index, working_set_runtime
+from exomem import (
+    capture_carrier, commands, recall_summary, server, working_set_index, working_set_runtime,
+)
 from exomem.__main__ import main as cli_main
 from exomem.governance.principal import library_scope
 
@@ -310,8 +312,10 @@ def test_mcp_and_rest_return_the_same_relevant_due_identity(
                        headers={"Authorization": "Bearer sekret"})
     assert rest.status_code == 200, rest.text
     with library_scope():
-        result = asyncio.run(mcp.call_tool("activate_context", arguments, run_middleware=False))
-    packet = result.structured_content
+        result = asyncio.run(mcp.call_tool(
+            "activate_context", {**arguments, "response_detail": "full"}, run_middleware=False
+        ))
+    packet = recall_summary.expand(result.structured_content)
 
     assert rest.json()["data"]["relevant_due_refs"] == packet["relevant_due_refs"]
     (candidate,) = packet["relevant_due_refs"]
@@ -391,8 +395,10 @@ def test_mcp_due_omission_reaches_the_response_and_final_observation(
 
     async def invoke():
         async with Client(mcp) as client:
-            result = await client.call_tool(*public_call("activate_context", {"turn": TURN, "anchor": page}))
-            return result.structured_content
+            result = await client.call_tool(*public_call(
+                "activate_context", {"turn": TURN, "anchor": page, "response_detail": "full"}
+            ))
+            return recall_summary.expand(result.structured_content)
 
     try:
         packet = asyncio.run(invoke())
@@ -637,6 +643,48 @@ def test_the_server_instructions_skip_a_turn_a_hook_already_activated() -> None:
     """Round-2 ruling Q1: the skip clause names the injected working set, so
     the agent does not repeat the hook's keyed call without its keys."""
     text = server.SERVER_INSTRUCTIONS
-    assert "a turn whose Exomem working set a hook already injected" in text
-    assert "trigger=task_refresh" in text
-    assert "keep turn" in text and "`conversation.focus`" in text
+    assert "skip it if a hook injected this turn's context" in text
+    assert "task_refresh" in text
+
+
+def test_the_server_instructions_stay_within_the_900_character_bound() -> None:
+    """conversation-aware-activation, 'Instructions point at the tool and stay
+    short': the bound SHALL NOT be raised."""
+    assert len(server.SERVER_INSTRUCTIONS) <= 900
+
+
+def test_every_key_of_a_real_packet_is_classified(activation_vault):
+    """The compact projection's classification runs on a real assembled packet,
+    not only the fixture in test_recall_summary."""
+    from test_recall_summary import ITEM_DIAGNOSTICS, TOP_LEVEL_DIAGNOSTICS
+
+    packet = commands.op_activate_context(activation_vault, turn=TURN)
+    bad = [
+        key for key in packet
+        if key not in recall_summary.TOP_LEVEL_KEEP and key not in TOP_LEVEL_DIAGNOSTICS
+    ]
+    item_keeps = dict.fromkeys(recall_summary._BLOCK_ITEM_LISTS, recall_summary.ITEM_KEEP)
+    item_keeps["relevant_due_refs"] = recall_summary.DUE_ITEM_KEEP
+    item_keeps["methods"] = recall_summary.METHOD_ITEM_KEEP
+    for block_name, list_keys in recall_summary._BLOCK_ITEM_LISTS.items():
+        block = packet.get(block_name)
+        if not isinstance(block, dict):
+            continue
+        for list_key in list_keys:
+            for item in block.get(list_key) or []:
+                bad += [
+                    f"{block_name}.{list_key}: {item_key}" for item_key in item
+                    if item_key not in item_keeps[block_name] and item_key not in ITEM_DIAGNOSTICS
+                ]
+    for item in packet.get("relevant_due_refs") or []:
+        bad += [
+            f"relevant_due_refs: {item_key}" for item_key in item
+            if item_key not in recall_summary.DUE_ITEM_KEEP and item_key not in ITEM_DIAGNOSTICS
+        ]
+    for block_name in recall_summary._TOP_LEVEL_ITEM_LISTS:
+        for item in packet.get(block_name) or []:
+            bad += [
+                f"{block_name}: {item_key}" for item_key in item
+                if item_key not in recall_summary.ITEM_KEEP and item_key not in ITEM_DIAGNOSTICS
+            ]
+    assert not bad, "unclassified packet keys: " + ", ".join(bad)

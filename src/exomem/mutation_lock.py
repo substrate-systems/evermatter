@@ -1,4 +1,4 @@
-"""Process-safe, re-entrant serialization for one Exomem vault.
+"""Process-safe, re-entrant serialization for one Evermatter vault.
 
 The lock file is runtime coordination state, not authority or durable vault
 content.  A process-local ``RLock`` handles threads and nested command helpers;
@@ -42,7 +42,7 @@ _DEFAULT_TIMEOUT_SECONDS = 5.0
 _DEFAULT_POLL_INTERVAL_SECONDS = 0.025
 _BUSY_ERRNOS = frozenset({errno.EACCES, errno.EAGAIN, errno.EDEADLK})
 _SAFE_LABEL = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
-_DEFAULT_LONG_HOLDER_SECONDS = 30.0
+DEFAULT_LONG_HOLDER_SECONDS = 30.0
 _STATUS_TIMEOUT_SECONDS = 0.25
 # Boundary log volume.  Reserved-state identity coordination takes and releases
 # this boundary several times a second per cell, for holds measured in
@@ -347,6 +347,76 @@ def absorbing_busy() -> Iterator[None]:
         yield
     finally:
         _ABSORBING_BUSY.reset(token)
+
+
+#: The wait that a reply's optional guidance may spend on held boundaries, all its holds together.
+#: Ordinary contention is another save's hold of the same reserved state, which lasts milliseconds, so
+#: one second covers a pile of them. A scan or a stuck holder keeps a boundary for seconds: its cost is
+#: the advice, which a queued recovery job delivers later, and never a reply that waits out
+#: `EXOMEM_MUTATION_TIMEOUT` (tens of seconds on a service) once per hold.
+OPTIONAL_WAIT_SECONDS = 1.0
+
+_WAIT_DEADLINE: ContextVar[float | None] = ContextVar("exomem_optional_wait_deadline", default=None)
+
+
+def optional_wait_deadline() -> float:
+    """The `time.monotonic()` deadline for one reply's optional guidance, started now."""
+    return time.monotonic() + OPTIONAL_WAIT_SECONDS
+
+
+@contextmanager
+def waiting_until(deadline: float) -> Iterator[None]:
+    """Run optional work whose holds share one deadline instead of each waiting out the full timeout.
+
+    A hold that the deadline cuts short, or that starts after it, raises `_Contended`: no refusal is
+    logged, as no client sees one, and the work's own optional-failure handling absorbs it. A hold that
+    the boundary grants at once is unaffected. An enclosing window keeps its nearer deadline.
+    """
+    outer = _WAIT_DEADLINE.get()
+    token = _WAIT_DEADLINE.set(deadline if outer is None else min(deadline, outer))
+    try:
+        yield
+    finally:
+        _WAIT_DEADLINE.reset(token)
+
+
+#: Called once after THIS thread acquires a vault mutation boundary at depth
+#: 0->1 (`on_boundary_acquired`). For a keyed write whose queue turn ends the
+#: moment its attempt holds the boundary, not when its command returns: the
+#: boundary acquisition is the turn, so it is observed here rather than at the
+#: guard call sites, which a store thread may run on the request's behalf.
+_BOUNDARY_ACQUIRED_OBSERVER: ContextVar[Callable[[], None] | None] = ContextVar(
+    "exomem_boundary_acquired_observer", default=None
+)
+
+
+@contextmanager
+def on_boundary_acquired(callback: Callable[[], None]) -> Iterator[None]:
+    """Call ``callback`` once per outer vault-boundary acquisition while this context is bound.
+
+    Fires on a depth 0->1 acquisition of a ``COORDINATOR_VAULT_BOUNDARY``
+    coordinator only: a re-entrant hold, a borrowed hold (`may_borrow`) and the
+    reserved-identity locks never notify. The callback may run on a store
+    thread when it copied this context to run the write there, so it must be
+    thread-safe, and it must never block on the caller: an observer that could
+    wait would turn a boundary acquisition into a wait-for edge. Exceptions
+    are logged at DEBUG and never break the acquisition.
+    """
+    token = _BOUNDARY_ACQUIRED_OBSERVER.set(callback)
+    try:
+        yield
+    finally:
+        _BOUNDARY_ACQUIRED_OBSERVER.reset(token)
+
+
+def _notify_boundary_acquired(coordinator: VaultMutationCoordinator) -> None:
+    observer = _BOUNDARY_ACQUIRED_OBSERVER.get()
+    if observer is None or coordinator.kind != COORDINATOR_VAULT_BOUNDARY:
+        return
+    try:
+        observer()
+    except Exception:  # noqa: BLE001 - an observer must never break the acquire
+        logger.debug("boundary acquisition observer failed", exc_info=True)
 
 
 def record_client_visible_busy() -> None:
@@ -1982,7 +2052,7 @@ class _LocalLockState:
     operation: str | None = None
     holder_kind: str | None = None
     acquired_at: float | None = None
-    long_holder_seconds: float = _DEFAULT_LONG_HOLDER_SECONDS
+    long_holder_seconds: float = DEFAULT_LONG_HOLDER_SECONDS
     long_warning_emitted: bool = False
     after_release: dict[object, Callable[[], None]] = field(default_factory=dict)
     # Contention attribution. These are *measurement only* — nothing in the
@@ -2360,7 +2430,7 @@ class VaultMutationCoordinator:
         *,
         timeout_seconds: float = _DEFAULT_TIMEOUT_SECONDS,
         poll_interval_seconds: float = _DEFAULT_POLL_INTERVAL_SECONDS,
-        long_holder_seconds: float = _DEFAULT_LONG_HOLDER_SECONDS,
+        long_holder_seconds: float = DEFAULT_LONG_HOLDER_SECONDS,
         kind: str = COORDINATOR_VAULT_BOUNDARY,
         name: str | None = None,
         queued_writers: Callable[[], int] | None = None,
@@ -2380,6 +2450,10 @@ class VaultMutationCoordinator:
         # never memoised: `hold` reads their real state every time.
         self.state_root = state_paths.resolved_vault_path(state_root)
         self.identity = canonical_mutation_identity(vault_or_cell)
+        # A string names an opaque cell, which has no vault whose mode a hold's population could ask.
+        self.vault_path = (
+            state_paths.resolved_vault_path(vault_or_cell) if isinstance(vault_or_cell, os.PathLike) else None
+        )
         digest = hashlib.sha256(self.identity.encode("utf-8")).hexdigest()
         lock_root = self.state_root / "mutation-locks"
         self.lock_path = lock_root / f"{digest}.lock"
@@ -2393,9 +2467,37 @@ class VaultMutationCoordinator:
         # Keyed writes that wait their turn outside `hold()`, which no waiter count can see.
         self._queued_writers = queued_writers
 
+    def _feed_hold_bar(self, operation: str | None, holder_kind: str, hold_ms: float) -> None:
+        """Give a released vault-boundary hold to the governed-write hold bar (`latency_watch.observe_hold`)."""
+        if self.kind != COORDINATOR_VAULT_BOUNDARY or self.vault_path is None:
+            return
+        try:
+            from . import latency_watch
+
+            latency_watch.observe_hold(
+                self.vault_path,
+                operation=_safe_label(operation, fallback=UNKNOWN_LABEL),
+                holder_kind=holder_kind,
+                hold_ms=hold_ms,
+            )
+        except Exception:  # noqa: BLE001 - observability must never break a mutation
+            pass
+
     def current_thread_holds_boundary(self) -> bool:
         """Whether this thread owns this vault/cell's exact mutation boundary."""
         return _state_for(self.lock_path).owner_thread == threading.get_ident()
+
+    def hold_room(self) -> float | None:
+        """Seconds before this thread's hold turns overdue, which is when a waiting writer is refused; None when it holds none.
+
+        The limit is the hold's own (`long_holder_seconds`), so a step that ends its call inside this room
+        never needs a second copy of it. Negative once the hold is overdue.
+        """
+        state = _state_for(self.lock_path)
+        with state.metadata_guard:
+            if state.owner_thread != threading.get_ident() or state.acquired_at is None:
+                return None
+            return state.long_holder_seconds - (time.monotonic() - state.acquired_at)
 
     def held_by_another_thread(self) -> bool:
         """Whether another thread of this process holds this boundary now, observed without waiting.
@@ -2634,6 +2736,8 @@ class VaultMutationCoordinator:
         if timeout < 0:
             raise ValueError("mutation lock timeout must be non-negative")
         wait_start = time.monotonic()
+        if (ceiling := _WAIT_DEADLINE.get()) is not None:
+            timeout, probe = min(timeout, max(0.0, ceiling - wait_start)), True
         # Clear any prior hold's timing so a mutation that fails BEFORE
         # acquiring can never journal a previous mutation's wait/hold values.
         _forget_timing(self)
@@ -2672,6 +2776,7 @@ class VaultMutationCoordinator:
         if not entered:
             raise _Contended() if probe else self._refused(wait_start)
         released_work: tuple[Callable[[], None], ...] = ()
+        released_hold: tuple[str | None, str, float] | None = None
         try:
             handle = self._open_lock_file(self.lock_path)
             metadata_handle = self._open_lock_file(self.metadata_lock_path)
@@ -2705,6 +2810,9 @@ class VaultMutationCoordinator:
                 state.acquired_at = acquired_at
                 state.long_holder_seconds = self.long_holder_seconds
                 state.long_warning_emitted = False
+            # The acquire succeeded and the boundary is this thread's: a keyed
+            # write's queue turn ends here, before the hold's work starts.
+            _notify_boundary_acquired(self)
             _log_mutation_lock_event(
                 "mutation_lock_acquired",
                 level=_boundary_event_level(
@@ -2827,11 +2935,15 @@ class VaultMutationCoordinator:
                         operation, holder_kind, wait_ms=wait_ms, hold_ms=hold_ms
                     )
                 _observe_boundary_ms("exomem_boundary_hold_ms", hold_ms)
+                released_hold = (operation, holder_kind, hold_ms)
         finally:
             state.guard.release()
             # A waiting borrower waits on `turn`, not on the guard (`_enter_or_borrow`).
             with state.turn:
                 state.turn.notify_all()
+            # After the guard: the bar's scan of its samples must never make a waiting thread wait longer.
+            if released_hold is not None:
+                self._feed_hold_bar(*released_hold)
             for work in released_work:
                 try:
                     work()
@@ -3363,6 +3475,34 @@ def planned_write_moved_busy() -> OpError:
         "a file this write planned changed while it waited",
         "The write did not commit. Retry it: the retry plans the changed file again.",
         details=busy.details,
+    )
+
+
+#: The `cause` of a busy refusal for a write whose call ran out of time before its commit began.
+PREPARATION_SPENT = "request_budget"
+
+
+def preparation_spent_busy() -> OpError:
+    """The retryable refusal for a write that used its call's time before its commit could begin.
+
+    Nothing was saved. A wait for the boundary cannot help it, so `waits_out` never absorbs it.
+    """
+    busy = _mutation_busy(None, kind=COORDINATOR_VAULT_BOUNDARY)
+    busy.details["cause"] = PREPARATION_SPENT
+    return OpError(
+        "MUTATION_BUSY",
+        "this write used its time preparing before it could start saving",
+        "The write did not commit. Retry it, with the same idempotency key if it had one.",
+        details=busy.details,
+    )
+
+
+def waits_out(error: OpError) -> bool:
+    """Whether a wait for the boundary can turn this refusal into a commit: busy, nothing saved."""
+    return (
+        error.code == "MUTATION_BUSY"
+        and error.details.get("committed") is False
+        and error.details.get("cause") != PREPARATION_SPENT
     )
 
 

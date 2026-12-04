@@ -19,6 +19,9 @@ from pathlib import Path
 
 import pytest
 
+from exomem import managed_runtime
+from exomem.install_info import DISTRIBUTION_NAMES
+
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="managed service operator is Linux-only")
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,8 +36,8 @@ def _wheel(
     signature: bool = False,
     compatibility: bool = False,
 ) -> Path:
-    """Build the smallest installable local Exomem wheel for staging tests."""
-    dist_info = f"exomem-{version}.dist-info"
+    """Build the smallest installable local wheel of this package for staging tests."""
+    dist_info = f"{name.replace('-', '_')}-{version}.dist-info"
     path.parent.mkdir(parents=True, exist_ok=True)
     members = {
         "exomem/__init__.py": b"",
@@ -113,6 +116,8 @@ def _control(
     launcher_python: str | None = None,
     active_python: str | None = None,
     upgrade_blocker: str | None = None,
+    stop_reservation_protocol: int | None = 1,
+    async_upgrade: bool = False,
 ) -> tuple[list[dict], threading.Thread]:
     runtime = tmp_path / "managed"
     runtime.mkdir(mode=0o700)
@@ -125,6 +130,7 @@ def _control(
     ready = threading.Event()
 
     def serve() -> None:
+        completed_upgrade = None
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind(str(runtime / "control.sock"))
             listener.listen(4)
@@ -142,8 +148,20 @@ def _control(
                     if request["command"] == "upgrade":
                         if set(request["target"]) - {"python", "version", "state_descriptors"}:
                             response = {"ok": False, "error": "target carries fields the managed protocol does not define"}
+                        elif async_upgrade:
+                            transition = "test-transition"
+                            active = {**request["target"], "stop_reservation_protocol": stop_reservation_protocol}
+                            completed_upgrade = {
+                                "ok": True,
+                                "phase": "ready",
+                                "active": active,
+                                "last_transition": {"transition": transition, "ok": True, "active": active},
+                            }
+                            response = {"ok": True, "accepted": True, "transition": transition}
                         else:
                             response = {"ok": True, "phase": "ready", "active": request["target"]}
+                    elif completed_upgrade is not None:
+                        response = completed_upgrade
                     else:
                         response = {
                             "ok": True,
@@ -153,6 +171,10 @@ def _control(
                             "unit": "exomem.service",
                             "port": 8765,
                             "upgrade_blocker": upgrade_blocker,
+                            **(
+                                {"stop_reservation_protocol": stop_reservation_protocol}
+                                if stop_reservation_protocol is not None else {}
+                            ),
                         }
                     client.sendall((json.dumps(response) + "\n").encode())
 
@@ -171,8 +193,36 @@ def test_status_uses_private_control_socket(tmp_path: Path) -> None:
     assert requests == [{"command": "status"}]
 
 
+def test_bound_launcher_receipt_blocks_mutation_but_leaves_status_available(tmp_path: Path) -> None:
+    requests, thread = _control(tmp_path, count=1)
+    (tmp_path / "managed" / managed_runtime.LAUNCHER_REFRESH_RECEIPT).write_text("{}", encoding="utf-8")
+
+    for args in (("--package-version", "0.2.0"), ("--resume",)):
+        refused = _operator(tmp_path, *args)
+        assert refused.returncode != 0 and "--refresh-launcher --resume-stopped-transition" in refused.stderr
+    assert _operator(tmp_path, "--status").returncode == 0
+    thread.join(3)
+
+    assert requests == [{"command": "status"}]
+    assert not (tmp_path / "releases").exists()
+
+
+def test_legacy_supervisor_requires_refresh_for_a_worker_that_reserves_stops(tmp_path: Path) -> None:
+    active = tmp_path / "serving-python"
+    active.write_text("#!/bin/sh\n[ \"$1\" = '-I' ] && [ \"$3\" = 'capability' ] || exit 2\nprintf 'supported\\n'\n")
+    active.chmod(0o700)
+    requests, thread = _control(tmp_path, count=1, active_python=str(active), stop_reservation_protocol=None)
+
+    result = _operator(tmp_path, "--package-version", "0.2.0", "--profile", "lean")
+    thread.join(3)
+
+    assert result.returncode != 0 and "refresh the launcher" in result.stderr
+    assert requests == [{"command": "status"}]
+    assert not (tmp_path / "releases").exists()
+
+
 def test_upgrade_stages_immutable_release_before_sending_target(tmp_path: Path) -> None:
-    requests, thread = _control(tmp_path)
+    requests, thread = _control(tmp_path, count=3, async_upgrade=True)
     fake_uv = tmp_path / "uv"
     trace = tmp_path / "uv.trace"
     fake_uv.write_text(
@@ -196,13 +246,14 @@ def test_upgrade_stages_immutable_release_before_sending_target(tmp_path: Path) 
     )
     thread.join(3)
     assert result.returncode == 0, result.stderr
-    assert [item["command"] for item in requests] == ["status", "upgrade"]
+    assert [item["command"] for item in requests] == ["status", "upgrade", "status"]
     target = requests[1]["target"]
     assert target["python"].startswith(str(tmp_path / "releases"))
     assert target["version"] == "0.2.0"
     # The staged target carries its state-migration declaration, so the
     # supervisor can skip the offline migrator when nothing changed.
     assert target["state_descriptors"] == ["claims-store"]
+    assert json.loads(result.stdout)["active"] == {**target, "stop_reservation_protocol": 1}
     assert "pip install" in trace.read_text(encoding="utf-8")
     assert str(tmp_path / "launcher") not in trace.read_text(encoding="utf-8").splitlines()[-1]
 
@@ -362,7 +413,7 @@ def test_failed_staging_leaves_no_release_directory(tmp_path: Path) -> None:
 
 
 def test_a_supervisor_that_reports_an_upgrade_blocker_stops_the_upgrade_before_staging(tmp_path: Path) -> None:
-    blocker = "the supervisor runs Exomem 0.1.0, older than the vault's state, which records sample-format-v9"
+    blocker = "the supervisor runs Evermatter 0.1.0, older than the vault's state, which records sample-format-v9"
     requests, thread = _control(tmp_path, count=1, upgrade_blocker=blocker)
     result = _operator(
         tmp_path, "--package-version", "0.2.0", "--profile", "lean",
@@ -770,7 +821,7 @@ def test_wheel_package_mismatch_refuses_staging(tmp_path: Path) -> None:
     from exomem import service_upgrade
 
     wheel = _wheel(tmp_path / "exomem-9.9.9-py3-none-any.whl", name="not-exomem")
-    with pytest.raises(RuntimeError, match="not an Exomem wheel"):
+    with pytest.raises(RuntimeError, match="not an evermatter or exomem wheel"):
         service_upgrade.stage(tmp_path / "managed", sys.executable, "lean", "", wheel, "a" * 40)
     assert list((tmp_path / "releases").iterdir()) == []
 
@@ -799,12 +850,14 @@ def test_wheel_source_mutation_refuses_snapshot(tmp_path: Path, monkeypatch: pyt
         service_upgrade._snapshot_wheel(wheel, release)
 
 
+# The release builds one wheel under each distribution name; a candidate of either stages.
+@pytest.mark.parametrize("name", DISTRIBUTION_NAMES)
 def test_wheel_staging_snapshots_provenance_before_handoff(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     from exomem import service_upgrade
 
-    wheel = _wheel(tmp_path / "wheel source" / "exomem-9.9.9-py3-none-any.whl", compatibility=True)
+    wheel = _wheel(tmp_path / "wheel source" / f"{name}-9.9.9-py3-none-any.whl", name=name, compatibility=True)
     original_mode = wheel.stat().st_mode
     revision = "a" * 40
     monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
@@ -830,7 +883,7 @@ def test_wheel_staging_snapshots_provenance_before_handoff(
         "artifact_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
         "source_revision": revision,
         "original_artifact_name": wheel.name,
-        "installed_name": "exomem",
+        "installed_name": name,
         "installed_version": "9.9.9",
         "installed_python": target["python"],
     }
@@ -1057,3 +1110,44 @@ def test_local_wheel_operator_handoff_keeps_manager_target_closed(
     target = requests[1]["target"]
     assert set(target) == {"python", "version", "state_descriptors"}
     assert target["version"] == "9.9.9"
+
+
+@pytest.mark.parametrize("managed", [True, False], ids=["managed-unit", "no-unit"])
+def test_the_backup_command_meets_newer_state_with_one_line_naming_the_worker_interpreter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, managed: bool,
+) -> None:
+    """Run under the launcher, the backup command cannot read state a newer worker recorded.
+    It must say which interpreter can, in one line, instead of the generic offline-migration refusal."""
+    from exomem import state_migration, state_paths, vault_backup_cli
+    from exomem.service_manager import ReleaseRecords, private_directory
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    state_migration.require_vault_state_ready(vault)
+    manifest = state_migration._manifest_path(state_paths.vault_state_dir(vault))
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    payload["descriptors"] = sorted([*payload["descriptors"], "sample-format-v9"])
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+
+    config = tmp_path / "config"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    worker_python = tmp_path / "releases" / "abc" / "bin" / "python"
+    if managed:
+        runtime = private_directory(tmp_path / "service" / "managed")
+        ReleaseRecords(runtime)._write("active.json", {"python": str(worker_python), "version": "9.9.9"})
+        unit = config / "systemd" / "user" / "exomem.service"
+        unit.parent.mkdir(parents=True)
+        unit.write_text(
+            f'ExecStart="/launcher/bin/python" -m exomem.service_manager serve --runtime-dir "{runtime}" --port 8765\n',
+            encoding="utf-8",
+        )
+
+    with pytest.raises(SystemExit) as refused:
+        vault_backup_cli.main(["status", "--vault", str(vault)])
+
+    message = str(refused.value)
+    assert "\n" not in message
+    assert "sample-format-v9" in message
+    assert (str(worker_python) in message) is managed

@@ -645,7 +645,7 @@ def samples_from_ledger(
     paths = [path]
     failed_scan = False
     try:
-        paths.extend(_archive_generations_newest_first(archive_dir))
+        paths.extend(archive_generations_newest_first(archive_dir))
     except OSError:
         failed_scan = True
     out = _read_sources(paths, now=now, window_seconds=window_seconds)
@@ -667,7 +667,7 @@ def samples_from_activations(path: Path, *, now: float) -> SourceRead:
     return out
 
 
-def _archive_generations_newest_first(archive_dir: Path | None) -> list[Path]:
+def archive_generations_newest_first(archive_dir: Path | None) -> list[Path]:
     """Archived ledger segments, newest first, placed by the `sequence` their
     first row carries.
 
@@ -699,6 +699,44 @@ def _archive_generations_newest_first(archive_dir: Path | None) -> list[Path]:
 
 
 _WATCH = Watch()
+
+#: The boundary-hold bar's id and the one tool token its samples carry: a hold belongs to no tool, and the
+#: operation that held it rides as the span that names the dominant operations of a breach.
+HOLD_BAR_ID = "governed-write-hold"
+HOLD_TOOL = "governed-write"
+#: The holds' own ring: a governed write's holds neither evict the calls' samples nor reach a client's bootstrap.
+_HOLDS = Watch()
+
+
+def observe_hold(vault_root: Path, *, operation: str, holder_kind: str, hold_ms: float) -> None:
+    """Feed one released boundary hold to the governed-write hold bar.
+
+    `mutation_lock` calls it beside `exomem_boundary_hold_ms`. The histogram mixes every holder and keeps
+    no window, so the bar takes the same hold here, with its population: a store-mode vault's governed
+    write. Never raises; a mode that cannot be read counts as an observation failure, never as a hold
+    that was within the bar.
+    """
+    try:
+        # "command" is the holder kind of a governed write in the boundary's protocol; the other kinds
+        # (background, graph, reserved-state, ...) are other populations with no bar yet.
+        if holder_kind != "command":
+            return
+        from .vault_store import mode
+
+        if not mode.store_mode_for_reads(vault_root):
+            return
+        _HOLDS.observe(
+            tool=HOLD_TOOL, client=None, deep=False, total_ms=hold_ms,
+            spans=({"name": operation, "ms": hold_ms},), bar_id=HOLD_BAR_ID, source="hold-ring",
+            trusted_tool=True,
+        )
+    except Exception:  # noqa: BLE001 - observation must not change a mutation
+        _HOLDS.record_failure()
+
+
+def holds() -> Watch:
+    """The ring of governed-write holds, read by the doctor beside the calls' ring."""
+    return _HOLDS
 
 
 def observe(**kwargs: Any) -> None:

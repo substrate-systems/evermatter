@@ -50,6 +50,7 @@ from .vault import (
     normalize_body_wikilinks,
     plan_log_writes,
     read_guarded_text,
+    relative_posix,
     resolve_under_vault,
     respell_new_path,
     serialize_frontmatter,
@@ -121,16 +122,6 @@ def create_file(
     respelled = respell_new_path(vault_root, rel_path)
     if respelled != rel_path:
         abs_path, rel_path = vault_root / respelled, respelled
-    if frontmatter:
-        # After the path resolves: the page's instance decides which verdicts an outcome takes.
-        page_type = frontmatter.get("type")
-        for key in frontmatter:
-            governed = governed_frontmatter_reason(
-                str(key), frontmatter[key], page_type, page=(vault_root, rel_path, frontmatter)
-            )
-            if governed is not None:
-                raise CreateFileError(code="INVALID_OUTCOME", reason=governed)
-
     from .governance import connector_boundary
 
     try:
@@ -211,6 +202,18 @@ def create_file(
                 raise CreateFileError(
                     "UNREADABLE", "existing Markdown could not be read safely"
                 ) from error
+    if frontmatter:
+        # After the path resolves: the page's instance decides which verdicts an outcome takes,
+        # and an overwrite keeps a deprecated verdict that the page it replaces stores.
+        page_type = frontmatter.get("type")
+        stored = vault_module.parse_frontmatter(existing_text)[0] if existing_text is not None else {}
+        for key in frontmatter:
+            governed = governed_frontmatter_reason(
+                str(key), frontmatter[key], page_type, page=(vault_root, rel_path, frontmatter),
+                kept=stored.get("outcome") if isinstance(stored, dict) else None,
+            )
+            if governed is not None:
+                raise CreateFileError(code="INVALID_OUTCOME", reason=governed)
 
     is_markdown = rel_path.casefold().endswith(".md")
     review_requested = validate_only or any(
@@ -279,7 +282,9 @@ def create_file(
     if is_markdown:
         parsed_frontmatter, _, _ = vault_module.parse_frontmatter(full_text)
         excluded = first_excluded_field(parsed_frontmatter)
-        if excluded is None and parsed_frontmatter.get("type") == "collection":
+        if excluded is None and note_types.Basis(vault_root).selects(
+            parsed_frontmatter.get("type"), note_types.collection_manifest
+        ):
             excluded = vault_module.excluded_field_in_collection_frontmatter(
                 parsed_frontmatter
             )
@@ -365,6 +370,8 @@ def create_file(
                 relation_review_hash=relation_review_hash,
                 relation_review_reason=relation_review_reason,
                 draft_bound=any(item is not None for item in (draft_id, draft_hash, draft_token)),
+                validate_only=validate_only,
+                reviewed_draft_hash=draft_hash,
             )
         except semantic_writes.SemanticWriteError as error:
             raise CreateFileError(error.code, error.reason) from error
@@ -377,8 +384,11 @@ def create_file(
         auxiliary: list[PlannedWrite] = []
         derived_auxiliaries: list[tuple[str, PlannedWrite]] = []
         top_index = kb_root(vault_root) / "index.md"
+        from .vault_store import read as store_read
+
+        # A store-mode top index is a stored page that may have no file yet, so the store answers first.
         if (
-            top_index.is_file()
+            store_read.holds_file(vault_root, relative_posix(top_index, vault_root))
             and preflight.applicability in {"full", "structural"}
             and connector_boundary.effect_admission(vault_root)(top_index)
         ):
@@ -418,7 +428,7 @@ def create_file(
             relation_review.RelationReviewError,
         ) as error:
             raise CreateFileError(error.code, error.reason, list(error.missing)) from error
-        warnings.extend(committed.review_field_warnings())
+        warnings.extend(committed.receipt_warnings())
         creation = committed.as_dict()
     elif existing_file and overwrite and is_markdown:
         try:
@@ -452,6 +462,7 @@ def create_file(
             )
         except semantic_writes.SemanticWriteError as error:
             raise CreateFileError(error.code, error.reason) from error
+        warnings.extend(committed.receipt_warnings())
         semantic = committed.as_dict()
     else:
         writes = list(log_plan.writes)
@@ -528,10 +539,10 @@ def _guard_tier2_stable_identity(
             "use the explicit backfill/replace workflow",
         ) from error
 
-    before_present = "exomem_id" in before
-    after_present = "exomem_id" in after
-    before_id = memory_refs.normalize_id(before.get("exomem_id"))
-    after_id = memory_refs.normalize_id(after.get("exomem_id"))
+    before_held = memory_refs.read_identity(before)
+    after_held = memory_refs.read_identity(after)
+    before_present, before_id = before_held.present, before_held.id
+    after_present, after_id = after_held.present, after_held.id
     changed = (
         (before_id is not None and after_id != before_id)
         or (before_id is None and after_id is not None)

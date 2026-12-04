@@ -36,13 +36,13 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import find_corpus, foreground_priority, freshness, sidecar_store, vault
+from . import find_corpus, foreground_priority, freshness, note_types, sidecar_store, vault
 from .collection_store.preview import (
     QUERY_RECEIPT_BOUNDARY,
     bound_writer,
@@ -135,7 +135,13 @@ log = logging.getLogger(__name__)
 #: (`OVERFLOW_RELATION`, never part of `neighbourhood`) and a project's
 #: declared standing page under `STANDING_RELATION`: an older sidecar holds
 #: neither and must rebuild once.
-SCHEMA_VERSION = 12
+#: v13 anchors the collections whose rows live in the collection store, which
+#: a build on the service's own thread used to leave out: an older sidecar
+#: lacks them and must rebuild once.
+#: v14 (`resolve-kinship-in-recall`) stores an entity page's own `relationship`
+#: value, folded, in `anchor_relationships`: recall maps it to a role per
+#: request, so an older sidecar holds no value and must rebuild once.
+SCHEMA_VERSION = 14
 SIDECAR_NAME = ".working-set.sqlite"
 DISABLE_ENV = "EXOMEM_DISABLE_WORKING_SET"
 _TRUE = frozenset({"1", "true", "yes", "on"})
@@ -152,6 +158,8 @@ ANCHOR_KINDS: tuple[str, ...] = (
 )
 #: The kind of an anchor that the project registry declares. It has no page of its own.
 PROJECT_ANCHOR_KIND = "project"
+#: The kind of an anchor that names one thing: the referents stage's kind.
+ENTITY_ANCHOR_KIND = "entity"  # nosemgrep: ep-word-literal -- a closed anchor kind that ANCHOR_KINDS declares
 
 #: Caps. The index is a catalogue of *anchors*, not of notes: a vault with more
 #: hubs than this has a structure problem the index should not paper over, and
@@ -290,54 +298,6 @@ def _unicode_tokens(text: str) -> tuple[str, ...]:
     if current:
         tokens.append("".join(current))
     return tuple(tokens)
-
-
-#: Section/tag names that structurally imply a semantic-unit category. The map
-#: is the shipped core category vocabulary plus its plural section spellings; it
-#: is a lookup, not an inference, so the same page always yields the same set.
-# Debt (category registry, out of scope for the kind-trait change): the shipped category spellings.
-_CATEGORY_BY_LABEL: Mapping[str, str] = {
-    "decision": "decision",
-    "decisions": "decision",
-    "fact": "fact",
-    "facts": "fact",
-    "finding": "finding",
-    "findings": "finding",
-    "insight": "insight",
-    "insights": "insight",
-    "constraint": "constraint",
-    "constraints": "constraint",
-    "requirement": "requirement",
-    "requirements": "requirement",
-    "assumption": "assumption",
-    "assumptions": "assumption",
-    "risk": "risk",
-    "risks": "risk",
-    "problem": "problem",
-    "problems": "problem",
-    "question": "question",
-    "questions": "question",
-    "open question": "question",
-    "open questions": "question",
-    "action": "action",
-    "actions": "action",
-    "next steps": "action",
-    "technique": "technique",
-    "techniques": "technique",
-    "method": "technique",
-    "methods": "technique",
-    "preference": "preference",
-    "preferences": "preference",
-    "code": "code",
-    "design": "design",
-    "designs": "design",
-    "config": "config",
-    "configs": "config",
-    "configuration": "config",
-    "current state": "fact",
-    "status": "fact",
-    "summary": "fact",
-}
 
 
 def disabled() -> bool:
@@ -844,6 +804,9 @@ class AnchorRow:
     anchor_neighbourhood: frozenset[str] = frozenset()
     #: An entity page's own `entity_type`, normalised; empty otherwise.
     entity_type: str = ""
+    #: An entity page's own `relationship` value, folded; empty otherwise. Relative to the vault's owner; the
+    #: index never maps it to a role, because the registry that does is read per request.
+    relationship: str = ""
 
     @property
     def neighbourhood(self) -> frozenset[str]:
@@ -890,6 +853,7 @@ class _Candidate:
     #: `learned_alias_verdicts`), summed into `index_meta` at write time.
     learned_rejected: int = 0
     entity_type: str = ""
+    relationship: str = ""
 
 
 # --------------------------------------------------------------------------- #
@@ -1003,39 +967,44 @@ def _signature(title: str, body: str, *, owner_path: str = "", extra: Iterable[s
 def _categories(
     sections: Iterable[str], tags: Iterable[str], *, semantic_registry: Any = None
 ) -> tuple[str, ...]:
-    """A section/tag label's category: the semantic-language registry first,
-    the built-in `_CATEGORY_BY_LABEL` map second.
+    """A section/tag label's category, from the semantic-language registry.
 
-    The product already owns this vocabulary, vault-overridably, in the
-    semantic-language registry's `category_aliases`; consulting it first
-    means a vault that heads its sections in another language earns
-    categories once its owner adds the aliases there, in the registry they
-    already use for semantic units. The registry's result is taken only
-    when its status names a genuine match (`core`, `alias`, `extension` or
-    `deprecated`) — never `unregistered`, `registry_invalid` or
-    `scope_violation`, each of which sets `resolved` to the raw label's own
-    key rather than to nothing, and would otherwise inject that key as a
-    fabricated "category" the moment a vault's own semantic-language
-    override happened to be broken. An excluded label falls through to the
-    built-in map rather than earning nothing, so a heading such as "Next
-    Steps" (which the shipped semantic-language registry does not itself
-    know) still maps to `action`. `semantic_registry` defaults to the
-    shipped registry with no vault override; the real build passes the
-    vault's own effective registry, loaded once per build.
+    The product owns this vocabulary, vault-overridably, in the registry's
+    categories and their aliases (the shipped ones are the `categories.yaml`
+    pack, whose `heading_labels` add heading-only spellings): a vault that
+    heads its sections in another language earns categories once its owner
+    adds the aliases there, in the registry they already use for semantic
+    units. A registry's result is taken only when its status names a genuine
+    match (`core`, `alias`, `extension` or `deprecated`) — never
+    `unregistered`, `registry_invalid` or `scope_violation`, each of which
+    sets `resolved` to the raw label's own key rather than to nothing, and
+    would otherwise inject that key as a fabricated "category" the moment a
+    vault's own semantic-language override happened to be broken. An
+    excluded label falls back to the shipped core registry, then to a core
+    `heading_labels` spelling, so a broken vault override costs no core
+    category. `semantic_registry` defaults to the shipped registry with no
+    vault override; the real build passes the vault's own effective
+    registry, loaded once per build.
     """
     from . import semantic_language_registry
 
-    registry = (
-        semantic_registry if semantic_registry is not None else semantic_language_registry.load_registry(None)
-    )
+    core = semantic_language_registry.core_registry()
+    registry = semantic_registry if semantic_registry is not None else core
     excluded_statuses = frozenset({"unregistered", "registry_invalid", "scope_violation"})
+
+    def matched(source: Any, label: str) -> str | None:
+        resolution = source.resolve_category(label)
+        if resolution.status in excluded_statuses:
+            return None
+        return resolution.resolved or None
+
     found: dict[str, None] = {}
     for label in (*sections, *tags):
-        resolution = registry.resolve_category(label)
-        if resolution.status not in excluded_statuses and resolution.resolved:
-            found.setdefault(resolution.resolved, None)
-            continue
-        category = _CATEGORY_BY_LABEL.get(normalize(label))
+        category = (
+            matched(registry, label)
+            or matched(core, label)
+            or semantic_language_registry.core_heading_category(label)
+        )
         if category is not None:
             found.setdefault(category, None)
     return tuple(sorted(found))
@@ -1058,8 +1027,8 @@ def _strings(value: object) -> tuple[str, ...]:
 def _page_ref(frontmatter: Mapping[str, Any]) -> str | None:
     from . import memory_refs
 
-    exomem_id = str(frontmatter.get("exomem_id") or "").strip()
-    return memory_refs.memory_ref(exomem_id) if exomem_id else None
+    identity = memory_refs.read_identity(frontmatter).id
+    return memory_refs.memory_ref(identity) if identity else None
 
 
 # --------------------------------------------------------------------------- #
@@ -1327,6 +1296,7 @@ def _page_entry(
             "entity_type": normalize(frontmatter.get("entity_type") or "")
             if kind == "entity"
             else "",
+            "relationship": _folded_relationship(frontmatter) if kind == "entity" else "",
         }
     return _PageEntry(
         spellings=spellings,
@@ -1427,7 +1397,7 @@ def _walk_page_entries(
         member=_kb_walk_member(conventions.skip_folders),
     )
     stored_signatures = find_corpus.stored_signatures(corpus)
-    for path in corpus:
+    for path in foreground_priority.yielding_in_bulk(corpus):
         foreground_priority.check_cancelled()
         folder = folders.get(path.parent)
         if folder is None:
@@ -1611,9 +1581,31 @@ def _finalize_anchor_aliases(
                 source_signature=entry["source_signature"],
                 learned_rejected=int(entry.get("learned_rejected") or 0),
                 entity_type=str(entry.get("entity_type") or ""),
+                relationship=str(entry.get("relationship") or ""),
             )
         )
     return candidates, term_owners
+
+
+def page_anchor_kind(
+    rel: str, *, page_type: str | None, tags: Sequence[str], conventions: Any
+) -> str | None:
+    """`_page_anchor_kind` for a caller that holds a page's stored type and tags, not its frontmatter."""
+    return _page_anchor_kind(
+        rel, {"type": page_type, "tags": list(tags)}, conventions=conventions
+    )
+
+
+def _folded_relationship(frontmatter: Mapping[str, Any]) -> str:
+    """The page's `relationship` value folded like every comparison key, or empty when it is not a string."""
+    value = frontmatter.get("relationship")
+    return normalize(value) if isinstance(value, str) else ""
+
+
+def is_entity_page(rel: str, frontmatter: Mapping[str, Any]) -> bool:
+    """Whether a vault page is an entity page: under the managed `Entities` folder with an entity-hub type."""
+    inside = _below_managed_root(rel)
+    return inside.split("/", 1)[0] == "Entities" and note_types.entity_hub(frontmatter.get("type"))
 
 
 def _page_anchor_kind(
@@ -1629,15 +1621,16 @@ def _page_anchor_kind(
     and `hub` membership; the one caller (`_walk_page_entries`) loads it once
     per build and passes it here for every page, so the effective registry
     is never re-read per page. `entity` stays keyed on the hardcoded
-    `Entities` folder plus a `type: entity` frontmatter value — that kind is
-    not configurable through this registry (design.md decision 3).
+    `Entities` folder plus a `type` value that `note_types.entity_hub`
+    selects — that kind is not configurable through this registry (design.md
+    decision 3).
     """
     from . import activation_conventions, vault
 
     inside = _below_managed_root(rel)
     head = inside.split("/", 1)[0]
     if head == "Entities":
-        return "entity" if normalize(frontmatter.get("type")) == "entity" else None
+        return "entity" if is_entity_page(rel, frontmatter) else None
     # Append-only raw material (`Sources/`, `Evidence/`) and the governance
     # trees (`_Schema`, `_Governance`, `_Adoption`) are never an anchor,
     # whatever their tags or type — a captured article or a preserved receipt
@@ -1660,7 +1653,9 @@ def _page_anchor_kind(
 
 
 @canonical_read(receipt_boundary=QUERY_RECEIPT_BOUNDARY)
-def _collection_candidates(vault_root: Path) -> tuple[list[_Candidate], list[_Candidate]]:
+def _collection_candidates(
+    vault_root: Path, *, carried: Callable[[Collection[str]], list[_Candidate]] | None = None
+) -> tuple[list[_Candidate], list[_Candidate]]:
     """Records manifests (+ their claims) and active Planning items.
 
     This is the ONE place activation enumerates the vault for collection
@@ -1668,22 +1663,48 @@ def _collection_candidates(vault_root: Path) -> tuple[list[_Candidate], list[_Ca
     watcher-driven update. What it discovers is held for `_write` to publish
     under the generation that write produces, so a request thread can read the
     manifests instead of sweeping for them again.
-    """
-    from . import structured_collections
 
+    The service runs that pass on a thread that no request binds to its
+    collection store, so the store collections are read through the store
+    the service serves (`runtime.read_served`): the manifests in one short
+    read, and each store Planning collection's items in a read of its own.
+    Where the store refuses that read (no admitted writer while it opens,
+    after an idle release, or while a peer holds it), the files are read as
+    they are, each store collection keeps the anchors this index last built
+    for it (`carried`), and the registry keeps the store manifests it last
+    published. A store that is rolled back serves no collection, so its
+    collections leave recall, as they do without a store. Whenever a build
+    could not read collections that a store owns, it says so (`_note_store_unread`),
+    and the first request after a writer is admitted builds again.
+    """
+    from .cli_ops import OpError
+    from .collection_store import capability
+    from .collection_store import runtime as store_runtime
+    from .collection_store.connection import CollectionStoreError
+
+    refused = False
+    try:
+        discovered, unreachable, manifests = store_runtime.read_served(
+            vault_root, lambda: _discovered_manifests(vault_root)
+        )
+    except (CollectionStoreError, OpError):
+        log.debug("activation index: the collection store could not be read now", exc_info=True)
+        refused = True
+        try:
+            discovered, unreachable, manifests = _discovered_manifests(vault_root)
+        except (CollectionStoreError, OpError):
+            # Ownership itself is unreadable: no collection is anchored, as when discovery fails.
+            log.debug("activation index: collection discovery failed", exc_info=True)
+            discovered, unreachable, manifests = [], [], None
+    if refused and unreachable and manifests is not None:
+        held = _held_store_manifests(vault_root, unreachable)
+        manifests = None if held is None else (*manifests, *held)
+    _note_discovered_manifests(manifests)
+    carry = list(unreachable) if refused else []
+    unread = bool(unreachable) and not capability.records_summary_disabled(Path(vault_root))
     records: list[_Candidate] = []
     plans: list[_Candidate] = []
-    try:
-        manifests = structured_collections.discover_collections(Path(vault_root))
-    except Exception:  # noqa: BLE001 - an unreadable manifest costs its anchor, not the build
-        log.debug("activation index: collection discovery failed", exc_info=True)
-        _note_discovered_manifests(None)
-        return records, plans
-    _note_discovered_manifests(manifests)
-    for manifest in manifests:
-        rel = str(getattr(manifest, "path", "") or "")
-        if not rel:
-            continue
+    for manifest, rel, stored in discovered:
         absolute = Path(vault_root) / rel
         fields = tuple(getattr(getattr(manifest, "schema", None), "fields", {}) or ())
         claims = tuple(
@@ -1708,14 +1729,64 @@ def _collection_candidates(vault_root: Path) -> tuple[list[_Candidate], list[_Ca
                     aliases=(),
                     terms=terms_of(" ".join((title, *fields, *claims))),
                     categories=("fact",),
-                    source_signature=(manifest.manifest_version.hash
-                                      if selected_writer(vault_root, manifest) is not None
-                                      else _source_signature(absolute)),
+                    source_signature=stored or _source_signature(absolute),
                 )
             )
         elif profile == "planning":
-            plans.extend(_planning_candidates(vault_root, manifest, rel))
+            if stored is None:
+                plans.extend(_planning_candidates(vault_root, manifest, rel))
+                continue
+            try:
+                plans.extend(store_runtime.read_served(
+                    vault_root, functools.partial(_planning_candidates, vault_root, manifest, rel)))
+            except (CollectionStoreError, OpError):
+                log.debug("activation index: a store Planning collection could not be read now", exc_info=True)
+                carry.append(rel)
+                unread = True
+    for candidate in carried(carry) if carried is not None and carry else ():
+        (records if candidate.kind == "collection" else plans).append(candidate)
+    _note_store_unread(unread)
     return records, plans
+
+
+def _discovered_manifests(
+    vault_root: Path,
+) -> tuple[list[tuple[Any, str, str | None]], list[str], tuple[Any, ...] | None]:
+    """Each discovered manifest with its path and, where the store owns it, its store manifest version (else None);
+    the store collections that discovery could not reach in this call, by manifest path; and the manifests found,
+    or None when discovery failed."""
+    from . import structured_collections
+    from .cli_ops import OpError
+    from .collection_store.connection import CollectionStoreError
+
+    try:
+        manifests, unreadable = structured_collections.discover_collections_with_errors(Path(vault_root))
+    except (CollectionStoreError, OpError):
+        raise  # the store refused this read: the caller reads the files and carries the store's anchors
+    except Exception:  # noqa: BLE001 - an unreadable manifest costs its anchor, not the build
+        log.debug("activation index: collection discovery failed", exc_info=True)
+        return [], [], None
+    unreachable = [row.path for row in unreadable if row.code == structured_collections.STORE_UNAVAILABLE]
+    discovered = [
+        (manifest, rel, manifest.manifest_version.hash if selected_writer(vault_root, manifest) is not None else None)
+        for manifest in manifests
+        if (rel := str(getattr(manifest, "path", "") or ""))
+    ]
+    return discovered, unreachable, tuple(manifests)
+
+
+def _held_store_manifests(vault_root: Path, paths: Collection[str]) -> tuple[Any, ...] | None:
+    """The manifests at `paths` that this process last published for the vault, or None unless it holds them all.
+
+    Store manifests a build could not read keep what the registry last offered for them, so request threads do not
+    sweep again while the store is unreadable.
+    """
+    key = _vault_key(vault_root)
+    with _MANIFEST_REGISTRY_LOCK:
+        held = _MANIFEST_REGISTRY.get(key)
+        latest = held[1][max(held[1])] if held is not None and held[1] else ()
+    found = tuple(manifest for manifest in latest if str(getattr(manifest, "path", "") or "") in set(paths))
+    return found if {str(manifest.path) for manifest in found} == set(paths) else None
 
 
 def _planning_candidates(vault_root: Path, manifest: Any, rel: str) -> list[_Candidate]:
@@ -2162,8 +2233,24 @@ def collection_manifests(
     if published is not None:
         return published
     from . import structured_collections
+    from .cli_ops import OpError
+    from .collection_store import runtime as store_runtime
+    from .collection_store.connection import CollectionStoreError
+    from .governance import principal
 
-    manifests = tuple(structured_collections.discover_collections(Path(vault_root)))
+    def discover() -> tuple[Any, ...]:
+        return tuple(structured_collections.discover_collections(Path(vault_root)))
+
+    try:
+        # The shared set is the owner's, as `_write` derives it, and no request binds this
+        # thread to the store, so the store this process serves is read beside its thread.
+        with principal.owner_local_producer(vault_root, "working_set_index"):
+            manifests = store_runtime.read_served(vault_root, discover)
+    except (CollectionStoreError, OpError):
+        # A store that cannot answer now leaves its collections out of this answer alone:
+        # publishing that set would keep them out until the index next moves.
+        log.debug("activation: the collection store could not answer manifest discovery", exc_info=True)
+        return discover()
     if _may_store(vault_root, generation, sidecar_identity(token)):
         publish_collection_manifests(vault_root, generation, manifests, token=token)
     return manifests
@@ -2219,6 +2306,18 @@ def records_manifests(
     )
 
 
+#: Whether THIS update's discovery could not read collections that a store owns. A box like `_PENDING_MANIFESTS`
+#: and for the same reason; `_write` records it beside the freshness stamp (`store_unread`).
+_STORE_UNREAD: ContextVar[list[bool] | None] = ContextVar("exomem_working_set_store_unread", default=None)
+
+
+def _note_store_unread(unread: bool) -> None:
+    """Hold whether this update's discovery missed store collections until its write records it."""
+    box = _STORE_UNREAD.get()
+    if box is not None:
+        box[0] = unread
+
+
 def _note_discovered_manifests(manifests: Sequence[Any] | None) -> None:
     """Hold what THIS update just discovered until its write names a generation.
 
@@ -2270,11 +2369,20 @@ _CATALOGUE_TABLES: tuple[tuple[str, tuple[str, ...], int], ...] = (
     ("anchor_aliases", ("anchor_id", "alias"), 2),
     ("anchor_categories", ("anchor_id", "category"), 2),
     ("anchor_entity_types", ("anchor_id", "entity_type"), 1),
+    ("anchor_relationships", ("anchor_id", "relationship"), 1),
     ("anchor_links", ("anchor_id", "other_path", "relation_type", "direction"), 4),
     ("anchor_term_rows", ("anchor_id", "term"), 2),
     ("page_names", ("name", "path"), 2),
     ("term_anchor_counts", ("term", "anchor_count"), 1),
 )
+
+
+def _record_store_unread(conn: sqlite3.Connection, unread: bool) -> None:
+    """Record, inside the caller's transaction, whether this build missed store collections (`store_unread`)."""
+    if unread:
+        conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('store_unread', '1')")
+    else:
+        conn.execute("DELETE FROM index_meta WHERE key = 'store_unread'")
 
 
 def _catalogue_rows(
@@ -2293,6 +2401,7 @@ def _catalogue_rows(
         "anchor_aliases": {(c.anchor_id, alias) for c in candidates for alias in c.aliases},
         "anchor_categories": {(c.anchor_id, category) for c in candidates for category in c.categories},
         "anchor_entity_types": {(c.anchor_id, c.entity_type) for c in candidates if c.entity_type},
+        "anchor_relationships": {(c.anchor_id, c.relationship) for c in candidates if c.relationship},
         "anchor_links": {
             (anchor_id, *row) for anchor_id, rows in edges.items() if anchor_id in held for row in rows
         },
@@ -2421,6 +2530,10 @@ class WorkingSetIndex:
             "(anchor_id TEXT PRIMARY KEY, entity_type TEXT NOT NULL)"
         )
         conn.execute(
+            "CREATE TABLE IF NOT EXISTS anchor_relationships "
+            "(anchor_id TEXT PRIMARY KEY, relationship TEXT NOT NULL)"
+        )
+        conn.execute(
             "CREATE TABLE IF NOT EXISTS anchor_links ("
             "anchor_id TEXT NOT NULL, other_path TEXT NOT NULL, "
             "relation_type TEXT NOT NULL, direction TEXT NOT NULL, "
@@ -2522,15 +2635,24 @@ class WorkingSetIndex:
 
         from . import semantic_language_registry
 
-        semantic_hash = semantic_language_registry.load_registry(self.vault_root).content_hash
+        # The rows read the registry's categories alone (`_categories`), so a kind or label save,
+        # which changes the hash but not what `beside_headings_digest` covers, keeps them.
+        semantic = semantic_language_registry.load_registry(self.vault_root)
+        semantic_digest = semantic_language_registry.beside_headings_digest(semantic)
         stored_semantic = conn.execute(
             "SELECT value FROM meta WHERE key = 'semantic_language_hash'"
         ).fetchone()
-        if stored_semantic is None or str(stored_semantic[0]) != semantic_hash:
+        stored_digest = conn.execute(
+            "SELECT value FROM meta WHERE key = 'semantic_language_beside_headings'"
+        ).fetchone()
+        hash_changed = stored_semantic is None or str(stored_semantic[0]) != semantic.content_hash
+        if hash_changed and (stored_digest is None or str(stored_digest[0]) != semantic_digest):
             self._wipe(conn)
-            conn.execute(
-                "INSERT OR REPLACE INTO meta (key, value) VALUES ('semantic_language_hash', ?)",
-                (semantic_hash,),
+        if hash_changed or stored_digest is None or str(stored_digest[0]) != semantic_digest:
+            conn.executemany(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                (("semantic_language_hash", semantic.content_hash),
+                 ("semantic_language_beside_headings", semantic_digest)),
             )
             conn.commit()
 
@@ -2592,6 +2714,21 @@ class WorkingSetIndex:
             return ""
         return str(row[0]) if row else ""
 
+    def store_unread(self) -> bool:
+        """Whether the last build could not read collections that a collection store owns.
+
+        Such a build kept what it last built for them, or had nothing to keep. Either way it is behind the store
+        once the store can be read again, whatever the freshness stamp says.
+        """
+        conn = self._connect()
+        if conn is None:
+            return False
+        try:
+            row = conn.execute("SELECT value FROM index_meta WHERE key = 'store_unread'").fetchone()
+        except sqlite3.Error:
+            return False
+        return bool(row and row[0])
+
     def project_registry_hash(self) -> str:
         """Effective project registry this generation's anchors were built from."""
         conn = self._connect()
@@ -2604,6 +2741,22 @@ class WorkingSetIndex:
         except sqlite3.Error:
             return ""
         return str(row[0]) if row else ""
+
+    def names_built(self) -> bool:
+        """Whether the page-name map holds a row. An index nothing has built holds none and answers every name
+        with silence, which a caller that reports "no page" must tell from a name that no page bears.
+
+        A file that does not exist is not built and is not created here: `_connect` would make an empty one in
+        the machine-local state root, which a read-side caller must not do."""
+        if disabled() or not Path(self.path).exists():
+            return False
+        conn = self._connect()
+        if conn is None:
+            return False
+        try:
+            return conn.execute("SELECT 1 FROM page_names LIMIT 1").fetchone() is not None
+        except sqlite3.Error:
+            return False
 
     def resolve_names(self, names: Iterable[str]) -> dict[str, tuple[str, ...]]:
         """Map wikilink names to EVERY vault path that bears them.
@@ -2690,6 +2843,9 @@ class WorkingSetIndex:
         entity_types = dict(
             conn.execute("SELECT anchor_id, entity_type FROM anchor_entity_types").fetchall()
         )
+        relationships = dict(
+            conn.execute("SELECT anchor_id, relationship FROM anchor_relationships").fetchall()
+        )
         terms: dict[str, list[str]] = {}
         for anchor_id, term in conn.execute(
             "SELECT anchor_id, term FROM anchor_term_rows ORDER BY anchor_id, term"
@@ -2729,6 +2885,7 @@ class WorkingSetIndex:
                     )
                     & anchor_paths,
                     entity_type=str(entity_types.get(anchor_id) or ""),
+                    relationship=str(relationships.get(anchor_id) or ""),
                 )
             )
         return tuple(out)
@@ -2869,6 +3026,8 @@ class WorkingSetIndex:
         # write is what keeps two concurrent updates of one vault out of each
         # other's way, so it is never reset: the next write replaces it.
         _PENDING_MANIFESTS.set([None])
+        unread_box = [False]
+        _STORE_UNREAD.set(unread_box)
         from . import project_keys
         from .governance import principal
 
@@ -2907,6 +3066,7 @@ class WorkingSetIndex:
                         "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('freshness_key', ?)",
                         (freshness_stamp,),
                     )
+                _record_store_unread(conn, unread_box[0])
                 generation = sidecar_store.bump_meta(conn, "generation")
                 vector_token = sidecar_store.read_meta_token(conn)
                 conn.commit()
@@ -2919,8 +3079,7 @@ class WorkingSetIndex:
         if not changed:
             # The vault did not move, so the rows and the generation must not
             # either; only the stamp advances, so the next request stops asking.
-            if freshness_stamp is not None:
-                self._stamp(conn, freshness_stamp)
+            self._stamp(conn, freshness_stamp, store_unread=unread_box[0])
             unchanged_token = sidecar_store.read_meta_token(conn)
             # Published even here: this update DID re-read the manifests, so the
             # registry entry for this generation is current whether or not the
@@ -2977,6 +3136,7 @@ class WorkingSetIndex:
                     "('freshness_key', ?)",
                     (freshness_stamp,),
                 )
+            _record_store_unread(conn, unread_box[0])
             conn.execute(
                 "INSERT OR REPLACE INTO index_meta (key, value) VALUES "
                 "('learned_alias_rejected', ?)",
@@ -3001,6 +3161,59 @@ class WorkingSetIndex:
             _ROW_CACHE.pop(self.path, None)
         _publish_pending_manifests(self.vault_root, generation, token=written_token)
         return {"anchors": len(candidates), "generation": generation}
+
+    def _carried_candidates(self, manifest_paths: Collection[str]) -> list[_Candidate]:
+        """The collection and Planning item anchors this index last built for `manifest_paths`, unchanged.
+
+        For store collections that a build cannot read now: they keep what recall offered for them instead of
+        leaving it, and the next build that reads the store replaces them.
+        """
+        conn = self._connect()
+        if conn is None or not manifest_paths:
+            return []
+        own = not conn.in_transaction
+        if own:
+            conn.execute("BEGIN")  # one snapshot for the anchors and their aliases, categories and terms
+        try:
+            return self._carried_rows(conn, manifest_paths)
+        finally:
+            if own:
+                conn.rollback()
+
+    def _carried_rows(self, conn: sqlite3.Connection, manifest_paths: Collection[str]) -> list[_Candidate]:
+        wanted = set(manifest_paths)
+        prefixes = tuple(f"plan:{path}#" for path in wanted)
+        rows = [
+            row for row in conn.execute(
+                "SELECT anchor_id, path, ref, title, kind, lifecycle, signature, source_signature FROM anchors "
+                "WHERE kind IN ('collection', 'plan')"
+            )
+            if row[0] in wanted or row[0].startswith(prefixes)
+        ]
+        if not rows:
+            return []
+        ids = [row[0] for row in rows]
+        marks = ", ".join("?" * len(ids))
+
+        def grouped(table: str, column: str) -> dict[str, tuple[str, ...]]:
+            out: dict[str, list[str]] = {}
+            for anchor_id, value in conn.execute(
+                f"SELECT anchor_id, {column} FROM {table} WHERE anchor_id IN ({marks})", ids
+            ):
+                out.setdefault(anchor_id, []).append(value)
+            return {key: tuple(values) for key, values in out.items()}
+
+        aliases = grouped("anchor_aliases", "alias")
+        categories = grouped("anchor_categories", "category")
+        terms = grouped("anchor_term_rows", "term")
+        return [
+            _Candidate(
+                anchor_id=anchor_id, path=path, ref=ref, title=title, kind=kind, lifecycle=lifecycle,
+                signature=signature, aliases=aliases.get(anchor_id, ()), terms=terms.get(anchor_id, ()),
+                categories=categories.get(anchor_id, ()), source_signature=source_signature,
+            )
+            for anchor_id, path, ref, title, kind, lifecycle, signature, source_signature in rows
+        ]
 
     def _stored_catalogue(self, conn: sqlite3.Connection) -> _StoredCatalogue:
         """Every catalogue row as stored, and the token they were stored under,
@@ -3163,14 +3376,17 @@ class WorkingSetIndex:
                 (plan.fingerprint,),
             )
 
-    def _stamp(self, conn: sqlite3.Connection, freshness_stamp: str) -> None:
-        """Record the freshness key without touching the write generation."""
+    def _stamp(self, conn: sqlite3.Connection, freshness_stamp: str | None, *, store_unread: bool) -> None:
+        """Record the freshness key and whether the build missed store collections, without touching the
+        write generation."""
         try:
-            conn.execute(
-                "INSERT OR REPLACE INTO index_meta (key, value) VALUES "
-                "('freshness_key', ?)",
-                (freshness_stamp,),
-            )
+            if freshness_stamp is not None:
+                conn.execute(
+                    "INSERT OR REPLACE INTO index_meta (key, value) VALUES "
+                    "('freshness_key', ?)",
+                    (freshness_stamp,),
+                )
+            _record_store_unread(conn, store_unread)
             conn.commit()
         except sqlite3.Error:
             log.debug("activation index freshness stamp could not be written", exc_info=True)
@@ -3206,7 +3422,7 @@ class WorkingSetIndex:
         raw_pages, outbound, names, project_members = _walk_page_entries(
             self.vault_root, conventions=conventions, reuse=reuse
         )
-        records, plans = _collection_candidates(self.vault_root)
+        records, plans = _collection_candidates(self.vault_root, carried=self._carried_candidates)
         projects, project_edges = _project_candidates(
             self.vault_root, project_members, registry=project_registry
         )

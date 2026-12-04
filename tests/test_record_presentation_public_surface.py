@@ -69,4 +69,4 @@ def test_mcp_fixture_and_capability_contract_have_matching_bounded_arguments() -
     refresh = fixture["edit_record"]["inputSchema"]["properties"]["refresh_presentation"]
 
     assert refresh["type"] == "boolean"
-    assert "Markdown view" in refresh["description"]
+    assert "Redraw the row's page" in refresh["description"]

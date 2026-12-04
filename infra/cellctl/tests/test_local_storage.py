@@ -19,7 +19,14 @@ from cellctl import reconcile
 from cellctl.decide import StorageRoom, decide
 from cellctl.manifests import STORAGE_CLASS, ResourceSettings, namespace_name
 from cellctl.reconcile import ClusterConfig
-from cellctl.state import IDENTITY_CONFLICT, CellRow, ClusterObservation, MediaCensus, RolloutRow
+from cellctl.state import (
+    IDENTITY_CONFLICT,
+    CellRow,
+    ClusterObservation,
+    MediaCensus,
+    MediaStorage,
+    RolloutRow,
+)
 from cellctl.storage.fake_hetzner import FakeHetznerVolumeProvider
 from cellctl.storage_config import LocalStorage, StorageConfig
 
@@ -125,7 +132,7 @@ def test_a_local_volume_is_matched_to_the_node_its_pv_is_pinned_to(listed: str, 
     client: ClusterClient = _client(hold_started_at=None, jobs={}, pods=[])
     client._core = _Core([], pvcs=[pvc], pvs=[pv])
     taints = [NS(key="node.kubernetes.io/out-of-service", effect="NoExecute")] if listed == "out-of-service" else []
-    node = NS(metadata=NS(name="agent-2"), spec=NS(taints=taints),
+    node = NS(metadata=NS(name="agent-2", labels=None), spec=NS(taints=taints),
               status=NS(conditions=[NS(type="Ready", status="True" if listed == "ready" else "Unknown")]))
     client._core.list_node = lambda: NS(items=[] if listed == "absent" else [node])
     client._storage_config = MIGRATING
@@ -498,7 +505,7 @@ def test_the_backup_job_reads_the_clone_read_only_and_carries_no_node_selector()
     snapshot = render_volume_snapshot(spec, snapshot_name=snapshot_name, snapshot_class=LOCAL.snapshot_class)
     clone = render_clone_claim(spec, snapshot_name=snapshot_name, clone_name=clone_name, clone_class=LOCAL.clone_class)
     job = render_backup_job(spec, bucket_name="b", endpoint="https://s3.example", claim_name=clone["metadata"]["name"],
-                            retention=None)
+                            retention="none")
 
     assert snapshot["spec"] == {"volumeSnapshotClassName": LOCAL.snapshot_class,
                                 "source": {"persistentVolumeClaimName": "cell-data"}}
@@ -740,6 +747,28 @@ def test_a_cell_whose_node_is_confirmed_stopped_is_relocated_from_its_last_backu
     assert (decision.pre_upgrade_snapshot, decision.relocation_volume) == (LAST_BACKUP, "vol-old")
 
 
+@pytest.mark.parametrize("previous", [None, LAST_BACKUP], ids=["first-backup", "older-backup"])
+def test_a_lost_node_relocates_from_the_current_failed_prunes_snapshot(previous) -> None:
+    from cellctl.reconcile import _select_relocation_candidates
+
+    snapshot = "e" * 64
+    row = _row(volume_id="vol-old", last_backup_snapshot=previous,
+               last_backup_at=STARTED - timedelta(days=1) if previous else None)
+    observation = _in_hold(backup_job_failed=True, backup_job_snapshot_id=snapshot,
+                           backup_job_failure_code="BACKUP_PRUNE_FAILED", **LOST)
+
+    selected = _select_relocation_candidates([row], {row.cell_id: observation}, MIGRATING,
+                                            reconcile.DEFAULT_RECONCILE_CONFIG)
+    assert selected == {row.cell_id}
+    decision = decide(row, RolloutRow(), observation, now=NOW, cell_image=IMAGE_A, start_upgrade=False,
+                      start_relocation=row.cell_id in selected, storage=MIGRATING)
+
+    assert (decision.hold_kind, decision.replicas) == ("restore", 0)
+    assert (decision.pre_upgrade_snapshot, decision.relocation_volume) == (snapshot, "vol-old")
+    assert decision.row_updates["last_backup_snapshot"] == snapshot
+    assert "last_backup_at" not in decision.row_updates
+
+
 def test_a_cell_with_no_backup_is_not_relocated_onto_an_empty_volume() -> None:
     decision = _step(_local(**LOST), _row(volume_id="vol-old"))
 
@@ -967,11 +996,20 @@ def test_a_node_counts_as_stopped_only_when_tainted_out_of_service_and_not_ready
     assert _stop_confirmed(node) is confirmed
 
 
+@pytest.mark.parametrize(("recorded_backup", "failed_prune"), [
+    pytest.param(LAST_BACKUP, False, id="recorded-backup"),
+    pytest.param(LAST_BACKUP, True, id="failed-prune-with-prior-point"),
+    pytest.param(None, True, id="first-backup-with-failed-prune"),
+])
 async def test_a_relocation_through_the_controller_retains_the_old_volume_and_restores_into_a_local_claim(
-    cell_db: CellDatabase,
+    cell_db: CellDatabase, recorded_backup, failed_prune,
 ) -> None:
     from cellctl import db
-    from cellctl.manifests import HOLD_ANNOTATION, RELOCATION_ANNOTATION
+    from cellctl.manifests import (
+        HOLD_ANNOTATION,
+        PRE_UPGRADE_SNAPSHOT_ANNOTATION,
+        RELOCATION_ANNOTATION,
+    )
 
     from .test_reconcile import _observed_from_applied
 
@@ -989,15 +1027,20 @@ async def test_a_relocation_through_the_controller_retains_the_old_volume_and_re
     cell_id, namespace = "aaaaaaaaaaaaaaaa", namespace_name("aaaaaaaaaaaaaaaa")
     await _seed_cell(cell_db, cell_id, "tenant-a")
     connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    previous_backup_at = STARTED if recorded_backup else None
     await db.write_observed(connection, cell_id, {
         "observed_state": "running", "observed_generation": 1, "observed_image": IMAGE_A, "volume_id": "vol-old",
-        "node": "agent-1", "last_backup_at": STARTED, "last_backup_snapshot": LAST_BACKUP})
+        "node": "agent-1", "last_backup_at": previous_backup_at, "last_backup_snapshot": recorded_backup})
+    restore_point = "e" * 64 if failed_prune else LAST_BACKUP
     cluster = Gateway()
     # Hetzner volumes are still the domain; the relocated claim must be local anyway.
     config = ClusterConfig(object_storage_bucket="b", storage=MIGRATING)
     local = dict(pv_storage_class=LOCAL.class_name, pvc_storage_class=LOCAL.class_name, pv_node="agent-1")
-    cluster.observations[cell_id] = _bound(LOCAL.class_name, statefulset_row_generation=1, **LOST, pv_node="agent-1",
-                                           pv_reclaim_policy="Delete")
+    cluster.observations[cell_id] = _local(**LOST, pv_reclaim_policy="Delete")
+    if failed_prune:
+        cluster.observations[cell_id] = _in_hold(**LOST, pv_reclaim_policy="Delete", backup_job_failed=True,
+                                                backup_job_snapshot_id=restore_point,
+                                                backup_job_failure_code="BACKUP_PRUNE_FAILED")
 
     def observe(**overrides) -> None:
         annotations = cluster.applied[(namespace, "StatefulSet", "cell")]["metadata"]["annotations"]
@@ -1013,6 +1056,9 @@ async def test_a_relocation_through_the_controller_retains_the_old_volume_and_re
         await run(0)
         annotations = cluster.applied[(namespace, "StatefulSet", "cell")]["metadata"]["annotations"]
         assert (annotations[HOLD_ANNOTATION], annotations[RELOCATION_ANNOTATION]) == ("restore", "vol-old")
+        assert annotations[PRE_UPGRADE_SNAPSHOT_ANNOTATION] == restore_point
+        started = (await db.select_all_rows(connection))[0]
+        assert (started.last_backup_snapshot, started.last_backup_at) == (restore_point, previous_backup_at)
 
         observe(pv_reclaim_policy="Delete", pod_exists=False, pod_uses_volume=False, pod_ready=False)
         await run(1)
@@ -1027,7 +1073,20 @@ async def test_a_relocation_through_the_controller_retains_the_old_volume_and_re
         await run(3)
         claim = cluster.applied[(namespace, "PersistentVolumeClaim", "cell-data")]
         assert claim["spec"]["storageClassName"] == LOCAL.class_name
-        assert cluster.jobs[-1]["metadata"]["labels"]["exomem.io/cell-job"] == "restore"
+        job = cluster.jobs[-1]
+        assert job["metadata"]["labels"]["exomem.io/cell-job"] == "restore"
+        assert job["spec"]["template"]["spec"]["containers"][0]["command"][-2:] == ["--snapshot", restore_point]
+
+        # A fresh local claim must refuse to initialise empty after even the first failed prune.
+        credentials = cluster.applied[(namespace, "Secret", "cell-credentials")]["data"]
+        assert base64.b64decode(credentials["backed-up"]) == b"true"
+        statefulset = cluster.applied[(namespace, "StatefulSet", "cell")]
+        cell_init, = statefulset["spec"]["template"]["spec"]["initContainers"]
+        guard, = [entry["valueFrom"]["secretKeyRef"] for entry in cell_init["env"]
+                  if entry["name"] == "EXOMEM_CLOUD_CELL_BACKED_UP"]
+        assert (guard["name"], guard["key"]) == ("cell-credentials", "backed-up")
+        finished = (await db.select_all_rows(connection))[0]
+        assert (finished.last_backup_snapshot, finished.last_backup_at) == (restore_point, previous_backup_at)
     finally:
         await connection.close()
 
@@ -1300,13 +1359,13 @@ def test_a_backup_refuses_a_volume_that_holds_no_vault_before_restic_reads_it(tm
     restic.chmod(0o755)
     spec = CellManifestSpec(cell_id=CELL_ID, image=IMAGE_A, replicas=1, read_only=False,
                             hold_kind="snapshot-backup", hold_started_at=CURRENT_HOLD)
-    shell, flag, script = render_backup_job(spec, bucket_name="b", endpoint="https://s3.example",
-                                            retention=None)["spec"]["template"]["spec"]["containers"][0]["command"]
+    shell, flag, script, *positionals = render_backup_job(spec, bucket_name="b", endpoint="https://s3.example",
+                                            retention="none")["spec"]["template"]["spec"]["containers"][0]["command"]
     for path, moved in (("/dev/termination-log", tmp_path / "termination-log"),
                         ("/tmp/backup.json", tmp_path / "backup.json"), ("/data", data)):
         script = script.replace(path, str(moved))
 
-    result = subprocess.run([shell, flag, script], env={
+    result = subprocess.run([shell, flag, script, *positionals], env={
         **os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "PYTHONPATH": str(stubs.parent)})
 
     assert result.returncode != 0
@@ -1339,13 +1398,13 @@ def test_a_vault_check_that_cannot_run_is_reported_apart_from_a_volume_with_no_v
     restic.chmod(0o755)
     spec = CellManifestSpec(cell_id=CELL_ID, image=IMAGE_A, replicas=1, read_only=False,
                             hold_kind="snapshot-backup", hold_started_at=CURRENT_HOLD)
-    shell, flag, script = render_backup_job(spec, bucket_name="b", endpoint="https://s3.example",
-                                            retention=None)["spec"]["template"]["spec"]["containers"][0]["command"]
+    shell, flag, script, *positionals = render_backup_job(spec, bucket_name="b", endpoint="https://s3.example",
+                                            retention="none")["spec"]["template"]["spec"]["containers"][0]["command"]
     for path, moved in (("/dev/termination-log", tmp_path / "termination-log"),
                         ("/tmp/backup.json", tmp_path / "backup.json"), ("/data", data)):
         script = script.replace(path, str(moved))
 
-    result = subprocess.run([shell, flag, script], env={
+    result = subprocess.run([shell, flag, script, *positionals], env={
         **os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "PYTHONPATH": str(stubs.parent)})
 
     assert result.returncode != 0
@@ -1353,7 +1412,7 @@ def test_a_vault_check_that_cannot_run_is_reported_apart_from_a_volume_with_no_v
     assert not calls.exists() or "backup" not in calls.read_text(encoding="utf-8").split()
 
 
-def _run_backup_job(tmp_path, exomem: str, *, retention: list[str] | None = None, **spec_overrides: object):
+def _run_backup_job(tmp_path, exomem: str, *, retention: str = "none", **spec_overrides: object):
     """Run the rendered backup command under sh and read its termination message back as ClusterClient.observe() does.
 
     restic and the cell image's `exomem` are stubs on PATH, and the Job's paths move under tmp_path.
@@ -1386,14 +1445,14 @@ def _run_backup_job(tmp_path, exomem: str, *, retention: list[str] | None = None
     (bin_dir / "exomem").chmod(0o755)
     spec = CellManifestSpec(cell_id=CELL_ID, image=IMAGE_A, replicas=1, read_only=False,
                             hold_kind="snapshot-backup", hold_started_at=CURRENT_HOLD, **spec_overrides)
-    shell, flag, script = render_backup_job(spec, bucket_name="b", endpoint="https://s3.example",
+    shell, flag, script, *positionals = render_backup_job(spec, bucket_name="b", endpoint="https://s3.example",
                                             retention=retention)["spec"]["template"]["spec"]["containers"][0]["command"]
     for path, moved in (("/dev/termination-log", tmp_path / "termination-log"),
                         ("/tmp/backup.json", tmp_path / "backup.json"),
                         ("/tmp/media-manifest.json", tmp_path / "media-manifest.json"), ("/data", data)):
         script = script.replace(path, str(moved))
 
-    subprocess.run([shell, flag, script], check=True, env={
+    subprocess.run([shell, flag, script, *positionals], check=True, env={
         **os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "PYTHONPATH": str(stubs.parent)})
 
     backup = hold_job_name("cell-backup", CURRENT_HOLD)
@@ -1414,8 +1473,14 @@ def test_the_backup_jobs_use_report_is_what_cellctl_reads(tmp_path) -> None:
     census_time = datetime.fromisoformat(CURRENT_HOLD) + timedelta(minutes=30)
     arguments = f"cell-media-census --vault {tmp_path}/data/vault"
     census = f'[ "$*" = "{arguments}" ] && echo "3 4096 {census_time.isoformat()}"'
+    # add-cloud-media-store D10: the storage record follows the census on a line of its own.
+    old_census = census_time - timedelta(days=3)
+    record = (f'{{"captured_at":"{census_time.isoformat()}","vault_bytes":9000,"media_used_bytes":4000,'
+              f'"media_observed_at":"{old_census.isoformat()}"}}')
+    storage = f'[ "cell-media-storage --vault {tmp_path}/data/vault" = "$*" ] && echo \'{record}\''
+    exomem = f'case "$1" in cell-media-census) {census} ;; cell-media-storage) {storage} ;; esac'
 
-    observed, data = _run_backup_job(tmp_path, census)
+    observed, data = _run_backup_job(tmp_path, exomem)
 
     filesystem = os.statvfs(data)
     assert observed.backup_job_snapshot_id == SNAPSHOT_ID
@@ -1423,6 +1488,10 @@ def test_the_backup_jobs_use_report_is_what_cellctl_reads(tmp_path) -> None:
     assert 0 < observed.backup_job_used_bytes <= observed.backup_job_total_bytes
     # D12: the media report is the record the cell image printed, with the cell's own census time.
     assert observed.backup_job_media_census == MediaCensus(evicted=3, evicted_bytes=4096, captured_at=census_time)
+    # D10: the storage record is the line the cell image printed, with the cell's own reading time and the time of
+    # the owner census behind the media figure.
+    assert observed.backup_job_media_storage == MediaStorage(
+        vault_bytes=9000, media_used_bytes=4000, captured_at=census_time, media_observed_at=old_census)
 
 
 @pytest.mark.parametrize("exomem", [
@@ -1439,11 +1508,34 @@ def test_a_backup_job_whose_census_does_not_complete_reports_the_media_census_as
     from .test_k8s_client import CURRENT_HOLD
 
     monkeypatch.setattr(backup_source, "MEDIA_CENSUS_SECONDS", 1)
+    monkeypatch.setattr(backup_source, "MEDIA_STORAGE_SECONDS", 1)  # The same stub answers the storage command.
     observed, _data = _run_backup_job(tmp_path, exomem)
 
     assert observed.backup_job_snapshot_id == SNAPSHOT_ID
     assert observed.backup_job_media_census == MediaCensus(
         evicted=None, evicted_bytes=None, captured_at=datetime.fromisoformat(CURRENT_HOLD))
+
+
+@pytest.mark.parametrize("exomem", [
+    pytest.param("echo 'usage: exomem'; exit 2", id="an older image has no such command"),
+    pytest.param("echo '{\"captured_at\":\"2026-10-31T01:30:00+00:00\"'; exit 1", id="the command fails after it printed"),
+    pytest.param("exec sleep 600", id="the command does not finish"),
+])
+def test_a_backup_job_whose_storage_record_cannot_be_read_reports_both_figures_as_unknown_at_the_hold_start(
+        tmp_path, monkeypatch, exomem) -> None:
+    # The backup itself succeeded, so its snapshot and census still count. An unreadable record, or a read that
+    # hangs, says unknown at the hold start: never a figure and never 0 bytes.
+    from cellctl import backup_source
+
+    from .test_k8s_client import CURRENT_HOLD
+
+    monkeypatch.setattr(backup_source, "MEDIA_STORAGE_SECONDS", 1)
+    observed, _data = _run_backup_job(tmp_path, exomem)
+
+    assert observed.backup_job_snapshot_id == SNAPSHOT_ID
+    assert observed.backup_job_media_storage == MediaStorage(
+        vault_bytes=None, media_used_bytes=None, captured_at=datetime.fromisoformat(CURRENT_HOLD),
+        media_observed_at=None)
 
 
 async def test_a_local_cell_past_80_percent_use_grows_one_default_size_without_a_restart(

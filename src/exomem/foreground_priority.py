@@ -16,6 +16,8 @@ that a maintenance job dispatches from its own thread (`background_job()`): that
 is bulk work. Every wait for and hold of a mutation boundary is a foreground
 request: a drain or publication that holds the boundary keeps every writer
 queued behind it waiting.
+A store-mode warm-up's semantic step is foreground work too: writes are
+refused until it ends (`warmup.warm_all`).
 
 The rule that keeps this sound: no foreground thread ever waits on a parked
 bulk pass. Two mechanisms keep it.
@@ -41,11 +43,13 @@ Scheduling only: process-local counters, no content, nothing persisted.
 
 from __future__ import annotations
 
+import math
+import os
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
-from typing import TypeVar
+from typing import Any, TypeVar
 
 _T = TypeVar("_T")
 
@@ -54,12 +58,13 @@ _T = TypeVar("_T")
 #: caps what a stuck one can cost the bulk pass per unit of work.
 MAX_YIELD_SECONDS = 2.0
 
-#: Progress floor for a `bulk()` pass. Overlapping requests can keep
+#: Default progress floor for a `bulk()` pass. Overlapping requests can keep
 #: `_in_flight` above zero indefinitely, and every unit then waited the full cap:
-#: three units took 6 s. A pass may wait at most `MAX_WAIT_SHARE` of its elapsed
+#: three units took 6 s. A pass may wait at most `wait_share()` of its elapsed
 #: time, beyond one grace wait of `MAX_YIELD_SECONDS` so a request that arrives
-#: early still gets priority.
+#: early still gets priority. `EXOMEM_BULK_WAIT_SHARE` replaces it.
 MAX_WAIT_SHARE = 0.5
+WAIT_SHARE_ENV = "EXOMEM_BULK_WAIT_SHARE"
 
 #: Bound each progress turn by elapsed time, not an estimated number of units:
 #: cheap directory walks and expensive page parsing share the same pass.
@@ -81,9 +86,9 @@ _free_since: float | None = time.monotonic()
 _local = threading.local()
 
 
-def _bulk_may_run() -> bool:
+def _bulk_may_run(*, independent: bool = False) -> bool:
     """No foreground thread is running, or one is waiting on bulk-owned work."""
-    return _in_flight == 0 or _awaiting_bulk > 0
+    return _in_flight == 0 or (_awaiting_bulk > 0 and not independent)
 
 
 def _counted() -> None:
@@ -163,7 +168,7 @@ def awaiting_bulk() -> Iterator[None]:
     For a short wait on work a bulk pass may own, by a thread that may hold a
     boundary: joining a single-flight build, or a lock a rebuild holds across
     its walk. Without it the owner parks for this very request and the wait
-    lasts the pass's progress floor (`MAX_WAIT_SHARE`) instead of the work.
+    lasts the pass's progress floor (`wait_share()`) instead of the work.
     Every pass is released rather than only the owner, because another
     foreground thread can hold the owner too: a writer queued on the boundary
     this thread holds. No request has priority meanwhile; a long join by a
@@ -236,6 +241,11 @@ class BulkCancelled(BaseException):
     """Owned bulk work stopped; ordinary proof failures must not swallow it."""
 
 
+def cancellation_event() -> threading.Event | None:
+    """Return this scope's stop signal for a guarded operation on another thread."""
+    return getattr(_local, "stop", None)
+
+
 def check_cancelled() -> None:
     """Cancel this thread's owned bulk scope between complete work units."""
     from . import request_budget
@@ -258,26 +268,32 @@ def wait_for_retry(seconds: float) -> None:
 class PassBudget:
     """How long one `bulk()` pass has run, waited, and may still run unyielded.
 
-    ``wait_share``, in [0, 1), replaces `MAX_WAIT_SHARE` for this pass. A pass
+    ``wait_share``, in [0, 1), replaces `wait_share()` for this pass. A pass
     that may wait most of its time sets ``max_waited`` too: the total seconds it
     may wait, so it still finishes within that delay beyond its work.
+
+    An independent pass holds no input a foreground call can wait for. A
+    foreground call waiting on other bulk work still takes priority over it.
     """
 
-    __slots__ = ("started", "waited", "work_until", "wait_share", "max_waited")
+    __slots__ = ("started", "waited", "work_until", "wait_share", "max_waited", "independent")
 
-    def __init__(self, *, wait_share: float | None = None, max_waited: float | None = None) -> None:
+    def __init__(
+        self, *, wait_share: float | None = None, max_waited: float | None = None, independent: bool = False,
+    ) -> None:
         self.started = time.monotonic()
         self.waited = 0.0
         self.work_until = 0.0
         self.wait_share = wait_share
         self.max_waited = max_waited
+        self.independent = independent
 
     def allowance(self, now: float) -> float:
         """Seconds this pass may still wait without breaking the floor."""
         work = max(0.0, now - self.started - self.waited)
         # Charge the initial grace once. Counting previous waits as elapsed
         # work would let those waits buy more waiting and double the grace.
-        share = MAX_WAIT_SHARE if self.wait_share is None else self.wait_share
+        share = wait_share() if self.wait_share is None else self.wait_share
         wait_per_work = share / (1.0 - share)
         allowed = MAX_YIELD_SECONDS + wait_per_work * work
         if self.max_waited is not None:
@@ -286,6 +302,22 @@ class PassBudget:
 
     def after_capped_wait(self, now: float, waited: float) -> None:
         self.work_until = now + min(waited, MAX_BULK_WORK_SECONDS)
+
+
+def wait_share() -> float:
+    """The share of its elapsed time a `bulk()` pass may wait, in [0, 1).
+
+    `EXOMEM_BULK_WAIT_SHARE`, read at each call; unset, malformed or out of range
+    means `MAX_WAIT_SHARE`. A share of 1 or more would make the progress floor unbounded.
+    """
+    raw = os.environ.get(WAIT_SHARE_ENV)
+    if raw is None:
+        return MAX_WAIT_SHARE
+    try:
+        share = float(raw)
+    except ValueError:
+        return MAX_WAIT_SHARE
+    return share if math.isfinite(share) and 0.0 <= share < 1.0 else MAX_WAIT_SHARE
 
 
 def pass_waited() -> float:
@@ -306,13 +338,13 @@ def _wait_limit(started: float, max_wait: float, budget: PassBudget | None) -> f
 
 def _account_wait(started: float, budget: PassBudget | None, *, released: bool) -> float:
     """Charge a finished wait to the pass; return its length."""
-    check_cancelled()
     now = time.monotonic()
     waited = now - started
     if budget is not None:
         budget.waited += waited
         if not released:
             budget.after_capped_wait(now, waited)
+    check_cancelled()
     return waited
 
 
@@ -320,11 +352,13 @@ def yield_to_foreground(*, max_wait: float = MAX_YIELD_SECONDS) -> float:
     """Wait while a foreground request runs, at most `max_wait`; return the wait.
 
     Inside a `bulk()` pass the wait is also held to the pass's progress floor
-    (`MAX_WAIT_SHARE`, unless its `PassBudget` sets its own).
+    (`wait_share()`, unless its `PassBudget` sets its own). The stop of an owned
+    scope ends the wait and cancels the pass at once if it is a `StopEvent`.
     """
     check_cancelled()
     budget: PassBudget | None = getattr(_local, "budget", None)
-    if _bulk_may_run():  # unlocked reads: the common case costs two loads
+    independent = budget is not None and budget.independent
+    if _bulk_may_run(independent=independent):
         if budget is not None:
             budget.work_until = 0.0
         return 0.0
@@ -334,9 +368,36 @@ def yield_to_foreground(*, max_wait: float = MAX_YIELD_SECONDS) -> float:
     limit = _wait_limit(started, max_wait, budget)
     if limit <= 0.0:
         return 0.0
-    with _condition:
-        released = _condition.wait_for(_bulk_may_run, timeout=limit)
+    from . import request_budget
+
+    check = request_budget.current_checkpoint()
+    if check is not None:
+        limit = min(limit, check.remaining())
+    released = _park(limit, getattr(_local, "stop", None), independent=independent)
     return _account_wait(started, budget, released=released)
+
+
+def _park(limit: float, stop: threading.Event | None, *, independent: bool) -> bool:
+    """Wait up to `limit` for bulk work to be free; whether it is, or the scope's stop is set."""
+    def ready() -> bool:
+        return _bulk_may_run(independent=independent) or (stop is not None and stop.is_set())
+
+    with _condition:
+        return _condition.wait_for(ready, timeout=limit)
+
+
+class StopEvent(threading.Event):
+    """A stop flag that also wakes every yield parked behind a request when it is set.
+
+    A pass parked at a yield waits on `_condition`, which a plain `threading.Event` cannot notify.
+    Pass this as the stop of a `bulk(stop=...)` or `cancellable()` scope, so setting it ends the wait
+    now. A stop that is a plain Event is still seen once the wait's cap runs out.
+    """
+
+    def set(self) -> None:
+        super().set()
+        with _condition:
+            _condition.notify_all()
 
 
 #: How often `wait_while` asks again. The writer it waits for polls the boundary at this rate
@@ -423,6 +484,44 @@ def bulk(*, stop: threading.Event | None = None, budget: PassBudget | None = Non
             _local.bulk -= 1
             if outermost:
                 _local.budget = None
+
+
+def yield_in_bulk() -> float:
+    """`yield_to_foreground()` inside `bulk()` on this thread; no wait and no check elsewhere.
+
+    For one yield point between the units of a loop that `yielding_in_bulk` cannot wrap,
+    or that is too fine to ask at every unit. The caller holds no lock a request waits on.
+    """
+    if getattr(_local, "bulk", 0):
+        return yield_to_foreground()
+    return 0.0
+
+
+def give_way(budget: PassBudget | None = None) -> None:
+    """Wait for a request in flight, once, as a bulk pass between two units of other work.
+
+    The bulk scope holds only this wait, so what follows it keeps its own fan-out chain
+    unbroken: a helper below it that yields in a bulk pass never does here. ``budget``
+    continues one pass across several of these waits.
+    """
+    with bulk(budget=budget):
+        yield_to_foreground()
+
+
+@contextmanager
+def recording_waits(fields: dict[str, Any]) -> Iterator[None]:
+    """Put what this thread's bulk pass waited at its yields in the block into `fields["waited_ms"]`.
+
+    For a span or a log line that times a pass's work: its duration counts those waits, and this
+    lets a later comparison take them apart. Nothing is recorded when the block did not wait.
+    """
+    before = pass_waited()
+    try:
+        yield
+    finally:
+        waited_ms = int((pass_waited() - before) * 1000.0)
+        if waited_ms > 0:
+            fields["waited_ms"] = waited_ms
 
 
 def yielding_in_bulk(items: Iterable[_T]) -> Iterable[_T]:

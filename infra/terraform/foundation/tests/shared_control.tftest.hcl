@@ -4,6 +4,13 @@ mock_provider "cloudflare" {}
 mock_provider "random" {}
 mock_provider "local" {}
 
+# A mock provider cannot import; the override stands in for the adopted sign-in widget.
+override_resource {
+  target          = cloudflare_turnstile_widget.signin
+  override_during = plan
+  values          = { sitekey = "mock-sitekey" }
+}
+
 variables {
   hcloud_token          = "synthetic-provider-token"
   cloudflare_api_token  = "synthetic-provider-token"
@@ -23,7 +30,7 @@ run "published_dependency_preserves_consumer_coordinates" {
       output.control_db_server_ipv4 == "192.0.2.20" &&
       output.database_hostname == "db.example.test"
     )
-    error_message = "Exomem must use the published shared database coordinates."
+    error_message = "Evermatter must use the published shared database coordinates."
   }
 }
 

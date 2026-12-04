@@ -15,7 +15,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
 from urllib.parse import unquote
 
-from . import call_spans, foreground_priority, reserved_paths, state_paths
+from . import (
+    call_spans,
+    context_refs,
+    foreground_priority,
+    request_budget,
+    reserved_paths,
+    state_paths,
+)
 from . import vault as vault_module
 from .kbdir import managed_join, managed_root, managed_split
 
@@ -26,9 +33,21 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 # Cached negative rows must rebuild when frontmatter recognition changes.
-SCHEMA_VERSION = 5
-REF_PREFIX = "exomem://memory/"
-ID_FIELD = "exomem_id"
+SCHEMA_VERSION = 6
+# The two keys a note's identity may sit under. A closed pair that the rename of stored
+# identifiers fixes, not vocabulary.
+# nosemgrep: ep-word-set -- closed pair fixed by the rename-stored-identifiers-to-evermatter spec
+IDENTITY_KEYS = ("exomem_id", "evermatter_id")
+# The key the one writer emits. The next release of that rename moves this to
+# "evermatter_id"; no reader changes then.
+ID_FIELD = IDENTITY_KEYS[0]
+# The namespace that names a page in a reference: `<scheme>://memory/<id>`.
+NAMESPACE = "memory/"
+# The prefix every emitted memory reference carries. It follows `context_refs.SCHEME`, so the
+# release that flips that scheme flips this too.
+REF_PREFIX = f"{context_refs.SCHEME}://{NAMESPACE}"
+# The canonical prefix of a memory reference in each scheme a reference may carry.
+REF_PREFIXES = context_refs.spellings(REF_PREFIX)
 _REFERENCE_REBUILD_LOCK = threading.Lock()
 
 
@@ -103,31 +122,130 @@ def normalize_id(value: object) -> str | None:
     return str(parsed)
 
 
-def memory_ref(exomem_id: str) -> str:
-    normalized = normalize_id(exomem_id)
+def memory_ref(identity: str) -> str:
+    """The one emitter of a memory reference: the scheme this release writes, then the id."""
+    normalized = normalize_id(identity)
     if normalized is None:
-        raise ValueError(f"invalid exomem_id: {exomem_id!r}")
+        raise ValueError(f"invalid memory id: {identity!r}")
     return f"{REF_PREFIX}{normalized}"
 
 
-def parse_memory_ref(value: str) -> str | None:
-    raw = str(value or "").strip()
-    if not raw.lower().startswith(REF_PREFIX):
+def has_ref_prefix(value: object) -> bool:
+    """Whether `value` starts like a memory reference, in either scheme, whatever follows."""
+    return context_refs.parse_ref(str(value or "").strip(), NAMESPACE) is not None
+
+
+def parse_memory_ref(value: object) -> str | None:
+    """The normalized id a memory reference in either scheme names, else None."""
+    rest = context_refs.parse_ref(str(value or "").strip(), NAMESPACE)
+    return None if rest is None else normalize_id(rest)
+
+
+def canonical_id(value: object) -> str | None:
+    """The id of `value` when it is a canonical memory ref in either scheme, else None.
+
+    Canonical is a lower-case scheme and namespace, then the normalized id, with nothing around
+    it. Compare and key references by this id, never by their text: the two schemes spell one
+    page two ways.
+    """
+    if not isinstance(value, str):
         return None
-    return normalize_id(raw[len(REF_PREFIX) :])
+    identity = parse_memory_ref(value)
+    if identity is None or value not in {prefix + identity for prefix in REF_PREFIXES}:
+        return None
+    return identity
+
+
+def is_canonical_ref(value: object) -> bool:
+    """Whether `value` is a memory ref in either scheme, id normalized, nothing around it."""
+    return canonical_id(value) is not None
 
 
 def canonical_memory_ref(value: str) -> str:
-    """`value` unchanged when it is already a canonical memory ref; a ValueError otherwise."""
-    identity = parse_memory_ref(value)
-    if identity is None or memory_ref(identity) != value:
+    """`value` in the stored spelling when it is a canonical memory ref in either scheme; else a
+    ValueError. A store keys a page by this, so a ref in either scheme finds one entry."""
+    if not is_canonical_ref(value):
         raise ValueError("memory_ref_not_canonical")
-    return value
+    return context_refs.stored(value)
+
+
+def names_reference(value: object) -> bool:
+    """Whether `value` is a product reference URL, not a title or a path, in either scheme."""
+    return context_refs.parse_ref(str(value or "").strip()) is not None
+
+
+@dataclass(frozen=True)
+class NoteIdentity:
+    """What one note's frontmatter says about its identity, read by `read_identity`.
+
+    ``id`` is the normalized UUID and is set only when ``status`` is ``valid``: a ``malformed`` or
+    ``conflict`` note has no identity. ``raw`` is the text as stored, or both values for a conflict.
+    ``present`` is whether the frontmatter names an identity key at all, even with no value.
+    """
+
+    status: Literal["missing", "valid", "malformed", "conflict"]
+    id: str | None = None
+    raw: str = ""
+    present: bool = False
+
+    @property
+    def invalid(self) -> bool:
+        """Whether the note names an unusable identity: a malformed value or a conflict."""
+        return self.status in ("malformed", "conflict")
+
+    @property
+    def error(self) -> ReferenceError | None:
+        """The integrity error of a conflicting note, else None."""
+        if self.status != "conflict":
+            return None
+        return ReferenceError(
+            "IDENTITY_CONFLICT",
+            f"the note holds {self.raw}; keep one value of {' or '.join(IDENTITY_KEYS)}",
+        )
+
+
+def read_identity(frontmatter: Mapping[str, Any] | None) -> NoteIdentity:
+    """The one reader of a note's identity: either key; two different values are an integrity error.
+
+    Both keys with the same value are one identity. Both keys with different values give status
+    ``conflict`` and no id, so no caller resolves or indexes either value.
+    """
+    fields = frontmatter if isinstance(frontmatter, Mapping) else {}
+    named = [(key, fields[key]) for key in IDENTITY_KEYS if key in fields]
+    held = [(key, value) for key, value in named if value is not None]
+    if not held:
+        return NoteIdentity("missing", present=bool(named))
+    normalized = [normalize_id(value) for _, value in held]
+    texts = [str(value) for _, value in held]
+    if len(held) > 1:
+        same = (
+            normalized[0] == normalized[1]
+            if normalized[0] is not None and normalized[1] is not None
+            else normalized[0] is None
+            and normalized[1] is None
+            and texts[0].strip() == texts[1].strip()
+        )
+        if not same:
+            both = ", ".join(f"{key}: {text}" for (key, _), text in zip(held, texts, strict=True))
+            return NoteIdentity("conflict", raw=both, present=True)
+    if normalized[0] is None:
+        return NoteIdentity("malformed", raw=texts[0], present=True)
+    return NoteIdentity("valid", id=normalized[0], raw=texts[0], present=True)
+
+
+def identity_entry(identity: str) -> tuple[str, str]:
+    """The one writer of a note's identity: the frontmatter key and value, never both keys."""
+    return ID_FIELD, identity
+
+
+def identity_from_markdown(markdown: str) -> str | None:
+    """The normalized identity a page's text holds, or None when it has none or a conflict."""
+    fm, _, _ = vault_module.parse_frontmatter(markdown)
+    return read_identity(fm).id
 
 
 def ref_from_markdown(markdown: str) -> str | None:
-    fm, _, _ = vault_module.parse_frontmatter(markdown)
-    normalized = normalize_id(fm.get(ID_FIELD))
+    normalized = identity_from_markdown(markdown)
     return memory_ref(normalized) if normalized else None
 
 
@@ -403,12 +521,19 @@ class ReferenceIndex:
 
     Every page identity is stored, including duplicate and malformed values.
     Uniqueness is checked when resolving, so incremental edits and deletes heal
-    ambiguity without requiring a corpus rebuild.
+    ambiguity without requiring a corpus rebuild. A caller-facing index can
+    admit settled duplicate owners before it attaches a reference to a reply.
     """
 
-    def __init__(self, vault_root: Path):
+    def __init__(
+        self,
+        vault_root: Path,
+        *,
+        admit_settled_owners: Callable[[Iterable[str]], Iterable[str]] | None = None,
+    ):
         self.vault_root = Path(vault_root)
         self.path = sidecar_path(self.vault_root)
+        self._admit_settled_owners = admit_settled_owners
 
     def _connect(self) -> sqlite3.Connection:
         with reserved_paths._subsystem_authority_scope("memory_refs"):
@@ -704,15 +829,54 @@ class ReferenceIndex:
 
         In store mode the store's identity rows answer for every path: a commit writes an owned
         page's row with the page, and the importer writes the row of a file that the store does not
-        own. No sidecar is read or rebuilt and no file is read to fill a miss, and the duplicate
-        check spans every row the store holds.
+        own. No sidecar is read or rebuilt and no file is read to fill a miss.
         """
-        found = _from_store_identities(
-            self.vault_root, lambda conn: self._refs_from_connection(conn, wanted)[0]
-        )
+        found = _from_store_identities(self.vault_root, lambda conn: self._store_refs(conn, wanted))
         if found is not None:
             return found
         return self._refs_for_paths_from_sidecar(wanted, recall_reader=recall_reader)
+
+    def _store_refs(self, conn: sqlite3.Connection, wanted: list[str]) -> dict[str, str | None]:
+        """The refs of ``wanted`` from the store's identity rows at ``conn``'s snapshot.
+
+        A page whose derivation trails its stored bytes takes its ref from those bytes, by the rule
+        of ``_store_identity_owners``, so a read of a page saved a moment ago carries the page's own
+        ref and id, not one that names nothing once its rows arrive.
+
+        The check reads the pending state of ``wanted`` alone (``derivation.underived_parsed`` with
+        its paths), whatever the backlog, and a write that asks for the ref of its own page after
+        it commits is never refused for it: a refusal there would answer an error for a write that
+        stands. A batch of more than ``derivation.UNDERIVED_CAP`` paths takes the capped form
+        instead (``derivation.underived_parsed`` says why), so beside a backlog past the cap it
+        refuses with ``VAULT_STORE_DERIVED_BEHIND``, and so does the read of the owners of its ids
+        when more than that many pages hold them.
+
+        The ref of a derived page already comes from the rows as they stand, and a lagging page's
+        ref differs only in taking the bytes of ``wanted`` (a pending page outside ``wanted`` that
+        claims the same id shows once its rows arrive, as for a derived page).
+        """
+        underived = _underived_identities(conn, self.vault_root, wanted)
+        lagging = [path for path in wanted if path in underived]
+        derived = [path for path in wanted if path not in underived]
+        refs = (
+            self._refs_from_connection(conn, derived, admit_owners=self._admit_settled_owners)[0]
+            if derived else {}
+        )
+        if not lagging:
+            return refs
+        ids: dict[str, str] = {}
+        for path in lagging:
+            row = underived[path]
+            identifier = None if row is None or row[4] != "valid" else row[1]
+            if identifier is not None:
+                ids[path] = identifier
+        owners = (
+            _owners_at(conn, self.vault_root, sorted(set(ids.values())), underived) if ids else {}
+        )
+        for path in lagging:
+            held = ids.get(path)
+            refs[path] = memory_ref(held) if held is not None and len(owners[held]) == 1 else None
+        return refs
 
     def _refs_for_paths_from_sidecar(
         self, wanted: list[str], *, recall_reader: bool = False
@@ -799,10 +963,12 @@ class ReferenceIndex:
         self,
         conn: sqlite3.Connection,
         wanted: list[str],
+        *,
+        admit_owners: Callable[[Iterable[str]], Iterable[str]] | None = None,
     ) -> tuple[dict[str, str | None], set[str]]:
         placeholders = ",".join("?" for _ in wanted)
         db_rows = conn.execute(
-            f"SELECT path, exomem_id, status FROM identities "  # noqa: S608
+            f"SELECT path, exomem_id, status FROM {_identities(conn)} "  # noqa: S608
             f"WHERE path IN ({placeholders})",
             wanted,
         ).fetchall()
@@ -813,32 +979,31 @@ class ReferenceIndex:
         }
         duplicate_ids: set[str] = set()
         if ids:
-            id_placeholders = ",".join("?" for _ in ids)
+            id_values = ",".join("(?)" for _ in ids)
+            source = _identities(conn)
             duplicate_ids = {
                 str(row[0])
                 for row in conn.execute(
-                    f"SELECT exomem_id FROM identities "  # noqa: S608 - placeholders only
-                    f"WHERE status = 'valid' AND exomem_id IN ({id_placeholders}) "
-                    "GROUP BY exomem_id HAVING COUNT(*) > 1",
+                    f"WITH wanted(id) AS (VALUES {id_values}) "  # noqa: S608 - placeholders only
+                    "SELECT id FROM wanted WHERE EXISTS ("
+                    f"SELECT 1 FROM {source} WHERE status = 'valid' AND exomem_id = wanted.id "
+                    "LIMIT 1 OFFSET 1)",
                     sorted(ids),
                 ).fetchall()
             }
+        admitted_owners = (
+            _unique_admitted_owners(conn, sorted(duplicate_ids), admit_owners)
+            if duplicate_ids and admit_owners is not None else {}
+        )
         indexed_paths = {str(row[0]) for row in db_rows}
-        id_by_path = {
-            str(path): str(exomem_id)
-            for path, exomem_id, status in db_rows
-            if str(status) == "valid" and exomem_id is not None
+        unique_ids = {
+            str(path): str(identifier)
+            for path, identifier, status in db_rows
+            if status == "valid" and identifier is not None
+            and (identifier not in duplicate_ids or admitted_owners.get(identifier) == path)
         }
         return (
-            {
-                path: (
-                    memory_ref(id_by_path[path])
-                    if path in id_by_path
-                    and id_by_path[path] not in duplicate_ids
-                    else None
-                )
-                for path in wanted
-            },
+            {path: memory_ref(unique_ids[path]) if path in unique_ids else None for path in wanted},
             indexed_paths,
         )
 
@@ -883,7 +1048,7 @@ def _apply_pending_identity(
             site="pending_visibility_incomplete", status="temporarily_unavailable"
         )
     surviving = [path for path in rows if path not in projection.refs_by_path]
-    pending_paths = projection.paths_by_id.get(memory_ref(exomem_id), ())
+    pending_paths = projection.paths_by_id.get(context_refs.stored(memory_ref(exomem_id)), ())
     for path in pending_paths:
         if path not in surviving:
             surviving.append(path)
@@ -1091,7 +1256,7 @@ def _settled_projection(
         ref = memory_ref(row[1]) if row is not None and row[4] == "valid" and row[1] else None
         refs_by_path[rel] = ref
         if ref is not None:
-            paths_by_id.setdefault(ref, []).append(rel)
+            paths_by_id.setdefault(context_refs.stored(ref), []).append(rel)
     return replace(
         projection,
         paths_by_id={ref: tuple(sorted(paths)) for ref, paths in paths_by_id.items()},
@@ -1164,9 +1329,6 @@ def _reference_owners_read_only(
     if stored is not None:
         return _ReferenceOwners(root.resolve(), stored, None)
 
-    # Lazy: `semantic_contract` imports this module.
-    from . import semantic_contract
-
     # The source is chosen before any lookup, from vault-wide state alone.
     #
     # A sidecar fast path was tried and removed. Consulting it and scanning
@@ -1200,20 +1362,9 @@ def _reference_owners_read_only(
         resolved: dict[str, tuple[str, ...]] | None = None if wanted else {}
         snapshot = None
         if wanted:
-            snapshot = semantic_contract.current_reference_identity_snapshot(
-                root, declined=measured, tolerate_external_pending=serve_stale
+            resolved, snapshot = _owners_from_projection(
+                root, wanted, declined=measured, serve_stale=serve_stale
             )
-        if snapshot is not None:
-            owners = snapshot.reference_owners
-            answered = {identifier: owners.get(identifier, ()) for identifier in wanted}
-            if semantic_contract.reference_identity_snapshot_is_current(
-                root, snapshot, tolerate_external_pending=serve_stale
-            ):
-                resolved = answered
-            else:
-                snapshot = None
-                if measured is not None:
-                    measured["declined_snapshot_changed"] = 1
         if measured is not None:
             measured["snapshot"] = int(bool(wanted) and resolved is not None)
         if resolved is None:
@@ -1231,6 +1382,79 @@ def _reference_owners_read_only(
         if measured is not None:
             measured["cpu_ms"] = (time.thread_time_ns() - started) // 1_000_000
     return _ReferenceOwners(root.resolve(), resolved, snapshot)
+
+
+def _owners_from_projection(
+    root: Path,
+    wanted: tuple[str, ...],
+    *,
+    declined: dict[str, int] | None = None,
+    serve_stale: bool = False,
+) -> tuple[dict[str, tuple[str, ...]] | None, ReferenceIdentitySnapshot | None]:
+    """Every wanted id's owners from the server's identity projection, or None if it is not current.
+
+    The projection answers only if it is current both before and after the lookup. The read
+    borrows a projection the server already holds: it never builds, fills, or refreshes one.
+    """
+    # Lazy: `semantic_contract` imports this module.
+    from . import semantic_contract
+
+    snapshot = semantic_contract.current_reference_identity_snapshot(
+        root, declined=declined, tolerate_external_pending=serve_stale
+    )
+    if snapshot is None:
+        return None, None
+    owners = snapshot.reference_owners
+    answered = {identifier: owners.get(identifier, ()) for identifier in wanted}
+    if not semantic_contract.reference_identity_snapshot_is_current(
+        root, snapshot, tolerate_external_pending=serve_stale
+    ):
+        if declined is not None:
+            declined["declined_snapshot_changed"] = 1
+        return None, None
+    return answered, snapshot
+
+
+def owner_without_walk(vault_root: Path, value: str) -> str | None:
+    """The one page that a memory ref names, when that is known without walking the vault.
+
+    The store's identity rows or the server's current identity projection answer, as they answer
+    `resolve_identifier_read_only`. None means only that this lookup did not answer: no projection
+    is current, pending custody is unsettled, too many pages wait to derive, or the ref names no
+    page or several. A caller uses it to word a reply cheaply, never to decide one;
+    `resolve_identifier_read_only` decides.
+    """
+    memory_id = parse_memory_ref(str(value or "").strip())
+    if memory_id is None:
+        return None
+    from .cli_ops import OpError
+    from .vault_store import read
+
+    root = Path(vault_root)
+    try:
+        stored = _store_identity_owners(root, [memory_id])
+    except OpError as error:
+        if error.code != read.DERIVED_BEHIND:
+            raise
+        return None  # the pending pages outnumber what a check reads: the lookup did not answer
+    if stored is not None:
+        rows = list(stored[memory_id])
+    else:
+        answered, _snapshot = _owners_from_projection(root, (memory_id,))
+        if answered is None:
+            return None
+        from .find import RetrievalIndexWarming
+
+        try:
+            projection = _settled_projection(root, _pending_reference_projection(root))
+        except RetrievalIndexWarming:
+            return None  # pending custody is not readable yet: the lookup did not answer
+        if projection is not None and projection.blocked_paths:
+            return None
+        rows = list(answered[memory_id])
+        if projection is not None:
+            rows = _apply_pending_identity(root, memory_id, rows, projection=projection)
+    return rows[0] if len(rows) == 1 else None
 
 
 def _reference_owner_view_read_only(
@@ -1257,57 +1481,80 @@ def _reference_owner_view_read_only(
     return _ReferenceOwnerView(_prepared_owners.owners, projection, unprovable)
 
 
+def _path_of_reference(raw: str) -> str:
+    """The vault path a `vault/` or `source/` reference in either scheme names, else `raw`."""
+    if (rest := context_refs.parse_ref(raw, context_refs.VAULT)) is not None:
+        return unquote(rest)
+    if (rest := context_refs.parse_ref(raw, context_refs.SOURCE)) is not None:
+        decoded = unquote(rest)
+        return decoded if decoded.lower().endswith(".md") else decoded + ".md"
+    return raw
+
+
 def resolve_identifier(vault_root: Path, value: str) -> str:
     raw = str(value or "").strip()
     memory_id = parse_memory_ref(raw)
-    if raw.lower().startswith(REF_PREFIX):
+    if has_ref_prefix(raw):
         if memory_id is None:
             raise ReferenceError("INVALID_REFERENCE", f"invalid memory reference: {raw!r}")
         return ReferenceIndex(vault_root).resolve(memory_id)
-    for prefix in ("exomem://vault/", "exomem://source/"):
-        if raw.lower().startswith(prefix):
-            decoded = unquote(raw[len(prefix) :])
-            if prefix.endswith("source/") and not decoded.lower().endswith(".md"):
-                decoded += ".md"
-            return decoded
-    return raw
+    return _path_of_reference(raw)
 
 
 def resolve_identifier_read_only(vault_root: Path, value: str) -> str:
     """Resolve a path/reference without creating or refreshing the ref sidecar."""
     raw = str(value or "").strip()
     memory_id = parse_memory_ref(raw)
-    if raw.lower().startswith(REF_PREFIX):
+    if has_ref_prefix(raw):
         if memory_id is None:
             raise ReferenceError("INVALID_REFERENCE", f"invalid memory reference: {raw!r}")
         stored = _store_identity_owners(Path(vault_root), [memory_id])
         if stored is not None:
             return _one_owner(memory_id, list(stored[memory_id]))
-        rows = _apply_pending_identity(
-            Path(vault_root),
-            memory_id,
-            ReferenceIndex(vault_root)._scan_paths_for_id(memory_id),
-        )
-        return _one_owner(memory_id, rows)
-    for prefix in ("exomem://vault/", "exomem://source/"):
-        if raw.lower().startswith(prefix):
-            decoded = unquote(raw[len(prefix) :])
-            if prefix.endswith("source/") and not decoded.lower().endswith(".md"):
-                decoded += ".md"
-            return decoded
-    return raw
+        # The identity projection answers when it is current, and the scan only when it is not. Both
+        # apply one membership rule, and pending custody applies to either answer.
+        rows = paths_for_ids_read_only(Path(vault_root), [memory_id]).get(memory_id, ())
+        return _one_owner(memory_id, list(rows))
+    return _path_of_reference(raw)
+
+
+def identifier_resolver_read_only(
+    vault_root: Path, values: Iterable[Any]
+) -> Callable[[str], str]:
+    """`resolve_identifier_read_only` for each of `values`, over one identity census.
+
+    The memory refs among `values` resolve together (`paths_for_ids_read_only`), so naming many
+    pages by ref costs one census instead of one per ref. Any other value resolves as before.
+    """
+    root = Path(vault_root)
+    ids = {
+        memory_id
+        for value in values
+        if (memory_id := parse_memory_ref(str(value or "").strip())) is not None
+    }
+    owners = paths_for_ids_read_only(root, sorted(ids)) if ids else {}
+
+    def resolve(value: str) -> str:
+        memory_id = parse_memory_ref(str(value or "").strip())
+        if memory_id is not None and memory_id in owners:
+            return _one_owner(memory_id, list(owners[memory_id]))
+        return resolve_identifier_read_only(root, value)
+
+    return resolve
 
 
 def add_id_to_markdown(markdown: str, exomem_id: str | None = None) -> tuple[str, str]:
     """Add an identity without reserializing or reordering existing frontmatter."""
     fm, _body, fm_text = vault_module.parse_frontmatter(markdown)
     if fm_text is None:
-        raise ReferenceError("MISSING_FRONTMATTER", "cannot add exomem_id without frontmatter")
-    if ID_FIELD in fm:
-        normalized = normalize_id(fm.get(ID_FIELD))
-        if normalized is None:
-            raise ReferenceError("MALFORMED_ID", f"invalid exomem_id: {fm.get(ID_FIELD)!r}")
-        return markdown, normalized
+        raise ReferenceError("MISSING_FRONTMATTER", "cannot add an identity without frontmatter")
+    held = read_identity(fm)
+    if held.error is not None:
+        raise held.error
+    if held.present:
+        if held.id is None:
+            raise ReferenceError("MALFORMED_ID", f"invalid identity: {held.raw!r}")
+        return markdown, held.id
     identity = normalize_id(exomem_id) if exomem_id else new_id()
     if identity is None:
         raise ReferenceError("INVALID_REFERENCE", f"invalid memory id: {exomem_id!r}")
@@ -1316,14 +1563,14 @@ def add_id_to_markdown(markdown: str, exomem_id: str | None = None) -> tuple[str
     line_break = vault_module.frontmatter_line_break(markdown, match)
     if line_break:
         insertion = match.end(1)
-        line = f"{line_break}{ID_FIELD}: {identity}"
+        line = f"{line_break}{': '.join(identity_entry(identity))}"
         rendered = markdown[:insertion] + line + markdown[insertion:]
     else:
         # An empty block has no line break before its closing fence,
         # so the opening fence's line break ends the new line.
         insertion = match.start(1)
         opening_break = "\r\n" if markdown[:insertion].endswith("\r\n") else "\n"
-        line = f"{ID_FIELD}: {identity}{opening_break}"
+        line = f"{': '.join(identity_entry(identity))}{opening_break}"
         rendered = markdown[:insertion] + line + markdown[insertion:]
     return rendered, identity
 
@@ -1351,9 +1598,17 @@ def _pages_without_id(
             if fm_text is None:
                 skipped.append({"path": rel, "reason": "missing frontmatter"})
                 continue
-            if ID_FIELD in fm:
-                if normalize_id(fm.get(ID_FIELD)) is None:
-                    skipped.append({"path": rel, "reason": "malformed exomem_id"})
+            held = read_identity(fm)
+            if held.present:
+                if held.status == "conflict":
+                    skipped.append({"path": rel, "reason": "conflicting identity keys"})
+                elif held.status == "malformed":
+                    skipped.append({"path": rel, "reason": "malformed identity"})
+                elif held.id is None:
+                    # A key with no value: add_id_to_markdown refuses the page, so the plan
+                    # skips it.
+                    empty = " and ".join(key for key in IDENTITY_KEYS if key in fm)
+                    skipped.append({"path": rel, "reason": f"empty {empty}"})
                 continue
             reason = access.writable_reason(vault_root, rel)
             if reason is None and ownership.owned(vault_root, rel) is not None:
@@ -1572,8 +1827,8 @@ def scan_issues(vault_root: Path) -> list[dict[str, str]]:
     by_id: dict[str, list[str]] = {}
     issues: list[dict[str, str]] = []
     for path, exomem_id, raw_id, _, status in entries:
-        if status == "malformed":
-            issues.append({"kind": "malformed", "value": raw_id, "path": path})
+        if status in ("malformed", "conflict"):
+            issues.append({"kind": status, "value": raw_id, "path": path})
         elif exomem_id:
             by_id.setdefault(exomem_id, []).append(path)
     for exomem_id, paths in by_id.items():
@@ -1683,33 +1938,174 @@ def _from_store_identities(
 def _store_identity_owners(
     vault_root: Path, ids: Iterable[str]
 ) -> dict[str, tuple[str, ...]] | None:
-    """Every page that holds each normalized id, from the store; None outside store mode."""
-    wanted = list(dict.fromkeys(ids))
+    """Every page that holds each normalized id, from the store; None outside store mode.
 
-    def owners(conn: sqlite3.Connection) -> dict[str, tuple[str, ...]]:
-        found: dict[str, list[str]] = {identifier: [] for identifier in wanted}
-        for start in range(0, len(wanted), REFS_QUERY_CHUNK):
-            chunk = wanted[start : start + REFS_QUERY_CHUNK]
+    A page whose derivation trails its stored bytes (``derivation.underived_parsed``) answers
+    from those bytes, by the rule that its drain applies (``identity_row``): a page that a failed
+    delete left with its row is not an owner, and one that a failed write gave an id is. Any
+    pending page could claim a wanted id, so the check reads them all, and a backlog past
+    ``UNDERIVED_CAP`` refuses it (``read.backlog_too_large()``).
+    """
+    wanted = list(dict.fromkeys(ids))
+    root = Path(vault_root)
+    return _from_store_identities(
+        vault_root, lambda conn: _owners_at(conn, root, wanted, _underived_identities(conn, root))
+    )
+
+
+def _underived_identities(
+    conn: sqlite3.Connection, root: Path, paths: Iterable[str] | None = None
+) -> dict[str, IdentityRow | None]:
+    """The identity row of each page whose derivation trails its stored bytes (``identity_row`` of
+    them), or None for a page that gives none; ``derivation.underived_parsed`` says which pages
+    count.
+
+    A page whose derivation failed stays here for as long as it fails, so each page is parsed once
+    while its bytes stay the same, not on every check (``derivation.underived_parsed``).
+    """
+    from .vault_store import derivation
+
+    return derivation.underived_parsed(
+        conn, paths, "identity", lambda rel, raw: identity_row(root, rel, raw)
+    )
+
+
+def _owners_at(
+    conn: sqlite3.Connection,
+    root: Path,
+    wanted: list[str],
+    claimants: dict[str, IdentityRow | None],
+) -> dict[str, tuple[str, ...]]:
+    """Every page at ``conn``'s snapshot that holds each id in ``wanted``, with the rows of the
+    pending ``claimants`` taken from their stored bytes (``_store_identity_owners``).
+
+    A row of a page that is pending, in ``claimants`` or not, is stale and never counts: the
+    page's bytes decide. The bytes of a pending page that holds a row for a wanted id count as a
+    claim too, so two pages that share an id stay ambiguous while both of them wait, as they are
+    once their rows arrive. A moved or deleted page has no bytes and claims nothing.
+    """
+    found: dict[str, list[str]] = {identifier: [] for identifier in wanted}
+    rows: list[tuple[str, str]] = []
+    for start in range(0, len(wanted), REFS_QUERY_CHUNK):
+        chunk = wanted[start : start + REFS_QUERY_CHUNK]
+        rows.extend(
+            (str(identifier), str(path)) for identifier, path in _query_indexed_owners(conn, chunk)
+        )
+    # The rows name few pages (one per owner of a wanted id): a keyed read finds the pending ones.
+    pending = _underived_identities(conn, root, {path for _id, path in rows})
+    for exomem_id, path in rows:
+        if path not in pending:
+            found[exomem_id].append(path)
+    for path, row in {**pending, **claimants}.items():
+        if row is not None and row[4] == "valid" and row[1] in found:
+            found[row[1]].append(path)
+    return {identifier: tuple(sorted(paths)) for identifier, paths in found.items()}
+
+
+def _query_indexed_owners(conn: sqlite3.Connection, ids: list[str]) -> sqlite3.Cursor:
+    placeholders = ",".join("?" for _ in ids)
+    return conn.execute(
+        f"SELECT exomem_id, path FROM {_identities(conn)} "  # noqa: S608 - placeholders only
+        f"WHERE status = 'valid' AND exomem_id IN ({placeholders})",
+        ids,
+    )
+
+
+def _unique_admitted_owners(
+    conn: sqlite3.Connection,
+    ids: list[str],
+    admit_owners: Callable[[Iterable[str]], Iterable[str]],
+) -> dict[str, str | None]:
+    """Find each duplicated id's sole visible owner. None marks several visible owners."""
+    owners: dict[str, str | None] = {}
+    undetermined = set(ids)
+    source = _identities(conn)
+    row_key = "rowid" if source == "identities" else "identity_rowid"
+    select = f"SELECT exomem_id, path, {row_key} FROM {source} WHERE status = 'valid'"  # noqa: S608
+    after_id, after_row = "", 0
+    while undetermined:
+        request_budget.checkpoint()
+        rows = []
+        # A separate equality seek lets SQLite use rowid in the id index instead of rescanning
+        # earlier owners of this id for every page, as the compound inequality would.
+        if after_id in undetermined:
+            rows = conn.execute(
+                f"{select} AND exomem_id = ? AND {row_key} > ? ORDER BY {row_key} LIMIT ?",
+                (after_id, after_row, REFS_QUERY_CHUNK),
+            ).fetchall()
+        remaining = REFS_QUERY_CHUNK - len(rows)
+        later = sorted(identifier for identifier in undetermined if identifier > after_id)
+        if remaining and later:
+            placeholders = ",".join("?" for _ in later)
+            rows.extend(conn.execute(
+                f"{select} AND exomem_id IN ({placeholders}) ORDER BY exomem_id, {row_key} LIMIT ?",
+                (*later, remaining),
+            ).fetchall())
+        if not rows:
+            break
+        admitted = set(admit_owners(path for _, path, _ in rows))
+        for identifier, path, _ in rows:
+            if path in admitted:
+                if identifier in owners:
+                    owners[identifier] = None
+                    undetermined.discard(identifier)
+                else:
+                    owners[identifier] = path
+        if len(rows) < REFS_QUERY_CHUNK:
+            break
+        after_id, _, after_row = rows[-1]
+    return owners
+
+
+def store_owners_by_prefix(vault_root: Path, prefix: str) -> tuple[str, ...] | None:
+    """Every well-formed id in the store that starts with ``prefix``; None outside store mode.
+
+    One read through the id index, with the rule of ``_store_identity_owners`` for a page whose
+    derivation trails its stored bytes, so a page saved a moment ago is found by its id at once.
+    Any pending page could hold an id under ``prefix``, so a backlog past ``UNDERIVED_CAP`` refuses
+    the read (``read.backlog_too_large()``).
+    """
+    root = Path(vault_root)
+    # The first string after every one that starts with ``prefix``, for an index range.
+    end = prefix[:-1] + chr(ord(prefix[-1]) + 1)
+
+    def owners(conn: sqlite3.Connection) -> tuple[str, ...]:
+        underived = _underived_identities(conn, root)
+        found = {
+            str(exomem_id)
             for exomem_id, path in conn.execute(
-                "SELECT exomem_id, path FROM identities "  # noqa: S608 - placeholders only
-                f"WHERE status = 'valid' AND exomem_id IN ({','.join('?' for _ in chunk)}) "
-                "ORDER BY exomem_id, path",
-                chunk,
-            ):
-                found[str(exomem_id)].append(str(path))
-        return {identifier: tuple(paths) for identifier, paths in found.items()}
+                f"SELECT exomem_id, path FROM {_identities(conn)} "  # noqa: S608
+                "WHERE status = 'valid' AND exomem_id >= ? AND exomem_id < ?",
+                (prefix, end),
+            )
+            if path not in underived
+        }
+        for row in underived.values():
+            identifier = None if row is None or row[4] != "valid" else row[1]
+            if identifier is not None and identifier.startswith(prefix):
+                found.add(identifier)
+        return tuple(sorted(found))
 
     return _from_store_identities(vault_root, owners)
 
 
+def _identities(conn: sqlite3.Connection) -> str:
+    """Read id rows from a trusted view on a store reader, or the table on a sidecar or writer."""
+    from .governance import trusted_views
+
+    return trusted_views.source(conn, "identities")
+
+
 def _identity_issues(conn: sqlite3.Connection) -> list[dict[str, str]]:
     """The duplicate and malformed identities that the rows of ``conn`` hold, in one read each."""
+    identities = _identities(conn)
     malformed = conn.execute(
-        "SELECT raw_id, path FROM identities WHERE status = 'malformed' ORDER BY raw_id, path"
+        f"SELECT raw_id, path, status FROM {identities} WHERE status IN ('malformed', 'conflict') "  # noqa: S608
+        "ORDER BY raw_id, path"
     ).fetchall()
     duplicates = conn.execute(
-        "SELECT exomem_id, path FROM identities WHERE exomem_id IN ("
-        "SELECT exomem_id FROM identities WHERE status = 'valid' "
+        f"SELECT exomem_id, path FROM {identities} WHERE exomem_id IN ("  # noqa: S608
+        f"SELECT exomem_id FROM {identities} WHERE status = 'valid' "
         "GROUP BY exomem_id HAVING COUNT(*) > 1) ORDER BY exomem_id, path"
     ).fetchall()
     issues = [
@@ -1717,15 +2113,15 @@ def _identity_issues(conn: sqlite3.Connection) -> list[dict[str, str]]:
         for value, path in duplicates
     ]
     issues.extend(
-        {"kind": "malformed", "value": str(value), "path": str(path)}
-        for value, path in malformed
+        {"kind": str(kind), "value": str(value), "path": str(path)}
+        for value, path, kind in malformed
     )
     return sorted(issues, key=lambda item: (item["kind"], item["value"], item["path"]))
 
 
 def _duplicate_ids(conn: sqlite3.Connection) -> list[str]:
     rows = conn.execute(
-        "SELECT exomem_id FROM identities "
+        f"SELECT exomem_id FROM {_identities(conn)} "  # noqa: S608
         "WHERE status = 'valid' GROUP BY exomem_id HAVING COUNT(*) > 1 "
         "ORDER BY exomem_id"
     ).fetchall()
@@ -1833,7 +2229,7 @@ def prior_path_rows(rel: str, raw: bytes, relayout: Any | None) -> list[PriorRow
     fm, has_block = page_lineage.read_front_of_bytes(raw)
     if not has_block and not relayout:
         return []
-    claimed = page_lineage.iter_claims(rel, fm, normalize_id(fm.get(ID_FIELD)), relayout)
+    claimed = page_lineage.iter_claims(rel, fm, read_identity(fm).id, relayout)
     return [(prior, rel, prior_stem(prior)) for prior in claimed]
 
 
@@ -1848,6 +2244,8 @@ def replace_prior_rows(conn: sqlite3.Connection, rel: str, rows: Iterable[PriorR
 
 #: Row status for a page the scan would read whose bytes could not be observed.
 _UNREADABLE = "unreadable"
+#: One identity row: path, normalized id, raw id, source hash, status.
+IdentityRow = tuple[str, str | None, str, str, str]
 
 
 def _read_identity(vault_root: Path, path: Path) -> tuple[str, str | None, str, str, str] | None:
@@ -1893,16 +2291,11 @@ def _identity_from_bytes(rel: str, raw: bytes) -> tuple[str, str | None, str, st
     # stored: recall custody proves a page by the digest of its bytes, so a
     # CRLF page hashed after newline translation could never be proven.
     fm, _, _ = vault_module.parse_frontmatter(text.replace("\r\n", "\n").replace("\r", "\n"))
-    value = fm.get(ID_FIELD)
-    raw_id = "" if value is None else str(value)
-    normalized = normalize_id(value)
-    status = "missing" if value is None else ("valid" if normalized else "malformed")
-    return rel, normalized, raw_id, vault_module.content_hash(text), status
+    held = read_identity(fm)
+    return rel, held.id, held.raw, vault_module.content_hash(text), held.status
 
 
-def identity_row(
-    vault_root: Path, rel: str, raw: bytes
-) -> tuple[str, str | None, str, str, str] | None:
+def identity_row(vault_root: Path, rel: str, raw: bytes) -> IdentityRow | None:
     """The row that the reference sidecar holds for one page, read from bytes instead of a file.
 
     It returns what ``_read_identity`` returns for the same file: None when the scan does not

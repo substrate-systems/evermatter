@@ -7,7 +7,9 @@ any of them derives its own pages with the previous overlay, so the rows of ever
 overlay touches may be behind. That commit records its revision in ``store_meta`` and returns at
 once. This job then derives each stored page again, one bounded transaction at a time, and records
 the revision that the derived rows now reflect. Status reads both revisions: the gap between them
-is the ``rebuilding`` state.
+is the ``rebuilding`` state. A save of the semantic-language registry that changes only kind or label
+heading data records nothing and starts no pass: the rows derive with the shipped language registry,
+and reads apply the vault's kinds and labels (``changes_rows``).
 
 The revisions and the pass cursor are ``store_meta`` keys, so no collection-store schema carries
 them. A batch and its cursor commit together: a kill leaves the rows behind the store and never
@@ -19,14 +21,19 @@ from __future__ import annotations
 
 import functools
 import json
-from collections.abc import Callable, Iterable
+import logging
+import sqlite3
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from sqlite3 import Connection
 
-from .. import access, lexstore, registry_history, vault
+from .. import access, epistemic_graph, lexstore, registry_history, semantic_index, vault
+from ..governance import scope_sets
 from ..kbdir import managed_join
-from . import derive, mode
+from . import block_names, derive, mode, name_mention_pass, referrer_review
+
+_log = logging.getLogger(__name__)
 
 #: The ``store_meta`` keys: the revision of the last commit that changed an overlay source, the
 #: overlay revision that the derived rows reflect, and the running pass (its target revision and
@@ -34,32 +41,43 @@ from . import derive, mode
 OVERLAY_REVISION = "vault_store_overlay_revision"
 REGISTRY_REVISION = "vault_store_registry_revision"
 PASS = "vault_store_registry_pass"
+#: The scope-set pass's own cursor (``scope_pass``): its epoch, phase and watermark. Rollback clears it with the rest.
+SCOPE_PASS = "vault_store_scope_pass"
 #: The version of the owners' objects (tables and indexes outside the collection schema) whose rows
 #: the store holds, and this build's version. A store that an older build set up lacks an object
 #: that this build derives; its pass creates the objects and derives every page, and only then
-#: records this version. Version 1 adds the inbound-link tables.
+#: records this version. Version 1 adds inbound links; version 2 adds page admission;
+#: version 3 adds payload hashes for legacy Evidence pages; version 4 adds lineage prior paths;
+#: version 5 adds authored unit row keys and title contact, version 6 adds unit links,
+#: version 7 adds deferred unit anchors and aliases, version 8 indexes block names,
+#: version 9 retains referrers that lose a binding or use a moved unit alias, version 10 keeps block-name
+#: conflicts, version 11 adds the stored scope sets of page visibility, and version 12 adds the durable
+#: name-mention walks.
 OWNER_SCHEMA = "vault_store_owner_schema"
-# Inbound rows were complete at v1; later owners must not invalidate that readiness proof.
-LINK_ROWS_VERSION = 1
-#: The generation of the owners' derivation. Version 3 rederives payload hashes that older builds omitted
-#: from legacy Evidence pages, and was the generation at lexical schema ``LEXICAL_SCHEMA_AT_V3``.
-#: Version 4 derives the prior-path rows of every page's lineage.
-OWNER_DERIVATION_VERSION = 4
-LEXICAL_SCHEMA_AT_V3 = 17
-
-
-def owner_schema_for(lexical_schema: int) -> int:
-    """The owner generation of a build whose lexical catalogue is at ``lexical_schema``.
-
-    Every lexical schema bump moves it, so a store that an older build derived is behind, its pass
-    derives each page again and stamps the schema (``settle``). Without that, such a store would keep
-    the stamp that migration copied, and its lexical readers would answer None for good.
-    """
-    return OWNER_DERIVATION_VERSION + lexical_schema - LEXICAL_SCHEMA_AT_V3
-
-
-OWNER_SCHEMA_VERSION = owner_schema_for(lexstore.SCHEMA_VERSION)
-KEYS = (OVERLAY_REVISION, REGISTRY_REVISION, PASS, OWNER_SCHEMA)
+# These generations are the closed introduction versions of the owners' derived projections.
+INBOUND_LINKS_OWNER_VERSION = 1
+# Duplicate lookup needs only the payload hashes, which version 3 completed.
+PAYLOAD_HASHES_OWNER_VERSION = 3
+# Version 4 derives the prior-path rows of every page's lineage. Version 5 introduces the unit-row keys and
+# the title-contact projections, so a store at 4 lacks them and needs another pass. A lexical schema bump
+# needs no number here: it leaves the store's lexical catalogue behind this build's, and ``read`` and
+# ``owner_schema_behind`` count that as behind too.
+UNIT_ROW_KEYS_OWNER_VERSION = 5
+TITLE_CONTACT_OWNER_VERSION = UNIT_ROW_KEYS_OWNER_VERSION
+UNIT_LINKS_OWNER_VERSION = 6
+UNIT_ANCHORS_OWNER_VERSION = 7
+BLOCK_NAMES_OWNER_VERSION = 8
+REFERRER_REVIEW_OWNER_VERSION = 9
+BLOCK_CONFLICTS_OWNER_VERSION = 10
+SCOPE_SETS_OWNER_VERSION = 11
+NAME_MENTIONS_OWNER_VERSION = 12
+OWNER_SCHEMA_VERSION = NAME_MENTIONS_OWNER_VERSION
+# A parser input change needs new rows, but no owner DDL or collection-schema barrier.
+PARSER_VERSION = "vault_store_parser_version"
+KEYS = (
+    OVERLAY_REVISION, REGISTRY_REVISION, PASS, SCOPE_PASS, OWNER_SCHEMA, PARSER_VERSION,
+    name_mention_pass.ENTITY_NAMES,
+)
 
 #: The states that status reports: the closed set of this module's own states. ``unknown`` is
 #: ``mode.UNKNOWN``.
@@ -91,6 +109,9 @@ class Registry:
     #: Whether the store's owner objects are older than this build's (``OWNER_SCHEMA``): the state
     #: is then ``unknown`` until a pass creates and fills them.
     owner_schema_behind: bool = False
+    parser_version: int | None = None
+    parser_behind: bool = False
+    owner_schema_version: int | None = None
 
 
 def is_overlay_source(
@@ -122,13 +143,13 @@ def is_overlay_source(
     return bound is None or rel in bound
 
 
-def configured_overlays(root: Path) -> frozenset[str] | None:
-    """The overlay file of every registry in every instance binding, as `instances.match_overlay`
-    selects them, or None when the bindings cannot be read."""
+def configured_overlays(root: Path, specs: Iterable[object] | None = None) -> frozenset[str] | None:
+    """The overlay file of every registry (or of each of ``specs``) in every instance binding, as
+    `instances.match_overlay` selects them, or None when the bindings cannot be read."""
     from ..governance import connector_boundary
     from ..vocabulary import instances, registry_specs
 
-    specs = registry_specs().values()
+    specs = tuple(registry_specs().values() if specs is None else specs)
     try:
         document = instances.configuration(root)
     except instances.AssignmentRequired:
@@ -142,11 +163,53 @@ def configured_overlays(root: Path) -> frozenset[str] | None:
     return frozenset(instances.storage(spec, binding)[0] for spec in specs for binding in bindings)
 
 
-def record_overlay_change(tx: Connection, root: Path, paths: Iterable[str], revision: int) -> None:
-    """Record, inside the commit's transaction, that this revision changed an overlay source."""
+def changes_overlay(root: Path, paths: Iterable[str]) -> bool:
+    """Whether a change of ``paths`` changes an overlay source (`is_overlay_source`)."""
     overlays = functools.cache(lambda: configured_overlays(root))
-    if any(is_overlay_source(root, rel, overlays=overlays) for rel in paths):
-        _set(tx, OVERLAY_REVISION, str(revision))
+    return any(is_overlay_source(root, rel, overlays=overlays) for rel in paths)
+
+
+def changes_rows(tx: Connection, root: Path, paths: Iterable[str], puts: Mapping[str, bytes]) -> bool:
+    """Whether the overlay sources among ``paths`` can change a derived row, so that the pass must run.
+
+    The store derives every row with the shipped semantic-language registry; reads apply the vault's
+    kinds and labels when they interpret the stored headings (`semantic_index.current_parent_index_state`,
+    `semantic_contract.enrich_page_state`). So a put of a semantic-language overlay that changes only
+    kind or label heading data (`semantic_language_registry.overlay_heading_change`) leaves every row
+    as a full pass would derive it. Any other overlay source, a delete or move of a language overlay,
+    unreadable bindings, and a language change beside the headings keep the pass. Call it inside the
+    commit's transaction before the puts land: it reads each overlay's stored bytes as the old version.
+    """
+    from .. import semantic_language_registry
+
+    overlays = functools.cache(lambda: configured_overlays(root))
+    sources = [rel for rel in dict.fromkeys(paths) if is_overlay_source(root, rel, overlays=overlays)]
+    if not sources:
+        return False
+    languages = configured_overlays(root, (semantic_language_registry.CATEGORY_SPEC,))
+    if languages is None:
+        return True
+    for rel in sources:
+        if rel not in languages or rel not in puts:
+            return True
+        row = tx.execute("SELECT body FROM store_pages WHERE path = ?", (rel,)).fetchone()
+        try:
+            before = None if row is None else bytes(row[0]).decode("utf-8")
+            after = puts[rel].decode("utf-8")
+        except UnicodeDecodeError:
+            return True
+        if semantic_language_registry.overlay_heading_change(before, after) is None:
+            return True
+    return False
+
+
+def record_overlay_change(tx: Connection, revision: int) -> None:
+    """Record, inside the commit's transaction, that this revision changed an overlay source.
+
+    The overlay holds the Entity types, so the Entity names may change with it.
+    """
+    _set(tx, OVERLAY_REVISION, str(revision))
+    name_mention_pass.bump_entity_generation(tx)
 
 
 def record_derived_from_files(tx: Connection, revision: int) -> None:
@@ -155,6 +218,9 @@ def record_derived_from_files(tx: Connection, revision: int) -> None:
     _set(tx, OVERLAY_REVISION, str(revision))
     _set(tx, REGISTRY_REVISION, str(revision))
     _set(tx, OWNER_SCHEMA, str(OWNER_SCHEMA_VERSION))
+    _set(tx, PARSER_VERSION, str(semantic_index.PARSER_VERSION))
+    epistemic_graph.stamp_unit_links_generation(tx)
+    name_mention_pass.bump_entity_generation(tx)
     tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))
 
 
@@ -163,31 +229,38 @@ def clear(tx: Connection) -> None:
     tx.executemany("DELETE FROM store_meta WHERE key = ?", [(key,) for key in KEYS])
 
 
-def read(conn: Connection) -> Registry:
+def read(conn: Connection, *, include_link_proof: bool = False) -> Registry:
     """The registry state that the store's own records show.
 
     ``unknown`` is a store that records no reflected revision, and one whose record of the last
     overlay change is not a number: neither says which overlay the rows reflect, and a guess of
     ``current`` would serve the rows of an overlay that may have changed. A store whose owner
-    objects are older than this build's is ``unknown`` too: some of its rows do not exist yet.
+    objects or parser inputs differ from this build's is ``unknown`` too: some rows do not exist yet.
     """
     meta = dict(
         conn.execute(
-            "SELECT key, value FROM store_meta WHERE key IN (?, ?, ?)",
-            (OVERLAY_REVISION, REGISTRY_REVISION, OWNER_SCHEMA),
+            "SELECT key, value FROM store_meta WHERE key IN (?, ?, ?, ?)",
+            (OVERLAY_REVISION, REGISTRY_REVISION, OWNER_SCHEMA, PARSER_VERSION),
         )
     )
     reflected = _revision(meta.get(REGISTRY_REVISION))
     # No overlay change on record is a revision of 0: every reflected revision is at or past it.
     changed = 0 if OVERLAY_REVISION not in meta else _revision(meta[OVERLAY_REVISION])
-    behind = _owners_behind(meta.get(OWNER_SCHEMA))
-    if reflected is None or changed is None or behind:
+    owner = _revision(meta.get(OWNER_SCHEMA))
+    behind = _owners_behind(meta.get(OWNER_SCHEMA)) or not lexstore.catalogue_schema_current(conn)
+    # Only the rebuild worker and the claim-link reader need the graph proof. Ordinary search
+    # can use its cached result without consulting the graph, even while link rows rebuild.
+    if include_link_proof and not behind:
+        behind = not epistemic_graph.unit_links_generation_current(conn)
+    parser = _revision(meta.get(PARSER_VERSION))
+    parser_behind = parser != semantic_index.PARSER_VERSION
+    if reflected is None or changed is None or behind or parser_behind:
         # One pass over every page to the head settles it, and until then it is unknown.
         head = conn.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()
-        return Registry(mode.UNKNOWN, reflected, None if head is None else head[0], behind)
-    if reflected >= changed:
-        return Registry(CURRENT, reflected, changed)
-    return Registry(REBUILDING, reflected, changed)
+        state, target = mode.UNKNOWN, None if head is None else head[0]
+    else:
+        state, target = (CURRENT if reflected >= changed else REBUILDING), changed
+    return Registry(state, reflected, target, behind, parser, parser_behind, owner)
 
 
 def recorded_revisions(conn: Connection) -> dict[str, str | None]:
@@ -206,9 +279,20 @@ def recorded_revisions(conn: Connection) -> dict[str, str | None]:
 def owner_schema_behind(conn: Connection, *, required_version: int | None = None) -> bool:
     """Whether the store's owner objects are older than this build's, so some of the rows that this
     build reads may not exist yet. The pass creates the objects in its first batch and fills them
-    batch by batch, so only the version that its last batch records says the rows are whole."""
+    batch by batch, so only the version that its last batch records says the rows are whole.
+
+    A store whose lexical catalogue is not this build's is behind too, whatever version it records: the
+    stamp and the page shape must both be current (``lexstore.catalogue_schema_current``, the readers'
+    own test), or the lexical readers answer nothing. A caller that names ``required_version`` asks about the
+    rows of that version only, which a lexical schema does not change.
+    """
     row = conn.execute("SELECT value FROM store_meta WHERE key = ?", (OWNER_SCHEMA,)).fetchone()
-    return _owners_behind(None if row is None else row[0], required_version=required_version)
+    if _owners_behind(None if row is None else row[0], required_version=required_version):
+        return True
+    if required_version is not None and required_version >= UNIT_LINKS_OWNER_VERSION:
+        if not epistemic_graph.unit_links_generation_current(conn):
+            return True
+    return required_version is None and not lexstore.catalogue_schema_current(conn)
 
 
 def _owners_behind(value: str | None, *, required_version: int | None = None) -> bool:
@@ -220,8 +304,8 @@ def _owners_behind(value: str | None, *, required_version: int | None = None) ->
 def pending(conn: Connection, root: Path) -> str:
     """Whether a batch is owed: ``idle``, ``waiting`` for the projector, or ``ready`` to run.
 
-    It reads only, so the store thread asks it on a plain read and takes the vault's mutation
-    boundary for a batch that can run, never for a tick with nothing to do.
+    It reads only, so the store thread asks it on a plain read and opens its writer for a batch
+    that can run, never for a tick with nothing to do. No batch takes the vault's mutation boundary.
     """
     return _due(conn, root)[0]
 
@@ -264,7 +348,10 @@ def settle(root: Path, writer) -> str:
         paths = [
             row[0]
             for row in tx.execute(
-                "SELECT path FROM store_pages WHERE path > ? ORDER BY path LIMIT ?",
+                # Published unowned rows need the same generation; the importer still discovers unseen files.
+                "SELECT path FROM store_pages WHERE path > ?1 "
+                "UNION SELECT path FROM pages WHERE path > ?1 "
+                "UNION SELECT path FROM identities WHERE path > ?1 ORDER BY path LIMIT ?2",
                 (found, BATCH_PAGES),
             )
         ]
@@ -285,9 +372,11 @@ def settle(root: Path, writer) -> str:
                 # The pass has derived every page under this generation, so the lexical stamp may say so.
                 lexstore.stamp_catalogue_schema(tx)
                 _set(tx, OWNER_SCHEMA, str(OWNER_SCHEMA_VERSION))
+                epistemic_graph.stamp_unit_links_generation(tx)
+            _set(tx, PARSER_VERSION, str(semantic_index.PARSER_VERSION))
             tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))
             return DONE
-        _set(tx, PASS, json.dumps({"target": target, "after": paths[-1], "owner_schema": OWNER_SCHEMA_VERSION}))
+        _set(tx, PASS, json.dumps({"target": target, "after": paths[-1], **_generation()}))
         return ADVANCED
 
 
@@ -302,19 +391,52 @@ def _create_owner_objects(tx: Connection, root: Path) -> None:
     from .migrate import create_owner_schema
 
     created = dict(item for group in create_owner_schema(tx) for item in group.items())
-    tx.executemany(
-        "INSERT OR IGNORE INTO store_mode_objects(name, type) VALUES (?, ?)", list(created.items())
-    )
-    if "page_admission" in created or "prior_paths" in created:
-        # Earlier batches wrote no page facts or prior paths, so an older cursor cannot skip those pages.
+    _record_objects(tx, created)
+    # These are schema tables an earlier pass may not have created.
+    if created.keys() & {
+        "page_admission", "prior_paths", "graph_unit_links",
+        block_names.TABLE, block_names.CONFLICTS, referrer_review.TABLE, *scope_sets.TABLES,
+    }:
+        # Earlier batches wrote no rows for a new table, so the cursor cannot skip those pages.
         tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))
     if "inbound_links" in created:
         held = frozenset(row[0] for row in tx.execute("SELECT path FROM store_pages"))
         vault.derive_inbound_rows(root, tx, include=lambda rel: rel not in held)
 
 
+def _record_objects(tx: Connection, objects: dict[str, str]) -> None:
+    """Record store objects (name -> type) with the ones that migration created, so a rollback drops them too."""
+    tx.executemany("INSERT OR IGNORE INTO store_mode_objects(name, type) VALUES (?, ?)", list(objects.items()))
+
+
+def adopt_change_journal(tx: Connection) -> None:
+    """Give a store that was migrated before the lexical change journal existed its journal, in ``tx``.
+
+    An empty journal is correct the moment it exists, because a reader patches only from a position that
+    the journal holds. So no page is derived again and no owner pass runs. Every journal object is recorded,
+    including any that a partial journal already had, so a rollback drops them all. Each derivation calls it,
+    and the first one after an upgrade creates the journal; until then every recall after a write reads every
+    row. A failure leaves the store as it was and lets the derivation go on, because a missing journal only
+    makes those reads slower, while a failed derivation would leave every later write underived.
+    """
+    if lexstore.change_journal_complete(tx):
+        return
+    from .migrate import schema_objects
+
+    tx.execute("SAVEPOINT adopt_change_journal")
+    try:
+        lexstore.create_change_journal(tx)
+        required, _held = lexstore.change_journal_objects(tx)
+        kinds = schema_objects(tx)
+        _record_objects(tx, {name: kinds[name] for name in sorted(required) if name in kinds})
+    except sqlite3.Error as error:
+        tx.execute("ROLLBACK TO adopt_change_journal")
+        _log.warning("store change journal not adopted (%s); recall reads every row after a write", error)
+    tx.execute("RELEASE adopt_change_journal")
+
+
 def _due(conn: Connection, root: Path) -> tuple[str, Registry]:
-    registry = read(conn)
+    registry = read(conn, include_link_proof=True)
     if registry.state == CURRENT or registry.target is None:
         # No mode row means not a store-mode vault: there is nothing to derive.
         return IDLE, registry
@@ -329,18 +451,30 @@ def _resume(tx: Connection, target: int, state: str) -> tuple[int, str]:
     began with: the head moves with every commit, a page committed meanwhile is derived by the
     overlay it was committed under, and an overlay commit sets its own revision, which this pass
     does not reflect. Restarting at each head would never finish on a vault that is written to.
+    A different or missing owner or parser generation restarts: earlier pages lack the required rows.
     """
     row = tx.execute("SELECT value FROM store_meta WHERE key = ?", (PASS,)).fetchone()
     if row is not None:
         try:
             recorded = json.loads(row[0])
             pinned = int(recorded["target"])
-            # Only this derivation version can attest pages before a saved cursor.
-            if recorded.get("owner_schema") == OWNER_SCHEMA_VERSION and (pinned == target or state == mode.UNKNOWN):
+            # Only this derivation generation can attest pages before a saved cursor.
+            if all(recorded.get(key) == value for key, value in _generation().items()) and (
+                pinned == target or state == mode.UNKNOWN
+            ):
                 return pinned, str(recorded["after"])
         except (ValueError, KeyError, TypeError):
             pass  # an unreadable cursor starts the pass over: it costs time, never correctness
     return target, ""
+
+
+def _generation() -> dict[str, int]:
+    """What a pass derives under: the owners' version, the lexical schema its rows and stamp follow, and the parser."""
+    return {
+        "owner_schema": OWNER_SCHEMA_VERSION,
+        "lexical_schema": lexstore.SCHEMA_VERSION,
+        "parser_version": semantic_index.PARSER_VERSION,
+    }
 
 
 def _revision(value: str | None) -> int | None:

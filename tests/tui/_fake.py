@@ -132,6 +132,9 @@ class FakeBackend:
             return VaultState(Path(root), True)
         return VaultState(Path(root), False, "folder holds no Knowledge Base yet")
 
+    def holds_vault(self, folder: Path) -> bool:
+        return str(folder) in self.existing_vaults
+
     def start_runtime(self) -> None:
         self.runtime_started = True
 
@@ -275,6 +278,14 @@ class FakeBackend:
         self._gate("apply_packs", pack_ids=list(pack_ids))
         self.selected_packs = list(pack_ids)
         return {"selected_pack_ids": list(pack_ids)}
+
+    def voice_sample(self, recording: str, label: str) -> dict:
+        self._gate("voice_sample", recording=recording, label=label)
+        return {"label": label, "spans": 2, "lines": [f"[0:00] [{label}]: Welcome back to the show."]}
+
+    def voice_enroll(self, recording: str, label: str, name: str) -> dict:
+        self._gate("voice_enroll", recording=recording, label=label, name=name)
+        return {"name": name, "samples": 1}
 
     def doctor_report(self) -> dict:
         self._gate("doctor_report")

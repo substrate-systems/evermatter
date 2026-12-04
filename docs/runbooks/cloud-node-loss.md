@@ -6,7 +6,7 @@
 
 This applies to cells on local storage (the `exomem-cloud-local` class, TopoLVM). A cell on a Hetzner Cloud Volume never needs it: its volume survives its node. To restore such a cell from one of its backups, use [cloud operator restore](cloud-operator-restore.md).
 
-Run the `kubectl` steps as break-glass ([cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity)) and the host steps as root on the agent.
+Run the `kubectl` steps as the node's admin kubeconfig, set up as the [import runbook's step 5](cloud-operator-import.md#5-stop-the-cell) does, and the host steps as root on the agent. Break-glass ([cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity)) serves only the `opening` exec steps into a cell.
 
 ## Relocate the cells of a lost agent
 
@@ -76,9 +76,7 @@ snapshot's client CA:
 cd infra/ansible && ansible k3s_agents --forks 20 -m ansible.builtin.systemd_service -a 'name=k3s-agent state=restarted'
 ```
 
-Then issue a new everyday operator certificate, as in
-[cloud-operator-access.md](cloud-operator-access.md#issue-the-everyday-operator-certificate),
-and rotate the client CA again.
+Then rotate the client CA again.
 
 5. Start K3s: `systemctl start k3s`. Expect the agents to rejoin within a few minutes.
 6. As soon as the API answers, pause cellctl. It restarts with the snapshot's state:
@@ -94,6 +92,8 @@ Then reconcile the volumes, below.
 ## After restoring etcd from an older snapshot
 
 etcd snapshots are taken every 30 minutes. A restore loses the cluster objects of every volume created or relocated since, while the volumes themselves, and the only copy of those writes, are still on the agents' disks. Nothing here may delete a TopoLVM `LogicalVolume` object: on a node whose TopoLVM plugin runs, that destroys the volume, even with its finalizer removed.
+
+First, as soon as the API answers, re-issue the routine reader, as in [cloud-operator-access.md](cloud-operator-access.md#issue-the-routine-reader), and replace the stored credential. The snapshot holds the reader's token Secret as it was then, so a token revoked after the snapshot works again until you do.
 
 1. Check that cellctl is paused, so it neither recreates claims nor records volumes while you work:
 
@@ -223,7 +223,7 @@ Never clear the backup record to get past this refusal: the cell would then serv
 
 ## Change the CPU architecture
 
-Newly built Exomem Cloud cell and cellctl release images support
+Newly built Evermatter Cloud cell and cellctl release images support
 `linux/amd64` and `linux/arm64` under one index digest. One cluster runs one
 architecture: the fleet server and every agent are all x86, or all Arm64 (a
 Hetzner CAX server). Agent types are x86 only, so Terraform refuses agents
@@ -234,7 +234,7 @@ differs from the server's.
 
 Every image that the cluster runs must list the target architecture. The gateway index inspected on 2026-10-15 lists `linux/amd64` only. Before changing architecture, select a gateway image that lists the target platform. Historical single-platform cell images also need replacement.
 
-1. On the node, under a break-glass identity, list every image that the
+1. On the node, as the admin kubeconfig, list every image that the
    cluster's workloads name. The list covers the platform chart, its
    dependencies and every cell:
 
@@ -290,7 +290,7 @@ For each cell:
    sidecars from disk:
 
    ```bash
-   kubectl -n "$NS" exec cell-0 -- python3 -I -c 'import json, subprocess; report = json.loads(subprocess.run(["exomem", "doctor", "--json"], capture_output=True, text=True).stdout); checks = {check["id"]: check for check in report["checks"]}; reembed = checks["embeddings.reembed"]; details = reembed.get("details") or {}; sidecar = (checks.get("embeddings.sidecar") or {}).get("details") or {}; print(json.dumps({"reembed": reembed["status"], "serving": details.get("serving"), "building": details.get("building"), "pages": details.get("paths_total"), "chunks": sidecar.get("vector_count")}, indent=1))'
+   opening -n "$NS" exec cell-0 -- python3 -I -c 'import json, subprocess; report = json.loads(subprocess.run(["exomem", "doctor", "--json"], capture_output=True, text=True).stdout); checks = {check["id"]: check for check in report["checks"]}; reembed = checks["embeddings.reembed"]; details = reembed.get("details") or {}; sidecar = (checks.get("embeddings.sidecar") or {}).get("details") or {}; print(json.dumps({"reembed": reembed["status"], "serving": details.get("serving"), "building": details.get("building"), "pages": details.get("paths_total"), "chunks": sidecar.get("vector_count")}, indent=1))'
    ```
 
    While the build runs, `reembed` is `warn` and `building.paths_done` counts
@@ -307,7 +307,7 @@ For each cell:
    the cell keeps running:
 
    ```bash
-   kubectl -n "$NS" exec cell-0 -- rm -rf -- "/data/.vectors-aside-${VECTOR_ASIDE_DATE:?date from the completed move}"
+   opening -n "$NS" exec cell-0 -- rm -rf -- "/data/.vectors-aside-${VECTOR_ASIDE_DATE:?date from the completed move}"
    ```
 
 On 2026-10-10 the move, doctor reader and delete were checked against the amd64 cloud image under Docker, on 300-page and 60-page

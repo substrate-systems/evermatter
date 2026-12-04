@@ -507,7 +507,7 @@ def test_a_refused_move_commit_keeps_unknown_stage_aliases_until_the_hold_is_dur
     moving = [False]
 
     def refuse_commit(action, name, column, *_):
-        if action == sqlite3.SQLITE_UPDATE and name == "items" and column == "view_path":
+        if action == sqlite3.SQLITE_UPDATE and name == "item_rows" and column == "view_path":
             moving[0] = True
         return sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_TRANSACTION and name == "COMMIT" and moving[0] else sqlite3.SQLITE_OK
 
@@ -940,8 +940,12 @@ def test_a_watcher_save_burst_with_restored_stat_applies_before_the_full_pass(se
     assert server._edit_back._next_full > time.monotonic() + 40
 
 
-def test_pending_view_publication_yields_to_a_waiting_query(served, monkeypatch):
-    """A pending view window must release a reader before it starts another slow path."""
+@pytest.mark.parametrize("include_agent_history", [False, True])
+def test_pending_view_publication_serves_the_query_before_the_next_view(served, monkeypatch, include_agent_history):
+    """A query during a pending item publication answers: beside the store thread, or on the queue,
+    where the next item publication yields to it."""
+    from concurrent.futures import ThreadPoolExecutor
+
     from exomem.collection_store import runtime
     from exomem.collection_store.writer import CollectionWriter
 
@@ -951,8 +955,7 @@ def test_pending_view_publication_yields_to_a_waiting_query(served, monkeypatch)
     first_render = threading.Event()
     continue_first = threading.Event()
     continue_later = threading.Event()
-    query_done = threading.Event()
-    query_result, errors, first_path = [], [], []
+    first_path = []
     tick = runtime.StoreServer._views_tick
 
     def paused_tick(current):
@@ -976,36 +979,25 @@ def test_pending_view_publication_yields_to_a_waiting_query(served, monkeypatch)
                 assert continue_later.wait(10), "the later publication was not released"
         return render(writer, projection, manifest)
 
-    def query():
-        try:
-            query_result.append(owner(root, "record_memory", action="query", collection=CID))
-        except Exception as error:
-            errors.append((type(error).__name__, getattr(error, "code", None),
-                           getattr(error, "message", None), getattr(error, "details", None)))
-        finally:
-            query_done.set()
-
-    reader = threading.Thread(target=query)
     monkeypatch.setattr(CollectionWriter, "_render_view", slow_later_path)
-    try:
-        publish.set()
-        assert first_render.wait(10), "pending item publication did not start"
-        reader.start()
-        # The store thread is held in the first render, so the only queued request is the query's.
-        until(lambda: server._requests, seconds=10)
-        continue_first.set()
-        assert query_done.wait(10), "the foreground query did not complete"
-        if errors:
-            print(json.dumps({"view_publication_query_refusal": errors}, sort_keys=True), flush=True)
-        assert not errors, errors
-        assert sorted(row["title"] for row in query_result[0]["rows"]) == ["First", "Second"]
-        assert store_rows(root, "SELECT COUNT(*) FROM projection_state WHERE kind='item' AND state='pending'")[0][0] > 0
-    finally:
-        continue_first.set()
-        continue_later.set()
-        if reader.ident is not None:
-            reader.join(10)
-    assert not reader.is_alive()
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        try:
+            publish.set()
+            assert first_render.wait(10), "pending item publication did not start"
+            reader = worker.submit(owner, root, "record_memory", action="query", collection=CID,
+                                   include_agent_history=include_agent_history)
+            if include_agent_history:
+                # A query with agent history keeps the ordinary store route: it waits for the tick.
+                until(lambda: server._requests, seconds=5)
+                continue_first.set()
+            # Without it, an item collection is read beside the store thread while the publication
+            # still holds that thread, so it answers before the tick is released.
+            assert sorted(row["title"] for row in reader.result(timeout=5)["rows"]) == ["First", "Second"]
+            continue_first.set()
+            assert store_rows(root, "SELECT COUNT(*) FROM projection_state WHERE kind='item' AND state='pending'")[0][0] > 0
+        finally:
+            continue_first.set()
+            continue_later.set()
     until(lambda: store_rows(root, "SELECT COUNT(*) FROM projection_state WHERE state='pending'") == [(0,)])
     assert store_rows(root, "SELECT txn_id FROM txns ORDER BY txn_id") == before
 
@@ -1098,7 +1090,12 @@ def test_back_to_back_reads_never_wait_behind_due_maintenance(served, monkeypatc
         assert entered.wait(10), "the first quiet tick did not start"
         # A thread pause is not a quiet gap in this continuous-demand scenario.
         clock = [time.monotonic()]
-        scheduler_time = SimpleNamespace(monotonic=lambda: clock[0], sleep=time.sleep)
+        scheduler_time = SimpleNamespace(
+            monotonic=lambda: clock[0],
+            sleep=time.sleep,
+            perf_counter=time.perf_counter,
+            thread_time=time.thread_time,
+        )
         with monkeypatch.context() as scheduling:
             scheduling.setattr(runtime, "time", scheduler_time)
             scheduling.setattr(foreground_priority, "time", scheduler_time)
@@ -1504,7 +1501,8 @@ def test_edit_back_waits_for_its_release_on_a_migrated_collection(served, monkey
     assert counted(root, "Waiting") == 1
     assert store_rows(root, "SELECT COUNT(*) FROM held_candidates") == [(0,)]
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {VIEWS})
-    until(lambda: counted(root, "Waiting") == 5)
+    until(lambda: store_rows(root, "SELECT COUNT(*) FROM txns WHERE operation='view_edit'") == [(1,)])
+    assert counted(root, "Waiting") == 5
 
 
 def test_an_edited_summary_page_is_held_by_the_served_publication_pass(store):
@@ -2084,7 +2082,7 @@ def test_a_held_whole_log_view_is_withheld_from_a_caller_who_cannot_read_every_r
     from test_collection_store_writer import OTHER, log_manifest_text
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem.collection_store import authority
+    from exomem.collection_store import authority, governance
     from exomem.collection_store.preview import preview_store
     from exomem.governance.principal import owner_principal, request_scope
 
@@ -2125,6 +2123,13 @@ def test_a_held_whole_log_view_is_withheld_from_a_caller_who_cannot_read_every_r
 
     assert attention(owner_principal()) == ([held], None)
     assert attention(_external()) == ([], None)
+    # The held bytes still show the withheld row once it is retracted, so the hold's own decision stays at that row's.
+    container, version = store.current_guards(CID, OTHER)
+    store.retract_record(CID, item_key=OTHER, expected_container_hash=container, expected_item_version=version,
+                         why="entered in error")
+    with request_scope(_external()), store.read_snapshot():
+        [hold] = governance.subjects(store.connection, CID, "test", identity=f"exomem://collection-held/{CID}/{held}")
+        assert store._operation.decision(hold).level == 0
 
 
 X3 = "Knowledge Base/Records/Health/X3/_collection.md"
@@ -2227,6 +2232,68 @@ def test_a_view_the_store_rendered_since_its_stat_was_recorded_is_not_an_owner_e
         assert manifest_path() not in edit_back.changed_views(reader, store.root)[0]
         path.write_bytes(path.read_bytes().replace(b"title: Work", b"title: Revised work"))
         assert manifest_path() in edit_back.changed_views(reader, store.root)[0]
+
+
+def adopted(store):
+    """Start a new store instance as an adoption or a takeover does; returns the instance it replaced.
+
+    Only the store's identity and lineage matter to a view, so the rest of the fork record is left out.
+    """
+    old, lineage = (store.connection.execute("SELECT value FROM store_meta WHERE key=?", (key,)).fetchone()[0]
+                    for key in ("instance_id", "lineage"))
+    new = "00000000-0000-4000-8000-00000000ad09"
+    lineage = [*json.loads(lineage), {"instance_id": new, "adopted_from": old,
+                                      "adopted_at_commit_seq": 1, "head_hash": "0" * 64}]
+    store.connection.execute("UPDATE store_meta SET value=? WHERE key='instance_id'", (new,))
+    store.connection.execute("UPDATE store_meta SET value=? WHERE key='lineage'", (json.dumps(lineage),))
+    store.connection.commit()
+    return old
+
+
+def owner_reads(store, view):
+    """Whether the owner's governed read of ``view`` returns it, rather than withholding it as not found."""
+    from exomem import commands
+    from exomem.collection_store.preview import preview_store
+    from exomem.governance.principal import owner_principal, request_scope
+
+    with preview_store(store.root, store.handle), request_scope(owner_principal()):
+        try:
+            return commands.op_get(store.root, path=view)["path"] == view
+        except ValueError as error:
+            assert "NOT_FOUND" in str(error)
+            return False
+
+
+def test_an_adoption_leaves_a_view_readable_but_not_an_edit_of_it_or_a_foreign_instances_render(store):
+    """Defect: an adoption starts a new store instance and rewrites no view, and the release proof
+    wanted the render under the new instance, so the owner could read no unchanged view. Only the
+    instance may differ: an edit of those bytes, or the exact render under an instance outside the
+    store's lineage, stays withheld."""
+    _, path = appended(store)
+    view = path.relative_to(store.root).as_posix()
+    published = path.read_bytes()
+    old = adopted(store)
+    assert old.encode() in published
+
+    assert owner_reads(store, view)
+    path.write_bytes(published.replace(b"title: One", b"title: Forged"))
+    assert not owner_reads(store, view)
+    path.write_bytes(published.replace(old.encode(), b"00000000-0000-4000-8000-0000000f0e19"))
+    assert not owner_reads(store, view)
+
+
+def test_a_view_installed_before_an_adoption_and_confirmed_after_it_is_readable(store):
+    """Defect: a view installed under one instance and confirmed after an adoption started the next
+    stays withheld, because the confirmation keeps the installed bytes and their earlier stamp."""
+    _, path = appended(store)
+    view = path.relative_to(store.root).as_posix()
+    state = "SELECT state FROM projection_state WHERE path=?"
+    assert store.connection.execute(state, (view,)).fetchone() == ("pending",)
+    old = adopted(store)
+    store.reconcile_views()
+
+    assert store.connection.execute(state, (view,)).fetchone() == ("current",)
+    assert old.encode() in path.read_bytes() and owner_reads(store, view)
 
 
 def test_an_owner_restoring_a_held_views_published_bytes_is_found_by_the_sweep(store):

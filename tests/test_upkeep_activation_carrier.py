@@ -322,6 +322,26 @@ def test_item_counts_in_used_chars_and_is_omitted_whole_when_it_does_not_fit(
     assert tight["budget"]["used_chars"] == 480
 
 
+def test_an_overlapping_reply_without_room_does_not_use_the_opening_notice(
+    tmp_path: Path, clock: _Clock, serving: None,
+) -> None:
+    vault = _ready(tmp_path)
+    roomy = _packet(limit=4000, used=100)
+    tight = _packet(limit=500, used=480)
+    releases = []
+    upkeep.for_packet(vault, roomy, session="same-conversation", after_release=releases)
+    upkeep.for_packet(vault, tight, session="same-conversation", after_release=releases)
+    release_roomy, release_tight = releases
+    assert _items(roomy)
+    assert not _items(tight)
+
+    release_tight(tight)
+    release_roomy(roomy)
+
+    assert len(_items(roomy)) == 1
+    assert _items(_carry(vault, session="same-conversation")) == []
+
+
 def _withhold(vault: Path, rel: str) -> None:
     target = vault / "Knowledge Base" / "_Governance" / "scopes" / "patterns.yaml"
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -561,7 +581,7 @@ def test_any_carrier_error_attaches_nothing(
     monkeypatch.setattr(dreamer_store, "read_view", boom)
     packet = commands.op_activate_context(vault, turn="how is the orbit pump doing")
     assert "upkeep" not in packet
-    assert packet["recent_context"] is not None
+    assert "map" in packet
 
 
 def test_policy_constants_are_the_decided_caps() -> None:

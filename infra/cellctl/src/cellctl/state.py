@@ -9,7 +9,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from .catalogue_build import BuildJob
@@ -69,6 +69,21 @@ class MediaCensus:
     captured_at: datetime
 
 
+@dataclass(frozen=True)
+class MediaStorage:
+    """add-cloud-media-store D10: a backup Job's copy of the cell's storage record (task 4.9).
+
+    A figure is None when the cell could not read it: unknown, never 0. `captured_at` is the cell's reading time, as
+    the cell wrote it into its record. `media_observed_at` is the time of the owner census behind the media figure,
+    which offload recorded and which can be much older than the reading; None where that figure is. For a record the
+    Job could not read, both figures are None and `captured_at` is the hold start."""
+
+    vault_bytes: int | None
+    media_used_bytes: int | None
+    captured_at: datetime
+    media_observed_at: datetime | None
+
+
 IDENTITY_CONFLICT = "IDENTITY_CONFLICT"
 INIT_DEADLINE_EXCEEDED = "INIT_DEADLINE_EXCEEDED"
 BACKUP_FAILED = "BACKUP_FAILED"
@@ -86,6 +101,12 @@ UPGRADE_BACKWARD_CROSSING = "UPGRADE_BACKWARD_CROSSING"
 FORWARD_ONLY_HELD = "forward-only-held"
 # D4/D6: the rollout waits on an owner cell whose last apply was refused.
 CANARY_PARKED = "CANARY_PARKED"
+# The rollout waits on an owner cell that has an export in `packing`; the wait ends with the export.
+CANARY_EXPORTING = "CANARY_EXPORTING"
+# The platform has yet to qualify the canary's exact desired image.
+CANARY_IMAGE_UNQUALIFIED = "CANARY_IMAGE_UNQUALIFIED"
+CANARY_QUALIFICATION_UNAVAILABLE = "CANARY_QUALIFICATION_UNAVAILABLE"
+CANARY_WAITS = (CANARY_PARKED, CANARY_EXPORTING, CANARY_IMAGE_UNQUALIFIED, CANARY_QUALIFICATION_UNAVAILABLE)
 # move-cloud-cells-to-local-storage D4: a cell on a node confirmed stopped has
 # no backup to relocate from, so it stays where it is for the operator.
 RELOCATION_NO_BACKUP = "RELOCATION_NO_BACKUP"
@@ -142,6 +163,9 @@ class CellRow:
     last_live_key_destroyed_at: datetime | None = None
     key_retention_sources: str | None = None
     keys_expire_at: datetime | None = None
+    backup_hidden_at: datetime | None = None
+    backup_absent_at: datetime | None = None
+    node_snapshots_cleared_at: datetime | None = None
     custody_observation: str | None = None
     relocation_target_storage_class: str | None = None
     relocation_old_volume_id: str | None = None
@@ -194,6 +218,15 @@ class CellRow:
 
         return self.b2_key_id is not None and self.b2_key_wrapped is not None
 
+    @property
+    def backs_up_to_founder_bucket(self) -> bool:
+        """An old cell, whose backups sit in the founder-account bucket, before and after its deletion. A live
+        old cell holds its stored key (`has_stored_object_store_key`). Its deletion drops the wrapped key and
+        keeps only the key ID as the mark (`decide`), so that test turns false while the backups stay. The
+        key-expiry forecast and the listing evidence it records route on this one test (D2)."""
+
+        return self.b2_key_id is not None
+
     def is_dirty(self, *, refusal_parked: bool = False) -> bool:
         # D4: a refused row (MANIFEST_IMMUTABLE) is dirty unless cellctl holds
         # it parked in memory, so a restarted cellctl retries it once.
@@ -229,6 +262,46 @@ class PodPlacement:
 
 
 @dataclass(frozen=True)
+class ResticVerificationJob:
+    name: str
+    uid: str | None
+    statefulset_uid: str | None
+    invocation: str | None
+    active: bool
+    deleting: bool
+    outcome: Literal["success", "failed", "unknown"] | None = None
+    pod_uid: str | None = None
+    finished_at: datetime | None = None
+
+
+# make-cloud-cells-operator-resistant task 1.7: what a cell's node says about swap and core dumps.
+# The k3s role converges these two Node labels from the node's own checks and removes a label whose
+# check it cannot read; the role defaults k3s_custody_* repeat the keys and values, and
+# test_node_custody.py checks they agree. The prefix is one the kubelet cannot set on its own Node,
+# so the kubelet's credential alone cannot write them. The evidence is still the node's own: root on
+# the node runs the role's checks, so these labels report a node's configuration and do not prove
+# it against that node's root. The values are the custody observation's
+# statuses too: "unknown" is the only status no label carries.
+NODE_CUSTODY_UNKNOWN = "unknown"
+NODE_SWAP_LABEL = "node-restriction.kubernetes.io/exomem-node-swap"
+NODE_SWAP_INACTIVE = "inactive"
+NODE_SWAP_ACTIVE = "active"
+NODE_CORE_LABEL = "node-restriction.kubernetes.io/exomem-core-policy"
+NODE_CORE_CONTROLLED = "controlled"
+NODE_CORE_ABSENT = "absent"
+
+
+@dataclass(frozen=True)
+class NodeCustody:
+    """The swap and core dump state of the node that runs a cell's pod, as that node's role last
+    converged it. Both are "unknown" when the pod is unscheduled, its node is gone, or the node
+    carries no recognised label: no label never reads as a safe node."""
+
+    swap: str = NODE_CUSTODY_UNKNOWN
+    core_policy: str = NODE_CUSTODY_UNKNOWN
+
+
+@dataclass(frozen=True)
 class ClusterObservation:
     """What cellctl can see for one cell's namespace this pass.
 
@@ -238,6 +311,7 @@ class ClusterObservation:
 
     namespace_exists: bool = False
     namespace_cell_label: str | None = None
+    namespace_import_registration: bool = False
     # D12: whether the namespace carries the label the media edge's network wall admits.
     namespace_media_edge_access: bool = False
     # D4: the operator's `exomem.io/volume-lost` mark on the namespace, naming
@@ -276,6 +350,7 @@ class ClusterObservation:
     pv_node_lost: bool = False
 
     statefulset_exists: bool = False
+    statefulset_uid: str | None = None
     statefulset_image: str | None = None
     statefulset_replicas: int | None = None
     statefulset_hold_kind: str | None = None
@@ -293,6 +368,7 @@ class ClusterObservation:
     # D3: an hourly backup's recorded outcome (its snapshot id, or "failed").
     # While set, the hold only removes its clone and snapshot.
     statefulset_backup_outcome: str | None = None
+    statefulset_restic_verification: str | None = None
     statefulset_backup_family_request: str | None = None
     backup_family_secret_referenced: bool | None = False
     # D4: a restore hold that relocates the cell off the volume with this id.
@@ -318,6 +394,8 @@ class ClusterObservation:
     pod_terminating: bool = False
     pod_uses_volume: bool = False
     pod_node: str | None = None
+    # Task 1.7: that node's swap and core dump state; both "unknown" with no node or no evidence.
+    pod_node_custody: NodeCustody = field(default_factory=NodeCustody)
     pod_created_at: datetime | None = None
     # D4: whether the current pod's cell-init init container has terminated
     # with exit code 0. The init deadline applies only while it has not.
@@ -344,6 +422,7 @@ class ClusterObservation:
     backup_job_started_at: datetime | None = None
     backup_job_succeeded: bool = False
     backup_job_failed: bool = False
+    # The restore point from a successful backup or from a backup that completed before its prune failed.
     backup_job_snapshot_id: str | None = None
     # D10: the backed-up filesystem's used and total bytes, as the finished
     # backup Job reported them. None when it reported none.
@@ -352,8 +431,11 @@ class ClusterObservation:
     # add-cloud-media-store D12: the evicted originals the finished backup Job
     # counted, and when it captured the volume. None when it reported none.
     backup_job_media_census: MediaCensus | None = None
+    # add-cloud-media-store D10: the cell's storage record as the finished backup Job copied it, the termination
+    # message's third line. None when the Job reported none that cellctl can read.
+    backup_job_media_storage: MediaStorage | None = None
     # collect-released-media D5: the result line of the finished backup Job's collector, the termination message's
-    # third line. None when the Job ran no collection or reported a line that cellctl cannot read.
+    # fourth line. None when the Job ran no collection or reported a line that cellctl cannot read.
     backup_job_media_collection: MediaCollection | None = None
     # D5: a failed backup Job's own value-free code (backup_source.py), or
     # None when it left none.

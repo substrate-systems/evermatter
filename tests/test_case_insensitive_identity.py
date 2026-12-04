@@ -16,6 +16,7 @@ from exomem import memory_schema, relation_registry, semantic_contract, vault
 
 _ID_A = "00000000-0000-0000-0000-000000000001"
 _ID_B = "00000000-0000-0000-0000-000000000002"
+_ID_C = "00000000-0000-0000-0000-000000000003"
 
 
 def _source(*, exomem_id: str | None = None) -> str:
@@ -234,6 +235,30 @@ def test_with_page_exact_duplicate_path_replaced_regardless_of_folding(
     assert folded.paths_by_identity == {_ID_B: (page.path,)}
 
 
+def test_with_pages_gives_the_census_that_replacing_the_pages_one_by_one_gives(tmp_path: Path) -> None:
+    """A folder of recovered pages replaces its census entries in one build, as each page replacing its own would."""
+    census = semantic_contract.StableIdentityCensus(
+        (
+            semantic_contract.StableIdentityEntry("Knowledge Base/Notes/Insights/a.md", _ID_A),
+            semantic_contract.StableIdentityEntry("Knowledge Base/Notes/Insights/b.md", _ID_B),
+        )
+    )
+    pages = [
+        _state(tmp_path, "Knowledge Base/Notes/Insights/A.md", _source(exomem_id=_ID_C)),
+        _state(tmp_path, "Knowledge Base/Notes/Insights/b.md", _source(exomem_id=_ID_A)),
+        _state(tmp_path, "Knowledge Base/Notes/Insights/c.md", _source(exomem_id=_ID_C)),
+    ]
+
+    for folds in (False, True):
+        one_by_one = census
+        for page in pages:
+            one_by_one = one_by_one.with_page(page, casefold_paths=folds)
+
+        batch = census.with_pages({page.path: page for page in pages}, casefold_paths=folds)
+
+        assert batch == one_by_one
+
+
 # ---------------- vault_casefolds probe: cache + override ----------------
 
 
@@ -434,7 +459,8 @@ def test_canonical_vault_rel_returns_input_unchanged_when_resolution_relocates_i
     assert rel == "Knowledge Base/Notes/link.md"
 
 
-def test_canonical_vault_rel_returns_input_unchanged_for_a_symlink(tmp_path: Path) -> None:
+@pytest.mark.parametrize("use_resolved_root", [False, True], ids=["default", "batch"])
+def test_canonical_vault_rel_returns_input_unchanged_for_a_symlink(tmp_path: Path, use_resolved_root: bool) -> None:
     """The regression: a symlink must not be laundered into its target.
 
     A download route must answer 400/INVALID_PATH for
@@ -445,7 +471,8 @@ def test_canonical_vault_rel_returns_input_unchanged_for_a_symlink(tmp_path: Pat
         pytest.skip("this runner cannot create symlinks (Windows privilege)")
     _seed_symlinked_note(tmp_path, link="link.md", target="shared.md")
 
-    rel = vault.canonical_vault_rel(tmp_path, "Knowledge Base/Notes/link.md")
+    resolved_root = tmp_path.resolve() if use_resolved_root else None
+    rel = vault.canonical_vault_rel(tmp_path, "Knowledge Base/Notes/link.md", resolved_root=resolved_root)
 
     assert rel == "Knowledge Base/Notes/link.md"
 

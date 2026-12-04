@@ -38,8 +38,8 @@ SECTIONS: dict[str, tuple[tuple[str, ...], str]] = {
         "the live registries by use and what is new; vocabulary_workflow; entity, relation and source rules",
     ),
     "records_planning": (
-        ("records", "planning", "workflow_contracts"),
-        "an observed outcome, a plan item, or a workflow-contract question",
+        ("grounding", "records", "planning", "workflow_contracts"),
+        "an observed outcome, a plan item, a workflow-contract question, or what to check before recommending",
     ),
     "routing": (
         (
@@ -53,9 +53,11 @@ SECTIONS: dict[str, tuple[tuple[str, ...], str]] = {
         ),
         "choosing among tools beyond the core routing table; find knobs and score reading",
     ),
+    # `owner_page` is vault-derived and its states differ in size, so the full-size core (which holds a
+    # populated vault under a hard ceiling) leaves it here; a session client carries it whole and a recall carries its compact form.
     "adoption": (
-        ("knowledge_packs", "memory_model", "workflow_skills"),
-        "first run, adopting a vault, choosing a knowledge pack",
+        ("knowledge_packs", "memory_model", "workflow_skills", "owner_page"),
+        "first run, adopting a vault, choosing a knowledge pack; whose page is the owner's",
     ),
     "envelope": (
         ("engagement",),
@@ -109,7 +111,8 @@ _PASSTHROUGH = ("due_state", "latency")
 #: Sections answered from live state rather than projected from the reference
 #: payload, so the index (a map of reference bytes) does not list them.
 ACTIVITY_SECTION = "activity"
-LIVE_SECTIONS = (ACTIVITY_SECTION,)
+WHATS_NEW_SECTION = "whats_new"
+LIVE_SECTIONS = (ACTIVITY_SECTION, WHATS_NEW_SECTION)
 
 
 def accepted_sections() -> tuple[str, ...]:
@@ -372,6 +375,7 @@ _SESSION_LIVE_KEYS = (
     "source_taxonomy",
     "vocabulary_workflow",
     "vocabulary",
+    "owner_page",
 )
 
 

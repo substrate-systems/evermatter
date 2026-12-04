@@ -52,10 +52,11 @@ def _marker_path(vault_root: Path) -> Path:
 
 def _clear_policy_caches(vault_root: Path) -> None:
     policy_module._CACHE.pop(str(policy_module.governance_root(vault_root)), None)
-    from . import membership, page_admission
+    from . import admission_memo, membership, page_admission
 
     membership.clear_memo()
     page_admission.forget_scopes(vault_root)
+    admission_memo.forget(vault_root)
     try:
         from . import egress
 
@@ -1220,6 +1221,7 @@ def _reconcile_orphan_reservations(vault_root: Path) -> tuple[int, bool]:
             legacy_rows.append(row)
             continue
         binding = payload.get("authority_binding") if isinstance(payload, dict) else None
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         if isinstance(binding, dict) and binding.get("schema") in {
             "exomem.governance-policy-proposal/v3",
             "exomem.governance-policy-proposal/v4",

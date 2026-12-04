@@ -20,7 +20,7 @@ import test_vault_store_write_path as write_path
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_bypass_writers import govern
 from test_vault_store_migration import BETA, DIAGRAM, build_indexes, vault  # noqa: F401
-from test_vault_store_served import call, service  # noqa: F401
+from test_vault_store_served import call, derived, service  # noqa: F401
 from test_vault_store_write_path import planned, store_rows
 
 from exomem import compiled_history, delete_directory, delete_file, move_file, recover_from_trash
@@ -85,13 +85,16 @@ def stream(root):
 def settled(root, writer):
     """The store twin once its projector has drained the queue and its importer has swept.
 
-    With no ``writer`` they reach the store through the running store thread's door.
+    With no ``writer`` they reach the store through the running store thread's door, and the thread
+    derives the rows of the served writes after their replies, so this waits for that too.
     """
     run = None if writer is None else lambda work: work(writer)
     for _ in range(10):
         projector.Projector(root, run=run).run_pass()
         importer.Importer(root, run=run).sweep()
         if not store_rows(root, "SELECT path FROM store_projection_queue"):
+            if writer is None:
+                derived(root)
             return
     raise AssertionError(store_rows(root, "SELECT path, operation FROM store_projection_queue"))
 
@@ -111,16 +114,22 @@ def table_differences(store_root, file_root, scratch):
 
     A projection writes its file after the commit that stored the page, so a page's modification
     time is never the file twin's. The derived copy takes the stored time first, as the rehearsal
-    driver does, and only that column is set aside.
+    driver does. The scope-set epoch digests the vault root, and the file twin lives at another
+    root, so the derived copy takes the store's epoch too. Only those two columns are set aside.
     """
     expected = scratch / "expected.sqlite"
     verify.derive_expected(file_root, expected)
     with closing(sqlite3.connect(connection.store_path(store_root))) as store:
         stored_times = dict(store.execute("SELECT path, mtime_ns FROM pages"))
+        stored_epochs = dict(store.execute("SELECT path, epoch FROM page_scope_set"))
         with closing(sqlite3.connect(expected)) as derived:
             derived.executemany(
                 "UPDATE pages SET mtime_ns = ? WHERE path = ?",
                 [(mtime, rel) for rel, mtime in stored_times.items()],
+            )
+            derived.executemany(
+                "UPDATE page_scope_set SET epoch = ? WHERE path = ?",
+                [(epoch, rel) for rel, epoch in stored_epochs.items()],
             )
             derived.commit()
         comparison = verify.compare_tables(store, expected)

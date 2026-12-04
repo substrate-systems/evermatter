@@ -179,7 +179,7 @@ def readable_page(vault_root, rel: str) -> PagePayload | None:
     return None if withheld(vault_root, rel) else stored_payload(vault_root, rel)
 
 
-def binding_unproven(vault_root, rel: str, payload: PagePayload) -> bool:
+def binding_unproven(vault_root, rel: str, payload: PagePayload, *, page_snapshot: bytes | None = None) -> bool:
     """Whether the page at `rel` is raw-protected and lacks the raw-protection binding that proves its original.
 
     A release grant binds to the page's content hash, so a protected page whose binding is missing or names other
@@ -187,7 +187,7 @@ def binding_unproven(vault_root, rel: str, payload: PagePayload) -> bool:
     """
     if not payload.protected:
         return False
-    found = raw_protection.binding(vault_root, rel)
+    found = raw_protection.binding(vault_root, rel, page_snapshot=page_snapshot)
     if found is None:
         return True
     block, companion, _ = found
@@ -326,21 +326,33 @@ def same_url_sources(vault_root, url: str, *, limit: int = 5) -> SameUrl | None:
     Nothing here reuses, supersedes or changes a page: it feeds an advisory only. A candidate counts after its
     page is read again and its own URL re-derives to the same canonical form.
     """
+    return sources_by_url(vault_root, url, limit=limit)[0]
+
+
+def sources_by_url(
+    vault_root, url: str, *, limit: int = 5, include_protected: bool = False
+) -> tuple[SameUrl | None, bool]:
+    """The readable Sources of `url`'s canonical form, and whether the index could answer.
+
+    `include_protected` also counts raw-protected Sources, which an advisory never names: only a caller that
+    may read them in full asks for it, and a page the caller may not read is dropped by `readable_page` anyway.
+    The second item is False when the index could not answer, so "no match" and "unknown" stay apart.
+    """
     from . import lexstore
 
     canonical = canonical_url(url)
     if canonical is None:
-        return None
+        return None, True
     candidates = lexstore.source_url_candidates(vault_root, canonical)
     found: list[Duplicate] = []
     for rel in candidates or ():
-        if vault.in_append_only_tree(rel) != SOURCES or raw_protection.marked(rel):
+        if vault.in_append_only_tree(rel) != SOURCES or (raw_protection.marked(rel) and not include_protected):
             continue
         payload = readable_page(vault_root, rel)
         if payload is None or payload.source_url != canonical or payload.ref is None:
             continue
         found.append(Duplicate(path=rel, ref=payload.ref, payload=payload))
     if not found:
-        return None
+        return None, candidates is not None
     found.reverse()  # the newest capture reads first
-    return SameUrl(sources=tuple(found[:limit]), count=len(found))
+    return SameUrl(sources=tuple(found[:limit]), count=len(found)), True

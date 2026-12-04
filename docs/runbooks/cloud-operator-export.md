@@ -14,24 +14,23 @@ never holds a key that decrypts it or sees its plaintext.
 The opposite direction, bringing the owner's own vault into their cell, is
 [cloud owner vault restore](cloud-operator-import.md).
 
-The procedure reads the source cell's Secret and execs into the scratch
-namespace, which the everyday operator identity cannot do and cell admission
-admits only for break-glass. So it runs on the node, as root, in the shell
-where you minted a break-glass identity for this export
-([cloud operator access](cloud-operator-access.md)). No kubeconfig, break-glass
-or admin, ever leaves the node; only the ciphertext and its digest do. If the
-one-hour certificate expires mid-procedure, mint a fresh one and rerun this
-setup.
+The procedure reads the source cell's Secret, so it runs on the node, as root,
+as the admin kubeconfig. Its one exec, into the scratch archive Pod, runs as a
+break-glass opening that names only the scratch namespace, because cell admission
+admits connect subresources only for break-glass
+([cloud operator access](cloud-operator-access.md)). The opening never reaches
+the live cell. No kubeconfig, break-glass or admin, ever leaves the node; only
+the ciphertext and its digest do.
 
-`kubectl` is not on the node's PATH. The setup puts a private `kubectl` shim
-in front of `k3s kubectl`, so the shell and the render script below both use
-the break-glass kubeconfig:
+`kubectl` is not on the node's PATH. The setup puts a private `kubectl` shim in
+front of `k3s kubectl`. Plain `kubectl` and the render script below use the admin
+kubeconfig. The `opening` function is for the archive exec alone and needs a
+break-glass kubeconfig, which a later step mints:
 
 ```bash
 set -euo pipefail
 umask 077
-: "${BREAK_GLASS_KUBECONFIG:?mint a break-glass identity first}"
-export KUBECONFIG="$BREAK_GLASS_KUBECONFIG" KUBE_CONTEXT=break-glass
+export ADMIN_KUBECONFIG="${ADMIN_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
 EXPORT_BIN=$(mktemp -d /dev/shm/exomem-export-bin.XXXXXX)
 cat > "$EXPORT_BIN/kubectl" <<'SHIM'
 #!/bin/sh
@@ -39,9 +38,9 @@ exec k3s kubectl "$@"
 SHIM
 chmod 700 "$EXPORT_BIN/kubectl"
 export PATH="$EXPORT_BIN:$PATH"
-kubectl() { command kubectl --context "$KUBE_CONTEXT" "$@"; }
-test "$(command kubectl config current-context)" = "$KUBE_CONTEXT"
-kubectl auth whoami | grep -qF 'exomem:break-glass'
+kubectl() { command kubectl --kubeconfig "$ADMIN_KUBECONFIG" "$@"; }
+opening() { command kubectl --kubeconfig "${BREAK_GLASS_KUBECONFIG:?open a break-glass identity first}" "$@"; }
+kubectl auth whoami >/dev/null
 ```
 
 ## Select the source and snapshot
@@ -56,7 +55,7 @@ tenant/cell pair; a namespace name alone does not establish ownership.
 : "${TENANT_ID:?authorized tenant ID required}"
 : "${CELL_ID:?authorized cell ID required}"
 [[ "$CELL_ID" =~ ^[a-z2-7]{16}$ ]] || exit 1
-: "${KUBE_CONTEXT:?run the break-glass setup above first}"
+: "${ADMIN_KUBECONFIG:?run the setup above first}"
 psql -X -v ON_ERROR_STOP=1 -v tenant_id="$TENANT_ID" -v cell_id="$CELL_ID" <<'SQL'
 SELECT cell_id, tenant_id, desired_state, observed_state, ready,
        hold_kind, last_backup_at, last_backup_snapshot
@@ -68,8 +67,7 @@ SQL
 Require the expected pair, `ready = true`, no active hold, a non-deleting
 state, and a completed backup after the writes the tenant expects. Copy that
 row's `last_backup_snapshot` into `SNAPSHOT`. Stop if the backup is too old for
-the request. Record the break-glass CSR name with the authorization. Writes after it are
-absent; wait for cellctl's next normal backup
+the request. Writes after it are absent; wait for cellctl's next normal backup
 if a newer point is needed. Repeat the query immediately before the restore
 and require the same pair and selected backup ID. The export does not initiate
 a backup or quiesce a writer itself. Verified deletion removes the per-cell
@@ -133,8 +131,8 @@ SCRATCH="exo-scratch-${CELL_ID}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 export CELL_ID SNAPSHOT SCRATCH
 ```
 
-Use the reviewed release's `infra/cellctl/src` and its pinned project-local uv
-environment (see `CONTRIBUTING.md`); set `CELLCTL_PYTHON` to that environment's
+Use the reviewed release's `infra/cellctl/src` and `infra/key-custodian/src`, and
+cellctl's pinned project-local uv environment (see `CONTRIBUTING.md`); set `CELLCTL_PYTHON` to that environment's
 Python. Keep shell tracing off. The recipients file holds only the tenant's
 public keys. Do not put the source Secret, archive plaintext or a private age
 identity in an argument, file or transcript.
@@ -147,18 +145,23 @@ rehearsal step 11 does. It imports them from the same checkout, and the
 [restore drill and in-place restore](cloud-operator-restore.md) use the same
 file. It takes the source `cell-credentials` Secret into process memory and
 never prints it or writes a manifest file. It reads the source StatefulSet's
-digest image and the PVC size, and the live cellctl Deployment's bucket, S3
-endpoint and job-egress exceptions. A unique scratch namespace must not
-already exist.
+digest image, the PVC size and storage class, and the live cellctl Deployment's
+two backup stores (bucket and S3 endpoint each), job-egress exceptions and cell
+storage classes. The scratch
+volume takes the source volume's class and passphrase, so it keeps the source's
+encryption. The command refuses a cell on local storage. A cell that the key custodian provisioned has no key in
+`cell-credentials`; the command then copies its `cell-object-store-key` Secret
+into the scratch namespace. A unique scratch namespace must not already exist.
 
 ```bash
 : "${CELLCTL_PYTHON:?reviewed cellctl Python required}"
-"$CELLCTL_PYTHON" -I infra/scripts/cloud_restore_manifests.py scratch --context "$KUBE_CONTEXT" \
+"$CELLCTL_PYTHON" -I infra/scripts/cloud_restore_manifests.py scratch --kubeconfig "$ADMIN_KUBECONFIG" \
   --cell-id "$CELL_ID" --snapshot "$SNAPSHOT" --scratch "$SCRATCH" --field-manager cloud-export-operator
 ```
 
-Only Namespace, default-deny/job-egress NetworkPolicies, Secret, PVC and Job
-are applied. The scratch Namespace has no `exomem.io/cloud-cell` label, so
+Only Namespace, default-deny/job-egress NetworkPolicies, the cell Secret, PVC,
+Job and, for a custodian-provisioned cell, the copied `cell-object-store-key`
+Secret are applied. The scratch Namespace has no `exomem.io/cloud-cell` label, so
 cellctl does not own it. No StatefulSet, Service or runtime ingress is created.
 The renderer validates the snapshot ID and scopes restore to `/data/vault` and
 `/data/host` on the **scratch** PVC. The Job has UID/GID 10001, no API token,
@@ -278,6 +281,19 @@ EOF
 kubectl -n "$SCRATCH" wait --for=condition=Ready pod/vault-archive --timeout=180s
 ```
 
+Open break-glass for the archive exec, naming the scratch namespace alone, and
+record the CSR name with the authorization. The mint prints a `lapses=` time,
+at most 55 minutes away by default. The reaper then deletes the scratch pods,
+which ends the archive exec. If the archive may still run then, open a second
+shell on the node a few minutes before that time, and run this block there
+again. Do not wait for the first opening to lapse:
+
+```bash
+BREAK_GLASS_DIR=$(bash infra/scripts/cloud_break_glass.sh mint "$CELL_ID" "$SCRATCH")
+export BREAK_GLASS_KUBECONFIG="$BREAK_GLASS_DIR/kubeconfig"
+opening auth whoami | grep -qF "exomem-break-glass:$CELL_ID:"
+```
+
 Stream only `/data/vault` to age; no plaintext archive lands on the operator
 host. The tar filter rejects symlinks, hardlinks and special files instead of
 following them or passing unsafe extraction entries. `pipefail` propagates
@@ -292,7 +308,7 @@ if [ "$(sha256sum < "$RECIPIENTS" | cut -d' ' -f1)" != "$RECIPIENTS_SHA256" ]; t
   echo 'recipients file changed since it was checked; stop' >&2
   exit 1
 fi
-if kubectl -n "$SCRATCH" exec pod/vault-archive -- python3 -c '
+if opening -n "$SCRATCH" exec pod/vault-archive -- python3 -c '
 import os, sys, tarfile
 from pathlib import Path
 from exomem.cloud_operator_portability import archive_members
@@ -389,7 +405,7 @@ test -z "$(kubectl get namespace "$SCRATCH" --ignore-not-found -o name)"
 rm -rf -- "$EXPORT_BIN"
 ```
 
-Then end the break-glass session as the access runbook describes.
+Then end the break-glass opening as the access runbook describes.
 
 If an earlier step fails, retain scratch for bounded diagnosis. For an
 abandoned export, record that no artifact was handed off, then perform the

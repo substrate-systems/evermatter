@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import hashlib
 import json
+import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
+import anyio
 import numpy as np
 import pytest
 from fastmcp import Client
@@ -20,10 +25,13 @@ from exomem import (
     commands,
     embeddings,
     find,
+    find_candidates,
     find_corpus,
     freshness,
     lexstore,
     memory_refs,
+    page_names,
+    passage_evidence,
     readiness,
     reserved_paths,
     runtime_resources,
@@ -33,6 +41,23 @@ from exomem import (
     server_runtime,
 )
 from exomem import vault as vault_module
+from exomem.governance.principal import owner_principal, request_scope
+
+# `install_encoder` replaces the encoder seam; a test of which model turn the query takes runs this one.
+REAL_EMBED_TEXTS = embeddings.embed_texts
+
+
+def bytes_kept_alive(holder, *owned_elsewhere):
+    """The size of every object `holder` reaches, once each, leaving out `owned_elsewhere`."""
+    seen, pending, kept = {id(item) for item in owned_elsewhere}, [holder], 0
+    while pending:
+        item = pending.pop()
+        if id(item) in seen or isinstance(item, type):
+            continue
+        seen.add(id(item))
+        kept += sys.getsizeof(item)
+        pending.extend(gc.get_referents(item))
+    return kept
 
 
 def publish_reference(vault):
@@ -56,9 +81,11 @@ def passage_tools(vault, monkeypatch):
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     mcp = server.build_server(require_auth=False)
 
-    def call(name, arguments):
+    def call(name, arguments, *, before_request=None):
         async def invoke():
             async with Client(mcp) as client:
+                if before_request is not None:
+                    before_request()
                 return await client.call_tool(name, arguments, raise_on_error=False)
 
         result = asyncio.run(invoke())
@@ -397,6 +424,151 @@ def test_tag_eligibility_precedes_selection_and_fills_limit(vault, passage_tools
     }
 
 
+def test_a_tag_change_reaches_the_next_tagged_passage_search(vault, passage_tools):
+    """A tagged search answered before the edit must not keep a Source the edit untagged."""
+    call, _encoder = passage_tools
+    for key in ("kept", "retagged"):
+        saved = call(
+            "save_source",
+            {
+                "title": f"Survey {key}",
+                "source_kind": "session",
+                "tags": ["readers"],
+                "options": {"passages": [{"key": key, "text": f"lantern {key}"}]},
+            },
+        )
+        assert "error" not in saved, saved
+    embeddings.index_incremental(vault)
+    publish_reference(vault)
+    request = {
+        "query": "lantern", "limit": 2, "tags": ["readers"], "options": {"result_level": "passage"}
+    }
+    before = call("search_memory", request)
+    assert {hit["passage_key"] for hit in before["hits"]} == {"kept", "retagged"}, before
+    retagged = memory_refs.resolve_identifier_read_only(
+        vault, next(hit["ref"] for hit in before["hits"] if hit["passage_key"] == "retagged")
+    )
+
+    # Sources are append-only for agents, so the owner retags the file in an editor.
+    fields, body, _ = vault_module.parse_frontmatter((vault / retagged).read_text())
+    fields["tags"] = ["writers"]
+    (vault / retagged).write_text(
+        "---\n" + vault_module.serialize_frontmatter(fields) + "\n---\n\n" + body
+    )
+    embeddings.index_incremental(vault)
+    publish_reference(vault)
+
+    after = call("search_memory", request)
+    assert "error" not in after, after
+    assert [hit["passage_key"] for hit in after["hits"]] == ["kept"], after
+
+
+def test_a_second_tag_filter_gets_its_own_passage_answer(vault, passage_tools):
+    """The eligible set of one filter must never answer another filter at the same corpus state."""
+    call, _encoder = passage_tools
+    for tag in ("readers", "writers"):
+        saved = call(
+            "save_source",
+            {
+                "title": f"Survey for {tag}",
+                "source_kind": "session",
+                "tags": [tag],
+                "options": {"passages": [{"key": tag, "text": f"lantern for {tag}"}]},
+            },
+        )
+        assert "error" not in saved, saved
+    embeddings.index_incremental(vault)
+    publish_reference(vault)
+    for tag in ("readers", "writers"):
+        reply = call(
+            "search_memory",
+            {"query": "lantern", "limit": 2, "tags": [tag], "options": {"result_level": "passage"}},
+        )
+        assert "error" not in reply, reply
+        assert [hit["passage_key"] for hit in reply["hits"]] == [tag], reply
+
+
+def test_a_restricted_caller_after_an_owner_search_sees_only_its_admitted_passages(
+    vault, passage_tools
+):
+    """A set answered for the owner must not stand in for a narrower caller's admission."""
+    from exomem.governance.principal import owner_principal, request_scope
+
+    call, _encoder = passage_tools
+    for key in ("shared", "withheld"):
+        saved = call(
+            "save_source",
+            {
+                "title": f"Survey {key}",
+                "source_kind": "session",
+                "tags": ["readers"],
+                "options": {"passages": [{"key": key, "text": f"lantern {key}"}]},
+            },
+        )
+        assert "error" not in saved, saved
+    embeddings.index_incremental(vault)
+    publish_reference(vault)
+    request = {"query": "lantern", "limit": 2, "tags": ["readers"], "result_level": "passage"}
+    with request_scope(owner_principal()):
+        owner = find.find(vault, **request)
+        assert {hit["passage_key"] for hit in owner["hits"]} == {"shared", "withheld"}, owner
+        withheld = memory_refs.resolve_identifier_read_only(
+            vault, next(hit["ref"] for hit in owner["hits"] if hit["passage_key"] == "withheld")
+        )
+        restricted = find.find(vault, **request, admit_path=lambda path: path != withheld)
+    assert [hit["passage_key"] for hit in restricted["hits"]] == ["shared"], restricted
+
+
+def test_an_eligible_set_read_before_an_erasure_cutoff_is_not_served_after_it(vault, monkeypatch):
+    """An erasure removes catalogue rows before it advances the cutoff, so the corpus checkpoint
+    alone cannot prove that a set read earlier still holds."""
+    from exomem import source_custody, structured_filters, writer_lease
+
+    publish_reference(vault)
+    current = {"paths": {"Sources/erased.md", "Sources/kept.md"}}
+    monkeypatch.setattr(
+        find, "_managed_eligible_filter_paths", lambda *args, **kwargs: set(current["paths"])
+    )
+    plan = structured_filters.compile_filter(
+        None, shortcuts=structured_filters.FilterShortcuts(tags=("readers",))
+    )
+
+    def eligible():
+        snapshot = find.FreshnessSnapshot(vault, require_live_recall=True)
+        return find._reusable_eligible_filter_paths(
+            vault, scope="vault", plan=plan, snapshot=snapshot
+        )
+
+    assert eligible() == {"Sources/erased.md", "Sources/kept.md"}
+    current["paths"] = {"Sources/kept.md"}
+    with writer_lease.active_manager().mutation_guard(vault):
+        assert source_custody.advance_retirement_generation(vault)
+    assert eligible() == {"Sources/kept.md"}
+
+
+def test_a_unit_filter_is_resolved_for_every_passage_search(vault, monkeypatch):
+    """A unit filter's matches follow the selected interpretation, which no part of the cache's
+    proof names, so a reused set could keep a unit that no longer matches."""
+    from exomem import structured_filters
+
+    publish_reference(vault)
+    current = {"paths": {"Sources/first.md"}}
+    monkeypatch.setattr(
+        find, "_managed_eligible_filter_paths", lambda *args, **kwargs: set(current["paths"])
+    )
+    plan = structured_filters.compile_filter({"unit.tags": {"$contains": "readers"}})
+
+    def eligible():
+        snapshot = find.FreshnessSnapshot(vault, require_live_recall=True)
+        return find._reusable_eligible_filter_paths(
+            vault, scope="vault", plan=plan, snapshot=snapshot
+        )
+
+    assert eligible() == {"Sources/first.md"}
+    current["paths"] = {"Sources/second.md"}
+    assert eligible() == {"Sources/second.md"}
+
+
 @pytest.mark.parametrize("anchor_state", ["visible", "tombstoned", "revoked"])
 def test_relation_scope_uses_its_index_without_reading_the_source_anchor(
     vault, passage_tools, monkeypatch, anchor_state
@@ -417,7 +589,8 @@ def test_relation_scope_uses_its_index_without_reading_the_source_anchor(
     )["source"]["path"]
     embeddings.index_incremental(vault)
     publish_reference(vault)
-    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    graph = epistemic_graph.EpistemicGraphIndex(vault)
+    graph.rebuild_all()
     reads = []
     original = reserved_paths.read_generic_bytes
 
@@ -439,16 +612,20 @@ def test_relation_scope_uses_its_index_without_reading_the_source_anchor(
     tombstoned = lifecycle.is_tombstoned
     before = len(encoder.texts)
     with monkeypatch.context() as patch:
-        patch.setattr(reserved_paths, "read_generic_bytes", counted)
-        if anchor_state == "revoked":
-            patch.setattr(source_capture, "require_authority", revoke_before_anchor)
-        elif anchor_state == "tombstoned":
-            patch.setattr(lifecycle, "is_tombstoned", lambda root, path: path == anchor or tombstoned(root, path))
+        def observe_search():
+            assert graph.validate_startup_snapshot() is True
+            patch.setattr(reserved_paths, "read_generic_bytes", counted)
+            if anchor_state == "revoked":
+                patch.setattr(source_capture, "require_authority", revoke_before_anchor)
+            elif anchor_state == "tombstoned":
+                patch.setattr(lifecycle, "is_tombstoned", lambda root, path: path == anchor or tombstoned(root, path))
+
         reply = call(
             "search_memory",
             {"query": "lantern", "limit": 1, "options": {
                 "result_level": "passage", "relations": ["supports"], "relation_of": anchor,
             }},
+            before_request=observe_search,
         )
     if anchor_state == "revoked":
         assert "PASSAGE_AUTHORITY_REQUIRED" in str(reply), reply
@@ -678,6 +855,412 @@ def test_frontmatter_size_is_independent_of_declaration_and_capture_text_is_exac
     assert frontmatters[0] == frontmatters[1]
 
 
+def test_spaced_passage_cuts_skip_the_per_character_script_scan(vault, passage_tools, monkeypatch):
+    """Classifying each character of each long spaced passage made every passage search re-pay seconds."""
+    from exomem import text_scripts
+    from exomem.passage_evidence import declared_chunks
+
+    over_cap = " ".join(f"lantern{number}" for number in range(embeddings.MAX_WORDS_PER_CHUNK + 1))
+    at_cap = " ".join(f"harbour{number}" for number in range(embeddings.MAX_WORDS_PER_CHUNK))
+    saved = commands.op_capture_source(
+        vault,
+        schema.load_source_schema(vault),
+        title="Spaced records",
+        source_kind="session",
+        passages=[dict(key="over", text=over_cap), dict(key="at", text=at_cap)],
+    )
+    assert "error" not in saved, saved
+    page = find_corpus.CACHE.get(vault / saved["source"]["path"], vault)
+    page.__dict__.pop("_declared_passage_chunks", None)
+    scanned = []
+    real = text_scripts.is_scriptio_continua
+    monkeypatch.setattr(
+        text_scripts, "is_scriptio_continua", lambda character: scanned.append(character) or real(character)
+    )
+
+    chunks = declared_chunks(page)
+
+    assert scanned == []
+    assert [(chunk.key, chunk.text.split()[0]) for chunk in chunks] == [
+        ("over", "lantern0"),
+        ("over", f"lantern{embeddings.MAX_WORDS_PER_CHUNK}"),
+        ("at", "harbour0"),
+    ]
+
+
+def _mixed_passages(prefix):
+    """One passage per cut rule: under the cap, over the word cap, and unspaced over the character cap."""
+    return [
+        {"key": f"{prefix}/short", "text": "The lantern keeper records oil deliveries."},
+        {"key": f"{prefix}/long", "text": " ".join(f"lantern{n}" for n in range(embeddings.MAX_WORDS_PER_CHUNK + 40))},
+        {"key": f"{prefix}/unspaced", "text": "灯台の油の記録。" * 90},
+    ]
+
+
+def test_passage_search_reads_the_published_cut_instead_of_cutting_the_source(vault, passage_tools, monkeypatch):
+    """Cutting every selected Source again on each search was a fixed cost that four callers queued behind."""
+    from exomem import file_watcher, passage_evidence
+
+    call, _encoder = passage_tools
+    passages = _mixed_passages("r")
+    saved = call("save_source", {"title": "Harbour survey", "source_kind": "session", "detail": "full",
+                                 "options": {"source_identity": {"system": "archive", "record_id": "cut", "revision": "one"},
+                                             "passages": passages}})
+    assert "error" not in saved, saved
+    embeddings.index_incremental(vault)
+    publish_reference(vault)
+    watcher = file_watcher.FileWatcher(vault)
+    watcher._raw_witness.activate()  # This test drives the existing watcher synchronously.
+    assert watcher._flush_raw(census=True)
+    cuts = []
+    real_cut = passage_evidence.declared_chunks
+    monkeypatch.setattr(passage_evidence, "declared_chunks", lambda page: cuts.append(page.rel_path) or real_cut(page))
+
+    reply = call("search_memory", {"query": "lantern oil", "limit": 10, "options": {"result_level": "passage"}})
+
+    assert "error" not in reply, reply
+    assert cuts == []
+    assert {hit["passage_key"] for hit in reply["hits"]} == {passage["key"] for passage in passages}
+    path = memory_refs.resolve_identifier_read_only(vault, reply["hits"][0]["ref"])
+    body = vault_module.parse_frontmatter(vault_module.read_guarded_text(vault, vault / path)[0])[1]
+    for hit in reply["hits"]:
+        passage = passages[hit["passage_ordinal"] - 1]["text"]
+        assert hit["passage_hash"] == hashlib.sha256(passage.encode()).hexdigest()
+        assert body[hit["span"]["start"] : hit["span"]["start"] + hit["span"]["length"]] in passage
+
+
+def test_a_published_cut_is_never_applied_to_other_source_bytes(vault, passage_tools):
+    """A cut read for bytes it was not made from reports wrong spans, keys and passage hashes."""
+    from exomem import capture_inventory, page_names, passage_evidence
+
+    call, _encoder = passage_tools
+    pages = []
+    for revision, passages in (("one", _mixed_passages("a")), ("two", _mixed_passages("b")[::-1])):
+        saved = call("save_source", {"title": "Cut record", "source_kind": "session", "detail": "full",
+                                     "options": {"source_identity": {"system": "archive", "record_id": "bound", "revision": revision},
+                                                 "passages": passages}})
+        assert "error" not in saved, saved
+        path = (vault / page_names.resolve_page(vault, saved["source"]["id"])).relative_to(vault).as_posix()
+        data = (vault / path).read_bytes()
+        pages.append(find_corpus.parse_page(vault / path, 0, vault, content=data, resolved_relative=path))
+    first, second = pages
+    entry = capture_inventory.input_from_bytes(vault, first.rel_path, (vault / first.rel_path).read_bytes()).entry
+
+    assert list(passage_evidence.source_chunks(first, entry)) == list(passage_evidence.declared_chunks(first))
+    assert list(passage_evidence.source_chunks(second, entry)) == list(passage_evidence.declared_chunks(second))
+
+
+def test_source_bytes_edited_after_publication_are_read_again_not_served_from_memory(
+    vault, passage_tools, monkeypatch
+):
+    """Reading and hashing every selected Source on each search was a third of a search's work; a
+    memory of verified passages that outlived an edit would attest the old text instead."""
+    # The capture starts a background graph rebuild that can unpublish the corpus after the edit.
+    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", "1")
+    call, _encoder = passage_tools
+    saved = commands.op_capture_source(
+        vault, schema.load_source_schema(vault), title="Harbour log", source_kind="session",
+        passages=[{"key": "entry", "text": "The lantern burns oil."}],
+    )
+    assert "error" not in saved, saved
+    embeddings.index_incremental(vault)
+    publish_reference(vault)
+    request = {"query": "lantern", "limit": 1, "options": {"result_level": "passage"}}
+    first = call("search_memory", request)
+    assert [hit["passage_key"] for hit in first["hits"]] == ["entry"], first
+    reads = []
+    resolve = find._resolve_page
+    monkeypatch.setattr(
+        find,
+        "_resolve_page",
+        lambda root, path, *args, **kwargs: reads.append(path) or resolve(root, path, *args, **kwargs),
+    )
+
+    assert call("search_memory", request)["hits"] == first["hits"]
+    assert saved["source"]["path"] not in reads
+
+    # The owner edits the passage in an editor, and the corpus republishes before the index re-embeds.
+    path = vault / saved["source"]["path"]
+    path.write_text(path.read_text().replace("The lantern burns oil.", "The lantern burns whale oil."))
+    publish_reference(vault)
+    edited = call("search_memory", request)
+
+    assert "error" not in edited, edited
+    assert edited["hits"] == []
+    assert edited["withheld_chunks"] == 1
+    assert saved["source"]["path"] in reads
+
+
+def test_an_erased_source_is_not_served_from_memory_while_the_index_still_selects_it(
+    vault, passage_tools, monkeypatch
+):
+    """An erasure advances the retirement generation once its derived rows are gone. A memory kept
+    past that would serve the erased passage to an index that still selects it, as a lagging one can."""
+    from exomem import source_custody, writer_lease
+
+    call, _encoder = passage_tools
+    saved = commands.op_capture_source(
+        vault, schema.load_source_schema(vault), title="Erased log", source_kind="session",
+        passages=[{"key": "entry", "text": "The lantern burns oil."}],
+    )
+    assert "error" not in saved, saved
+    embeddings.index_incremental(vault)
+    publish_reference(vault)
+    request = {"query": "lantern", "limit": 1, "options": {"result_level": "passage"}}
+    first = call("search_memory", request)
+    assert [hit["passage_key"] for hit in first["hits"]] == ["entry"], first
+    reads = []
+    resolve = find._resolve_page
+    monkeypatch.setattr(
+        find,
+        "_resolve_page",
+        lambda root, path, *args, **kwargs: reads.append(path) or resolve(root, path, *args, **kwargs),
+    )
+    assert call("search_memory", request)["hits"] == first["hits"]
+    assert saved["source"]["path"] not in reads
+
+    (vault / saved["source"]["path"]).unlink()
+    with writer_lease.active_manager().mutation_guard(vault):
+        assert source_custody.advance_retirement_generation(vault)
+    erased = call("search_memory", request)
+
+    assert "error" not in erased, erased
+    assert erased["hits"] == []
+    assert erased["withheld_chunks"] == 1
+
+
+@pytest.mark.parametrize(("bound", "value", "held"), [("max_entries", 2, 2), ("max_bytes", 0, 0)])
+def test_the_memory_of_verified_passages_stays_within_its_bound(
+    vault, passage_tools, monkeypatch, bound, value, held
+):
+    """Every Source a search reads adds an entry, so an unbounded memory grows with the corpus."""
+    call, _encoder = passage_tools
+    for name in ("one", "two", "three"):
+        saved = commands.op_capture_source(
+            vault, schema.load_source_schema(vault), title=f"Log {name}", source_kind="session",
+            passages=[{"key": name, "text": f"The lantern burns {name}."}],
+        )
+        assert "error" not in saved, saved
+    embeddings.index_incremental(vault)
+    publish_reference(vault)
+    monkeypatch.setattr(passage_evidence._VERIFIED_SOURCES, bound, value)
+
+    reply = call("search_memory", {"query": "lantern", "limit": 3, "options": {"result_level": "passage"}})
+
+    assert {hit["passage_key"] for hit in reply["hits"]} == {"one", "two", "three"}, reply
+    assert len(passage_evidence._VERIFIED_SOURCES) == held
+
+
+def test_the_memory_of_verified_passages_weighs_at_least_what_it_keeps():
+    """Weighing an entry by its frontmatter dict and chunk strings alone counted under half the bytes
+    it kept alive, so the 16 MiB bound let the memory hold about 40 MiB in a pod without swap. A
+    Source identity's strings have no length limit, so its weight must grow with them."""
+    memory = passage_evidence._VerifiedSources(max_entries=1000, max_bytes=1 << 40)
+    root, scope = Path("/vault").absolute(), "kb"
+    for n in range(50):
+        chunks = {
+            number: passage_evidence.PassageChunk(
+                f"record/{n}/{number}", number + 1, hashlib.sha256(f"{n}/{number}".encode()).hexdigest(),
+                4000 + 1000 * number, 500, f"{n:03d} {number} " + "word " * 99,
+            )
+            for number in range(3)
+        }
+        path = f"Knowledge Base/Sources/Sessions/2026-11-21-source-{n:03d}.md"
+        identity = {"system": "example-video", "record_id": f"{n:04d}-" + "x" * 2000, "revision": "1"}
+        source = passage_evidence._VerifiedSource(
+            f"lh{n:03d}gx.6h5l", passage_evidence._identity_json(identity), chunks
+        )
+        # Each request builds its own proof, as `find._eligibility_proof` does, so the memory keeps one per entry.
+        checkpoint = freshness.RecallFreshnessCheckpoint(
+            hashlib.sha256(b"instance").hexdigest(), 41 + n, (n, 2 * n, hashlib.sha256(path.encode()).hexdigest()),
+            hashlib.sha256(b"policy").hexdigest(), hashlib.sha256(b"access").hexdigest(),
+        )
+        proof = (checkpoint, hashlib.sha256(f"catalogue {n}".encode()).hexdigest(), 7)
+        memory.keep({(root, scope, path, hashlib.sha256(path.encode()).hexdigest()): source}, proof)
+
+    # The root and scope belong to the caller.
+    assert memory.held_bytes() >= bytes_kept_alive(memory._entries, root, scope)
+
+
+def test_a_later_search_for_another_passage_of_a_remembered_source_still_finds_it(vault, passage_tools):
+    """The memory keeps only the chunks a search selected. Serving it to a search that selects another
+    chunk of that Source would withhold a passage that matches."""
+    call, _encoder = passage_tools
+    saved = commands.op_capture_source(
+        vault, schema.load_source_schema(vault), title="Harbour log", source_kind="session",
+        passages=[
+            {"key": "lamp", "text": "The lantern burns oil."},
+            {"key": "bell", "text": "The harbour bell rings at dawn."},
+        ],
+    )
+    assert "error" not in saved, saved
+    embeddings.index_incremental(vault)
+    publish_reference(vault)
+    lamp = call("search_memory", {"query": "lantern", "limit": 1, "options": {"result_level": "passage"}})
+    assert [hit["passage_key"] for hit in lamp["hits"]] == ["lamp"], lamp
+
+    bell = call("search_memory", {"query": "harbour bell", "limit": 1, "options": {"result_level": "passage"}})
+
+    assert [hit["passage_key"] for hit in bell["hits"]] == ["bell"], bell
+    assert bell["withheld_chunks"] == 0
+
+
+def test_releasing_the_page_cache_releases_the_memory_of_verified_passages(monkeypatch):
+    """The idle reclaimer hands page text back through the page cache; a memory it missed would keep
+    up to 16 MiB of that text resident in a pod without swap."""
+    memory = passage_evidence._VerifiedSources(max_entries=10, max_bytes=1 << 20)
+    monkeypatch.setattr(passage_evidence, "_VERIFIED_SOURCES", memory)
+    chunk = passage_evidence.PassageChunk("entry", 1, "0" * 64, 0, 22, "The lantern burns oil.")
+    memory.keep({("vault", "kb", "Source.md", "0" * 64): passage_evidence._VerifiedSource("id", "null", {0: chunk})}, ())
+
+    find.unload_ram_caches(pages=True)
+
+    assert len(memory) == 0
+
+
+def test_a_source_identity_holding_a_yaml_set_stays_within_the_memory_bound(vault, passage_tools, monkeypatch):
+    """`source_identity` is frontmatter, and YAML parses `!!set` there. Weighing skipped a set's
+    members, so a few such Sources held many times the memory's bound in a pod without swap."""
+    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", "1")
+    memory = passage_evidence._VerifiedSources(max_entries=10, max_bytes=4096)
+    monkeypatch.setattr(passage_evidence, "_VERIFIED_SOURCES", memory)
+    call, _encoder = passage_tools
+    saved = call("save_source", {"title": "Harbour log", "source_kind": "session", "detail": "full",
+                                 "options": {"source_identity": {"system": "archive", "record_id": "ledger",
+                                                                 "revision": "one"},
+                                             "passages": [{"key": "entry", "text": "The lantern burns oil."}]}})
+    assert "error" not in saved, saved
+    path = vault / page_names.resolve_page(vault, saved["source"]["id"])
+    text = path.read_text()
+    assert '"revision": "one"}' in text, text
+    members = ", ".join(f"member-{n}-" + "x" * 1000 for n in range(20))
+    path.write_text(text.replace('"revision": "one"}', '"revision": !!set {' + members + "}}", 1))
+    embeddings.index_incremental(vault)
+    publish_reference(vault)
+
+    reply = call("search_memory", {"query": "lantern", "limit": 1, "options": {"result_level": "passage"}})
+
+    assert [hit["passage_key"] for hit in reply["hits"]] == ["entry"], reply
+    # The vault root, the scope and the proof belong to the search, not to the memory.
+    shared = [part for key, (proof, _source) in memory._entries.items() for part in (key[0], key[1], proof)]
+    assert bytes_kept_alive(memory._entries, *shared) <= memory.max_bytes
+
+
+def test_changing_a_returned_source_identity_does_not_change_a_later_answer(vault, passage_tools, monkeypatch):
+    """An in-process caller that edits a reply in place, as one merging results may, changed the
+    identity that the memory of verified passages gave every later request."""
+    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", "1")
+    call, _encoder = passage_tools
+    identity = {"system": "archive", "record_id": "ledger", "revision": "one"}
+    saved = call("save_source", {"title": "Harbour log", "source_kind": "session", "detail": "full",
+                                 "options": {"source_identity": identity,
+                                             "passages": [{"key": "entry", "text": "The lantern burns oil."}]}})
+    assert "error" not in saved, saved
+    embeddings.index_incremental(vault)
+    publish_reference(vault)
+    with request_scope(owner_principal()):
+        first = commands.op_ask_memory(vault, query="lantern", result_level="passage", limit=1)
+        assert [hit["source_identity"] for hit in first["hits"]] == [identity], first
+        first["hits"][0]["source_identity"]["record_id"] = "invented"
+
+        later = commands.op_ask_memory(vault, query="lantern", result_level="passage", limit=1)
+
+    assert [hit["source_identity"] for hit in later["hits"]] == [identity], later
+
+
+def test_an_unpublished_key_edit_is_never_answered_from_memory_or_from_a_fresh_read(
+    vault, passage_tools, monkeypatch
+):
+    """A passage answer attests the bytes the corpus published. An edit that no file event reported
+    was withheld while the memory held the Source, but a fresh read answered it as evidence."""
+    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", "1")
+    call, _encoder = passage_tools
+    saved = commands.op_capture_source(
+        vault, schema.load_source_schema(vault), title="Harbour log", source_kind="session",
+        passages=[{"key": "published-key", "text": "The lantern burns oil."}],
+    )
+    assert "error" not in saved, saved
+    embeddings.index_incremental(vault)
+    publish_reference(vault)
+    request = {"query": "lantern", "limit": 1, "options": {"result_level": "passage"}}
+    first = call("search_memory", request)
+    assert [hit["passage_key"] for hit in first["hits"]] == ["published-key"], first
+    path = vault / saved["source"]["path"]
+    path.write_text(path.read_text().replace("published-key", "unpublished-key"))
+
+    remembered = call("search_memory", request)
+    passage_evidence._VERIFIED_SOURCES.clear()
+    fresh = call("search_memory", request)
+
+    assert [hit["passage_key"] for hit in remembered["hits"]] == ["published-key"], remembered
+    assert fresh["hits"] == [], fresh
+    assert fresh["withheld_chunks"] == 1
+
+
+def test_a_declared_capture_encodes_each_passage_chunk_once(vault, passage_tools, monkeypatch):
+    """The capture's overlap check encoded title-prefixed paragraphs that the index could not
+    reuse, so every passage of a capture was encoded twice."""
+    from collections import Counter
+
+    from exomem import corpus_aware, page_names, passage_evidence
+
+    call, encoder = passage_tools
+    earlier = call("save_source", {"title": "Earlier record", "source_kind": "session", "detail": "full",
+                                   "content": "The harbour keeps one lantern lit."})
+    assert "error" not in earlier, earlier
+    embeddings.index_incremental(vault)  # The overlap check scores against an index with vectors.
+    # add() swallows a failed sweep, so a capture that no longer sweeps would still encode once.
+    sweeps: list[dict[str, float]] = []
+    sweep = corpus_aware._best_cosine_per_file
+
+    def recording_sweep(*args, **kwargs):
+        sweeps.append(sweep(*args, **kwargs))
+        return sweeps[-1]
+
+    monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", recording_sweep)
+    passages = [passage for passage in _mixed_passages("once") if not passage["key"].endswith("/long")]
+    saved = call("save_source", {"title": "Encoded once", "source_kind": "session", "detail": "full",
+                                 "options": {"source_identity": {"system": "archive", "record_id": "once",
+                                                                 "revision": "one"},
+                                             "passages": passages}})
+    assert "error" not in saved, saved
+    path = vault / page_names.resolve_page(vault, saved["source"]["id"])
+    assert embeddings.upsert_after_write_status(vault, [path], defer_during_warm=False).status == "completed"
+
+    page = find_corpus.parse_page(path, 0, vault, content=path.read_bytes(),
+                                  resolved_relative=path.relative_to(vault).as_posix())
+    cut = [chunk.text for chunk in passage_evidence.declared_chunks(page)]
+    assert len(cut) > len(passages)
+    encoded = Counter(encoder.texts)
+    assert {text: encoded[text] for text in cut} == dict.fromkeys(cut, 1)
+    assert not [text for text in encoder.texts if text.startswith("Encoded once")]
+    assert any(page_names.resolve_page(vault, earlier["id"]) in scores for scores in sweeps), sweeps
+
+
+def test_a_source_of_hundreds_of_declared_passages_is_indexed_within_the_preparation_budget(
+    vault, passage_tools, monkeypatch
+):
+    """Sources of 159 or more passages were refused before chunking and never indexed."""
+    from exomem import page_names
+
+    call, encoder = passage_tools
+    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    passages = [{"key": f"g/{n:03d}", "text": " ".join(f"w{n}r{w}" for w in range(200))} for n in range(450)]
+    saved = call("save_source", {"title": "Large record", "source_kind": "session", "detail": "full",
+                                 "options": {"source_identity": {"system": "archive", "record_id": "large",
+                                                                 "revision": "one"},
+                                             "passages": passages}})
+    assert "error" not in saved, saved
+    path = vault / page_names.resolve_page(vault, saved["source"]["id"])
+    before = len(encoder.texts)
+
+    result = embeddings.upsert_after_write_status(vault, [path], defer_during_warm=False)
+
+    assert result.status == "completed", result
+    assert {passage["text"] for passage in passages} <= set(encoder.texts[before:])
+
+
 def test_same_heading_in_an_ordinary_note_stays_searchable(vault):
     """A format-based global strip would erase authored text in an ordinary note."""
     from exomem.find_types import ParsedPage
@@ -692,8 +1275,11 @@ def test_same_heading_in_an_ordinary_note_stays_searchable(vault):
 
 
 @pytest.mark.parametrize("mismatch", ["count", "keys", "texts"])
-def test_inconsistent_declaration_is_withheld_and_counted(vault, passage_tools, mismatch):
+def test_inconsistent_declaration_is_withheld_and_counted(vault, passage_tools, monkeypatch, mismatch):
     """A count or body mismatch must not bind an indexed vector to the wrong caller record."""
+    # The capture starts a background graph rebuild whose vault walk can land after the rewrite
+    # below; that unpublishes the corpus, and the search is refused before it reads the declaration.
+    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", "1")
     call, _encoder = passage_tools
     saved = commands.op_capture_source(
         vault,
@@ -830,6 +1416,225 @@ def test_full_model_admission_refuses_passage_request_without_encoding(passage_t
         finally:
             release.set()
         holder.result()
+
+
+def test_abandoned_passage_search_stops_before_it_encodes(vault, passage_tools, monkeypatch):
+    """A caller that times out must end its search, not leave it running unseen in its admission slot."""
+    call, encoder = passage_tools
+    saved = call(
+        "save_source",
+        {
+            "title": "Survey",
+            "source_kind": "session",
+            "tags": ["readers"],
+            "options": {"passages": [{"key": "record", "text": "The lantern burns oil."}]},
+        },
+    )
+    assert "error" not in saved, saved
+    embeddings.index_incremental(vault)
+    publish_reference(vault)
+    walking, caller_left = threading.Event(), threading.Event()
+    walk = find._managed_eligible_filter_paths
+
+    def walk_that_outlasts_its_caller(*args, **kwargs):
+        walking.set()
+        deadline = time.monotonic() + 10
+        while not caller_left.is_set() and time.monotonic() < deadline:
+            try:
+                # The serving host's cancel scope is where a departed caller is recorded.
+                anyio.from_thread.check_cancelled()
+            except asyncio.CancelledError:
+                caller_left.set()
+            time.sleep(0.01)
+        return walk(*args, **kwargs)
+
+    monkeypatch.setattr(find, "_managed_eligible_filter_paths", walk_that_outlasts_its_caller)
+    mcp = server.build_server(require_auth=False)
+    before = len(encoder.texts)
+
+    async def search_then_leave():
+        async with Client(mcp) as client:
+            async with anyio.create_task_group() as caller:
+                caller.start_soon(
+                    client.call_tool,
+                    "search_memory",
+                    {"query": "lantern", "tags": ["readers"], "options": {"result_level": "passage"}},
+                )
+                assert await anyio.to_thread.run_sync(walking.wait, 10)
+                caller.cancel_scope.cancel()
+
+    asyncio.run(search_then_leave())
+    assert caller_left.is_set()
+    assert encoder.texts[before:] == []
+
+
+def test_a_capture_encode_does_not_hold_up_a_passage_query_on_a_concurrent_encoder(
+    vault, passage_tools, monkeypatch
+):
+    """A capture encodes its Source one inference per shared turn; a search must not queue behind each one."""
+    call, encoder = passage_tools
+    saved = call(
+        "save_source",
+        {
+            "title": "Survey",
+            "source_kind": "session",
+            "tags": ["readers"],
+            "options": {"passages": [{"key": "record", "text": "The lantern burns oil."}]},
+        },
+    )
+    assert "error" not in saved, saved
+    embeddings.index_incremental(vault)
+    publish_reference(vault)
+    # The served ONNX encoder runs inferences side by side; the fixture's plain model does not. The
+    # query runs the real encode path, which picks the turn each inference takes.
+    concurrent = SimpleNamespace(
+        texts_fit=lambda _texts: True,
+        concurrent_encodes=True,
+        encode=lambda texts, **_options: encoder(texts),
+    )
+    monkeypatch.setattr(embeddings, "_MODEL", concurrent)
+    monkeypatch.setattr(embeddings, "get_model", lambda: concurrent)
+    monkeypatch.setattr(embeddings, "embed_texts", REAL_EMBED_TEXTS)
+    monkeypatch.setattr(embeddings, "_QUERY_TURN_GATE", None)
+    shared = runtime_resources.ModelAdmissionGate(2)
+    monkeypatch.setattr(runtime_resources, "_process_gate", lambda: shared)
+    inferring, release = threading.Event(), threading.Event()
+
+    def capture_inference():
+        # A capture holds one admission for its Source and the shared turn for each inference.
+        with shared.admission(), shared.execution():
+            inferring.set()
+            assert release.wait(10)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        capture = pool.submit(capture_inference)
+        assert inferring.wait(5)
+        try:
+            search = pool.submit(
+                call,
+                "search_memory",
+                {"query": "lantern", "tags": ["readers"], "options": {"result_level": "passage"}},
+            )
+            reply = search.result(timeout=5)
+        finally:
+            release.set()
+        capture.result()
+    assert [hit["passage_key"] for hit in reply["hits"]] == ["record"], reply
+    assert shared.admitted_count() == 0
+
+
+def test_a_capture_encode_does_not_hold_up_a_page_query_on_a_concurrent_encoder(
+    vault, passage_tools, monkeypatch
+):
+    """Page search encodes its query on the query lane too, not behind a capture's turn on the shared slot."""
+    call, encoder = passage_tools
+    saved = call("save_source", {"title": "Survey", "source_kind": "session", "tags": ["readers"],
+                                 "content": "The lantern burns oil."})
+    assert "error" not in saved, saved
+    embeddings.index_incremental(vault)
+    concurrent = SimpleNamespace(
+        texts_fit=lambda _texts: True,
+        concurrent_encodes=True,
+        encode=lambda texts, **_options: encoder(texts),
+    )
+    monkeypatch.setattr(embeddings, "_MODEL", concurrent)
+    monkeypatch.setattr(embeddings, "get_model", lambda: concurrent)
+    monkeypatch.setattr(embeddings, "embed_texts", REAL_EMBED_TEXTS)
+    monkeypatch.setattr(embeddings, "_QUERY_TURN_GATE", None)
+    shared = runtime_resources.ModelAdmissionGate(2)
+    monkeypatch.setattr(runtime_resources, "_process_gate", lambda: shared)
+    inferring, release = threading.Event(), threading.Event()
+
+    def capture_inference():
+        with shared.admission(), shared.execution():
+            inferring.set()
+            assert release.wait(10)
+
+    before = len(encoder.texts)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        capture = pool.submit(capture_inference)
+        assert inferring.wait(5)
+        try:
+            reply = pool.submit(call, "search_memory", {"query": "lantern", "tags": ["readers"]}).result(timeout=5)
+            # The managed service prepares its query encode before it retains catalogue rows.
+            prepared = pool.submit(
+                find_candidates.prepare_query_inputs, vault, "lantern", unit=False, page=True
+            ).result(timeout=5)
+        finally:
+            release.set()
+        capture.result()
+    assert any("lantern" in text for text in encoder.texts[before:]), "the page query never reached the encoder"
+    assert [hit["title"] for hit in reply["hits"]] == ["Survey"], reply
+    assert prepared.page is not None and prepared.page.error is None and prepared.page.vector is not None, prepared
+    assert shared.admitted_count() == 0
+
+
+def test_abandoned_passage_search_leaves_its_model_turn_queue_at_once(vault, passage_tools, monkeypatch):
+    """A search queued behind another encode must free its admission when its caller leaves, not after that encode."""
+    call, encoder = passage_tools
+    saved = call(
+        "save_source",
+        {
+            "title": "Survey",
+            "source_kind": "session",
+            "tags": ["readers"],
+            "options": {"passages": [{"key": "record", "text": "The lantern burns oil."}]},
+        },
+    )
+    assert "error" not in saved, saved
+    embeddings.index_incremental(vault)
+    publish_reference(vault)
+    # The query waits for its turn inside the real encode, one turn per batch.
+    plain = SimpleNamespace(texts_fit=lambda _texts: True, encode=lambda texts, **_options: encoder(texts))
+    monkeypatch.setattr(embeddings, "_MODEL", plain)
+    monkeypatch.setattr(embeddings, "get_model", lambda: plain)
+    monkeypatch.setattr(embeddings, "embed_texts", REAL_EMBED_TEXTS)
+    with monkeypatch.context() as service:
+        # Cells run the service profile, whose turn queue is the one a waiter can leave.
+        service.setenv("EXOMEM_CLOUD_CELL", "1")
+        service.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+        gate = runtime_resources.ModelAdmissionGate(2)
+    monkeypatch.setattr(runtime_resources, "_process_gate", lambda: gate)
+    holding, release = threading.Event(), threading.Event()
+
+    def other_encode():
+        with gate.admission(), gate.execution():
+            holding.set()
+            assert release.wait(10)
+
+    def settles(condition, seconds):
+        deadline = time.monotonic() + seconds
+        while not condition() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return condition()
+
+    mcp = server.build_server(require_auth=False)
+    before = len(encoder.texts)
+
+    async def search_then_leave():
+        async with Client(mcp) as client:
+            async with anyio.create_task_group() as caller:
+                caller.start_soon(
+                    client.call_tool,
+                    "search_memory",
+                    {"query": "lantern", "tags": ["readers"], "options": {"result_level": "passage"}},
+                )
+                queued = lambda: gate.waiting_counts()["foreground"] == 1  # noqa: E731
+                assert await anyio.to_thread.run_sync(settles, queued, 10)
+                caller.cancel_scope.cancel()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        holder = pool.submit(other_encode)
+        assert holding.wait(5)
+        try:
+            asyncio.run(search_then_leave())
+            # Only the other encode still holds the gate while it runs.
+            left = lambda: gate.waiting_counts()["foreground"] == 0 and gate.admitted_count() == 1  # noqa: E731
+            assert settles(left, 5)
+        finally:
+            release.set()
+        holder.result()
+    assert encoder.texts[before:] == []
 
 
 def test_non_owner_cannot_bypass_passage_authority_with_an_admission_predicate(

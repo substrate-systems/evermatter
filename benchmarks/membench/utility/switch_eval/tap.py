@@ -86,7 +86,11 @@ def warming_refusal(message: dict) -> bool:
         if not isinstance(value, dict):
             continue
         abstention = value.get("abstention")
-        if isinstance(abstention, dict) and abstention.get("reason") == ACTIVATION_WARMING_REASON:
+        if (
+            value.get("abstained") is True
+            and isinstance(abstention, dict)
+            and abstention.get("reason") == ACTIVATION_WARMING_REASON
+        ):
             return True
         if (
             value.get("code") == RECALL_WARMING_CODE

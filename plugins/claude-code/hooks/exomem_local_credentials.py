@@ -1,14 +1,15 @@
 """Local-service credentials for self-hosted hooks, never shipped in Cloud archives.
 
-Native-MCP hooks do not load this module. The local installer deploys it beside
-the canonical hook scripts for their existing REST and loopback transports; the
-retrieve and capture hooks load it only on those transports, and a missing copy
-reads as "no credential configured".
+The local installer deploys this module beside the canonical hook scripts. The
+retrieve and capture hooks load it for their REST and loopback transports. In
+every activation mode, native MCP included, the retrieve hook also loads it for the
+one credential-free `/health` read of its stale-hooks check. A missing copy reads
+as "no credential configured" and that check stays silent.
 
 This module owns every read of a credential from the user's machine and every
-request that carries one. A hook receives a `Lane`, an opaque route that sends
-the authenticated request for a URL and body, and never holds the secret or
-opens a connection itself.
+request that carries one, plus `get`, the one request that carries none. A hook
+receives a `Lane`, an opaque route that sends the authenticated request for a URL
+and body, and never holds the secret or opens a connection itself.
 
 Sources, in the order a lane resolves them:
 
@@ -33,8 +34,9 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Iterator, MutableMapping
 from pathlib import Path
 
 # The loopback spellings fixed by the network standards, not a vocabulary a user extends.
@@ -51,6 +53,24 @@ def _open_request(request: urllib.request.Request, timeout: float):
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect()).open(
         request, timeout=timeout
     )
+
+
+def get(url: str, timeout: float, max_bytes: int) -> tuple[int, bytes]:
+    """One GET that carries no credential, with no redirect, for the unauthenticated `/health`.
+
+    It lives here because this is the one hook-side module that opens a network connection, and
+    the one the Cloud archive omits. An HTTP error status returns with an empty body; a
+    transport failure raises.
+    """
+    # Bot filters in front of a service commonly refuse urllib's default user agent, so the request names its client.
+    request = urllib.request.Request(url, headers={"User-Agent": "evermatter-hooks"})
+    try:
+        # A loopback service goes direct, as an environment proxy cannot reach it; a remote one keeps that proxy.
+        handlers = [urllib.request.ProxyHandler({})] if urllib.parse.urlsplit(url).hostname in LOOPBACK_HOSTS else []
+        with urllib.request.build_opener(*handlers, _NoRedirect()).open(request, timeout=timeout) as response:
+            return response.getcode(), response.read(max_bytes)
+    except urllib.error.HTTPError as error:
+        return error.code, b""
 
 
 class Lane:
@@ -94,6 +114,27 @@ class Lane:
             return error.code, b""
 
 
+def _rename_aliases(environ: MutableMapping[str, str]) -> list[str]:
+    """Rename each alias name in `environ` into its EXOMEM_ name and remove the alias names.
+
+    Copy of `exomem.env_compat.rename_settings` for a hook, which cannot import the
+    package; `tests/test_setting_names_in_step.py` keeps the copy in step. EVERMATTER_X then
+    KB_MCP_X fills EXOMEM_X only when it is unset. Returns the EVERMATTER_ names whose
+    value differs from a set EXOMEM_ name. This hook reads one credential, and a conflict
+    over it is unclear which credential to send, so its caller treats every conflict as a refusal.
+    """
+    conflicts: list[str] = []
+    for prefix in ("EVERMATTER_", "KB_MCP_"):  # the product's closed naming history
+        for name in [name for name in environ if name.startswith(prefix)]:
+            value = environ.pop(name)
+            canonical = "EXOMEM_" + name[len(prefix) :]
+            if canonical not in environ:
+                environ[canonical] = value
+            elif prefix == "EVERMATTER_" and environ[canonical] != value:
+                conflicts.append(name)
+    return conflicts
+
+
 def service_env_path() -> Path | None:
     explicit = os.environ.get("EXOMEM_SERVICE_ENV", "").strip()
     if explicit:
@@ -107,24 +148,35 @@ def service_env_path() -> Path | None:
 
 
 def service_env_value(name: str, path: Path | None) -> str:
-    """Read the first dotenv value, preserving the managed install's quoting."""
+    """Read the last dotenv value of each name, as python-dotenv does, keeping the install's quoting.
+
+    The file's EVERMATTER_ and KB_MCP_ names fill an unset EXOMEM_ name. When the file sets
+    EVERMATTER_X and EXOMEM_X to different values it returns nothing: it never picks one.
+    """
     if path is None:
         return ""
     try:
         text = path.read_text(encoding="utf-8").lstrip("\ufeff")
     except Exception:  # noqa: BLE001 — hooks must fail softly
         return ""
-    for line in text.splitlines():
-        match = re.match(rf"^\s*{re.escape(name)}\s*=\s*(.*)$", line)
-        if not match:
-            continue
-        value = match.group(1).strip()
-        if len(value) >= 2 and value[0] == value[-1] == '"':
-            value = value[1:-1].replace('\\"', '"').replace("\\\\", "\\")
-        elif len(value) >= 2 and value[0] == value[-1] == "'":
-            value = value[1:-1]
-        return value.strip()
-    return ""
+    found: dict[str, str] = {}
+    for candidate in (
+        name,
+        *(prefix + name[len("EXOMEM_") :] for prefix in ("EVERMATTER_", "KB_MCP_")),
+    ):
+        for line in text.splitlines():
+            match = re.match(rf"^\s*{re.escape(candidate)}\s*=\s*(.*)$", line)
+            if not match:
+                continue
+            value = match.group(1).strip()
+            if len(value) >= 2 and value[0] == value[-1] == '"':
+                value = value[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+            elif len(value) >= 2 and value[0] == value[-1] == "'":
+                value = value[1:-1]
+            found[candidate] = value.strip()
+    if _rename_aliases(found):
+        return ""
+    return found.get(name, "")
 
 
 def rest_key() -> tuple[str, str]:

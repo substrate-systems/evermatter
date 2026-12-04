@@ -112,9 +112,12 @@ def test_python_qualification_uses_exact_producer_while_images_are_running(
         }
         for name in names
     ]
-    observations = iter([[], urls])
+    # A new PyPI project can stay invisible for over a minute after its first upload (one release
+    # on 2026-11-24 failed 55 s in): six empty observations outlast the old 50 s window.
+    observations = iter([[], [], [], [], [], [], urls])
     monkeypatch.setattr(recovery, "pypi_files", lambda *args: next(observations))
-    monkeypatch.setattr(recovery.time, "sleep", lambda seconds: None)
+    pauses = []
+    monkeypatch.setattr(recovery.time, "sleep", pauses.append)
     monkeypatch.setattr(
         recovery.urllib.request, "urlopen", lambda url, timeout: io.BytesIO(url.encode())
     )
@@ -134,6 +137,16 @@ def test_python_qualification_uses_exact_producer_while_images_are_running(
     assert receipt["python"]["state"] == "qualified"
     assert receipt["images"]["state"] == "unqualified"
     assert receipt["consumer_verification"]["state"] == "unverified"
+    assert sum(pauses) > 60
+
+    # Distributions that never appear fail within the bounded observation.
+    pauses.clear()
+    monkeypatch.setattr(recovery, "pypi_files", lambda *args: [])
+    with pytest.raises(ValueError, match="bounded observation"):
+        recovery.qualify_python(
+            "v1.2.3", source, "12", "1", tmp_path, verification_attempt=verification_attempt
+        )
+    assert sum(pauses) <= 300
 
     if verification_attempt == "2":
         with pytest.raises(ValueError, match="predates.*producer attempt"):
@@ -165,6 +178,21 @@ def test_distribution_completeness_requires_matching_package_and_both_kinds():
     assert recovery.distributions_complete(
         ["sample-1.2.3-py3-none-any.whl", "sample-1.2.3.tar.gz"], "sample", "1.2.3"
     )
+
+
+def test_evermatter_releases_publish_the_compat_distribution_under_exomem():
+    assert recovery.package_names({"name": "evermatter"}) == ("evermatter", "exomem")
+    assert recovery.package_names({"name": "exomem"}) == ("exomem",)
+
+    complete = [
+        "evermatter-1.2.3-py3-none-any.whl",
+        "evermatter-1.2.3.tar.gz",
+        "exomem-1.2.3-py3-none-any.whl",
+        "exomem-1.2.3.tar.gz",
+    ]
+    assert recovery.distributions_complete(complete, ("evermatter", "exomem"), "1.2.3")
+    # Missing the compat wheel or sdist is incomplete even with a full evermatter set.
+    assert not recovery.distributions_complete(complete[:2], ("evermatter", "exomem"), "1.2.3")
 
 
 def test_pypi_retry_keeps_matching_bytes_and_rejects_conflicting_immutable_file(tmp_path):
@@ -203,6 +231,46 @@ def test_upload_publishes_release_assets_without_build_metadata(tmp_path, monkey
     monkeypatch.setattr(recovery, "run", upload)
     recovery.main()
     assert uploaded == expected
+
+
+def _upload_file(monkeypatch, tmp_path, *, published):
+    """Run `upload-file` for a notes file with the release's assets as given: a name to its bytes."""
+    notes = tmp_path / "release-notes.json"
+    notes.write_bytes(b'{"schema": 2, "releases": []}\n')
+    monkeypatch.setattr(recovery, "release_assets", lambda tag: [{"name": name} for name in published])
+
+    def download(tag, names, directory):
+        for name in names:
+            (directory / name).write_bytes(published[name])
+
+    monkeypatch.setattr(recovery, "download_release", download)
+    # An older tag has no Cloud archives or other files this command may need to read.
+    monkeypatch.setattr(recovery, "project", lambda tag: pytest.fail("upload-file read the tag's distributions"))
+    monkeypatch.setattr(recovery, "cloud_files", lambda tag: pytest.fail("upload-file read the tag's Cloud archives"))
+    monkeypatch.setattr(
+        "sys.argv",
+        ["release-recovery", "upload-file", "--tag", "v1.2.3", "--directory", str(tmp_path / "dist"), "--file", str(notes)],
+    )
+    return notes
+
+
+def test_upload_file_adds_a_missing_notes_file_without_reading_the_tags_other_artifacts(tmp_path, monkeypatch):
+    notes = _upload_file(monkeypatch, tmp_path, published={})
+    uploaded = []
+    monkeypatch.setattr(recovery, "run", lambda *args: uploaded.append(args))
+
+    recovery.main()
+
+    assert uploaded == [("gh", "release", "upload", "v1.2.3", str(notes))]
+
+
+def test_upload_file_refuses_to_replace_a_published_file_with_other_bytes(tmp_path, monkeypatch):
+    """The refusal that keeps published bytes fixed also stops a notes job, and only that job."""
+    _upload_file(monkeypatch, tmp_path, published={"release-notes.json": b"published earlier"})
+    monkeypatch.setattr(recovery, "run", lambda *args: pytest.fail("replaced a published file"))
+
+    with pytest.raises(ValueError, match="immutable release asset differs: release-notes.json"):
+        recovery.main()
 
 
 def test_partial_release_receipts_can_be_completed_from_original_artifact(tmp_path):
@@ -571,7 +639,14 @@ def test_partial_distributions_select_original_publication_and_exclude_dry_run(
     (tmp_path / wheel).write_bytes(original[wheel])
     monkeypatch.setenv("GITHUB_REPOSITORY", "example/runtime")
     producers = [
-        {"id": run_id, "head_sha": commit, "head_branch": "v1.2.3", "event": "workflow_dispatch"}
+        {
+            "id": run_id,
+            "path": ".github/workflows/release-please.yml",
+            "head_sha": commit,
+            "head_branch": "v1.2.3",
+            "event": "workflow_dispatch",
+            "head_repository": {"full_name": "example/runtime"},
+        }
         for run_id in (200, 100)
     ]
 
@@ -793,6 +868,27 @@ def test_family_assertion_uses_the_existing_verified_index_and_publication_plan(
     }
 
 
+def test_cell_image_qualification_names_the_verified_cloud_image_and_configured_builder(tmp_path, monkeypatch):
+    repository, builder = "ghcr.io/example/cloud", "example/runtime"
+    digest, commit = "sha256:" + "a" * 64, "b" * 40
+    bundle = tmp_path / "original.sigstore.json"
+    plan = {"cloud": {"ref": f"{repository}:1.2.3-cloud"}}
+    monkeypatch.setenv("GITHUB_REPOSITORY", builder)
+
+    def verify(path, tag, source, image, family):
+        assert (path, tag, source, image, family) == (bundle, "v1.2.3", commit, repository, "cloud")
+        return digest
+
+    monkeypatch.setattr(recovery, "verify_image_bundle", verify)
+    assert recovery.qualified_cell_image(
+        bundle, "v1.2.3", commit, plan, tmp_path, repository=repository, builder=builder,
+    ) == {"spec": {"images": {f"{repository}@{digest}": "1.2.3"}}}
+    with pytest.raises(ValueError, match="configured cell image repository and builder"):
+        recovery.qualified_cell_image(
+            bundle, "v1.2.3", commit, plan, tmp_path, repository=repository, builder="example/other",
+        )
+
+
 def test_failed_original_evidence_cannot_emit_a_family_assertion(tmp_path, monkeypatch):
     def refuse(*args):
         raise ValueError("original image verification failed")
@@ -806,3 +902,177 @@ def test_failed_original_evidence_cannot_emit_a_family_assertion(tmp_path, monke
             {"cloud": {"ref": "ghcr.io/example/runtime:v1.2.3"}},
             "cloud",
         )
+
+
+def test_compat_pyproject_names_exomem_in_its_own_extras():
+    # An exomem extra that still required evermatter[...] would install both
+    # distributions over the same module files.
+    import tomllib
+
+    from packaging.requirements import Requirement
+
+    source = (ROOT / "pyproject.toml").read_text()
+    project = tomllib.loads(recovery.compat_pyproject(source, "exomem"))["project"]
+    requirements = list(project["dependencies"]) + [
+        r for extra in project["optional-dependencies"].values() for r in extra
+    ]
+    assert project["name"] == "exomem"
+    assert "evermatter" not in {Requirement(r).name for r in requirements}
+    assert any(Requirement(r).name == "exomem" for r in requirements)
+
+
+def test_a_release_cut_before_a_repository_move_verifies_against_the_repository_that_built_it(
+    tmp_path, monkeypatch
+):
+    """A moved repository keeps old releases signed under the old name; they must still verify."""
+    import base64
+    import json
+
+    commit = "a" * 40
+    digest = "b" * 64
+    cuts = tmp_path / "release-cuts"
+    cuts.mkdir()
+    (cuts / "v1.2.3.json").write_text(json.dumps({"evidence": {"repository": "Example/former"}}))
+    monkeypatch.setattr(recovery, "RELEASE_CUTS", cuts)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example/runtime")
+    bundle = tmp_path / f"exomem-image-cloud-{commit}-{digest}-123-1.sigstore.json"
+    statement = {
+        "subject": [{"name": "ghcr.io/example/former", "digest": {"sha256": digest}}],
+        "predicate": {
+            "runDetails": {
+                "metadata": {
+                    "invocationId": "https://github.com/Example/former/actions/runs/123/attempts/1"
+                }
+            }
+        },
+    }
+    bundle.write_text(
+        json.dumps(
+            {"dsseEnvelope": {"payload": base64.b64encode(json.dumps(statement).encode()).decode()}}
+        )
+    )
+    inspection = {
+        "images": {"linux/amd64": {}},
+        "provenance": {
+            "linux/amd64": {"SLSA": {"invocation": {"parameters": {"args": {"target": "cloud"}}}}}
+        },
+    }
+    calls = []
+
+    def run(*args):
+        calls.append(args)
+        if args[0] == "gh":
+            return json.dumps([{"verificationResult": {"statement": statement}}])
+        return json.dumps(inspection)
+
+    monkeypatch.setattr(recovery, "run", run)
+
+    assert (
+        recovery.verify_image_bundle(bundle, "v1.2.3", commit, "ghcr.io/example/former", "cloud")
+        == "sha256:" + digest
+    )
+    verify = next(call for call in calls if call[:3] == ("gh", "attestation", "verify"))
+    assert verify[verify.index("--repo") + 1] == "Example/former"
+    assert verify[verify.index("--signer-workflow") + 1] == (
+        "Example/former/.github/workflows/release-please.yml"
+    )
+
+
+BUILD_CACHE_COMMIT = "a" * 40
+
+
+def release_dispatch(head_branch: str, head_sha: str, repository: str = "example-org/example") -> dict:
+    return {
+        "path": ".github/workflows/release-please.yml",
+        "event": "workflow_dispatch",
+        "conclusion": "success",
+        "head_branch": head_branch,
+        "head_sha": head_sha,
+        "head_repository": {"full_name": repository},
+    }
+
+
+def test_a_branch_named_like_a_release_tag_cannot_seed_the_build_cache(monkeypatch) -> None:
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example-org/example")
+    # The newest artifact comes from a branch called v1.2.0 that runs an edited workflow;
+    # the older one from the release run on tag v1.1.0.
+    responses = {
+        "repos/example-org/example/actions/artifacts?name=av-lgpl-cache-arm64&per_page=30": {
+            "artifacts": [
+                {"expired": False, "workflow_run": {"id": 30}},
+                {"expired": False, "workflow_run": {"id": 20}},
+            ]
+        },
+        "repos/example-org/example/actions/runs/30": release_dispatch("v1.2.0", "b" * 40),
+        "repos/example-org/example/actions/runs/20": release_dispatch("v1.1.0", BUILD_CACHE_COMMIT),
+        "repos/example-org/example/git/ref/tags/v1.2.0": {"object": {"type": "commit", "sha": "c" * 40}},
+        "repos/example-org/example/git/ref/tags/v1.1.0": {
+            "object": {"type": "commit", "sha": BUILD_CACHE_COMMIT}
+        },
+    }
+
+    assert recovery.build_cache_run("av-lgpl-cache-arm64", "99", responses.__getitem__) == "20"
+
+
+@pytest.mark.parametrize(
+    ("producer_ids", "expected"),
+    [((30, 20), "20"), ((30,), None)],
+    ids=["use-older-success", "build-without-cache"],
+)
+def test_failed_release_run_cannot_seed_the_build_cache(monkeypatch, producer_ids, expected) -> None:
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example-org/example")
+    failed_commit = "b" * 40
+    failed_producer = release_dispatch("v1.2.0", failed_commit) | {"conclusion": "failure"}
+    responses = {
+        "repos/example-org/example/actions/artifacts?name=av-lgpl-cache-arm64&per_page=30": {
+            "artifacts": [
+                {"expired": False, "workflow_run": {"id": producer_id}}
+                for producer_id in producer_ids
+            ]
+        },
+        "repos/example-org/example/actions/runs/30": failed_producer,
+        "repos/example-org/example/actions/runs/20": release_dispatch("v1.1.0", BUILD_CACHE_COMMIT),
+        "repos/example-org/example/git/ref/tags/v1.2.0": {
+            "object": {"type": "commit", "sha": failed_commit}
+        },
+        "repos/example-org/example/git/ref/tags/v1.1.0": {
+            "object": {"type": "commit", "sha": BUILD_CACHE_COMMIT}
+        },
+    }
+
+    assert recovery.build_cache_run("av-lgpl-cache-arm64", "99", responses.__getitem__) == expected
+
+
+def test_a_run_on_a_tag_that_is_not_a_release_tag_cannot_seed_the_build_cache(monkeypatch) -> None:
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example-org/example")
+    # Anyone who can push may create a tag outside the protected release pattern and
+    # dispatch an edited workflow on it; the run's commit then matches that tag.
+    responses = {
+        "repos/example-org/example/actions/artifacts?name=av-lgpl-cache-amd64&per_page=30": {
+            "artifacts": [{"expired": False, "workflow_run": {"id": 50}}]
+        },
+        "repos/example-org/example/actions/runs/50": release_dispatch("build-tools", BUILD_CACHE_COMMIT),
+        "repos/example-org/example/git/ref/tags/build-tools": {
+            "object": {"type": "commit", "sha": BUILD_CACHE_COMMIT}
+        },
+    }
+
+    assert recovery.build_cache_run("av-lgpl-cache-amd64", "99", responses.__getitem__) is None
+
+
+def test_a_fork_pull_request_run_cannot_seed_the_build_cache(monkeypatch) -> None:
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example-org/example")
+    fork_run = release_dispatch("v1.1.0", BUILD_CACHE_COMMIT, repository="someone/example") | {
+        "event": "pull_request"
+    }
+    responses = {
+        "repos/example-org/example/actions/artifacts?name=av-lgpl-cache-amd64&per_page=30": {
+            "artifacts": [{"expired": False, "workflow_run": {"id": 40}}]
+        },
+        "repos/example-org/example/actions/runs/40": fork_run,
+        "repos/example-org/example/git/ref/tags/v1.1.0": {
+            "object": {"type": "commit", "sha": BUILD_CACHE_COMMIT}
+        },
+    }
+
+    assert recovery.build_cache_run("av-lgpl-cache-amd64", "99", responses.__getitem__) is None

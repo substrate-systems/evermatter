@@ -29,7 +29,7 @@ import unicodedata
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from . import (
     access,
@@ -37,8 +37,11 @@ from . import (
     capabilities,
     find_policy,
     find_results,
+    freshness,
     media_store,
+    note_types,
     query_data,
+    request_budget,
     reserved_paths,
     source_inspection,
     state_paths,
@@ -142,8 +145,10 @@ class Card:
 class Lane:
     """What the lane found and, when it could not search everything, why.
 
-    `warming` names the lane while datasets are still being indexed; `failed` names it when
-    the sidecar could not answer. Both are visible states, never an empty result.
+    `warming` names the lane while datasets are still being indexed, or while a card or original
+    read gave nothing before the private-identity inventory existed; `failed` names it when the
+    sidecar could not answer. Both are visible states, never an empty result. A lane that the
+    request's deadline stopped carries neither: the request's budget names it as truncated.
     """
 
     hits: list[Hit] = field(default_factory=list)
@@ -300,7 +305,7 @@ def _store(conn: sqlite3.Connection, card: Card, rendering: source_inspection.Va
 # ------------------------------------------------------------------ the cards a request may see
 
 
-def _card_of(page: ParsedPage) -> Card | None:
+def _card_of(page: ParsedPage, type_basis: note_types.Basis) -> Card | None:
     """The card as a value-search candidate, or None when it does not qualify.
 
     A card qualifies when it is a dataset card, its inspection status is ready or limited, it
@@ -311,7 +316,7 @@ def _card_of(page: ParsedPage) -> Card | None:
     fm = page.frontmatter
     original, sha, size = fm.get("data_file"), fm.get("binary_sha256"), fm.get("binary_size")
     if (
-        not page.is_dataset_card
+        not page.is_dataset_card_under(type_basis)
         or fm.get("inspection_status") not in source_inspection.VALUE_STATUSES
         or not isinstance(original, str)
         or original != page.rel_path[: -len(".md")]
@@ -324,20 +329,67 @@ def _card_of(page: ParsedPage) -> Card | None:
     return Card(page.rel_path, original, page.snapshot_hash, sha, page)
 
 
-#: The qualified cards of each (vault, scope), valid while the scope's projection key holds.
-_CARDS: dict[tuple[str, str], tuple[tuple, tuple[Card, ...]]] = {}
+class _CardCache(NamedTuple):
+    """One (vault, scope)'s qualified cards, and what they were read at."""
+
+    version: tuple  # the projection key: the cards hold while it holds
+    checkpoint: object  # the recall checkpoint of that key, where the next delta starts
+    paths: frozenset[str]  # every card path of the projection at that key
+    cards: tuple[Card, ...]
+    # card paths that gave no page during start-up, or that a request's deadline left unread: read again
+    # on the next search
+    unread: tuple[str, ...]
+    missed: frozenset[str] = frozenset()  # card paths that gave no page after start-up, read again on a key move
+
+
+_CARDS: dict[tuple[str, str], _CardCache] = {}
+
+
+def _cut_at_deadline() -> bool:
+    """Whether the request's deadline stopped this lane, which its budget then names as truncated.
+
+    A lane the deadline stopped is not warming: the reply says that time ran out, and the next search
+    with time left reads what this one left (`_CardCache.unread`, `_reconcile`).
+    """
+    budget = request_budget.current()
+    return budget is not None and LANE in budget.truncated
+
+
+def _qualify(vault_root: Path, paths: Iterable[str]) -> tuple[list[Card], list[str], list[str]]:
+    """`(qualified cards, paths that gave no page, paths the request's deadline left unread)` for card
+    paths of the recall projection."""
+    from . import find as find_module
+
+    # Every caller shares the card cache, so a card qualifies under the owner's note types, as the
+    # catalogue classifies; each caller's admission applies when its request reads the cache.
+    type_basis = note_types.Basis(vault_root, owner_local=True)
+    qualified: list[Card] = []
+    unread: list[str] = []
+    ordered = list(paths)
+    for index, path in enumerate(ordered):
+        if request_budget.cut_at_deadline(LANE):
+            return qualified, unread, ordered[index:]
+        page = find_module._resolve_page(vault_root, path)
+        if page is None:
+            unread.append(path)
+            continue
+        card = _card_of(page, type_basis)
+        if card is not None and access.is_indexable(vault_root, card.original):
+            qualified.append(card)
+    return qualified, unread, []
 
 
 def _cards_in_scope(
-    vault_root: Path, scope: str, admit_path: Callable[[str], bool] | None
-) -> tuple[dict[str, Card], frozenset[str], str]:
-    """`(cards by original path, the scope's recall paths, scope prefix)` for a request.
+    vault_root: Path, scope: str, admit_path: Callable[[str], bool] | None, *, settled: bool
+) -> tuple[dict[str, Card], frozenset[str], str, bool]:
+    """`(cards by original path, the scope's recall paths, scope prefix, cards unread)`.
 
     Cards come from the request's own recall projection, so the exclusion rules of ordinary
     recall (Records and Planning descendants, access tiers) apply to the card before it is
     read, and the access tier applies to the original. The caller's content admission then
     applies to the card and to the original, so a dataset the caller may not read never
-    reaches the pool.
+    reaches the pool. The last value says that some projected card gave no page. `settled` says
+    whether the private-identity inventory existed before any read of this request.
     """
     from . import find as find_module
 
@@ -348,23 +400,66 @@ def _cards_in_scope(
     key = (str(vault_root.resolve()), walk_scope)
     version = snapshot.projection_key(walk_scope)
     known = _CARDS.get(key)
-    if known is None or known[0] != version:
+    # Card reads wait on the private-identity inventory. A card that gave no page before the
+    # inventory existed may only have waited out its budget, so the next search reads it again;
+    # remembering it as absent would hide its dataset for the life of the process. Once the
+    # inventory existed before the read, no wait explains a missing page (a linked, refused or
+    # unparsable card), so it is not read again until the projection key moves.
+    if known is None or known.version != version:
         # Reading every card on every search would cost more than the lane. The projection key
-        # moves whenever a card is added, changed or removed, or the access policy changes, so
-        # a search with no change reads no card.
-        qualified = []
-        for path in sorted(p for p in projected if p.lower().endswith(_CARD_SUFFIXES) and p.startswith(prefix)):
-            page = find_module._resolve_page(vault_root, path)
-            card = _card_of(page) if page is not None else None
-            if card is not None and access.is_indexable(vault_root, card.original):
-                qualified.append(card)
-        _CARDS[key] = known = (version, tuple(qualified))
+        # moves on every write, so after one only the cards the registry names as changed, the
+        # card paths new to the projection and the cards that gave no page are read again, and
+        # every card when the registry cannot name what changed. The delta is trusted only for
+        # cards already read: a card path the cache has never seen is always read.
+        checkpoint = snapshot.recall_checkpoint(walk_scope)
+        paths = frozenset(p for p in projected if p.lower().endswith(_CARD_SUFFIXES) and p.startswith(prefix))
+        touched = None if known is None else _touched_since(vault_root, walk_scope, known, version, checkpoint)
+        if touched is None:
+            reread, kept = paths, ()
+        else:
+            reread = (paths & touched) | (paths - known.paths) | (paths & (set(known.unread) | known.missed))
+            kept = tuple(card for card in known.cards if card.card_path in paths and card.card_path not in reread)
+        # A card the deadline left unread is read on the next search whatever `settled` says: no read of
+        # it explains its absence.
+        found, unread, cut = _qualify(vault_root, sorted(reread))
+        cards = tuple(sorted(kept + tuple(found), key=lambda card: card.card_path))
+        _CARDS[key] = known = _CardCache(
+            version, checkpoint, paths, cards,
+            (() if settled else tuple(unread)) + tuple(cut), frozenset(unread) if settled else frozenset(),
+        )
+    elif known.unread:
+        found, unread, cut = _qualify(vault_root, known.unread)
+        merged = tuple(sorted(known.cards + tuple(found), key=lambda card: card.card_path))
+        _CARDS[key] = known = known._replace(
+            cards=merged,
+            unread=(() if settled else tuple(unread)) + tuple(cut),
+            missed=(known.missed | frozenset(unread)) if settled else known.missed,
+        )
     cards = {
         card.original: card
-        for card in known[1]
+        for card in known.cards
         if admit_path is None or (admit_path(card.card_path) and admit_path(card.original))
     }
-    return cards, projected, prefix
+    return cards, projected, prefix, bool(known.unread)
+
+
+def _touched_since(
+    vault_root: Path, scope: str, known: _CardCache, version: tuple, checkpoint: object
+) -> frozenset[str] | None:
+    """The paths changed or deleted since the cards were last read, or None to read every card.
+
+    A change of policy or access may change any card's admission, so it reads every card. So
+    does a history the live registry cannot bridge, and a delta that a safety-net walk
+    recorded: the walk ran off-lock, so its diff may miss a concurrent edit.
+    """
+    if known.version[1:] != version[1:]:
+        return None
+    delta = freshness.recall_delta_since_live(vault_root, scope, known.checkpoint)
+    if delta is None or not delta.complete or delta.requires_source_proof or delta.to != checkpoint:
+        return None
+    # The registry keys paths as its publishers spelled the root; recall paths are vault-relative.
+    touched = {freshness.registry_rel(vault_root, path) for path in delta.changed | delta.deleted}
+    return None if None in touched else frozenset(touched)
 
 
 def _read_original(vault_root: Path, card: Card) -> bytes | None:
@@ -398,11 +493,12 @@ def _reconcile(
     cards: dict[str, Card],
     projected: frozenset[str],
     prefix: str,
-) -> tuple[frozenset[str], bool]:
+) -> tuple[frozenset[str], bool, bool]:
     """Bring the rows in step with `cards`.
 
     Returns the originals whose row was built from the card's current bytes, the only rows a
-    search may read, and whether datasets are still unindexed.
+    search may read, whether datasets are still unindexed, and whether an original read gave
+    no bytes this request. A build the request's deadline leaves for later is still unindexed.
     """
     stored = {
         original: (card_path, card_hash)
@@ -415,13 +511,17 @@ def _reconcile(
             conn.execute("COMMIT")
     current = {original for original, card in cards.items() if stored.get(original, ("", ""))[1] == card.card_hash}
     pending = [card for original, card in cards.items() if original not in current]
+    missed = False
     for card in pending[:MAX_BUILDS_PER_REQUEST]:
+        if request_budget.cut_at_deadline(LANE):
+            return frozenset(current), True, missed
         data = _read_original(vault_root, card)
         if data is None:
+            missed = True
             continue  # the original is missing or not the recorded bytes: retried next request
         _store(conn, card, source_inspection.render_values(data, Path(card.original).suffix))
         current.add(card.original)
-    return frozenset(current), len(pending) > MAX_BUILDS_PER_REQUEST
+    return frozenset(current), len(pending) > MAX_BUILDS_PER_REQUEST, missed
 
 
 # ------------------------------------------------------------------ matching
@@ -738,7 +838,9 @@ def _window(lines: list[str], shown: list[int]) -> str:
     return emit(ordered)
 
 
-def _hit(vault_root: Path, card: Card, match: _Match, needles: _Needles) -> Hit | None:
+def _hit(
+    vault_root: Path, card: Card, match: _Match, needles: _Needles, type_basis: note_types.Basis
+) -> Hit | None:
     from .find_types import Hit
 
     rendering = _rendering_of(vault_root, card)
@@ -760,7 +862,7 @@ def _hit(vault_root: Path, card: Card, match: _Match, needles: _Needles) -> Hit 
     return Hit(
         path=card.original,
         type=page.page_type,
-        scope=page.scope,
+        scope=page.scope_under(type_basis),
         title=page.title,
         updated=page.updated,
         excerpt=find_results.collapse("\n".join(lines[shown[0] :]))[: find_results.EXCERPT_MAX_LEN],
@@ -802,15 +904,19 @@ def search(
     if not fts5_available():
         return Lane(failed=(LANE,))
     try:
-        cards, projected, prefix = _cards_in_scope(vault_root, scope, admit_path)
+        # Read once, before any read: an inventory that finishes during the reads explains them.
+        settled = reserved_paths.identity_catalogue_ready(vault_root)
+        cards, projected, prefix, unread = _cards_in_scope(vault_root, scope, admit_path, settled=settled)
+        missed = False
+        if cards:
+            conn = _connect(vault_root)
+            try:
+                indexed, unindexed, missed = _reconcile(conn, vault_root, cards, projected, prefix)
+                matches = _match(conn, groups, needles, indexed)
+            finally:
+                conn.close()
         if not cards:
-            return Lane()
-        conn = _connect(vault_root)
-        try:
-            indexed, unindexed = _reconcile(conn, vault_root, cards, projected, prefix)
-            matches = _match(conn, groups, needles, indexed)
-        finally:
-            conn.close()
+            return Lane(warming=() if _cut_at_deadline() else _loading(settled, unread))
     except (sqlite3.Error, OSError) as error:
         log.warning("dataset value search unavailable: %s", error)
         return Lane(failed=(LANE,))
@@ -828,12 +934,28 @@ def search(
     compact_only.sort(key=lambda entry: entry[0])
     compact_only.sort(key=lambda entry: updated(entry[0]), reverse=True)
     ordered = (word + compact_only)[: max(0, min(limit, MAX_VALUE_HITS))]
-    hits = [
-        hit
-        for original, match in ordered
-        if (hit := _hit(vault_root, cards[original], match, needles)) is not None
-    ]
-    return Lane(hits, warming=(LANE,) if unindexed else ())
+    type_basis = note_types.Basis(vault_root)
+    hits = []
+    for original, match in ordered:
+        if request_budget.cut_at_deadline(LANE):
+            break
+        if (hit := _hit(vault_root, cards[original], match, needles, type_basis)) is not None:
+            hits.append(hit)
+    if _cut_at_deadline():
+        return Lane(hits)
+    # A hit drops when its original reads nothing at this point, as a build read can.
+    loading = _loading(settled, unread or missed or len(hits) < len(ordered))
+    return Lane(hits, warming=(LANE,) if unindexed else loading)
+
+
+def _loading(settled: bool, read_nothing: bool) -> tuple[str, ...]:
+    """The lane as warming when a card or original read gave nothing while it may still load.
+
+    Those reads wait on the private-identity inventory; until it exists, a read that gave nothing
+    is still loading. Once it exists, it is a card that does not parse or an original that is not
+    the recorded bytes, which no wait changes.
+    """
+    return (LANE,) if read_nothing and not settled else ()
 
 
 def fuse(pages: list[Hit], values: Iterable[Hit], *, limit: int, rrf_k: int) -> list[Hit]:

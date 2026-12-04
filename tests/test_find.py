@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from exomem import find as find_module
+from exomem import note_types
 
 
 def test_query_substring_hits_body(vault: Path) -> None:
@@ -93,6 +94,26 @@ def test_semantic_chunk_inside_origin_carrier_uses_complete_parent(vault: Path) 
     assert "Visible regulator conclusion." in excerpt
     assert "private-attribution" not in excerpt
     assert "regulator" in find_module._stem_anchored_excerpt(page, "regulation")
+
+
+def test_a_matched_chunk_with_no_prose_gives_way_to_the_keyword_excerpt(vault: Path) -> None:
+    """A heading or a stub as the excerpt hid which page held the fact an agent needed."""
+    path = vault / "Knowledge Base/Notes/Insights/stub-chunk.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "---\ntype: insight\n---\n\n# Stub chunk\n\n## Relations\n\n"
+        "The regulator doubled the staffing quota for the north depot in March.\n",
+        encoding="utf-8",
+    )
+    page = find_module._CACHE.get(path, vault)
+    keyword = "The regulator doubled the staffing quota for the north depot in March."
+
+    assert find_module._semantic_excerpt(page, "regulator", "## Relations", keyword) == keyword
+    assert find_module._semantic_excerpt(page, "regulator", "Too short.", keyword) == keyword
+    prose = "The regulator doubled the staffing quota for the north depot in March, citing the audit."
+    assert find_module._semantic_excerpt(page, "regulator", "## Staffing\n\n" + prose, keyword).endswith("the audit.")
+    # With no keyword excerpt to give way to, the chunk is still served.
+    assert find_module._semantic_excerpt(page, "regulator", "## Relations", None) == "## Relations"
 
 
 def test_origin_excerpt_keeps_raw_capture_and_withholds_a_literal_example(vault: Path) -> None:
@@ -424,12 +445,13 @@ def _mk_page(fm: dict):
 
 
 def test_file_kind_classification() -> None:
-    assert _mk_page({}).file_kind == "note"
-    assert _mk_page({"type": "insight"}).file_kind == "note"
-    assert _mk_page({"media_type": "pdf"}).file_kind == "pdf"
-    assert _mk_page({"media_type": "image"}).file_kind == "image"
-    assert _mk_page({"type": "dataset", "format": "csv"}).file_kind == "csv"
-    assert _mk_page({"type": "dataset"}).file_kind == "dataset"
+    shipped = note_types.Basis(None)
+    assert _mk_page({}).file_kind_under(shipped) == "note"
+    assert _mk_page({"type": "insight"}).file_kind_under(shipped) == "note"
+    assert _mk_page({"media_type": "pdf"}).file_kind_under(shipped) == "pdf"
+    assert _mk_page({"media_type": "image"}).file_kind_under(shipped) == "image"
+    assert _mk_page({"type": "dataset", "format": "csv"}).file_kind_under(shipped) == "csv"
+    assert _mk_page({"type": "dataset"}).file_kind_under(shipped) == "dataset"
 
 
 def test_passes_filters_default_allows_all_kinds() -> None:
@@ -442,12 +464,14 @@ def test_passes_filters_file_types_include_and_exclude() -> None:
     pdf = _mk_page({"media_type": "pdf"})
     note = _mk_page({"type": "insight"})
     ds = _mk_page({"type": "dataset", "format": "csv"})
+    shipped = note_types.Basis(None)
+    unfiltered = {"types": None, "projects": None, "tags": None, "type_basis": shipped}
     # include: only listed kinds pass
-    assert find_module._passes_filters(pdf, types=None, projects=None, tags=None, file_types=["pdf"])
-    assert not find_module._passes_filters(note, types=None, projects=None, tags=None, file_types=["pdf"])
+    assert find_module._passes_filters(pdf, **unfiltered, file_types=["pdf"])
+    assert not find_module._passes_filters(note, **unfiltered, file_types=["pdf"])
     # exclude: listed kinds drop, others pass
-    assert not find_module._passes_filters(ds, types=None, projects=None, tags=None, exclude_file_types=["csv"])
-    assert find_module._passes_filters(note, types=None, projects=None, tags=None, exclude_file_types=["csv"])
+    assert not find_module._passes_filters(ds, **unfiltered, exclude_file_types=["csv"])
+    assert find_module._passes_filters(note, **unfiltered, exclude_file_types=["csv"])
 
 
 # ---------------- speaker filter (diarized media; default = no speaker scoping) ----------------

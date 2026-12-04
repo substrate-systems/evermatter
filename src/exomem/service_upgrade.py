@@ -24,7 +24,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote_to_bytes
 
+from . import managed_runtime, managed_stop
 from .governance.scrubber import NOTICE, scrub_text
+from .install_info import DISTRIBUTION_NAMES, distribution_probe
 
 MAX_CONTROL_BYTES = 64 * 1024
 #: Bound on the uv stderr tail surfaced in a staging failure: at most this
@@ -67,6 +69,25 @@ def _require_lifecycle_support(status: dict[str, Any]) -> None:
     required = set(status.get("required_lifecycle_state_compatibility", ()))
     if required - set(lifecycle_state_compatibility_ids()):
         raise RuntimeError("use a compatible managed upgrade operator for the active artifact formats")
+
+
+def _require_stop_reservation_support(status: dict[str, Any]) -> None:
+    if status.get("stop_reservation_protocol") == managed_stop.PROTOCOL:
+        return
+    serving = (status.get("active") or {}).get("python")
+    if not isinstance(serving, str) or not Path(serving).is_absolute():
+        raise RuntimeError("could not verify the serving interpreter's stop reservation support")
+    try:
+        probe = subprocess.run(
+            [serving, "-I", managed_stop.__file__, "capability"],
+            capture_output=True, timeout=5, check=False,
+        )
+    except subprocess.SubprocessError as error:
+        raise RuntimeError("could not verify the serving interpreter's stop reservation support") from error
+    if probe.returncode:
+        raise RuntimeError("could not verify the serving interpreter's stop reservation support")
+    if probe.stdout.strip() != b"legacy":
+        raise RuntimeError("refresh the launcher before upgrading a worker with stop reservation")
 
 
 def _releases_directory(runtime_dir: Path) -> Path:
@@ -139,17 +160,19 @@ _STATE_DECLARATIONS_PROBE = (
 )
 
 _TARGET_PROBE = (
-    "import json; import importlib.metadata as m\n"
+    "import json\n"
     + _STATE_DECLARATIONS_PROBE
-    + 'print(json.dumps({"version": m.version("exomem"), "state_descriptors": descriptors, '
+    + distribution_probe("_installed_version")
+    + 'print(json.dumps({"version": _installed_version, "state_descriptors": descriptors, '
     '"supported_state_compatibility": compatibility}))'
 )
 
 _WHEEL_TARGET_PROBE = (
-    "import base64; import csv; import hashlib; import importlib.metadata as m; import json\n"
+    "import base64; import csv; import hashlib; import json\n"
     + _STATE_DECLARATIONS_PROBE
+    + distribution_probe("_installed_version")
+    + distribution_probe("distribution", "distribution")
     + "try:\n"
-    '    distribution = m.distribution("exomem")\n'
     '    name = distribution.metadata["Name"]\n'
     '    raw_direct_url = distribution.read_text("direct_url.json")\n'
     "    direct_url = json.loads(raw_direct_url) if raw_direct_url else None\n"
@@ -168,7 +191,7 @@ _WHEEL_TARGET_PROBE = (
     "    name = None\n"
     "    direct_url = None\n"
     "    record_hashes = None\n"
-    'print(json.dumps({"version": m.version("exomem"), "name": name, '
+    'print(json.dumps({"version": _installed_version, "name": name, '
     '"direct_url": direct_url, "record_hashes": record_hashes, "state_descriptors": descriptors, '
     '"supported_state_compatibility": compatibility}))'
 )
@@ -245,7 +268,16 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+_NOT_THIS_PACKAGE = f"candidate artifact is not an {' or '.join(DISTRIBUTION_NAMES)} wheel"
+
+
+def _canonical_distribution(name: str) -> str:
+    """The PEP 503 normalized form of a distribution name."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
 def _wheel_metadata(wheel: Path) -> tuple[str, str]:
+    """The wheel's normalized distribution name and version; refuse a wheel of another package."""
     if wheel.suffix != ".whl":
         raise RuntimeError("candidate artifact must be a wheel")
     _regular_file(wheel)
@@ -253,15 +285,15 @@ def _wheel_metadata(wheel: Path) -> tuple[str, str]:
         with zipfile.ZipFile(wheel) as archive:
             metadata_names = [name for name in archive.namelist() if name.endswith(".dist-info/METADATA")]
             if len(metadata_names) != 1 or "exomem/__init__.py" not in archive.namelist():
-                raise RuntimeError("candidate artifact is not an Exomem wheel")
+                raise RuntimeError(_NOT_THIS_PACKAGE)
             metadata = BytesParser().parsebytes(archive.read(metadata_names[0]))
     except (OSError, zipfile.BadZipFile) as exc:
         raise RuntimeError("candidate artifact is not a readable wheel") from exc
-    name = metadata.get("Name", "").strip()
+    name = _canonical_distribution(metadata.get("Name", "").strip())
     version = metadata.get("Version", "").strip()
-    if re.sub(r"[-_.]+", "-", name).lower() != "exomem" or not version:
-        raise RuntimeError("candidate artifact is not an Exomem wheel")
-    if not wheel.name.startswith(f"exomem-{version}-"):
+    if name not in DISTRIBUTION_NAMES or not version:
+        raise RuntimeError(_NOT_THIS_PACKAGE)
+    if not wheel.name.startswith(f"{name}-{version}-"):
         raise RuntimeError("candidate wheel filename does not match its package metadata")
     return name, version
 
@@ -324,7 +356,8 @@ def _snapshot_wheel(wheel: Path, target_dir: Path) -> tuple[Path, str, str]:
 def _verify_wheel_install(identity: dict[str, object], snapshot: Path, digest: str, version: str) -> None:
     name = identity.get("name")
     direct_url = identity.get("direct_url")
-    if re.sub(r"[-_.]+", "-", str(name)).lower() != "exomem" or identity["version"] != version:
+    wheel_name, _ = _wheel_metadata(snapshot)
+    if _canonical_distribution(str(name)) != wheel_name or identity["version"] != version:
         raise RuntimeError("staged candidate package identity does not match its wheel")
     if not isinstance(direct_url, dict):
         raise RuntimeError("staged candidate did not record wheel provenance")
@@ -440,6 +473,9 @@ def _stage_into(
     if target_dir.stat().st_uid != os.getuid() or target_dir.stat().st_mode & 0o077:
         raise RuntimeError("managed release directory is not owner-only")
     snapshot: Path | None = None
+    # A PyPI release installs under the former name, which carries every release,
+    # including the pre-rename ones a rollback stages (openspec rename-to-evermatter D3).
+    distribution = DISTRIBUTION_NAMES[-1]
     wheel_name = ""
     wheel_version = ""
     digest = ""
@@ -448,12 +484,12 @@ def _stage_into(
             raise RuntimeError("candidate wheel requires a full hexadecimal source revision")
         wheel_path = wheel.expanduser()
         _regular_file(wheel_path)
-        snapshot, _, wheel_version = _snapshot_wheel(wheel_path.resolve(), target_dir)
+        snapshot, distribution, wheel_version = _snapshot_wheel(wheel_path.resolve(), target_dir)
         wheel_name = wheel_path.name
         digest = _sha256_file(snapshot)
     environment = target_dir / "venv" if snapshot else target_dir
     target_python = environment / "bin" / "python"
-    requirement = f"exomem[{PROFILES[profile]}]" if PROFILES[profile] else "exomem"
+    requirement = f"{distribution}[{PROFILES[profile]}]" if PROFILES[profile] else distribution
     if snapshot:
         requirement = f"{requirement} @ {snapshot.as_uri()}#sha256={digest}"
     elif package_version:
@@ -461,7 +497,7 @@ def _stage_into(
     uv = _uv()
     for command in (
         [uv, "venv", "--python", str(launcher), str(environment)],
-        [uv, "pip", "install", "--refresh-package", "exomem", "--python", str(target_python),
+        [uv, "pip", "install", "--refresh-package", distribution, "--python", str(target_python),
          requirement, "--compile-bytecode"],
     ):
         # stderr goes to a file, not a pipe, so a long run is never held in
@@ -501,18 +537,31 @@ def _stage_into(
 
 
 def _transition_budget() -> float:
-    """How long an accepted transition may take: warm, cutover, cold start.
+    """How long an accepted transition may take: warm, drain retries, cutover, cold start.
 
     The supervisor warms the candidate beside the serving worker before it
-    pauses anything, and once it has stopped the old worker it waits out the
+    pauses anything, retries a held drain within a patience window equal to
+    the warm budget, and once it has stopped the old worker it waits out the
     cold-start window for the replacement to report ready. Reporting failure
     while the supervisor is still legitimately waiting is what sends an
     operator to `--resume` in the middle of a handoff that was going to
-    succeed, so this covers both budgets, with room for a busy host.
+    succeed, so this covers every one of those budgets, with room for a busy
+    host.
     """
     from .service_manager import cold_start_window, standby_warm_budget
 
-    return standby_warm_budget() + cold_start_window() + 120.0
+    warm = standby_warm_budget()
+    return warm + warm + cold_start_window() + 120.0
+
+
+def _serves_target(status: dict[str, Any], target: dict[str, Any]) -> bool:
+    """Match the staged fields in the supervisor's enriched active record."""
+    active = status.get("active")
+    return (
+        status.get("phase") == "ready"
+        and isinstance(active, dict)
+        and all(key in active and active[key] == value for key, value in target.items())
+    )
 
 
 def _wait_for_target(
@@ -542,13 +591,13 @@ def _wait_for_target(
                 raise RuntimeError(
                     str(recorded.get("error", "managed upgrade failed; inspect --status"))
                 )
-            if result.get("phase") == "ready" and result.get("active") == target:
+            if _serves_target(result, target):
                 return result
         elif result.get("phase") not in {"upgrading", "unavailable"} and not transition:
             break
         time.sleep(interval)
         result = control(runtime_dir, {"command": "status"})
-    if result.get("phase") != "ready" or result.get("active") != target:
+    if not _serves_target(result, target):
         raise RuntimeError("managed upgrade did not reach the staged release; inspect --status")
     return result
 
@@ -741,7 +790,7 @@ def main(argv: list[str] | None = None) -> int:
     action.add_argument("--resume", action="store_true", help="roll forward a recorded failed transition")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--package-version", default="", help="pin the staged PyPI release")
-    source.add_argument("--wheel", type=Path, help="stage an immutable local Exomem wheel")
+    source.add_argument("--wheel", type=Path, help="stage an immutable local Evermatter wheel")
     parser.add_argument("--source-revision", default="", help="full source revision for a local wheel")
     parser.add_argument("--profile", choices=PROFILES, default="standard")
     args = parser.parse_args(argv)
@@ -750,11 +799,6 @@ def main(argv: list[str] | None = None) -> int:
             raise RuntimeError("managed service upgrades are available only on Linux/WSL")
         if args.status:
             result = control(args.runtime_dir, {"command": "status"})
-        elif args.resume:
-            result = control(args.runtime_dir, {
-                "command": "resume",
-                "lifecycle_state_compatibility": list(lifecycle_state_compatibility_ids()),
-            })
         else:
             if args.wheel is not None and not re.fullmatch(r"[0-9a-fA-F]{40}", args.source_revision):
                 parser.error("--wheel requires a full hexadecimal source revision")
@@ -770,31 +814,40 @@ def main(argv: list[str] | None = None) -> int:
                 if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
                     raise RuntimeError("managed operator lock is not owner-only")
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                current = control(args.runtime_dir, {"command": "status"})
-                if current.get("phase") != "ready":
-                    raise RuntimeError("managed service is not ready; inspect --status or use --resume")
-                # A supervisor older than this field reports none, and its upgrade refuses after staging instead.
-                if current.get("upgrade_blocker"):
-                    raise RuntimeError(str(current["upgrade_blocker"]))
-                _require_lifecycle_support(current)
-                target = stage(
-                    args.runtime_dir,
-                    str(current.get("launcher_python", "")),
-                    args.profile,
-                    args.package_version,
-                    args.wheel,
-                    args.source_revision,
-                )
-                result = control(args.runtime_dir, {
-                    "command": "upgrade", "target": target,
-                    "lifecycle_state_compatibility": list(lifecycle_state_compatibility_ids()),
-                })
-                result = _wait_for_target(args.runtime_dir, target, result)
-                result = {
-                    **result,
-                    "hook_refresh": _refresh_hooks_after_promotion(target),
-                    "release_retention": _retain_releases(args.runtime_dir, current, result, target),
-                }
+                if managed_runtime.launcher_recovery_required(args.runtime_dir):
+                    raise RuntimeError("finish the launcher refresh with scripts/upgrade.sh --refresh-launcher --resume-stopped-transition")
+                if args.resume:
+                    result = control(args.runtime_dir, {
+                        "command": "resume",
+                        "lifecycle_state_compatibility": list(lifecycle_state_compatibility_ids()),
+                    })
+                else:
+                    current = control(args.runtime_dir, {"command": "status"})
+                    if current.get("phase") != "ready":
+                        raise RuntimeError("managed service is not ready; inspect --status or use --resume")
+                    # A supervisor older than this field reports none, and its upgrade refuses after staging instead.
+                    if current.get("upgrade_blocker"):
+                        raise RuntimeError(str(current["upgrade_blocker"]))
+                    _require_lifecycle_support(current)
+                    _require_stop_reservation_support(current)
+                    target = stage(
+                        args.runtime_dir,
+                        str(current.get("launcher_python", "")),
+                        args.profile,
+                        args.package_version,
+                        args.wheel,
+                        args.source_revision,
+                    )
+                    result = control(args.runtime_dir, {
+                        "command": "upgrade", "target": target,
+                        "lifecycle_state_compatibility": list(lifecycle_state_compatibility_ids()),
+                    })
+                    result = _wait_for_target(args.runtime_dir, target, result)
+                    result = {
+                        **result,
+                        "hook_refresh": _refresh_hooks_after_promotion(target),
+                        "release_retention": _retain_releases(args.runtime_dir, current, result, target),
+                    }
         print(json.dumps(result, sort_keys=True))
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:

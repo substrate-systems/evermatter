@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import builtins
+import sqlite3
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
 from exomem import (
     corpus_aware,
+    deferred_index,
     epistemic_graph,
     markdown_relations,
     semantic_blocks,
@@ -303,6 +306,30 @@ def test_sidecar_can_be_deleted_and_rebuilt_equivalently(tmp_path: Path) -> None
     assert first == second
 
 
+def test_a_rebuild_waits_out_a_brief_lock_on_the_deferred_index(tmp_path: Path) -> None:
+    """A whole-vault rebuild does not stop on a lock that another connection holds briefly.
+
+    The last connection to close the deferred index checkpoints and removes its
+    WAL under an exclusive file lock. A writer that runs after a commit does this
+    while the rebuild reads its marker, and the rebuild stopped on the first
+    `database is locked`.
+    """
+    vault = _seed_graph_vault(tmp_path)
+    deferred_index.mark_graph_full_rebuild(vault, generation=1)
+    closing_writer = sqlite3.connect(deferred_index.store_path(vault), check_same_thread=False)
+    closing_writer.execute("PRAGMA locking_mode=EXCLUSIVE")
+    closing_writer.execute("BEGIN EXCLUSIVE")
+    release = threading.Timer(0.3, closing_writer.close)
+    release.start()
+    try:
+        report = epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    finally:
+        release.join()
+
+    assert report["indexed_files"] >= 5
+    assert deferred_index.graph_full_rebuild_details(vault) is None
+
+
 def test_edge_provenance_and_unsupported_relation_labels(tmp_path: Path) -> None:
     vault = _seed_graph_vault(tmp_path)
     idx = epistemic_graph.EpistemicGraphIndex(vault)
@@ -450,7 +477,7 @@ def test_similarity_suggestions_are_neutral_evidenced_and_read_only(
     assert shared["evidence"]["shared_source"].endswith("2026-07-08-source.md")
     assert proximity["relation_type"] is None
     assert proximity["relation_label"] is None
-    assert proximity["plain_link"] == "links_to"
+    assert "plain_link" not in proximity
     assert proximity["options"]
     assert (proximity["from"], proximity["to"], proximity["method"], proximity["evidence"]) == (
         CURRENT,
@@ -458,7 +485,9 @@ def test_similarity_suggestions_are_neutral_evidenced_and_read_only(
         "embedding_proximity",
         {"cosine": 0.9123},
     )
-    assert wikilink["relation_type"] == "links_to"
+    # A prose link between two pages names no relation to write either: it offers the choice.
+    assert wikilink["relation_type"] is None
+    assert wikilink["options"]
     assert frontmatter["relation_type"] == "derived_from"
     assert suggestions["mutated"] is False
     assert index.edges() == before_edges
@@ -616,6 +645,46 @@ def test_graph_context_reports_edge_inspection_overflow(
     )
 
     assert any("edge inspection capped at 1 record" in item for item in context["truncation"])
+
+
+def test_a_read_of_many_rows_keeps_every_row_and_the_cap_flag_across_batches(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    vault = _seed_graph_vault(tmp_path)
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    reads: list[tuple[list[str], bool]] = []
+    stored: list[int] = []
+    original = epistemic_graph.GraphView.neighbor_edges
+
+    def recorded(self, frontier, *args, **kwargs):
+        rows, overflow = original(self, frontier, *args, **kwargs)
+        reads.append(([row["edge_key"] for row in rows], overflow))
+        stored.append(len(epistemic_graph._neighbor_edges(self.conn, frontier, set(), limit=10**6)[0]))
+        return rows, overflow
+
+    monkeypatch.setattr(epistemic_graph.GraphView, "neighbor_edges", recorded)
+
+    def first_read() -> tuple[list[str], bool]:
+        reads.clear()
+        stored.clear()
+        epistemic_graph.graph_context(vault, path=CURRENT, depth=1, max_nodes=80, max_edges=80)
+        return reads[0]
+
+    keys, overflow = first_read()
+    rows_held = stored[0]
+    assert len(keys) > 4 and keys == sorted(keys) and not overflow
+
+    # A batch of two rows puts a batch boundary inside the read.
+    monkeypatch.setattr(epistemic_graph, "_VIEW_ROW_BATCH", 2)
+    assert first_read() == (keys, False)
+
+    monkeypatch.setattr(epistemic_graph, "_VIEW_ROW_LIMIT", rows_held)
+    assert first_read() == (keys, False)
+
+    monkeypatch.setattr(epistemic_graph, "_VIEW_ROW_LIMIT", rows_held - 1)
+    cut_keys, cut = first_read()
+    assert cut and cut_keys == keys[: len(cut_keys)]
 
 
 def test_neighbor_edge_query_uses_limit_plus_one_overflow_sentinel(monkeypatch) -> None:

@@ -29,22 +29,26 @@ import logging
 import os
 import posixpath
 import time
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import date
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from . import (
     activation_conventions,
     activation_result,
+    build_record,
     call_spans,
     chance_band,
     context_intents,
     context_roles,
+    entity_types,
     lifecycle_statuses,
+    published_admission,
     recap_folder,
     request_budget,
     semantic_units,
@@ -52,6 +56,7 @@ from . import (
     working_set_currency,
     working_set_heat,
     working_set_index,
+    working_set_kinship,
     working_set_resolve,
     working_set_state,
 )
@@ -64,7 +69,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-DEFAULT_BUDGET_CHARS = 4000
+DEFAULT_BUDGET_CHARS = 6000
 MIN_BUDGET_CHARS = 500
 MAX_BUDGET_CHARS = 8000
 #: The size a unit is designed to fit, and the ceiling past which it is not
@@ -96,9 +101,32 @@ MATERIAL_RESERVE_DIVISOR = 3
 UNIT_LANE_LIMIT = 200
 GRAPH_MAX_NODES = 24
 GRAPH_MAX_EDGES = 40
-GRAPH_TRAVERSAL_PROFILE = "epistemic"
-#: Outbound links one task candidate lists. A packet-shape bound like `MAX_ITEMS_PER_ROLE`: the rest are counted.
+GRAPH_TRAVERSAL_PROFILE = "recall"
+#: Ranked connections one task candidate lists. A packet-shape bound like `MAX_ITEMS_PER_ROLE`: the rest are counted.
 TASK_LINKS_PER_CANDIDATE = 5
+#: Ranked connections the `connections` role serves per resolved anchor, as `pointers[]`.
+GRAPH_CONNECTIONS_PER_ANCHOR = 4
+
+#: The relation registry's closed behaviour values, as `RELATION_BEHAVIOURS` declares them:
+#: these are the values `behaviours_of` returns that code branches on, never a
+#: relation key or family name. Tier 0 is a connection that corrects or settles
+#: the seed itself; tier 1 is the seed's sourcing; generic and associative
+#: edges (plain links included) take the last tier.
+# nosemgrep: ep-word-set -- the closed behaviour values the registry schema declares and this code implements
+_CONNECTION_TIER_ZERO_BEHAVIOURS: frozenset[str] = frozenset(
+    {"replaces", "corrects", "opposes", "settles"}
+)
+_CONNECTION_TIER_ONE_BEHAVIOUR = "sources"  # nosemgrep: ep-word-literal -- the registry's closed behaviour value for sourcing
+# nosemgrep: ep-word-set -- the closed behaviour values that drop a connection to the last tier
+_CONNECTION_LAST_TIER_BEHAVIOURS: frozenset[str] = frozenset(
+    {"associative", "plain_link"}
+)
+#: An inbound edge whose relation carries `replaces` names a newer page that
+#: replaced the seed, so it ranks before even the seed's own corrections.
+_CONNECTION_INBOUND_REPLACES_BEHAVIOUR = "replaces"  # nosemgrep: ep-word-literal -- closed registry behaviour value
+#: The most characters a connection's `why` may occupy, cut on a word boundary.
+CONNECTION_WHY_MAX_CHARS = 140
+_CONNECTION_WHY_SEPARATOR = ": "
 
 #: Entries the working-continuity block may carry, and the characters they may
 #: spend. Both are hard: the block leads every packet, including an abstained
@@ -605,6 +633,8 @@ def build_packet(
     promoted_used = 0
     order = _role_order(roles)
     material_roles = {str(role["id"]) for role in roles if role.get("lane") == "material"}
+    # A graph lane serves pointers by design: its pages are read, not cut for room.
+    pointer_roles = {str(role["id"]) for role in roles if role.get("lane") == "graph"}
     present_paths = {item.path for item in items if item.path}
     material_positions = {
         promoted: {order[item.role] for item in items
@@ -735,7 +765,8 @@ def build_packet(
         item: LaneItem, reason: str, *, exact_path: bool = False, source_ref: str | None = None,
     ) -> None:
         nonlocal used, promoted_used
-        if _material_capped(item):
+        # Source-bound qualifications add no candidate; pointer and prose caps still apply.
+        if source_ref is None and _material_capped(item):
             capped_material.setdefault(item.role, None)
             return
         if len(pointers) >= MAX_POINTERS:
@@ -752,7 +783,7 @@ def build_packet(
         pointers.append(pointer)
         if source_ref is not None:
             pointer_sources[id(pointer)] = source_ref
-        if item.role in material_roles:
+        if source_ref is None and item.role in material_roles:
             per_role[item.role] = per_role.get(item.role, 0) + 1
             represented.update(item.request_anchors)
         used += cost
@@ -768,7 +799,7 @@ def build_packet(
             return _charge("pointers", _pointer(item, "unit_too_long"))
         if not text:
             return _charge("pointers", _pointer(item, "budget"))
-        return _charge("units", _served_unit(item))
+        return _charge("units", _served_unit(item, restricted=visible is not None))
 
     def _defer(item: LaneItem, reason: str) -> None:
         if item.role in material_roles:
@@ -835,7 +866,7 @@ def build_packet(
                 previous_group = group
             if item.role in material_roles:
                 reserve = 0
-            if item.role in material_roles and item.level == "page":
+            if item.role in material_roles | pointer_roles and item.level == "page":
                 _defer(item, "requires_read")
                 continue
             text = bounded_text(item.text)
@@ -846,7 +877,7 @@ def build_packet(
             if len(text) > (MAX_UNIT_CHARS if standing else MAX_UNIT_HARD_CHARS):
                 _defer(item, "unit_too_long")
                 continue
-            unit = _served_unit(item)
+            unit = _served_unit(item, restricted=visible is not None)
             cost = _charge("units", unit)
             role_count = per_role.get(item.role, 0)
             # No class is exempt: a standing unit takes one of its role's slots.
@@ -942,7 +973,7 @@ def build_packet(
         "abstained": status != "resolved",
     }
     if packet["abstained"]:
-        packet["abstention"] = {"reason": status}
+        packet["abstention"] = _abstention(status)
     return working_set_conversation.InferredPacket(packet) if conversation_inferred else packet
 
 
@@ -976,6 +1007,16 @@ def _listed_anchors(anchors: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]
         if anchor.get("status") != "partial"
         or _LISTED_PARTIAL_KINDS.intersection(str(kind) for kind in anchor.get("evidence") or ())
     ]
+
+
+def _abstention(reason: str) -> dict[str, Any]:
+    """The abstention block; a warming one carries what this request's warming decision named."""
+    block: dict[str, Any] = {"reason": reason}
+    cause = build_record.warming_cause() if reason == activation_result.INDEX_WARMING else None
+    if cause is not None:
+        # Marked apart from `reason`: the agent repeats the reason, an operator reads these.
+        block["diagnostics"] = cause
+    return block
 
 
 def abstained_packet(
@@ -1034,7 +1075,7 @@ def abstained_packet(
         "budget": {"limit_chars": limit, "used_chars": used},
         "generation": dict(generation),
         "abstained": True,
-        "abstention": {"reason": reason},
+        "abstention": _abstention(reason),
     }
     if related:
         # Present only when the related-page listing found pages, so every other
@@ -1075,7 +1116,7 @@ def _budgeted_recent(
     return entries, used
 
 
-def _served_unit(item: LaneItem) -> dict[str, Any]:
+def _served_unit(item: LaneItem, *, restricted: bool = False) -> dict[str, Any]:
     """The `units` entry `item` is served as. A restricted reader's guard
     decides this same entry before any lane caps it (`_reader_admitted`)."""
     return {
@@ -1084,7 +1125,7 @@ def _served_unit(item: LaneItem) -> dict[str, Any]:
         "text": bounded_text(item.text),
         "lifecycle": item.lifecycle,
         "updated": item.updated,
-        "provenance": _provenance(item),
+        "provenance": _provenance(item, restricted=restricted),
     }
 
 
@@ -1103,7 +1144,7 @@ def _reader_admitted(
 
     if not items:
         return ()
-    kept = egress.in_reader_view(visible, [_served_unit(item) for item in items])
+    kept = egress.in_reader_view(visible, [_served_unit(item, restricted=visible is not None) for item in items])
     return tuple(item for item, keep in zip(items, kept, strict=True) if keep)
 
 
@@ -1149,10 +1190,12 @@ def _pointer(item: LaneItem, reason: str) -> dict[str, Any]:
         "title": item.title,
         "why": item.why or f"{item.role} lane",
         "reason": reason,
+        # A connection to a relation that has ended says so, as a unit past its date does.
+        **({"history": True} if item.provenance.get("history") else {}),
     }
 
 
-def _provenance(item: LaneItem) -> dict[str, Any]:
+def _provenance(item: LaneItem, *, restricted: bool = False) -> dict[str, Any]:
     out = {"path": item.path, "level": item.level, "anchor": item.anchor}
     # A relation target and a page time are the compiler's own inputs: the
     # first can name a page the audience may not see, in a field the egress
@@ -1164,6 +1207,10 @@ def _provenance(item: LaneItem) -> dict[str, Any]:
             if value and key not in working_set_currency.INTERNAL_PROVENANCE
         }
     )
+    if restricted:
+        from .governance import egress
+
+        out = egress.project_holder_provenance(out, restricted=True)
     return out
 
 
@@ -1214,6 +1261,7 @@ def run_lanes(
     neighbourhood: frozenset[str] | None = None,
     precedent_reach: Callable[[], tuple[frozenset[str], frozenset[str]]] | None = None,
     visible: Callable[[str], bool] | None = None,
+    purpose: str | None = None,
     reached: dict[str, set[str]] | None = None,
     analysis: Any = None,
     admit: Callable[[str, Any], bool] | None = None,
@@ -1260,7 +1308,7 @@ def run_lanes(
     material_scopes: dict[str, frozenset[str]] = {}
     if neighbourhood is None:
         neighbourhood = _neighbourhood_paths(
-            root, anchors, reached=reached, material_scopes=material_scopes,
+            root, anchors, reached=reached, material_scopes=material_scopes, visible=visible,
         )
     indexable = _store_indexable(root)
 
@@ -1317,6 +1365,7 @@ def run_lanes(
                     material_scopes=material_scopes,
                     request_anchors=request_anchors,
                     visible=visible,
+                    purpose=purpose,
                     status_basis=status_basis,
                     parent_reads=parent_reads,
                     request_segment=request_segment,
@@ -1437,7 +1486,16 @@ def search_method_units(
     )
 
 
-def warm_owner_method_units(vault_root: Path) -> str:
+class MethodUnitWarm(NamedTuple):
+    """What one warm of the method-unit statistics did."""
+
+    #: The line the warm logs.
+    note: str
+    #: The lexical catalogue, not the owner's setup, left the statistics unbuilt, so a later warm may build them.
+    retry: bool
+
+
+def warm_owner_method_units(vault_root: Path) -> MethodUnitWarm:
     """Build in this process the method-unit statistics an owner's first task context builds; say what happened.
 
     For a warm, which has no request to read from and must publish nothing. It reads the lexical
@@ -1457,22 +1515,22 @@ def warm_owner_method_units(vault_root: Path) -> str:
     # `effective_principal` leaves to a caller that declares it.
     with principal.library_scope():
         if not context_task.full_source_access(vault_root, context_views.CallerView.current(vault_root)):
-            return "skipped: the owner reads through a release filter"
+            return MethodUnitWarm("skipped: the owner reads through a release filter", retry=False)
         categories = method_unit_categories(vault_root)
         if not categories:
-            return "skipped: no category is projected as a method"
+            return MethodUnitWarm("skipped: no category is projected as a method", retry=False)
         store = lexstore.get_store(vault_root)
         published = store.published_recall_checkpoint("kb")
         allowed = None if published is None else store.recall_admitted_paths("kb", published)
         if published is None or allowed is None:
-            return "skipped: the catalogue publishes no recall projection"
+            return MethodUnitWarm("skipped: the catalogue publishes no recall projection", retry=True)
         result = search_method_units(
             vault_root, [], 1, categories=categories, allowed=set(allowed),
             fresh=published.triple, checkpoint=published,
         )
     if not result.readiness.complete:
-        return f"not built: the catalogue answered {result.readiness.status}"
-    return f"built over {len(allowed)} pages"
+        return MethodUnitWarm(f"not built: the catalogue answered {result.readiness.status}", retry=True)
+    return MethodUnitWarm(f"built over {len(allowed)} pages", retry=False)
 
 
 @governance_policy.request_policy_snapshot()
@@ -1487,30 +1545,27 @@ def task_candidates(
     Returns the leads, the missing reasons and the catalogue entries a lead's links may name, for
     `attach_task_links` once the leads are projected. Each lane records a child span of
     `working_set.task_context`, so a slow recall names its stage.
+
+    The leads follow the lanes' fused ranking, the reciprocal-rank fusion `search_memory` uses at its
+    adopted ranking config, not the order the lanes ran in. The keyword and dense lanes read as deep as
+    search's own lanes do, and the method lane keeps the lead limit. So a page that two lanes rank well
+    outranks a page that one lane alone ranks first, and the keyword lane alone cannot fill every lead.
+    A collection the turn routes to stays first.
     """
     from . import (
         bm25,
         collection_claims,
         context_task,
-        context_views,
+        find,
         find_types,
+        fusion,
         lexstore,
         record_governance,
     )
-    from .governance import egress
 
-    entries = []
     with find_types.timing_span(timings, "working_set.task_context_entries"):
-        page_visible = egress.release_walk_filter(vault_root, purpose=caller.purpose)
-        indexable = _store_indexable(vault_root)
         try:
-            for position, entry in enumerate(catalogue.task_entries()):
-                if position and not position % request_budget.CHECKPOINT_EVERY:
-                    budget_checkpoint("working_set.task_context_entries")
-                if (entry.path and context_views._admits(entry, caller.visible)
-                        and (page_visible is None or page_visible(entry.path))
-                        and (indexable is None or indexable(entry.path))):
-                    entries.append(entry)
+            entries = _task_entries(vault_root, catalogue, caller)
         except BudgetExhausted:
             # A prefix of the catalogue would quietly narrow the allowed set, so a stopped scan gives no lead.
             return [], [{"role": "task_context", "reason": "budget"}], {}
@@ -1565,6 +1620,12 @@ def task_candidates(
             found[path]["origins"].append(origin)
 
     method_queries: list[tuple[str, str]] = []
+    # Search's adopted config, so an operator's tuned fusion constant or depth moves both alike.
+    ranking = find._active_ranking()
+    depth = max(limit * ranking.candidate_multiplier, ranking.candidate_floor)
+    # Each lane's hits, best first, per origin; the leads come from their fusion.
+    rankings: list[list[str]] = []
+    routed: list[str] = []
     # Origin values name the two request input segments, not inferred intent.
     for origin, query in (("turn", turn), ("focus", focus)):
         if not query.strip():
@@ -1572,13 +1633,20 @@ def task_candidates(
         query_text = working_set_runtime.content_words(query)
         if index_token is not None:
             with find_types.timing_span(timings, "working_set.task_context_routing"):
-                targets = _routing_targets(
+                targets = _routing_targets_or_none(
                     vault_root, index_token[1], index_token=index_token,
                     visible=(lambda path: path in allowed and metadata_full(path)) if restricted else caller.visible,
                 )
-                route = collection_claims.route(working_set_index.terms_of(query), targets)
+                if targets is None:
+                    # A collection the turn routes to is a lead; an unread manifest index is a failed lane, not no route.
+                    missing.append({"role": "task_context", "reason": "lane_failed"})
+                route = collection_claims.route(working_set_index.terms_of(query), targets or ())
             if route is not None:
-                add(str(route["collection"]), origin)
+                path = str(route["collection"])
+                add(path, origin)
+                if path in found:
+                    found[path]["routed"] = True
+                    routed.append(path)
         if restricted:
             selected, _counted, _dropped = lexstore.select_query_units(
                 bm25.token_units(query_text, query=True), statistics.document_frequency,
@@ -1600,7 +1668,7 @@ def task_candidates(
             lexstore.stopping_at_budget(),
         ):
             result = lexstore.search_bm25_result(
-                vault_root, query_text, limit + 1, freshness=fresh, recall_checkpoint=checkpoint,
+                vault_root, query_text, depth + 1, freshness=fresh, recall_checkpoint=checkpoint,
                 allowed_paths=allowed, admitted_paths=allowed, allow_delta=False,
                 exclude_navigation=True, term_budget=working_set_runtime.material_term_budget(),
             )
@@ -1613,10 +1681,11 @@ def task_candidates(
             missing.append({"role": "task_context", "reason": "lane_failed"})
         else:
             hits = result.value or []
-            if len(hits) > limit:
+            if len(hits) > depth:
                 missing.append({"role": "task_context", "reason": "lane_truncated"})
-            for path, _score in hits[:limit]:
+            for path, _score in hits[:depth]:
                 add(path, origin)
+            rankings.append([path for path, _score in hits[:depth]])
         if budget_exhausted("working_set.task_context_vector"):
             missing.append({"role": "task_context", "reason": "budget"})
             break
@@ -1624,11 +1693,12 @@ def task_candidates(
         # material term with the turn. It reads only the resident recall matrix and an encoder already in
         # memory: it never loads a model or a matrix on this thread.
         with find_types.timing_span(timings, "working_set.task_context_vector"):
-            vector_paths, vector_state = _resident_vector_paths(vault_root, query, allowed, limit)
+            vector_paths, vector_state = _resident_vector_paths(vault_root, query, allowed, depth)
         if vector_state == "lane_failed":
             missing.append({"role": "task_context", "reason": "lane_failed"})
         for path in vector_paths:
             add(path, origin)
+        rankings.append(list(vector_paths))
         if categories:
             method_queries.append((origin, query_text))
     if restricted:
@@ -1651,7 +1721,7 @@ def task_candidates(
             call_spans.meter(call_spans.STATS_REBUILT, call_spans.UNIT_PARENTS_INTERPRETED) as measured,
             find_types.timing_span(timings, "working_set.task_context_methods", measured=measured),
             request_budget.leaving(kept),
-            lexstore.stopping_at_budget(),
+            lexstore.stopping_at_budget(bound_waits=True),
         ):
             methods = search_method_units(
                 vault_root, bm25.token_units(query_text, query=True), limit + 1,
@@ -1667,12 +1737,18 @@ def task_candidates(
         else:
             for hit in (methods.value or [])[:limit]:
                 add(hit.parent_path, origin)
+            rankings.append([hit.parent_path for hit in (methods.value or [])[:limit]])
     if len(found) > limit:
         missing.append({"role": "task_context", "reason": "lane_truncated"})
     with find_types.timing_span(timings, "working_set.task_context_order"):
-        ordered = list(found.values()) if restricted else [
-            found[path] for path in _compiled_first(vault_root, list(found), visible=caller.visible)
-        ]
+        if restricted:
+            ordered = list(found.values())
+        else:
+            fused = [path for path, _score in fusion.reciprocal_rank_fusion(rankings, k=ranking.rrf_k)]
+            leading = list(dict.fromkeys(path for path in (*routed, *fused) if path in found))
+            ordered = [
+                found[path] for path in _compiled_first(vault_root, leading[:depth], visible=caller.visible)
+            ]
     ordered = ordered[:limit]
     # A restricted caller's leads list no links, so it gets no link targets.
     link_targets: Mapping[str, Any] = {} if restricted else by_path
@@ -1681,23 +1757,41 @@ def task_candidates(
 
 def attach_task_links(
     vault_root: Path, candidates: Sequence[dict[str, Any]], *, link_targets: Mapping[str, Any], caller: Any,
-    timings: Any = None,
+    timings: Any = None, target_paths: dict[str, str] | None = None,
 ) -> list[str]:
-    """List each served lead's outbound links on it, and return the task-context missing reasons of a skipped lookup.
+    """List each served lead's ranked connections on it, and return the task-context missing reasons of a skipped lookup.
+
+    `target_paths`, when given, receives each listed link's `target_ref` mapped to its page path.
 
     Links are read only for the leads that projection kept, and only with the time that projection left: a lead
     without its links still serves the turn, but a link lookup that ran first could spend the deadline that
     projection needed and drop every lead. No neighbour page becomes a candidate by itself.
+
+    A link carries `build_why`, not a `why`: the reason reads pages and the allowance serves about one link per
+    lead, so the caller builds a link's reason only when it first tries the link (see `context_task._reasoned`).
     """
     from . import find_types
+
+    def timed(build: Callable[[], str]) -> Callable[[], str]:
+        def run() -> str:
+            with find_types.timing_span(timings, "working_set.task_context_reasons"):
+                return build()
+
+        return run
 
     if not candidates or not link_targets:
         return []
     if budget_exhausted("working_set.task_context_links"):
         return ["budget"]
+    unread: set[str] = set()
+    truncated: set[str] = set()
     try:
         with find_types.timing_span(timings, "working_set.task_context_links"):
-            links = _task_links(vault_root, candidates, by_path=link_targets, visible=caller.visible)
+            links = read_connections(
+                vault_root, [c["source_ref"] for c in candidates],
+                by_path=link_targets, visible=caller.visible, per_seed=TASK_LINKS_PER_CANDIDATE,
+                defer_why=True, purpose=caller.purpose, unread=unread, truncated=truncated,
+            )
     except Exception:  # noqa: BLE001 - an unavailable graph does not discard independent recall
         log.debug("task-context links unavailable", exc_info=True)
         links = None
@@ -1705,49 +1799,433 @@ def attach_task_links(
         return ["lane_failed"]
     for candidate in candidates:
         listed, omitted = links.get(candidate["source_ref"], ((), 0))
+        if target_paths is not None:
+            target_paths.update((connection.target_ref, connection.target_path) for connection in listed)
         if listed:
-            candidate["links"] = list(listed)
+            candidate["links"] = [
+                {
+                    "relation": connection.relation, "direction": connection.direction,
+                    "origin": connection.origin,
+                    "target_ref": connection.target_ref, "title": connection.title,
+                    "tier": connection.tier, "build_why": timed(connection.build_why),
+                    **({"history": True} if connection.history else {}),
+                }
+                for connection in listed
+            ]
         if omitted:
             candidate["links_omitted"] = omitted
-    return []
+        if candidate["source_ref"] in truncated:
+            # More connections exist than the graph read, so the count above is a floor.
+            candidate["links_truncated"] = True
+    # The links read stand; a page the graph could not interpret may author one more, so the lane is not the whole.
+    return ["lane_failed"] if unread else []
 
 
-def _task_links(
-    vault_root: Path, candidates: Sequence[Mapping[str, Any]], *, by_path: Mapping[str, Any],
-    visible: Callable[[str], bool] | None,
-) -> dict[str, tuple[list[dict[str, str]], int]] | None:
-    """Each candidate page's outbound links, typed relations first: `{page: (listed links, omitted count)}`.
+@dataclass(frozen=True, slots=True)
+class Connection:
+    """One ranked graph connection of a seed page, ready to serve.
 
-    One batched read of the graph owner's neighbour API, so the edge store stays its own. A link lists the
-    relation, the target's canonical ref and its title, never a body. `by_path` holds only the catalogue
-    pages this caller may see, so a target outside it is never named; `visible` is also passed to the
-    owner API, which re-resolves each link in the caller's view. Typed relations rank above plain links
-    by the registry's `plain_link` behaviour (the rule `find_candidates` uses for graph hits), never by
-    relation name; within a rank the owner API's order stands. Returns None while the graph cannot answer.
+    `relation` is the relation key, else its label, else "". `direction` is
+    relative to the seed. `origin` is the edge's stored origin, so a reader can
+    tell a mention derived from an Entity's name from a relation a page wrote.
+    `tier` is the ranking the connection won by (`_connection_tier`), kept so
+    the served record can count what was offered.
     """
-    from . import epistemic_graph
+
+    relation: str
+    direction: str
+    origin: str
+    target_path: str
+    target_ref: str
+    title: str
+    tier: int
+    why: str
+    #: Builds `why` on demand when `read_connections` defers it; `why` is then "".
+    build_why: Callable[[], str] | None = field(default=None, compare=False, repr=False)
+    #: The relation has ended: it is served marked as history, after every current connection.
+    history: bool = False
+
+
+def _connection_tier(
+    registry: Any,
+    relation: str,
+    *,
+    generic: bool,
+    typed: bool,
+    direction: str,
+    history: bool = False,
+    collection: bool = False,
+) -> int:
+    """A connection's rank from closed registry attributes only (C4/C6); an ended relation ranks after them all.
+
+    A link to a collection manifest (`collection`, the target's catalogue kind) never takes the last tier: it is the
+    route from a lead to the collection's rows, so it ranks above the generic links that would otherwise crowd it out
+    of `TASK_LINKS_PER_CANDIDATE`.
+    """
+    from . import relation_registry
+
+    if history:
+        return 4
+    behaviours = registry.behaviours_of(relation)
+    if direction == "inbound" and relation_registry.has_behaviour(
+        behaviours, _CONNECTION_INBOUND_REPLACES_BEHAVIOUR
+    ):
+        return -1
+    if behaviours & _CONNECTION_TIER_ZERO_BEHAVIOURS:
+        return 0
+    if relation_registry.has_behaviour(behaviours, _CONNECTION_TIER_ONE_BEHAVIOUR):
+        return 1
+    if generic or not typed or behaviours & _CONNECTION_LAST_TIER_BEHAVIOURS:
+        return 2 if collection else 3
+    return 2
+
+
+def _link_line(body: str, match: Any) -> str:
+    """The whole source line a wikilink match sits on."""
+    start = body.rfind("\n", 0, match.start()) + 1
+    end = body.find("\n", match.end())
+    return body[start:end if end != -1 else len(body)]
+
+
+def _connection_context(
+    vault_root: Path, body: str, *, other_rel: str, resolver: Any,
+    seen: Callable[[str], bool],
+) -> str | None:
+    """The body line holding a wikilink that resolves to `other_rel`, or None.
+
+    A line that also links a page the caller may not see returns None: its
+    prose could name that page, so the connection takes the target's lede.
+    `seen` is the caller's catalogue view — the same one `by_path` gates with.
+    `resolver` must be borrowed, never None: a None resolver builds a full-vault
+    one per call, which is how the activation path used to take minutes.
+    """
+    if resolver is None:
+        return None
+    from . import vault as vault_module
+
+    resolved: dict[str, Any] = {}
+
+    def _resolve(inner: str) -> Any:
+        if inner not in resolved:
+            _norm, _warning, resolved[inner] = vault_module._normalize_wikilink(
+                inner, vault_root, resolver=resolver, strict=False
+            )
+        return resolved[inner]
+
+    for match in vault_module.iter_body_wikilinks(body):
+        line = _link_line(body, match)
+        hit, withheld = False, False
+        for inner in vault_module.iter_body_wikilinks(line):
+            candidate = _resolve(inner.group(1))
+            if candidate is None:
+                # An unresolved link may name a page the caller's resolver never sees;
+                # the line is not provably free of withheld names, so it is not quoted.
+                withheld = True
+                continue
+            if candidate.path == other_rel:
+                hit = True
+            elif not seen(candidate.path):
+                withheld = True
+        if hit:
+            return None if withheld else line
+    return None
+
+
+def _links_released(vault_root: Path, text: str, *, resolver: Any, seen: Callable[[str], bool]) -> bool:
+    """Whether every wikilink in `text` resolves to a page the caller sees, so its display names may be shown."""
+    if resolver is None:
+        return False
+    from . import vault as vault_module
+
+    for match in vault_module.iter_body_wikilinks(text):
+        _norm, _warning, candidate = vault_module._normalize_wikilink(
+            match.group(1), vault_root, resolver=resolver, strict=False
+        )
+        if candidate is None or not seen(candidate.path):
+            return False
+    return True
+
+
+def _link_display_prose(vault_root: Path, text: str, *, resolver: Any) -> str:
+    """`text` with each wikilink shown as the name a reader sees: the alias, else the resolved
+    title, else the target's last path segment. Callers quote a line only once every link on
+    it resolves to a page the caller may see, so each rendered name is visible.
+    `resolver` must be borrowed, never None (see `_connection_context`)."""
+    if resolver is None:
+        return text
+    from . import vault as vault_module
+
+    pieces: list[str] = []
+    cursor = 0
+    for match in vault_module.iter_body_wikilinks(text):
+        inner = match.group(1)
+        _target, _separator, alias = inner.partition("|")
+        display = alias.strip()
+        if not display:
+            _norm, _warning, candidate = vault_module._normalize_wikilink(
+                inner, vault_root, resolver=resolver, strict=False
+            )
+            title = getattr(candidate, "display_title", None) if candidate is not None else None
+            display = str(title) if title else vault_module.split_wikilink_target(inner)[0].rsplit("/", 1)[-1]
+        pieces.append(text[cursor : match.start()])
+        pieces.append(display)
+        cursor = match.end()
+    pieces.append(text[cursor:])
+    return "".join(pieces)
+
+
+def _connection_why(
+    vault_root: Path, *, relation: str, direction: str, authoring_rel: str,
+    target_rel: str, authoring_body: str | None, lede_body: str | None,
+    resolver: Any, seen: Callable[[str], bool],
+) -> str:
+    """`relation (direction): context`, at most CONNECTION_WHY_MAX_CHARS on a word boundary.
+
+    Both bodies arrive as the caller's prose, each egressed under the page it was read from,
+    so a line inside an origin carrier is never a quoted line and the lede holds no carrier.
+    """
+    from . import markdown_relations
+    from .governance import egress
+
+    context = ""
+    if authoring_body:
+        line = _connection_context(
+            vault_root, authoring_body, other_rel=target_rel, resolver=resolver, seen=seen
+        )
+        if line is not None:
+            # A bare relation bullet (`- derived_from [[X]]`) holds no prose beyond the
+            # link, so the target's lede stands for its context instead.
+            legacy = markdown_relations._LEGACY_RE.match(line)
+            bare = markdown_relations._CANONICAL_RE.match(line) is not None or (
+                legacy is not None and not line[legacy.end() :].strip()
+            )
+            if not bare:
+                marker = markdown_relations.bullet_marker_length(line)
+                # A bullet that is only links carries no prose of its own, so the lede stands in.
+                stripped = " ".join(egress.without_wikilinks(line[marker:]).split())
+                if stripped and stripped.casefold().rstrip(":") != relation.casefold():
+                    prose = " ".join(
+                        _link_display_prose(vault_root, line[marker:], resolver=resolver).split()
+                    )
+                    for mark in ".,;:!?":
+                        prose = prose.replace(f" {mark}", mark)
+                    context = egress.prose_for_caller(vault_root, prose, owner_path=authoring_rel)
+                    # As for the lede below: a code-span link keeps its raw name through the display pass,
+                    # so the line is not quoted and the lede stands in.
+                    if "[[" in context:
+                        context = ""
+    if not context and lede_body:
+        context = working_set_index.lede(lede_body)
+        # A lede link is shown by its display name only when it names a page the caller sees;
+        # otherwise the bare relation stands, so no path or withheld name reaches the reason.
+        # The wikilink opener is a fixed syntax token: the display pass renders only the links the
+        # body grammar reads, so a code-span link, or one the lede's cut left open, still holds it.
+        if "[[" in context:
+            context = (
+                " ".join(_link_display_prose(vault_root, context, resolver=resolver).split())
+                if _links_released(vault_root, context, resolver=resolver, seen=seen)
+                else ""
+            )
+            if "[[" in context:
+                context = ""
+    if not context:
+        return f"{relation} ({direction})"
+    # The release guard uses this protocol separator to recognize quoted reasons.
+    prefix = f"{relation} ({direction}){_CONNECTION_WHY_SEPARATOR}"
+    room = CONNECTION_WHY_MAX_CHARS - len(prefix)
+    if len(context) > room:
+        cut = context[: room + 1].rpartition(" ")[0]
+        context = cut or context[:room]
+    return prefix + context
+
+
+def packet_has_graph_quotes(packet: Mapping[str, Any]) -> bool:
+    """Whether the compiled packet includes prose from a graph pointer's page body."""
+    roles = {role["id"] for role in packet.get("roles", ()) if role.get("lane") == "graph"}
+    return bool(roles) and any(
+        pointer.get("role") in roles
+        and _CONNECTION_WHY_SEPARATOR in str(pointer.get("why") or "")
+        for pointer in packet.get("pointers") or ()
+    )
+
+
+def graph_quote_access(vault_root: Path, *, purpose: str | None) -> bool:
+    """Use one source-access decision for this invocation's cache and graph compilation."""
+    from .governance import egress, principal
+
+    record = principal.invocation_served()
+    who = principal.effective_principal()
+    key = ("graph_quote_access", Path(vault_root), who, purpose)
+    if record is None:
+        return egress.unrestricted_source_access(vault_root, purpose=purpose, principal=who)
+    if key not in record:
+        record[key] = egress.unrestricted_source_access(vault_root, purpose=purpose, principal=who)
+    return record[key]
+
+
+def read_connections(
+    vault_root: Path,
+    seeds: Sequence[str],
+    *,
+    by_path: Mapping[str, Any],
+    visible: Callable[[str], bool] | None,
+    per_seed: int,
+    defer_why: bool = False,
+    purpose: str | None = None,
+    quote_prose: bool | None = None,
+    unread: set[str] | None = None,
+    truncated: set[str] | None = None,
+) -> dict[str, tuple[list[Connection], int]] | None:
+    """Each seed's ranked connections, `{seed: (served[:per_seed], omitted count)}`; None while the graph cannot answer.
+
+    `unread`, when given, receives the admitted pages whose selected interpretation the graph could not read for
+    this lookup: an edge such a page authors may be missing from the connections served.
+    `truncated`, when given, receives the seeds whose connections derived from Entity names went past the read's
+    bound, or whose read the budget stopped: their omitted count covers only the connections read, and more
+    exist. Only a caller from whom nothing is withheld gets these marks: a stop would tell a restricted
+    caller that withheld mentions came first.
+
+    One batched read of the graph owner's neighbour API in BOTH directions, so the
+    edge store stays its own. A connection lists the relation, the direction, the
+    target's canonical ref and title, its ranking tier and a `why` — never a body.
+    `by_path` holds only the catalogue pages this caller may see, so a target
+    outside it is never named; `visible` is also passed to the owner API, which
+    re-resolves each edge in the caller's view. Ranking reads closed registry
+    attributes (`behaviours`, `generic`) and the open planning class, never a
+    relation key or family name; within a rank the owner API's order stands.
+    The `why` reads pages. A caller that serves fewer connections than it reads sets
+    `defer_why`, and each connection then carries `build_why` instead, to call once
+    for a connection it is about to serve.
+    """
+    from . import (
+        context_catalogue,
+        epistemic_graph,
+        find,
+        find_corpus,
+        planning_values,
+        relation_registry,
+    )
+    from .governance import egress
 
     # A request never stacks the O(corpus) cold proof of an inherited sidecar (#1454), as in the find graph lane.
     index = epistemic_graph.EpistemicGraphIndex(vault_root, prove_cold_snapshots=epistemic_graph.SINGLE_FLIGHT)
     if not index.available():
         return None
-    ranked: dict[str, dict[str, tuple[int, int, str]]] = {}
-    for position, neighbor in enumerate(index.neighbors_for([c["source_ref"] for c in candidates], keep=visible)):
-        if neighbor.direction != "outbound" or neighbor.other_rel not in by_path:
+    registry = relation_registry.load_registry(vault_root)
+    plans = planning_values.PlanningValues(Path(vault_root))
+    open_planning: dict[str, bool] = {}
+
+    def _open(target: str) -> bool:
+        if target not in open_planning:
+            status = str(getattr(by_path[target], "status", "") or "").strip().lower()
+            try:
+                open_planning[target] = plans.planning_class(status) == "open"
+            except Exception:  # noqa: BLE001 - an unreadable registry ranks no target first
+                open_planning[target] = False
+        return open_planning[target]
+
+    # Per seed, one entry per target keeps its best-ranked edge.
+    ranked: dict[str, dict[str, tuple[int, int, int, Connection]]] = {}
+    try:
+        # Recall serves the edges derived from Entity names too; ranking reads only closed registry attributes.
+        # An Entity's mention fan-in grows with the vault, so the read takes a bounded share of the mentions
+        # this caller may see, with room for the edges that ranking then folds into one per target.
+        # The caller's release level decides, not `visible`: a bound store filters the owner's reads too.
+        marks = truncated if truncated is not None and not egress.caller_restricted(vault_root) else None
+        neighbors = index.neighbors_for(
+            list(seeds), keep=visible, refuse_unavailable=True, unread=unread,
+            derived_per_seed=per_seed * epistemic_graph.EDGE_INSPECTION_MULTIPLIER, truncated=marks,
+            admits=by_path.__contains__,
+        )
+    except epistemic_graph.GraphSnapshotUnavailable:
+        # The availability check passed, then the snapshot refused: the graph cannot answer, as when it is unavailable.
+        return None
+    # A plain link beside an ended relation to the same page is the mention that relation sits in:
+    # the ended relation is the one served, so the connection says it ended.
+    ended_pairs = {(item.seed_rel, item.other_rel) for item in neighbors if item.history and item.typed}
+    for position, neighbor in enumerate(neighbors):
+        target = str(neighbor.other_rel)
+        if target == neighbor.seed_rel or target not in by_path:
             continue
-        tier = 0 if neighbor.typed else 1
-        relation = neighbor.relation_type or neighbor.relation_label or ""
-        # One line per target: when a typed relation and a plain link reach the same page, the typed one names it.
+        if not neighbor.typed and (neighbor.seed_rel, neighbor.other_rel) in ended_pairs:
+            continue
+        direction = str(neighbor.direction)
+        relation = str(neighbor.relation_type or neighbor.relation_label or "")
+        tier = _connection_tier(
+            registry, str(neighbor.relation_type or ""), generic=registry.is_generic(relation) if relation else False,
+            typed=bool(neighbor.typed), direction=direction, history=neighbor.history,
+            collection=getattr(by_path[target], "kind", "") == context_catalogue.KIND_COLLECTION,
+        )
+        key = (tier, 0 if _open(target) else 1, position)
+        entry = by_path[target]
+        connection = Connection(
+            relation=relation,
+            direction=direction,
+            origin=str(neighbor.origin or ""),
+            target_path=target,
+            target_ref=str(getattr(entry, "ref", None) or target),
+            title=str(getattr(entry, "title", "") or ""),
+            tier=tier,
+            why="",
+            history=neighbor.history,
+        )
         best = ranked.setdefault(neighbor.seed_rel, {})
-        if neighbor.other_rel not in best or (tier, position) < best[neighbor.other_rel][:2]:
-            best[neighbor.other_rel] = (tier, position, relation)
-    result: dict[str, tuple[list[dict[str, str]], int]] = {}
+        if target not in best or key < best[target][:3]:
+            best[target] = (*key, connection)
+    if not ranked:
+        return {}
+    # A reason can quote from anywhere in a body. Callers who need a page projection
+    # get a pointer and the relation, and can open the page through its release boundary.
+    if quote_prose is None:
+        quote_prose = egress.unrestricted_source_access(vault_root, purpose=purpose)
+    resolver = find.borrow_query_resolver(Path(vault_root), visible) if quote_prose else None
+    seed_paths = set(seeds)
+
+    def _seen(rel: str) -> bool:
+        """The catalogue view under the caller's predicate, plus the seeds a line may name."""
+        return rel in seed_paths or (rel in by_path and (visible is None or visible(rel)))
+
+    def _body(rel: str) -> str | None:
+        """The page's prose for this caller, egressed under the path it was read from."""
+        page = find_corpus.CACHE.get(Path(vault_root) / rel, Path(vault_root))
+        if page is None:
+            return None
+        return egress.prose_for_caller(Path(vault_root), str(page.body or ""), owner_path=rel)
+
+    def _reason(seed: str, connection: Connection) -> str:
+        bare = f"{connection.relation} ({connection.direction})"
+        if not quote_prose or budget_exhausted("working_set.connection_why"):
+            # The connection still serves; only the context clause goes unfilled.
+            return bare
+        authoring_rel = seed if connection.direction == "outbound" else connection.target_path
+        target_rel = connection.target_path if connection.direction == "outbound" else seed
+        try:
+            authoring_body = _body(authoring_rel)
+            lede_body = authoring_body if authoring_rel == connection.target_path else _body(connection.target_path)
+            return _connection_why(
+                Path(vault_root), relation=connection.relation, direction=connection.direction,
+                authoring_rel=authoring_rel, target_rel=target_rel,
+                authoring_body=authoring_body, lede_body=lede_body,
+                resolver=resolver, seen=_seen,
+            )
+        except egress.ReaderViewUnavailable:
+            raise
+        except Exception:  # noqa: BLE001 - a failed context read never costs the connection
+            return bare
+
+    def _serve(seed: str, ordered: list[tuple[int, int, int, Connection]]) -> list[Connection]:
+        out: list[Connection] = []
+        for _tier, _open_flag, _position, connection in ordered:
+            if defer_why:
+                out.append(replace(connection, build_why=partial(_reason, seed, connection)))
+            else:
+                out.append(replace(connection, why=_reason(seed, connection)))
+        return out
+
+    result: dict[str, tuple[list[Connection], int]] = {}
     for seed, targets in ranked.items():
-        ordered = sorted(targets.items(), key=lambda pair: pair[1][:2])
-        result[seed] = ([
-            {"relation": relation, "target_ref": by_path[target].ref or target, "title": by_path[target].title}
-            for target, (_tier, _position, relation) in ordered[:TASK_LINKS_PER_CANDIDATE]
-        ], max(0, len(ordered) - TASK_LINKS_PER_CANDIDATE))
+        ordered = [value for _target, value in sorted(targets.items(), key=lambda pair: pair[1][:3])]
+        result[seed] = (_serve(seed, ordered[:per_seed]), max(0, len(ordered) - per_seed))
     return result
 
 
@@ -1870,6 +2348,33 @@ def reach_precedents(
     return frozenset(precedent), selected_standing
 
 
+def _task_entries(vault_root: Path, catalogue: Any, caller: Any) -> list[Any]:
+    """The catalogue entries the caller may be offered as task context, in catalogue order.
+
+    The release filter decides each admitted page. The pages are announced first, so the store decides its pages
+    on one request instead of one request per page. Raises `BudgetExhausted` when the request budget runs out.
+    """
+    from . import context_views
+    from .governance import egress
+
+    page_visible = egress.release_walk_filter(vault_root, purpose=caller.purpose)
+    indexable = _store_indexable(vault_root)
+    admitted = []
+    for position, entry in enumerate(catalogue.task_entries()):
+        if position and not position % request_budget.CHECKPOINT_EVERY:
+            budget_checkpoint("working_set.task_context_entries")
+        if entry.path and context_views._admits(entry, caller.visible):
+            admitted.append(entry)
+    entries = []
+    with published_admission.deciding(entry.path for entry in admitted) if page_visible is not None else nullcontext():
+        for position, entry in enumerate(admitted):
+            if position and not position % request_budget.CHECKPOINT_EVERY:
+                budget_checkpoint("working_set.task_context_entries")
+            if (page_visible is None or page_visible(entry.path)) and (indexable is None or indexable(entry.path)):
+                entries.append(entry)
+    return entries
+
+
 def _store_indexable(vault_root: Path) -> Callable[[str], bool] | None:
     """The live access policy's `is_indexable` for a store-mode vault's lane inputs, else None.
 
@@ -1891,8 +2396,12 @@ def _store_indexable(vault_root: Path) -> Callable[[str], bool] | None:
 def _neighbourhood_paths(
     vault_root: Path, anchors: Sequence[Any], *, reached: dict[str, set[str]] | None = None,
     material_scopes: dict[str, frozenset[str]] | None = None,
+    visible: Callable[[str], bool] | None = None,
 ) -> frozenset[str]:
-    """Anchor paths plus their typed neighbours, at the depth each status allows."""
+    """Anchor paths plus their typed neighbours, at the depth each status allows.
+
+    A page the reader cannot see is never a hop: otherwise the reach through it would show it exists.
+    """
     paths: set[str] = set()
     for anchor in anchors:
         depth = graph_depth_for(getattr(anchor, "status", "unresolved"))
@@ -1904,7 +2413,7 @@ def _neighbourhood_paths(
         if depth >= 2:
             if budget_exhausted("working_set.graph"):
                 raise BudgetExhausted("working_set.graph")
-            mine.update(_graph_neighbours(vault_root, path, depth=depth))
+            mine.update(_graph_neighbours(vault_root, path, depth=depth, keep=visible))
         paths.update(mine)
         if material_scopes is not None:
             material_scopes[working_set_state._anchor_ref(anchor)] = frozenset(mine)
@@ -1913,7 +2422,9 @@ def _neighbourhood_paths(
     return frozenset(paths)
 
 
-def _graph_neighbours(vault_root: Path, path: str, *, depth: int) -> frozenset[str]:
+def _graph_neighbours(
+    vault_root: Path, path: str, *, depth: int, keep: Callable[[str], bool] | None = None,
+) -> frozenset[str]:
     if not path or not path.endswith(".md"):
         return frozenset()
     try:
@@ -1926,6 +2437,7 @@ def _graph_neighbours(vault_root: Path, path: str, *, depth: int) -> frozenset[s
             max_nodes=GRAPH_MAX_NODES,
             max_edges=GRAPH_MAX_EDGES,
             traversal_profile=GRAPH_TRAVERSAL_PROFILE,
+            keep=keep,
             # Activation consumes nodes, never unavailable-graph diagnostics.
             include_lag=False,
         )
@@ -1957,6 +2469,7 @@ def _lane(
     material_scopes: Mapping[str, frozenset[str]] | None = None,
     request_anchors: Sequence[Any] | None = None,
     visible: Callable[[str], bool] | None = None,
+    purpose: str | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
     parent_reads: UnitParentReads | None = None,
     request_segment: str = "turn",
@@ -2005,7 +2518,9 @@ def _lane(
     if role.lane == "entity":
         return LaneResult(_entity_lane(vault_root, role, anchors=anchors))
     if role.lane == "graph":
-        return LaneResult(_graph_lane(role, anchors=anchors, neighbourhood=neighbourhood))
+        return LaneResult(
+            _graph_lane(vault_root, role, anchors=anchors, visible=visible, purpose=purpose)
+        )
     if role.lane == "evidence":
         return LaneResult(_evidence_lane(role, neighbourhood=neighbourhood))
     return LaneResult(())
@@ -2146,13 +2661,15 @@ def _units_lane(
         return baseline._replace(task_status="unavailable")
 
 
-def _task_query(anchors: Sequence[Any], analysis: Any) -> tuple[list[Any], frozenset[str]]:
-    """Reuse bounded material terms without counting resolved names as task terms."""
+def _task_query(
+    anchors: Sequence[Any], analysis: Any, *, retain_page_title: bool = False,
+) -> tuple[list[Any], frozenset[str]]:
+    """Reuse bounded material terms, retaining names only within their admitted page."""
     from . import bm25, working_set_runtime
 
     if analysis is None or getattr(analysis, "referential", False):
         return [], frozenset()
-    ignored = frozenset(working_set_runtime.content_stems(" ".join(
+    ignored = frozenset() if retain_page_title else frozenset(working_set_runtime.content_stems(" ".join(
         name for anchor in anchors
         for name in (anchor.title, *getattr(anchor, "exact_alias_phrases", ()))
     )))
@@ -2178,7 +2695,7 @@ def hits_in_view(hits: Sequence[Any], visible: Callable[[str], bool] | None) -> 
     if not hits or not _restricted(visible):
         return list(hits)
     kept = egress.in_reader_view(
-        visible, [_served_unit(item) for item in _unit_items(None, hits)]
+        visible, [_served_unit(item, restricted=True) for item in _unit_items(None, hits)]
     )
     return [hit for hit, keep in zip(hits, kept, strict=True) if keep]
 
@@ -2271,7 +2788,14 @@ def _material_lane(
 
     if not neighbourhood or analysis is None or getattr(analysis, "referential", False):
         return LaneResult(())
-    query_units, ignored = _task_query(anchors, analysis)
+    # Closed resolver evidence makes a named title relevant only within that page's own scope.
+    query_units, ignored = _task_query(anchors, analysis, retain_page_title=(
+        len(anchors) == 1
+        and anchors[0].kind == "page"
+        and anchors[0].status == "resolved"
+        and {"lexical_overlap", "retrieval"}.issubset(anchors[0].evidence)
+        and neighbourhood == {anchors[0].path}
+    ))
     if not query_units:
         return LaneResult(())
     snapshot = freshness_snapshot or find.FreshnessSnapshot(Path(vault_root))
@@ -2373,7 +2897,7 @@ def _material_lane(
         index for index in analysis.request_breaks
         if not any(start < index < end for _anchor, spans in named for start, end in spans)
     )})
-    requests: dict[tuple[str, frozenset[tuple[str, ...]]], tuple[frozenset[str], frozenset[str]]] = {}
+    requests: dict[tuple[str, frozenset[Any]], tuple[frozenset[str], frozenset[str]]] = {}
     for start, end in zip(breaks, breaks[1:], strict=False):
         associated = [anchor for anchor, spans in named
             if any(start <= left < right <= end for left, right in spans)]
@@ -2383,13 +2907,69 @@ def _material_lane(
         scope = (material_scopes or {}).get(anchor_ref, frozenset()) & neighbourhood
         local = set(working_set_runtime.content_stems(" ".join(analysis.tokens[start:end]))) - ignored
         retained = frozenset(
-            tuple(stem for stem in unit.stems if stem in local)
+            unit
             for unit in retained_query_units if local.intersection(unit.stems)
         )
         if scope and retained:
             requests[(anchor_ref, retained)] = (scope, frozenset(
-                stem for unit in retained for stem in unit
+                stem for unit in retained for stem in unit.stems if stem in local
             ))
+    title_witnesses: dict[str, set[Any]] = {}
+    title_items: list[LaneItem] = []
+    task_status = None
+    known = {item.ref for item in items}
+    subject_stems = _task_query(anchors, analysis)[1]
+    for request, (scope, _terms) in requests.items():
+        # Keep the original run: a bag of its bigrams would weaken strict-majority title contact.
+        title_units = [unit for unit in retained_query_units
+                       if unit in request[1] and not set(unit.stems) <= subject_stems]
+        if not title_units:
+            continue
+        contacts = store.title_contact_paths_result(
+            title_units, "kb", fresh, scope, visible=visible, status_basis=status_basis,
+            recall_checkpoint=checkpoint,
+        )
+        if not contacts.readiness.complete:
+            task_status = "budget" if contacts.readiness.status == lexstore.DEADLINE_STATUS else "unavailable"
+            if task_status == "budget":
+                break
+            continue
+        if len(contacts.value or ()) != 1:
+            continue
+        path = contacts.value[0]
+        def title_read(size: int, *, path: str = path) -> tuple[list[Any], bool]:
+            with lexstore.stopping_at_budget():
+                fallback = store.search_semantic_units_result(
+                    [], size, (), (), "kb", fresh,
+                    clauses=(structured_filters.IndexCandidateClause(None, None),),
+                    allowed_parent_paths={path}, excluded_categories_by_parent=excluded,
+                    recall_checkpoint=checkpoint, allow_delta=False,
+                )
+            if not fallback.readiness.complete:
+                raise lexstore.CatalogUnavailable(fallback.readiness)
+            return list(fallback.value or ()), False
+
+        try:
+            fallback_rows, title_truncated = _read_in_view(
+                title_read, in_view if restricted else list, UNIT_LANE_LIMIT, restricted=restricted,
+            )
+            truncated |= title_truncated
+            extra = hydrated(fallback_rows)
+            if admit is not None:
+                extra = [hit for hit in extra if admit(hit.parent_path, hit)]
+        except lexstore.CatalogUnavailable as error:
+            task_status = "budget" if error.readiness.status == lexstore.DEADLINE_STATUS else "unavailable"
+            if task_status == "budget":
+                break
+            continue
+        except RuntimeError:
+            task_status = "unavailable"
+            continue
+        for item in _unit_items(role, extra):
+            title_witnesses.setdefault(item.ref, set()).add(request)
+            if item.ref not in known:
+                known.add(item.ref)
+                title_items.append(item)
     content = [frozenset(bm25.tokenize(item.text)) for item in items] if requests else []
     for rank, (path, _score) in enumerate(pointers[:MAX_ITEMS_PER_ROLE]):
         if admit is not None and not admit(path, None):
@@ -2429,19 +3009,23 @@ def _material_lane(
         ))
         if requests:
             content.append(prose_stems)
+    items.extend(title_items)
+    content.extend(frozenset(bm25.tokenize(item.text)) for item in title_items)
     if not requests:
         return LaneResult(tuple(
             replace(item, relevance_order=rank)
             for rank, item in enumerate(items[:MAX_ITEMS_PER_ROLE])
         ), truncated or len(items) > MAX_ITEMS_PER_ROLE)
     coverage = [frozenset(
-        request for request, (scope, terms) in enumerate(requests.values())
-        if item.path in scope and terms.intersection(stems)
+        request for request, (key, (scope, terms)) in enumerate(requests.items())
+        if item.path in scope and (
+            terms.intersection(stems) or key in title_witnesses.get(item.ref, ())
+        )
     ) for item, stems in zip(items, content, strict=False)]
     request_refs = [anchor_ref for anchor_ref, _retained in requests]
     anchor_coverage = [frozenset(request_refs[request] for request in covered) for covered in coverage]
-    # Among equal coverage, compiled units keep their existing preference and
-    # corpus rank. Spare slots use that same order without reserving a pointer.
+    # Among equal coverage, existing body units and prose pointers precede title additions.
+    # Spare slots use that same order without reserving a pointer.
     remaining = list(range(len(items)))
     represented: set[int] = set()
     represented_anchors: set[str] = set()
@@ -2459,7 +3043,7 @@ def _material_lane(
         selected.append(replace(items[chosen], relevance_order=len(selected),
             request_anchors=anchor_coverage[chosen]))
     truncated |= bool(remaining)
-    return LaneResult(tuple(selected), truncated)
+    return LaneResult(tuple(selected), truncated, task_status=task_status)
 
 
 def _records_lane(
@@ -2562,35 +3146,79 @@ def _entity_lane(
 
 
 def _graph_lane(
+    vault_root: Path,
     role: context_roles.ContextRole,
     *,
     anchors: Sequence[Any],
-    neighbourhood: Collection[str] | None = None,
+    visible: Callable[[str], bool] | None = None,
+    purpose: str | None = None,
 ) -> tuple[LaneItem, ...]:
-    """Typed neighbours as pointers. A neighbour's BODY belongs to another lane.
+    """Each resolved anchor's ranked connections as pointers. A target's BODY belongs to another lane.
 
-    `neighbourhood` is the caller's visible neighbourhood: a withheld page must
-    not take one of the GRAPH_MAX_NODES slots before the guard runs.
+    Titles and refs resolve through the catalogue view the task path uses, under
+    the caller's view, so a page the caller may not see never takes a slot. An
+    unanswering graph serves no connections rather than failing the role.
     """
+    from . import context_catalogue, context_views
+
+    seeds = [
+        str(getattr(anchor, "path", "") or "")
+        for anchor in anchors
+        if getattr(anchor, "status", "") == "resolved"
+        and str(getattr(anchor, "path", "") or "").endswith(".md")
+    ]
+    if not seeds:
+        return ()
+    if budget_exhausted("working_set.graph_connections"):
+        return ()
+    indexable = _store_indexable(vault_root)
+    catalogue = context_catalogue.ContextCatalogue(Path(vault_root))
+    by_path = {
+        entry.path: entry
+        for entry in catalogue.task_entries()
+        if entry.path
+        and context_views._admits(entry, visible)
+        and (indexable is None or indexable(entry.path))
+    }
+    if not by_path:
+        return ()
+    try:
+        connections = read_connections(
+            vault_root, seeds,
+            by_path=by_path, visible=visible, per_seed=GRAPH_CONNECTIONS_PER_ANCHOR,
+            quote_prose=graph_quote_access(vault_root, purpose=purpose),
+        )
+    except Exception:  # noqa: BLE001 - the graph lane is optional by contract
+        log.debug("activation graph connections failed", exc_info=True)
+        return ()
+    if connections is None:
+        return ()
     out: list[LaneItem] = []
-    for anchor in anchors:
-        mine = getattr(anchor, "neighbourhood", ()) or ()
-        if neighbourhood is not None:
-            mine = [path for path in mine if path in neighbourhood]
-        for neighbour in sorted(mine)[:GRAPH_MAX_NODES]:
+    anchor_ref_of = {
+        str(getattr(anchor, "path", "") or ""): str(
+            getattr(anchor, "ref", None) or getattr(anchor, "path", "")
+        )
+        for anchor in anchors
+    }
+    for seed in seeds:
+        listed, _omitted = connections.get(seed, ((), 0))
+        for connection in listed:
             out.append(
                 LaneItem(
                     role=role.id,
                     level="page",
-                    ref=str(neighbour),
-                    path=str(neighbour),
-                    title=str(neighbour).rsplit("/", 1)[-1].removesuffix(".md"),
+                    ref=connection.target_ref,
+                    path=connection.target_path,
+                    title=connection.title,
                     text="",
                     lifecycle="active",
                     updated="",
-                    anchor=str(getattr(anchor, "ref", None) or getattr(anchor, "path", "")),
-                    provenance={"source": "graph"},
-                    why="typed neighbour of a resolved anchor",
+                    anchor=anchor_ref_of.get(seed, seed),
+                    provenance={
+                        "source": "graph", "origin": connection.origin,
+                        **({"history": True} if connection.history else {}),
+                    },
+                    why=connection.why,
                 )
             )
     return tuple(out)
@@ -3093,6 +3721,7 @@ def _carry_by_retrieval(
             recall_checkpoint=recall_checkpoint,
             status_basis=status_basis,
             visible=visible,
+            timings=timings,
         )
     if state != "available":
         return ()
@@ -3189,6 +3818,7 @@ def _carry_groups_by_retrieval(
             status_basis=status_basis,
             visible=visible,
             query_context=query_context,
+            timings=timings,
         )
     if state != "available":
         return ()
@@ -3369,6 +3999,7 @@ def _title_named_anchors(
             visible=visible,
             status_basis=status_basis or lifecycle_statuses.Basis(vault_root),
             query_context=query_context,
+            timings=timings,
         )
     if listing.state != "available":
         return (), None
@@ -3484,13 +4115,15 @@ def _resident_vector_paths(
         # encoding the same turn again.
         working_set_runtime.remember_turn_vector(text, query)
         stale = resident.stale_paths or ()
-        # A lagging matrix still holds the old rows of a page rewritten since; those rows answer for nothing.
+        # A lagging matrix still holds the old rows of a page rewritten since; those rows answer for nothing. The hits
+        # stand, but a rewritten page the caller may see went unread by meaning, so the reading is not the whole.
+        state = "lane_failed" if any(path in allowed for path in stale) else "ready"
         rows = np.fromiter(
             (index for index, (path, _chunk) in enumerate(resident.metadata) if path in allowed and path not in stale),
             dtype=np.int64,
         )
         if rows.size == 0:
-            return [], "ready"
+            return [], state
         # Score the whole matrix, then mask: indexing first copies most of the matrix on every query (#951).
         similarities = (resident.matrix @ (query / norm))[rows]
         config = ranking_config.DEFAULT_RANKING
@@ -3501,12 +4134,12 @@ def _resident_vector_paths(
         )
         if not cleared:
             # No chunk clears the band, or too few admitted rows to calibrate one: the lane lists nothing.
-            return [], "ready"
+            return [], state
         best: dict[str, float] = {}
         for position in cleared:
             path = resident.metadata[int(rows[position])][0]
             best[path] = max(float(similarities[position]), best.get(path, float("-inf")))
-        return sorted(best, key=lambda page: (-best[page], page))[:limit], "ready"
+        return sorted(best, key=lambda page: (-best[page], page))[:limit], state
     except Exception:  # noqa: BLE001 - a failed dense reading leaves the keyword lanes standing
         log.debug("task-context dense reading unavailable", exc_info=True)
         return [], "lane_failed"
@@ -4056,7 +4689,8 @@ def _carried_material(
         (role for role in candidates.values() if role["id"] not in used_roles),
         key=lambda role: (role["source"] != "turn_cue", registry.roles[role["id"]].priority),
     )
-    slots = max(0, context_roles.MAX_SELECTED_ROLES - len(used_roles))
+    # Carried pages select only unit and material lenses (`_carry_roles`), so each remaining role counts.
+    slots = max(0, context_roles.MAX_SELECTED_ROLES - len(context_roles.lenses(tuple(used_roles.values()))))
     used_roles.update((role["id"], role) for role in remaining[:slots])
     missing.extend({"role": role["id"], "reason": "role_limit"} for role in remaining[slots:])
     # A retrieval-carried page the turn names by its own title has name
@@ -4121,6 +4755,7 @@ def _carried_material(
             freshness_snapshot=freshness_snapshot,
             neighbourhood=frozenset({path}),
             visible=visible,
+            purpose=purpose,
             analysis=analysis,
             admit=admit,
             status_basis=status_basis,
@@ -4403,6 +5038,7 @@ def _follow_up_packet(
             timings=timings,
             freshness_snapshot=freshness_snapshot,
             visible=visible,
+            purpose=purpose,
             analysis=analysis,
             status_basis=status_basis,
         )
@@ -4726,6 +5362,16 @@ def _compile_packet(
         # silently narrow an overridden packet to the anchor kind's default roles.
         analysis = working_set_resolve.analyze_turn(turn, vocabulary=conventions.referential)
         rows = working_set_resolve.facts_from_rows(index.anchors())
+        # The owner's relatives by role ("my mother"): counted over the whole catalogue, and
+        # only for the owner, whom "my" names (`working_set_kinship`).
+        kinship = (
+            working_set_kinship.lexicon(
+                root, rows, markers=conventions.owner_markers, index_token=index_token
+            )
+            if visible is None
+            else None
+        )
+        entity_type_registry = entity_types.load_entity_types(root)
 
         # This is a whole-index count, so only the owner may see it; one
         # rejected name on a withheld page must look like no such page.
@@ -4766,7 +5412,9 @@ def _compile_packet(
             # caller asked about a sense that does not exist here. It abstains,
             # and `op_activate_context` turns that into the one refusal an
             # unknown and a withheld ref share.
-            resolution = working_set_resolve.resolve(chosen, turn_tokens=analysis.tokens)
+            resolution = working_set_resolve.resolve(
+                chosen, turn_tokens=analysis.tokens, entity_registry=entity_type_registry
+            )
         else:
 
             term_counts = index.term_anchor_counts()
@@ -4830,6 +5478,7 @@ def _compile_packet(
                     row_lexicons=row_lexicons,
                     retrieval_without=retrieval_without if retrieval_paths else None,
                     checkpoint=lambda: budget_checkpoint("working_set.resolve"),
+                    kinship=kinship,
                 )
 
             candidates = _candidates(rows)
@@ -4852,6 +5501,7 @@ def _compile_packet(
                 turn_tokens=analysis.tokens,
                 referential=analysis.referential,
                 property_scopes=working_set_resolve.possessive_scopes(analysis),
+                entity_registry=entity_type_registry,
             )
         if _intent_resolution is not None:
             _intent_resolution["status"] = human_resolution.status
@@ -4897,6 +5547,7 @@ def _compile_packet(
                 term_anchor_counts=term_counts,
                 stopwords=conventions.stopwords,
                 rare_term_max_anchors=conventions.rare_term_max_anchors,
+                kinship=kinship,
             )
         if _origins is not None:
             by_id = {row.anchor_id: row for row in rows}
@@ -4930,6 +5581,7 @@ def _compile_packet(
                 ),
                 referential=analysis.referential,
                 property_scopes=working_set_resolve.possessive_scopes(analysis),
+                entity_registry=entity_type_registry,
             )
         if passed:
             # `applied` only when a ref qualified something: an anchor this
@@ -5563,6 +6215,7 @@ def _compile_packet(
                 reached=reached,
             ),
             visible=visible,
+            purpose=purpose,
             reached=reached,
             analysis=analysis,
             request_anchors=resolution.anchors,
@@ -5732,7 +6385,19 @@ def _routing_targets(
     index_token: tuple[int, int, int] | None = None,
     visible: Callable[[str], bool] | None = None,
 ) -> tuple[Any, ...]:
-    """Records routing targets for `claims_match`, via the existing claims rule.
+    """Records routing targets for `claims_match`; none when the manifests cannot be read."""
+    targets = _routing_targets_or_none(vault_root, index_generation, index_token=index_token, visible=visible)
+    return () if targets is None else targets
+
+
+def _routing_targets_or_none(
+    vault_root: Path,
+    index_generation: int,
+    *,
+    index_token: tuple[int, int, int] | None = None,
+    visible: Callable[[str], bool] | None = None,
+) -> tuple[Any, ...] | None:
+    """Records routing targets for `claims_match`, via the existing claims rule; None when they cannot be read.
 
     Read from the manifests the index update published for this generation, so
     the request path enumerates no directory to build them. These claims are
@@ -5749,9 +6414,9 @@ def _routing_targets(
         manifests = working_set_index.records_manifests(
             vault_root, index_generation, token=index_token
         )
-    except Exception:  # noqa: BLE001 - no targets simply means no claims evidence
+    except Exception:  # noqa: BLE001 - a caller decides whether a failed read differs from no targets
         log.debug("activation: routing targets unavailable", exc_info=True)
-        return ()
+        return None
     targets: list[Any] = []
     for manifest in manifests:
         path = str(getattr(manifest, "path", ""))

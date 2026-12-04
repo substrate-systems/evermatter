@@ -11,6 +11,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from . import (
+    context_refs,
     generated_fragment_store,
     graph_drain,
     index_sync,
@@ -41,7 +42,7 @@ _READ_FAILURES = frozenset({"canonical_page_unavailable", "inbound_references_un
 # component reason (an index switched off, logs that are not content-private, custody that cannot be
 # proved) needs a change outside this call, so the answer settles on it. A closed set the eraser emits.
 _TRANSIENT = frozenset({"native_ledger_unreadable", "copy_unreadable", "page_unreadable", "heat_unreadable",
-                        "generation_unwritable"})
+                        "generation_unwritable", "journal_unwritable"})
 
 
 def _identity_sha256(identity: dict) -> str:
@@ -193,7 +194,9 @@ class _Eraser:
             fields, _body, _raw = vault.parse_frontmatter(text)
         except (OSError, ValueError):
             return "canonical_page_unavailable"
-        if memory_refs.ref_from_markdown(text) != self.reference or vault.content_hash(text) != self.fence.source_hash:
+        # `self.reference` is in the stored spelling; the page emits its own.
+        page_ref = context_refs.stored(memory_refs.ref_from_markdown(text))
+        if page_ref != self.reference or vault.content_hash(text) != self.fence.source_hash:
             raise self._stale()
         try:
             stored = dict(source_capture.validate_identity(fields.get("source_identity")))
@@ -330,7 +333,9 @@ class _Eraser:
             text = None
         except (OSError, ValueError):
             return {"state": "unknown", "owners": owners, "reason": "page_unreadable"}
-        if text is not None and memory_refs.ref_from_markdown(text) == self.reference:
+        if text is not None and context_refs.stored(
+            memory_refs.ref_from_markdown(text)
+        ) == self.reference:
             return {"state": "pending", "owners": owners}
         reused = text is not None
         if not owners or set(owners.values()) & _REFAN:
@@ -363,8 +368,22 @@ class _Eraser:
                 return {"state": "unknown", "reason": derived.get("reason")}
             return {"state": "pending"}
         if not progress.get("caches_fenced"):
-            if not source_custody.advance_retirement_generation(self.root):
-                return {"state": "unknown", "reason": "generation_unwritable"}
+            from . import lexstore
+
+            if not progress.get("generation_advanced"):
+                if not source_custody.advance_retirement_generation(self.root):
+                    return {"state": "unknown", "reason": "generation_unwritable"}
+                # Once: each advance makes a repair rebuild in flight decline, and a refused restart below
+                # schedules that repair, so advancing on every repeat would keep it from ever publishing.
+                progress["generation_advanced"] = True
+                self.ledger.save(self.reference, progress)
+            # The catalogue's change journal still names the dropped page; it is the history kept catalogue
+            # states patch from, so it restarts too, after the advance. A repair rebuild that publishes before the
+            # restart is restarted with the live catalogue. One that publishes after it either started before
+            # the advance, so it declines (`LexicalStore.rebuild_atomic`), or started after the page's rows were
+            # dropped and its own journal began then (`LexicalStore._seed_from_live`).
+            if not lexstore.restart_change_journal(self.root):
+                return {"state": "unknown", "reason": "journal_unwritable"}
             progress["caches_fenced"] = True
             self.ledger.save(self.reference, progress)
         return {"state": "acknowledged"}

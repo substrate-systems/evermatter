@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("platform_upgrade", ROOT / "infra/scripts/platform_upgrade.py")
@@ -101,7 +102,8 @@ class Recorded:
     def __init__(self, tmp_path: Path, *, barriers=(), schema_check=True, secret_changed=False,
                  deployments=None, statuses=None, detail=None, live_tag=LIVE_TAG,
                  failures=(), cronjobs=None, storage_class=True,
-                 status_fails=None, manifest_exists=None, schema_exit=0) -> None:
+                 status_fails=None, manifest_exists=None, schema_exit=0,
+                 live_manifest=LIVE_MANIFEST, new_manifest=NEW_MANIFEST) -> None:
         self.checkout = tmp_path / "upgrade" / "checkout"
         self.barriers = list(barriers)
         self.schema_check = schema_check
@@ -118,6 +120,8 @@ class Recorded:
         self.storage_class = storage_class
         self.status_fails = (live_tag is None) if status_fails is None else status_fails
         self.manifest_exists = (live_tag is not None) if manifest_exists is None else manifest_exists
+        self.live_manifest = live_manifest
+        self.new_manifest = new_manifest
         self.calls: list[list[str]] = []
         self.stdin_bodies: list[str] = []
 
@@ -127,8 +131,14 @@ class Recorded:
             (self.checkout / "infra/cellctl/src/cellctl/__init__.py").write_text("")
             (self.checkout / "infra/cellctl/src/cellctl/schema_contract.py").write_text(
                 f"EXIT_CODE = {self.schema_exit}\n")
+            # cellctl imports the cell names from the key custodian package; a pod whose image
+            # predates that package has only what the archive carries.
+            (self.checkout / "infra/key-custodian/src/keycustodian").mkdir(parents=True, exist_ok=True)
+            (self.checkout / "infra/key-custodian/src/keycustodian/__init__.py").write_text("")
+            (self.checkout / "infra/key-custodian/src/keycustodian/cells.py").write_text("CELL_ID_RE = None\n")
             (self.checkout / "infra/cellctl/src/cellctl/schema_check.py").write_text(
                 "import json, os, sys\n"
+                "from keycustodian.cells import CELL_ID_RE\n"
                 "from .schema_contract import EXIT_CODE\n"
                 "print(json.dumps({'dsn': os.environ[sys.argv[-1]], 'module': __file__}))\n"
                 "sys.exit(EXIT_CODE)\n")
@@ -170,11 +180,11 @@ class Recorded:
             case "helm" if argv[1] == "get":
                 if not self.manifest_exists:
                     return pu.Completed(1, "", "release: not found")
-                return pu.Completed(0, LIVE_MANIFEST)
+                return pu.Completed(0, self.live_manifest)
             case "helm" if argv[1] == "template":
-                return pu.Completed(0, NEW_MANIFEST)
+                return pu.Completed(0, self.new_manifest)
             case "helm" if argv[1] == "upgrade" and "--dry-run=server" in argv:
-                return pu.Completed(0, NEW_MANIFEST)
+                return pu.Completed(0, self.new_manifest)
             case "helm" if argv[1] == "upgrade":
                 return pu.Completed(0, "Release has been upgraded.")
             case "kubectl" if "exec" in argv:
@@ -225,11 +235,95 @@ def run_upgrade(tmp_path: Path, runner_args=(), tag: str = TAG,
     return result, runner, runner.calls
 
 
+def test_the_rendered_retention_sources_reach_helm_after_the_private_values(tmp_path: Path) -> None:
+    """Defect: the command passes only the private values, so the chart keeps its empty source list and every
+    deleted cell's key-expiry date stays unknown without any step failing."""
+    retention = tmp_path / "key-retention-sources.json"
+    env = {**env_for(tmp_path), "EXOMEM_KEY_RETENTION_VALUES": str(retention)}
+    runner = Recorded(tmp_path)
+
+    assert pu.platform_upgrade([TAG], env, runner) == 0
+    upgrades = [call for call in runner.calls if call[:2] == ["helm", "upgrade"]]
+
+    assert upgrades
+    for call in upgrades:
+        values = [call[index + 1] for index, argument in enumerate(call) if argument == "--values"]
+        assert values == [str(tmp_path / "values.yaml"), str(retention)]
+
+
+def test_an_upgrade_without_the_rendered_retention_sources_goes_ahead_and_says_once_what_it_costs(
+    tmp_path: Path, capsys
+) -> None:
+    """Defect: the upgrade drops the chart's source list without a word, so every cell deleted until the next
+    rendered upgrade gets no key-expiry date and nobody learns why; or the upgrade waits on the render."""
+    result, _, calls = run_upgrade(tmp_path)
+
+    warnings = [line for line in capsys.readouterr().err.splitlines() if "EXOMEM_KEY_RETENTION_VALUES" in line]
+    assert result == 0
+    assert any(call[:2] == ["helm", "upgrade"] for call in calls)
+    assert len(warnings) == 1
+    assert "no key-expiry date" in warnings[0]
+
+    retention = tmp_path / "rendered" / "key-retention-sources.json"
+    env = {**env_for(tmp_path / "rendered"), "EXOMEM_KEY_RETENTION_VALUES": str(retention)}
+    assert pu.platform_upgrade([TAG], env, Recorded(tmp_path / "rendered")) == 0
+    assert "EXOMEM_KEY_RETENTION_VALUES" not in capsys.readouterr().err
+
+
 def test_a_review_failure_stops_before_any_change(tmp_path: Path) -> None:
     for index, failure in enumerate(("infra/scripts/helm_dependencies.py", "--dry-run=server", "schema_check")):
         result, runner, _ = run_upgrade(tmp_path / f"case{index}", failures=[failure])
         assert result == 1, failure
         assert runner.mutating() == [], (failure, runner.calls)
+
+
+def test_qualification_review_refuses_a_narrowed_scratch_binding() -> None:
+    directory = ROOT / "infra/image-admission"
+    installed = {}
+    for path in directory.glob("*.yaml"):
+        for document in yaml.safe_load_all(path.read_text()):
+            if document["kind"] not in ("ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"):
+                continue
+            document["metadata"]["generation"] = 1
+            document["status"] = {"observedGeneration": 1, "typeChecking": {}}
+            installed[(document["kind"], document["metadata"]["name"])] = document
+
+    def kubectl(argv, cwd, stdin):
+        assert argv[:2] == ["kubectl", "get"]
+        if argv[2] == "cellimagequalification/current":
+            image = "ghcr.io/fixture/cell@sha256:" + "a" * 64
+            result = {"spec": {"floor": "0.223.0", "images": {image: "0.223.0"}}}
+        else:
+            result = installed[tuple(argv[2:4])]
+        return pu.Completed(0, json.dumps(result))
+
+    pu.review_cell_image_qualification(kubectl, ROOT, "0.223.0")
+
+    scratch = installed[("ValidatingAdmissionPolicyBinding", "exomem-qualify-scratch-cell-images")]
+    scratch["spec"]["matchResources"]["namespaceSelector"]["matchExpressions"][0]["key"] = "fixture.io/other"
+    with pytest.raises(pu.Stop, match="differs from the release's qualification policy"):
+        pu.review_cell_image_qualification(kubectl, ROOT, "0.223.0")
+
+
+def test_qualification_mode_fixes_forward_after_a_failed_upgrade(tmp_path: Path, monkeypatch, capsys) -> None:
+    rendered = NEW_MANIFEST.replace("          image: cellctl@sha256:2222", """          image: cellctl@sha256:2222
+          env:
+            - name: CELLCTL_MINIMUM_QUALIFIED_RELEASE
+              value: '0.223.0'""")
+    checked = []
+    monkeypatch.setattr(pu, "review_cell_image_qualification", lambda _runner, _checkout, floor: checked.append(floor))
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=rendered, failures=["--timeout"])
+
+    assert result == 1
+    assert checked == ["0.223.0"]
+    upgrade = next(c for c in runner.calls if c[:2] == ["helm", "upgrade"] and "--dry-run=server" not in c)
+    assert "--atomic" not in upgrade
+    assert not any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)
+
+    runner = Recorded(tmp_path, live_manifest=rendered)
+    assert pu.platform_upgrade([TAG], env_for(tmp_path), runner) == 1
+    assert "Keep independent cell image qualification" in capsys.readouterr().err
+    assert runner.mutating() == []
 
 
 def test_the_schema_check_uses_the_local_dsn_when_set(tmp_path: Path) -> None:

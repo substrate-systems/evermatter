@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any
 
+from .. import state_paths
 from ..kbdir import managed_root_rel
 from .registry import PUBLIC_INSTANCE, RegistryError, RegistrySpec, Snapshot
 
@@ -50,6 +51,23 @@ class PageDefinitions:
         return True
 
 
+@dataclass(frozen=True)
+class ProspectiveDefinition:
+    """The validated replacement for one overlay, usable only at its original binding and preimage."""
+
+    spec: RegistrySpec
+    before: Snapshot
+    after: Snapshot
+
+    def select(self, root: Path, spec: RegistrySpec, before: Snapshot) -> Snapshot:
+        if (spec.name == self.spec.name and spec.instance_id == self.spec.instance_id
+                and spec.binding_revision == self.spec.binding_revision
+                and spec.overlay(root) == self.spec.overlay(root)
+                and before.content_hash == self.before.content_hash):
+            return self.after
+        return before
+
+
 class DefinitionsSelection:
     """`page_definitions` for many pages, each subject and instance selected and loaded once.
 
@@ -61,11 +79,14 @@ class DefinitionsSelection:
     def __init__(
         self, root: Path, subjects: tuple[str, ...], *,
         configured: Callable[[], dict[str, Any] | None] | None = None,
+        prospective: ProspectiveDefinition | None = None,
     ) -> None:
         self._root = Path(root)
         self._subjects = subjects
         self._selected: dict[tuple[str, str | None], tuple[RegistrySpec, Snapshot] | RegistryError] = {}
         self._configured = configured
+        self._prospective = prospective
+        self.applied_prospective = False
 
     def configuration(self) -> dict[str, Any] | None:
         """Read the binding configuration, or join an interpretation's request-local read."""
@@ -80,7 +101,10 @@ class DefinitionsSelection:
                 spec = select(
                     self._root, registry_spec(subject), scope, configured=self.configuration,
                 )
-                outcome = (spec, registry.load(spec, self._root, configured=self.configuration))
+                before = registry.load(spec, self._root, configured=self.configuration)
+                after = self._prospective.select(self._root, spec, before) if self._prospective is not None else before
+                self.applied_prospective |= after is not before
+                outcome = (spec, after)
             except RegistryError as error:
                 outcome = error
             self._selected[(subject, scope)] = outcome
@@ -274,6 +298,12 @@ def revision(document: dict[str, Any]) -> str:
 
 def _legacy_storage(root: Path, spec: RegistrySpec) -> bool:
     """Whether an unassigned overlay or history for this subject exists at its default path."""
+    return state_paths.pinned_lookup(
+        "instances.legacy storage", (str(root), spec.stem), lambda: _legacy_storage_on_disk(root, spec)
+    )
+
+
+def _legacy_storage_on_disk(root: Path, spec: RegistrySpec) -> bool:
     from .. import registry_history
 
     return spec.overlay(root).exists() or registry_history.history_dir(root, spec.stem).exists()
@@ -375,6 +405,8 @@ def _bound_storage(
     from . import registry_specs
 
     memo = read.request_memo(root)
+    if memo is None:
+        memo = state_paths.pinned_memo()  # a worker thread of a request takes its admitted view's memo
     folder = (managed_root_rel(), layout.selector_areas())
     if memo is not None:
         kept = memo.get((__name__, "bound storage"))

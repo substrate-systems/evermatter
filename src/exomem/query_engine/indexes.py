@@ -18,6 +18,10 @@ class IndexDeclarationError(ValueError):
 class IndexKey:
     field: str
     direction: str = "asc"
+    #: A folded key indexes the field's text under this fold (never authored), and records the Unicode
+    #: database that built it. `normalize_indexes` never produces one, so no manifest declares one.
+    fold: str | None = None
+    unicode_version: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

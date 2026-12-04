@@ -1,4 +1,4 @@
-"""``python -m recall_parity``: sample, capture, packet, score."""
+"""``python -m recall_parity``: sample, capture, packet, score, and the reach commands."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import logging
 import sys
 from pathlib import Path
 
-from . import capture, packet, private, sampling, scoring
+from . import capture, packet, private, reach, sampling, scoring
 
 
 def _sample(args: argparse.Namespace) -> int:
@@ -134,6 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
     score.add_argument("--candidate", required=True, help="arm name, e.g. the Cloud cell")
     score.add_argument("--resamples", type=int, default=scoring.DEFAULT_RESAMPLES)
     score.set_defaults(handler=_score)
+    reach.add_commands(commands)
     return parser
 
 
@@ -141,6 +142,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.handler(args)
-    except (capture.CaptureError, private.PrivateDirError, ValueError, OSError) as error:
+    except (
+        capture.CaptureError, reach.ReachError, private.PrivateDirError, ValueError, OSError
+    ) as error:
         print(f"refused: {error}", file=sys.stderr)
         return 2

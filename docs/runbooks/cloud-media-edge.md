@@ -94,7 +94,7 @@ procedure instead of `kubectl`.
 Expected result: the canary's pod restarts once, every other cell keeps its pod, and
 the canary reads and writes media through the edge.
 
-The owner's download of one original (`exomem cloud download`, and ranged playback) has a
+The owner's download of one original (`evermatter cloud download`, and ranged playback) has a
 separate switch: the cell must be in `cloudGateway.uploadCellIds` ("Configuration" in
 `cloud-upload-handoff.md`). While that list is empty, the chart renders no `/download` route,
 and `GET /download` answers Traefik's `404 page not found`. With `cloudIngress.enabled`, the chart
@@ -364,8 +364,9 @@ render after it removed the edge access.
 
 1. Remove the cell from `mediaEdge.cellIds` in the private values file. Keep
    `mediaEdge.enabled=true`.
-2. Deploy the chart:
-   `helm upgrade --install exomem-platform infra/helm/platform --namespace exomem-platform --values "$EXOMEM_PLATFORM_VALUES" --atomic --wait --timeout 10m`
+2. Deploy the chart. The command passes the key retention render when `EXOMEM_KEY_RETENTION_VALUES` is set
+   (see [Render the key retention sources](cloud-platform-deploy.md#render-the-key-retention-sources)):
+   `helm upgrade --install exomem-platform infra/helm/platform --namespace exomem-platform --values "$EXOMEM_PLATFORM_VALUES" ${EXOMEM_KEY_RETENTION_VALUES:+--values "$EXOMEM_KEY_RETENTION_VALUES"} --atomic --wait --timeout 10m`
 3. Wait for cellctl to re-render the cell. Its pod restarts once. As in step 6 of the turn-on, the
    re-render waits for the cell's upgrade window, so it can take up to one day.
 4. Read the cell's store settings:

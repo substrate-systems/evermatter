@@ -1,0 +1,56 @@
+schema_version: 1
+registry: capture-date-name-formats
+# Each pattern matches a whole file name without its extension, ignoring case. Capture formats
+# name the six calendar and clock groups. Saved formats need only year, month and day.
+# The defaults are basis: local and denotes: capture. The maker writes the format.
+entries:
+  gnome-screenshot:
+    label: GNOME screenshot
+    description: The GNOME screenshot tool names a file after the moment it grabbed the screen.
+    attributes:
+      maker: GNOME Screenshot
+      pattern: 'Screenshot from (?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2}) (?P<hour>\d{2})-(?P<minute>\d{2})-(?P<second>\d{2})(?:[ -]\d+)?'
+  android-camera:
+    label: Android camera file
+    description: Android camera apps name a photo or video after its shutter time.
+    attributes:
+      maker: Android camera apps
+      pattern: '(?:IMG|VID|MVIMG)?_?(?P<year>\d{4})(?P<month>\d{2})(?P<day>\d{2})[_-](?P<hour>\d{2})(?P<minute>\d{2})(?P<second>\d{2})\d{0,3}(?:[_ -]\d+|\s\(\d+\))?(?:\.MP)?'
+  android-screenshot-compact:
+    label: Android screenshot
+    description: Android's screenshot service names a file after the moment it grabbed the screen.
+    attributes:
+      maker: Android screenshot service
+      pattern: 'Screenshot_(?P<year>\d{4})(?P<month>\d{2})(?P<day>\d{2})-(?P<hour>\d{2})(?P<minute>\d{2})(?P<second>\d{2})(?:_.*)?'
+  android-screenshot-dashed:
+    label: Android screenshot with dashed time
+    description: Some Android builds name a screenshot after the moment it grabbed the screen, with dashes in the time.
+    attributes:
+      maker: Android screenshot service
+      pattern: 'Screenshot_(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})-(?P<hour>\d{2})-(?P<minute>\d{2})-(?P<second>\d{2})(?:-\d+)?(?:_.*)?'
+  pixel-camera:
+    label: Pixel camera file
+    description: The camera names the original with its UTC timestamp.
+    attributes:
+      maker: Pixel Camera
+      basis: utc
+      pattern: 'PXL_(?P<year>\d{4})(?P<month>\d{2})(?P<day>\d{2})_(?P<hour>\d{2})(?P<minute>\d{2})(?P<second>\d{2})\d{3}(?:\.MP)?'
+  macos-screenshot:
+    label: macOS screenshot
+    description: The screenshot tool includes its local clock time in the file name.
+    attributes:
+      maker: macOS Screenshot
+      pattern: 'Screen ?Shot (?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2}) at (?P<hour>\d{1,2})\.(?P<minute>\d{2})\.(?P<second>\d{2})(?:[ \u00a0\u202f](?P<meridiem>AM|PM))?(?: \(\d+\))?'
+  windows-screenshot:
+    label: Windows screenshot
+    description: This timestamp form names a snip with the local clock time.
+    attributes:
+      maker: Windows Snipping Tool
+      pattern: 'Screenshot (?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2}) (?P<hour>\d{2})(?P<minute>\d{2})(?P<second>\d{2})(?: \(\d+\))?'
+  chat-saved-day:
+    label: Chat attachment saved day
+    description: The attachment name includes a transfer day and a sequence number.
+    attributes:
+      maker: WhatsApp
+      denotes: saved
+      pattern: '(?:IMG|VID)-(?P<year>\d{4})(?P<month>\d{2})(?P<day>\d{2})-WA\d{4}(?: \(\d+\))?'

@@ -18,10 +18,16 @@ import sqlite3
 import sys
 import threading
 from contextlib import closing
+from functools import cache
 from pathlib import Path, PurePosixPath
 
 import pytest
+from test_connector_boundary import SCOPE
+from test_connector_boundary import configured_boundary as configured_boundary  # noqa: F401
 from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_private_vocabulary_instances import private_instances as private_instances  # noqa: F401
+from test_vault_store_embeddings import catch_up
+from test_vault_store_embeddings import encoder as encoder  # noqa: F401
 from test_vault_store_migration import (  # noqa: F401
     build_indexes,
     migrate_apply,
@@ -35,7 +41,9 @@ from test_vault_store_readers import (
     damage_every_owned_projection,
     restrict_external,
 )
-from test_vault_store_rederive import PROFILES, project, settle_to_the_end
+from test_vault_store_rederive import PROFILES, project, settle_to_the_end, store_writer
+from test_vault_store_write_path import commits_since
+from test_vault_store_write_path import served as served  # noqa: F401
 
 from exomem import (
     access,
@@ -43,18 +51,34 @@ from exomem import (
     delete_directory,
     epistemic_graph,
     find,
+    foreground_priority,
     graph_read_publication,
+    graph_sync,
     held_fs,
     lexstore,
+    memory_refs,
     recover_from_trash,
     semantic_index,
+    semantic_units,
+    warmup,
+    writer_lease,
 )
 from exomem import vault as vaults
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection, preview
-from exomem.governance import egress, lifecycle
+from exomem.governance import egress, lifecycle, page_admission, scope_sets
+from exomem.governance import policy as policy_module
 from exomem.governance.principal import library_scope, request_scope
-from exomem.vault_store import mode, ownership, read, rederive, targets, write
+from exomem.vault_store import (
+    mode,
+    ownership,
+    read,
+    rederive,
+    scope_pass,
+    store_guard,
+    targets,
+    write,
+)
 from exomem.vocabulary import instances
 
 INSIGHTS = "Knowledge Base/Notes/Insights"
@@ -167,6 +191,30 @@ def answers_for_both_callers(root):
     return {"owner": owner, "external": external}
 
 
+def comparable_graph(root, value):
+    """Compare the units addressed in each mode, outside the measured graph request."""
+    @cache
+    def document(parent):
+        path = memory_refs.resolve_identifier_read_only(root, parent)
+        return semantic_index.selected_parent_index_state(root, path).document
+
+    def compare(item):
+        if isinstance(item, dict):
+            result = {key: compare(value) for key, value in item.items()}
+            reference = item.get("unit_ref")
+            if isinstance(reference, str) and (parent := semantic_units.fingerprint_bound_parent(reference)):
+                unit = document(parent).resolve_unit(reference).unit
+                assert unit is not None, f"graph returned an unavailable unit reference: {reference}"
+                if unit.anchor is None:
+                    result["unit_ref"] = (parent, unit.fingerprint, unit.span.start_offset)
+            return result
+        if isinstance(item, list):
+            return [compare(value) for value in item]
+        return item
+
+    return compare(value)
+
+
 @contextlib.contextmanager
 def record_store_reads(root, monkeypatch, *, page_paths=None):
     """Record page filesystem reads, sidecar connections, repair and store snapshots.
@@ -181,6 +229,7 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
     """
     events = {name: [] for name in (
         "page_io", "sidecars", "snapshots", "snapshot_threads", "request_threads", "machinery",
+        "checkpoints", "protected_reads",
     )}
 
     bases = (Path(root), Path(root).resolve())
@@ -273,7 +322,18 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
             events["sidecars"].append(str(database))
         return real_connect(database, *arguments, **keywords)
 
+    real_bounded_read = graph_sync._read_bounded_bytes
+
+    def reading_graph_state(path, *arguments, **keywords):
+        """A file-mode graph artifact read (floor, checkpoint, acknowledgement, receipt, a prior copy),
+        recorded; the read still answers."""
+        events["checkpoints"].append(Path(path).name)
+        return real_bounded_read(path, *arguments, **keywords)
+
     with monkeypatch.context() as patch:
+        # The one reader that every graph_sync artifact read passes through, whichever state reader
+        # or caller (the media worker included) asks for it.
+        patch.setattr(graph_sync, "_read_bounded_bytes", reading_graph_state)
         for owner_module, name in (
             (epistemic_graph, "graph_lag"),
             (epistemic_graph, "schedule_background_rebuild"),
@@ -319,7 +379,9 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
         patch.setattr(connection, "store_reader", counting)
         patch.setattr(read, "request_snapshot", requesting)
         patch.setattr(sqlite3, "connect", connecting)
-        yield events
+        # A protected table that a plain reader reads outside a governed view, with the view it sat in (D9).
+        with store_guard.recording() as events["protected_reads"]:
+            yield events
 
 
 @pytest.mark.timeout(500)
@@ -343,6 +405,7 @@ def test_each_graph_reader_answers_from_the_store_as_it_answers_in_file_mode(
         assert any(hit.get("display") for hit in caller["attribution"]["hits"])
     assert {row[0] for row in owner["inbound"][CLAIM][1]} == {EVIDENCE, SECRET, OUTSIDE}
     assert SECRET not in {row[0] for row in external["inbound"][CLAIM][1]}
+    expected = comparable_graph(vault, in_file_mode)
     assert migrate_apply(vault) == 0
 
     damage_every_owned_projection(vault, "poisoned")
@@ -353,9 +416,9 @@ def test_each_graph_reader_answers_from_the_store_as_it_answers_in_file_mode(
     find.clear_cache()
     with record_store_reads(vault, monkeypatch) as events:
         in_store_mode = answers_for_both_callers(vault)
-        assert in_store_mode == in_file_mode
         assert SENTINEL.decode().strip() not in json.dumps(in_store_mode, default=str)
         assert events["machinery"] == []
+        assert events["checkpoints"] == []
         # Retain this regression's original stat contract; the surface test also checks opens.
         assert not [event for event in events["page_io"] if event[0] in ("stat", "lstat")]
         assert events["sidecars"] == []
@@ -363,6 +426,7 @@ def test_each_graph_reader_answers_from_the_store_as_it_answers_in_file_mode(
         commands.op_graph_context(vault, path=CLAIM, depth=2)
         commands.op_list_inbound_links(vault, target=CLAIM)
         assert len(events["snapshots"]) == 2, "one snapshot for each tool call"
+    assert comparable_graph(vault, in_store_mode) == expected
 
 
 def test_a_store_commit_expires_vocabulary_continuations_and_advances_census(vault):  # noqa: F811
@@ -427,7 +491,45 @@ def test_a_graph_read_borrows_the_request_snapshot_and_hands_it_back_unchanged(
             # SQLite keeps the name, but the reader's function and what it holds are gone.
             with pytest.raises(sqlite3.OperationalError, match="user-defined function raised"):
                 view.connection.execute("SELECT exomem_probe()")
-    assert read.current_revision(stored) == before + 1
+    assert commits_since(stored, before) == 1
+
+
+def test_a_nested_reader_with_its_own_deadline_gives_the_outer_readers_back_when_it_closes(
+    stored, writer  # noqa: F811
+):
+    """An inner reader that sets its own deadline replaces the outer reader's until the last lend
+    of the snapshot closes, so the outer reader runs under a deadline that is not its own."""
+    write.commit(writer, put(CLAIM, PAGES[CLAIM].encode()))
+    index = epistemic_graph.EpistemicGraphIndex(stored)
+    work = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 100) SELECT SUM(x) FROM c"
+    with read.request_snapshot(stored):
+        outer = index._open_read_snapshot()
+        outer.set_progress_handler(lambda: 1, 1)  # the outer reader's deadline has passed
+        inner = index._open_read_snapshot()
+        inner.set_progress_handler(lambda: 0, 1)  # the inner reader has time left
+        assert inner.execute(work).fetchone()[0] == 5050
+        inner.close()
+        with pytest.raises(sqlite3.OperationalError, match="interrupted"):
+            outer.execute(work).fetchall()
+        outer.close()
+
+
+def test_a_nested_readers_deadline_ends_with_its_lend_when_the_outer_reader_has_none(
+    stored, writer  # noqa: F811
+):
+    """An outer reader with no deadline must not be interrupted by an inner reader's one."""
+    write.commit(writer, put(CLAIM, PAGES[CLAIM].encode()))
+    index = epistemic_graph.EpistemicGraphIndex(stored)
+    work = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 100) SELECT SUM(x) FROM c"
+    with read.request_snapshot(stored):
+        outer = index._open_read_snapshot()
+        inner = index._open_read_snapshot()
+        inner.set_progress_handler(lambda: 1, 1)  # the inner reader's deadline has passed
+        with pytest.raises(sqlite3.OperationalError, match="interrupted"):
+            inner.execute(work).fetchall()
+        inner.close()
+        assert outer.execute(work).fetchone()[0] == 5050
+        outer.close()
 
 
 @pytest.mark.timeout(300)
@@ -555,8 +657,9 @@ PLAN_REPORT = os.environ.get("EXOMEM_GRAPH_PLAN_REPORT")
 GENERATED = int(os.environ.get("EXOMEM_READERS_DRILL_PAGES", "40"))
 
 
-def linked_page(index):
+def linked_page(index, *, pages=None):
     """A generated note that links to the claim and to its neighbour, as a vault's notes link."""
+    pages = GENERATED if pages is None else pages
     units = "".join(
         f"- [constraint] The keeper logs observation {unit} of lantern {index}. ^observation-{unit}\n"
         for unit in range(int(os.environ.get("EXOMEM_ADMISSION_DRILL_UNITS", "0")))
@@ -574,18 +677,22 @@ def linked_page(index):
             "sources: []\nrelated: []\n---\n"
             f"# Page {index}\n\n"
             f"The lantern number {index} burns at the lighthouse, as [[Lantern Claim]] says; "
-            f"see [[Page-{(index + 1) % max(GENERATED, 1):04d}]].\n"
+            f"see [[Page-{(index + 1) % max(pages, 1):04d}]].\n"
             + (f"\n## Observations\n{units}" if units else "")
         ).encode(),
     )
 
 
-def commit_linked(writer, pages):  # noqa: F811
+def commit_linked(writer, pages, *, hub_links=None, sweep_degrees=(), link_cycle_pages=None):  # noqa: F811
     for start in range(0, pages, 200):
-        puts = tuple(
-            write.PagePut(*linked_page(index)) for index in range(start, min(pages, start + 200))
-        )
-        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "drill", puts=puts))
+        puts = []
+        for index in range(start, min(pages, start + 200)):
+            rel, body = linked_page(index, pages=link_cycle_pages)
+            if hub_links is not None and index >= hub_links:
+                body = body.replace(b"[[Lantern Claim]]", b"the keeper")
+            body += b"".join(f"\nAlso [[Sweep {degree}]].\n".encode() for degree in sweep_degrees if index < degree)
+            puts.append(write.PagePut(rel, body))
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "drill", puts=tuple(puts)))
 
 
 #: The graph and link calls that the plan test reads through and the drill times, at the tool entry.
@@ -867,6 +974,544 @@ def test_the_correction_context_of_a_unit_reads_the_store_snapshot(vault):  # no
         in_store_mode = unit_corrections.discover(vault, [reference], accept=lambda _row: True)
 
     assert in_store_mode == in_file_mode
+
+
+@pytest.mark.parametrize("mode", ["keyword", "hybrid", "vector"])
+def test_stored_family_dimensions_fill_the_limit_before_ranking(stored, writer, encoder, mode):  # noqa: F811
+    """Better-ranked nonmembers cannot hide the units whose authored relations qualify them."""
+    source = "Knowledge Base/Notes/Family source.md"
+    target = "Knowledge Base/Notes/Family target.md"
+    body = "# Family source\n\n" + "\n".join(
+        f"## Claim\n- id: noise-{index}\n\nSignal signal signal signal.\n"
+        for index in range(24)
+    )
+    body += "\n".join(
+        f"## Claim\n- id: member-{index}\n- relations: derived_from: [[Family target]]\n\n"
+        f"The signal has qualifying source material for outcome {index}.\n"
+        for index in range(3)
+    )
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(
+        write.PagePut(source, body.encode()), write.PagePut(target, b"# Family target\n\nSurvey material.\n"),
+    )))
+    if mode != "keyword":
+        catch_up(stored)
+    result = commands.op_ask_memory(
+        stored, query="signal", scope="kb-only", mode=mode, result_level="unit",
+        filters={"unit.dimension": {"$eq": "provenance"}}, limit=2, graph=False,
+    )
+    assert len(result["hits"]) == 2
+    assert all("qualifying source material" in hit["excerpt"] for hit in result["hits"])
+    if mode == "keyword":
+        positive = {"unit.dimension": {"$eq": "provenance"}}
+        for expression in (
+            {"$not": positive},
+            {"unit.dimension": {"$ne": "provenance"}},
+            {"$and": [{"unit.dimension": {"$eq": "kind"}}, {"$not": positive}]},
+        ):
+            negative = commands.op_ask_memory(
+                stored, query="signal", scope="kb-only", mode=mode, result_level="unit",
+                filters=expression, limit=2, graph=False,
+            )
+            assert len(negative["hits"]) == 2
+            assert all("Signal signal signal signal." in hit["excerpt"] for hit in negative["hits"])
+        nested = commands.op_ask_memory(
+            stored, query="signal", scope="kb-only", mode=mode, result_level="unit",
+            filters={"$or": [positive, {"unit.kind": {"$eq": "question"}}]}, limit=2, graph=False,
+        )
+        assert len(nested["hits"]) == 2
+        assert all("qualifying source material" in hit["excerpt"] for hit in nested["hits"])
+        from exomem import request_budget
+
+        for expression in (positive, {"$not": positive}):
+            token = request_budget.set_current(request_budget.RequestBudget(seconds=0))
+            try:
+                with pytest.raises(find.RetrievalIndexWarming):
+                    commands.op_ask_memory(
+                        stored, query="signal qualifying", scope="kb-only", mode=mode, result_level="unit",
+                        filters=expression, limit=2, graph=False,
+                    )
+            finally:
+                request_budget.reset_current(token)
+
+
+def test_a_family_dimension_ranks_its_first_hits_the_same_at_any_limit(stored, writer, encoder):  # noqa: F811
+    """A small limit must not rank members by the eligible set's own term statistics.
+
+    Corpus statistics favour the rare `alpha`; among the members `beta` is the rare term. Noise
+    outranks every member in both lanes, so only the small limit's windows miss the members.
+    """
+    def claim(name, text, relation=""):
+        return f"## Claim\n- id: {name}\n{relation}\n{text}\n"
+
+    derived = "- relations: derived_from: [[Family target]]\n"
+    members = [claim(f"a-{index}", f"Beta material for case {index}.", derived) for index in range(3)]
+    members += [claim(
+        f"b-{index}", f"Alpha material for case {index}, with many further words about other matters "
+        "that make this claim much longer than the rest.", derived,
+    ) for index in range(10)]
+    noise = [claim(f"noise-{index}", "Beta gamma delta beta gamma delta beta gamma delta.") for index in range(40)]
+    filler = [
+        write.PagePut(f"Knowledge Base/Notes/Filler {page}.md", (f"# Filler {page}\n\n" + "\n".join(
+            claim(f"filler-{index}", f"Unrelated filler number {index}.") for index in range(10)
+        )).encode())
+        for page in range(8)
+    ]
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(
+        write.PagePut("Knowledge Base/Notes/Family source.md",
+                      ("# Family source\n\n" + "\n".join(members)).encode()),
+        write.PagePut("Knowledge Base/Notes/Noise.md", ("# Noise\n\n" + "\n".join(noise)).encode()),
+        write.PagePut("Knowledge Base/Notes/Family target.md", b"# Family target\n\nSurvey material.\n"),
+        *filler,
+    )))
+    catch_up(stored)
+
+    def first_hits(limit):
+        result = commands.op_ask_memory(
+            stored, query="alpha beta gamma delta", scope="kb-only", mode="hybrid", result_level="unit",
+            filters={"unit.dimension": {"$eq": "provenance"}}, limit=limit, graph=False,
+        )
+        return [hit["excerpt"] for hit in result["hits"]]
+
+    assert first_hits(3) == first_hits(60)[:3]
+
+
+def test_a_family_dimension_finds_members_the_vector_ranks_last_in_one_read(
+    stored, writer, encoder, monkeypatch,  # noqa: F811
+):
+    """Catches vector reads that grow with the other units of a member's page, and a filtered search
+    that stops short of members that both lanes rank last."""
+    body = "# Family source\n\n" + "\n".join(
+        f"## Claim\n- id: noise-{index}\n\nSignal number {index}.\n" for index in range(300)
+    )
+    # The members carry no query word: both lanes rank all 300 nonmembers above them.
+    body += "\n".join(
+        f"## Claim\n- id: member-{index}\n- relations: derived_from: [[Family target]]\n\n"
+        f"Qualifying source material for outcome {index}.\n"
+        for index in range(3)
+    )
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(
+        write.PagePut("Knowledge Base/Notes/Family source.md", body.encode()),
+        write.PagePut("Knowledge Base/Notes/Family target.md", b"# Family target\n\nSurvey material.\n"),
+    )))
+    catch_up(stored)
+    reads = []
+    real = find._vector_unit_candidates
+    monkeypatch.setattr(
+        find, "_vector_unit_candidates", lambda *a, **k: reads.append(k["candidate_limit"]) or real(*a, **k),
+    )
+
+    result = commands.op_ask_memory(
+        stored, query="signal", scope="kb-only", mode="hybrid", result_level="unit",
+        filters={"unit.dimension": {"$eq": "provenance"}}, limit=2, graph=False,
+    )
+
+    assert len(reads) == 1, f"the vector lane read windows of {reads}"
+    assert len(result["hits"]) == 2
+    assert all("Qualifying source material" in hit["excerpt"] for hit in result["hits"])
+    assert "notice" not in result
+
+
+def test_a_stopped_scan_says_more_matches_may_exist_when_the_vector_lane_cannot_return_every_member(
+    stored, writer, encoder,  # noqa: F811
+):
+    """Catches a hybrid result that drops the partial-coverage notice because the member read was
+    complete, although the vector lane returns only one window and more members than that exist."""
+    body = "# Family source\n\n" + "\n".join(
+        f"## Claim\n- id: noise-{index}\n\nSignal number {index}.\n" for index in range(300)
+    )
+    # Forty-one members: more than the vector lane's window at limit 2, so it cannot return them all.
+    body += "\n".join(
+        f"## Claim\n- id: member-{index}\n- relations: derived_from: [[Family target]]\n\n"
+        f"Qualifying source material for outcome {index}.\n"
+        for index in range(40)
+    )
+    body += (
+        "\n## Claim\n- id: member-last\n- relations: derived_from: [[Family target]]\n\n"
+        "Signal xylophone member.\n"
+    )
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(
+        write.PagePut("Knowledge Base/Notes/Family source.md", body.encode()),
+        write.PagePut("Knowledge Base/Notes/Family target.md", b"# Family target\n\nSurvey material.\n"),
+    )))
+    catch_up(stored)
+
+    result = commands.op_ask_memory(
+        stored, query="signal", scope="kb-only", mode="hybrid", result_level="unit",
+        filters={"unit.dimension": {"$eq": "provenance"}}, limit=2, graph=False,
+    )
+
+    assert len(result["hits"]) == 2
+    assert result.get("notice") == commands._SEARCH_NOTICE_DIMENSION
+
+
+@pytest.mark.parametrize(
+    ("mode", "restricted"), [("keyword", False), ("hybrid", False), ("hybrid", True)],
+    ids=["keyword", "hybrid", "hybrid-restricted"],
+)
+def test_a_sparse_family_dimension_checks_no_more_rows_as_the_corpus_grows(
+    stored, writer, encoder, monkeypatch, mode, restricted,  # noqa: F811
+):
+    """Catches exact checks that grow with the corpus when a family's members are one unit in nine
+    and lack the query word, a stopped scan whose result does not say more matches may exist or
+    calls it a failed search method, and a stopped scan that is not cached like a full one.
+    A restricted caller ranks its lexical lane by admitted statistics, a separate branch."""
+    def sources(first):
+        return tuple(
+            write.PagePut(f"Knowledge Base/Notes/Source {index:02d}.md", (
+                f"# Source {index}\n\n"
+                + "\n".join(f"## Claim\n- id: noise-{unit}\n\nSignal note {unit}.\n" for unit in range(8))
+                + f"\n## Claim\n- id: member-{index}\n- relations: derived_from: [[Family target]]\n\n"
+                f"Qualifying source material {index}.\n"
+            ).encode())
+            for index in range(first, first + 8)
+        )
+
+    # One window of rejected rows stops a scan, so eight pages already pass the bound.
+    monkeypatch.setattr(find, "_DIMENSION_MEMBER_WINDOWS", 1)
+    if restricted:
+        restrict_external(stored, 'tags: ["secret"]')
+    checks: list[str] = []
+    real = lexstore._SelectedUnits.matches_filter
+    monkeypatch.setattr(
+        lexstore._SelectedUnits, "matches_filter", lambda self, row, unit: checks.append(row[1]) or real(self, row, unit),
+    )
+
+    def ask(filters):
+        checks.clear()
+        with request_scope(EXTERNAL) if restricted else contextlib.nullcontext():
+            result = commands.op_ask_memory(
+                stored, query="signal", scope="kb-only", mode=mode, result_level="unit",
+                filters=filters, limit=2, graph=False,
+            )
+        return result, len(checks)
+
+    grouped = {"unit.dimension": {"$eq": "provenance"}}
+    # A filter that asks for dimension groups is never cached, so the repeat names the same members
+    # through `$or`, which asks for none.
+    ungrouped = {"$or": [{"unit.dimension": {"$eq": "provenance"}}, {"unit.dimension": {"$eq": "currency"}}]}
+
+    def search(*puts):
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=puts))
+        if mode != "keyword":
+            catch_up(stored)
+        find.clear_cache()
+        return ask(grouped)
+
+    smaller, smaller_checks = search(
+        *sources(0), write.PagePut("Knowledge Base/Notes/Family target.md", b"# Family target\n\nSurvey material.\n"),
+    )
+    larger, larger_checks = search(*sources(8), *sources(16))
+    first, first_checks = ask(ungrouped)
+    repeat, repeat_checks = ask(ungrouped)
+
+    assert larger_checks == smaller_checks
+    for result in (smaller, larger, first, repeat):
+        # The agent reads that the filter covered the best matches only, not that a method failed.
+        assert result["notice"] == commands._SEARCH_NOTICE_DIMENSION
+        # Keyword search needs the query word, which no member holds; the vector lane ranks members.
+        assert len(result["hits"]) == (0 if mode == "keyword" else 2)
+        assert all("Qualifying source material" in hit["excerpt"] for hit in result["hits"])
+    assert repeat["hits"] == first["hits"]
+    # The cache serves the repeat with its notice; a restricted caller's search is never cached.
+    assert first_checks > 0
+    assert repeat_checks == (first_checks if restricted else 0)
+
+
+@pytest.mark.parametrize(
+    ("limit", "superseded", "notice"), [(5, 0, False), (10, 0, False), (5, 2, True)],
+    ids=["limit-5", "limit-10", "newest-pages-superseded"],
+)
+def test_a_stopped_keyword_scan_says_more_matches_may_exist_only_when_release_keeps_too_few(
+    stored, writer, limit, superseded, notice,  # noqa: F811
+):
+    """Catches a keyword notice decided on the over-fetch pool, which a policy makes larger than the
+    caller's limit: a scan that stops after the limit is full still said more matches may exist.
+    A unit of a superseded page ranks after every active match, including those past the stop."""
+    def source(page):
+        status = "status: superseded\n" if page >= 10 - superseded else ""
+        body = "\n".join(f"## Claim\n- id: noise-{unit}\n\nSignal note {unit}.\n" for unit in range(18))
+        body += "".join(
+            f"\n## Claim\n- id: member-{member}\n- relations: derived_from: [[Family target]]\n\n"
+            f"Signal from member {page}{member}.\n"
+            for member in "ab"
+        )
+        return write.PagePut(
+            f"Knowledge Base/Notes/Source {page}.md",
+            f"---\nupdated: 2026-01-{10 + page}\n{status}---\n# Source {page}\n\n{body}".encode(),
+        )
+
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(
+        *(source(page) for page in range(10)),
+        write.PagePut("Knowledge Base/Notes/Family target.md", b"# Family target\n\nSurvey material.\n"),
+    )))
+    # Any policy makes release over-fetch, so the search asks for about twice the caller's limit.
+    restrict_external(stored, 'tags: ["secret"]')
+
+    result = commands.op_ask_memory(
+        stored, query="signal", scope="kb-only", mode="keyword", result_level="unit",
+        filters={"unit.dimension": {"$eq": "provenance"}}, limit=limit, graph=False,
+    )
+
+    excerpts = [hit["excerpt"] for hit in result["hits"]]
+    assert len(excerpts) == limit
+    if not superseded:
+        # The newest members in recency order, as a scan without a bound returns them.
+        newest = [f"Signal from member {page}{member}." for page in range(9, -1, -1) for member in "ab"]
+        assert excerpts == newest[:limit]
+    assert (result.get("notice") == commands._SEARCH_NOTICE_DIMENSION) is notice
+
+
+def test_a_family_dimension_does_no_graph_work_for_unrelated_pages(stored, writer, monkeypatch):  # noqa: F811
+    """Pages that no family edge touches add no per-unit membership work to a filtered search."""
+    source = "Knowledge Base/Notes/Family source.md"
+    target = "Knowledge Base/Notes/Family target.md"
+    body = "# Family source\n\n" + "\n".join(
+        f"## Claim\n- id: member-{index}\n- relations: derived_from: [[Family target]]\n\n"
+        f"The signal has qualifying source material for outcome {index}.\n"
+        for index in range(3)
+    )
+
+    def unrelated(first, count):
+        return tuple(
+            write.PagePut(f"Knowledge Base/Notes/Unrelated {index}.md", (f"# Unrelated {index}\n\n" + "\n".join(
+                f"## Claim\n- id: noise-{unit}\n\nSignal signal signal from page {index}.\n" for unit in range(5)
+            )).encode())
+            for index in range(first, first + count)
+        )
+
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(
+        write.PagePut(source, body.encode()), write.PagePut(target, b"# Family target\n\nSurvey material.\n"),
+        *unrelated(0, 10),
+    )))
+    calls = []
+    counted = epistemic_graph.dependency_keys_for_page
+
+    def counting(path, title):
+        calls.append(path)
+        return counted(path, title)
+
+    monkeypatch.setattr(epistemic_graph, "dependency_keys_for_page", counting)
+
+    def membership_reads():
+        calls.clear()
+        for ranking in ("keyword", "hybrid"):
+            result = commands.op_ask_memory(
+                stored, query="signal", scope="kb-only", mode=ranking, result_level="unit",
+                filters={"unit.dimension": {"$eq": "provenance"}}, limit=2, graph=False,
+            )
+            assert len(result["hits"]) == 2
+        return len(calls)
+
+    small = membership_reads()
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=unrelated(10, 40)))
+    assert membership_reads() == small
+
+
+def test_stored_family_dimensions_keep_the_authors_private_meaning(vault, private_instances):  # noqa: F811
+    """The query's same-named extension cannot replace a private author's family."""
+    from exomem import relation_registry, semantic_language_registry
+    from exomem.vocabulary import instances
+
+    dimension = (
+        "schema_version: 1\ndimensions:\n  family_view:\n    labels: {en: Family view}\n"
+        "    description: Selected relation families\n    members: {families: [derivation]}\n"
+    )
+    categories = instances.select(vault, semantic_language_registry.CATEGORY_SPEC).overlay(vault)
+    categories.parent.mkdir(parents=True, exist_ok=True)
+    categories.write_text(dimension)
+    for scope, parent in ((None, "contradicts"), (SCOPE, "derived_from")):
+        overlay = instances.select(vault, relation_registry.SPEC, scope).overlay(vault)
+        overlay.parent.mkdir(parents=True, exist_ok=True)
+        overlay.write_text(
+            "schema_version: 1\nextensions:\n"
+            f"  x.explains: {{parent: {parent}, description: Explains an observation}}\n"
+            "  x.old_explanation: {parent: contradicts, description: Previous wording, "
+            "status: deprecated, replaced_by: x.explains}\n",
+        )
+    source = "Knowledge Base/Notes/Private explanation.md"
+    target = "Knowledge Base/Notes/Family survey.md"
+    write_pages(vault, {
+        source: (
+            f"---\ntype: insight\nprojects: [private-project]\nregistry_scope: {SCOPE}\n---\n"
+            "# Private explanation\n\n## Claim\n- id: private-origin\n"
+            "- relations: x.explains: [[Family survey#landing]]\n\nSignal from a private origin.\n\n"
+            "## Claim\n- id: core-origin\n- relations: core.derived_from: [[Family survey#landing]]\n\n"
+            "Signal from a qualified core origin.\n\n"
+            "## Claim\n- id: old-origin\n- relations: x.old_explanation: [[Family survey#landing]]\n\n"
+            "Signal from an old private origin.\n\n"
+            "## Claim\n- id: self\n- relations: core.derived_from: [[#self]]\n\nSignal from a self reference.\n"
+        ),
+        target: (
+            "---\ntype: note\n---\n# Family survey\n\n## Claim\n- id: landing\n\nA survey target.\n\n"
+            "## Claim\n- id: other\n\nAn unrelated survey target.\n"
+        ),
+    })
+    relation_registry.clear_cache()
+    with request_scope(private_instances("full")):
+        build_indexes(vault)
+        assert migrate_apply(vault) == 0
+        answer = commands.op_ask_memory(
+            vault, query="signal", mode="keyword", scope="kb-only", result_level="unit",
+            filters={"$and": [
+                {"unit.dimension": {"$eq": "provenance"}}, {"page.type": {"$eq": "insight"}},
+            ]}, limit=3, graph=False,
+        )
+        landed = commands.op_ask_memory(
+            vault, query="survey", mode="keyword", scope="kb-only", result_level="unit",
+            filters={"$and": [
+                {"unit.dimension": {"$eq": "provenance"}}, {"page.type": {"$eq": "note"}},
+            ]}, limit=10, graph=False,
+        )
+        before = commands.op_ask_memory(
+            vault, query="", mode="keyword", scope="kb-only", result_level="unit",
+            filters={"unit.dimension": {"$eq": "family_view"}}, limit=100, graph=False,
+        )
+        with store_writer(vault) as editing:
+            write.commit(editing, put(categories.relative_to(vault).as_posix(),
+                                      dimension.replace("[derivation]", "[contradiction]").encode()))
+        semantic_language_registry.clear_cache()
+        find.clear_cache()
+        after = commands.op_ask_memory(
+            vault, query="", mode="keyword", scope="kb-only", result_level="unit",
+            filters={"unit.dimension": {"$eq": "family_view"}}, limit=100, graph=False,
+        )
+    assert len(answer["hits"]) == 3
+    assert {hit["excerpt"] for hit in answer["hits"]} == {
+        "Signal from a private origin.", "Signal from a qualified core origin.", "Signal from an old private origin.",
+    }
+    assert all(hit["display"]["origin"]["from"] for hit in answer["hits"])
+    assert [hit["excerpt"] for hit in landed["hits"]] == ["A survey target."]
+    assert {hit["excerpt"] for hit in before["hits"]} == {
+        "Signal from a private origin.", "Signal from a qualified core origin.", "Signal from an old private origin.",
+        "A survey target.",
+    }
+    assert after["hits"] == []
+
+
+def test_stored_dimension_resolves_an_unreturned_author_without_parsing_its_page(
+    stored, writer, monkeypatch, record_testsuite_property,  # noqa: F811
+):
+    """Withholding a title competitor reveals an incoming edge without reopening its author."""
+    source = "Knowledge Base/Notes/Survey explanation.md"
+    target = "Knowledge Base/Notes/Survey results.md"
+    twin = "Knowledge Base/Notes/Hidden survey.md"
+    restrict_external(stored, 'tags: ["secret"]')
+    target_body = (
+        b"---\ntitle: Shared survey\n---\n# Survey results\n\n"
+        b"## Claim\n- id: first\n\nBeacon output increased.\n\n"
+        b"## Claim\n- id: second\n\nBeacon output stayed stable.\n"
+    )
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "notes", puts=(
+        write.PagePut(source, b"# Survey explanation\n\n## Claim\n- relations: derived_from: [[Shared survey]]\n\nAn explanation.\n"),
+        write.PagePut(target, target_body),
+        write.PagePut(twin, b"---\ntitle: Shared survey\ntags: [secret]\n---\n# Hidden survey\n\nA competitor.\n"),
+    )))
+    from exomem import call_spans
+
+    parsed, family_parsed = [], []
+    phase, prepared = 0, 0
+    parse_page = find.find_corpus.parse_page
+    real_span = call_spans.span
+
+    @contextlib.contextmanager
+    def observing_span(name, fields=None):
+        nonlocal phase, prepared
+        family = name in {"dimension.prepare", "dimension.display"}
+        if family:
+            phase += 1
+            prepared += 1
+        try:
+            with real_span(name, fields) as measured:
+                yield measured
+        finally:
+            if family:
+                phase -= 1
+
+    def parsing(path, *args, **kwargs):
+        parsed.append(kwargs.get("resolved_relative") or Path(path).relative_to(stored).as_posix())
+        if phase:
+            family_parsed.append(parsed[-1])
+        return parse_page(path, *args, **kwargs)
+
+    monkeypatch.setattr(call_spans, "span", observing_span)
+    monkeypatch.setattr(find.find_corpus, "parse_page", parsing)
+    monkeypatch.setattr(find, "_parse_page", parsing)
+    with request_scope(EXTERNAL):
+        answer = commands.op_ask_memory(
+            stored, query="beacon", mode="keyword", scope="kb-only", result_level="unit",
+            filters={"unit.dimension": {"$eq": "provenance"}}, limit=2, graph=False,
+        )
+    assert len(answer["hits"]) == 2
+    assert {hit["parent_path"] for hit in answer["hits"]} == {target}
+    record_testsuite_property("stored_dimension_whole_call_parsed_pages", len(parsed))
+    record_testsuite_property("stored_dimension_family_phase_parsed_pages", len(family_parsed))
+    assert prepared > 0
+    assert set(family_parsed) <= {target}
+
+
+def test_dimension_preparation_reuses_facts_only_inside_the_same_live_snapshot(stored, writer):  # noqa: F811
+    """A second borrowed preparation cannot reuse a closed view or a preceding snapshot's positive membership."""
+    from exomem import epistemic_dimensions, relation_registry, semantic_language_registry
+
+    source = "Knowledge Base/Notes/Origin.md"
+    target = "Knowledge Base/Notes/Stable target.md"
+    other = "Knowledge Base/Notes/Other target.md"
+    body = b"# Stable target\n\n## Claim\n- id: stable\n\nA stable claim.\n"
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "notes", puts=(
+        write.PagePut(source, b"# Origin\n\n## Relations\n- derived_from [[Stable target]]\n- derived_from [[Other target]]\n"),
+        write.PagePut(target, body), write.PagePut(other, body.replace(b"Stable", b"Other")),
+    )))
+    dimensions = epistemic_dimensions.StoredUnitDimensions(
+        stored, epistemic_dimensions.membership(semantic_language_registry.core_registry(),
+                                                relation_registry.load_registry(stored), only=("provenance",)),
+        keep=None, needs_edges=True,
+    )
+    page = {"path": target}
+    # The incoming edge ends at the page, so its membership does not depend on the target's unchanged occurrence.
+    unit = {"kind": "claim", "form": "rich", "row_keys": ()}
+    with read.request_snapshot(stored):
+        dimensions.prepare({target})
+        dimensions.prepare({other})
+        assert "provenance" in dimensions(page, unit)
+    write.commit(writer, put(source, b"# Origin\n\nThe origin no longer cites either target.\n"))
+    with read.request_snapshot(stored):
+        dimensions.prepare({target})
+        assert "provenance" not in dimensions(page, unit)
+
+
+def test_a_retired_collection_alias_cannot_supply_an_ordinary_family_endpoint(served, writer):  # noqa: F811
+    """A legacy alias still resolves to its row but cannot qualify a unit through a removed item file."""
+    from test_collection_store_migration import WORK
+
+    from exomem.collection_store import aliases, conversion
+
+    (retired,) = writer.connection.execute(
+        "SELECT i.view_path FROM items i JOIN collections c USING(collection_id) WHERE c.manifest_path = ? LIMIT 1",
+        (WORK,),
+    ).fetchone()
+    assert conversion.convert(served, WORK, why="Retire item files for a boundary check")["phase"] == "complete"
+    assert not (served / retired).exists()
+    assert aliases.retired(writer.connection, retired) is not None
+    with read.request_snapshot(served):
+        canonical, warning = vaults.normalize_wikilink(
+            retired.removesuffix(".md"), served,
+            resolver=vaults.WikilinkResolver.from_entries(served, ()),
+        )
+    assert (canonical, warning) == (retired.removesuffix(".md"), None)
+    source = "Knowledge Base/Notes/Retired origin.md"
+    write.commit(writer, put(source, (
+        "# Retired origin\n\n## Claim\n- relations: derived_from: [[" + retired + "]]\n\n"
+        "The archived signal has no ordinary page endpoint.\n"
+    ).encode()))
+    unfiltered = commands.op_ask_memory(
+        served, query="archived signal", mode="keyword", scope="kb-only", result_level="unit", limit=2, graph=False,
+    )
+    assert source in {hit["parent_path"] for hit in unfiltered["hits"]}
+    answer = commands.op_ask_memory(
+        served, query="archived signal", mode="keyword", scope="kb-only", result_level="unit",
+        filters={"unit.dimension": {"$eq": "provenance"}}, limit=2, graph=False,
+    )
+    assert answer["hits"] == []
 
 
 def test_a_relation_filter_answers_from_the_store_when_the_sidecar_file_is_gone(
@@ -1206,6 +1851,130 @@ def cpu_pressure():
         return None
 
 
+def host_identity():
+    """The CPU model of this host and the time of one fixed loop on it.
+
+    Two reports from different hosts differ in their timings for a reason that the code does not carry. The
+    loop does the same work on every host, so its time says how fast this host is at the moment, and the
+    model says what the host is. The model is None where the host does not report it.
+    """
+    import time
+
+    model = None
+    try:
+        with open("/proc/cpuinfo") as cpuinfo:
+            model = next((line.partition(":")[2].strip() for line in cpuinfo if line.startswith("model name")), None)
+    except OSError:
+        pass
+    runs = []
+    for _ in range(3):
+        digest, started = b"calibration", time.perf_counter()
+        for _ in range(100_000):
+            digest = hashlib.sha256(digest).digest()
+        runs.append(time.perf_counter() - started)
+    return {"cpu_model": model, "cpu_count": os.cpu_count(), "calibration_seconds": min(runs)}
+
+
+def timed_scope_pass(root, held):
+    """Run the scope-set pass to its end, and say whether it got there, in how many batches and how long it took.
+
+    A batch is a call that ran: the call that ends the pass runs one too, so it counts.
+    """
+    import time
+
+    retry, batches = scope_pass.Retry(), 0
+    wall, cpu = time.perf_counter(), time.process_time()
+    while (outcome := scope_pass.settle(root, held, retry)) in (rederive.ADVANCED, rederive.DONE):
+        batches += 1
+        if outcome == rederive.DONE:
+            break
+    return {"covered": outcome == rederive.DONE, "batches": batches,
+            "wall": time.perf_counter() - wall, "cpu": time.process_time() - cpu}
+
+
+def scope_row_counts(conn, epoch):
+    """The stored scope-set rows, how many an `epoch` other than theirs leaves old and how many resolved."""
+    rows, stale, resolved = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(epoch != ?1), 0), COALESCE(SUM(state = ?2), 0) FROM page_scope_set",
+        (epoch, scope_sets.RESOLVED),
+    ).fetchone()
+    return {"rows": rows, "stale": stale, "resolved": resolved}
+
+
+#: The function that evaluates the ownership rule once; a memoised `classify` calls it only on a miss.
+OWNERSHIP_RULE = "classify_by_rule"
+
+
+def drill_subprocess_env():
+    """The environment of a cold cell's new interpreter, which imports this module from the tests directory.
+
+    The test session turns warm-ups off for its own process; the new interpreter stands for a service
+    process, whose warm-up steps would each return at once under that switch.
+    """
+    path = os.pathsep.join(filter(None, [str(Path(__file__).parent), os.environ.get("PYTHONPATH")]))
+    return {**{key: value for key, value in os.environ.items() if key != "EXOMEM_DISABLE_WARMUP"}, "PYTHONPATH": path}
+
+
+def service_warm_up(root):
+    """The warm-up a store-mode service runs at its start: the background warm, then the request-path warm.
+
+    Returns the seconds it took and the seconds of each warm step. A step the service would run
+    that did not run makes a cold cell that does not describe a service, so each is checked here.
+    """
+    import logging
+    import time
+
+    from exomem import foreground_priority, readiness, runtime_resources, server_runtime, warmup
+
+    done = []
+
+    class Record(logging.Handler):
+        def emit(self, record):
+            done.append(record.getMessage())
+
+    began = time.perf_counter()
+    readiness.begin_warm()
+    try:
+        with foreground_priority.cancellable(None), runtime_resources.model_work("bulk", cancel_event=None):
+            steps = warmup.warm_all(root)
+    finally:
+        readiness.finish_warm()
+    # The request-path warm never raises and says only in its log whether it ran.
+    handler = Record(level=logging.INFO)
+    logger = logging.getLogger(server_runtime.__name__)
+    level = logger.level
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    try:
+        server_runtime._warm_request_path(root)  # noqa: SLF001 - the service's own warm, not exported
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(level)
+    assert any(message.startswith("request-path warm done") for message in done), done
+    assert "store_reads" in steps, ("the background warm skipped its store-read step", steps)
+    return time.perf_counter() - began, steps
+
+
+#: The entity that the drill's recall turn names, so the turn's own words reach a lead and the turn slice runs.
+KEEPER = "Knowledge Base/Entities/People/Lantern Keeper.md"
+KEEPER_PAGE = (
+    b"---\ntitle: Lantern Keeper\ntype: entity\nentity_type: person\nstatus: active\naliases: [keeper]\n---\n\n"
+    b"# Lantern Keeper\n\n## Summary\n\nTends the lantern at the lighthouse.\n"
+)
+RECALL_TURN = "What does the Lantern Keeper log about the lantern at the lighthouse?"
+
+
+def recall_context_packet(root):
+    """One recall_context turn that names an entity, through the dispatcher that holds its own pins and egress."""
+    command = next(command for command in commands.COMMANDS if command.name == "activate_context")
+    packet = writer_lease.invoke_command(command, root, turn=RECALL_TURN, max_chars=8000)
+    # An abstention is a fast answer that names nothing, so it must never read as a served turn.
+    assert not packet["abstained"], packet["next_action"]
+    # A turn that reaches no lead leaves the slice empty and times less than a real turn does.
+    assert packet["turn_slice"]["state"] == "ready", packet["turn_slice"]
+    return packet
+
+
 def admission_sample(root, caller, operation, anchor=CLAIM):
     """One graph-reader sample, including the scalar work hidden by an elapsed time.
 
@@ -1227,7 +1996,7 @@ def admission_sample(root, caller, operation, anchor=CLAIM):
                 "layer_folder_reads": 0, "descriptor_matches": 0, "subject_decodes": 0,
                 "membership_evaluations": 0, "publication_decisions": 0, "coordinator_status_calls": 0,
                 "name_candidate_lookups": 0, "held_page_reads": 0, "content_floor_checks": 0}
-    classified, held = set(), set()
+    classified, held, lanes = set(), set(), {}
 
     def counted(name, real):
         def call(*args, **kwargs):
@@ -1268,7 +2037,8 @@ def admission_sample(root, caller, operation, anchor=CLAIM):
                       counted("page_parses", find_corpus._parse_page_after_checkpoint))
         # Both safe_load and the vault's libyaml loader call this decoder entry.
         patch.setattr(yaml, "load", counted("yaml_decodes", yaml.load))
-        patch.setattr(ownership, "classify", counted("ownership_classifications", ownership.classify))
+        patch.setattr(ownership, OWNERSHIP_RULE,
+                      counted("ownership_classifications", getattr(ownership, OWNERSHIP_RULE)))
         patch.setattr(find, "_resolve_page", counted("page_hydrations", find._resolve_page))
         patch.setattr(lexstore.LexicalStore, "published_admitted_paths", published)
         patch.setattr(lexstore.LexicalStore, "_publish_verdicts", deciding_verdicts)
@@ -1287,23 +2057,188 @@ def admission_sample(root, caller, operation, anchor=CLAIM):
         patch.setattr(egress, "content_permits", counted("content_floor_checks", egress.content_permits))
         with library_scope(), request_scope(EXTERNAL) if caller != "owner" else contextlib.nullcontext():
             started, cpu_started = time.perf_counter(), time.process_time()
-            # The pins that the tool dispatcher holds for a store read, and its ownership finish.
-            with read.request_snapshot(root), collection_ownership.read_scope(root) as owned:
-                if operation == "participants":
-                    with state_paths.resolution_scope():
-                        answer = epistemic_graph.EpistemicGraphIndex(root).relation_participants(
-                            [], anchor=anchor, keep=egress.edge_view(root, find.caller_admission(root)),
-                            resolver=lambda: find.recall_resolver_snapshot(root),
-                        )
-                    size = len(answer.paths)
-                else:
-                    size = len(GRAPH_CALLS["find relation_of"](root))
-                owned.finish()
+            if operation == "recall_context":
+                packet = recall_context_packet(root)
+                size = len(packet["map"]["items"])
+                # Task discovery is unavailable by design under a release policy, so the report names each lane's state.
+                lanes = {lane: packet[lane]["state"] for lane in ("map", "turn_slice", "task_context")}
+            else:
+                # The pins that the tool dispatcher holds for a store read, and its ownership finish.
+                with read.request_snapshot(root), collection_ownership.read_scope(root) as owned:
+                    if operation == "participants":
+                        with state_paths.resolution_scope():
+                            answer = epistemic_graph.EpistemicGraphIndex(root).relation_participants(
+                                [], anchor=anchor, keep=egress.edge_view(root, find.caller_admission(root)),
+                                resolver=lambda: find.recall_resolver_snapshot(root),
+                            )
+                        size = len(answer.paths)
+                    else:
+                        size = len(GRAPH_CALLS["find relation_of"](root))
+                    owned.finish()
             elapsed = (time.perf_counter() - started) * 1000
             cpu = (time.process_time() - cpu_started) * 1000
-    return {"ms": elapsed, "cpu_ms": cpu, "result_count": size, **counters,
+    return {"ms": elapsed, "cpu_ms": cpu, "result_count": size, **counters, **({"lanes": lanes} if lanes else {}),
             "distinct_classified": len(classified), "distinct_held_reads": len(held), "load": os.getloadavg() if hasattr(os, "getloadavg") else None,
             "cpu_pressure_avg10": cpu_pressure()}
+
+
+def declared_store_load_cells(contract):
+    """Every caller, operation and state a store-load bar declares, as the report's `caller/operation/state` names.
+
+    The bars and their reference are the one source of what the drill must judge.
+    """
+    scopes = contract.references["store-load-drill"]["cells"]
+    return [
+        f"{caller}/{operation}/{state}"
+        for bar in contract.bars if bar.reference == "store-load-drill"
+        for operation in bar.operations
+        for caller in scopes[bar.id]["callers"]
+        for state in scopes[bar.id]["states"]
+    ]
+
+
+def store_load_verdicts(report):
+    """Judge each cell of a drill report against the latency contract's bar for its caller and state.
+
+    The bar's reference lists the callers and states that it covers. A cell that no bar covers is
+    reported as unbudgeted, so it never reads as a pass. A cold service cell also judges its warm-up.
+    A caller's warm-up is one declared cell that each of its cold service cells measures, so the
+    worst of them stands: a slow warm-up behind one operation is never averaged away by the others.
+    """
+    import statistics
+    import time
+
+    from exomem import latency_watch
+    from exomem.request_latency_contract import load_contract
+
+    contract = load_contract()
+    scopes = contract.references["store-load-drill"]["cells"]
+    now = time.time()
+
+    def judge(tool, millis, caller, state):
+        covering = [
+            bar for bar in contract.bars
+            if bar.reference == "store-load-drill" and bar.covers(tool, False)
+            and caller in scopes[bar.id]["callers"] and state in scopes[bar.id]["states"]
+        ]
+        assert len(covering) <= 1, f"{caller}/{tool}/{state} has two bars: {[bar.id for bar in covering]}"
+        if not covering:
+            return {"bar": None, "verdict": "unbudgeted", "samples": len(millis),
+                    "p50_ms": statistics.median(millis), "ceiling_ms": None}
+        [bar] = covering
+        samples = [
+            latency_watch.make_sample(
+                at=now, tool=tool, client="drill", deep=False, total_ms=value, spans=None,
+                bar_id=bar.id, source="declared-series", trusted_tool=True,
+            )
+            for value in millis
+        ]
+        [row] = latency_watch.summarize(samples, now=now, contract=contract)
+        return {"bar": bar.id, "verdict": row["verdict"], "samples": row["samples"],
+                "p50_ms": row["p50_ms"], "ceiling_ms": row["ceiling_ms"]}
+
+    def worse(row, other):
+        return (row["verdict"] != "observed-within-bar", row["p50_ms"]) > (
+            other["verdict"] != "observed-within-bar", other["p50_ms"])
+
+    verdicts = {}
+    for cell, found in report["samples"].items():
+        caller, operation, state = cell.split("/")
+        verdicts[cell] = judge(operation, [sample["ms"] for sample in found], caller, state)
+        if state == "cold service":
+            warm_up = judge("warm_all", [sample["warm_up_seconds"] * 1000 for sample in found], caller, state)
+            name = f"{caller}/warm_all/{state}"
+            if name not in verdicts or worse(warm_up, verdicts[name]):
+                verdicts[name] = warm_up
+    return verdicts
+
+
+def assert_store_load_budgets(budgets):
+    """Fail unless the run reached the load target, judged every declared cell and kept each within its bar.
+
+    ``budgets`` is the report's `budgets`: its `target_reached` and the verdicts of its `cells`. A run that
+    measured only part of what the contract declares, or below the size it declares, must not pass for it.
+    """
+    from exomem.request_latency_contract import load_contract
+
+    verdicts = budgets["cells"]
+    judged = {name: row for name, row in verdicts.items() if row["bar"]}
+    unjudged = [name for name in declared_store_load_cells(load_contract()) if name not in judged]
+    assert not unjudged, f"cells that a bar declares were not judged: {unjudged}"
+    over = {name: row for name, row in judged.items() if row["verdict"] != "observed-within-bar"}
+    assert not over, f"cells outside their budget: {over}"
+    assert budgets["target_reached"], "the vault is below the load target, so these verdicts do not speak for it"
+
+
+def drill_series(milliseconds, count=3, warm_up_seconds=1.0):
+    """The samples of one drill cell: each read's milliseconds and the warm-up that preceded it."""
+    return [{"ms": milliseconds, "warm_up_seconds": warm_up_seconds} for _ in range(count)]
+
+
+def test_the_store_load_budgets_fail_a_slow_cell_and_never_pass_a_cell_without_a_bar():
+    """A drill that reports medians but judges none of them passes every run, so each verdict is pinned."""
+    from exomem.request_latency_contract import load_contract
+
+    contract = load_contract()
+    owner_first = contract.bar("store-load-owner-first-read").threshold_ms
+    caller_later = contract.bar("store-load-caller-later-read").threshold_ms
+    caller_first = contract.bar("store-load-caller-first-read").threshold_ms
+    warm_up = contract.bar("store-load-warm-up").threshold_ms / 1000
+
+    verdicts = store_load_verdicts({"samples": {
+        "owner/find/cold service": drill_series(owner_first),
+        "owner/participants/cold service": drill_series(owner_first + 1),
+        "owner/find/warm": drill_series(owner_first * 100),
+        "owner/recall_context/cold service": drill_series(owner_first * 100),
+        "few withheld/participants/warm": drill_series(caller_later + 1),
+        "few withheld/find/first after commit": drill_series(caller_later),
+        "homonym/participants/first after policy change": drill_series(caller_first),
+        "most withheld/find/warm": drill_series(caller_later, count=2),
+        # Two operations start a service that warms up slowly in the first and quickly in the second.
+        "few withheld/participants/cold service": drill_series(caller_first, warm_up_seconds=warm_up * 4),
+        "few withheld/find/cold service": drill_series(caller_first, warm_up_seconds=warm_up / 30),
+    }})
+
+    assert {name: row["verdict"] for name, row in verdicts.items() if row["bar"]} == {
+        "owner/find/cold service": "observed-within-bar",
+        "owner/participants/cold service": "failed",
+        "few withheld/participants/warm": "failed",
+        "few withheld/find/first after commit": "observed-within-bar",
+        "homonym/participants/first after policy change": "observed-within-bar",
+        "most withheld/find/warm": "insufficient",
+        "owner/warm_all/cold service": "observed-within-bar",
+        "few withheld/participants/cold service": "observed-within-bar",
+        "few withheld/find/cold service": "observed-within-bar",
+        "few withheld/warm_all/cold service": "failed",
+    }
+    # The decision sets no budget for an owner's later request, so it is reported and never judged.
+    assert verdicts["owner/find/warm"] == {
+        "bar": None, "verdict": "unbudgeted", "samples": 3, "p50_ms": owner_first * 100, "ceiling_ms": None,
+    }
+    # recall_context is judged by its own activation bars, not by the store-load read bars, so here it is only reported.
+    assert verdicts["owner/recall_context/cold service"]["verdict"] == "unbudgeted"
+
+
+def test_a_run_that_judged_less_than_the_contract_declares_fails_when_it_asserts():
+    """Defect: an asserting run that measured only some declared cells passed for all of them."""
+    from exomem.request_latency_contract import load_contract
+
+    contract = load_contract()
+    owner_first = contract.bar("store-load-owner-first-read").threshold_ms
+
+    partial = store_load_verdicts({"samples": {"owner/find/cold service": drill_series(owner_first)}})
+    assert partial["owner/find/cold service"]["verdict"] == "observed-within-bar"
+    with pytest.raises(AssertionError, match="were not judged"):
+        assert_store_load_budgets({"target_reached": True, "cells": partial})
+
+    # The control: every declared cell, each within its bar, passes. The warm-up cells come from the cold service cells.
+    every = {
+        cell: drill_series(1.0) for cell in declared_store_load_cells(contract) if "/warm_all/" not in cell
+    }
+    every_verdict = store_load_verdicts({"samples": every})
+    assert_store_load_budgets({"target_reached": True, "cells": every_verdict})
+    with pytest.raises(AssertionError, match="below the load target"):
+        assert_store_load_budgets({"target_reached": False, "cells": every_verdict})
 
 
 def fitted_slope(samples):
@@ -1508,6 +2443,184 @@ def test_a_commit_and_the_next_restricted_read_look_up_only_the_names_it_touched
     assert during_commits[0] == during_commits[1], during_commits
 
 
+def a_restricted_hub(stored, writer, pages=20):  # noqa: F811
+    write.commit(writer, put(CLAIM, PAGES[CLAIM].encode()))
+    commit_linked(writer, pages)
+    restrict_external(stored, 'tags: ["cohort-0"]')
+
+
+def a_new_process_state():
+    """The memos a process fills as it serves, empty, as they are after a start."""
+    page_admission.forget_scopes()
+    ownership._classified.cache_clear()
+    epistemic_graph.forget_homonyms()
+
+
+def test_a_second_read_in_the_process_classifies_no_path(stored, writer):  # noqa: F811
+    """Defect: every request classifies the owner of each page it touches again, so the cost of a hub
+    request grows with the hub however warm the process is.
+
+    Ownership is a function of the path and of settings that no request changes.
+    """
+    a_restricted_hub(stored, writer)
+    a_new_process_state()
+    first = admission_sample(stored, "few withheld", "find")
+    second = admission_sample(stored, "few withheld", "find")
+    assert first["ownership_classifications"] > 0, "the first read classifies, or this test proves nothing"
+    assert second["ownership_classifications"] == 0, (first, second)
+    assert second["result_count"] == first["result_count"] > 0
+
+
+def hub_hits(root):
+    """The pages that a restricted caller's search filtered to the hub returns, in order."""
+    with library_scope(), request_scope(EXTERNAL):
+        return [getattr(hit, "path", None) or hit.parent_path for hit in GRAPH_CALLS["find relation_of"](root)]
+
+
+def test_a_warmed_service_decodes_no_subject_in_its_first_restricted_read(stored, writer):  # noqa: F811
+    """Defect: the first restricted read after a start decodes and evaluates every page's selector facts,
+    which the service could have done while it was idle.
+
+    The control read has no warm-up; it must decode, or a zero below proves nothing.
+    """
+    a_restricted_hub(stored, writer)
+    a_new_process_state()
+    control = admission_sample(stored, "few withheld", "find")
+    assert control["subject_decodes"] > 0, control
+    a_new_process_state()
+    warmup.warm_store_reads(stored)
+    served = admission_sample(stored, "few withheld", "find")
+    assert served["subject_decodes"] == 0 and served["membership_evaluations"] == 0, served
+    assert served["result_count"] == control["result_count"] > 0
+
+
+def test_a_warmed_service_groups_no_name_in_its_first_restricted_read(stored, writer):  # noqa: F811
+    """Defect: the first restricted read after a start groups every name of the recall resolver to find the
+    names that two pages share, which the service could have done while it was idle.
+
+    The control read has no warm-up; it must group, or a zero below proves nothing.
+    """
+    a_restricted_hub(stored, writer)
+    a_new_process_state()
+    control = admission_sample(stored, "few withheld", "participants")
+    assert control["name_candidate_lookups"] > 0, control
+    a_new_process_state()
+    warmup.warm_store_reads(stored)
+    served = admission_sample(stored, "few withheld", "participants")
+    assert served["name_candidate_lookups"] == 0, served
+    assert served["result_count"] == control["result_count"] > 0
+
+
+def test_a_request_during_the_store_read_warm_up_gets_the_answer_it_gets_after_it(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: the warm-up holds something that a request needs, or lets one read half-filled memos
+    differently, so a request that arrives during a start is refused, waits for the warm-up or answers otherwise.
+
+    The warm-up parks after its first batch, with later batches still to fill.
+    """
+    monkeypatch.setattr(read, "KEYS_PER_QUERY", 7)
+    a_restricted_hub(stored, writer)
+    expected = hub_hits(stored)
+    assert expected
+    a_new_process_state()
+    parked, resume, failures = threading.Event(), threading.Event(), []
+    scopes_many = page_admission.scopes_many
+
+    def parks_the_warm_up(*args, **kwargs):
+        found = scopes_many(*args, **kwargs)
+        if threading.current_thread().name == "store-read-warm-up":
+            parked.set()
+            assert resume.wait(60), "the request did not finish while the warm-up was parked"
+        return found
+
+    def warm_up():
+        try:
+            warmup.warm_store_reads(stored)
+        except BaseException as error:  # noqa: BLE001 - reported to the test thread
+            failures.append(error)
+
+    monkeypatch.setattr(page_admission, "scopes_many", parks_the_warm_up)
+    warming = threading.Thread(target=warm_up, name="store-read-warm-up")
+    warming.start()
+    try:
+        assert parked.wait(60), "the warm-up reached its first batch"
+        assert hub_hits(stored) == expected
+    finally:
+        resume.set()
+        warming.join(60)
+    assert not warming.is_alive() and not failures, failures
+    assert hub_hits(stored) == expected
+
+
+def test_the_store_read_warm_up_stops_between_batches_when_it_is_stopped(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: a warm-up that ignores the stop it was given keeps reading the store while the service
+    shuts down or hands over to its successor.
+    """
+    monkeypatch.setattr(read, "KEYS_PER_QUERY", 7)
+    a_restricted_hub(stored, writer)
+    stop, batches = threading.Event(), []
+    scopes_many = page_admission.scopes_many
+
+    def stops_after_a_batch(*args, **kwargs):
+        batches.append(args[1])
+        stop.set()
+        return scopes_many(*args, **kwargs)
+
+    monkeypatch.setattr(page_admission, "scopes_many", stops_after_a_batch)
+    with pytest.raises(foreground_priority.BulkCancelled), foreground_priority.cancellable(stop):
+        warmup.warm_store_reads(stored)
+    assert len(batches) == 1, "it read one batch and no more"
+
+
+def test_a_policy_that_changes_during_the_store_read_warm_up_owns_the_memo_after_it(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: the warm-up fills every batch under the policy it loaded at its start, so after a policy
+    change its later batches replace the scope sets that requests filled under the live policy.
+    """
+    monkeypatch.setattr(read, "KEYS_PER_QUERY", 7)
+    a_restricted_hub(stored, writer)
+    a_new_process_state()
+    scope = stored / "Knowledge Base/_Governance/scopes/secret.yaml"
+    batches = []
+    scopes_many = page_admission.scopes_many
+
+    def changes_the_policy_after_a_batch(*args, **kwargs):
+        found = scopes_many(*args, **kwargs)
+        if not batches:
+            scope.write_text(scope.read_text().replace("cohort-0", "cohort-1"))
+        batches.append(args[1])
+        return found
+
+    monkeypatch.setattr(page_admission, "scopes_many", changes_the_policy_after_a_batch)
+    warmup.warm_store_reads(stored)
+    assert len(batches) > 1, "later batches ran after the change, or this test proves nothing"
+    live = policy_module.load(stored).fingerprint
+    assert live in page_admission._SCOPE_MEMOS[str(stored)].header, "the memo that the pass leaves is the live policy's"
+
+
+def test_the_store_read_warm_up_waits_for_foreground_work_before_each_name_it_groups(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: the name grouping runs in one stretch, so a request that arrives during a start waits
+    behind a pass that grows with the vault (0.3 s of CPU at 50,000 pages).
+    """
+    a_restricted_hub(stored, writer)
+    a_new_process_state()
+    events = []
+    yield_to_foreground = foreground_priority.yield_to_foreground
+    look_up = epistemic_graph._link_candidates_for_key
+
+    def yields(*args, **kwargs):
+        events.append("yield")
+        return yield_to_foreground(*args, **kwargs)
+
+    def looks_up(*args, **kwargs):
+        events.append("name")
+        return look_up(*args, **kwargs)
+
+    monkeypatch.setattr(foreground_priority, "yield_to_foreground", yields)
+    monkeypatch.setattr(epistemic_graph, "_link_candidates_for_key", looks_up)
+    warmup.warm_store_reads(stored)
+    assert events.count("name") > 1, "the pass groups several names, or this test proves nothing"
+    assert all(before == "yield" for before, name in zip(events, events[1:], strict=False) if name == "name"), events
+
+
 @pytest.mark.parametrize("caller", ["owner", "few withheld"])
 def test_store_hub_ranking_reads_yaml_only_for_selected_pages(stored, writer, caller, monkeypatch):  # noqa: F811
     """A linked page's unique identifier must not force YAML decoding for every ranked candidate."""
@@ -1529,14 +2642,278 @@ def test_store_hub_ranking_reads_yaml_only_for_selected_pages(stored, writer, ca
     assert larger["yaml_decodes"] <= sample["yaml_decodes"], (sample, larger)
 
 
+@pytest.mark.timeout(500)
+def test_a_store_hub_find_gives_every_caller_the_hits_that_ranking_its_whole_pool_gives(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    """Store-mode find ranks a hub's pool only as deep as its answer needs. Here the pool is deeper
+    than that window, and the multipliers lift insights from below the window's raw order above
+    the superseded notes that fill it. Every caller must get the hits of a pass over the whole
+    pool, and never a withheld page, including a withheld insight that would lead the answer."""
+    from exomem import find_candidates
+    from exomem.ranking_config import DEFAULT_RANKING
+
+    limit = 5
+    hub = "Knowledge Base/Notes/Hub"
+    pages, withheld_tags = {}, {}
+
+    def page(rel, kind, tag, day, body):
+        pages[rel] = (
+            f"---\ntitle: {PurePosixPath(rel).stem}\ntype: {kind}\nupdated: {day}\n"
+            + ("status: superseded\n" if kind == "note" and "Superseded" in rel else "")
+            + f"tags: [{tag}]\n---\n# {PurePosixPath(rel).stem}\n\n{body}\n"
+        ).encode()
+        withheld_tags[rel] = tag
+
+    # Newest first in the keyword lane, and a second mention ranks the superseded notes first in
+    # BM25: they fill the raw order past the window, in cohorts that no caller withholds.
+    window = max(limit * DEFAULT_RANKING.candidate_multiplier, DEFAULT_RANKING.candidate_floor)
+    superseded = window + 10
+    for n in range(superseded):
+        page(f"{hub}/Superseded-{n:03d}.md", "note", f"cohort-{6 + n % 4}", f"2026-06-{28 - n % 28:02d}",
+             "The lantern, the lantern again, as [[Lantern Claim]] says.")
+    insights = []
+    for n in range(24):
+        rel = f"{hub}/Insight-{n:03d}.md"
+        insights.append(rel)
+        # The first four sit in the cohort that every restricted caller withholds.
+        page(rel, "insight", "cohort-0" if n < 4 else f"cohort-{6 + n % 4}", f"2026-04-{28 - n:02d}",
+             "The lantern, as [[Lantern Claim]] says.")
+    for n in range(80):
+        page(f"{hub}/Note-{n:03d}.md", "note", f"cohort-{n % 6}", f"2026-02-{28 - n % 28:02d}",
+             "The keeper wrote a long entry about the weather, the tide, the boats and the lantern, "
+             "as [[Lantern Claim]] says.")
+    write.commit(writer, put(CLAIM, PAGES[CLAIM].encode()))
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "hub", puts=tuple(
+        write.PagePut(rel, body) for rel, body in pages.items()
+    )))
+    restrict_external(stored, 'tags: ["cohort-0"]')
+    scope = stored / "Knowledge Base/_Governance/scopes/secret.yaml"
+    collect, oracle_runs = find_candidates.collect_candidates, []
+
+    def ranking_the_whole_pool(*args, **kwargs):
+        oracle_runs.append(1)
+        return collect(*args, **{**kwargs, "bounded_ranking": False})
+
+    def answer(caller, whole_pool):
+        find.reset_result_cache()
+        with pytest.MonkeyPatch.context() as patch:
+            if whole_pool:
+                patch.setattr(find_candidates, "collect_candidates", ranking_the_whole_pool)
+            with library_scope(), request_scope(EXTERNAL) if caller != "owner" else contextlib.nullcontext():
+                return find.find(stored, query="lantern", relation_of=CLAIM, limit=limit)
+
+    # Most withheld keeps six of the ten cohorts out, so its admitted pool still exceeds the window.
+    selectors = {"owner": 0, "few withheld": 1, "most withheld": 6, "homonym": 1}
+    twin = "Knowledge Base/Notes/Hidden/Insight-000.md"
+    for caller, cohorts in selectors.items():
+        withheld = {f"cohort-{index}" for index in range(cohorts)}
+        scope.write_text(scope.read_text().split("tags:")[0] + f"tags: {json.dumps(sorted(withheld))}\n")
+        if caller == "homonym":
+            # A withheld namesake of an answer page, newer and more on topic than every page above.
+            page(twin, "insight", "cohort-0", "2026-07-01", "The lantern, the lantern, as [[Lantern Claim]] says.")
+            write.commit(writer, put(twin, pages[twin]))
+        bounded, runs = answer(caller, whole_pool=False), len(oracle_runs)
+        whole = answer(caller, whole_pool=True)
+        assert len(oracle_runs) > runs, "the comparison pass ran, or this test compares an answer with itself"
+
+        assert [hit.path for hit in bounded] == [hit.path for hit in whole], caller
+        assert bounded == whole, caller
+        assert len(bounded) == limit, caller
+        if caller != "owner":
+            assert not {hit.path for hit in bounded} & {
+                rel for rel, tag in withheld_tags.items() if tag in withheld
+            }, caller
+        # The answer comes from below the window's raw order, or this test proves nothing.
+        assert {hit.path for hit in bounded} <= set(insights) | {twin}, caller
+
+
+@pytest.mark.timeout(500)
+def test_a_store_hub_find_gives_every_caller_the_hits_that_reading_the_whole_catalogue_gives(
+    stored, writer,  # noqa: F811
+):
+    """Store-mode find reads its lexical lanes for the hub's pool alone, from the page rows that the
+    store keeps between requests. Every caller must get the hits, in the order, that the statements
+    over the whole catalogue give: after each policy change, and after a commit that rewrites,
+    removes and adds pool pages. No answer holds a withheld page or a page outside the pool, and at
+    a limit above the pool each caller gets every matching page that it may read. A scene frame
+    still answers as its video, which the kept rows name as its parent."""
+    from exomem.ranking_config import DEFAULT_RANKING
+
+    hub, strays = "Knowledge Base/Notes/Hub", "Knowledge Base/Notes/Stray"
+    link = "as [[Lantern Claim]] says."
+    pages, tags = {}, {}
+
+    def page(rel, tag, day, body):
+        stem = PurePosixPath(rel).stem
+        pages[rel] = (
+            f"---\ntitle: {stem}\ntype: note\nupdated: {day}\ntags: [{tag}]\n---\n# {stem}\n\n{body}\n"
+        ).encode()
+        tags[rel] = tag
+
+    for n in range(60):
+        # One to three mentions, so the BM25 lane and the newest-first keyword lane order them apart.
+        page(f"{hub}/Log-{n:03d}.md", f"cohort-{n % 6}", f"2026-03-{28 - n % 28:02d}",
+             "The harbour light burns. " * (1 + n % 3) + f"The keeper agrees, {link}")
+    for n in range(24):
+        # The word inside a longer one: the keyword lane alone finds these.
+        page(f"{hub}/Side-{n:03d}.md", f"cohort-{n % 6}", f"2026-04-{28 - n:02d}", f"A harbourside walk, {link}")
+    for n in range(12):
+        page(f"{hub}/Quiet-{n:03d}.md", f"cohort-{n % 6}", f"2026-05-{28 - n:02d}", f"The tide turns, {link}")
+    # Newer and more on topic than every pool page, with no link to the hub. They outnumber the
+    # deepest lane window of the caller with the smallest pool (the keyword lane reads three times
+    # the candidate floor), so a lane that ranked them would leave that caller's pages no place.
+    for n in range(3 * DEFAULT_RANKING.candidate_floor + 10):
+        page(f"{strays}/Stray-{n:03d}.md", f"cohort-{n % 6}", "2026-06-01", "The harbour, the harbour, the harbour keeper.")
+    # Only the frame holds the word. It answers as its video, which every caller may read.
+    media = f"{hub}/media/walk.mp4"
+    video, frame = f"{media}.md", f"{media}.frames/scene.jpg.md"
+    footage = {
+        video: f"---\ntitle: Walk video\ntype: source\nmedia_type: video\n---\n# Walk\n\nA transcript, {link}\n",
+        frame: (
+            f"---\ntitle: Scene\ntype: source\nparent_media: {media}\nmedia_type: video\nframe_ts: 0.1\n"
+            f"evidence_file: {media}.frames/scene.jpg\nupdated: 2026-01-01\n---\n# Scene\n\n"
+            f"The harbour light at dusk, {link}\n"
+        ),
+    }
+    write.commit(writer, put(CLAIM, PAGES[CLAIM].encode()))
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "hub", puts=(
+        *(write.PagePut(rel, body) for rel, body in pages.items()),
+        *(write.PagePut(rel, body.encode()) for rel, body in footage.items()),
+    )))
+    restrict_external(stored, 'tags: ["cohort-0"]')
+    scope = stored / "Knowledge Base/_Governance/scopes/secret.yaml"
+    catalogue_reads = []
+
+    def answer(caller, query, limit, whole_catalogue):
+        find.reset_result_cache()
+        with pytest.MonkeyPatch.context() as patch:
+            if whole_catalogue:
+                # Without its kept page rows, each lane runs its statement over the whole catalogue.
+                patch.setattr(lexstore.LexicalStore, "_stored_page_rows", lambda *_: catalogue_reads.append(1))
+            with library_scope(), request_scope(EXTERNAL) if caller != "owner" else contextlib.nullcontext():
+                return find.find(stored, query=query, relation_of=CLAIM, limit=limit)
+
+    def check(caller, withheld):
+        scope.write_text(scope.read_text().split("tags:")[0] + f"tags: {json.dumps(sorted(withheld))}\n")
+        readable = {rel for rel, tag in tags.items() if caller == "owner" or tag not in withheld}
+        # A window below the pool, the whole pool, and two words that the lanes combine differently.
+        for query, limit in (("harbour", 5), ("harbour", 100), ("harbour keeper", 100)):
+            pooled, reads = answer(caller, query, limit, whole_catalogue=False), len(catalogue_reads)
+            whole = answer(caller, query, limit, whole_catalogue=True)
+            assert len(catalogue_reads) > reads, "the comparison read ran, or this test compares an answer with itself"
+
+            assert [hit.path for hit in pooled] == [hit.path for hit in whole], (caller, query, limit)
+            assert pooled == whole, (caller, query, limit)
+            assert {hit.path for hit in pooled} <= {rel for rel in readable if rel.startswith(hub)} | {video}, (caller, query)
+            assert {hit.relation_match["counterpart"] for hit in pooled} == {CLAIM}, (caller, query)
+            if (query, limit) == ("harbour", 100):
+                # Every page of the pool that holds the word and that this caller may read, and no other.
+                assert {hit.path for hit in pooled} == {
+                    rel for rel in readable if rel.startswith(hub) and b"harbour" in pages[rel]
+                } | {video}, caller
+
+    check("owner", set())
+    check("few withheld", {"cohort-0"})
+    # Four of the six cohorts: a caller whose pool is a small part of the hub's.
+    check("most withheld", {f"cohort-{index}" for index in range(4)})
+    # A withheld namesake of an answer page, in the pool, newer and more on topic than that page.
+    twin = f"{hub}/Hidden/Log-001.md"
+    page(twin, "cohort-0", "2026-07-01", f"The harbour light, the harbour light, the harbour keeper, {link}")
+    write.commit(writer, put(twin, pages[twin]))
+    check("homonym", {"cohort-0"})
+
+    # One commit moves pages into and out of the answer: the kept rows must follow each of them.
+    leaves, joins, removed, added = f"{hub}/Log-002.md", f"{hub}/Quiet-002.md", f"{hub}/Log-003.md", f"{hub}/New-000.md"
+    page(leaves, "cohort-2", "2026-07-02", f"The tide turns, {link}")
+    page(joins, "cohort-2", "2026-07-02", f"The harbour light burns for the keeper, {link}")
+    page(added, "cohort-3", "2026-07-03", f"The harbour keeper lights the harbour, {link}")
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "rewrite", deletes=(write.PageDelete(removed),),
+        puts=tuple(write.PagePut(rel, pages[rel]) for rel in (leaves, joins, added)),
+    ))
+    del pages[removed], tags[removed]
+    check("owner", set())
+    check("few withheld", {"cohort-0"})
+
+
+def test_a_stores_ordering_rows_equal_its_full_ranking_rows_field_for_field(stored, writer):  # noqa: F811
+    """Find orders its whole candidate pool from slim rows; each field they hold or decode on demand
+    must be the full ranking row's, including a status that is not a plain string."""
+    import dataclasses
+
+    from exomem import find_types
+
+    media = "Knowledge Base/media/lighthouse.mp4"
+    pages = {
+        f"{INSIGHTS}/Plain.md": "---\ntitle: Plain\ntype: insight\nupdated: 2026-03-04\nstatus: active\n---\n# Plain\n\nA lantern.\n",
+        f"{INSIGHTS}/Listed.md": "---\ntitle: Listed\ntype: insight\nstatus: [draft, review]\n---\n# Listed\n\nA lantern.\n",
+        f"{INSIGHTS}/Old.md": (
+            "---\ntitle: Old\ntype: insight\nstatus: superseded\nsuperseded_by: [Plain, Listed]\n---\n# Old\n\nA lantern.\n"
+        ),
+        f"{INSIGHTS}/Unicode.md": "---\ntitle: Ünï Ünicode\ntype: note\n---\n# Ünï\n\nThe [[Plain]] lantern, see [[Listed]].\n",
+        f"{media}.frames/scene.jpg.md": (
+            f"---\ntitle: Scene\ntype: source\nparent_media: {media}\nmedia_type: video\nframe_ts: 0.1\n"
+            f"evidence_file: {media}.frames/scene.jpg\nupdated: 2026-01-01\n---\n# Scene\n\nA frame.\n"
+        ),
+        f"{media}.md": "---\ntitle: Lighthouse video\ntype: source\nmedia_type: video\n---\n# Video\n\nA transcript.\n",
+    }
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "ordering", puts=tuple(write.PagePut(rel, body.encode()) for rel, body in pages.items()),
+    ))
+
+    def rankings(**kwargs):
+        with library_scope(), read.request_snapshot(stored):
+            result = lexstore.eligibility_metadata_result(
+                stored, set(pages), scope="vault", freshness=None, include_ranking=True, **kwargs,
+            )
+        assert result.readiness.complete
+        return result.value
+
+    full, ordering = rankings(), rankings(ordering_only=True)
+    assert set(ordering) == set(full) and set(pages) <= set(full)
+    for rel in full:
+        for field in dataclasses.fields(find_types.RankingPage):
+            expected, found = getattr(full[rel].ranking, field.name), getattr(ordering[rel].ranking, field.name)
+            if field.name == "frontmatter":
+                expected, found = dict(expected), dict(found)
+            assert found == expected, (rel, field.name)
+        assert full[rel].parent == ordering[rel].parent and full[rel].updated == ordering[rel].updated
+
+
+@pytest.mark.parametrize("damage", [
+    "'$.title', 5",
+    "'$.stem_set', 'not a list'",
+    "'$.outbound_targets', json('{}')",
+])
+def test_a_stored_ranking_row_with_a_mistyped_text_field_declines_a_slim_read_as_a_full_one(
+    stored, writer, damage  # noqa: F811
+):
+    """Defect: a slim row decodes its text on first read, so a mistyped text field raised mid-ranking
+    where the full read declines the catalogue read."""
+    rel = f"{INSIGHTS}/Plain.md"
+    write.commit(writer, put(rel, b"---\ntitle: Plain\ntype: insight\n---\n# Plain\n\nA lantern.\n"))
+    with writer.handle.transaction() as tx:
+        tx.execute(f"UPDATE pages SET ranking_json = json_set(ranking_json, {damage}) WHERE path = ?", (rel,))
+
+    for kwargs in ({}, {"ordering_only": True}):
+        with library_scope(), read.request_snapshot(stored):
+            result = lexstore.eligibility_metadata_result(
+                stored, {rel}, scope="vault", freshness=None, include_ranking=True, **kwargs,
+            )
+        assert (result.readiness.complete, result.value) == (False, None), kwargs
+
+
 @pytest.mark.skipif(not os.environ.get("EXOMEM_ADMISSION_DRILL_REPORT"), reason="Explicit load drill")
-@pytest.mark.timeout(1800)
+# A mark overrides `--timeout`, so the dispatched drill at the load target sets its own limit here.
+@pytest.mark.timeout(int(os.environ.get("EXOMEM_ADMISSION_DRILL_TIMEOUT_SECONDS", "1800")))
 def test_restricted_admission_drill(stored, writer):  # noqa: F811
     """Measure a realistic hub before and after commits and owner-pass revision bumps."""
     import statistics
     import subprocess
 
     from exomem.governance import membership
+    from exomem.request_latency_contract import load_contract
 
     links = int(os.environ.get("EXOMEM_ADMISSION_DRILL_LINKS", str(GENERATED)))
     # The degree sweep reads smaller hubs of the same corpus: the first `degree` pages also link to their anchor.
@@ -1544,27 +2921,22 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
     anchors = {degree: CLAIM if degree == links else f"{INSIGHTS}/Sweep {degree}.md" for degree in degrees}
     for rel in (CLAIM, EVIDENCE, RIVAL):
         write.commit(writer, put(rel, PAGES[rel].encode()))
+    write.commit(writer, put(KEEPER, KEEPER_PAGE))
     for degree, anchor in anchors.items():
         if anchor != CLAIM:
             write.commit(writer, put(anchor, f"---\ntitle: Sweep {degree}\ntype: insight\n---\n# Sweep\n".encode()))
-    for start in range(0, GENERATED, 200):
-        puts = []
-        for index in range(start, min(GENERATED, start + 200)):
-            rel, body = linked_page(index)
-            if index >= links:
-                body = body.replace(b"[[Lantern Claim]]", b"the keeper")
-            body += b"".join(f"\nAlso [[Sweep {degree}]].\n".encode()
-                             for degree, anchor in anchors.items() if anchor != CLAIM and index < degree)
-            puts.append(write.PagePut(rel, body))
-        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "drill", puts=tuple(puts)))
+    commit_linked(writer, GENERATED, hub_links=links,
+                  sweep_degrees=tuple(degree for degree, anchor in anchors.items() if anchor != CLAIM))
     restrict_external(stored, 'tags: ["cohort-0"]')
-    report = {"pages": GENERATED, "hub_links": links,
+    report = {"pages": GENERATED, "hub_links": links, "host": host_identity(),
               "units_per_page": int(os.environ.get("EXOMEM_ADMISSION_DRILL_UNITS", "0")), "samples": {}}
     report_path = Path(os.environ["EXOMEM_ADMISSION_DRILL_REPORT"])
     repeats = int(os.environ.get("EXOMEM_ADMISSION_DRILL_REPEATS", "3"))
-    callers = os.environ.get("EXOMEM_ADMISSION_DRILL_CALLERS", "owner,few withheld,most withheld,homonym").split(",")
+    # The default callers and states are the ones a bar declares; a profile run names others, such as the cold process.
+    declared = [cell.split("/") for cell in declared_store_load_cells(load_contract())]
+    callers = os.environ.get("EXOMEM_ADMISSION_DRILL_CALLERS", ",".join(dict.fromkeys(caller for caller, _, _ in declared))).split(",")
     operations = os.environ.get("EXOMEM_ADMISSION_DRILL_OPERATIONS", "participants,find").split(",")
-    states = os.environ.get("EXOMEM_ADMISSION_DRILL_STATES", "cold process,first after commit,registry pass,warm").split(",")
+    states = os.environ.get("EXOMEM_ADMISSION_DRILL_STATES", ",".join(dict.fromkeys(state for _, _, state in declared))).split(",")
     for caller in callers:
         scope = stored / "Knowledge Base/_Governance/scopes/secret.yaml"
         selector = '["cohort-0"]' if caller != "most withheld" else (
@@ -1578,22 +2950,30 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
         for operation in operations:
             for state in states:
                 samples = []
-                if state == "first after commit":
+                if state in ("first after commit", "first after policy change"):
                     # A caller view this process has not seen yet is the cold cell's cost, not this one's.
                     admission_sample(stored, caller, operation)
                 for repeat in range(repeats):
-                    if state == "cold process":
+                    if state in ("cold process", "cold service"):
+                        # A new process: nothing is memoised. A service has also run the warm-up that its
+                        # start runs, whose seconds the sample reports beside the read's own.
                         result = subprocess.run([
                             sys.executable, "-c",
                             "import json,sys; from pathlib import Path; "
-                            "from test_vault_store_graph_readers import admission_sample; "
-                            "print(json.dumps(admission_sample(Path(sys.argv[1]),sys.argv[2],sys.argv[3])))",
-                            str(stored), caller, operation,
-                        ], check=True, capture_output=True, text=True, timeout=180)
+                            "from test_vault_store_graph_readers import admission_sample, service_warm_up; "
+                            "root=Path(sys.argv[1]); "
+                            "warmed,steps=service_warm_up(root) if sys.argv[4] == 'service' else (0.0,{}); "
+                            "print(json.dumps({**admission_sample(root,sys.argv[2],sys.argv[3]),"
+                            "'warm_up_seconds':warmed,'warm_up_steps':steps}))",
+                            str(stored), caller, operation, state.split()[1],
+                        ], check=True, capture_output=True, text=True, timeout=1800, env=drill_subprocess_env())
                         samples.append(json.loads(result.stdout.splitlines()[-1]))
                         continue
                     if state == "first after commit":
                         write.commit(writer, put(EVIDENCE, PAGES[EVIDENCE].encode() + f"\n{repeat}\n".encode()))
+                    elif state == "first after policy change":
+                        # An edit that names the same pages: a new caller view, so no scope set is memoised for it.
+                        scope.write_text(scope.read_text().split("tags:")[0] + f"tags: {selector[:-1]}, \"edit-{repeat}\"]\n")
                     elif state == "registry pass":
                         if repeat == 0:
                             with writer.handle.transaction() as tx:
@@ -1603,6 +2983,8 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                         admission_sample(stored, caller, operation)
                     membership.clear_memo()
                     samples.append(admission_sample(stored, caller, operation))
+                    if state == "first after policy change":
+                        scope.write_text(scope.read_text().split("tags:")[0] + f"tags: {selector}\n")
                 report["samples"][f"{caller}/{operation}/{state}"] = samples
                 report_path.write_text(json.dumps(report, indent=2))
     report["sweep"] = {}
@@ -1626,12 +3008,25 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                     [(degree, choose(sample[clock] for sample in found)) for degree, found in swept.items()]
                 )
         report_path.write_text(json.dumps(report, indent=2))
+    # The scope-set pass over the epoch that the drill's policy edits left. The registry pass finishes first,
+    # because the scope-set pass waits for it, and it derives each row on its way, so this pass has little to do.
+    import time
+
+    while rederive.settle(stored, writer) == rederive.ADVANCED:
+        pass
+    first_pass = timed_scope_pass(stored, writer)
     with read.snapshot(stored) as snapshot:
         report["rows"] = {table: snapshot.connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                           for table in ("store_pages", "semantic_units", "graph_nodes", "graph_edges")}
+        if snapshot.connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'page_scope_set'").fetchone():
+            report["scope_sets"] = {
+                **scope_sets.census(snapshot.connection, stored, scope_sets.current_basis(stored).epoch),
+                # The pass that fills the rows under the epoch the drill left, which the registry pass has just
+                # derived already: `upgrade_pass` below is the window of a release. `covered` is false when the pass
+                # could not run to its end, and then the seconds are no window.
+                "pass": {"covered": first_pass["covered"], "seconds": first_pass["wall"], "batches": first_pass["batches"]},
+            }
         if snapshot.connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'page_admission'").fetchone():
-            import time
-
             from exomem.governance import page_admission, policy
 
             facts = snapshot.connection.execute("SELECT path, simple, subject FROM page_admission").fetchall()
@@ -1644,6 +3039,37 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                 "distinct_selector_sets": len(sets),
                 "selector_us_per_page": (time.perf_counter() - started) * 1e6 / len(subjects),
             }
+    if "scope_sets" in report:
+        # The absence window of an upgrade (D4): a release moves the epoch and changes no page, so every stored row
+        # is old and the pass derives them all. The epoch digests `VERSION`, so moving it here stands for a release.
+        from unittest import mock
+
+        from exomem.collection_store import runtime
+
+        with mock.patch.object(scope_sets, "VERSION", scope_sets.VERSION + 1):
+            moved = scope_sets.current_basis(stored).epoch
+            while rederive.settle(stored, writer) == rederive.ADVANCED:
+                pass
+            with read.snapshot(stored) as snapshot:
+                before = scope_row_counts(snapshot.connection, moved)
+            assert before["rows"] and before["stale"] == before["rows"], before
+            upgrade = timed_scope_pass(stored, writer)
+            with read.snapshot(stored) as snapshot:
+                after = scope_row_counts(snapshot.connection, moved)
+        assert upgrade["covered"], upgrade
+        assert after["stale"] == 0 and after["resolved"] == before["resolved"], (before, after)
+        report["scope_sets"]["upgrade_pass"] = {
+            "covered": upgrade["covered"], "rows_stale_before": before["stale"], "rows_resolved": after["resolved"],
+            "batches": upgrade["batches"], "seconds": {"wall": upgrade["wall"], "cpu": upgrade["cpu"]},
+            # What a service adds to the loop's own time: each batch waits for the foreground's grace when the
+            # service is idle, and for the defer limit when foreground reads keep it busy. Both come from the runtime.
+            "service_bound_seconds": {
+                "idle": upgrade["batches"] * runtime.FOREGROUND_GRACE_SECONDS + upgrade["wall"],
+                "busy": upgrade["batches"] * runtime.MAINTENANCE_DEFER_SECONDS,
+            },
+            "constants": {"FOREGROUND_GRACE_SECONDS": runtime.FOREGROUND_GRACE_SECONDS,
+                          "MAINTENANCE_DEFER_SECONDS": runtime.MAINTENANCE_DEFER_SECONDS},
+        }
     if profile_path := os.environ.get("EXOMEM_ADMISSION_DRILL_PROFILE"):
         import cProfile
         import pstats
@@ -1662,10 +3088,11 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
             )
             scope.write_text(scope.read_text().split("tags:")[0] + f"tags: {selector}\n")
             target = profile_path + f".{index}"
-            if state == "cold process":
+            if state in ("cold process", "cold service"):
                 script = (
                     "import cProfile,json,pstats,sys; from pathlib import Path; "
-                    "from test_vault_store_graph_readers import admission_sample; "
+                    "from test_vault_store_graph_readers import admission_sample, service_warm_up; "
+                    "sys.argv[5] == 'service' and service_warm_up(Path(sys.argv[1])); "
                     "p=cProfile.Profile(); p.enable(); "
                     "sample=admission_sample(Path(sys.argv[1]),sys.argv[2],sys.argv[3]); "
                     "p.disable(); p.dump_stats(sys.argv[4]+'.pstats'); "
@@ -1674,14 +3101,16 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                     "out.close(); print(json.dumps(sample))"
                 )
                 profiled = subprocess.run(
-                    [sys.executable, "-c", script, str(stored), caller, operation, target],
-                    check=True, capture_output=True, text=True, timeout=180,
+                    [sys.executable, "-c", script, str(stored), caller, operation, target, state.split()[1]],
+                    check=True, capture_output=True, text=True, timeout=1800, env=drill_subprocess_env(),
                 )
                 sample = json.loads(profiled.stdout.splitlines()[-1])
             else:
                 admission_sample(stored, caller, operation)
                 if state == "first after commit":
                     write.commit(writer, put(EVIDENCE, PAGES[EVIDENCE].encode() + f"\nProfile {index}.\n".encode()))
+                elif state == "first after policy change":
+                    scope.write_text(scope.read_text().split("tags:")[0] + f"tags: {selector[:-1]}, \"edit-{index}\"]\n")
                 elif state == "registry pass":
                     rederive.settle(stored, writer)
                 membership.clear_memo()
@@ -1692,3 +3121,16 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                     pstats.Stats(profiler, stream=output).sort_stats("cumulative").print_stats(65)
             report["profiles"][cell] = {"path": target, "sample": sample}
     report_path.write_text(json.dumps(report, indent=2))
+    load_target = load_contract().references["store-load-drill"]
+    verdicts = store_load_verdicts(report)
+    report["budgets"] = {
+        "target_reached": GENERATED >= load_target["pages_min"] and links >= load_target["hub_links_min"],
+        "cells": verdicts,
+    }
+    report_path.write_text(json.dumps(report, indent=2))
+    for name, row in verdicts.items():
+        print(f"{row['verdict']}: {name} median {row['p50_ms']:.0f} ms of {row['samples']} against {row['ceiling_ms']}")
+    print(f"target_reached: {report['budgets']['target_reached']}")
+    # The workflow sets this; a local profile run reads the verdicts from the report instead.
+    if os.environ.get("EXOMEM_ADMISSION_DRILL_ASSERT_BUDGETS"):
+        assert_store_load_budgets(report["budgets"])

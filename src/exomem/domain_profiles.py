@@ -24,11 +24,13 @@ from . import (
     activation,
     activation_conventions,
     context_catalogue,
+    lifecycle_statuses,
     note_types,
     profile_selection,
     session_units,
     source_taxonomy,
     vocabulary_resolution,
+    working_set,
 )
 from .governance import egress, principal
 
@@ -99,17 +101,66 @@ def _with_ancestors(taxonomy: source_taxonomy.SourceTaxonomy, touched: Sequence[
     return list(ordered)
 
 
+@dataclass(frozen=True, slots=True)
+class Reading:
+    """What one turn touches among the caller's domain profiles: their pages, the domains and the evidence read.
+
+    The profiles block and the catalogue's overflow order both start from it, so the selection runs once per request.
+    `evidence` is `semantic`, `lexical`, or `none` when no reading ran.
+    """
+
+    taxonomy: source_taxonomy.SourceTaxonomy
+    pages: tuple[ProfilePage, ...]
+    touched: tuple[str, ...]
+    evidence: str
+
+    def domains(self) -> list[str]:
+        """The touched domains, each followed by its ancestors, nearest first, once each."""
+        return _with_ancestors(self.taxonomy, self.touched)
+
+
+def read(
+    root: Path, caller: Any, *, turn: str = "", turn_vector: Any = None, catalogue: Any = None,
+    lexical: profile_selection.LexicalBasis | None = None,
+) -> Reading:
+    """The domains the turn touches: those whose profile page clears a floor in `profile_selection`.
+
+    The selection reads the turn vector the activation pass already holds and one keyword query, both restricted to
+    the caller's profile pages. The keyword query reads the catalogue at the `lexical` checkpoint the request holds;
+    with none it does not run. A domain that has no profile page is never touched.
+    """
+    own_catalogue = catalogue is None
+    catalogue = catalogue or context_catalogue.ContextCatalogue(root)
+    try:
+        taxonomy = source_taxonomy.load_taxonomy(root)
+        pages = profile_pages(root, caller, catalogue, taxonomy)
+    finally:
+        if own_catalogue:
+            catalogue.close()
+    conventions = activation_conventions.load_conventions(root).conventions
+    # The shipped conventions file always sets every limit; a missing one reads as the most restrictive value, so a
+    # broken install selects and serves nothing.
+    semantic_floor = conventions.budget("profile_semantic_floor")
+    lexical_floor = conventions.budget("profile_lexical_floor")
+    selection = profile_selection.select(
+        root, [page.path for page in pages], turn, turn_vector, restricted=caller.restricted, lexical=lexical,
+        semantic_floor=float("inf") if semantic_floor is None else semantic_floor,
+        lexical_floor=float("inf") if lexical_floor is None else lexical_floor,
+    )
+    domain_of = {page.path: page.domain for page in pages}
+    touched = list(dict.fromkeys(domain_of[path] for path in selection.pages))[: max(0, int(conventions.budget("profile_domains_max") or 0))]
+    return Reading(taxonomy, tuple(pages), tuple(touched), selection.evidence)
+
+
 def compile_block(
     root: Path, caller: Any, *, turn: str = "", turn_vector: Any = None,
     catalogue: Any = None, known_generations: Mapping[str, str] | None = None, today: date | None = None,
-    lexical: profile_selection.LexicalBasis | None = None,
+    lexical: profile_selection.LexicalBasis | None = None, reading: Reading | None = None,
 ) -> dict[str, Any]:
     """The profiles for the domains the turn touches, from admitted units only.
 
-    A domain is touched when its profile page clears a floor in `profile_selection`, which reads the turn vector
-    the activation pass already holds and one keyword query, both restricted to the caller's profile pages.
-    The keyword query reads the catalogue at the `lexical` checkpoint the request holds; with none it does not run.
-    `selection` on the block names the evidence read, so a turn without a vector shows as `lexical`.
+    The domains come from `reading`, or from one `read` of the turn when the caller holds none. `selection` on the
+    block names the evidence read, so a turn without a vector shows as `lexical`.
 
     A hidden page or unit changes no count, generation or expiry. Each profile fits whole lines within the vault's
     `budgets.domain_profile_max_chars`, and together they fit `budgets.profiles_max_chars`. The block has its own
@@ -119,43 +170,46 @@ def compile_block(
     """
     today = today or date.today()
     known = known_generations or {}
-    own_catalogue = catalogue is None
-    catalogue = catalogue or context_catalogue.ContextCatalogue(root)
-    try:
-        taxonomy = source_taxonomy.load_taxonomy(root)
-        pages = profile_pages(root, caller, catalogue, taxonomy)
-    finally:
-        if own_catalogue:
-            catalogue.close()
+    if reading is None:
+        reading = read(root, caller, turn=turn, turn_vector=turn_vector, catalogue=catalogue, lexical=lexical)
+    taxonomy, pages = reading.taxonomy, reading.pages
     by_domain: dict[str, list[ProfilePage]] = {}
     for page in pages:
         by_domain.setdefault(page.domain, []).append(page)
     conventions = activation_conventions.load_conventions(root).conventions
-    # The shipped conventions file always sets every limit; a missing one reads as the most restrictive value, so a
-    # broken install selects and serves nothing.
     each = max(0, conventions.budget("domain_profile_max_chars") or 0)
     total = max(0, conventions.budget("profiles_max_chars") or 0)
-    semantic_floor = conventions.budget("profile_semantic_floor")
-    lexical_floor = conventions.budget("profile_lexical_floor")
-    selection = profile_selection.select(
-        root, [page.path for page in pages], turn, turn_vector, restricted=caller.restricted, lexical=lexical,
-        semantic_floor=float("inf") if semantic_floor is None else semantic_floor,
-        lexical_floor=float("inf") if lexical_floor is None else lexical_floor,
-    )
-    if pages and turn.strip() and selection.evidence == profile_selection.NONE:
+    if pages and turn.strip() and reading.evidence == profile_selection.NONE:
         # Profiles exist and neither reading could run: the turn's profiles are unknown, not absent.
         block = _empty("unavailable")
         _pin(root, caller, block, [])
         return block
-    domain_of = {page.path: page.domain for page in pages}
-    touched = list(dict.fromkeys(domain_of[path] for path in selection.pages))[: max(0, int(conventions.budget("profile_domains_max") or 0))]
-    order = [domain for domain in _with_ancestors(taxonomy, touched) if domain in by_domain]
-    block = _empty(selection=selection.evidence)
+    inherited_order = [domain for domain in reading.domains() if domain in by_domain]
+    order = inherited_order
+    if len(reading.touched) > 1 and egress.unrestricted_source_access(root, purpose=caller.purpose):
+        direct = (domain for domain in reading.touched if domain in by_domain)
+        order = list(dict.fromkeys((*direct, *inherited_order)))
+    domain_by_path = {page.path: domain for domain in order for page in by_domain[domain]}
+    note_basis = note_types.Basis(root)
+
+    def accepts(page: Any) -> bool:
+        # The catalogue may be a fold behind the page: decide again from the page's own bytes.
+        scope = vocabulary_resolution.profile_scope(taxonomy, page.frontmatter.get("topics"))
+        return (
+            note_basis.selects(activation.normalized_page_type(page.page_type), note_types.profile)
+            and scope.kind == vocabulary_resolution.SCOPE_DOMAIN and scope.domain == domain_by_path[page.path]
+        )
+
+    admitted, status_basis = session_units.admit(root, caller, domain_by_path, accepts, release_groups=domain_by_path)
+    admitted_by_domain: dict[str, list[working_set.LaneItem]] = {}
+    for item in admitted:
+        admitted_by_domain.setdefault(domain_by_path[item.path], []).append(item)
+    block = _empty(selection=reading.evidence)
     pinned: list[dict[str, Any]] = []
     used = 0
     stopped = False
     for domain in order:
-        entry, units = _profile(root, caller, taxonomy, domain, [page.path for page in by_domain[domain]], each, today)
+        entry, units = _profile(root, caller, taxonomy, domain, admitted_by_domain.get(domain, ()), status_basis, each, today)
         if entry is None:
             continue
         # A page the caller sees and whose units were admitted: the agent may read it on demand.
@@ -180,29 +234,18 @@ def compile_block(
         used += cost
     # A turn that touched a profile the budget could not hold is not an empty one: `omitted` names it.
     block["state"] = "ready" if block["profiles"] or block["omitted"] else "empty"
-    _pin(root, caller, block, pinned)
+    _pin(root, caller, block, pinned, requires_full_source=order != inherited_order and block["state"] == "ready")
     return block
 
 
 def _profile(
-    root: Path, caller: Any, taxonomy: source_taxonomy.SourceTaxonomy, domain: str, paths: Sequence[str],
-    limit: int, today: date,
+    root: Path, caller: Any, taxonomy: source_taxonomy.SourceTaxonomy, domain: str,
+    admitted: Sequence[working_set.LaneItem], status_basis: lifecycle_statuses.Basis, limit: int, today: date,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """One domain's profile entry and the units it was admitted as, or None when it has no admitted line to serve.
 
     An entry with no lines is one whose admitted lines all exceeded `limit`.
     """
-    basis = note_types.Basis(root)
-
-    def accepts(page: Any) -> bool:
-        # The catalogue may be a fold behind the page: decide again from the page's own bytes.
-        scope = vocabulary_resolution.profile_scope(taxonomy, page.frontmatter.get("topics"))
-        return (
-            basis.selects(activation.normalized_page_type(page.page_type), note_types.profile)
-            and scope.kind == vocabulary_resolution.SCOPE_DOMAIN and scope.domain == domain
-        )
-
-    admitted, status_basis = session_units.admit(root, caller, paths, accepts)
     definition = taxonomy.domains.get(domain)
     label = definition.label if definition is not None else source_taxonomy.derive_label(domain)
     key = (str(root), caller.binding, domain, _digest([label, session_units.identity(admitted)]), limit)
@@ -229,24 +272,26 @@ def _profile(
     return entry, served.units
 
 
-def _pin(root: Path, caller: Any, block: dict[str, Any], served: list[dict[str, Any]]) -> None:
+def _pin(
+    root: Path, caller: Any, block: dict[str, Any], served: list[dict[str, Any]], *, requires_full_source: bool = False,
+) -> None:
     held = principal.invocation_served()
     if held is not None:
         held[("domain_profiles", str(root), caller.binding, _digest(block), block["state"])] = (
-            copy.deepcopy(block), copy.deepcopy(served),
+            copy.deepcopy(block), copy.deepcopy(served), requires_full_source,
         )
 
 
-def guard_block(root: Path, caller: Any, block: dict[str, Any]) -> dict[str, Any]:
-    """Restore this invocation's block and decide its complete unit prose at terminal egress."""
+def guard_block(root: Path, caller: Any, block: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Restore the block and tell terminal egress if fitting requires full source access."""
     held = principal.invocation_served()
     pinned = None if held is None else held.get(
         ("domain_profiles", str(root), caller.binding, _digest(block), block.get("state")),
     )
     if pinned is None:
-        return _empty("unavailable")
-    block, served = pinned
+        return _empty("unavailable"), False
+    block, served, requires_full_source = pinned
     # A bare {ref, text} line lacks the page path a release-gated vault needs for an identified page's unit refs.
     if any(verdict != egress.UNIT_KEPT for verdict in egress.classify_units(root, copy.deepcopy(served), purpose=caller.purpose)):
-        return _empty("unavailable")
-    return copy.deepcopy(block)
+        return _empty("unavailable"), requires_full_source
+    return copy.deepcopy(block), requires_full_source

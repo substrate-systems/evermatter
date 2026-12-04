@@ -46,7 +46,7 @@ COMPILED_DESTINATIONS = {
 }
 EXPECTED_NORMATIVE_IDENTITY = (
     12,
-    "sha256:c7682bb2f3a77f8ff88b39bd0928f0213b49d6b440a9074e0fd68bf580f84751",
+    "sha256:982661221e4d00ca6f29fdfc598c364d58db5dd9c186dc56765e9a14b365c8f4",
 )
 PORTABLE_CORE_KEYS = [
     "action",
@@ -108,7 +108,7 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
             "Parse valid compact observations anywhere outside fenced code blocks."
         ),
         "canonical_authoring": (
-            "Exomem writers use `-` under the canonical `## Observations` section."
+            "Evermatter writers use `-` under the canonical `## Observations` section."
         ),
         "parser_bullet_markers": ["-", "*", "+"],
         "canonical_bullet_marker": "-",
@@ -180,8 +180,9 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
             "reserved or punctuation-bearing bracket labels outside category grammar",
         ],
         "relation_rule": (
-            "Compact units do not carry typed unit relations; use a canonical note-level "
-            "relation or the rich form."
+            "Compact units do not carry typed unit relations; a provenance link, such as "
+            "the Source it came from, is recorded on the page instead, and any "
+            "other relation uses a canonical note-level relation or the rich form."
         ),
     }
     rich = dict(contract["rich"])
@@ -200,7 +201,9 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
             "- verdict: <epistemic outcome>",
             "- check_by: <ISO revisit date>",
             "- as_of: <ISO start date>",
+            "- as_of_precision: <day|month|year>",
             "- until: <ISO last valid date>",
+            "- until_precision: <day|month|year|on_or_before>",
         ],
         "accepted_metadata_order": "flexible while rows remain leading",
         "canonical_metadata_order": [
@@ -227,7 +230,9 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
             "N or shallower; deeper headings remain in its body."
         ),
         "relation_rule": (
-            "Typed unit relations require the rich form. A `#anchor` target addresses a unit."
+            "Typed unit relations require the rich form. A `#anchor` target addresses a unit. "
+            "Entity pages admit the same unit writers as compiled pages, and a same-page "
+            "`supersedes: [[#anchor]]` edge records a claim-level supersession."
         ),
     }
     assert contract["semantic_roles"] == {
@@ -439,7 +444,7 @@ def test_concise_and_expanded_renderers_are_byte_stable_and_complete() -> None:
         "`empty_rich_unit`",
         "`create_note`",
         "`supersede_note`",
-        "`add_observation/edit_note`",
+        "`add_observation/edit_note/manage_memory`",
         "Tier 2",
         "independent obligations",
     ):

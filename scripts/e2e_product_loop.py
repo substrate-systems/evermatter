@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Installed-wheel black-box E2E for Exomem's governed product lifecycle."""
+"""Installed-wheel black-box E2E for Evermatter's governed product lifecycle."""
 
 from __future__ import annotations
 
@@ -16,13 +16,18 @@ import socket
 import subprocess
 import sys
 import time
+import tomllib
 import traceback
 import urllib.error
 import urllib.request
 from collections import deque
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+
+from exomem import recall_summary
+from exomem.env_compat import SETTING_PREFIXES
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(Path(__file__).resolve().parent) not in sys.path:
@@ -152,62 +157,10 @@ class _StoreRig:
     """What the store-mode arm adds to every process it starts."""
 
     coordinator_url: str
-    #: A directory holding the `sitecustomize.py` that opens the rollout guards, see below.
-    rollout_dir: Path
 
 
 _STORE_RIG: _StoreRig | None = None
 _STORE_OPERATOR_TOKEN = "e2e-store-operator-token"
-
-#: Store mode is fenced twice while it rolls out: `vault-store-v1` is not in
-#: `capability.RELEASED`, so `store-mode migrate` refuses, and `availability.require_servable`
-#: refuses to start a service on a store-mode vault. The 7.4 switch lifts both. This module is
-#: imported at interpreter start through PYTHONPATH and opens them in the harness's own
-#: processes only, without changing the installed wheel, as the repository's store-mode
-#: fixtures do. A fence that is already open is a no-op, so the arm keeps working after 7.4.
-_ROLLOUT_OVERRIDE = '''\
-import importlib.abc
-import importlib.util
-import sys
-
-
-class _Opener(importlib.abc.MetaPathFinder):
-    def find_spec(self, name, path, target=None):
-        if name not in _OPENERS:
-            return None
-        sys.meta_path.remove(self)
-        try:
-            spec = importlib.util.find_spec(name)
-        finally:
-            sys.meta_path.insert(0, self)
-        if spec is None or spec.loader is None:
-            return spec
-        loader = spec.loader
-        execute = loader.exec_module
-
-        def exec_module(module):
-            execute(module)
-            _OPENERS[name](module)
-
-        loader.exec_module = exec_module
-        return spec
-
-
-def _release(module):
-    module.RELEASED = module.RELEASED | {module.VAULT_STORE_V1}
-
-
-def _serve(module):
-    module.require_servable = lambda _root: None
-
-
-_OPENERS = {
-    "exomem.collection_store.capability": _release,
-    "exomem.vault_store.availability": _serve,
-}
-sys.meta_path.insert(0, _Opener())
-'''
-
 
 def _store_mode_env(home: Path, rig: _StoreRig) -> dict[str, str]:
     """The writer lease that store mode needs, on the arm's loopback coordinator."""
@@ -219,12 +172,11 @@ def _store_mode_env(home: Path, rig: _StoreRig) -> dict[str, str]:
         "EXOMEM_WRITER_LEASE_TOKEN": _LEASE_TOKEN,
         "EXOMEM_WRITER_LEASE_TTL": str(_LEASE_TTL),
         "EXOMEM_WRITER_LEASE_STATE_DIR": str(home / "lease"),
-        "PYTHONPATH": str(rig.rollout_dir),
     }
 
 
 def _without_rig(env: dict[str, str]) -> dict[str, str]:
-    """The environment as the shipped product sees it: no writer lease, no rollout override."""
+    """Remove the store arm's writer lease for its initial file-mode session."""
     if _STORE_RIG is None:
         return env
     rigged = _store_mode_env(Path(env["HOME"]), _STORE_RIG)
@@ -235,7 +187,7 @@ def _clean_env(home: Path, vault: Path) -> dict[str, str]:
     env = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith(("EXOMEM_", "KB_MCP_", "PYTHONPATH"))
+        if not key.startswith((*SETTING_PREFIXES, "PYTHONPATH"))
     }
     env.update(
         {
@@ -1696,10 +1648,16 @@ async def _maps_consumption_session(
                     raise RuntimeError(f"installed view is unavailable: {view!r}")
                 await asyncio.sleep(0.1)
 
-    packet = await _call(
-        client, "recall_context",
-        {"turn": "What must Project Alpha retain after a release?", "max_chars": 8000},
-        timeout,
+    packet = recall_summary.expand(
+        await _call(
+            client, "recall_context",
+            {
+                "turn": "What must Project Alpha retain after a release?",
+                "max_chars": 8000,
+                "response_detail": "full",
+            },
+            timeout,
+        )
     )
     block = packet.get("map", {})
     if packet.get("abstained") or block.get("state") != "ready" or block.get("stale"):
@@ -2199,7 +2157,7 @@ def _owner_cli(
             check=False,
             stdin=stdin,
         )
-        # The coordinator documents this code for a lease that another holder has not released.
+        # The owner CLI prints this fixed error code when another holder has not released the lease.
         held = "COLLECTION_STORE_SERVICE_ACTIVE" in done.stderr
         if not (wait_for_lease and held and time.monotonic() < deadline):
             break
@@ -2226,34 +2184,21 @@ def _owner_json(done: subprocess.CompletedProcess[str], what: str) -> dict[str, 
 def _prepare_store_mode(
     executable: Path, env: dict[str, str], vault: Path, work: Path, *, timeout: float
 ) -> None:
-    """Move the journey's vault into store mode the way its owner does, each step on record.
-
-    The two release fences are probed first, with the shipped wheel and no override: a probe
-    passes when the fence refuses with its named code, or when the fence is already open.
-    Every later step runs with the override that the rig adds to ``env``.
-    """
+    """Move the journey's vault into store mode through the installed owner CLI."""
     _section("store-mode preparation")
-    shipped = {name: value for name, value in env.items() if name != "PYTHONPATH"}
     vault_args = ("--vault", str(vault))
     slow = max(120.0, timeout * 6)
-    # The fences answer with these product error codes, a closed set the CLI documents.
-    with _step("as shipped: store-mode status"):
-        done = _owner_cli(executable, shipped, work, "store-mode", "status", *vault_args,
+    with _step("new vault starts in file mode", fatal=True):
+        done = _owner_cli(executable, env, work, "store-mode", "status", *vault_args,
                           timeout=timeout)
-        _note(f"{_owner_json(done, 'store-mode status')}")
-    with _step("as shipped: store-mode migrate --dry-run meets the release fence or passes"):
-        done = _owner_cli(executable, shipped, work, "store-mode", "migrate", "--dry-run",
-                          *vault_args, timeout=timeout)
-        if done.returncode != 0 and "VAULT_STORE_NOT_RELEASED" not in done.stderr:
-            raise RuntimeError(
-                f"preflight refused for another reason ({done.returncode}): {done.stderr[-2000:]}"
-            )
-        _note(f"exit {done.returncode}: {(done.stderr or done.stdout).strip()[-600:]}")
+        result = _owner_json(done, "store-mode status")
+        if result.get("mode") != "file":
+            raise RuntimeError(f"the vault already switched modes: {result!r}")
     with _step("owner enrols the collection store: exomem collections create"):
         manifest = work / "store-enrolment.md"
         manifest.write_text(_STORE_ENROLMENT_MANIFEST, encoding="utf-8")
         done = _owner_cli(
-            executable, shipped, work, "collections", "create",
+            executable, env, work, "collections", "create",
             "--manifest-path", _STORE_ENROLMENT_PATH, "--manifest-file", str(manifest),
             "--why", "enrol the vault's collection store", *vault_args,
             timeout=slow, operator=True, wait_for_lease=True,
@@ -2263,7 +2208,7 @@ def _prepare_store_mode(
             raise RuntimeError(f"enrolment did not admit the store: {result!r}")
     with _step("owner builds the sidecars: exomem maintain --reconcile"):
         done = _owner_cli(
-            executable, shipped, work, "maintain", "--reconcile", "--json", timeout=slow
+            executable, env, work, "maintain", "--reconcile", "--json", timeout=slow
         )
         result = _owner_json(done, "maintain --reconcile")
         if not result.get("success"):
@@ -2289,16 +2234,6 @@ def _prepare_store_mode(
         if result.get("mode") != "store":
             raise RuntimeError(f"the vault is not in store mode after migration: {result!r}")
         _note(f"{result}")
-    with _step("as shipped: a service start on the store-mode vault meets the serve fence"):
-        # With stdin closed, a service that starts reads end-of-file and exits cleanly.
-        done = _owner_cli(executable, shipped, work, "--transport", "stdio",
-                          timeout=slow, stdin=subprocess.DEVNULL)
-        if done.returncode != 0 and "VAULT_STORE_NOT_SERVED" not in done.stderr:
-            raise RuntimeError(
-                f"service start failed for another reason ({done.returncode}): "
-                f"{done.stderr[-2000:]}"
-            )
-        _note(f"exit {done.returncode}: {done.stderr.strip()[-600:]}")
 
 
 def _require_store_mode(args: argparse.Namespace, env: dict[str, str]) -> None:
@@ -2594,7 +2529,7 @@ def _studio_and_review_checks(base_url: str, *, token: str, timeout: float) -> N
     if shell_status != 200 or not shell_headers.get("content-type", "").startswith("text/html"):
         raise RuntimeError(f"/studio/ shell not served as HTML: {shell_status}")
     app_asset = re.search(rb"/studio/assets/app\.v\d+\.js", shell_body)
-    if b"Exomem Review Studio" not in shell_body or app_asset is None:
+    if b"Evermatter Review Studio" not in shell_body or app_asset is None:
         raise RuntimeError("Studio shell body missing packaged markers")
     app_asset_path = app_asset.group(0).decode("ascii")
     asset_status, asset_headers, asset_body = _http_get_raw(
@@ -2798,17 +2733,83 @@ def _reserve_port_reservations(count: int) -> list[socket.socket]:
     return reservations
 
 
+#: Fresh ports that one loopback server start tries. A port that ``_reserve_port`` found free can be
+#: bound by another socket before the server binds it, and the server then exits during startup.
+_PORT_ATTEMPTS = 3
+
+
+def _start_on_free_port(
+    launch: Callable[[int], subprocess.Popen],
+    ready: Callable[[str], bool],
+    *,
+    log: Path,
+    timeout: float,
+    label: str,
+) -> tuple[subprocess.Popen, str]:
+    """Start a loopback server with ``launch(port)``, wait until ``ready(base_url)``, return both.
+
+    ``launch`` sends the server's output to ``log``. A server that exits during startup while
+    another socket holds its port starts again on a fresh port, also when a ready check that waited
+    on that socket used up the start budget. Any other failure stops the server and raises.
+    """
+    for attempt in range(1, _PORT_ATTEMPTS + 1):
+        port = _reserve_port()
+        url = f"http://127.0.0.1:{port}"
+        proc = launch(port)
+        try:
+            _wait_http_ready(
+                lambda url=url: ready(url),
+                proc=proc,
+                deadline=time.monotonic() + timeout,
+                log=log,
+                label=label,
+            )
+            return proc, url
+        except (RuntimeError, TimeoutError):
+            exited = proc.poll() is not None
+            if attempt < _PORT_ATTEMPTS and exited and _port_is_held(port):
+                print(f"product-e2e: {label} lost port {port}; starting on another", flush=True)
+                continue
+            _terminate(proc, 5)
+            raise
+        except BaseException:
+            _terminate(proc, 5)
+            raise
+    raise AssertionError("the last attempt returns or raises")
+
+
+def _lease_coordinator_ready(url: str) -> bool:
+    lease = f"{url}/v1/vaults/{_LEASE_VAULT_ID}/lease"
+    return _http_json(lease, token=_LEASE_TOKEN, timeout=1.0)[0] == 200
+
+
+def _port_is_held(port: int) -> bool:
+    """Whether another socket holds ``port`` now, so a server cannot bind it.
+
+    The check binds the port instead of reading the server's output, because the exomem service
+    logs a failed bind to its own log file.
+    """
+    probe = socket.socket()
+    try:
+        # Bind with asyncio's server default, so the probe meets the conflict that the server met.
+        if os.name == "posix" and sys.platform != "cygwin":
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        probe.bind(("127.0.0.1", port))
+    except OSError:
+        return True
+    finally:
+        probe.close()
+    return False
+
+
 def _installed_auth_required_records_refusal(args: argparse.Namespace) -> None:
     """Start the installed auth-required HTTP server and verify its ingress boundary."""
     vault = Path(args.vault)
     work = Path(args.work)
     home = Path(args.home)
-    port = _reserve_port()
-    base_url = f"http://127.0.0.1:{port}"
     env = _clean_env(home, vault)
     env.update(
         {
-            "EXOMEM_BASE_URL": base_url,
             "GITHUB_CLIENT_ID": "e2e-github-client-id",
             "GITHUB_CLIENT_SECRET": "e2e-github-client-secret",
             "EXOMEM_GITHUB_USERNAME": "e2e-github-user",
@@ -2818,54 +2819,50 @@ def _installed_auth_required_records_refusal(args: argparse.Namespace) -> None:
     )
     server_log = work / "auth-required-http-server.log"
     with server_log.open("w", encoding="utf-8") as log:
-        proc = subprocess.Popen(
-            [
-                args.python,
-                "-m",
-                "exomem",
-                "--transport",
-                "http",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(port),
-            ],
-            cwd=work,
-            env=env,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            text=True,
+
+        def launch(port: int) -> subprocess.Popen:
+            return subprocess.Popen(
+                [
+                    args.python,
+                    "-m",
+                    "exomem",
+                    "--transport",
+                    "http",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(port),
+                ],
+                cwd=work,
+                env={**env, "EXOMEM_BASE_URL": f"http://127.0.0.1:{port}"},
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+
+        def refuses_unauthenticated_reads(base_url: str) -> bool:
+            _assert_unauthenticated_records_refusal(base_url, args.request_timeout)
+            _assert_unauthenticated_planning_refusal(base_url, args.request_timeout)
+            return True
+
+        proc, _ = _start_on_free_port(
+            launch,
+            refuses_unauthenticated_reads,
+            log=server_log,
+            timeout=args.request_timeout,
+            label="auth-required HTTP server",
         )
         clean_shutdown = False
-        try:
-            deadline = time.monotonic() + args.request_timeout
-            while True:
-                if proc.poll() is not None:
-                    raise RuntimeError(
-                        f"auth-required HTTP server exited during startup ({proc.returncode}):\n"
-                        + server_log.read_text(encoding="utf-8")[-4000:]
-                    )
-                try:
-                    _assert_unauthenticated_records_refusal(base_url, args.request_timeout)
-                    _assert_unauthenticated_planning_refusal(base_url, args.request_timeout)
-                    break
-                except urllib.error.URLError:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError(
-                            "auth-required HTTP server did not become ready before timeout"
-                        ) from None
-                    time.sleep(0.1)
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=args.request_timeout)
-                    clean_shutdown = True
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=5)
-            else:
-                clean_shutdown = proc.returncode == 0
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=args.request_timeout)
+                clean_shutdown = True
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+        else:
+            clean_shutdown = proc.returncode == 0
         if not clean_shutdown:
             raise RuntimeError(
                 "auth-required HTTP server did not shut down cleanly:\n"
@@ -2880,47 +2877,33 @@ def _installed_http(args: argparse.Namespace) -> int:
     env = _clean_env(home, vault)
     env["EXOMEM_REST_API_KEY"] = "e2e-rest-key"
     _require_store_mode(args, env)
-    port = _reserve_port()
-    base_url = f"http://127.0.0.1:{port}"
     server_log = work / "http-server.log"
     with server_log.open("w", encoding="utf-8") as log:
-        proc = subprocess.Popen(
-            [
-                args.python,
-                args.http_server,
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(port),
-            ],
-            cwd=work,
-            env=env,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
+        proc: subprocess.Popen | None = None
+        served: dict[str, Any] = {}
+
+        def serves_openapi(url: str) -> bool:
+            status, served["openapi"] = _http_json(f"{url}/api/openapi.json", timeout=1.0)
+            return status == 200
+
         clean_shutdown = False
         try:
             with _step("HTTP server starts and serves OpenAPI", fatal=True):
-                deadline = time.monotonic() + args.request_timeout
-                while True:
-                    if proc.poll() is not None:
-                        raise RuntimeError(
-                            f"HTTP server exited during startup ({proc.returncode}):\n"
-                            + server_log.read_text(encoding="utf-8")[-4000:]
-                        )
-                    try:
-                        status, openapi = _http_json(
-                            f"{base_url}/api/openapi.json",
-                            timeout=1.0,
-                        )
-                        if status == 200:
-                            break
-                    except (OSError, ValueError, json.JSONDecodeError):
-                        pass
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError("HTTP server did not become ready before timeout")
-                    time.sleep(0.1)
+                proc, base_url = _start_on_free_port(
+                    lambda port: subprocess.Popen(
+                        [args.python, args.http_server, "--host", "127.0.0.1", "--port", str(port)],
+                        cwd=work,
+                        env=env,
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                    ),
+                    serves_openapi,
+                    log=server_log,
+                    timeout=args.request_timeout,
+                    label="HTTP server",
+                )
+                openapi = served["openapi"]
 
             with _step("OpenAPI lists the traversal, subject and proposal parameters"):
                 serialized_openapi = json.dumps(openapi, sort_keys=True)
@@ -2974,7 +2957,8 @@ def _installed_http(args: argparse.Namespace) -> int:
             with _step("MCP over HTTP initializes"):
                 asyncio.run(_initialize_http_mcp(base_url, args.request_timeout))
         finally:
-            if proc.poll() is None:
+            # A start that failed has already stopped its server.
+            if proc is not None and proc.poll() is None:
                 proc.terminate()
                 try:
                     proc.wait(timeout=args.request_timeout)
@@ -2982,7 +2966,7 @@ def _installed_http(args: argparse.Namespace) -> int:
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait(timeout=5)
-            else:
+            elif proc is not None:
                 clean_shutdown = proc.returncode == 0
         with _step("HTTP server shuts down cleanly"):
             if not clean_shutdown:
@@ -3052,32 +3036,13 @@ def _installed_lease(args: argparse.Namespace) -> int:
     work = Path(args.work)
     home = Path(args.home)
     timeout = args.request_timeout
-    reservations = _reserve_port_reservations(3)
-    coordinator_reservation, replica_a_reservation, replica_b_reservation = reservations
-    coord_port = int(coordinator_reservation.getsockname()[1])
-    port_a = int(replica_a_reservation.getsockname()[1])
-    port_b = int(replica_b_reservation.getsockname()[1])
-    # The store-mode arm's vault is bound to its one coordinator, so both replicas use that one.
-    coord_url = (
-        f"http://127.0.0.1:{coord_port}" if _STORE_RIG is None else _STORE_RIG.coordinator_url
-    )
-    url_a = f"http://127.0.0.1:{port_a}"
-    url_b = f"http://127.0.0.1:{port_b}"
 
     _require_store_mode(args, _clean_env(home, vault))
     coord_env = _clean_env(home, vault)
     coord_env["EXOMEM_LEASE_COORDINATOR_DB"] = str(work / "writer-leases.sqlite")
     coord_env["EXOMEM_LEASE_COORDINATOR_TOKEN"] = _LEASE_TOKEN
-    env_a = _lease_replica_env(
-        home, vault, replica_id="replica-a", coord_url=coord_url, state_dir=work / "lease-a"
-    )
-    env_b = _lease_replica_env(
-        home, vault, replica_id="replica-b", coord_url=coord_url, state_dir=work / "lease-b"
-    )
 
     coord_log = work / "coordinator.log"
-    log_a = work / "replica-a.log"
-    log_b = work / "replica-b.log"
     procs: list[subprocess.Popen] = []
     handles = []
     try:
@@ -3086,62 +3051,65 @@ def _installed_lease(args: argparse.Namespace) -> int:
             if _STORE_RIG is None:
                 coord_handle = coord_log.open("w", encoding="utf-8")
                 handles.append(coord_handle)
-                coordinator_reservation.close()
-                coordinator = subprocess.Popen(
-                    [
-                        args.python,
-                        "-m",
-                        "exomem.lease_coordinator",
-                        "--host",
-                        "127.0.0.1",
-                        "--port",
-                        str(coord_port),
-                        "--database",
-                        str(work / "writer-leases.sqlite"),
-                    ],
-                    cwd=work,
-                    env=coord_env,
-                    stdout=coord_handle,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                )
-                procs.append(coordinator)
-                lease_status_url = f"{coord_url}/v1/vaults/{_LEASE_VAULT_ID}/lease"
-                _wait_http_ready(
-                    lambda: _http_json(lease_status_url, token=_LEASE_TOKEN, timeout=1.0)[0] == 200,
-                    proc=coordinator,
-                    deadline=time.monotonic() + timeout,
+                coordinator, coord_url = _start_on_free_port(
+                    lambda port: subprocess.Popen(
+                        [
+                            args.python,
+                            "-m",
+                            "exomem.lease_coordinator",
+                            "--host",
+                            "127.0.0.1",
+                            "--port",
+                            str(port),
+                            "--database",
+                            str(work / "writer-leases.sqlite"),
+                        ],
+                        cwd=work,
+                        env=coord_env,
+                        stdout=coord_handle,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                    ),
+                    _lease_coordinator_ready,
                     log=coord_log,
+                    timeout=timeout,
                     label="lease coordinator",
                 )
+                procs.append(coordinator)
+            else:
+                # The store-mode arm binds its vault to its one coordinator; both replicas use it.
+                coord_url = _STORE_RIG.coordinator_url
 
-            for url, env, log, handle_label, reservation in (
-                (url_a, env_a, log_a, port_a, replica_a_reservation),
-                (url_b, env_b, log_b, port_b, replica_b_reservation),
-            ):
+            replica_urls = []
+            for replica_id, state_dir in (("replica-a", "lease-a"), ("replica-b", "lease-b")):
+                env = _lease_replica_env(
+                    home,
+                    vault,
+                    replica_id=replica_id,
+                    coord_url=coord_url,
+                    state_dir=work / state_dir,
+                )
+                log = work / f"{replica_id}.log"
                 handle = log.open("w", encoding="utf-8")
                 handles.append(handle)
-                reservation.close()
-                replica = subprocess.Popen(
-                    [
-                        args.python, args.http_server,
-                        "--host", "127.0.0.1", "--port", str(handle_label),
-                    ],
-                    cwd=work,
-                    env=env,
-                    stdout=handle,
-                    stderr=subprocess.STDOUT,
-                    text=True,
+                replica, replica_url = _start_on_free_port(
+                    lambda port, env=env, handle=handle: subprocess.Popen(
+                        [args.python, args.http_server, "--host", "127.0.0.1", "--port", str(port)],
+                        cwd=work,
+                        env=env,
+                        stdout=handle,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                    ),
+                    lambda url: _http_json(f"{url}/api/openapi.json", timeout=1.0)[0] == 200,
+                    log=log,
+                    timeout=timeout,
+                    label=f"lease {replica_id}",
                 )
                 procs.append(replica)
-                _wait_http_ready(
-                    lambda u=url: _http_json(f"{u}/api/openapi.json", timeout=1.0)[0] == 200,
-                    proc=replica,
-                    deadline=time.monotonic() + timeout,
-                    log=log,
-                    label=f"lease replica on {handle_label}",
-                )
+                replica_urls.append(replica_url)
             replica_a, replica_b = procs[-2], procs[-1]
+            url_a, url_b = replica_urls
 
         def _remember(url: str, title: str) -> tuple[int, dict[str, Any]]:
             return _http_json(
@@ -3245,8 +3213,6 @@ def _installed_lease(args: argparse.Namespace) -> int:
             _terminate(proc, 5)
         for handle in handles:
             handle.close()
-        for reservation in reservations:
-            reservation.close()
     failed = _JOURNAL is not None and _JOURNAL.failed
     print(json.dumps({"success": not failed, "transport": "lease", "takeover": True}))
     return 0
@@ -3400,46 +3366,43 @@ def _publish_parent_phase_timings(
 
 
 @contextlib.contextmanager
-def _store_mode_rig(tmp: Path, home: Path, vault: Path, python: Path, work: Path, timeout: float):
+def _store_mode_rig(home: Path, vault: Path, python: Path, work: Path, timeout: float):
     """Start the loopback writer-lease coordinator that store mode needs, and stop it on exit.
 
     Yields the rig that every child process of the arm receives.
     """
-    rollout = tmp / "rollout"
-    rollout.mkdir()
-    (rollout / "sitecustomize.py").write_text(_ROLLOUT_OVERRIDE, encoding="utf-8")
-    reservation = _reserve_port_reservations(1)[0]
-    port = int(reservation.getsockname()[1])
-    url = f"http://127.0.0.1:{port}"
     env = _clean_env(home, vault)
     env["EXOMEM_LEASE_COORDINATOR_DB"] = str(work / "store-leases.sqlite")
     env["EXOMEM_LEASE_COORDINATOR_TOKEN"] = _LEASE_TOKEN
     env["EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN"] = _STORE_OPERATOR_TOKEN
     log_path = work / "store-coordinator.log"
     with log_path.open("w", encoding="utf-8") as log:
-        reservation.close()
-        coordinator = subprocess.Popen(
-            [
-                str(python), "-m", "exomem.lease_coordinator",
-                "--host", "127.0.0.1", "--port", str(port),
-                "--database", str(work / "store-leases.sqlite"),
-            ],
-            cwd=work,
-            env=env,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )  # fmt: skip
+        coordinator, url = _start_on_free_port(
+            lambda port: subprocess.Popen(
+                [
+                    str(python),
+                    "-m",
+                    "exomem.lease_coordinator",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(port),
+                    "--database",
+                    str(work / "store-leases.sqlite"),
+                ],
+                cwd=work,
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                text=True,
+            ),
+            _lease_coordinator_ready,
+            log=log_path,
+            timeout=timeout,
+            label="store-mode lease coordinator",
+        )
         try:
-            lease_url = f"{url}/v1/vaults/{_LEASE_VAULT_ID}/lease"
-            _wait_http_ready(
-                lambda: _http_json(lease_url, token=_LEASE_TOKEN, timeout=1.0)[0] == 200,
-                proc=coordinator,
-                deadline=time.monotonic() + timeout,
-                log=log_path,
-                label="store-mode lease coordinator",
-            )
-            yield _StoreRig(coordinator_url=url, rollout_dir=rollout)
+            yield _StoreRig(coordinator_url=url)
         finally:
             _terminate(coordinator, timeout)
 
@@ -3484,7 +3447,10 @@ def _orchestrate(args: argparse.Namespace) -> int:
             cwd=REPO_ROOT,
             timeout=min(args.budget_seconds, 120),
         )
-        wheels = sorted(dist.glob("exomem-*.whl"))
+        # `uv build` names the wheel after the checkout's project.
+        pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        project = tomllib.loads(pyproject)["project"]["name"]
+        wheels = sorted(dist.glob(f"{project}-*.whl"))
         if not wheels:
             raise RuntimeError("uv build produced no wheel")
         venv = tmp / "venv"
@@ -3656,7 +3622,7 @@ def _orchestrate(args: argparse.Namespace) -> int:
                 )
 
         rig_manager = (
-            _store_mode_rig(tmp, home, vault, python, work, args.request_timeout)
+            _store_mode_rig(home, vault, python, work, args.request_timeout)
             if args.store_mode
             else contextlib.nullcontext(None)
         )
@@ -3667,7 +3633,6 @@ def _orchestrate(args: argparse.Namespace) -> int:
                 common.extend([
                     "--store-mode",
                     "--coordinator-url", rig.coordinator_url,
-                    "--rollout-dir", str(rig.rollout_dir),
                 ])  # fmt: skip
             if args.store_mode:
                 generic_branch()
@@ -3753,7 +3718,6 @@ def main() -> int:
         "at the end, and exit 1 when a step failed or was blocked",
     )
     parser.add_argument("--coordinator-url", default="", help=argparse.SUPPRESS)
-    parser.add_argument("--rollout-dir", default="", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.store_mode and not args.step_report:
         parser.error("--store-mode needs --step-report, which holds its results")
@@ -3767,7 +3731,7 @@ def main() -> int:
         )  # fmt: skip
         _JOURNAL = _Journal(Path(args.step_report), keep_going=args.store_mode, phase=phase)
     if args.coordinator_url:
-        _STORE_RIG = _StoreRig(args.coordinator_url, Path(args.rollout_dir))
+        _STORE_RIG = _StoreRig(args.coordinator_url)
     if args.installed_stdio:
         return _installed_stdio(args)
     if args.installed_http:

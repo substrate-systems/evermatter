@@ -15,13 +15,29 @@ watcher then reads the set of deleted cells from a Substrate endpoint, lists eac
 cell's prefix in the backup and media buckets, and reports each cell's purge state to the
 receiver: pending, hidden, or confirmed, and an anomaly when the purge stalls or comes early.
 
+The deletion watch may also pin a backup lock watch (`lock-cloud-backups-against-deletion` D2). The
+watcher then lists the current version of every name in the locked backup bucket with the deletion
+watch's backup key. It alerts `BACKUP_LOCK_MISSING` when a version has no lock or a governance-mode lock,
+`BACKUP_LOCK_SHORT` when a compliance-mode lock ends sooner than the pinned margin, and `BACKUP_LOCK_LONG`
+when a lock ends later than the retention period plus a day. Together they tell the platform that the lock
+extender missed a run, failed, or skipped a version, and the long one is the runaway extension that the
+extender's guard stops. The two short states stay apart: a missing lock that stays active would otherwise
+hide a later refused run's short locks, because the receiver does not email an active alert again.
+
+The pinned set may also pin a control-database backup watch (`make-cloud-cells-operator-resistant` D2). With a
+list-only key on the control-database backup bucket, the watcher alerts when the newest finished backup under
+the pinned backup-set prefix is older than the pinned age, when the bucket's lifecycle rules differ from the
+pinned rules, and when either listing fails. The key has no right to list keys or read the bucket's other
+settings, so the rules are the only settings it compares. A bucket age rule ends the backups
+for good once the nightly backup has stopped for about 26 days, so the alert must come first.
+
 The pinned set is data, held in the `KEY_WATCHER_PINNED_SET` secret: this public
 repository holds no key ID, bucket name or account ID. Output is value-free. It
 prints account labels, reason tokens and counts only, because CI logs are public. A cell ID
 goes only into an alert name that the receiver gets, never into the log.
 
 Exit status: 0 when no alert is active and every delivery succeeded; 1 when a
-drift alert or a deletion anomaly is active or a delivery failed (a pending or hidden
+drift alert, a deletion anomaly, a backup lock alert or a control-database backup alert is active or a delivery failed (a pending or hidden
 deletion is the normal course and keeps the run green); 2 when the configuration is invalid;
 3 on an unexpected error. Exit 2 and 3 send no heartbeat, and neither does a run with a
 failed check delivery, so the receiver also reports a run that did not finish reporting.
@@ -37,11 +53,14 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import count
 from typing import Any, Protocol, TextIO
 from urllib.parse import urlsplit
 
@@ -59,6 +78,9 @@ MAX_PAGES = 100
 FILE_PAGE_SIZE = 10000
 # A listing that needs more pages than this is a failure, never a partial count: 2.5 million versions.
 MAX_FILE_PAGES = 250
+# Give the partitioned check ten minutes to finish and leave room for delivery.
+LOCK_LISTING_SECONDS = 10 * 60
+LOCK_PREFIX_PAGE_SIZE = 1000
 
 # The reason tokens are this script's own alert protocol with the receiver: a closed
 # set the script owns, not data that a customer or the vault defines.
@@ -90,11 +112,23 @@ MEDIA_TOKENS = (MEDIA_HIDE_BURST, MEDIA_LISTING_FAILURE)
 PURGE_KEY_UNEXPECTED = "PURGE_KEY_UNEXPECTED"
 DELETIONS_UNKNOWN = "DELETIONS_UNKNOWN"
 DELETION_LISTING_FAILURE = "DELETION_LISTING_FAILURE"
+# lock-cloud-backups-against-deletion D2: only a deletion watch that pins a backup lock sends these.
+BACKUP_LOCK_MISSING = "BACKUP_LOCK_MISSING"
+BACKUP_LOCK_SHORT = "BACKUP_LOCK_SHORT"
+BACKUP_LOCK_LONG = "BACKUP_LOCK_LONG"
+BACKUP_LOCK_UNKNOWN = "BACKUP_LOCK_UNKNOWN"
 # Each of these goes to the receiver as `<token>:<cell id>`.
 CELL_DELETION_PENDING = "CELL_DELETION_PENDING"
 CELL_DELETION_HIDDEN = "CELL_DELETION_HIDDEN"
 CELL_DELETION_ANOMALY = "CELL_DELETION_ANOMALY"
 CELL_TOKENS = (CELL_DELETION_PENDING, CELL_DELETION_HIDDEN, CELL_DELETION_ANOMALY)
+# make-cloud-cells-operator-resistant D2: only a pinned set with a control-database backup watch sends these.
+CONTROL_BACKUP_STALE = "CONTROL_BACKUP_STALE"
+CONTROL_BACKUP_LISTING_FAILURE = "CONTROL_BACKUP_LISTING_FAILURE"
+CONTROL_BACKUP_RULES_DRIFT = "CONTROL_BACKUP_RULES_DRIFT"
+# pgBackRest's repository format: it writes `<label>/backup.manifest` when a backup completes, and an unfinished
+# backup has only its files and `backup.manifest.copy`.
+FINISHED_BACKUP_SUFFIX = "/backup.manifest"
 ACCOUNT_TOKENS = (*ALERT_TOKENS, PURGE_KEY_UNEXPECTED, *MEDIA_TOKENS)
 # B2's documented file-version actions, protocol tokens.
 HIDE_ACTION = "hide"
@@ -172,6 +206,15 @@ class Account:
 
 
 @dataclass(frozen=True)
+class BackupLock:
+    """The margin that every current backup version's lock must keep. It equals the lock extender's
+    margin: the extender's own threshold absorbs its run window, so the watcher checks the margin itself."""
+
+    margin_days: int
+    parallel_listing: bool = False
+
+
+@dataclass(frozen=True)
 class DeletionWatch:
     """The deletion watch. `account` holds the per-cell keys and, as its per-cell bucket, the backups.
     `media_account` holds the media watch, or is None on a platform without a media bucket. The
@@ -186,12 +229,29 @@ class DeletionWatch:
     backup_bucket_id: str
     retention_days: int
     media_grace_days: int | None
+    backup_lock: BackupLock | None = None
+
+
+@dataclass(frozen=True)
+class ControlBackupWatch:
+    """The control-database backup bucket's freshness. Its key belongs to another account than any pinned
+    account's, and lists one bucket only, so it is no `Account`. `prefix` is the backup sets' prefix; the
+    age is the nightly interval plus the slack that the operator accepts. `lifecycle_rules` are the bucket's
+    rules as the provider returns them, which the key-retention render's windows rest on."""
+
+    bucket_id: str
+    prefix: str
+    key_id_env: str
+    key_env: str
+    max_age_hours: int
+    lifecycle_rules: list[dict[str, Any]]
 
 
 @dataclass(frozen=True)
 class PinnedSet:
     accounts: list[Account]
     deletions: DeletionWatch | None
+    control_backup: ControlBackupWatch | None = None
 
 
 @dataclass(frozen=True)
@@ -254,9 +314,11 @@ def parse_pinned_set(raw: str) -> PinnedSet:
     except ValueError as exc:
         raise ConfigError("the pinned set is not JSON") from exc
     top = {"schema_version", "accounts"}
-    # The deletion watch is optional, so a pinned set written before it still parses.
-    if isinstance(document, dict) and "deletions" in document:
-        top.add("deletions")
+    # The deletion watch and the control-database backup watch are optional, so a pinned set written before
+    # them still parses.
+    for optional in ("deletions", "control_backup"):
+        if isinstance(document, dict) and optional in document:
+            top.add(optional)
     document = _exact_object(document, top, "pinned set")
     if type(document["schema_version"]) is not int or document["schema_version"] != SCHEMA_VERSION:
         raise ConfigError("pinned set: unsupported schema_version")
@@ -313,7 +375,27 @@ def parse_pinned_set(raw: str) -> PinnedSet:
             )
         )
     deletions = _parse_deletions(document["deletions"], accounts) if "deletions" in document else None
-    return PinnedSet(accounts, deletions)
+    control_backup = _parse_control_backup(document["control_backup"]) if "control_backup" in document else None
+    return PinnedSet(accounts, deletions, control_backup)
+
+
+def _parse_control_backup(value: Any) -> ControlBackupWatch:
+    path = "control_backup"
+    item = _exact_object(value, {"bucket_id", "prefix", "key_id_env", "key_env", "max_age_hours", "lifecycle_rules"},
+                         path)
+    for name in ("bucket_id", "prefix"):
+        if not isinstance(item[name], str) or not item[name]:
+            raise ConfigError(f"{path}.{name}: invalid")
+    for name in ("key_id_env", "key_env"):
+        if not isinstance(item[name], str) or not _ENV_NAME.fullmatch(item[name]):
+            raise ConfigError(f"{path}.{name}: invalid environment name")
+    if type(item["max_age_hours"]) is not int or item["max_age_hours"] < 1:
+        raise ConfigError(f"{path}.max_age_hours: expected a whole number of hours, one or more")
+    rules = item["lifecycle_rules"]
+    if not isinstance(rules, list) or not rules or not all(isinstance(rule, dict) for rule in rules):
+        raise ConfigError(f"{path}.lifecycle_rules: expected the bucket's rules, one or more")
+    return ControlBackupWatch(item["bucket_id"], item["prefix"], item["key_id_env"], item["key_env"],
+                              item["max_age_hours"], rules)
 
 
 def _parse_media(value: Any, buckets: Mapping[str, Any], path: str) -> MediaWatch:
@@ -352,6 +434,9 @@ def _parse_deletions(value: Any, accounts: list[Account]) -> DeletionWatch:
     path = "deletions"
     fields = {"account", "media_account", "backup_key_id_env", "backup_key_env", "purge_capabilities",
               "skew_margin_minutes"}
+    # The backup lock watch is optional, so a pinned set written before it still parses.
+    if isinstance(value, dict) and "backup_lock" in value:
+        fields.add("backup_lock")
     item = _exact_object(value, fields, path)
     by_label = {account.label: account for account in accounts}
     account = by_label.get(item["account"]) if isinstance(item["account"], str) else None
@@ -384,7 +469,27 @@ def _parse_deletions(value: Any, accounts: list[Account]) -> DeletionWatch:
         backup_bucket_id=account.per_cell.bucket_id,
         retention_days=retention,
         media_grace_days=grace,
+        backup_lock=(_parse_backup_lock(item["backup_lock"], retention, f"{path}.backup_lock")
+                     if "backup_lock" in item else None),
     )
+
+
+def _parse_backup_lock(value: Any, retention_days: int, path: str) -> BackupLock:
+    fields = {"margin_days"}
+    if isinstance(value, dict) and "parallel_listing" in value:
+        fields.add("parallel_listing")
+    item = _exact_object(value, fields, path)
+    margin = item["margin_days"]
+    if type(margin) is not int or margin < 1:
+        raise ConfigError(f"{path}.margin_days: expected a whole number of days, one or more")
+    # A margin within a day of the retention keeps every version short, since the extender's threshold
+    # (margin, plus a day, plus its run window) must stay below the retention (lock design D2).
+    if margin + 1 >= retention_days:
+        raise ConfigError(f"{path}.margin_days: must be less than the bucket's retention less one day")
+    parallel_listing = item.get("parallel_listing", False)
+    if type(parallel_listing) is not bool:
+        raise ConfigError(f"{path}.parallel_listing: expected a boolean")
+    return BackupLock(margin, parallel_listing)
 
 
 def receiver_capability(url: str) -> str:
@@ -403,8 +508,16 @@ def parse_alert_url(raw: str) -> str:
 # --- B2 native API --------------------------------------------------------------
 
 
-def _open(opener: Opener, request: urllib.request.Request) -> bytes:
-    with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
+def _listing_time_left(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ApiError("file listing reached its deadline")
+    return remaining
+
+
+def _open(opener: Opener, request: urllib.request.Request, deadline: float | None) -> bytes:
+    timeout = TIMEOUT_SECONDS if deadline is None else min(TIMEOUT_SECONDS, _listing_time_left(deadline))
+    with opener.open(request, timeout=timeout) as response:
         body: bytes = response.read()
     return body
 
@@ -414,20 +527,22 @@ def _open(opener: Opener, request: urllib.request.Request) -> bytes:
 _TRANSPORT_ERRORS = (OSError, http.client.HTTPException)
 
 
-def _send(opener: Opener, request: urllib.request.Request) -> bytes:
+def _send(opener: Opener, request: urllib.request.Request, deadline: float | None = None) -> bytes:
     """Send once, and once more after a 5xx, a timeout or a network error."""
     try:
-        return _open(opener, request)
+        return _open(opener, request, deadline)
     except _TRANSPORT_ERRORS as exc:
         client_error = isinstance(exc, urllib.error.HTTPError) and exc.code < 500
         if client_error:
             raise
-    return _open(opener, request)
+    return _open(opener, request, deadline)
 
 
-def _call_json(opener: Opener, request: urllib.request.Request) -> dict[str, Any]:
+def _call_json(
+    opener: Opener, request: urllib.request.Request, deadline: float | None = None,
+) -> dict[str, Any]:
     try:
-        payload = json.loads(_send(opener, request))
+        payload = json.loads(_send(opener, request, deadline))
     except (*_TRANSPORT_ERRORS, ValueError) as exc:
         raise ApiError("request failed") from exc
     if not isinstance(payload, dict):
@@ -459,7 +574,7 @@ def authorize(opener: Opener, key_id: str, key: str) -> Session:
 
 
 def _api_post(
-    opener: Opener, session: Session, endpoint: str, body: dict[str, Any]
+    opener: Opener, session: Session, endpoint: str, body: dict[str, Any], *, deadline: float | None = None,
 ) -> dict[str, Any]:
     request = urllib.request.Request(
         f"{session.api_url}/b2api/{API_VERSION}/{endpoint}",
@@ -467,7 +582,7 @@ def _api_post(
         headers={"Authorization": session.token, "Content-Type": "application/json"},
         method="POST",
     )
-    return _call_json(opener, request)
+    return _call_json(opener, request, deadline)
 
 
 def list_keys(opener: Opener, session: Session) -> list[dict[str, Any]]:
@@ -500,22 +615,43 @@ def list_keys(opener: Opener, session: Session) -> list[dict[str, Any]]:
     raise ApiError("key listing did not end")
 
 
-def iter_versions(
-    opener: Opener, session: Session, bucket_id: str, prefix: str | None = None
-) -> Iterator[dict[str, Any]]:
-    """Every file version in the bucket, or under the prefix, over every page.
+# The cursor fields of each file listing: b2_list_file_versions pages by name and file ID, and
+# b2_list_file_names by name alone. A request takes `startFile<field>`, and a page returns `nextFile<field>`.
+_FILE_CURSORS = {"b2_list_file_versions": ("Name", "Id"), "b2_list_file_names": ("Name",)}
 
-    A caller that stops at an ApiError has seen only part of the listing, and must treat the
-    whole listing as failed.
-    """
-    body: dict[str, Any] = {"bucketId": bucket_id, "maxFileCount": FILE_PAGE_SIZE}
+
+def _file_pages(
+    opener: Opener, session: Session, endpoint: str, bucket_id: str, prefix: str | None = None, *,
+    delimiter: str | None = None, page_size: int = FILE_PAGE_SIZE, page_limit: int | None = MAX_FILE_PAGES,
+    deadline: float | None = None,
+) -> Iterator[list[dict[str, Any]]]:
+    body: dict[str, Any] = {"bucketId": bucket_id, "maxFileCount": page_size}
     if prefix is not None:
         body["prefix"] = prefix
-    for _ in range(MAX_FILE_PAGES):
-        page = _api_post(opener, session, "b2_list_file_versions", body)
+    if delimiter is not None:
+        body["delimiter"] = delimiter
+    for _ in count() if page_limit is None else range(page_limit):
+        page = _api_post(opener, session, endpoint, body, deadline=deadline)
         entries = page.get("files")
         if not isinstance(entries, list):
             raise ApiError("unexpected file page")
+        yield entries
+        try:
+            cursor = {f"startFile{field}": page[f"nextFile{field}"] for field in _FILE_CURSORS[endpoint]}
+        except KeyError:
+            raise ApiError("missing file cursor") from None
+        if all(value is None for value in cursor.values()):
+            return
+        if not all(isinstance(value, str) and value for value in cursor.values()):
+            raise ApiError("unexpected file cursor")
+        if endpoint == "b2_list_file_names" and cursor["startFileName"] <= body.get("startFileName", ""):
+            raise ApiError("file name cursor did not advance")
+        body = {**body, **cursor}
+    raise ApiError("file listing did not end")
+
+
+def _file_entries(pages: Iterator[list[dict[str, Any]]]) -> Iterator[dict[str, Any]]:
+    for entries in pages:
         for entry in entries:
             if not (
                 isinstance(entry, dict)
@@ -525,13 +661,55 @@ def iter_versions(
             ):
                 raise ApiError("unexpected file entry")
             yield entry
-        next_name, next_id = page.get("nextFileName"), page.get("nextFileId")
-        if next_name is None and next_id is None:
-            return
-        if not (isinstance(next_name, str) and next_name and isinstance(next_id, str) and next_id):
-            raise ApiError("unexpected file cursor")
-        body = {**body, "startFileName": next_name, "startFileId": next_id}
-    raise ApiError("file listing did not end")
+
+
+def iter_versions(
+    opener: Opener, session: Session, bucket_id: str, prefix: str | None = None
+) -> Iterator[dict[str, Any]]:
+    """Every file version in the bucket, or under the prefix, over every page.
+
+    A caller that stops at an ApiError has seen only part of the listing, and must treat the
+    whole listing as failed.
+    """
+    return _file_entries(_file_pages(opener, session, "b2_list_file_versions", bucket_id, prefix))
+
+
+def iter_current_files(
+    opener: Opener, session: Session, bucket_id: str, prefix: str | None = None
+) -> Iterator[dict[str, Any]]:
+    """The current version of every name in the bucket, or under the prefix, over every page.
+
+    B2 returns the newest version of each name, and leaves out a name whose newest version is a hide
+    marker and an unfinished large file. The same rule for a failed listing applies as for `iter_versions`.
+    """
+    return _file_entries(_file_pages(opener, session, "b2_list_file_names", bucket_id, prefix))
+
+
+def iter_partitioned_current_files(opener: Opener, session: Session, bucket_id: str) -> Iterator[dict[str, Any]]:
+    from keycustodian.storage.b2_prefix_listing import (
+        MAX_PREFIX_PAGES,
+        InvalidPartition,
+        parallel_current_pages,
+    )
+
+    deadline = time.monotonic() + LOCK_LISTING_SECONDS
+
+    def list_names(prefix: str, delimiter: str | None) -> Iterator[list[dict[str, Any]]]:
+        # The shared deadline bounds these listings, including unusually large prefixes.
+        return _file_pages(opener, session, "b2_list_file_names", bucket_id, prefix or None,
+                           delimiter=delimiter, page_size=LOCK_PREFIX_PAGE_SIZE, page_limit=None, deadline=deadline)
+
+    with ThreadPoolExecutor(max_workers=MAX_PREFIX_PAGES) as pool:
+        pages = parallel_current_pages(list_names, pool, MAX_PREFIX_PAGES)
+        try:
+            yield from _file_entries(pages)
+        except InvalidPartition as error:
+            raise ApiError("invalid file partition") from error
+        finally:
+            pages.close()
+    # A transport timeout is per socket operation. A late terminal page may still carry an
+    # alert, but even a valid terminal cursor cannot prove complete coverage by the deadline.
+    _listing_time_left(deadline)
 
 
 def _cell_of(name: str) -> str | None:
@@ -539,8 +717,15 @@ def _cell_of(name: str) -> str | None:
     return match.group(1) if match else None
 
 
-def list_buckets(opener: Opener, session: Session) -> list[dict[str, Any]]:
-    page = _api_post(opener, session, "b2_list_buckets", {"accountId": session.account_id})
+def list_buckets(opener: Opener, session: Session, *, bucket_id: str | None = None,
+                 bucket_name: str | None = None) -> list[dict[str, Any]]:
+    """The account's buckets, or only the named one. A key restricted to one bucket must name it."""
+    body: dict[str, Any] = {"accountId": session.account_id}
+    if bucket_id is not None:
+        body["bucketId"] = bucket_id
+    if bucket_name is not None:
+        body["bucketName"] = bucket_name
+    page = _api_post(opener, session, "b2_list_buckets", body)
     entries = page.get("buckets")
     if not isinstance(entries, list) or not all(
         isinstance(entry, dict) and isinstance(entry.get("bucketId"), str) for entry in entries
@@ -819,6 +1004,83 @@ def list_backup_prefixes(
         return None
 
 
+# --- lock-cloud-backups-against-deletion D2: the backup lock watch ------------------
+
+def _lock_flags(
+    entry: Mapping[str, Any], short_before_ms: int, long_after_ms: int
+) -> tuple[bool, bool, bool] | None:
+    """Whether one current version's lock is missing, short, or long. None when the watcher
+    cannot judge it: B2 withholds or garbles the retention, or the entry is not an upload."""
+    retention = entry.get("fileRetention")
+    value = _dig(retention, "value")
+    if (
+        entry["action"] != UPLOAD_ACTION
+        or _dig(retention, "isClientAuthorizedToRead") is not True
+        or not (isinstance(value, dict) and "mode" in value)
+    ):
+        return None
+    # Backblaze's SDK simulator omits the deadline for an explicit null mode.
+    mode, until = value["mode"], value.get("retainUntilTimestamp")
+    if mode is None and until is None:
+        return True, False, False
+    if mode not in ("compliance", "governance") or type(until) is not int or until < 0:
+        return None
+    # A governance lock yields to any key with bypassGovernance: it is no lock, so it is missing at any
+    # end, and never long, because a lock that can be lifted is not the irreversible one.
+    if mode == "governance":
+        return True, False, False
+    return False, until < short_before_ms, until > long_after_ms
+
+
+def check_backup_lock(
+    watch: DeletionWatch,
+    lock: BackupLock,
+    environ: Mapping[str, str],
+    opener: Opener,
+    now: datetime,
+) -> dict[str, bool]:
+    """The state of each lock token whose check ran.
+
+    The check covers every name in the bucket, the scope that the extender extends. A lock is missing when
+    the version has none or a governance-mode one, short when a compliance-mode lock ends before now plus the
+    margin, and long when it ends after now plus the retention period and a day: the extender refuses to set
+    one that far ahead, and a compliance lock cannot be shortened. A listing that failed or reached its page
+    cap, a refused key, or an unreadable current lock makes the check unknown. Report any observed
+    missing, short or long lock and withhold clear states until the watcher checks the entire listing.
+    """
+    key_id = environ.get(watch.backup_key_id_env, "")
+    key = environ.get(watch.backup_key_env, "")
+    now_ms = int(now.timestamp() * 1000)
+    short_before = now_ms + lock.margin_days * DAY_SECONDS * 1000
+    long_after = now_ms + (watch.retention_days + 1) * DAY_SECONDS * 1000
+    unknown = missing = short = long = False
+    try:
+        if not key_id or not key:
+            raise ApiError("credential missing")
+        session = authorize(opener, key_id, key)
+        list_current = iter_partitioned_current_files if lock.parallel_listing else iter_current_files
+        for entry in list_current(opener, session, watch.backup_bucket_id):
+            # An unfinished large file is an upload in progress with no lock to judge yet. B2's names
+            # listing should leave it out; if it lists one, skip it so a running backup cannot flap UNKNOWN.
+            if entry["action"] == START_ACTION:
+                continue
+            flags = _lock_flags(entry, short_before, long_after)
+            if flags is None:
+                unknown = True
+                continue
+            missing = missing or flags[0]
+            short = short or flags[1]
+            long = long or flags[2]
+    except ApiError:
+        unknown = True
+    return {
+        token: active
+        for token, active in ((BACKUP_LOCK_UNKNOWN, unknown), (BACKUP_LOCK_MISSING, missing),
+                              (BACKUP_LOCK_SHORT, short), (BACKUP_LOCK_LONG, long))
+        if active or not unknown
+    }
+
+
 def cell_states(
     deletion: Deletion,
     entries: list[dict[str, Any]],
@@ -867,6 +1129,43 @@ def cell_states(
         CELL_DELETION_HIDDEN: not pending and versions,
         CELL_DELETION_ANOMALY: anomaly,
     }
+
+
+# --- make-cloud-cells-operator-resistant D2: the control-database backup watch ------
+
+
+def check_control_backup(
+    watch: ControlBackupWatch, environ: Mapping[str, str], opener: Opener, now: datetime
+) -> dict[str, bool]:
+    """The control-database backup tokens whose check ran.
+
+    The newest finished backup's manifest under the backup-set prefix sets the age, so the files of a backup
+    that stopped halfway never read as fresh. The listing holds the sets that the backup tool keeps, so a full
+    read stays bounded. A prefix with no finished backup is stale: a pinned watch means the backup ran once.
+    The bucket's lifecycle rules must equal the pinned rules; a missing bucket counts as drift. A failed listing
+    sends neither state, because "inactive" would clear a live alert while the watcher is blind.
+    """
+    key_id = environ.get(watch.key_id_env, "")
+    key = environ.get(watch.key_env, "")
+    try:
+        if not key_id or not key:
+            raise ApiError("credential missing")
+        session = authorize(opener, key_id, key)
+        found = [bucket for bucket in list_buckets(opener, session, bucket_id=watch.bucket_id)
+                 if bucket["bucketId"] == watch.bucket_id]
+        rules = found[0].get("lifecycleRules") if len(found) == 1 else None
+        # Each rule applies by its own prefix, so order carries no meaning (as in `_normalise`).
+        drift = not isinstance(rules, list) or sorted(rules, key=_dump) != sorted(watch.lifecycle_rules, key=_dump)
+        newest_ms = max(
+            (entry["uploadTimestamp"] for entry in iter_current_files(opener, session, watch.bucket_id, watch.prefix)
+             if str(entry.get("fileName", "")).endswith(FINISHED_BACKUP_SUFFIX)),
+            default=None,
+        )
+    except ApiError:
+        return {CONTROL_BACKUP_LISTING_FAILURE: True}
+    oldest_ok_ms = int(now.timestamp() * 1000) - watch.max_age_hours * 3_600_000
+    return {CONTROL_BACKUP_LISTING_FAILURE: False, CONTROL_BACKUP_RULES_DRIFT: drift,
+            CONTROL_BACKUP_STALE: newest_ms is None or newest_ms < oldest_ok_ms}
 
 
 # --- Receiver delivery ----------------------------------------------------------
@@ -1027,7 +1326,26 @@ def run(
             active_total += state[CELL_DELETION_ANOMALY]
             deliveries += [(f"{token}:{cell}", state[token], hour if state[token] else day) for token in CELL_TOKENS]
 
+    if pinned.control_backup is not None:
+        backup_states = check_control_backup(pinned.control_backup, environ, opener, utc)
+        active_total += sum(backup_states.values())
+        deliveries += [(token, active, hour if active else day) for token, active in backup_states.items()]
+        print(f"control backup: {', '.join(token for token, active in backup_states.items() if active) or 'clear'}",
+              file=out)
+
     delivered = sum(deliver(opener, url, *delivery) for delivery in deliveries)
+    if watch is not None and watch.backup_lock is not None:
+        # The lock listing is the one that can outlast the job's timeout, so it runs after every other
+        # transition is delivered: a timeout then loses only the lock tokens and the heartbeat.
+        lock_states = check_backup_lock(watch, watch.backup_lock, environ, opener, utc)
+        active_total += sum(lock_states.values())
+        late = [(token, active, hour if active else day) for token, active in lock_states.items()]
+        delivered += sum(deliver(opener, url, *delivery) for delivery in late)
+        deliveries += late
+        # The active tokens only, no count: with the extender down, the short count nears the fleet's size,
+        # and no cell, file name, file ID or time goes to a public log.
+        print(f"backup lock: {', '.join(token for token, active in lock_states.items() if active) or 'clear'}",
+              file=out)
     # The heartbeat vouches that every account was evaluated and reported. After a failed
     # delivery it would hide a transition that never arrived, so it is withheld and the
     # receiver's missing-heartbeat alert fires instead.
@@ -1040,8 +1358,13 @@ def run(
     return 1 if active_total or not heartbeat_sent else 0
 
 
+def default_opener() -> Opener:
+    """The production transport, which refuses redirects so a credential never follows one."""
+    return urllib.request.build_opener(_RefuseRedirects)
+
+
 def main() -> int:
-    opener = urllib.request.build_opener(_RefuseRedirects)
+    opener = default_opener()
     try:
         return run(os.environ, opener, datetime.now(UTC), sys.stdout, sys.stderr)
     except Exception as exc:  # noqa: BLE001 - a traceback could print a key or bucket ID into a public log

@@ -1213,7 +1213,7 @@ def test_capture_source_and_compiled_write_feedback_through_the_mcp_surface(
             "note_type": "insight",
             "content": (
                 "## Observations\n\n- [constraint] Verify access after the reopening.\n\n"
-                "## Relations\n\n- links_to [[Knowledge Base/Notes/Patterns/retry-with-full-jitter-backoff]]\n"
+                "See also [[Knowledge Base/Notes/Patterns/retry-with-full-jitter-backoff]].\n"
             ),
             "sources": [f"{page_path}#Capture" if mode == "text" else page_path],
         }, run_middleware=False))
@@ -1228,7 +1228,7 @@ def test_capture_source_and_compiled_write_feedback_through_the_mcp_surface(
         prepared = _follow(mcp, guidance["preparation_route"])
         assert original.decode() in readback["body"], readback
         assert prepared["suggested_sources"] == [page_path.removesuffix(".md")], prepared
-    # A plain link connects the page and names no relation, the advisory a write can still earn.
+    # A prose link connects the page and names no relation, the advisory a write can still earn.
     assert [item["code"] for item in written["semantic_advisory"]["findings"]] == [
         "RELATION_TYPED_EDGE_ABSENT",
     ]
@@ -1321,6 +1321,18 @@ def test_transfer_artifact_refuses_an_unknown_lane(vault: Path) -> None:
 
     with pytest.raises(ValueError, match="INVALID_MODE"):
         commands.op_transfer_artifact(vault, operation="upload", lane="wherever")
+
+
+def test_an_upload_without_a_token_names_the_held_route(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Agents that asked for a plain upload on a server without a token gave up and saved nothing."""
+    from exomem import commands
+
+    monkeypatch.delenv("EXOMEM_UPLOAD_TOKEN", raising=False)
+
+    with pytest.raises(ValueError, match="hold=true and expected_sha256"):
+        commands.op_transfer_artifact(vault, operation="upload", lane="source")
 
 
 def test_an_upload_lands_in_the_lane_its_token_was_minted_for(

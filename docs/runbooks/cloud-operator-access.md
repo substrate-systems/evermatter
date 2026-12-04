@@ -6,9 +6,10 @@
 K3s cluster of the cellctl live suite (`infra/cellctl/tests/test_k3s_integration.py`),
 which runs their marked blocks as written. The log-canary blocks carry the same
 markers but need a real cell with search, recall and review, so they run only
-on the Cloud node. On 2026-09-28 the operator certificate, the operator
+on the Cloud node. On 2026-09-28 the retired operator certificate, its
 checks, a break-glass mint, exec and audit trail, and the log canary with its
-negative control all ran on the Cloud node as written.
+negative control all ran on the Cloud node as written. The routine reader's
+issue, check and revoke blocks have run only on the disposable cluster so far.
 
 That evidence covers the legacy profile below.
 The access record, tenant log and scoped deploy profile remain disabled until their operational checks pass.
@@ -16,103 +17,151 @@ Source delivery does not establish hardware presence, off-node retention or a pr
 
 Use the least identity that does the job.
 
-- **Everyday operator (`exomem-operator`).** The default for every procedure.
+- **Everyday identity: the routine reader (`exomem-routine-reader`).** The default for every procedure.
   It reads workload status, current node/pod CPU and memory usage, events, endpoint and isolation-policy metadata,
   and the content-free logs cells and controllers emit. It cannot read any Secret, and it cannot exec, attach,
-  port-forward, proxy or add an ephemeral container. The platform chart's
-  `exomem-operator-read` ClusterRole grants this to group `exomem:operators`.
-  The certificate lasts 30 days.
+  port-forward, proxy, add an ephemeral container or write. The platform chart's
+  `exomem-operator-read` ClusterRole grants this to the ServiceAccount
+  `exomem-platform/exomem-routine-reader`. Its token works from the operator's machine over NetBird,
+  has no expiry, and is revoked by deleting its Secret.
 
 - **Chart administration (the K3s admin kubeconfig, `/etc/rancher/k3s/k3s.yaml`).** Root
   only. Use it for scripted Helm and apply procedures, and for approving the
   CSRs below. Those procedures name it explicitly; nothing uses it by default.
-- **Break-glass (`exomem-break-glass`).** Mint it for one task and let it
-  expire. It is in group `exomem:break-glass`, which the chart binds to
-  `cluster-admin`, and cell admission admits connect subresources only for this
-  group. No file for it outlives the task, and client certificates cannot be
-  revoked, so the one-hour expiry is the control.
+- **Break-glass (`exomem-break-glass:<cell ID>:<opening ID>`).** Open it for one
+  task in one cell, for the exec that the admin kubeconfig must not make: cell
+  admission admits connect subresources only for its group, `exomem:break-glass`.
+  No binding gives that group a role. Each opening binds only its own user, in the
+  namespaces it names, to the role `exomem-break-glass-cell`. That role allows exec
+  and the read of a pod that exec makes first, and nothing else. It reads no Secret,
+  because a cell's Secret holds keys that outlive the opening. Run every other
+  command of the task, every read, write and log included, as the admin kubeconfig
+  in the same node session. No file for the identity outlives the task, and
+  client certificates cannot be revoked, so the cluster ends the opening: its
+  certificate lasts an hour, and the reaper restarts the pods of a namespace once
+  its last binding has lapsed.
 
 The metrics API grant is read-only (`get`/`list` for `metrics.k8s.io` nodes and
 pods). Use its observations with declared reservations for capacity checks;
 one sample reports current usage, not a warmed-workload or lifetime peak.
 
-The marked certificate procedures run on the node as root with shell tracing off.
+The marked issue, revoke, break-glass and canary procedures run on the node as root with shell tracing off.
 They use `k3s kubectl`, because `kubectl` is not on that node's PATH.
-After the workstation migration, routine checks use the workstation's `kubectl` without a node login.
+Routine checks use the operator machine's `kubectl` with the reader, without a node login.
 The admin kubeconfig stays on the node; nothing below prints a private key.
 
-## Issue the everyday operator certificate
+## Issue the routine reader
 
-Run this at first install, and again before the current certificate expires.
-It writes a fresh key and certificate, then replaces the kubeconfig in one
-rename.
+Run this at first install, and to re-issue the reader. Issuing deletes the
+reader's old token Secret first, so it also revokes the token that the
+operator's machines hold until they install the new one.
 
-<!-- rehearsed: issue-operator -->
+It runs on the node as root, in an admin session. Feed it the chart's
+`infra/helm/platform/templates/routine-reader.yaml` from the release checkout
+on standard input. The block applies the ServiceAccount and its binding with
+the Helm release's ownership metadata, so the next platform upgrade adopts
+them. It prints the credential once, as one line of JSON (`{"token": ...}`),
+and its progress goes to standard error. Send that line straight into the
+secret store; do not let it reach a terminal or a file. Do not paste the block
+into a root shell. Save it as `issue-reader.sh` on the operator's machine, then
+run it over the admin login, with the template on standard input and the output
+piped to the store:
+
+```bash
+line=$(ssh exomem-admin@<server> "sudo bash -c $(printf %q "$(cat issue-reader.sh)")" < infra/helm/platform/templates/routine-reader.yaml) && test -n "$line" && printf '%s' "$line" | <write one line to the secret store>; unset line
+```
+
+The `test -n` stops a failed issue from storing an empty line over the old
+credential. The block applies its input as cluster-admin, so it refuses input
+whose objects are not, by kind and name, the reader's ServiceAccount and its
+ClusterRoleBinding. It does not check their contents: feed it only the
+template from the release checkout.
+
+<!-- rehearsed: issue-reader -->
 ```bash
 (
 set -euo pipefail
 umask 077
 ADMIN_KUBECONFIG="${ADMIN_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
-OPERATOR_KUBECONFIG="${OPERATOR_KUBECONFIG:-/root/.kube/exomem-operator.kubeconfig}"
 admin() { k3s kubectl --kubeconfig "$ADMIN_KUBECONFIG" "$@"; }
-work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
-mkdir -p "$(dirname "$OPERATOR_KUBECONFIG")"
-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$work/key.pem"
-openssl req -new -key "$work/key.pem" -subj "/O=exomem:operators/CN=exomem-operator" -out "$work/csr.pem"
-csr="exomem-operator-$(date -u +%Y%m%dt%H%M%S)"
-admin apply -f - <<EOF
-apiVersion: certificates.k8s.io/v1
-kind: CertificateSigningRequest
+namespace=exomem-platform
+reader=exomem-routine-reader
+secret="$reader-token"
+manifest=$(cat)
+objects=$(admin apply --dry-run=client -o name -f - <<<"$manifest" | sort | tr '\n' ' ')
+test "$objects" = "clusterrolebinding.rbac.authorization.k8s.io/$reader serviceaccount/$reader "
+admin apply -f - <<<"$manifest" >&2
+for kind in serviceaccount/"$reader" clusterrolebinding/"$reader"; do
+  admin annotate --namespace "$namespace" --overwrite "$kind" \
+    meta.helm.sh/release-name=exomem-platform meta.helm.sh/release-namespace="$namespace" >&2
+  admin label --namespace "$namespace" --overwrite "$kind" app.kubernetes.io/managed-by=Helm >&2
+done
+admin delete secret --namespace "$namespace" "$secret" --ignore-not-found >&2
+admin apply -f - >&2 <<EOT
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/service-account-token
 metadata:
-  name: ${csr}
-spec:
-  request: $(base64 -w0 < "$work/csr.pem")
-  signerName: kubernetes.io/kube-apiserver-client
-  expirationSeconds: 2592000
-  usages: [digital signature, client auth]
-EOF
-admin certificate approve "$csr"
-certificate=""
+  name: ${secret}
+  namespace: ${namespace}
+  annotations:
+    kubernetes.io/service-account.name: ${reader}
+EOT
+token=""
 for _ in $(seq 30); do
-  certificate=$(admin get csr "$csr" -o jsonpath='{.status.certificate}')
-  [ -n "$certificate" ] && break
+  token=$(admin get secret --namespace "$namespace" "$secret" -o jsonpath='{.data.token}')
+  [ -n "$token" ] && break
   sleep 1
 done
-test -n "$certificate"
-printf '%s' "$certificate" | base64 -d > "$work/cert.pem"
-admin config view --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > "$work/ca.pem"
-server=$(admin config view --raw -o jsonpath='{.clusters[0].cluster.server}')
-next="$OPERATOR_KUBECONFIG.next"
-rm -f -- "$next"
-k3s kubectl --kubeconfig "$next" config set-cluster exomem --server="$server" \
-  --certificate-authority="$work/ca.pem" --embed-certs=true >/dev/null
-k3s kubectl --kubeconfig "$next" config set-credentials exomem-operator \
-  --client-certificate="$work/cert.pem" --client-key="$work/key.pem" --embed-certs=true >/dev/null
-k3s kubectl --kubeconfig "$next" config set-context exomem-operator --cluster=exomem --user=exomem-operator >/dev/null
-k3s kubectl --kubeconfig "$next" config use-context exomem-operator >/dev/null
-chmod 600 "$next"
-mv -f -- "$next" "$OPERATOR_KUBECONFIG"
-openssl x509 -in "$work/cert.pem" -noout -subject -enddate
+test -n "$token"
+printf '{"token":"%s"}\n' "$(printf '%s' "$token" | base64 -d)"
+echo "issued $secret for $reader" >&2
 )
 ```
 
-Check the new identity before relying on it. Each `can-i` must answer `no`:
+## Install the reader on the operator's machine
 
-<!-- rehearsed: check-operator -->
+The secret store holds only the credential. The operator's workstation tooling
+builds the kubeconfig around it from settings that are not secret, though the
+NetBird address stays private:
+
+- `server`: `https://<the server node's NetBird address>:6443`;
+- `certificate-authority-data`: the cluster CA, from the admin kubeconfig's
+  cluster entry;
+- `tls-server-name: kubernetes`, a name in the K3s serving certificate by
+  default, because the NetBird address is not;
+- `proxy-url: socks5://127.0.0.1:21080`, the workstation's NetBird listener.
+  TLS runs end to end through it, so the listener never sees the token.
+
+The NetBird account policy admits TCP 6443 only from the administrator group to
+the server, and UFW on the server admits 6443 only on `wt0` (the K3s role's
+`Evermatter K3s API over NetBird` rule). Do not expose the API publicly or turn
+off certificate checks to make the steps below pass.
+
+1. Let the workstation tooling install the kubeconfig with mode `600`, owned by the workstation user; other users cannot read it.
+2. Set `READER_KUBECONFIG` to the installed file's path, then select it; routine commands then use the reader, not `~/.kube/config`.
+
+```bash
+export READER_KUBECONFIG=<path of the installed reader kubeconfig>
+export KUBECONFIG="${READER_KUBECONFIG:?}"
+```
+
+3. Check the reader from the operator's machine. Each check prints nothing and exits 0.
+
+<!-- rehearsed: check-reader -->
 ```bash
 (
 set -euo pipefail
-OPERATOR_KUBECONFIG="${OPERATOR_KUBECONFIG:-/root/.kube/exomem-operator.kubeconfig}"
-op() { k3s kubectl --kubeconfig "$OPERATOR_KUBECONFIG" "$@"; }
-test "$(stat -c '%a %U' "$OPERATOR_KUBECONFIG")" = "600 $(id -un)"
-op auth whoami
-op get nodes >/dev/null
+reader() { kubectl --kubeconfig "$READER_KUBECONFIG" "$@"; }
+test "$(stat -c '%a %U' "$READER_KUBECONFIG")" = "600 $(id -un)"
+test "$(reader auth whoami -o jsonpath='{.status.userInfo.username}')" = system:serviceaccount:exomem-platform:exomem-routine-reader
+reader get nodes >/dev/null
+reader get pods --all-namespaces >/dev/null
 # A subresource needs --subresource: `can-i create pods/exec` asks about a pod
 # named "exec".
 while read -r -a check; do
-  if op auth can-i "${check[@]}" --all-namespaces >/dev/null; then
-    echo "operator identity can ${check[*]}" >&2
+  if reader auth can-i "${check[@]}" --all-namespaces >/dev/null; then
+    echo "routine reader can ${check[*]}" >&2
     exit 1
   fi
 done <<'CHECKS'
@@ -132,79 +181,43 @@ create certificatesigningrequests
 update certificatesigningrequests --subresource=approval
 impersonate users
 impersonate groups
+delete pods
+create pods
 CHECKS
 )
 ```
 
-## Make the operator identity the default
+Keep the admin kubeconfig on the node, owned by root with mode `600`.
+Full Helm changes and CSR approval remain admin actions; the reader cannot do either.
 
-The prepared profile keeps the routine kubeconfig on the operator's workstation.
-It keeps the admin kubeconfig on the node.
-Select this migration in the operational window; source and sandbox work does not perform it.
-First qualify a private workstation route to the API with certificate validation and no node login.
-The node-issued kubeconfig can name a loopback endpoint; copying it alone does not create that route.
-The current node firewall admits the API from cluster peers, not arbitrary workstations.
-Record the selected endpoint and its TLS name in private operational evidence before the migration.
-Do not expose the API publicly or disable certificate validation to make these checks pass.
+Once the reader works, delete the retired certificate's kubeconfig and key on the node, as root:
+`rm -f /root/.kube/exomem-operator.kubeconfig`. Nothing binds its group any more.
 
-1. Transfer only the routine kubeconfig through the approved private channel; the workstation holds the routine credential.
-2. Set its owner to the workstation user and its mode to `600`; other users cannot read it.
-3. Select that file in the workstation shell; routine commands use the routine identity.
+## Revoke or re-issue the reader
 
-Use the configured workstation location:
+The token has no expiry. Re-issue it when:
 
+- a machine that holds it is retired;
+- access to the secret store changes;
+- anyone suspects a leak;
+- etcd is restored from a snapshot: the snapshot holds the token Secret as it
+  was then, so a restore brings back a token that was revoked after it.
+
+To re-issue, run "Issue the routine reader" again and replace the stored
+credential. To revoke without a new token, run this on the node as root:
+
+<!-- rehearsed: revoke-reader -->
 ```bash
-export OPERATOR_KUBECONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/exomem/operator.kubeconfig"
+(
+set -euo pipefail
+ADMIN_KUBECONFIG="${ADMIN_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
+k3s kubectl --kubeconfig "$ADMIN_KUBECONFIG" delete secret --namespace exomem-platform exomem-routine-reader-token --ignore-not-found
+)
 ```
 
-```bash
-export KUBECONFIG="$OPERATOR_KUBECONFIG"
-```
-
-```bash
-kubectl auth whoami
-```
-
-```bash
-kubectl get nodes
-```
-
-```bash
-kubectl get namespaces --selector=exomem.io/cloud-cell
-```
-
-```bash
-kubectl get pods --all-namespaces
-```
-
-4. Check the routine permissions from the workstation; Secret and connect access remain denied.
-
-```bash
-test "$(kubectl auth can-i get secrets --all-namespaces)" = no
-```
-
-```bash
-test "$(kubectl auth can-i create pods --subresource=exec --all-namespaces)" = no
-```
-
-```bash
-test "$(kubectl auth can-i create certificatesigningrequests)" = no
-```
-
-5. Remove the routine kubeconfig from the node after those checks; no routine credential remains there.
-
-Keep the admin kubeconfig owned by root with mode `600`.
-Full Helm changes and CSR approval remain admin actions.
-The new scoped deploy credential does not authorize either action.
-
-## Re-issue before expiry
-
-Read the current expiry, and rerun the issue block with at least a week to
-spare. An expired certificate fails closed to no access, not to admin.
-
-```bash
-kubectl --kubeconfig "$OPERATOR_KUBECONFIG" config view --raw -o jsonpath='{.users[0].user.client-certificate-data}' | base64 -d | openssl x509 -noout -enddate
-```
+The API server caches a successful token check for about ten seconds, so new
+requests fail within that time. A watch that opened earlier keeps streaming
+until it closes.
 
 ## Prepare the access record and scoped deploy profile
 
@@ -310,82 +323,83 @@ Keep full chart upgrades outside the scoped deploy identity.
 
 ## Break-glass: mint a one-hour identity
 
-Use break-glass only when the everyday identity cannot do the task, for
-example a shell in a cell or reading a Secret. First record the reason and the
-cell in the operator channel. The certificate and kubeconfig live in a private
-directory in memory (`/dev/shm`) and are removed when the task ends. Nothing
-standing is written.
+Use break-glass only for a shell or another exec in a cell or scratch pod. First
+record the reason and the cell in the operator channel. One opening reaches one
+cell. Name only the namespaces the task needs: the cell's own namespace, or a
+scratch namespace of that cell when the task reads only a scratch copy. An opening
+that names only a scratch namespace leaves the live cell running. The certificate
+and kubeconfig live in a private directory in memory (`/dev/shm`) and are removed
+when the task ends. Nothing standing is written.
+
+Run the mint on the node as root, from the release checkout. Set `CELL_ID` first.
+The script reads the group, the role, the TTL label, the name prefix and the TTL
+bound from the platform chart's ConfigMap `exomem-break-glass` in
+`exomem-platform`. It asks for a one-hour certificate and checks that the signer
+gave no more. It then binds the one-cell role to the new user in each namespace
+you name. Each binding lapses once the bound (`breakGlass.maxTtlMinutes`, 55
+minutes by default) has passed since the certificate began. The script prints
+that time as `lapses=`. A mint that fails keeps nothing. The block below names
+the cell's own namespace. For a task that needs only a scratch namespace,
+create that namespace first and name it in the script's `mint` call instead, as
+the export runbook does.
 
 <!-- rehearsed: mint-break-glass -->
 ```bash
-BREAK_GLASS_CSR="exomem-break-glass-$(date -u +%Y%m%dt%H%M%S)"
-# The work runs in a subshell, so set -e and the cleanup trap stay out of your
-# shell and a failure leaves no key behind. Only the directory comes back.
-BREAK_GLASS_DIR=$(
-  set -euo pipefail
-  umask 077
-  exec 3>&1 1>&2
-  ADMIN_KUBECONFIG="${ADMIN_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
-  admin() { k3s kubectl --kubeconfig "$ADMIN_KUBECONFIG" "$@"; }
-  dir=$(mktemp -d "${BREAK_GLASS_TMP:-/dev/shm}/exomem-break-glass.XXXXXX")
-  trap 'rm -rf -- "$dir"' EXIT
-  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$dir/key.pem"
-  openssl req -new -key "$dir/key.pem" -subj "/O=exomem:break-glass/CN=exomem-break-glass" -out "$dir/csr.pem"
-  admin apply -f - <<EOF
-apiVersion: certificates.k8s.io/v1
-kind: CertificateSigningRequest
-metadata:
-  name: ${BREAK_GLASS_CSR}
-spec:
-  request: $(base64 -w0 < "$dir/csr.pem")
-  signerName: kubernetes.io/kube-apiserver-client
-  expirationSeconds: 3600
-  usages: [digital signature, client auth]
-EOF
-  admin certificate approve "$BREAK_GLASS_CSR"
-  certificate=""
-  for _ in $(seq 30); do
-    certificate=$(admin get csr "$BREAK_GLASS_CSR" -o jsonpath='{.status.certificate}')
-    [ -n "$certificate" ] && break
-    sleep 1
-  done
-  test -n "$certificate"
-  printf '%s' "$certificate" | base64 -d > "$dir/cert.pem"
-  # The signer must have honoured expirationSeconds: at most an hour from now
-  # (a minute's slack for clock granularity), never the signer's default year.
-  not_after=$(openssl x509 -in "$dir/cert.pem" -noout -enddate | cut -d= -f2)
-  echo "notAfter=$not_after"
-  test "$(date -u -d "$not_after" +%s)" -le "$(( $(date -u +%s) + 3600 + 60 ))"
-  admin config view --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > "$dir/ca.pem"
-  server=$(admin config view --raw -o jsonpath='{.clusters[0].cluster.server}')
-  k3s kubectl --kubeconfig "$dir/kubeconfig" config set-cluster exomem --server="$server" \
-    --certificate-authority="$dir/ca.pem" --embed-certs=true >/dev/null
-  k3s kubectl --kubeconfig "$dir/kubeconfig" config set-credentials exomem-break-glass \
-    --client-certificate="$dir/cert.pem" --client-key="$dir/key.pem" --embed-certs=true >/dev/null
-  k3s kubectl --kubeconfig "$dir/kubeconfig" config set-context break-glass --cluster=exomem \
-    --user=exomem-break-glass >/dev/null
-  k3s kubectl --kubeconfig "$dir/kubeconfig" config use-context break-glass >/dev/null
-  rm -f -- "$dir/key.pem" "$dir/csr.pem" "$dir/cert.pem" "$dir/ca.pem"
-  trap - EXIT
-  printf '%s\n' "$dir" >&3
-)
+: "${CELL_ID:?set CELL_ID to the cell ID}"
+BREAK_GLASS_DIR=$(bash infra/scripts/cloud_break_glass.sh mint "$CELL_ID" "exo-cell-$CELL_ID") || BREAK_GLASS_DIR=""
 BREAK_GLASS_KUBECONFIG="$BREAK_GLASS_DIR/kubeconfig"
 if [ -n "$BREAK_GLASS_DIR" ] && [ -s "$BREAK_GLASS_KUBECONFIG" ]; then
-  echo "csr=$BREAK_GLASS_CSR kubeconfig=$BREAK_GLASS_KUBECONFIG"
+  BREAK_GLASS_CSR=$(sed -n 's/^csr=//p' "$BREAK_GLASS_DIR/opening")
+  BREAK_GLASS_USER=$(sed -n 's/^user=//p' "$BREAK_GLASS_DIR/opening")
+  echo "opening=$BREAK_GLASS_USER csr=$BREAK_GLASS_CSR kubeconfig=$BREAK_GLASS_KUBECONFIG"
 else
   echo 'break-glass mint failed; nothing was kept' >&2
 fi
 ```
 
-Use it for the task alone, in the same shell, naming the kubeconfig on every
+Use it for the exec alone, in the same shell, naming the kubeconfig on the
 command, for example:
 
 ```bash
-k3s kubectl --kubeconfig "$BREAK_GLASS_KUBECONFIG" -n "exo-cell-<cell id>" exec -it cell-0 -- sh
+k3s kubectl --kubeconfig "$BREAK_GLASS_KUBECONFIG" -n "exo-cell-$CELL_ID" exec -it cell-0 -- sh
+```
+
+Run everything else as the admin kubeconfig. When the task creates a scratch
+namespace, set `SCRATCH` to its name and bind the opening to it once it exists:
+
+<!-- rehearsed: bind-break-glass -->
+```bash
+bash infra/scripts/cloud_break_glass.sh bind "$BREAK_GLASS_DIR" "$SCRATCH"
+```
+
+A task that runs longer than the opening needs the next opening before the
+current one lapses. Open a second shell on the node a few minutes before the
+`lapses=` time, and run the mint block there with the same namespaces. The
+namespace then keeps a live binding, so the reaper restarts none of its pods
+during the task. Use the new kubeconfig from then on.
+
+The cluster ends each opening. The reaper checks every 30 seconds. Once the last
+binding of a namespace has passed its TTL, it deletes every pod in that namespace.
+Their controllers recreate them, which ends every shell the opening started. It
+then deletes the binding. The tenant of a namespace that an opening named
+therefore sees one restart of the cell after the opening. To end an opening
+sooner, set the TTL label of each of its bindings to the present. The reaper does the
+rest on its next pass:
+
+<!-- rehearsed: end-break-glass-early -->
+```bash
+: "${BREAK_GLASS_USER:?set BREAK_GLASS_USER to the opening= value that the mint block printed}"
+admin() { k3s kubectl --kubeconfig "${ADMIN_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}" "$@"; }
+binding="break-glass-${BREAK_GLASS_USER##*:}"
+label=$(admin -n exomem-platform get configmap exomem-break-glass -o jsonpath='{.data.ttlLabel}')
+for namespace in $(admin get rolebinding --all-namespaces --field-selector "metadata.name=$binding" \
+    -o jsonpath='{.items[*].metadata.namespace}'); do
+  admin -n "$namespace" label rolebinding "$binding" "$label=0s" --overwrite
+done
 ```
 
 End the task by removing the directory. The certificate stays valid until it
-expires, so do not copy it anywhere:
+expires, and the binding until its TTL, so do not copy the certificate anywhere:
 
 <!-- rehearsed: end-break-glass -->
 ```bash
@@ -409,24 +423,28 @@ lines below:
 set -euo pipefail
 AUDIT_LOG="${AUDIT_LOG:-/var/lib/rancher/k3s/server/logs/audit.log}"
 : "${BREAK_GLASS_CSR:?the break-glass CSR name the mint step printed}"
+: "${BREAK_GLASS_USER:?the break-glass user the mint step printed}"
 # The CSR's creation and its approval.
 grep -F '"resource":"certificatesigningrequests"' "$AUDIT_LOG" | grep -F "\"name\":\"$BREAK_GLASS_CSR\"" \
   | grep -F '"verb":"create"'
 grep -F '"resource":"certificatesigningrequests"' "$AUDIT_LOG" | grep -F "\"name\":\"$BREAK_GLASS_CSR\"" \
   | grep -F '"subresource":"approval"'
-# Every request made as break-glass, exec sessions included: by the minted
+# The opening's binding in each namespace it names.
+grep -F '"resource":"rolebindings"' "$AUDIT_LOG" | grep -F "\"name\":\"break-glass-${BREAK_GLASS_USER##*:}\"" \
+  | grep -F '"verb":"create"'
+# Every request made as break-glass, exec sessions included: by any opening's
 # identity, by anyone carrying the group, or by an admin impersonating either
 # (impersonatedUser).
-grep -F -e '"username":"exomem-break-glass"' -e '"exomem:break-glass"' "$AUDIT_LOG"
+grep -F -e '"username":"exomem-break-glass:' -e '"exomem:break-glass"' "$AUDIT_LOG"
 )
 ```
 
-Everyday-identity requests appear the same way under
-`"username":"exomem-operator"`.
+Routine-reader requests appear the same way under
+`"username":"system:serviceaccount:exomem-platform:exomem-routine-reader"`.
 
 ## Proving logs are content-free
 
-The everyday identity reads `pods/log` in every namespace, because RBAC cannot
+The routine reader reads `pods/log` in every namespace, because RBAC cannot
 exclude cell namespaces created at runtime. So the promise that the operator
 cannot see content by accident rests on what cells, cellctl and the gateway
 write to their logs. This procedure checks it with a unique canary string.
@@ -435,7 +453,7 @@ Run it after any change to the cell image, cellctl or the gateway.
 The search covers:
 
 - every pod in the cell namespaces and export scratch namespaces, and the
-  cellctl and gateway pods, through `kubectl logs` as the operator identity;
+  cellctl and gateway pods, through `kubectl logs` as the routine reader;
 - the kubelet's own log files for those namespaces under `/var/log/pods/`, as
   root on the node, rotated and gzipped files included, because
   `kubectl logs` returns only a container's current file;
@@ -488,8 +506,9 @@ print only counts:
 
 <!-- rehearsed: canary-scan-define -->
 ```bash
-OPERATOR_KUBECONFIG="${OPERATOR_KUBECONFIG:-/root/.kube/exomem-operator.kubeconfig}"
-op() { k3s kubectl --kubeconfig "$OPERATOR_KUBECONFIG" "$@"; }
+ADMIN_KUBECONFIG="${ADMIN_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
+# The scan reads as the routine reader, whose token never sits on the node.
+op() { k3s kubectl --kubeconfig "$ADMIN_KUBECONFIG" --as=system:serviceaccount:exomem-platform:exomem-routine-reader "$@"; }
 CANARY_PODS=0 CANARY_STREAMS=0 CANARY_UNREADABLE=0 CANARY_HITS=0 CANARY_FILES=0 CANARY_FILE_HITS=0
 # The canary and its base64 alignments: for 0, 1 or 2 bytes before it, the
 # encoded characters that depend on the canary alone.
@@ -736,8 +755,10 @@ Service overrides accept `EXOMEM_EMBED_BATCH` from 1 to 8, `EXOMEM_CPU_THREADS`
 from 1 to 2 and `EXOMEM_SYNC_WORKERS` from 4 to 8. Device overrides require CPU.
 The core recall encoder stays resident; optional models and large caches retain
 idle reclamation. Whole-model preload and unsafe native-thread overrides are
-rejected. Keep the `model_env` forbidden-prefix checks: that tenant-facing map
-must not select `EXOMEM_CLOUD_*` policy or change state placement. Offline jobs
+rejected. A Cloud cell cannot set these overrides: `cellctl.modelEnvironment`
+accepts only the closed set in `cellctl.manifests.MODEL_ENV_KEYS` and their alias
+names, and `cellctl` refuses any other name at startup. So that map cannot select
+`EXOMEM_CLOUD_*` policy or change state placement. Offline jobs
 using the Cloud image retain `EXOMEM_CLOUD_CELL=1`, as the existing init job does.
 
 The `cloud` image sets `EXOMEM_DISABLE_CLIP=1` because it carries no CLIP stack.

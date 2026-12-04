@@ -20,7 +20,8 @@ presence. Its machine review runs to completion before anything changes:
    `cloud-deploy` stops on an unrecorded entry of either scope.
 
 Then it applies the namespaces, runs `helm upgrade --wait` (`--atomic`
-unless a crossed platform barrier is `one-way`), waits for `cellctl` and
+unless a crossed platform barrier is `one-way` or the independent image
+floor is selected), waits for `cellctl` and
 the gateway, proves the scheduler CronJobs unsuspended and the encrypted
 storage class present, records the platform Deployment, and dispatches
 `cloud-deploy`.
@@ -58,7 +59,7 @@ PLATFORM_NAMESPACE = "exomem-platform"
 CLOUD_NAMESPACE = "exomem-cloud"
 PLATFORM_ENVIRONMENT = "cloud-platform"
 DEPLOY_WORKFLOW = "cloud-deploy.yml"
-DEFAULT_REPOSITORY = "Artexis10/exomem"
+DEFAULT_REPOSITORY = "substrate-systems/evermatter"
 RELEASE_DESCRIPTION_PREFIX = "platform-"
 # The files a release may not change without an operator-step barrier entry:
 # the active secret registry, its selection and its destinations, at any
@@ -109,6 +110,9 @@ class Settings:
     upgrade_dir: Path
     repository: str
     timeout: str
+    # Task 1.5 of make-cloud-cells-operator-resistant: the render of `cellctl.keyRetentionSources`,
+    # which Helm must read after the private values to replace the list.
+    retention_values: Path | None = None
 
     @classmethod
     def from_env(cls, env: dict[str, str], timeout: str) -> Settings:
@@ -120,6 +124,7 @@ class Settings:
             upgrade_dir=Path(env["EXOMEM_UPGRADE_DIR"]),
             repository=env.get("EXOMEM_REPOSITORY", DEFAULT_REPOSITORY),
             timeout=timeout,
+            retention_values=Path(env["EXOMEM_KEY_RETENTION_VALUES"]) if env.get("EXOMEM_KEY_RETENTION_VALUES") else None,
         )
 
 
@@ -157,8 +162,9 @@ def helm_chart(checkout: Path) -> Path:
 
 
 def helm_args(settings: Settings, checkout: Path) -> list[str]:
+    retention = ["--values", str(settings.retention_values)] if settings.retention_values else []
     return [RELEASE, str(helm_chart(checkout)), "--namespace", PLATFORM_NAMESPACE,
-            "--values", str(settings.values)]
+            "--values", str(settings.values), *retention]
 
 
 def render(runner: Runner, step: str, settings: Settings, checkout: Path,
@@ -205,6 +211,58 @@ def diff_manifests(live: str, new: str) -> list[str]:
     return lines
 
 
+def _admission_spec(document: dict) -> dict:
+    """Compare the policy as stored by Kubernetes, including its equivalent defaults."""
+    spec = document["spec"]
+    match = spec.get("matchConstraints") or spec.get("matchResources")
+    if match is not None:
+        for field in ("namespaceSelector", "objectSelector"):
+            if match.get(field) == {}:
+                del match[field]
+        if match.get("matchPolicy") == "Equivalent":
+            del match["matchPolicy"]
+        for rule in match.get("resourceRules", ()):
+            if rule.get("scope") == "*":
+                del rule["scope"]
+    return spec
+
+
+def configured_cell_image_floor(manifest: str) -> str | None:
+    deployment = manifest_objects(manifest).get(("Deployment", CLOUD_NAMESPACE, "cellctl"), {})
+    pod = pod_template(deployment) or {}
+    return next((item.get("value") for container in pod.get("containers", ()) if container["name"] == "cellctl"
+                 for item in container.get("env", ()) if item["name"] == "CELLCTL_MINIMUM_QUALIFIED_RELEASE"), None)
+
+
+def review_cell_image_qualification(runner: Runner, checkout: Path, minimum: str) -> None:
+    step = "cell-image-qualification"
+    directory = checkout / "infra/image-admission"
+    for filename in ("qualification-record.yaml", "workload-qualification.yaml", "workload-qualification-bindings.yaml"):
+        for expected in yaml.safe_load_all((directory / filename).read_text(encoding="utf-8")):
+            name, kind = expected["metadata"]["name"], expected["kind"]
+            if kind not in ("ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"):
+                continue
+            command = ["kubectl", "get", kind, name, "-o", "json", "--request-timeout=5s"]
+            actual = json.loads(run(runner, step, command).stdout)
+            if _admission_spec(actual) != _admission_spec(expected):
+                raise Stop(step, f"The live {kind} {name} differs from the release's qualification policy.")
+            if kind == "ValidatingAdmissionPolicy":
+                status = actual.get("status", {})
+                checking = status.get("typeChecking")
+                if (status.get("observedGeneration") != actual["metadata"].get("generation")
+                        or checking is None or checking.get("expressionWarnings")):
+                    raise Stop(step, f"The API server has not accepted the current {name} policy.")
+    record = json.loads(run(runner, step, [
+        "kubectl", "get", "cellimagequalification/current", "-n", "exomem-release-policy",
+        "-o", "json", "--request-timeout=5s",
+    ]).stdout)
+    floor = parse_release("v" + str(record["spec"].get("floor", "")))
+    required = parse_release("v" + minimum)
+    if required is None or floor is None or floor < required or not record["spec"].get("images"):
+        raise Stop(step, "The installed cell image qualification record does not satisfy the requested floor.")
+    print(f"review: independent cell image qualification is installed at floor {record['spec']['floor']}")
+
+
 def live_release_tag(runner: Runner) -> str | None | bool:
     """The tag this command last upgraded to, from the release description.
 
@@ -235,6 +293,11 @@ def schema_check(runner: Runner, env: dict[str, str], checkout: Path) -> str:
         archive = io.BytesIO()
         with tarfile.open(fileobj=archive, mode="w:gz") as source:
             source.add(package, arcname="cellctl")
+            # cellctl imports the cell names from the key custodian package, which a pod
+            # whose image predates that package does not hold. An older tag has none.
+            custodian = checkout / "infra/key-custodian/src/keycustodian"
+            if custodian.is_dir():
+                source.add(custodian, arcname="keycustodian")
         # The runner carries text stdin; base64 preserves the tag's archive through kubectl without a shell.
         bootstrap = """\
 import base64, io, os, subprocess, sys, tarfile, tempfile
@@ -352,6 +415,10 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
     if args.from_tag and parse_release(args.from_tag) is None:
         raise Stop("settings", f"--from {args.from_tag}: not a release tag")
     settings = Settings.from_env(env, args.timeout)
+    if settings.retention_values is None:
+        # Optional: an upgrade never waits on the render, but the operator learns what skipping it costs.
+        print("warning: EXOMEM_KEY_RETENTION_VALUES is unset, so a cell deleted before the next upgrade with the "
+              "rendered key retention sources gets no key-expiry date", file=sys.stderr)
     if settings.upgrade_dir.resolve().is_relative_to(ROOT):
         raise Stop("settings", "EXOMEM_UPGRADE_DIR must be outside the repository: "
                                "the renders it holds carry the private values")
@@ -391,6 +458,11 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
     post_renderer = checkout / "infra/helm/platform/reservation-post-renderer.py"
     post_renderer_args = ["--post-renderer", str(post_renderer)] if post_renderer.exists() else []
 
+    minimum = configured_cell_image_floor(new_manifest)
+    if minimum:
+        review_cell_image_qualification(runner, checkout, minimum)
+    elif live_exists and configured_cell_image_floor(manifest.stdout):
+        raise Stop("cell-image-qualification", "Keep independent cell image qualification in the rendered release.")
     print("review: server-side dry run")
     dry_run = run(runner, "dry-run",
                   ["helm", "upgrade", "--install", *helm_args(settings, checkout),
@@ -468,9 +540,14 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
                     "--wait", "--timeout", settings.timeout,
                     "--description", f"{RELEASE_DESCRIPTION_PREFIX}{args.tag}",
                     *post_renderer_args]
-    if not one_way:
+    if minimum:
+        rollback_mode = "no --atomic: preserve the independent cell image floor and controller gate"
+    elif one_way:
+        rollback_mode = "no --atomic: a one-way barrier was crossed"
+    else:
         upgrade_argv.append("--atomic")
-    print(f"upgrade: {' '.join(upgrade_argv[:3])} ... ({'no --atomic: a one-way barrier was crossed' if one_way else '--atomic'})")
+        rollback_mode = "--atomic"
+    print(f"upgrade: {' '.join(upgrade_argv[:3])} ... ({rollback_mode})")
     try:
         run(runner, "upgrade", upgrade_argv)
         print("verify: waiting for cellctl and the gateway")

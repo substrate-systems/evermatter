@@ -288,6 +288,7 @@ def apply_post_rrf_multipliers(
     usage_map: dict[str, float] | None = None,
     evidence_out: dict[str, list[dict[str, float | str]]] | None = None,
     top_n: int | None = None,
+    prefetch: Callable[[list[str]], None] | None = None,
 ) -> list[tuple[str, float]]:
     """All post-RRF multiplicative boosts in one pass with one final sort.
 
@@ -307,6 +308,10 @@ def apply_post_rrf_multipliers(
     unbounded pass. Entries beyond `top_n` keep raw RRF order and raw scores,
     since by construction nothing there can enter the top. Pass `top_n=None`
     (the default) for the full pass — every existing caller keeps its behaviour.
+
+    `prefetch`, when given, receives each run of candidates before the pass reads
+    their pages, so a `page_of` backed by stored rows reads only the depth the
+    pass visits, in a few batched queries instead of one per candidate.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(None)
     temporal_active = temporal and config.temporal_boost != 1.0 and is_temporal_query(query)
@@ -331,6 +336,9 @@ def apply_post_rrf_multipliers(
         )
     cutoff: list[float] = []  # min-heap of the best `top_n` adjusted scores
     adjusted: list[tuple[str, float]] = []
+    # A pass over a pool meets a few distinct types, and a type's factor depends on nothing else.
+    type_factors: dict[tuple[str | None, str | None], float] = {}
+    fetched = 0
     for index, (path, score) in enumerate(fused):
         if bounded and len(cutoff) >= top_n:
             # Upper bound of `score * m` over m in [low, high]. Written as a max
@@ -343,17 +351,21 @@ def apply_post_rrf_multipliers(
             if reachable < cutoff[0]:
                 adjusted.sort(key=lambda t: (-t[1], t[0]))
                 return adjusted + list(fused[index:])
+        if prefetch is not None and index >= fetched:
+            # The depth the pass visits is unknown until it stops. Doubling batches keep the
+            # queries logarithmic in that depth and read at most twice the candidates visited.
+            first = top_n if bounded and top_n is not None else len(fused)
+            fetched = min(len(fused), max(2 * fetched, index + first))
+            prefetch([candidate for candidate, _score in fused[index:fetched]])
         page = page_of(path)
         chain: list[dict[str, float | str]] | None = (
             [] if evidence_out is not None else None
         )
         if prefer_compiled:
-            factor = page_type_factor(
-                getattr(page, "page_type", None),
-                getattr(page, "media_type", None),
-                config,
-                type_basis,
-            )
+            type_key = (getattr(page, "page_type", None), getattr(page, "media_type", None))
+            factor = type_factors.get(type_key)
+            if factor is None:
+                factor = type_factors[type_key] = page_type_factor(*type_key, config, type_basis)
             if chain is None:
                 score *= factor
             else:

@@ -27,11 +27,12 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import inspect
 import io
 import itertools
 import json
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -179,24 +180,48 @@ def _locate_array(
 INFERENCE_ROWS = 500
 
 
+def prime_rows(
+    project_values: Callable[[Mapping[str, Any]], dict[str, Any]], rows: Iterable[Mapping[str, Any]],
+) -> None:
+    """Let a projector that resolves what many rows name at once see `rows` before any of them is projected.
+
+    Such a projector has a `prime` method (`record_governance._LinkProjector`); a timed wrapper keeps it as
+    `__wrapped__`. Every site that projects many rows primes them here first: a row projected unprimed looks
+    up the rows its links name by itself."""
+    prime = getattr(inspect.unwrap(project_values), "prime", None)
+    if prime is not None:
+        prime(rows)
+
+
+def project_rows(
+    project_values: Callable[[Mapping[str, Any]], dict[str, Any]], rows: list[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """`project_values` over `rows`, after `prime_rows`."""
+    prime_rows(project_values, rows)
+    return [project_values(row) for row in rows]
+
+
 def _infer_columns(
     rows: list[dict],
     project_values: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
 ) -> list[str]:
     cols: list[str] = []
     seen: set[str] = set()
-    for r in rows[:INFERENCE_ROWS]:
-        if isinstance(r, dict):
-            candidates = r
-            if project_values is not None:
-                candidates = {k: v for k, v in r.items() if k not in seen}
-                if not candidates:
-                    continue
-                candidates = project_values(candidates)
-            for k in candidates:
-                if k not in seen:
-                    seen.add(k)
-                    cols.append(k)
+    leading = [r for r in rows[:INFERENCE_ROWS] if isinstance(r, dict)]
+    if project_values is not None:
+        # A key that projection withholds is never seen, so each later row that holds it is projected again.
+        prime_rows(project_values, leading)
+    for r in leading:
+        candidates = r
+        if project_values is not None:
+            candidates = {k: v for k, v in r.items() if k not in seen}
+            if not candidates:
+                continue
+            candidates = project_values(candidates)
+        for k in candidates:
+            if k not in seen:
+                seen.add(k)
+                cols.append(k)
     return cols
 
 
@@ -643,6 +668,8 @@ def evaluate_rows(
             agg: Any = _profile_payload(matched_rows, cols, format, path)
         else:
             agg = _aggregate(matched_rows, aggregate, date_col)
+            if project_values is not None and isinstance(agg.get("row"), dict):
+                agg = {**agg, "row": project_values(agg["row"])}  # a `latest` answer returns its row
         return present_aggregate(
             agg, path=path, format=format, total_rows=total_rows, total_matched=total_matched,
             columns=cols, warnings=warnings, provenance=provenance, overhead=overhead,
@@ -717,12 +744,18 @@ def present_rows(
     """The bounded result of one page: ``window`` holds its ``(row index, row)`` pairs in answer order."""
     truncated = (offset + len(window)) < total_matched
 
-    if project_values is not None:
-        window = [(i, project_values(r)) for i, r in window]
     if columns:
+        if project_values is not None:
+            # The projector is field-independent, so the columns' own fields project as they would in the whole row.
+            roots = {str(c).split(".", 1)[0] for c in columns}
+            window = list(zip((i for i, _ in window), project_rows(
+                project_values, [{k: v for k, v in r.items() if k in roots} for _, r in window]), strict=True))
         out_rows = [{c: _get_field(r, c) for c in columns} for _, r in window]
         out_cols = list(columns)
     else:
+        if project_values is not None:
+            window = list(zip((i for i, _ in window), project_rows(project_values, [r for _, r in window]),
+                              strict=True))
         out_rows = [r for _, r in window]
         out_cols = available
     row_indices = [i for i, _ in window] if provenance is not None else None

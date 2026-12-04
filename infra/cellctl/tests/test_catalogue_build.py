@@ -17,11 +17,11 @@ from cellctl import main, reconcile
 from cellctl.catalogue_build import BuildConfig, BuildJob
 from cellctl.k8s_client import ClusterClient
 from cellctl.manifests import (
-    CATALOGUE_BACKUP_EXCLUDES,
     CATALOGUE_BUILD_NODE_ANNOTATION,
     HOLD_ANNOTATION,
     JOB_KIND_CATALOGUE_BUILD,
     JOB_KIND_LABEL,
+    STATE_BACKUP_EXCLUDES,
     CellManifestSpec,
     ResourceSettings,
     catalogue_build_name,
@@ -161,7 +161,7 @@ def test_every_backup_excludes_only_state_catalogue_families_and_sidecars(read_o
     script = job["spec"]["template"]["spec"]["containers"][0]["command"][2]
     args = shlex.split(script)
     excludes = [args[i + 1] for i, arg in enumerate(args) if arg == "--exclude"]
-    assert excludes == list(CATALOGUE_BACKUP_EXCLUDES)
+    assert excludes == list(STATE_BACKUP_EXCLUDES)
     for name in (".lexical-staged-" + "a" * 16 + ".sqlite", ".lexical.sqlite.rebuild-" + "b" * 32 + ".tmp"):
         for suffix in ("", "-wal", "-shm", "-journal"):
             assert any(fnmatch.fnmatchcase("/data/host/.local/state/exomem/state/vault-key/" + name + suffix, p)
@@ -205,6 +205,30 @@ async def test_second_candidate_cannot_occupy_same_nodes_build_slot():
     await reconcile._sync_catalogue_builds(cluster, rows, observations,
                                           RolloutRow(), IMAGE_B, NOW, WINDOWS, CONFIG, allow_schedule=True)
     assert len(cluster.jobs) == 1
+
+
+async def test_a_build_job_the_deploy_tier_cannot_admit_never_stops_another_cells_build():
+    """The build Job runs the target image, so the deploy tier's Job policy can refuse it or, with Kyverno down,
+    fail it. Only that cell's build is lost."""
+    from kubernetes.client.rest import ApiException
+
+    class RefusingCluster(BuildCluster):
+        def run_job(self, manifest):
+            if manifest["metadata"]["namespace"] == namespace_name(CELL):
+                raise ApiException(status=500)
+            super().run_job(manifest)
+
+    other = "bbbbbbbbbbbbbbbb"
+    canary = replace(_row("cccccccccccccccc"), rollout_priority=-1)
+    rows = [canary, _row(), _row(other)]
+    observations = {CELL: _observation(), other: _observation(pod_node="worker-two", ready_pod_ip="10.42.0.3")}
+    observations[canary.cell_id] = _observation(statefulset_image=IMAGE_B, ready_pod_image=IMAGE_B)
+    cluster = RefusingCluster()
+
+    await reconcile._sync_catalogue_builds(cluster, rows, observations, RolloutRow(), IMAGE_B, NOW, WINDOWS,
+                                          CONFIG, allow_schedule=True)
+
+    assert [job["metadata"]["namespace"] for job in cluster.jobs] == [namespace_name(other)]
 
 
 @pytest.mark.parametrize("skip", ["tenant-locked", "unlocked-tenant-locked", "not-running", "flag-off", "identity-conflict", "malformed-custody"])

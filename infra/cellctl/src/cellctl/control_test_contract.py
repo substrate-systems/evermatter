@@ -47,12 +47,12 @@ def import_test_sql(fixtures: Path) -> str:
 def export_test_sql(fixtures: Path) -> str:
     """C6's export table, disk-use columns and export hold, run after `import_test_sql` and before the grants.
 
-    The fixture is the Exomem half of the pinned Substrate migration 0066. Its other half alters
+    The fixture is the Evermatter half of the pinned Substrate migration 0066. Its other half alters
     OAuth tables this disposable database only stubs, so the fixture must stay a prefix of it.
     """
     local = (fixtures / "exomem_cloud_exports.sql").read_text(encoding="utf-8")
     if not _committed_sql(fixtures, "exports_migration").startswith(local):
-        raise RuntimeError("exomem_cloud_exports.sql is not the Exomem half of the pinned migration 0066")
+        raise RuntimeError("exomem_cloud_exports.sql is not the Evermatter half of the pinned migration 0066")
     return local + "\n" + _committed_sql(fixtures, "custody_migration")
 
 
@@ -63,6 +63,15 @@ def media_key_test_sql(fixtures: Path) -> str:
     It mirrors Substrate migration 0081 and its grants stanza until the pin reaches a commit with both.
     """
     return (fixtures / "exomem_cloud_media_keys.sql").read_text(encoding="utf-8")
+
+
+def media_usage_test_sql(fixtures: Path) -> str:
+    """The media usage columns and cellctl's grant on them, run after the pinned grants.
+
+    The pinned grants script revokes every earlier grant on the cell table, so this must follow it.
+    It mirrors the Substrate migration of task 4.9 and its grants stanza until the pin reaches a commit with both.
+    """
+    return (fixtures / "exomem_cloud_media_usage.sql").read_text(encoding="utf-8")
 
 
 def operation_grant_test_sql(fixtures: Path) -> str:
@@ -79,6 +88,16 @@ def deletion_grant_test_sql(fixtures: Path) -> str:
     It mirrors the Substrate migration of task 2.1 until the pin reaches a commit with it.
     """
     return (fixtures / "exomem_cloud_deletion_grants.sql").read_text(encoding="utf-8")
+
+
+def key_expiry_test_sql(fixtures: Path) -> str:
+    """The key-expiry evidence columns and cellctl's grant on them, run after the pinned grants.
+
+    Substrate migration 0100 comes from its own commit. Its grants stanza is a mirror until the pin reaches
+    that commit, and the rehearsal's control database runs this after Substrate's runner for the same reason.
+    """
+    return (_committed_sql(fixtures, "key_expiry_migration") + "\n"
+            + (fixtures / "exomem_cloud_key_expiry_grants.sql").read_text(encoding="utf-8"))
 
 
 def access_record_test_sql(fixtures: Path) -> str:
@@ -102,4 +121,6 @@ def control_database_sql(fixtures: Path) -> list[str]:
         operation_grant_test_sql(fixtures),
         access_record_test_sql(fixtures),
         deletion_grant_test_sql(fixtures),
+        media_usage_test_sql(fixtures),
+        key_expiry_test_sql(fixtures),
     ]

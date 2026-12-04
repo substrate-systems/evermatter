@@ -45,6 +45,160 @@ def live_catalogue(tmp_path: Path):
     lexstore.clear_stores()
 
 
+@pytest.mark.parametrize("recovery_ticks", [True, False], ids=["retry", "shutdown"])
+def test_catalogue_reproves_a_targeted_repair_deferred_by_a_managed_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_catalogue, recovery_ticks: bool,
+) -> None:
+    from exomem import managed_stop
+
+    store, changed, _ = live_catalogue
+    runtime = tmp_path.with_name(f"{tmp_path.name}-managed")
+    runtime.mkdir(mode=0o700)
+    worker = managed_stop.register_worker(
+        runtime / managed_stop.WORKER_SOCKET_NAME, repair_key=managed_stop._lexical_repair_key(tmp_path),
+    )
+    monkeypatch.setattr(managed_stop, "_worker_reservation", managed_stop.WorkerReservation(
+        runtime, worker, managed_stop.boot_identity(), managed_stop.control_group(worker.pid),
+    ))
+    rebuilds = []
+    monkeypatch.setattr(store, "rebuild_atomic", lambda: rebuilds.append(True) or False)
+
+    changed.write_text("# After\n\naftermanagedstop\n", encoding="utf-8")
+    freshness.on_files_changed(tmp_path, changed=[changed])
+    stop = managed_stop.reserve_stop(runtime, worker)
+    assert stop is not None
+    try:
+        stop.arm_dispatch()
+        lexstore.request_repair(tmp_path, deferred_paths=[changed])
+        key = tmp_path.resolve()
+        record = lexstore._managed_repair_record(key)
+        assert managed_stop.read_record(record)["lag_only"] is False
+        if recovery_ticks:
+            assert lexstore.retry_pending_repair(key)
+        else:
+            lexstore.preserve_pending_managed_repair(key)
+        assert managed_stop.read_record(record)["lag_only"] is False
+        assert lexstore.repair_progress(tmp_path) is None
+        lexstore.settle_pending_managed_repair(key)
+        assert managed_stop.read_record(record)["lag_only"] is True
+        with lexstore._REPAIRS_LOCK:
+            assert key not in lexstore._REPAIRS_IN_FLIGHT
+            lexstore._DEFERRED_UPSERTS.pop(key)
+        stop.clear()
+    finally:
+        stop.close()
+
+    lexstore.restore_managed_stop_repair(key)
+    assert lexstore.retry_pending_repair(key)
+    assert _wait_for_flight_end(tmp_path)
+    assert lexstore.search_bm25(tmp_path, "aftermanagedstop", k=3, scope="kb")
+    assert not rebuilds
+
+
+def test_managed_recovery_defers_the_stop_repair_until_the_backend_is_enabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_catalogue,
+) -> None:
+    from exomem import managed_stop, server_runtime
+
+    _, changed, _ = live_catalogue
+    runtime = tmp_path.with_name(f"{tmp_path.name}-managed")
+    runtime.mkdir(mode=0o700)
+    worker = managed_stop.register_worker(
+        runtime / managed_stop.WORKER_SOCKET_NAME, repair_key=managed_stop._lexical_repair_key(tmp_path),
+    )
+    monkeypatch.setattr(managed_stop, "_worker_reservation", managed_stop.WorkerReservation(
+        runtime, worker, managed_stop.boot_identity(), managed_stop.control_group(worker.pid),
+    ))
+    stop = managed_stop.reserve_stop(runtime, worker)
+    assert stop is not None
+    try:
+        stop.arm_dispatch()
+        stop.clear()
+    finally:
+        stop.close()
+    key = tmp_path.resolve()
+    record = managed_stop.lexical_repair_record(runtime, key)
+    saved = record.read_bytes()
+    changed.write_text("# After\n\naftermanagedstop\n", encoding="utf-8")
+    freshness.on_files_changed(tmp_path, changed=[changed])
+
+    claimed_while_disabled = False
+    claim_work = managed_stop.claim_work
+
+    def observe_claim():
+        nonlocal claimed_while_disabled
+        if lexstore.backend() == "python":
+            claimed_while_disabled = True
+        return claim_work()
+
+    def recovery_ticks():
+        monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+        yield True
+        yield True
+        assert not claimed_while_disabled
+        assert record.read_bytes() == saved
+        monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+        yield True
+        yield False
+
+    ticks = recovery_ticks()
+    monkeypatch.setattr(managed_stop, "claim_work", observe_claim)
+    monkeypatch.setattr(lexstore, "wait_for_repair_request", lambda _stop, _backoff: next(ticks))
+    activation = server_runtime.LocalRuntimeActivation(tmp_path, deferred=True)
+    activation._recover_catalogue(key)
+
+    assert _wait_for_flight_end(tmp_path)
+    assert lexstore.search_bm25(tmp_path, "aftermanagedstop", k=3, scope="kb", repair=False)
+
+
+@pytest.mark.parametrize("legacy_request", [False, True], ids=["explicit-reconcile", "legacy-request"])
+def test_managed_stop_defers_an_in_place_rebuild_before_schema_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_catalogue, legacy_request: bool,
+) -> None:
+    from exomem import managed_stop
+
+    store, changed, _ = live_catalogue
+    runtime = tmp_path.with_name(f"{tmp_path.name}-managed")
+    runtime.mkdir(mode=0o700)
+    worker = managed_stop.register_worker(
+        runtime / managed_stop.WORKER_SOCKET_NAME, repair_key=managed_stop._lexical_repair_key(tmp_path),
+    )
+    monkeypatch.setattr(managed_stop, "_worker_reservation", managed_stop.WorkerReservation(
+        runtime, worker, managed_stop.boot_identity(), managed_stop.control_group(worker.pid),
+    ))
+    def setup_while_reserved(*_args):
+        pytest.fail("the deferred rebuild tried to change the live schema")
+
+    stop = managed_stop.reserve_stop(runtime, worker)
+    assert stop is not None
+    try:
+        if legacy_request:
+            assert lexstore.search_bm25(tmp_path, "beforechange", k=3, scope="kb")
+            with closing(store._connect()) as connection, connection:
+                connection.execute("UPDATE meta SET value = 'old' WHERE key = 'schema_version'")
+        changed.write_text("# After\n\naftermanagedstop\n", encoding="utf-8")
+        freshness.on_files_changed(tmp_path, changed=[changed])
+        with monkeypatch.context() as held:
+            if legacy_request:
+                held.setattr(store, "_ensure_schema", setup_while_reserved)
+                assert lexstore.search_bm25(tmp_path, "aftermanagedstop", k=3, scope="kb") is None
+            else:
+                held.setattr(store, "_connect_setup", setup_while_reserved)
+                assert lexstore.ensure_fresh(tmp_path) is False
+        stop.arm_dispatch()
+        lexstore.settle_pending_managed_repair(tmp_path)
+        key = tmp_path.resolve()
+        record = managed_stop.lexical_repair_record(runtime, key)
+        assert managed_stop.read_record(record)["lag_only"] is False
+        stop.clear()
+    finally:
+        stop.close()
+
+    assert lexstore.retry_pending_repair(key)
+    assert _wait_for_flight_end(tmp_path)
+    assert lexstore.search_bm25(tmp_path, "aftermanagedstop", k=3, scope="kb", repair=False)
+
+
 def _contend_once(monkeypatch: pytest.MonkeyPatch, store) -> None:
     """Make the foreground publication lose once without delaying its retry."""
     from exomem.vault import VaultLockTimeout
@@ -316,6 +470,144 @@ def test_a_page_saved_during_catch_up_converges_without_a_whole_corpus_pass(
     ) is not None
     assert lexstore.search_bm25(tmp_path, "thirdsave", k=3, scope="kb")
     assert lexstore.search_bm25(tmp_path, "firstsave", k=3, scope="kb") == []
+
+
+def test_a_page_saved_between_a_catch_up_and_its_admission_proof_costs_no_whole_corpus_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_catalogue
+) -> None:
+    """A catch-up that reached the registry and then lost the proof to a save is lag.
+
+    The catch-up stamps the registry checkpoint, then a request write lands
+    before the worker proves the catalogue current. The proof fails because
+    the projection moved, not because the catalogue is wrong. Another lag-only
+    catch-up replays the save; a whole-corpus pass would hold readiness at
+    lagging for up to half an hour.
+    """
+    store, changed, _removed = live_catalogue
+    changed.write_text("# After\n\nfirstsave\n", encoding="utf-8")
+    freshness.on_files_changed(tmp_path, changed=[changed])
+    raced = changed.parent / "raced.md"
+    real_admit = lexstore._admit_if_current
+    real_catch_up = store.catch_up_lagging_delta
+    real_rebuild = store.rebuild_atomic
+    catch_ups = []
+    rebuilds = []
+
+    def admit_after_a_save_lands(root):
+        if not raced.exists():
+            raced.write_text("# Raced\n\nracedsave\n", encoding="utf-8")
+            freshness.on_files_changed(tmp_path, changed=[raced])
+        return real_admit(root)
+
+    def catch_up():
+        catch_ups.append(True)
+        return real_catch_up()
+
+    def rebuild():
+        rebuilds.append(True)
+        return real_rebuild()
+
+    monkeypatch.setattr(lexstore, "_admit_if_current", admit_after_a_save_lands)
+    monkeypatch.setattr(store, "catch_up_lagging_delta", catch_up)
+    monkeypatch.setattr(store, "rebuild_atomic", rebuild)
+
+    lexstore.request_lag_repair(tmp_path)
+    assert _wait_for_flight_end(tmp_path)
+
+    assert rebuilds == [], "a save during the admission proof rebuilt the entire catalogue"
+    assert lexstore.runtime_retrieval_catalog_proof(
+        tmp_path, require_live_projection=True, schedule_repair=False
+    ) is not None
+    assert lexstore.search_bm25(tmp_path, "racedsave", k=3, scope="kb")
+    assert lexstore.search_bm25(tmp_path, "firstsave", k=3, scope="kb")
+
+
+def test_a_current_catalogue_is_not_rebuilt_when_another_proof_publishes_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_catalogue
+) -> None:
+    from exomem import readiness
+
+    store, changed, _removed = live_catalogue
+    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path))
+    changed.write_text("# After\n\nfirstsave\n", encoding="utf-8")
+    freshness.on_files_changed(tmp_path, changed=[changed])
+    prove = lexstore.runtime_retrieval_catalog_proof
+    repair_proved = threading.Event()
+    other_proof_finished = threading.Event()
+    admitted = []
+    rebuilt = []
+
+    def prove_with_competing_admission(root, **kwargs):
+        proof = prove(root, **kwargs)
+        if not repair_proved.is_set():
+            repair_proved.set()
+            assert other_proof_finished.wait(10)
+        return proof
+
+    def admit_current_catalogue():
+        try:
+            assert repair_proved.wait(10)
+            admitted.append(lexstore._mark_runtime_retrieval_ready_if_current(tmp_path))
+        finally:
+            other_proof_finished.set()
+
+    def rebuild():
+        rebuilt.append(True)
+        return False
+
+    monkeypatch.setattr(lexstore, "runtime_retrieval_catalog_proof", prove_with_competing_admission)
+    monkeypatch.setattr(store, "rebuild_atomic", rebuild)
+    readiness.reset()
+    readiness.manage_runtime()
+    other_proof = threading.Thread(target=admit_current_catalogue)
+    other_proof.start()
+    try:
+        lexstore.request_lag_repair(tmp_path)
+        assert _wait_for_flight_end(tmp_path)
+        assert admitted == [True]
+        assert rebuilt == []
+        assert lexstore.search_bm25(tmp_path, "firstsave", k=3, scope="kb")
+    finally:
+        other_proof.join(10)
+        readiness.reset()
+
+
+def test_a_caught_up_catalogue_that_still_fails_its_proof_without_lag_is_rebuilt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_catalogue
+) -> None:
+    """Only lag earns another catch-up; a proof that fails at the live checkpoint rebuilds.
+
+    The catch-up reaches the registry and no write follows, yet the proof
+    refuses. Nothing lags, so another catch-up would replay nothing and fail
+    the same way. The worker must fall back to the whole-corpus pass.
+    """
+    store, changed, _removed = live_catalogue
+    changed.write_text("# After\n\nfirstsave\n", encoding="utf-8")
+    freshness.on_files_changed(tmp_path, changed=[changed])
+    real_admit = lexstore._admit_if_current
+    real_rebuild = store.rebuild_atomic
+    refusals = []
+    rebuilds = []
+
+    def refuse_once(root):
+        if not refusals:
+            refusals.append(True)
+            return False
+        return real_admit(root)
+
+    def rebuild():
+        rebuilds.append(True)
+        return real_rebuild()
+
+    monkeypatch.setattr(lexstore, "_admit_if_current", refuse_once)
+    monkeypatch.setattr(store, "rebuild_atomic", rebuild)
+
+    lexstore.request_lag_repair(tmp_path)
+    assert _wait_for_flight_end(tmp_path)
+
+    assert refusals == [True]
+    assert rebuilds == [True], "a proof that no lag explains was answered with another catch-up"
+    assert lexstore.search_bm25(tmp_path, "firstsave", k=3, scope="kb")
 
 
 def test_a_page_deleted_during_a_deferred_retry_keeps_its_claim_without_rebuilding(
@@ -755,6 +1047,66 @@ def test_a_catch_up_outpaced_by_sustained_writes_still_advances_without_a_full_p
     assert lexstore.search_bm25(tmp_path, "streamtoken4", k=3, scope="kb")
 
 
+def test_an_import_that_adds_more_pages_per_step_than_a_step_replays_costs_no_full_pass(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    live_catalogue,
+) -> None:
+    """A round that cannot finish inside the step budget is not started.
+
+    An import registers more new pages during each step than one step can
+    replay, so every round leaves a longer lag than it replayed. A round that
+    began with too few steps left would stop partway: its steps hold rows for
+    pages that did not exist at the checkpoint the completed rounds reached, so
+    nothing could be recorded and the worker paid a full pass. The catch-up
+    records the checkpoint of its last complete round before it starts a round
+    that does not fit, and a lag-only catch-up carries on from there.
+    """
+    store, changed, _removed = live_catalogue
+    cap = lexstore.CATALOG_FOREGROUND_DELTA_CAP
+    per_step = cap + 8
+    bulk = []
+    for index in range(cap + 5):
+        page = changed.parent / f"bulk-{index}.md"
+        page.write_text(f"# Bulk {index}\n\nbulkcontent\n", encoding="utf-8")
+        bulk.append(page)
+    freshness.on_files_changed(tmp_path, changed=bulk)
+    steps = []
+    rebuilds = []
+    real_retry = store.retry_deferred_upsert
+    real_rebuild = store.rebuild_atomic
+
+    def rebuild():
+        rebuilds.append(True)
+        return real_rebuild()
+
+    def retry(paths, **kwargs):
+        steps.append(list(paths))
+        if len(steps) <= 4:
+            arrived = []
+            for index in range(per_step):
+                page = changed.parent / f"import-{len(steps)}-{index}.md"
+                page.write_text(
+                    f"# Import\n\nimporttoken{len(steps)}x{index}\n", encoding="utf-8"
+                )
+                arrived.append(page)
+            freshness.on_files_changed(tmp_path, changed=arrived)
+        return real_retry(paths, **kwargs)
+
+    monkeypatch.setattr(store, "rebuild_atomic", rebuild)
+    monkeypatch.setattr(store, "retry_deferred_upsert", retry)
+
+    assert lexstore.runtime_retrieval_catalog_proof(tmp_path) is None
+    assert _wait_for_flight_end(tmp_path)
+
+    assert rebuilds == [], "pages that outran the steps escalated to a full pass"
+    assert lexstore.runtime_retrieval_catalog_proof(
+        tmp_path, require_live_projection=True, schedule_repair=False
+    ) is not None
+    assert lexstore.search_bm25(tmp_path, "importtoken1x0", k=3, scope="kb")
+    assert lexstore.search_bm25(tmp_path, f"importtoken4x{per_step - 1}", k=3, scope="kb")
+
+
 def test_a_round_never_records_a_checkpoint_newer_than_the_step_that_read_a_page(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_catalogue
 ) -> None:
@@ -995,22 +1347,29 @@ def test_a_page_created_after_the_stamped_checkpoint_is_never_served_after_its_d
 ) -> None:
     """A page that did not exist at a checkpoint cannot leave a row behind it.
 
-    The round starts at a checkpoint where `ghost-new.md` is absent. The first
-    step meets three pages created after it, and the second step, capped at
-    two pages, writes the ghost's row and leaves one page unapplied. So the
-    only checkpoint the round fully applied is the one it started at. The
-    pages are then deleted, and the registry state matches that checkpoint
-    again. Readiness must not report current while a search still returns the
+    The first round starts at a checkpoint where `ghost-new.md` is absent and
+    meets four pages created after it. The second round's first step rolls back
+    because a page in it is saved mid-step, and its second step writes the
+    ghost's row. That round cannot be recorded: a page it did not apply is
+    still in the lag. So the only checkpoint the catch-up fully applied is the
+    one it started at, and the ghost's row is newer than that. The pages are
+    then deleted, and the registry state matches that checkpoint again.
+    Readiness must not report current while a search still returns the
     deleted page.
     """
     monkeypatch.setattr(lexstore, "CATALOG_FOREGROUND_DELTA_CAP", 2)
-    monkeypatch.setattr(lexstore, "_CATCH_UP_SLACK_STEPS", 1)
+    monkeypatch.setattr(lexstore, "_CATCH_UP_SLACK_STEPS", 2)
     store, changed, _removed = live_catalogue
-    created = [changed.parent / name for name in ("ghost-new.md", "late-0.md", "late-1.md")]
+    created = [
+        changed.parent / name
+        for name in ("a-moved.md", "b-moved.md", "ghost-new.md", "late-0.md")
+    ]
     changed.write_text("# After\n\nfirstedit\n", encoding="utf-8")
     freshness.on_files_changed(tmp_path, changed=[changed])
     steps = 0
+    moved = []
     real_retry = store.retry_deferred_upsert
+    real_insert = store._insert_page
 
     def retry(paths, **kwargs):
         nonlocal steps
@@ -1021,14 +1380,21 @@ def test_a_page_created_after_the_stamped_checkpoint_is_never_served_after_its_d
             freshness.on_files_changed(tmp_path, changed=created)
         return real_retry(paths, **kwargs)
 
+    def insert_while_the_editor_saves(conn, path, *args, **kwargs):
+        real_insert(conn, path, *args, **kwargs)
+        if path == created[0] and not moved:
+            moved.append(path)
+            path.write_text("# Saved\n\nsavedmidstep\n", encoding="utf-8")
+
     monkeypatch.setattr(store, "retry_deferred_upsert", retry)
+    monkeypatch.setattr(store, "_insert_page", insert_while_the_editor_saves)
 
     store.catch_up_lagging_delta()
     for page in created:
         page.unlink()
     freshness.on_files_changed(tmp_path, deleted=created)
 
-    assert steps == 2, "the round did not run out of steps at the second one"
+    assert moved and steps == 3, "the second round did not roll back one step and apply one"
     current = lexstore.runtime_retrieval_catalog_proof(
         tmp_path, require_live_projection=True, schedule_repair=False
     ) is not None
@@ -1249,6 +1615,69 @@ def test_a_targeted_retry_that_does_not_land_still_rebuilds(
 
     assert store.retried == [[page]]
     assert store.rebuilds == 1
+
+
+def test_managed_repair_retries_a_full_escalation_when_its_record_write_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from exomem import managed_stop
+
+    runtime = tmp_path / "managed"
+    runtime.mkdir(mode=0o700)
+    worker = managed_stop.register_worker(runtime / managed_stop.WORKER_SOCKET_NAME)
+    monkeypatch.setattr(managed_stop, "_worker_reservation", managed_stop.WorkerReservation(
+        runtime, worker, managed_stop.boot_identity(), managed_stop.control_group(worker.pid),
+    ))
+    key = tmp_path.resolve()
+    record = managed_stop.lexical_repair_record(runtime, key)
+    page = tmp_path / "Knowledge Base" / "one.md"
+    store = _FakeStore(retry_applies=False)
+    _install(monkeypatch, store)
+    rebuild_records = []
+    rebuild_atomic = store.rebuild_atomic
+
+    def rebuild():
+        rebuild_records.append(managed_stop.read_record(record))
+        return rebuild_atomic()
+
+    monkeypatch.setattr(store, "rebuild_atomic", rebuild)
+    threads = []
+    start_thread = managed_stop.WorkPermit.start_thread
+
+    def capture_thread(permit, target, *, name):
+        thread = start_thread(permit, target, name=name)
+        threads.append(thread)
+        return thread
+
+    monkeypatch.setattr(managed_stop.WorkPermit, "start_thread", capture_thread)
+    write_record = managed_stop.write_record
+
+    def fail_full_write(path, value):
+        if path == record and value["lag_only"] is False:
+            raise OSError(errno.ENOSPC, "repair record write failed")
+        write_record(path, value)
+
+    lexstore.request_repair(tmp_path, deferred_paths=[page])
+    with monkeypatch.context() as patch:
+        patch.setattr(managed_stop, "write_record", fail_full_write)
+        assert lexstore.retry_pending_repair(key)
+        threads[-1].join(20)
+        assert not threads[-1].is_alive()
+
+    assert store.retried == [[page]]
+    assert rebuild_records == []
+    assert managed_stop.read_record(record)["lag_only"] is True
+    assert not lexstore.full_rebuild_in_flight(key)
+    progress = lexstore.repair_progress(key)
+    assert progress["phase"] == "idle"
+    assert progress["last_result"] == "error"
+
+    assert lexstore.retry_pending_repair(key)
+    threads[-1].join(20)
+    assert not threads[-1].is_alive()
+    assert store.retried == [[page]]
+    assert [saved["lag_only"] for saved in rebuild_records] == [False]
+    assert not record.exists()
 
 
 def test_targeted_rows_without_current_admission_preserve_full_repair_demand(

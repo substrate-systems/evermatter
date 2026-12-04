@@ -117,7 +117,7 @@ def _names_a_file(root: Path, raw: str, visible: Callable[[str], bool] | None) -
     from .vault_store import read
 
     stem = raw.removesuffix(".md")
-    with egress.decide_without_receipt():
+    with egress.decide_without_receipt(root):
         for base in ("", managed_join("")):
             for candidate in (f"{base}{raw}", f"{base}{stem}.md"):
                 try:
@@ -139,14 +139,21 @@ def _identity_owners(root: Path, serve_stale: bool) -> Iterable[str]:
     return tuple(owner for _path, owner in owners)
 
 
-def _paths_for_head(root: Path, head: str, *, serve_stale: bool) -> list[str]:
-    """The pages this caller may see whose id head is `head`."""
+def _paths_for_head(
+    root: Path, head: str, *, serve_stale: bool, resolver_for: Callable[[], Any | None] | None = None
+) -> list[str]:
+    """The pages this caller may see whose id head is `head`.
+
+    A page that holds no id is found through the broad resolver, which `resolver_for` supplies as for a
+    title (see `resolve_page`); when it gives none, such a page stays unresolved.
+    """
     # The head holds the first 35 bits of an id, and its first 8 hex digits are all inside them, so
     # they narrow the owners before each survivor is checked in full.
     leading = base64.b32decode((head + "a").upper()).hex()[:8]
     paths: set[str] = set()
-    with egress.decide_without_receipt():
-        for owner in _identity_owners(root, serve_stale):
+    stored = memory_refs.store_owners_by_prefix(root, leading)
+    with egress.decide_without_receipt(root):
+        for owner in _identity_owners(root, serve_stale) if stored is None else stored:
             if not owner.startswith(leading) or page_ids.id_head(owner, "") != head:
                 continue
             try:
@@ -163,7 +170,9 @@ def _paths_for_head(root: Path, head: str, *, serve_stale: bool) -> list[str]:
         if paths:
             return sorted(paths)
         # A page with no id of its own is named by a hash of its path.
-        resolver = find.shared_resolver(root)
+        resolver = resolver_for() if resolver_for is not None else find.shared_resolver(root)
+        if resolver is None:
+            return []
         visible = egress.visible_page_filter(root)
         return sorted(
             candidate.path
@@ -222,6 +231,7 @@ def resolve_page(
     prefer: Callable[[str], bool] | None = None,
     field: str = "path",
     serve_stale: bool = False,
+    resolver_for: Callable[[], Any | None] | None = None,
 ) -> str:
     """The path of the page `value` names, as a title or a short id when it is neither a ref nor a path.
 
@@ -232,14 +242,19 @@ def resolve_page(
     `prefer` narrows several title matches to the pages it accepts (an edit prefers a page it can
     edit) before the call refuses. `field` is the command argument that held `value`, which the
     refusal's retry replaces with the id of the page the caller picks.
+    `resolver_for` gives the broad resolver that the title and the no-id short-id steps read. Left out it is the shared one,
+    which a cold process builds in full, as a write may. A read on a request path passes a lookup that
+    never builds; when it returns None the title stays unresolved, as one that names nothing.
     """
     root = Path(root)
     raw = str(value or "").strip()
     visible = egress.visible_page_filter(root)
-    if not raw or raw.lower().startswith("exomem://") or _names_a_file(root, raw, visible):
+    if not raw or memory_refs.names_reference(raw) or _names_a_file(root, raw, visible):
         return resolve_reference(root, value, serve_stale=serve_stale)
     if page_ids.is_page_id(raw):
-        paths = _paths_for_head(root, raw.split(".", 1)[0], serve_stale=serve_stale)
+        paths = _paths_for_head(
+            root, raw.split(".", 1)[0], serve_stale=serve_stale, resolver_for=resolver_for
+        )
         if len(paths) > 1:
             # Two pages share a 35-bit head; the version the caller read tells them apart.
             paths = [
@@ -252,7 +267,9 @@ def resolve_page(
         if paths:
             return resolve_reference(root, paths[0])
         # No page holds that id: the value may still be a title of the same shape.
-    resolver = find.shared_resolver(root)
+    resolver = resolver_for() if resolver_for is not None else find.shared_resolver(root)
+    if resolver is None:
+        return resolve_reference(root, raw)
     moved: list[str] = []
     # The resolver's own lineage steps. A short id has already won; a live stem or title wins
     # over a prior stem inside `prior_stem_pages`.
@@ -262,7 +279,7 @@ def resolve_page(
         else (vault.prior_stem_pages, f"once had the file name \u201c{raw}\u201d")
     )
     if writer_lease.invocation_reads():
-        with egress.decide_without_receipt():
+        with egress.decide_without_receipt(root):
             moved = lineage(root, raw, resolver, visible=visible)
     if len(moved) > 1 and prefer is not None:
         moved = [path for path in moved if prefer(path)] or moved
@@ -271,7 +288,7 @@ def resolve_page(
     if moved:
         return resolve_reference(root, moved[0], serve_stale=serve_stale)
     key = vault.title_key(raw)
-    with egress.decide_without_receipt():
+    with egress.decide_without_receipt(root):
         matches = vault.wikilink_candidates(
             resolver.candidates_by_key,
             resolver.titles.get(key, ()),
@@ -296,7 +313,7 @@ def resolve_ref(root: Path, value: str, *, field: str = "ref") -> str:
     operation refuses it as before.
     """
     raw = str(value or "").strip()
-    if raw.lower().startswith("exomem://"):
+    if memory_refs.names_reference(raw):
         return value
     path = resolve_page(Path(root), raw, field=field)
     owner = memory_refs.read_reference_owner(Path(root), Path(root) / path)
@@ -310,7 +327,7 @@ def resolve_hint(root: Path, value: str) -> str:
     still a hint, so nothing refuses and nothing is said about why it matched no page.
     """
     raw = str(value or "").strip()
-    if raw.lower().startswith("exomem://"):
+    if memory_refs.names_reference(raw):
         return value
     try:
         return resolve_page(Path(root), raw)
@@ -341,7 +358,8 @@ def stale_edit(
         guard = {name: guard}
     return OpError(
         "STALE_EDIT",
-        f"The page changed since that id was issued; its current id is {current.id}.",
+        f"The page changed since that id was issued. Its current id is {current.id}. "
+        "Read the page before retrying. Your earlier edit may already be there.",
         details={"retry_with": {path_field: current.id, **guard}},
     )
 

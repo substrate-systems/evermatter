@@ -89,6 +89,8 @@ def test_preserve_artifacts_has_openai_file_parameter_contract(
         "response_detail",
         "raw_protection",
         "archive",
+        "description",
+        "sensitivity",
     }
     vault_root = tmp_path / "vault"
     shutil.copytree(Path(__file__).resolve().parent / "fixtures", vault_root)
@@ -110,6 +112,8 @@ def test_preserve_artifacts_has_openai_file_parameter_contract(
         "file_id",
         "mime_type",
         "file_name",
+        "diarize",
+        "tracks",
     ]
     assert files["items"]["required"] == ["download_url", "file_id"]
     assert files["items"]["properties"]["file_id"]["minLength"] == 1
@@ -1076,7 +1080,7 @@ def test_preserve_artifacts_keeps_append_only_collision_as_one_failed_outcome(
 
 
 def test_preserve_artifacts_marks_commit_before_media_reconciliation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     from exomem import client_artifacts, media_processing
 
@@ -1126,6 +1130,8 @@ def test_preserve_artifacts_marks_commit_before_media_reconciliation(
     assert result["files"][0]["warnings"] == [
         "media reconciliation failed; evidence remains recoverable"
     ]
+    # The cause reaches the service log: on 2026-11-22 a warning without it left the failure undiagnosable.
+    assert any(r.exc_info and "worker unavailable" in str(r.exc_info[1]) for r in caplog.records)
 
 
 class _NullBoundaryManager:

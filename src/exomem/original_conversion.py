@@ -192,7 +192,7 @@ def _read_inventory(vault: Path) -> _Inventory:
         else:
             if size != binary.size:
                 inventory.unreadable.append({"path": binary.path, "reason": "the original's size differs from its page"})
-            else:
+            elif originals.may_share_bytes(binary.path):  # A suffix-less file stays an ordinary file, as new filings do.
                 inventory.convert.append(filing)
             continue
         try:
@@ -300,8 +300,9 @@ def _convert_batch(vault: Path, filings: Sequence[_Filing], outcome: _Outcome) -
             return []
         held: list[_Filing] = []
         for attempt in range(3):
-            with maintenance_jobs.chunk_hold(vault, _OPERATION):
-                pinned, raced = _retire(vault, ready, outcome)
+            pinned, raced = maintenance_jobs.in_hold(
+                vault, _OPERATION, lambda _boundary, ready=ready: _retire(vault, ready, outcome)
+            )
             held.extend(pinned)
             if attempt == 2:
                 outcome.changed.extend(filing.original for filing, _prepared, _seen in raced)  # Still contended.

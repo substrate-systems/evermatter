@@ -16,25 +16,30 @@ import logging
 import os
 import shutil
 import signal
+import sqlite3
 import statistics
 import sys
 import threading
 import time
-from contextlib import ExitStack, contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import test_media_store as media_store_suite
 import test_vault_store_read_write as read_write
+from test_evidence_custody_default import LABEL, _send, upload_env  # noqa: F401
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_media_store import _offload, _volume
 from test_scene_frames import _FakeImg, _scene
 from test_vault_store_binary_writers import VIDEO, frame_rows
-from test_vault_store_bypass_writers import RAW_SOURCE
+from test_vault_store_bypass_writers import RAW_SOURCE, govern
+from test_vault_store_derivation_queue import HOLD_GROWTH_LIMIT_MS, SLOW_DERIVATION_SECONDS, holds
+from test_vault_store_governed_writers import tombstones
 from test_vault_store_media import PICTURE, PICTURE_BYTES
 from test_vault_store_migration import ALPHA, BETA, DIAGRAM, DIAGRAM_BYTES, vault  # noqa: F401
-from test_vault_store_write_path import store_rows
+from test_vault_store_write_path import bm25_paths, store_rows
 
 from exomem import (
     commands,
@@ -42,21 +47,31 @@ from exomem import (
     epistemic_graph,
     extract,
     extraction_parts,
+    freshness,
     graph_drain,
+    lexstore,
+    media_bindings,
     media_jobs,
+    media_replicas,
     media_store,
     media_worker,
     mutation_lock,
+    readiness,
     relation_review,
     reserved_paths,
     scene_frames,
     schema,
+    semantic_contract,
     server_runtime,
+    service_standby,
+    warmup,
     writer_lease,
 )
-from exomem.collection_store import runtime
+from exomem.cli_ops import OpError
+from exomem.collection_store import connection, runtime
+from exomem.governance import lifecycle
 from exomem.governance.principal import owner_principal, request_scope
-from exomem.vault_store import importer, projector, read, rederive, write
+from exomem.vault_store import derivation, derive, importer, projector, read, rederive, write
 from exomem.vault_store import media as store_media
 from exomem.vault_store import mode as store_mode
 from exomem.writer_lease import get_manager
@@ -68,6 +83,13 @@ selected_store = media_store_suite.selected_store
 
 SCHEMA = "Knowledge Base/_Schema"
 NOTES = "Knowledge Base/Notes"
+
+
+def worker_writes(monkeypatch, enabled=True):
+    """Run the rest of the test as a process on one arm of the S1 switch, which a service pins at
+    its start (``runtime.worker_writes_enabled``). A process that starts holds no corpus."""
+    monkeypatch.setattr(runtime, "_WORKER_WRITES", enabled)
+    semantic_contract.reset_corpus_context_cache()
 
 
 @pytest.fixture
@@ -96,18 +118,21 @@ def service(stored, monkeypatch):
 
 
 @contextmanager
-def store_thread(root):
+def store_thread(root, *, startup_seconds=60, shutdown_seconds=None):
     """The service's store thread on ``root``, as a service starts it, but with no projector."""
     manager = writer_lease.start_server_lifecycle()
     server = None
     try:
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + startup_seconds
         while (server := runtime._SERVERS.get(root.resolve())) is None or server.runtime is None:
             assert time.monotonic() < deadline, "the store thread did not open the store"
             time.sleep(0.05)
         yield
     finally:
-        manager.close()
+        if shutdown_seconds is None:
+            manager.close()
+        else:
+            manager.close(deadline=time.monotonic() + shutdown_seconds)
         if server is not None:
             server.thread.join(10)
         writer_lease._MANAGERS.pop(manager.config, None)
@@ -132,6 +157,204 @@ def commit(root, **change):
             writer, write.StoreChange(write.Origin.GOVERNED, "served test", **change)
         )
     )
+
+
+def test_a_collection_snapshot_and_its_page_reads_share_the_same_commit(stored, service):
+    server = runtime._server(stored)
+    earlier = b"# Earlier page\n"
+    later = b"# Later page\n"
+    commit(stored, puts=(write.PagePut(ALPHA, earlier),))
+
+    def read_page_after_commit():
+        commit(stored, puts=(write.PagePut(ALPHA, later),))
+        with read.request_snapshot(stored, catch_up=True), read.snapshot(stored) as view:
+            return view.page(ALPHA).body
+
+    with request_scope(owner_principal(surface="mcp")):
+        assert server.read_beside(read_page_after_commit, initial=None, borrow=False, progress=False) == earlier
+    with read.snapshot(stored) as latest:
+        assert latest.page(ALPHA).body == later
+
+
+def test_store_occupancy_times_served_work_from_the_take(stored, service, caplog):  # noqa: F811
+    import logging
+
+    from exomem import command_surface, metrics
+
+    server = runtime._SERVERS[stored.resolve()]
+    occupied, finish = threading.Event(), threading.Event()
+    releasing = {}
+    request_id = "af1500ff-95be-4c48-b035-879ef526c423"
+
+    def occupy():
+        occupied.set()
+        assert finish.wait(10)
+
+    def read_at_take():
+        releasing["taken"] = time.perf_counter()
+
+    def read():
+        with command_surface.mcp_request_correlation(request_id):
+            server.call(read_at_take, read_only=True, wake_maintenance=False)
+
+    holder = threading.Thread(target=lambda: server.call(occupy))
+    caller = threading.Thread(target=read)
+    with caplog.at_level(logging.DEBUG, logger=runtime.__name__):
+        holder.start()
+        try:
+            assert occupied.wait(10)
+            caller.start()
+            deadline = time.monotonic() + 10
+            while not server.has_queued_requests():
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+            queued_at = time.perf_counter()
+            time.sleep(0.2)
+        finally:
+            finish.set()
+            holder.join(10)
+            if caller.ident is not None:
+                caller.join(10)
+        # A following take cannot start before the preceding occupancy record.
+        server.call(lambda: None, read_only=True, wake_maintenance=False)
+
+    occupancy = [record.fields for record in caplog.records
+                 if getattr(record, "event", None) == "store_thread_occupancy"]
+    [entry] = [fields for fields in occupancy if fields["request_id"] == request_id]
+    assert any(fields["execution"] == entry["execution"] and fields["request_id"] is None
+               for fields in occupancy)
+    assert 0 <= entry["cpu_ms"] <= entry["elapsed_ms"] + 1
+    assert entry["elapsed_ms"] < (releasing["taken"] - queued_at) * 1000
+    assert any(histogram["name"] == "exomem_store_thread_occupancy_ms"
+               and histogram["labels"] == {"execution": entry["execution"], "site": entry["site"]}
+               for histogram in metrics.snapshot()["histograms"])
+
+
+@pytest.mark.parametrize(("visible_name", "fragment", "hidden_body", "outcome"), [
+    ("Beacon", "^signal", "- [rule] West signal. ^signal", "ambiguous"),
+    ("Beacon Ledger", "signal", "## Signal\n\nWest signal.", "not_unit"),
+])
+def test_link_pages_resolve_the_visible_namesake_before_counting(
+    stored, service, visible_name, fragment, hidden_body, outcome,
+):
+    source = f"{NOTES}/Dispatch.md"
+    visible = f"{NOTES}/East/{visible_name}.md"
+    hidden = f"{NOTES}/West/Beacon.md"
+    commit(stored, puts=(
+        write.PagePut(source, (f"# Dispatch\n\nFollow [[Beacon#{fragment}|the signal]].\n"
+                               f"\n![[Beacon#{fragment}]]\n\n`[[Beacon#{fragment}]]`\n").encode()),
+        write.PagePut(visible, b"---\ntitle: Beacon\n---\n# Beacon\n\n- [rule] East signal. ^signal\n"),
+        write.PagePut(hidden, f"---\ntitle: Beacon\n---\n# Beacon\n\n{hidden_body}\n".encode()),
+    ))
+    derived(stored)
+    assert store_rows(
+        stored, "SELECT resolution FROM graph_unit_links WHERE source_path = ? ORDER BY occurrence", source,
+    ) == [(outcome,), (outcome,)]
+
+    graph = epistemic_graph.EpistemicGraphIndex(stored)
+    assert graph.unit_links(visible, incoming=True).total == 0
+    def allowed(path):
+        return path != hidden
+
+    first = graph.unit_links(visible, incoming=True, keep=allowed, limit=1)
+    assert first.state == "ready" and first.total == 2
+    assert [(path, link.embed) for path, link in first.links] == [(source, False)]
+    second = graph.unit_links(visible, incoming=True, keep=allowed, limit=1, after=first.next_after)
+    assert second.total == 2 and second.next_after is None
+    assert [(path, link.embed) for path, link in second.links] == [(source, True)]
+    assert graph.unit_links(hidden, incoming=True, keep=allowed).total == 0
+
+
+def test_fragment_landing_follows_committed_bytes_while_the_projection_lags(stored, service, monkeypatch):
+    source = f"{NOTES}/Watch.md"
+    graph = epistemic_graph.EpistemicGraphIndex(stored)
+    (stored / BETA).write_text("# Beta\n\n- [rule] Obsolete signal. ^removed\n")
+    commit(stored, puts=(
+        write.PagePut(BETA, b"---\ntitle: Beta\n---\n# Beta\n\n## Overview\n\n- [rule] Current signal. ^signal\n"),
+        write.PagePut(source, b"# Watch\n\n[[Notes/Beta#^signal]] [[Notes/Beta#^removed]] [[Notes/Beta#Overview]]\n"),
+    ))
+    derived(stored)
+    sql = "SELECT fragment, resolution FROM graph_unit_links WHERE source_path = ? ORDER BY occurrence"
+    assert store_rows(stored, sql, source) == [
+        ("^signal", "unit"), ("^removed", "missing"), ("Overview", "not_unit"),
+    ]
+    assert graph.unit_links(source).total == 1
+
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_args, **_kwargs: derivation.Drained())
+        commit(stored, deletes=(write.PageDelete(BETA),))
+        assert store_rows(stored, "SELECT path FROM store_derivation_queue WHERE path = ?", BETA) == [(BETA,)]
+        page = graph.unit_links(source)
+        assert page.state == "lag" and page.total is None
+    derived(stored)
+    assert graph.unit_links(source).total == 0
+    assert store_rows(stored, sql, source) == [
+        ("^signal", "missing"), ("^removed", "missing"), ("Overview", "missing"),
+    ]
+    assert (stored / BETA).exists()
+
+
+def test_link_pages_find_a_moved_claim_after_filtering_the_live_namesake(stored, service):
+    source = f"{NOTES}/Dispatch.md"
+    visible = f"{NOTES}/Moved Claim.md"
+    hidden = f"{NOTES}/Current/Beacon.md"
+    prior = f"{NOTES}/Prior/Beacon.md"
+    moved_text = (
+        "---\ntitle: Moved Claim\nexomem_id: 11111111-1111-4111-8111-111111111111\n"
+        f"moved_from:\n- path: {prior}\n---\n# Moved Claim\n\n- [rule] East signal. ^signal\n"
+    )
+    commit(stored, puts=(
+        write.PagePut(source, b"# Dispatch\n\n[[Beacon#^signal]] ![[Notes/Prior/Beacon#^signal]]\n"),
+        write.PagePut(visible, moved_text.encode()),
+        write.PagePut(hidden, b"# Beacon\n\n- [rule] West signal. ^signal\n"),
+    ))
+    derived(stored)
+    graph = epistemic_graph.EpistemicGraphIndex(stored)
+
+    def allowed(path):
+        return path != hidden
+
+    page = graph.unit_links(visible, incoming=True, keep=allowed)
+    assert page.total == 2
+    assert [path for path, _ in page.links] == [source, source]
+    commit(stored, puts=(write.PagePut(visible, moved_text.replace("^signal", "^new").encode()),))
+    derived(stored)
+    assert store_rows(
+        stored, "SELECT resolution FROM graph_unit_links WHERE target_path = ?", visible,
+    ) == [("missing",)]
+    assert graph.unit_links(visible, incoming=True, keep=allowed).total == 0
+
+
+def test_a_served_assessment_commits_page_bytes_before_the_verdict_projection(stored, service, monkeypatch):
+    path = f"{NOTES}/Insights/Signal Assessment.md"
+    commit(stored, puts=(write.PagePut(
+        path,
+        b"---\ntitle: Signal Assessment\ntype: insight\nstatus: active\n---\n# Signal Assessment\n\n"
+        b"See the [[Beacon Design]].\n\n"
+        b"## Claim\n- id: signal\n- verdict: confirmed\n\nThe signal is visible.\n\n"
+        b"## Claim\n- id: lamp\n- verdict: confirmed\n\nThe lamp is lit.\n",
+    ), write.PagePut(
+        f"{NOTES}/Insights/Beacon Design.md",
+        b"---\ntitle: Beacon Design\ntype: insight\nstatus: active\n---\n# Beacon Design\n\n"
+        b"## Observations\n\n- [rule] Keep the beacon lit.\n",
+    )))
+    derived(stored)
+    projected = "SELECT anchor, verdict FROM semantic_units WHERE parent_path = ? AND anchor IS NOT NULL ORDER BY anchor"
+    assert store_rows(stored, projected, path) == [("lamp", "confirmed"), ("signal", "confirmed")]
+    assessment = dict(path=path, operation="assess", unit="signal", verdict="refuted", reason="Checked at the pier.")
+    preview = call(stored, "observe_memory", **assessment, validate_only=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_args, **_kwargs: derivation.Drained())
+        result = call(
+            stored, "observe_memory", **assessment, response_detail="full",
+            transition_token=preview["semantic"]["transition_token"],
+        )
+        assert result["diagnostics"]["operational"]["state"] == "committed"
+        assert b"verdict: refuted" in read_write.stored_body(stored, path)
+        assert store_rows(stored, projected, path) == [("lamp", "confirmed"), ("signal", "confirmed")]
+        assert epistemic_graph.EpistemicGraphIndex(stored).unit_links(path).state == "lag"
+    derived(stored)
+    assert store_rows(stored, projected, path) == [("lamp", "confirmed"), ("signal", "refuted")]
 
 
 @contextmanager
@@ -187,13 +410,1530 @@ def test_a_note_trashed_through_the_served_door_comes_back_through_it(stored, se
         stored, "manage_memory_file", operation="delete", path=path, confirm=True,
         response_detail="full",
     )
-    trash_path = trashed["diagnostics"]["trash_path"]
+    # The reply acknowledges the page's derived rows, so the delete's own result is its leaf.
+    trash_path = trashed["diagnostics"]["leaf_result"]["trash_path"]
 
     recovered = call(stored, "manage_memory_file", operation="recover", trash_path=trash_path)
 
     assert recovered["path"] == path
     assert read.owned_bytes(stored, path) == body
     assert not read.page_exists(stored, trash_path)
+
+
+def test_a_governed_trash_through_the_served_door_settles_its_receipt_in_the_request(stored, service):
+    """A governed page trashed as an agent trashes it. Settled before its request derived the rows,
+    the trash found them deferred, warned that its state was not exact and left its receipt and
+    tombstone pending until a reconcile; a recovery in that state keeps the page hidden."""
+    govern(stored, BETA)
+
+    reply = call(stored, "manage_memory_file", operation="delete", path=BETA, confirm=True,
+                 force_orphan=True)
+
+    assert not any("not exact" in warning for warning in reply.get("warnings", ()))
+    assert [marker["state"] for marker in tombstones(stored)] == ["committed"]
+
+
+def test_a_governed_trash_holds_the_boundary_no_longer_when_its_derivation_is_slow(
+    stored, service, monkeypatch
+):
+    """A governed page trashed, recovered and trashed again through the served door, the second
+    time with rows that take seconds to derive. Settled under the boundary, the trash held it for
+    those seconds; it holds it no longer, and its request still settles its receipt."""
+    govern(stored, BETA)
+    held = holds(monkeypatch)
+    delay = [0.0]
+    real = derive.derive_paths
+
+    def derive_paths(*arguments, **keywords):
+        time.sleep(delay[0])
+        return real(*arguments, **keywords)
+
+    monkeypatch.setattr(derive, "derive_paths", derive_paths)
+    call(stored, "manage_memory_file", operation="delete", path=BETA, confirm=True, force_orphan=True)
+    quick = max(held)
+    # A governed reply withholds the trashed path; its tombstone names it.
+    [trashed] = tombstones(stored)[0]["manifest"]
+    call(stored, "manage_memory_file", operation="recover", trash_path=trashed["trash_path"])
+    held.clear()
+    delay[0] = SLOW_DERIVATION_SECONDS
+
+    reply = call(stored, "manage_memory_file", operation="delete", path=BETA, confirm=True,
+                 force_orphan=True)
+
+    slow = max(held)
+    assert slow - quick < HOLD_GROWTH_LIMIT_MS, (
+        f"the trash held the boundary {slow:.0f} ms with a {SLOW_DERIVATION_SECONDS:.0f} s "
+        f"derivation, against {quick:.0f} ms with an instant one"
+    )
+    assert not any("not exact" in warning for warning in reply.get("warnings", ()))
+    assert [marker["state"] for marker in tombstones(stored)][-1:] == ["committed"]
+
+
+def test_a_governed_trash_whose_rows_cannot_be_derived_says_so_in_its_reply(
+    stored, service, monkeypatch
+):
+    """A governed page trashed while its rows fail to derive. The trash settles after its terminal,
+    so a warning that the settling adds then must still reach the reply, which otherwise says
+    nothing while the content stays tombstoned."""
+    govern(stored, BETA)
+
+    def derive_paths(*arguments, **keywords):
+        raise RuntimeError("the derivation fails")
+
+    monkeypatch.setattr(derive, "derive_paths", derive_paths)
+
+    reply = call(stored, "manage_memory_file", operation="delete", path=BETA, confirm=True,
+                 force_orphan=True, response_detail="full")
+
+    assert lifecycle.TRASH_NOT_EXACT in reply["warnings"]
+    assert reply["diagnostics"]["operational"]["warnings_count"] == len(reply["warnings"])
+    assert [marker["state"] for marker in tombstones(stored)] == ["pending"]
+
+
+def test_a_full_reply_names_each_derived_component_as_its_acknowledgement_does(stored, service):
+    """A move's and a delete's full replies, as an agent reads them: the writer's index report, made
+    before the request derived the rows, named them deferred beside an acknowledgement that names
+    them completed."""
+    moved = f"{NOTES}/Beta Moved.md"
+    replies = [
+        call(stored, "manage_memory_file", operation="move", old_path=BETA, new_path=moved,
+             response_detail="full"),
+        call(stored, "manage_memory_file", operation="delete", path=moved, confirm=True,
+             force_orphan=True, response_detail="full"),
+    ]
+
+    for reply in replies:
+        acknowledged = {(item["component"], item["state"])
+                        for item in reply["diagnostics"]["derived_components"]}
+        index = reply["diagnostics"]["leaf_result"]["index"]
+        # A delete's index is one report; a move's holds one per side of the move.
+        reports = [index] if "components" in index else [*index["upsert_reports"], index["delete_report"]]
+        reported = {(item["component"], item["outcome"]) for report in reports
+                    for item in report["components"]
+                    if item["component"] in {component for component, _state in acknowledged}}
+        assert reported and reported <= acknowledged, (reported, acknowledged)
+
+
+def derived(root, seconds=60):
+    """Wait until the store thread has derived every intent that has not failed.
+
+    A served write acknowledges at its commit, and the store thread derives its rows after that,
+    so a raw read of derived rows right after a served call would race that drain. A request waits
+    for it on its own (``read.request_snapshot``); a raw read does not.
+    """
+    deadline = time.monotonic() + seconds
+    while store_rows(root, "SELECT 1 FROM store_derivation_queue WHERE failed_code IS NULL LIMIT 1"):
+        assert time.monotonic() < deadline, "the store thread derived the rows of the served writes"
+        time.sleep(0.02)
+
+
+@contextmanager
+def derivation_held(monkeypatch):
+    """Every derivation on the store thread waits until the yielded event is set (or 30 s pass)."""
+    release = threading.Event()
+    real = derive.derive_paths
+
+    def derive_paths(*arguments, **keywords):
+        release.wait(30)
+        return real(*arguments, **keywords)
+
+    monkeypatch.setattr(derive, "derive_paths", derive_paths)
+    try:
+        yield release
+    finally:
+        release.set()
+
+
+QUOKKA = {
+    "title": "Quokka census", "status": "draft", "summary": "A census finding.",
+    "content": "## Observations\n\n- [finding] The quokka population grew near [[Alpha]].\n",
+}
+
+
+def test_a_cold_keyed_and_unkeyed_save_leave_the_corpus_build_to_startup(stored, monkeypatch):
+    from test_collection_store_s1_gate import _until
+
+    from exomem import semantic_contract
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    semantic_contract.evict_corpus_context(stored)
+    build = semantic_contract.collect_store_corpus
+    entered, finish = threading.Event(), threading.Event()
+    writer_threads = []
+
+    def held(root):
+        writer_threads.append(runtime.on_store_thread(root))
+        entered.set()
+        assert finish.wait(30)
+        return build(root)
+
+    monkeypatch.setattr(semantic_contract, "collect_store_corpus", held)
+    with store_thread(stored):
+        try:
+            assert entered.wait(10)
+            for arguments in (QUOKKA, {**QUOKKA, "idempotency_key": "quokka-corpus-cold"}):
+                with pytest.raises(OpError) as refused:
+                    call(stored, "remember", **arguments)
+                assert refused.value.code == "MUTATION_WARMING"
+                assert refused.value.details["committed"] is False
+            assert semantic_contract.cached_corpus_census(stored) is None
+        finally:
+            finish.set()
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        saved = call(stored, "remember", **QUOKKA, idempotency_key="quokka-corpus-cold")
+        assert saved["path"]
+        assert writer_threads == [False]
+
+
+@pytest.mark.parametrize(("release_route", "detail"), [
+    ("snapshot", "compact"), ("open_timeout", "compact"),
+    ("started_filter_busy", "compact"), ("started_filter_busy", "legacy"),
+])
+def test_a_served_save_filters_only_once_after_the_store_leaf(
+    stored, monkeypatch, release_route, detail
+):
+    from test_collection_store_s1_gate import _until
+
+    from exomem import request_budget, semantic_contract
+    from exomem.collection_store.preview import bound_writer
+    from exomem.governance import egress
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    real_invoke = writer_lease.LeaseManager.invoke
+    postfilter = egress.postfilter
+    invocations = []
+    filters = []
+    filter_busy = release_route == "started_filter_busy"
+    replay_cut = filter_busy and detail == "compact"
+
+    def invoke(manager, command, injected, *args, **kwargs):
+        if command.name == "remember":
+            invocations.append(runtime.on_store_thread(stored))
+        return real_invoke(manager, command, injected, *args, **kwargs)
+
+    def filter_reply(name, result, root, **kwargs):
+        if name == "remember":
+            writer = bound_writer(root)
+            assert writer is not None
+            assert request_budget.current_checkpoint() is None
+            assert read.page_exists(root, result["path"])
+            filters.append(runtime.on_store_thread(root))
+            if release_route == "snapshot":
+                time.sleep(0.12)
+                # The connection's progress handler still has a reference to the open checkpoint.
+                assert writer.connection.execute(
+                    "WITH RECURSIVE ticks(step) AS (VALUES(0) UNION ALL "
+                    "SELECT step + 1 FROM ticks WHERE step < 1000) SELECT max(step) FROM ticks"
+                ).fetchone() == (1000,)
+            if filter_busy:
+                raise connection.busy(f"private contents of {result['path']}")
+        return postfilter(name, result, root, **kwargs)
+
+    monkeypatch.setattr(writer_lease.LeaseManager, "invoke", invoke)
+    monkeypatch.setattr(egress, "postfilter", filter_reply)
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        if release_route == "open_timeout":
+            server = runtime._SERVERS[stored.resolve()]
+
+            def refuse_snapshot(*_args, **_kwargs):
+                assert request_budget.store_read_checkpoint() is not None
+                raise request_budget.ReadBudgetExhausted()
+
+            monkeypatch.setattr(server, "read_beside", refuse_snapshot)
+        key = {"idempotency_key": "quokka-cut-replay"} if replay_cut else {}
+        reply = call(stored, "remember", **QUOKKA, **key, response_detail=detail)
+        if release_route == "started_filter_busy":
+            with get_manager().idempotency._connect(read_only=True) as db:
+                assert db.execute("SELECT reason FROM terminal_withheld WHERE request_id = ?",
+                                  (reply["request_id"],)).fetchone() == ("terminal_filter_failed",)
+        if replay_cut:
+            filter_busy = False
+            replay = call(stored, "remember", **QUOKKA, **key, response_detail=detail)
+            assert replay["replayed"] is True and read.page_exists(stored, replay["path"])
+            assert "withheld" not in replay
+            assert "sync" not in replay, "the leaf stored this save's advice; the replay marked it"
+
+    assert invocations == ([True, True] if replay_cut else [True])
+    assert filters == ([False, False] if replay_cut else [release_route == "open_timeout"])
+    if release_route == "started_filter_busy":
+        assert reply["committed"] is True
+        assert reply["request_id"]
+        assert reply["withheld"] == {"state": "unavailable", "reason": "terminal_filter_failed"}
+        assert "path" not in reply
+    else:
+        assert "withheld" not in reply
+        assert reply["path"]
+
+
+def test_a_restricted_keyed_save_replays_through_the_worker_filter(stored, tmp_path, monkeypatch):
+    from granted_writer import grant_writer
+
+    from exomem.collection_store.preview import bound_writer
+    from exomem.governance import egress
+    from exomem.governance.principal import effective_principal
+
+    worker_writes(monkeypatch, False)
+    govern(stored, ALPHA)
+    writer = grant_writer(
+        stored,
+        tmp_path,
+        monkeypatch,
+        protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+        writable_paths=["Notes/**"],
+        capture_paths=["Knowledge Base/Notes"],
+        config_dir=tmp_path.parent,
+    )("external")
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "remember")
+    arguments = {**QUOKKA, "content": QUOKKA["content"].replace("[[Alpha]]", "[[Beta]]")}
+    arguments.update(
+        idempotency_key="quokka-restricted-replay", idempotency_principal_scope="external"
+    )
+    filters = []
+    postfilter = egress.postfilter
+
+    def filter_reply(name, result, root, **kwargs):
+        if name == "remember" and result.get("replayed") is True:
+            assert bound_writer(root) is not None
+            assert effective_principal() == writer
+            keep = egress.restricted_release_filter(root)
+            assert not keep(ALPHA)
+            assert keep(result["path"])
+            filters.append(runtime.on_store_thread(root))
+        return postfilter(name, result, root, **kwargs)
+
+    monkeypatch.setattr(egress, "postfilter", filter_reply)
+    with store_thread(stored), request_scope(writer):
+        saved = writer_lease.invoke_command(command, stored, **arguments)
+        former_replay = writer_lease.invoke_command(command, stored, **arguments)
+        worker_writes(monkeypatch)
+        worker_replay = writer_lease.invoke_command(command, stored, **arguments)
+
+    assert filters == [True, False]
+    assert former_replay["replayed"] is True
+    assert former_replay["path"] == saved["path"]
+    assert worker_replay == former_replay
+
+
+@pytest.mark.parametrize("taken", [False, True])
+def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
+    stored, monkeypatch, taken
+):
+    from test_collection_store_s1_gate import _until
+
+    from exomem import semantic_contract
+    from exomem.governance import egress
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EXOMEM_FAST_DURABLE_ACK", raising=False)
+    hold_entered, release_hold = threading.Event(), threading.Event()
+    filter_entered, release_filter = threading.Event(), threading.Event()
+    postfilter = egress.postfilter
+    slug = "queue-cut-proof"
+    arguments = {**QUOKKA, "slug": slug, "idempotency_key": "queue-cut-proof"}
+
+    def hold_store():
+        hold_entered.set()
+        assert release_hold.wait(10)
+
+    def filter_reply(name, result, root, **kwargs):
+        if name == "remember" and not result.get("replayed"):
+            filter_entered.set()
+            assert release_filter.wait(10)
+        return postfilter(name, result, root, **kwargs)
+
+    def open_refused(*_args, **_kwargs):
+        raise connection.busy("snapshot admission is temporarily unavailable")
+
+    monkeypatch.setattr(egress, "postfilter", filter_reply)
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        server = runtime._SERVERS[stored.resolve()]
+        terminal = server.read_write_terminal
+
+        def after_leaf(work):
+            blocker = None
+            try:
+                if not taken:
+                    blocker = threading.Thread(
+                        target=lambda: server.call(
+                            hold_store, read_only=True, wake_maintenance=False
+                        ),
+                    )
+                    blocker.start()
+                    assert hold_entered.wait(5)
+                with monkeypatch.context() as queue:
+                    queue.setattr(server, "read_beside", open_refused)
+                    queue.setattr(
+                        server,
+                        "_deadlines",
+                        lambda entry, *_a, **_k: (False, entry + 0.5, entry + 0.5),
+                    )
+                    return terminal(work)
+            finally:
+                release_hold.set()
+                release_filter.set()
+                if blocker is not None:
+                    blocker.join(5)
+
+        with monkeypatch.context() as queued_terminal:
+            queued_terminal.setattr(server, "read_write_terminal", after_leaf)
+            cut = call(stored, "remember", **arguments)
+        assert filter_entered.is_set() is taken
+        reason = "terminal_read_not_finished" if taken else "terminal_read_not_taken"
+        assert cut == {"committed": True, "request_id": cut["request_id"],
+                       "withheld": {"state": "unavailable", "reason": reason}}
+        with server.manager.idempotency._connect(read_only=True) as db:
+            assert db.execute("SELECT request_id, reason FROM terminal_withheld").fetchall() == [
+                (cut["request_id"], reason),
+            ]
+        replay = call(stored, "remember", **arguments)
+
+    assert replay["replayed"] is True
+    assert "sync" not in replay, "the leaf stored this save's advice; the replay marked it"
+    rows = store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md")
+    assert rows == [(replay["path"],)]
+
+
+@pytest.mark.parametrize(
+    "cause", ["store_handoff", "store_publication", "store_bootstrap", "store_idle_release"]
+)
+def test_a_served_save_queues_its_filter_when_the_writer_cannot_lend_a_snapshot(
+    stored, monkeypatch, cause
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from test_collection_store_s1_gate import _until
+    from test_collection_store_service import held_handoff
+
+    from exomem import call_spans, semantic_contract
+    from exomem.collection_store.preview import bound_writer
+    from exomem.governance import egress
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    if cause in {"store_bootstrap", "store_idle_release"}:
+        # A preferred replica can reclaim the grant in its renewal thread as soon as it releases it.
+        monkeypatch.setenv("EXOMEM_WRITER_LEASE_PREFERRED", "0")
+    postfilter = egress.postfilter
+    calls = []
+    spans = []
+    worker = threading.current_thread()
+
+    def filter_reply(name, result, root, **kwargs):
+        if name == "remember":
+            assert bound_writer(root) is not None
+            assert read.page_exists(root, result["path"])
+            calls.append(threading.current_thread())
+        return postfilter(name, result, root, **kwargs)
+
+    monkeypatch.setattr(egress, "postfilter", filter_reply)
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        server = runtime._SERVERS[stored.resolve()]
+        manager = server.manager
+        release_reply, open_snapshot = server.read_write_terminal, server.read_beside
+
+        def after_leaf(work):
+            assert threading.current_thread() is worker
+            with ExitStack() as held, ExitStack() as lease, monkeypatch.context() as observed:
+                resume = None
+                if cause == "store_handoff":
+                    resume = held.enter_context(held_handoff(SimpleNamespace(manager=manager)))
+                elif cause == "store_publication":
+                    publishing, resume = threading.Event(), threading.Event()
+
+                    def publish():
+                        with manager._store_publication_window(manager._fencing_token, patience=5):
+                            publishing.set()
+                            assert resume.wait(10)
+
+                    publisher = held.enter_context(ThreadPoolExecutor(max_workers=1))
+                    pending = publisher.submit(publish)
+                    held.callback(pending.result, 10)
+                    held.callback(resume.set)
+                    assert publishing.wait(10)
+                else:
+                    old_token = manager._fencing_token
+                    assert manager._release_collection_store(
+                        old_token, deadline=time.monotonic() + 15, drain_views=False
+                    )
+                    assert server._idle_released()
+                    if cause == "store_bootstrap":
+                        # The coordinator has granted the new token and takeover has yet to
+                        # admit it.
+                        lease.enter_context(manager._store_condition)
+                        token = manager.ensure_writer(cause="startup").fencing_token
+                        assert token != old_token and not server.runtime.reporting_ready(token)
+
+                def release_after_open(*args, **kwargs):
+                    if threading.current_thread() is not worker:
+                        return open_snapshot(*args, **kwargs)
+                    try:
+                        return open_snapshot(*args, **kwargs)
+                    finally:
+                        if resume is not None:
+                            resume.set()
+                        lease.close()
+
+                observed.setattr(server, "read_beside", release_after_open)
+                trace = call_spans.MCP_CALL_TOKEN.set(cause)
+                try:
+                    return release_reply(work)
+                finally:
+                    spans.extend(call_spans.pop_call_spans(cause))
+                    call_spans.MCP_CALL_TOKEN.reset(trace)
+
+        monkeypatch.setattr(server, "read_write_terminal", after_leaf)
+        reply = call(stored, "remember", **QUOKKA)
+
+    assert reply["path"] and "withheld" not in reply
+    assert calls == [server.thread]
+    fallbacks = [span for span in spans if span["name"] == "store.terminal_fallback"]
+    assert len(fallbacks) == 1 and fallbacks[0]["count"] == 1
+    assert fallbacks[0]["fields"][cause] == 1
+
+
+@pytest.mark.parametrize("cause", ["store_closed", "store_disabled"])
+def test_a_committed_save_keeps_a_content_free_outcome_when_its_store_stops_serving(
+    stored, monkeypatch, cause
+):
+    from test_collection_store_s1_gate import _until
+
+    from exomem import semantic_contract
+    from exomem.collection_store import capability
+    from exomem.governance import egress
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EXOMEM_FAST_DURABLE_ACK", raising=False)
+    filters = []
+    postfilter = egress.postfilter
+    slug = "terminal-cut-proof"
+
+    def filter_reply(name, result, root, **kwargs):
+        if name == "remember":
+            filters.append(result)
+        return postfilter(name, result, root, **kwargs)
+
+    monkeypatch.setattr(egress, "postfilter", filter_reply)
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        server = runtime._SERVERS[stored.resolve()]
+        terminal = server.read_write_terminal
+
+        def after_leaf(work):
+            if cause == "store_closed":
+                server.manager.close(drain_views=False)
+                server.thread.join(10)
+                assert not server.thread.is_alive()
+                return terminal(work)
+            # Keep the service open to test the rollback marker independently of shutdown.
+            with closing(sqlite3.connect(connection.store_path(stored))) as db:
+                with db:
+                    db.execute(
+                        "INSERT INTO store_meta(key, value) VALUES(?, '1')",
+                        (capability.DISABLED_KEY,),
+                    )
+                try:
+                    assert capability.records_summary_disabled(stored)
+                    return terminal(work)
+                finally:
+                    # Let the fixture close and publish normally after this read.
+                    with db:
+                        db.execute(
+                            "DELETE FROM store_meta WHERE key = ?", (capability.DISABLED_KEY,)
+                        )
+
+        # An unkeyed save as the MCP surface sends it: its retry scope makes a repeat a replay.
+        unkeyed = {**QUOKKA, "slug": slug, "implicit_idempotency_scope": "terminal-cut-session"}
+        with monkeypatch.context() as cut_terminal:
+            cut_terminal.setattr(server, "read_write_terminal", after_leaf)
+            reply = call(stored, "remember", **unkeyed)
+        retried = call(stored, "remember", **unkeyed) if cause == "store_disabled" else None
+
+    assert reply == {
+        "committed": True,
+        "request_id": reply["request_id"],
+        "withheld": {"state": "unavailable", "reason": cause},
+    }
+    # The cut save's own result never reached the filter; only the replay of the retry did.
+    assert reply["request_id"]
+    assert [result.get("replayed") for result in filters] == [True] * (retried is not None)
+    ((path,),) = store_rows(
+        stored, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md"
+    )
+    assert path not in json.dumps(reply)
+    with server.manager.idempotency._connect(read_only=True) as db:
+        rows = db.execute("SELECT request_id, reason FROM terminal_withheld").fetchall()
+    assert rows == [(reply["request_id"], cause)]
+    if retried is not None:
+        # The retry of a cut save replays it: one page, and the advice that its leaf stored.
+        assert retried["replayed"] is True and retried["path"] == path
+        assert "sync" not in retried, "the leaf stored this save's advice; the replay marked it"
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["switch-off", "switch-on"])
+def test_a_served_save_marks_where_its_leaf_returned(stored, monkeypatch, enabled):
+    """Defect that this guards: the worker path never marks the leaf's return, so the drill reads
+    every committed save on the S1 arm as missing its worker-side time (task 1.6)."""
+    from test_collection_store_s1_gate import _until
+
+    from exomem import call_spans, command_surface
+
+    worker_writes(monkeypatch, enabled)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    with store_thread(stored):
+        if enabled:
+            _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        request = command_surface.mcp_request_context("leaf-return", tool="remember")
+        with request as token:
+            try:
+                reply = call(stored, "remember", **QUOKKA)
+            finally:
+                call_spans.record_span_since(
+                    "command.write_after_leaf", "command.write_leaf_returned"
+                )
+                names = {span["name"] for span in call_spans.pop_call_spans(token)}
+
+    assert reply["path"]
+    assert "command.write_after_leaf" in names
+
+
+def test_a_save_on_the_s1_arm_with_the_corpus_cache_off_builds_as_before(stored, monkeypatch):
+    """Defect that this guards: with the corpus cache off no builder runs and no corpus is ever
+    resident, so the store thread's refusal answered every save `MUTATION_WARMING`."""
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    with store_thread(stored):
+        first = call(stored, "remember", **QUOKKA, slug="cache-off-first")
+        second = call(stored, "remember", **QUOKKA, slug="cache-off-second")
+
+    assert first["path"] and second["path"]
+
+
+def test_a_refusal_that_the_store_cannot_release_answers_a_retryable_busy(stored, monkeypatch):
+    """Defect that this guards: a save that did not commit, and whose refusal the store could not
+    release, answered a code with no retry status and no remediation, so a client could not tell
+    that the same save is safe to send again."""
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    real_invoke = writer_lease.LeaseManager.invoke
+
+    def refuse(manager, command, injected, *args, **kwargs):
+        if command.name == "remember":
+            raise OpError("SAVE_REFUSED", "the private title is taken",
+                          details={"committed": False})
+        return real_invoke(manager, command, injected, *args, **kwargs)
+
+    def store_closed(_work):
+        raise runtime.TerminalReadUnavailable("store_closed")
+
+    monkeypatch.setattr(writer_lease.LeaseManager, "invoke", refuse)
+    with store_thread(stored):
+        monkeypatch.setattr(runtime._SERVERS[stored.resolve()], "read_write_terminal", store_closed)
+        with pytest.raises(OpError) as refused:
+            call(stored, "remember", **QUOKKA)
+
+    public = refused.value.as_public_dict()
+    assert refused.value.code == "COLLECTION_STORE_BUSY"
+    assert refused.value.details["status"] == "retryable"
+    assert refused.value.details["committed"] is False
+    assert refused.value.remediation
+    assert "private title" not in json.dumps(public, default=str)
+
+
+def test_a_refusal_whose_filter_fails_answers_as_the_store_thread_path_does(stored, monkeypatch):
+    """Defect that this guards: a filter fault, which fails every retry the same way, answered a
+    retryable busy on the S1 arm, so a client kept retrying a save that no retry could answer."""
+    from exomem.governance import egress
+
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    real_invoke = writer_lease.LeaseManager.invoke
+
+    def refuse(manager, command, injected, *args, **kwargs):
+        if command.name == "remember":
+            raise OpError("SAVE_REFUSED", "the private title is taken",
+                          details={"committed": False})
+        return real_invoke(manager, command, injected, *args, **kwargs)
+
+    def filter_fails(*_args, **_kwargs):
+        raise RuntimeError("the terminal filter failed")
+
+    monkeypatch.setattr(writer_lease.LeaseManager, "invoke", refuse)
+    monkeypatch.setattr(egress, "postfilter_error", filter_fails)
+
+    def answer(enabled):
+        worker_writes(monkeypatch, enabled)
+        with store_thread(stored), pytest.raises(Exception) as failed:
+            call(stored, "remember", **QUOKKA)
+        return type(failed.value), getattr(failed.value, "code", None), str(failed.value)
+
+    assert answer(True) == answer(False)
+
+def test_a_keyed_store_records_replay_keeps_the_row_label_through_the_worker_filter(
+    stored, monkeypatch
+):
+    from test_collection_store_s1_gate import LATER
+    from test_collection_store_writer import CID
+
+    from exomem import capabilities
+    from exomem.collection_store.preview import bound_writer
+    from exomem.governance import egress
+
+    worker_writes(monkeypatch, False)
+    descriptor = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="test", tier2_enabled=True, product_commands=("record_memory",),
+    )
+    label = "Panel shipment"
+    arguments = dict(action="append", collection=CID, item={"title": label}, item_key=LATER,
+                     why="track dispatch", idempotency_key="panel-shipment", response_detail="full")
+    filters = []
+    postfilter = egress.postfilter
+
+    def filter_reply(name, result, root, **kwargs):
+        if name == "record_memory":
+            assert bound_writer(root) is not None
+            filters.append(runtime.on_store_thread(root))
+        return postfilter(name, result, root, **kwargs)
+
+    monkeypatch.setattr(egress, "postfilter", filter_reply)
+    with store_thread(stored), capabilities.active_surface(descriptor):
+        saved = call(stored, "record_memory", **arguments)
+        store_replay = call(stored, "record_memory", **arguments)
+        worker_writes(monkeypatch)
+        worker_replay = call(stored, "record_memory", **arguments)
+
+    assert saved["outcome"] == "committed" and saved["item_key"] == LATER
+    assert store_replay["user_summary"].startswith(f"Saved {label} in Work (")
+    replay_receipt = store_replay["diagnostics"]["operational"]
+    assert replay_receipt["request_id"] == saved["diagnostics"]["operational"]["request_id"]
+    assert worker_replay == store_replay
+    assert filters == [True, True, False]
+    assert store_rows(
+        stored, "SELECT item_key FROM items WHERE collection_id = ? AND item_key = ?", CID, LATER
+    ) == [(LATER,)]
+
+
+def test_a_restricted_store_records_replay_withholds_the_same_row_through_both_filters(
+    stored, tmp_path, monkeypatch
+):
+    from granted_writer import grant_writer
+    from test_collection_store_s1_gate import LATER
+    from test_collection_store_writer import CID
+    from test_governance_egress import SCOPE_ID, write_rule, write_scope
+
+    from exomem import capabilities
+    from exomem.collection_store.preview import bound_writer
+    from exomem.governance import egress
+    from exomem.governance.principal import effective_principal
+
+    worker_writes(monkeypatch, False)
+    write_scope(stored, paths=f"Records/Work/Items/{LATER}.md", name="Dispatch")
+    write_rule(stored, ceiling=egress.LEVEL_FULL)
+    writer = grant_writer(
+        stored, tmp_path, monkeypatch, writable_paths=["Records/**"], writable_scopes=[SCOPE_ID],
+        capture_paths=["Knowledge Base/Records"], config_dir=tmp_path.parent,
+    )("external")
+    descriptor = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="test", tier2_enabled=True, product_commands=("record_memory",),
+    )
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "record_memory")
+    label = "Panel dispatch"
+    arguments = dict(
+        action="append",
+        collection=CID,
+        item={"title": label},
+        item_key=LATER,
+        why="track dispatch",
+        idempotency_key="restricted-dispatch",
+        idempotency_principal_scope="external",
+    )
+    filters = []
+    postfilter = egress.postfilter
+
+    def filter_reply(name, result, root, **kwargs):
+        if name == "record_memory" and kwargs["request_kwargs"]["action"] == "append":
+            assert bound_writer(root) is not None
+            assert effective_principal() == writer
+            filters.append(runtime.on_store_thread(root))
+        return postfilter(name, result, root, **kwargs)
+
+    monkeypatch.setattr(egress, "postfilter", filter_reply)
+    with store_thread(stored), capabilities.active_surface(descriptor), request_scope(writer):
+        saved = writer_lease.invoke_command(command, stored, **arguments)
+        assert saved["outcome"] == "committed"
+        assert saved["user_summary"].startswith(f"Saved {label} in Work (")
+        write_rule(stored, ceiling=egress.LEVEL_NONE)
+        store_replay = writer_lease.invoke_command(command, stored, **arguments)
+        worker_writes(monkeypatch)
+        worker_replay = writer_lease.invoke_command(command, stored, **arguments)
+        visible = writer_lease.invoke_command(command, stored, action="query", collection=CID)
+
+    assert worker_replay == store_replay
+    assert label not in json.dumps(worker_replay)
+    assert label not in [row.get("title") for row in visible["rows"]]
+    assert filters == [True, True, False]
+    assert store_rows(
+        stored, "SELECT item_key FROM items WHERE collection_id = ? AND item_key = ?", CID, LATER
+    ) == [(LATER,)]
+
+
+def test_a_search_right_after_a_save_finds_the_page_and_the_graph_its_link(
+    stored, service, monkeypatch
+):
+    """A save that acknowledges once its page is stored, and a search that starts right after it,
+    before the store thread derived the page's rows. A search that read the rows as they stood would
+    miss the page that the person just saved, and the graph would lack its link."""
+    monkeypatch.setattr(derivation, "READ_WAIT_SECONDS", 10.0)  # a loaded host derives slowly
+    reader_waits = threading.Event()
+    real_caught_up = derivation.caught_up
+
+    def caught_up(still_held_back, seconds, *, may_progress):
+        reader_waits.set()
+        return real_caught_up(still_held_back, seconds, may_progress=may_progress)
+
+    monkeypatch.setattr(derivation, "caught_up", caught_up)
+    real = derive.derive_paths
+
+    def derive_paths(*arguments, **keywords):
+        # The rows follow only once a reader waits for them: no reader can start after them.
+        reader_waits.wait(10)
+        return real(*arguments, **keywords)
+
+    monkeypatch.setattr(derive, "derive_paths", derive_paths)
+
+    saved = call(stored, "remember", **QUOKKA, response_detail="full")
+    found = call(stored, "ask_memory", query="quokka population")
+    context = call(stored, "connect_memory", operation="context", path=saved["path"])
+
+    assert saved["diagnostics"]["operational"]["derived_sync"] == "pending"
+    assert saved["path"] in [hit["path"] for hit in found["hits"]]
+    assert "notice" not in found
+    assert f"file:{ALPHA}" in {edge["dst_key"] for edge in context["graph"]["edges"]}
+
+
+def test_a_search_that_outwaits_its_bound_says_the_rows_lag_and_a_lookup_refuses(
+    stored, service, monkeypatch
+):
+    """A save and a move whose rows the store thread derives only after a later search's wait ran
+    out. The search serves the rows it has and says that recent pages lag; a read of the saved
+    page's reference still finds it from its stored bytes, and a read of the moved page's old path
+    refuses rather than answer that no such page exists."""
+    archived = f"{NOTES}/Archive/Alpha.md"
+    with derivation_held(monkeypatch) as release:
+        saved = call(stored, "remember", **QUOKKA, response_detail="full")["diagnostics"]["leaf_result"]
+        # An explanation keeps the search's internals, the lag figures among them.
+        found = call(stored, "ask_memory", query="quokka population", explain=True)
+        by_reference = call(stored, "read_memory", path=saved["ref"])
+        release.set()
+    derived(stored)
+    with derivation_held(monkeypatch):
+        call(stored, "manage_memory_file", operation="move", old_path=ALPHA, new_path=archived)
+        with pytest.raises(Exception) as refused:  # noqa: PT011 - the dispatcher's error type varies
+            call(stored, "read_memory", path=ALPHA)
+
+    assert saved["path"] not in [hit["path"] for hit in found["hits"]]
+    assert "not yet in the search" in found["notice"]
+    assert found["lag"]["derived_pending"] >= 1
+    assert isinstance(found["lag"]["oldest_derivation_age_seconds"], int)
+    assert saved["path"] not in json.dumps(found["lag"]) and "Quokka" not in found["notice"]
+    assert by_reference["path"] == saved["path"]
+    assert read.DERIVED_BEHIND in str(refused.value), refused.value
+    assert read.page_exists(stored, archived)
+
+
+def test_a_read_beside_a_unit_on_the_store_thread_answers_at_once_and_says_the_rows_lag(
+    stored, service, monkeypatch
+):
+    """Only the store thread derives, at the start of a turn, so a reader that waited for rows while it ran a unit
+    would wait for nothing: its search says the rows lag, and a lookup that finds nothing refuses retryably."""
+    monkeypatch.setattr(derivation, "READ_WAIT_SECONDS", 10.0)  # a wait that began would outlast the assertion
+    archived = f"{NOTES}/Archive/Alpha.md"
+    server = runtime._SERVERS[stored.resolve()]
+    entered, release = threading.Event(), threading.Event()
+
+    def occupy():
+        entered.set()
+        release.wait(30)
+
+    with monkeypatch.context() as stalled:
+        stalled.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
+        saved = call(stored, "remember", **QUOKKA, response_detail="full")["diagnostics"]["leaf_result"]
+        call(stored, "manage_memory_file", operation="move", old_path=ALPHA, new_path=archived)
+        unit = threading.Thread(
+            target=lambda: server.call_store_unit(occupy, wake_maintenance=False))
+        unit.start()
+        try:
+            assert entered.wait(5)
+            started = time.monotonic()
+            found = call(stored, "ask_memory", query="quokka population", explain=True)
+            with pytest.raises(Exception) as refused:  # noqa: PT011 - the dispatcher's error type varies
+                call(stored, "read_memory", path=ALPHA)
+            elapsed = time.monotonic() - started
+        finally:
+            release.set()
+            unit.join(10)
+    derived(stored)
+
+    assert elapsed < 5, "a read waited for rows that only the occupied store thread could derive"
+    assert saved["path"] not in [hit["path"] for hit in found["hits"]]
+    assert "not yet in the search" in found["notice"]
+    assert read.DERIVED_BEHIND in str(refused.value), refused.value
+
+
+def test_a_search_right_after_a_save_finds_the_page_once_another_request_ends(
+    stored, service, monkeypatch
+):
+    """Defect: a search right after a save answered at once without the saved page while another
+    request held the store thread, though the thread derives the page as soon as that request
+    ends. The bounded wait for an acknowledged save's rows holds while a request runs (design
+    D10)."""
+    server = runtime._SERVERS[stored.resolve()]
+    entered, release = threading.Event(), threading.Event()
+
+    def occupy():
+        entered.set()
+        release.wait(30)
+
+    with monkeypatch.context() as stalled:
+        stalled.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
+        saved = call(stored, "remember", **QUOKKA, response_detail="full")
+        saved = saved["diagnostics"]["leaf_result"]
+        request = threading.Thread(target=lambda: server.call(occupy, wake_maintenance=False))
+        request.start()
+        assert entered.wait(5)
+    derivation.owe(stored.resolve())  # only the store thread's next turn derives the saved page
+    ending = threading.Timer(0.3, release.set)
+    ending.start()
+    try:
+        found = call(stored, "ask_memory", query="quokka population")
+    finally:
+        release.set()
+        ending.join()
+        request.join(10)
+
+    assert saved["path"] in [hit["path"] for hit in found["hits"]]
+
+
+@contextmanager
+def backlog_past_the_cap(root):
+    """More pages wait to derive than one check reads, and the store thread derives none of them
+    until the block ends, when it derives them all."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
+        commit(root, puts=tuple(
+            write.PagePut(f"{NOTES}/Backlog {number}.md", f"# Backlog {number}\n".encode())
+            for number in range(derivation.UNDERIVED_CAP + 1)
+        ))
+        yield
+    derivation.owe(root.resolve())
+    derived(root)
+
+
+def test_a_delete_served_beside_a_backlog_past_the_cap_refuses_retryably_and_commits_nothing(
+    stored, service
+):
+    """A person's note, deleted through the served door while more pages wait to derive than one
+    link check reads. The check runs on the store thread, which cannot wait for the drain, so the
+    delete refuses with the retryable derived-behind error and the note stays. Once the store
+    thread has derived the backlog, the same delete runs."""
+    saved = call(stored, "remember", **QUOKKA)
+    derived(stored)
+    with backlog_past_the_cap(stored):
+        revision = store_rows(stored, "SELECT revision FROM store_mode")
+        with pytest.raises(OpError) as refused:
+            call(stored, "manage_memory_file", operation="delete", path=saved["path"], confirm=True)
+        unchanged = store_rows(stored, "SELECT revision FROM store_mode")
+    deleted = call(stored, "manage_memory_file", operation="delete", path=saved["path"], confirm=True)
+
+    assert refused.value.code == read.DERIVED_BEHIND
+    assert "still being indexed" in str(refused.value) and "Nothing was saved" in str(refused.value)
+    assert unchanged == revision
+    assert deleted["path"] == saved["path"]
+    assert not read.page_exists(stored, saved["path"])
+
+
+def test_a_read_by_reference_beside_a_backlog_past_the_cap_refuses_retryably(stored, service):
+    """A page read by its reference while more pages wait to derive than one check reads: the owner
+    of the id could be any waiting page, so the read refuses, retryably, instead of parsing them all.
+    Once the backlog is derived the same read returns the page."""
+    saved = call(stored, "remember", **QUOKKA, response_detail="full")["diagnostics"]["leaf_result"]
+    derived(stored)
+    with backlog_past_the_cap(stored):
+        with pytest.raises(OpError) as refused:
+            call(stored, "read_memory", path=saved["ref"])
+    page = call(stored, "read_memory", path=saved["ref"])
+
+    assert refused.value.code == read.DERIVED_BEHIND
+    assert "still being indexed" in str(refused.value)
+    assert "Nothing was saved" not in str(refused.value), "a read must not speak of a save"
+    assert "Retry in a few seconds" in refused.value.remediation
+    assert page["path"] == saved["path"]
+
+
+def test_a_review_by_reference_beside_a_backlog_past_the_cap_does_not_speak_of_a_save(
+    stored, service
+):
+    """A provenance review names its page by reference while more pages wait to derive than one
+    check reads. `review_memory` can also write, but this call only reads, so its refusal says what
+    it could not answer and nothing about a save."""
+    saved = call(stored, "remember", **QUOKKA, response_detail="full")["diagnostics"]["leaf_result"]
+    derived(stored)
+    with backlog_past_the_cap(stored):
+        with pytest.raises(OpError) as refused:
+            call(stored, "review_memory", mode="provenance", path=saved["ref"])
+
+    assert refused.value.code == read.DERIVED_BEHIND
+    assert "still being indexed" in str(refused.value)
+    assert "Nothing was saved" not in str(refused.value), "a read must not speak of a save"
+
+
+def test_a_read_with_links_beside_a_backlog_past_the_cap_returns_the_page_without_inbound_links(
+    stored, service
+):
+    """A page read by its path with its links while more pages wait to derive than one link check
+    reads: the inbound links are unknown, so they come back null, as for a cold index, and the page
+    that was found is not withheld for them. The same read after the drain lists the links."""
+    saved = call(stored, "remember", **QUOKKA)
+    derived(stored)
+    with backlog_past_the_cap(stored):
+        page = call(stored, "read_memory", path=saved["path"], links=True)
+    drained = call(stored, "read_memory", path=saved["path"], links=True)
+
+    assert page["path"] == saved["path"] and "quokka population" in page["body"]
+    assert page["links"]["inbound"] is None
+    assert page["links"]["outbound"] == [ALPHA.removesuffix(".md")]
+    assert drained["links"]["inbound"] is not None
+
+
+def test_a_recall_that_outwaits_its_bound_says_the_rows_lag(stored, service, monkeypatch):
+    """A save whose rows the store thread derives only after the next recall's wait ran out. The
+    recall cannot rank the page yet, and without the notice that a search carries it missed the
+    page in silence."""
+    monkeypatch.setattr(derivation, "READ_WAIT_SECONDS", 0.2)
+    with derivation_held(monkeypatch):
+        call(stored, "remember", **QUOKKA)
+        packet = call(stored, "activate_context", turn="How did the quokka population change?")
+
+    assert "not yet in the search" in packet["notice"]
+    assert packet["lag"]["derived_pending"] >= 1
+
+
+def test_a_recall_during_the_lag_answers_whatever_its_refs_name(stored, service, monkeypatch):
+    """A recall whose conversation cites the short id of a page saved a moment ago, and a ref that
+    names no page, while the save's rows lag. A refusal for the lag inside the shared name lookup
+    made one such ref fail the whole recall."""
+    monkeypatch.setattr(derivation, "READ_WAIT_SECONDS", 0.2)
+    with derivation_held(monkeypatch):
+        saved = call(stored, "remember", **QUOKKA)
+        short = call(stored, "read_memory", path=saved["path"])["id"]
+        cited = call(
+            stored, "activate_context", turn="Summarise the census.", conversation={"refs": [short]}
+        )
+        unnamed = call(
+            stored, "activate_context", turn="Summarise the census.",
+            conversation={"refs": ["A page that nobody wrote"]},
+        )
+
+    assert "not yet in the search" in cited["notice"]
+    assert "not yet in the search" in unnamed["notice"]
+
+
+def test_a_read_during_the_lag_gives_the_pages_own_id_and_that_id_names_it(
+    stored, service, monkeypatch
+):
+    """A save, a read of its page while its rows lag, and reads by the id that the read gave,
+    before and after the rows arrive. The compact save reply carries no id, so a read is how an
+    agent learns it. Taken from the rows, the read's id was one that named nothing once they
+    arrived, and the id lookup missed a page that only the store holds."""
+    with derivation_held(monkeypatch) as release:
+        saved = call(stored, "remember", **QUOKKA)
+        read_back = call(stored, "read_memory", path=saved["path"])
+        before = call(stored, "read_memory", path=read_back["id"])
+        release.set()
+    derived(stored)
+    after = call(stored, "read_memory", path=read_back["id"])
+
+    assert before["path"] == after["path"] == saved["path"]
+    assert read_back["ref"] == after["ref"]
+
+
+def test_a_write_and_a_drain_never_wait_for_rows(stored, service, monkeypatch):
+    """Two saves and a move while the rows of earlier saves are pending, then the drain of them all.
+    A write that waited for those rows would add up to the wait bound to every save in a burst, and
+    a drain that waited would wait for the rows it derives itself."""
+    waits = []
+    real_caught_up = derivation.caught_up
+
+    def caught_up(still_held_back, seconds, *, may_progress):
+        waits.append(threading.current_thread().name)
+        return real_caught_up(still_held_back, seconds, may_progress=may_progress)
+
+    monkeypatch.setattr(derivation, "caught_up", caught_up)
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_arguments, **_keywords: None)
+        call(stored, "remember", **QUOKKA)
+        call(stored, "remember", **{**QUOKKA, "title": "Second census"})
+        call(stored, "manage_memory_file", operation="move", old_path=ALPHA,
+             new_path=f"{NOTES}/Archive/Alpha.md")
+        assert store_rows(stored, "SELECT 1 FROM store_derivation_queue LIMIT 1"), (
+            "the rows must be pending for this check to mean anything"
+        )
+    derived(stored)
+
+    assert waits == []
+
+
+def test_a_reader_holds_no_store_connection_while_it_waits_for_the_rows(
+    stored, service, monkeypatch
+):
+    """A search that waits for a save's rows. Waiting inside its snapshot, it would hold a store
+    connection, and the WAL that the store thread writes behind it, for as long as it waits."""
+    open_readers: dict[int, int] = {}
+    real_reader = connection.store_reader
+
+    @contextmanager
+    def store_reader(*arguments, **keywords):
+        thread = threading.get_ident()
+        with real_reader(*arguments, **keywords) as reader:
+            open_readers[thread] = open_readers.get(thread, 0) + 1
+            try:
+                yield reader
+            finally:
+                open_readers[thread] -= 1
+
+    held_while_waiting = []
+    real_caught_up = derivation.caught_up
+
+    def caught_up(still_held_back, seconds, *, may_progress):
+        def look():
+            held_while_waiting.append(open_readers.get(threading.get_ident(), 0))
+            return still_held_back()
+
+        return real_caught_up(look, seconds, may_progress=may_progress)
+
+    monkeypatch.setattr(connection, "store_reader", store_reader)
+    monkeypatch.setattr(derivation, "caught_up", caught_up)
+    with derivation_held(monkeypatch) as release:
+        call(stored, "remember", **QUOKKA)
+        threading.Timer(0.3, release.set).start()
+        call(stored, "ask_memory", query="quokka population")
+
+    assert held_while_waiting, "the search must wait for this check to mean anything"
+    assert set(held_while_waiting) == {0}, held_while_waiting
+
+
+def test_a_save_replies_before_the_store_thread_derives_its_rows(stored, service, monkeypatch):
+    """Two saves, the second with rows that take seconds to derive. Its reply came only after its
+    own derivation, so every save waited out the cost of its search and graph rows."""
+    delay = [0.0]
+    real = derive.derive_paths
+
+    def derive_paths(*arguments, **keywords):
+        time.sleep(delay[0])
+        return real(*arguments, **keywords)
+
+    monkeypatch.setattr(derive, "derive_paths", derive_paths)
+
+    def reply_seconds(title):
+        began = time.monotonic()
+        call(stored, "remember", **{**QUOKKA, "title": title})
+        return time.monotonic() - began
+
+    reply_seconds("Warm census")  # the first save after a start pays for warm caches
+    derived(stored)
+    quick = reply_seconds("Quick census")
+    derived(stored)
+    delay[0] = SLOW_DERIVATION_SECONDS
+    slow = reply_seconds("Slow census")
+    print(json.dumps({"quick_reply_s": round(quick, 3), "slow_derivation_reply_s": round(slow, 3)}))
+
+    assert (slow - quick) * 1000 < HOLD_GROWTH_LIMIT_MS, (
+        f"the save replied in {slow:.2f} s with a {SLOW_DERIVATION_SECONDS:.0f} s derivation, "
+        f"against {quick:.2f} s with an instant one"
+    )
+
+
+#: One derivation batch this slow, one page per batch, makes a dozen pages cost several slices.
+BATCH_SECONDS = 0.5
+BACKLOG_PAGES = 12
+
+
+@contextmanager
+def slow_batches(monkeypatch):
+    """Each derivation batch takes ``BATCH_SECONDS`` and holds one page; the yielded list's first
+    item sets the seconds, so a test ends its backlog fast by setting it to zero."""
+    seconds = [BATCH_SECONDS]
+    real = derive.derive_paths
+
+    def derive_paths(*arguments, **keywords):
+        time.sleep(seconds[0])
+        return real(*arguments, **keywords)
+
+    monkeypatch.setattr(derivation, "BATCH_PAGES", 1)
+    monkeypatch.setattr(derive, "derive_paths", derive_paths)
+    yield seconds
+
+
+def backlog_page(number):
+    return f"{NOTES}/Backlog {number}.md", f"# Backlog {number}\n\nThe ferry calls at dusk.\n".encode()
+
+
+def commit_backlog(root, monkeypatch, pages, first=0):
+    """``pages`` one-page commits that nothing derives, as a crash leaves them."""
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
+        patch.setattr(derivation, "owe", lambda *_arguments, **_keywords: None)
+        for number in range(first, first + pages):
+            rel, body = backlog_page(number)
+            commit(root, puts=(write.PagePut(rel, body),))
+
+
+def test_requests_queued_together_behind_a_derivation_backlog_are_all_served_before_the_backlog_drains(
+    stored, monkeypatch
+):
+    """A start that finds forty intents due, each batch slow, and eight requests that reach the store
+    thread together while it derives them. Derived whole before the thread took anything else, the
+    backlog outlasted the mutation timeout and every request was refused as busy; with one request
+    served per slice, the sixth and later waited out the timeout."""
+    with store_thread(stored):
+        server = runtime._server(stored.resolve())
+        derived(stored)
+        commit_backlog(stored, monkeypatch, 40)
+        with slow_batches(monkeypatch) as seconds:
+            derivation.owe(stored.resolve())
+            server.call(lambda: None)  # wakes the idle thread, which then derives what is owed
+            time.sleep(BATCH_SECONDS / 2)  # the thread is inside its first batch
+            waits = {}
+
+            def send(number):
+                began = time.monotonic()
+                try:
+                    server.call(lambda: None, read_only=True)
+                    waits[number] = ("served", time.monotonic() - began)
+                except OpError as refusal:
+                    waits[number] = (refusal.code, time.monotonic() - began)
+
+            senders = [threading.Thread(target=send, args=(number,)) for number in range(8)]
+            for sender in senders:
+                sender.start()
+            for sender in senders:
+                sender.join()
+            left = len(store_rows(stored, "SELECT path FROM store_derivation_queue"))
+            seconds[0] = 0.0
+            derived(stored)
+        undrained = store_rows(stored, "SELECT path FROM store_derivation_queue")
+
+    print(json.dumps({"outcomes": sorted((round(wait, 2), outcome) for outcome, wait in waits.values()),
+                      "intents_left_when_all_served": left}))
+    assert {outcome for outcome, _wait in waits.values()} == {"served"}, waits
+    assert max(wait for _outcome, wait in waits.values()) < server.manager._mutation_timeout_seconds / 2
+    assert left > 0, "the requests must be served while the backlog stands for this check to mean anything"
+    assert undrained == [], "the thread derived the whole backlog after the requests"
+
+
+def test_derivation_finishes_beneath_a_steady_stream_of_requests(stored, monkeypatch):
+    """Four clients that each send the next request as the last one returns, so a request is always
+    waiting, over a backlog of eight slow batches. Serving every queued request before any slice
+    would never derive; the thread must still finish the backlog, and serve every request."""
+    with store_thread(stored):
+        server = runtime._server(stored.resolve())
+        derived(stored)
+        commit_backlog(stored, monkeypatch, 8)
+        stop, refusals = threading.Event(), []
+
+        def stream():
+            while not stop.is_set():
+                try:
+                    server.call(lambda: time.sleep(0.05), read_only=True)
+                except OpError as refusal:
+                    refusals.append(refusal.code)
+
+        clients = [threading.Thread(target=stream, daemon=True) for _ in range(4)]
+        with slow_batches(monkeypatch):
+            began = time.monotonic()
+            derivation.owe(stored.resolve())
+            for client in clients:
+                client.start()
+            try:
+                while store_rows(stored, "SELECT path FROM store_derivation_queue"):
+                    assert time.monotonic() - began < 60, "the backlog finished beneath the stream"
+                    time.sleep(0.05)
+                drained_after = time.monotonic() - began
+            finally:
+                stop.set()
+                for client in clients:
+                    client.join(30)
+
+    print(json.dumps({"backlog_s_of_work": 8 * BATCH_SECONDS, "drained_after_s": round(drained_after, 2)}))
+    assert refusals == []
+
+
+def test_a_request_that_commits_many_pages_acknowledges_after_one_slice_of_their_rows(
+    stored, service, monkeypatch
+):
+    """A request that commits a dozen pages and derives its own rows, each batch slow. It spent its
+    whole own-derivation budget on them before it acknowledged; it now acknowledges after one slice
+    with the rest pending, and the store thread derives that rest."""
+    derived(stored)
+    pages = [backlog_page(number) for number in range(BACKLOG_PAGES)]
+
+    def commit_pages(writer):
+        with derivation.own_rows():
+            for rel, body in pages:
+                write.commit(
+                    writer, write.StoreChange(write.Origin.GOVERNED, "served test", puts=(write.PagePut(rel, body),))
+                )
+
+    with slow_batches(monkeypatch) as seconds:
+        began = time.monotonic()
+        projector.store_thread_runner(stored)(commit_pages)
+        acknowledged = time.monotonic() - began
+        pending = len(store_rows(stored, "SELECT path FROM store_derivation_queue"))
+        seconds[0] = 0.0
+        derived(stored)
+
+    print(json.dumps({"acknowledged_after_s": round(acknowledged, 3), "pages_pending_at_ack": pending}))
+    assert acknowledged < derivation.SLICE_SECONDS + 2 * BATCH_SECONDS + 1.0, acknowledged
+    assert 0 < pending < BACKLOG_PAGES, "the request must leave some rows pending, and derive some"
+    assert {rel for rel, _body in pages} <= set(bm25_paths(stored, "ferry")), "the thread derived the rest"
+
+
+def test_a_save_is_derived_before_the_next_queued_request_when_its_slice_was_small(stored, service):
+    """Two clients whose slow requests queue behind a save, one slice of nothing having just ended.
+    The thread served both before it derived the save, whatever its slice had cost, so a read that
+    began after the save waited out its whole bound for rows that a few milliseconds of work give."""
+    server = runtime._server(stored.resolve())
+    running, release = threading.Event(), threading.Event()
+
+    def occupy():
+        derivation.owe(stored.resolve())  # a turn of derivation, empty, runs as the thread is freed
+        running.set()
+        release.wait(30)
+
+    def queued():
+        return len(server._requests)
+
+    threads = [threading.Thread(target=server.call, args=(occupy,))]
+    threads[0].start()
+    assert running.wait(30)
+    threads.append(threading.Thread(
+        target=call, args=(stored, "remember"), kwargs={**QUOKKA, "title": "Late census"}
+    ))
+    threads[1].start()
+    while queued() < 1:
+        time.sleep(0.01)
+    for _client in range(2):
+        threads.append(threading.Thread(target=server.call, args=(lambda: time.sleep(0.6),),
+                                        kwargs={"read_only": True}))
+        threads[-1].start()
+    while queued() < 3:
+        time.sleep(0.01)
+    release.set()
+    threads[1].join(30)
+
+    began = time.monotonic()
+    with read.request_snapshot(stored, catch_up=True):
+        held_back = read._REQUEST.get().held_back
+    waited = time.monotonic() - began
+    for thread in threads:
+        thread.join(30)
+
+    print(json.dumps({"read_waited_s": round(waited, 3), "held_back": held_back}))
+    assert not held_back
+    assert waited < derivation.READ_WAIT_SECONDS / 2, waited
+
+
+def test_a_read_does_not_wait_for_rows_that_a_cut_slice_derives_only_after_the_queue(stored, service, monkeypatch):
+    """A slice that its deadline cut leaves the queued requests to be served before the next slice derives.
+    A read that began then waited its whole bound for rows that come only after the queue, and marked the lag anyway.
+
+    The test holds the queue's lock, with a request queued and a slice just cut, so the state that a read meets
+    between two turns holds still while the read looks at it. A tick that starts at that instant makes the thread
+    busy and the read answer at once, so each look is repeated until it shows what its state calls for."""
+    server = runtime._server(stored.resolve())
+    derived(stored)
+
+    def read_once():
+        began = time.monotonic()
+        with read.request_snapshot(stored, catch_up=True):
+            held_back = read._REQUEST.get().held_back
+        return time.monotonic() - began, held_back
+
+    with monkeypatch.context() as nothing_derives:
+        nothing_derives.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
+        commit_backlog(stored, monkeypatch, 1)  # one acknowledged save that nothing derives while the test looks
+        queued = object()
+        with server._condition:
+            server._requests.append(queued)
+            try:
+                for _look in range(5):
+                    server._slice_cut = False
+                    uncut_wait, uncut_held_back = read_once()
+                    if uncut_wait >= derivation.READ_WAIT_SECONDS * 0.9:
+                        break
+                for _look in range(5):
+                    server._slice_cut, server._slice_ended = True, time.monotonic()
+                    cut_wait, cut_held_back = read_once()
+                    if cut_wait < derivation.READ_WAIT_SECONDS / 2:
+                        break
+            finally:
+                server._requests.remove(queued)
+                server._slice_cut = False
+    derivation.owe(stored.resolve())
+    derived(stored)
+
+    print(json.dumps({"uncut_wait_s": round(uncut_wait, 3), "cut_wait_s": round(cut_wait, 3)}))
+    assert uncut_wait >= derivation.READ_WAIT_SECONDS * 0.9, "a thread that derives first is waited for its whole bound"
+    assert cut_wait < derivation.READ_WAIT_SECONDS / 2, "a read waited for rows that come after the queue"
+    assert uncut_held_back and cut_held_back, "a read that did not wait still marks the rows that lag"
+
+
+def test_a_read_already_waiting_for_rows_returns_when_the_cut_slice_yields(stored, service, monkeypatch):
+    from test_collection_store_s1_gate import _until
+
+    root = stored.resolve()
+    server = runtime._server(root)
+    derived(stored)
+    commit_backlog(stored, monkeypatch, 1)
+    deriving, waiting, cut, serving, release = (threading.Event() for _ in range(5))
+    drain, caught_up = derivation.drain, derivation.caught_up
+
+    def cut_slice(*args, **kwargs):
+        if cut.is_set():
+            return drain(*args, **kwargs)
+        deriving.set()
+        assert cut.wait(10)
+        return derivation.Drained(cut=True)
+
+    def watch_wait(still_held_back, seconds, **kwargs):
+        def look():
+            behind = still_held_back()
+            if behind:
+                waiting.set()
+            return behind
+
+        return caught_up(look, seconds, **kwargs)
+
+    def occupy():
+        serving.set()
+        assert release.wait(10)
+
+    def answer():
+        with read.request_snapshot(stored, catch_up=True):
+            return read._REQUEST.get().held_back
+
+    with monkeypatch.context() as nothing_derives, ThreadPoolExecutor(max_workers=2) as workers:
+        nothing_derives.setattr(derivation, "drain", cut_slice)
+        nothing_derives.setattr(derivation, "caught_up", watch_wait)
+        nothing_derives.setattr(derivation, "READ_WAIT_SECONDS", 6.0)
+        try:
+            derivation.owe(root)
+            assert deriving.wait(5)
+            holder = workers.submit(server.call_store_unit, occupy, wake_maintenance=False)
+            _until(server.has_queued_requests)
+            reading = workers.submit(answer)
+            assert waiting.wait(5)
+            cut.set()
+            assert serving.wait(5), "the cut slice must yield to the queued unit"
+            assert reading.result(timeout=2), "the reply must mark the rows still owed"
+            assert not holder.done(), "the read must answer while the queued unit still holds the store thread"
+        finally:
+            cut.set()
+            release.set()
+
+
+def test_a_governed_trash_and_its_recovery_settle_exactly_behind_a_derivation_backlog(
+    stored, service, monkeypatch
+):
+    """A governed page trashed through the served door, then recovered, each time with three seconds
+    of earlier derivation due ahead of its own rows. The request derived the due rows in order for
+    one slice, never reached its own, and settled not exact for good: the trash left its tombstone
+    pending and the recovery left the page hidden, until a reconcile."""
+    govern(stored, BETA)
+    derived(stored)
+    with slow_batches(monkeypatch) as seconds:
+        commit_backlog(stored, monkeypatch, 6)
+        trash = call(stored, "manage_memory_file", operation="delete", path=BETA, confirm=True,
+                     force_orphan=True)
+        trash_left = len(store_rows(stored, "SELECT path FROM store_derivation_queue"))
+        trash_states = [marker["state"] for marker in tombstones(stored)]
+        [trashed] = tombstones(stored)[0]["manifest"]
+        seconds[0] = 0.0
+        derived(stored)
+        seconds[0] = BATCH_SECONDS
+        commit_backlog(stored, monkeypatch, 6, first=100)
+        recovery = call(stored, "manage_memory_file", operation="recover",
+                        trash_path=trashed["trash_path"])
+        recovery_left = len(store_rows(stored, "SELECT path FROM store_derivation_queue"))
+        seconds[0] = 0.0
+        derived(stored)
+
+    print(json.dumps({"backlog_left_after_trash": trash_left, "backlog_left_after_recovery": recovery_left}))
+    assert trash_left > 0 and recovery_left > 0, "each must settle while its backlog stands"
+    assert lifecycle.TRASH_NOT_EXACT not in trash.get("warnings", ())
+    assert lifecycle.RECOVERY_NOT_EXACT not in recovery.get("warnings", ())
+    assert trash_states == ["committed"]
+    assert "pending" not in [marker["state"] for marker in tombstones(stored)]
+    assert call(stored, "read_memory", path=BETA)["path"] == BETA
+
+
+def test_a_drain_that_keeps_failing_is_retried_no_sooner_than_its_retry_delay(
+    stored, monkeypatch, caplog
+):
+    """A store whose derivation step raises each time, as a diverged store refuses it: the store
+    thread retries once per retry delay and warns once. Kept at its first owed time, the drain ran
+    again at once, hundreds of times a second, with a traceback each time."""
+    monkeypatch.setattr(runtime, "DERIVED_RETRY_SECONDS", 0.5)
+    attempts = []
+
+    def failing(*_arguments, **_keywords):
+        attempts.append(time.monotonic())
+        raise RuntimeError("the derivation step failed")
+
+    caplog.set_level(logging.DEBUG, logger=runtime.logger.name)
+    with store_thread(stored):
+        with monkeypatch.context() as patch:
+            patch.setattr(derivation, "drain", failing)
+            derivation.owe(stored.resolve())
+            deadline = time.monotonic() + 30
+            while len(attempts) < 3:
+                assert time.monotonic() < deadline, "the store thread retried the failed drain"
+                time.sleep(0.05)
+    warned = [
+        record for record in caplog.records
+        if record.levelno >= logging.WARNING and "the vault store could not advance" in record.getMessage()
+    ]
+
+    gaps = [later - earlier for earlier, later in zip(attempts[:2], attempts[1:3], strict=True)]
+    assert min(gaps) >= 0.45, gaps
+    assert len(warned) == 1
+
+
+def test_a_clean_stop_derives_the_rows_that_committed_pages_still_owe(stored, monkeypatch):
+    """A clean stop with committed pages whose rows neither their own drain nor the store thread
+    derived: the stop derives them within its bound, so none is due at the next start. The store
+    thread's own stop drain ran after the lease's handoff began, which refused it."""
+    created = [f"{NOTES}/Owed {number}.md" for number in range(3)]
+    with store_thread(stored):
+        # The thread first drains what the vault's earlier commits owe; it must be idle before these.
+        deadline = time.monotonic() + 30
+        while derivation.owed_in(stored.resolve()) is not None:
+            assert time.monotonic() < deadline, "the store thread drained what its start owed"
+            time.sleep(0.05)
+        with monkeypatch.context() as patch:
+            patch.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
+            patch.setattr(derivation, "owe", lambda *_arguments, **_keywords: None)
+            commit(stored, puts=tuple(write.PagePut(rel, f"# {rel}\n".encode()) for rel in created))
+        assert sorted(store_rows(stored, "SELECT path FROM store_derivation_queue")) == [
+            (rel,) for rel in sorted(created)
+        ]
+
+    assert store_rows(stored, "SELECT path FROM store_derivation_queue") == []
 
 
 def test_a_stored_creation_receipt_over_the_size_limit_is_refused_as_file_mode_refuses_it(
@@ -306,13 +2046,13 @@ def test_a_busy_boundary_leaves_bookkeeping_for_the_next_pass_and_logs_no_error(
     assert created not in queued(stored) and read.owned_bytes(stored, ALPHA) == edited
 
 
-def test_the_media_writers_commit_in_a_served_process_past_a_parked_registry_tick(
+def test_the_media_writers_commit_in_a_served_process_beside_a_registry_tick(
     stored, service, monkeypatch
 ):
     """A media writer that a served process refuses, or whose hop waits out the mutation timeout
-    behind a registry tick that waits for a boundary another thread holds (tasks.md 2.5)."""
-    # The scheduler starts no tick while another thread holds the boundary, so a tick parks only
-    # when a holder takes it between the tick's start and its write. ``pending`` opens that gap.
+    behind a registry tick while another thread holds the boundary (tasks.md 2.5)."""
+    # A holder takes the boundary between the tick's start and its batch. ``pending`` opens that
+    # gap. The batch takes no boundary, so the writer waits only for the holder.
     started, go = threading.Event(), threading.Event()
     pending = rederive.pending
 
@@ -323,7 +2063,6 @@ def test_the_media_writers_commit_in_a_served_process_past_a_parked_registry_tic
         return pending(*arguments)
 
     monkeypatch.setattr(rederive, "pending", gapped)
-    mutation = get_manager()._mutation_coordinator_for(stored)
     video = stored / VIDEO
     video.parent.mkdir(parents=True, exist_ok=True)
     video.write_bytes(b"\x00video")
@@ -346,10 +2085,6 @@ def test_the_media_writers_commit_in_a_served_process_past_a_parked_registry_tic
         assert started.wait(30), "a registry tick started"
         with held_elsewhere(stored) as release:
             go.set()
-            deadline = time.monotonic() + 30
-            while not mutation.waiter_count():  # the tick waits for the boundary
-                assert time.monotonic() < deadline, "the registry tick waited for the boundary"
-                time.sleep(0.01)
             threading.Timer(hold_seconds, release.set).start()
             began = time.monotonic()
             outcome = writer_call()
@@ -435,8 +2170,9 @@ def test_a_served_start_runs_no_whole_vault_graph_rebuild_over_file_modes_graph_
     publish, it left its marker and retried for the life of the process."""
     monkeypatch.setenv("EXOMEM_DISABLE_WARMUP", "1")
     caplog.set_level(logging.INFO)
-    # File mode's debt: the repair its writes queued before the migration, and the barrier that a
-    # stopped rebuild leaves on the sidecar.
+    # File mode's debt: graph repair queued in the deferred index, as a file-mode write leaves it
+    # when migration has not drained it, and the barrier that a stopped rebuild leaves on the sidecar.
+    deferred_index.add_graph(stored, [ALPHA])
     assert deferred_index.snapshot_graph(stored, limit=8)
     epistemic_graph.EpistemicGraphIndex(stored).withdraw_availability()
     activation = server_runtime.LocalRuntimeActivation(stored, fallback_seconds=600.0)
@@ -453,6 +2189,167 @@ def test_a_served_start_runs_no_whole_vault_graph_rebuild_over_file_modes_graph_
     assert [r.getMessage() for r in caplog.records if "graph rebuild" in r.getMessage()] == []
     assert deferred_index.graph_full_rebuild_pending(stored) is None
     assert epistemic_graph.EpistemicGraphIndex(stored).available()
+
+
+def test_store_mode_restart_admits_retrieval_without_a_file_catalogue(stored, monkeypatch):
+    """The canonical store can serve even if its former Markdown catalogue never warms."""
+    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+
+    def file_catalogue_is_stale(*_args, **_kwargs):
+        pytest.fail("store-mode startup tried to rebuild the file catalogue")
+
+    monkeypatch.setattr(freshness, "rebaseline", file_catalogue_is_stale)
+    monkeypatch.setattr(lexstore, "request_lag_repair", file_catalogue_is_stale)
+    readiness.reset()
+    readiness.manage_runtime()
+    readiness.begin_warm()
+    try:
+        assert warmup.warm_retrieval_catalog(stored)
+        assert readiness.retrieval_admission(stored) == {"state": "ready", "admitted": True}
+        assert service_standby.prove_retrieval_catalog(stored)
+    finally:
+        readiness.reset()
+
+
+def test_store_mode_standby_reads_the_graph_without_the_retired_file_proof(stored):
+    # A file outside the canonical graph can change the legacy resolver's topology.
+    outside = stored / "Outside" / "file-only.md"
+    outside.parent.mkdir()
+    outside.write_text("---\ntitle: A file-only note\n---\n\nThis page has no store row.\n", encoding="utf-8")
+    assert epistemic_graph.EpistemicGraphIndex(stored).available()
+    service_standby.reset_for_tests()
+    readiness.reset()
+    readiness.begin_warm()
+    try:
+        assert service_standby.prove_retrieval_catalog(stored)
+        service_standby.prove_graph_snapshot(stored)
+        assert service_standby.cutover_components()["graph_snapshot"] == "ready"
+        assert service_standby.proved_checkpoint() is None
+        assert service_standby.adoption_record()["residue"] == 0
+    finally:
+        readiness.reset()
+        service_standby.reset_for_tests()
+
+
+def test_store_mode_standby_retries_an_unreadable_graph_without_a_file_change(stored, monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise OSError("store unavailable")
+
+    service_standby.reset_for_tests()
+    service_standby.enter_standby()
+    monkeypatch.setattr(service_standby, "REPROVE_INTERVAL_SECONDS", 0.0)
+    try:
+        with monkeypatch.context() as broken:
+            broken.setattr(read, "snapshot", unavailable)
+            service_standby.prove_graph_snapshot(stored)
+        assert service_standby.cutover_components()["graph_snapshot"] == "waiting"
+
+        assert service_standby.reprove_graph_snapshot_if_due(stored)
+        assert service_standby.cutover_components()["graph_snapshot"] == "ready"
+    finally:
+        service_standby.reset_for_tests()
+
+
+def test_store_mode_standby_waits_when_the_graph_table_is_missing(stored):
+    service_standby.reset_for_tests()
+    with closing(sqlite3.connect(connection.store_path(stored))) as db:
+        db.execute("ALTER TABLE graph_nodes RENAME TO unavailable_graph_nodes")
+        try:
+            assert service_standby.prove_retrieval_catalog(stored)
+            assert not service_standby.prove_graph_snapshot(stored)
+            assert service_standby.cutover_components()["graph_snapshot"] == "waiting"
+        finally:
+            db.execute("ALTER TABLE unavailable_graph_nodes RENAME TO graph_nodes")
+            service_standby.reset_for_tests()
+
+
+def test_store_mode_startup_retries_a_temporary_read_failure(stored, monkeypatch):
+    """A quiet worker can recover without a health probe or the file event indexes."""
+    monkeypatch.setenv("EXOMEM_DISABLE_EVENT_INDEXES", "1")
+    monkeypatch.setattr(server_runtime, "CATALOGUE_RECOVERY_FIRST_BACKOFF_SECONDS", 0.01)
+    snapshot = read.snapshot
+    failed = False
+
+    def first_read_fails(root, **kwargs):
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise OSError("store read temporarily unavailable")
+        return snapshot(root, **kwargs)
+
+    monkeypatch.setattr(read, "snapshot", first_read_fails)
+    activation = server_runtime.LocalRuntimeActivation(stored)
+    readiness.reset()
+    readiness.manage_runtime()
+    readiness.begin_warm()
+    try:
+        with pytest.raises(OSError, match="temporarily unavailable"):
+            warmup.warm_retrieval_catalog(stored)
+        readiness.finish_warm()
+        activation._start_catalogue_recovery(stored)
+        assert readiness.wait("retrieval_catalog", timeout=3)
+        assert readiness.retrieval_admission(stored)["admitted"]
+    finally:
+        activation._catalogue_stop.set()
+        if activation.catalogue_recovery is not None:
+            activation.catalogue_recovery.join(timeout=3)
+        readiness.reset()
+
+
+def test_a_save_after_a_restart_is_not_held_behind_a_graph_snapshot_proof(
+    stored, service, monkeypatch
+):
+    """A restart whose graph snapshot proof takes minutes, as it took 100 s over 17,000 pages.
+    Store mode keeps its graph rows in the store, yet every save was refused as warming until the
+    proof of file mode's sidecar ended."""
+    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
+    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    release = threading.Event()
+    real = epistemic_graph.EpistemicGraphIndex.adopt_published_snapshot
+
+    def slow_proof(self, *arguments, **keywords):
+        release.wait(120)
+        return real(self, *arguments, **keywords)
+
+    monkeypatch.setattr(epistemic_graph.EpistemicGraphIndex, "adopt_published_snapshot", slow_proof)
+    readiness.reset()
+    readiness.begin_warm()
+    warm = threading.Thread(target=warmup.warm_all, args=(stored,), daemon=True)
+    warm.start()
+    try:
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                call(stored, "remember", **QUOKKA)
+                break
+            except Exception as error:  # noqa: BLE001 - the dispatcher's error type varies
+                if getattr(error, "code", None) != "MUTATION_WARMING" or time.monotonic() > deadline:
+                    raise
+                assert error.details.get("warming_component") != "graph_handoff", str(error)
+                time.sleep(0.25)
+    finally:
+        release.set()
+        warm.join(120)
+        readiness.reset()
+
+
+def test_a_store_mode_recall_seed_reads_the_store_once_per_scope_not_once_per_page(stored, service):
+    """The seed that a store-mode start pays before it admits a write read each stored page from
+    the store on its own: 110 s of a restart over 17,000 pages."""
+    opened = []
+    real = read.snapshot
+
+    @contextmanager
+    def counted(root, *arguments, **keywords):
+        opened.append(root)
+        with real(root, *arguments, **keywords) as view:
+            yield view
+
+    pages = len(store_rows(stored, "SELECT path FROM store_pages"))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(read, "snapshot", counted)
+        assert all(freshness.rebaseline(stored).values())
+    assert len(opened) < pages, f"{len(opened)} store reads for {pages} stored pages"
 
 
 def test_the_media_workers_own_frame_write_commits_through_the_served_door(stored, service):
@@ -483,6 +2380,8 @@ def test_a_media_store_offload_publishes_its_reference_through_the_served_door(
     boundary, so the original never records its stored copy and can never be evicted."""
     (stored / PICTURE).write_bytes(PICTURE_BYTES)
     importer.Importer(stored).import_paths([PICTURE])
+    # The watcher's reconcile thread makes the allowance's projection current; this test runs no watcher.
+    assert media_bindings.recover(stored)
 
     reference = _offload(stored, stored / PICTURE)
 
@@ -491,16 +2390,16 @@ def test_a_media_store_offload_publishes_its_reference_through_the_served_door(
     assert media_store.original_state(stored, PICTURE).state == "cached"
 
 
-def test_an_eviction_that_meets_a_busy_boundary_ends_its_pass_quietly_and_the_next_one_releases(
+def test_a_quarantined_eviction_pointer_waits_for_a_busy_boundary_before_repair(
     stored, service, selected_store, monkeypatch, caplog
 ):
-    """An eviction whose absent stored version must be released while another holder keeps the
-    vault boundary: ``MEDIA_STORE_BUSY`` escapes to the worker, which logs a failure or (at start)
-    skips the rest of its scan, or the reference to the lost copy is never released."""
+    """Preserve the pointer and bytes while the served boundary is busy, then publish a verified replacement."""
     (stored / PICTURE).write_bytes(PICTURE_BYTES)
     importer.Importer(stored).import_paths([PICTURE])
+    # The watcher's reconcile thread makes the allowance's projection current; this test runs no watcher.
+    assert media_bindings.recover(stored)
     reference = _offload(stored, stored / PICTURE)
-    # The stored copy is gone, so the eviction must release the reference instead of evicting.
+    # The stored copy is gone. Eviction leaves its pointer for the repair worker.
     (Path(selected_store[0]["root"]) / reference.object / reference.version).unlink()
     monkeypatch.setattr(shutil, "disk_usage", _volume(10_000, 9_000, stored / PICTURE))
     monkeypatch.setattr(store_media, "BUSY_WAIT_SECONDS", 0.5)
@@ -509,13 +2408,17 @@ def test_an_eviction_that_meets_a_busy_boundary_ends_its_pass_quietly_and_the_ne
     with held_elsewhere(stored):
         assert media_store.evict_to_target(stored) == 0
         media_worker._evict(stored)
+        assert media_replicas.has_quarantined(stored, (reference,))
+        assert media_replicas.drain(stored) == 0
 
     assert reference.object.encode() in read.owned_bytes(stored, f"{PICTURE}.md")
     assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
 
-    media_worker._evict(stored)
+    assert media_replicas.drain(stored) == 1
 
-    assert reference.object.encode() not in read.owned_bytes(stored, f"{PICTURE}.md")
+    repaired = media_store.original_state(stored, PICTURE).reference
+    assert repaired is not None and repaired != reference
+    assert media_store.check_replica(stored, repaired) is None
     assert (stored / PICTURE).read_bytes() == PICTURE_BYTES
 
 
@@ -566,19 +2469,6 @@ def test_a_stop_drains_no_longer_than_its_bound_and_the_next_start_projects_the_
     assert queued(stored) == set()
 
 
-def rollout_override():
-    """The journey's `sitecustomize.py`, which opens the two store-mode rollout fences in a child
-    process, as the store-mode fixtures open them in this one."""
-    import importlib.util
-
-    script = Path(__file__).resolve().parents[1] / "scripts" / "e2e_product_loop.py"
-    spec = importlib.util.spec_from_file_location("e2e_product_loop_for_replicas", script)
-    journey = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = journey  # registered before it runs, as its dataclasses need
-    spec.loader.exec_module(journey)
-    return journey._ROLLOUT_OVERRIDE
-
-
 REST_KEY = "replica-rest-key"
 
 
@@ -594,23 +2484,12 @@ def http_replica(root, tmp_path, name, *, activation_after=None):
     import subprocess
     import urllib.request
 
-    shim = tmp_path / f"rollout-{name}"
-    shim.mkdir(exist_ok=True)
-    override = rollout_override()
-    if activation_after is not None:
-        override += (
-            "\n_OPENERS['exomem.server_runtime'] = lambda module: "
-            "module.LocalRuntimeActivation.__init__.__kwdefaults__.update("
-            f"fallback_seconds={float(activation_after)!r})\n"
-        )
-    (shim / "sitecustomize.py").write_text(override, encoding="utf-8")
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     port = listener.getsockname()[1]
     listener.close()
     env = {
         **os.environ,
-        "PYTHONPATH": os.pathsep.join(filter(None, (str(shim), os.environ.get("PYTHONPATH")))),
         "EXOMEM_REST_API_KEY": REST_KEY,
         "EXOMEM_WRITER_LEASE_REPLICA_ID": name,
         "EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / f"lease-{name}"),
@@ -623,9 +2502,24 @@ def http_replica(root, tmp_path, name, *, activation_after=None):
     }
     log_path = tmp_path / f"{name}.log"
     script = Path(__file__).resolve().parents[1] / "scripts" / "e2e_http_server.py"
+    command = [sys.executable, str(script)]
+    if activation_after is not None:
+        # This case controls the fallback timer while exercising real startup admission.
+        command = [
+            sys.executable, "-c", """
+import runpy
+import sys
+from exomem.server_runtime import LocalRuntimeActivation
+
+delay = float(sys.argv.pop(1))
+script = sys.argv.pop(1)
+LocalRuntimeActivation.__init__.__kwdefaults__["fallback_seconds"] = delay
+runpy.run_path(script, run_name="__main__")
+""", str(activation_after), str(script),
+        ]
     with log_path.open("w", encoding="utf-8") as console:
         process = subprocess.Popen(
-            [sys.executable, str(script), "--host", "127.0.0.1", "--port", str(port)],
+            [*command, "--host", "127.0.0.1", "--port", str(port)],
             env=env, stdout=console, stderr=subprocess.STDOUT,
         )
         url = f"http://127.0.0.1:{port}"
@@ -1306,3 +3200,275 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
     timeout = get_manager()._mutation_timeout_seconds
     assert max(max(times) for times in holds.values()) < timeout / 4
     assert max(b_busy) < timeout / 4 and max(q_busy) < timeout / 4
+
+
+def test_an_http_upload_commits_on_the_store_thread(stored, upload_env, monkeypatch):  # noqa: F811
+    """A request worker that took the vault boundary itself was refused VAULT_STORE_OFF_THREAD.
+
+    The refusal reached both doors: a ticket that saves on arrival answered `held` with a failed save, and
+    the plain upload answered 400. MCP's save_evidence stored the same file, because it commits through the
+    dispatcher that hops to the store thread.
+    """
+    import httpx
+    from fastmcp import FastMCP
+
+    from exomem import server_transfer
+    from exomem.governance import principal
+
+    root, who, app = upload_env
+    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "sekret")
+    plain = FastMCP("plain-upload")
+    server_transfer.register_transfer_routes(plain, vault_root=root, media_worker=None)
+
+    async def post_plain():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=plain.http_app()), base_url="https://capture.example",
+        ) as client:
+            return await client.post(
+                "/upload", headers={"Authorization": "Bearer sekret"},
+                files={"file": ("receipt.png", LABEL + b" receipt", "image/png")},
+                data={"scope": "northwind-hp7", "category": "receipts"},
+            )
+
+    with store_thread(stored):
+        with principal.request_scope(who):
+            ticket = commands.op_transfer_artifact(
+                root, operation="upload", lane="evidence", scope="northwind-hp7", category="warranty",
+            )
+        arrived = _send(app, ticket["token"])
+        posted = asyncio.run(post_plain())
+
+    assert arrived.status_code == 201, arrived.text
+    assert arrived.json()["state"] == "stored", arrived.json()
+    assert arrived.json()["hash"] == hashlib.sha256(LABEL).hexdigest()
+    assert posted.status_code == 201, posted.text
+    assert posted.json()["hash"] == hashlib.sha256(LABEL + b" receipt").hexdigest()
+
+
+def test_a_restricted_save_succeeds_beside_a_summary_collection_it_cannot_see(
+    stored, tmp_path, monkeypatch
+):
+    """Defect: a restricted writer's save on a store vault failed with COLLECTION_NOT_FOUND once a
+    summary collection hidden from that writer existed. The save's corpus admission asked the
+    store for the summary page's subjects, and the store's refusal escaped instead of withholding
+    the page.
+    """
+    from granted_writer import grant_writer
+    from test_collection_store_writer import CID, manifest_path, manifest_text
+
+    from exomem import structured_collections as collections
+    from exomem.collection_store import capability
+    from exomem.collection_store.connection import CollectionStoreError
+    from exomem.vocabulary import instances
+
+    hidden = "55555555-5555-4555-8555-555555555555"
+    # The `vault` fixture releases only the migration; this release serves summary collections too.
+    monkeypatch.setattr(
+        capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1}
+    )
+    # The Fauna collection is withheld from the external audience.
+    govern(stored, "Knowledge Base/Records/Fauna/**")
+    principal = grant_writer(
+        stored, tmp_path, monkeypatch, protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+        writable_paths=["Notes/**"], capture_paths=["Knowledge Base/Notes"],
+        config_dir=tmp_path.parent,
+    )("external")
+    # The grant arms a boundary that assigns no registry instance, where the relation registry
+    # that a save reads refuses. The shipped registries stand in.
+    monkeypatch.setattr(instances, "configuration", lambda _root: None)
+    # A store vault keeps a new collection's rows in the store, as a summary.
+    text = (
+        manifest_text().replace(CID, hidden).replace("title: Work", "title: Fauna")
+        .replace(
+            "strategy: markdown-items\n  source: Items\n", "strategy: sqlite\n  source: Summary\n"
+        )
+    )
+    commands_by_name = {c.name: c for c in commands.product_commands_for("mcp")}
+    with store_thread(stored):
+        call(stored, "record_memory", action="create", why="a census",
+             manifest_path=manifest_path().replace("Work", "Fauna"), manifest_text=text)
+        with request_scope(principal):
+            reply = writer_lease.invoke_command(
+                commands_by_name["remember"], stored, title="Quokka census", status="draft",
+                summary="A census finding.",
+                content="## Observations\n\n- [finding] The quokka population grew.\n",
+            )
+            # The save withholds the summary from its writer; it does not release it.
+            refusals = (OpError, collections.CollectionError, CollectionStoreError)
+            with pytest.raises(refusals) as error:
+                writer_lease.invoke_command(
+                    commands_by_name["record_memory"], stored, action="query", collection=hidden
+                )
+
+    assert reply["path"].startswith(f"{NOTES}/")
+    assert read.owned_bytes(stored, reply["path"]) is not None
+    assert "Fauna" not in json.dumps(reply) and hidden not in json.dumps(reply)
+    assert error.value.code == "COLLECTION_NOT_FOUND"
+
+
+@pytest.fixture
+def restricted_summary(stored, tmp_path, monkeypatch):
+    from granted_writer import grant_writer
+    from test_collection_store_writer import CID, manifest_path, manifest_text
+
+    from exomem.collection_store import capability
+    from exomem.vocabulary import instances
+
+    hidden = "55555555-5555-4555-8555-555555555555"
+    manifest = manifest_path().replace("Work", "Fauna")
+    overview = f"{Path(manifest).parent.as_posix()}/Summary/_summary.md"
+    monkeypatch.setattr(
+        capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1},
+    )
+    # A summary's own path passes the connector floor, but the canonical manifest is withheld.
+    govern(stored, manifest)
+    principal = grant_writer(
+        stored, tmp_path, monkeypatch, protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+        writable_paths=["Notes/**"], capture_paths=["Knowledge Base/Notes"],
+        config_dir=tmp_path.parent,
+    )("external")
+    monkeypatch.setattr(instances, "configuration", lambda _root: None)
+    text = (
+        manifest_text().replace(CID, hidden).replace("title: Work", "title: Fauna")
+        .replace(
+            "strategy: markdown-items\n  source: Items\n", "strategy: sqlite\n  source: Summary\n",
+        )
+    )
+    with store_thread(stored):
+        call(stored, "record_memory", action="create", why="declare a census",
+             manifest_path=manifest, manifest_text=text)
+        call(stored, "record_memory", action="append", collection=hidden, why="complete a census",
+             item={"title": "Quokka census", "count": 1})
+        publish = projector.store_thread_runner(stored)
+        publish(lambda writer: writer.reconcile_views(pending_only=True))
+        assert read.page_exists(stored, overview)
+        yield principal, overview, hidden
+
+
+def test_restricted_history_drops_events_that_name_a_withheld_summary(
+    stored, restricted_summary, monkeypatch,
+):
+    from test_collection_store_writer import manifest_path
+
+    from exomem.collection_store import history, preview
+    from exomem.governance import connector_boundary
+
+    principal, _overview, hidden = restricted_summary
+    server = runtime._SERVERS[stored.resolve()]
+
+    def collect():
+        writer = preview.bound_writer(stored)
+        with writer.read_snapshot():
+            operation = writer._operation
+            manifest = operation.field_manifest(hidden)
+            return history.agent_history(writer, manifest), operation.allows_history_path(ALPHA)
+
+    with request_scope(principal):
+        events, note_allowed = server.call(collect, read_only=True, wake_maintenance=False)
+
+    assert events == {
+        "status": "history_incomplete", "complete": False, "truncated": False, "events": [],
+    }
+    assert note_allowed
+    folder = (Path(manifest_path()).parent / "Items").as_posix()
+    former_path = f"{folder}/Former item.md"
+
+    def owner_topology():
+        writer = preview.bound_writer(stored)
+        with writer.read_snapshot():
+            operation = writer._operation
+            return (
+                operation.allows_history_path(folder), operation.allows_history_path(former_path),
+                operation.allows_file(former_path),
+            )
+
+    with request_scope(owner_principal(surface="mcp")):
+        topology = server.call(owner_topology, read_only=True, wake_maintenance=False)
+        assert topology == (True, True, False)
+
+    permits = connector_boundary.permits
+    with monkeypatch.context() as connector:
+        connector.setattr(
+            connector_boundary, "permits",
+            lambda root, path, who, **kwargs: path != folder and permits(root, path, who, **kwargs),
+        )
+        with request_scope(owner_principal(surface="mcp")):
+            topology = server.call(owner_topology, read_only=True, wake_maintenance=False)
+            assert topology == (False, True, False)
+
+
+def test_restricted_summary_egress_withholds_the_owner_snapshot(stored, restricted_summary):
+    from exomem import get_page
+    from exomem.governance import egress
+
+    principal, overview, _hidden = restricted_summary
+    server = runtime._SERVERS[stored.resolve()]
+    summary = get_page.get_page(stored, path=overview)
+    note = get_page.get_page(stored, path=ALPHA)
+    assert "Fauna: summary" in summary.content
+
+    def release(page):
+        assert egress.content_permits(stored, page.path, principal, snapshot=page.content.encode())
+        return egress.annotate_page(
+            stored, page.as_dict(), snapshot_content=page.content, include_raw=True,
+        )
+
+    with request_scope(principal):
+        assert server.call(lambda: release(summary), read_only=True, wake_maintenance=False) is None
+        ordinary = server.call(lambda: release(note), read_only=True, wake_maintenance=False)
+
+    assert "The lighthouse keeper logs the tide" in ordinary["content"]
+
+
+def test_restricted_current_state_skips_a_withheld_profile(stored, restricted_summary):
+    from exomem import working_set_state
+
+    principal, overview, _hidden = restricted_summary
+    server = runtime._SERVERS[stored.resolve()]
+    # The summary has a metric and the ordinary profile has a title.
+    anchors = (
+        SimpleNamespace(kind="resource", path=overview),
+        SimpleNamespace(kind="resource", path=ALPHA),
+    )
+    with request_scope(principal):
+        entries = server.call(
+            lambda: working_set_state.current_state_for(
+                stored, anchors=anchors, state_fields=("metric", "title"),
+            ),
+            read_only=True, wake_maintenance=False,
+        )
+
+    assert [(entry["path"], entry["source"], entry["statement"]) for entry in entries] == [
+        (ALPHA, "profile", "title: Alpha"),
+    ]
+
+
+def test_restricted_record_delta_keeps_a_withheld_projection_join(stored, restricted_summary):
+    from test_collection_store_writer import CID
+
+    from exomem import due_state
+
+    principal, overview, _hidden = restricted_summary
+    # A stale saved join still names the projection. A separate join has a readable ordinary page.
+    family = "unreflected_outcomes"
+    visible = {"due_since": "2026-03-01", "component": {"joined": [[ALPHA, "note"]]}}
+    withheld = {"due_since": "2026-03-01", "component": {"joined": [[overview, "projection"]]}}
+    due_state.save(stored, {
+        "version": due_state.SCHEMA_VERSION,
+        "categories": {family: {ALPHA: {"open": [visible]}, BETA: {"open": [withheld]}}},
+    })
+
+    def update(writer):
+        with writer.read_snapshot():
+            manifest = writer._operation.field_manifest(CID)
+            due_state.apply_record_write_delta(
+                stored, manifest, path=f"{Path(manifest.path).parent.as_posix()}/Items/Current.md",
+                key="current", values={"title": "Current"},
+            )
+
+    with request_scope(principal):
+        projector.store_thread_runner(stored)(update)
+
+    assert due_state.load(stored)["categories"][family] == {
+        ALPHA: {"open": [visible]}, BETA: {"open": [withheld]},
+    }

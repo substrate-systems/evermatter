@@ -11,7 +11,7 @@ Managed-vault import remains a separate delivery and requires separate operation
 
 ## Host configuration
 
-Set `EXOMEM_CONNECTOR_BOUNDARY_CONFIG` to an absolute JSON file path outside the vault.
+Set `EVERMATTER_CONNECTOR_BOUNDARY_CONFIG` to an absolute JSON file path outside the vault.
 The host operator owns this file. Connector requests cannot amend it.
 The service and maintenance process must read the same configuration.
 
@@ -53,7 +53,7 @@ An older runtime that lacks this compatibility capability must refuse the armed 
 5. Start the runtime through its service manager, expecting startup to validate the configuration and portable requirement.
 
 ```sh
-exomem maintain --migrate-state --offline --arm-connector-boundary --vault "$EXOMEM_VAULT_PATH"
+evermatter maintain --migrate-state --offline --arm-connector-boundary --vault "$EVERMATTER_VAULT_PATH"
 ```
 
 Maintenance also prepares the existing immutable semantic activation manifest.
@@ -65,7 +65,7 @@ Repeat the maintenance command with the valid configuration to complete publicat
 
 Limited clients create new objects only in configured capture folders.
 An explicit destination outside those folders receives an unavailable result before collision checks.
-Exomem does not silently redirect an explicit destination.
+Evermatter does not silently redirect an explicit destination.
 Existing admitted content can still be edited outside capture folders.
 
 Capture folders must remain visible to the restricted default across all writers, including unrestricted owners.

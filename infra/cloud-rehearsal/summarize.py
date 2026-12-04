@@ -18,11 +18,17 @@ def main(path: str) -> None:
     if "raw_import" in report["stages"]:
         raw_import(report)
         return
+    if "home_import" in report["stages"]:
+        home_import(report)
+        return
+    if "release_rollout" in report["stages"]:
+        release_rollout(report)
+        return
     if "catalogue_prewarm" in report["stages"]:
         catalogue_prewarm(report)
         return
     outcome = report["outcome"]
-    print("## Exomem Cloud P3 rehearsal\n")
+    print("## Evermatter Cloud P3 rehearsal\n")
     print(f"- valid rehearsal: **{report['valid_rehearsal']}** {'; '.join(report['invalid_reasons'])}")
     print(f"- gates the node: **{outcome['gates_node']}** (steps {outcome['steps']})")
     for blocker in outcome.get("gate_blockers", []):
@@ -55,7 +61,7 @@ def main(path: str) -> None:
 # Reports written as drill reports (checks, stages, measurements), by schema.
 DRILL_TITLES = {
     "exomem-local-storage-drill-report-v1": "Local-storage node-loss drill",
-    "exomem-k3s-link-rehearsal-report-v1": "Flannel MTU, agent-token and client-CA rotation (k3s-link)",
+    "exomem-k3s-link-rehearsal-report-v1": "Flannel MTU, backend switch, agent-token and client-CA rotation (k3s-link)",
 }
 
 
@@ -91,6 +97,9 @@ def large_import(report: dict) -> None:
             print(f"- **stage {stage} failed:** {(record.get('failure') or {}).get('message', '')[:600]}")
     for finding in run.get("findings", []):
         print(f"- **finding** in {finding.get('phase')}: {finding.get('message', '')[:600]}")
+    if run.get("hang_evidence"):
+        # Who held the cell's write boundary when the deadline ended a call; the report holds the rest.
+        print(f"- **cell at the deadline** (write boundary): {json.dumps(run['hang_evidence'].get('boundary'), default=str)[:600]}")
     for problem in (run.get("volume") or {}).get("problems", []):
         print(f"- **volume:** {problem}")
     print("\n| folder | criterion | passed | problems |\n|---|---|---|---|")
@@ -103,6 +112,31 @@ def large_import(report: dict) -> None:
         print(f"| {phase} | {seconds} |")
     for name, value in run.get("measurements", {}).items():
         print(f"\n**{name}**\n\n```json\n{json.dumps(value, indent=2)}\n```")
+
+
+def release_rollout(report: dict) -> None:
+    run = report["stages"]["release_rollout"]
+    print("## Cloud release rollout (automate-cloud-releases 1.13, 1.15, 2.1, 3.1)\n")
+    print(f"- result: **{run.get('status', 'none: the run did not finish')}** (a partial proof; it never gates a node)")
+    print(f"- release set by: {run.get('principal', 'not recorded')}; hold budget {run.get('hold_budget_seconds', 'not recorded')} s; "
+          f"idle {run.get('idle_minutes', 'not recorded')} min; force {run.get('force_minutes', 'not recorded')} min")
+    for stage, record in report["stages"].items():
+        if isinstance(record, dict) and record.get("status") == "failed" and stage != "release_rollout":
+            print(f"- **stage {stage} failed:** {(record.get('failure') or {}).get('message', '')[:600]}")
+    # Steps 4 to 12 are the P3 lifecycle this mode replaces; they carry the Skipped marker.
+    proofs = [step for step in report["steps"] if (step.get("failure") or {}).get("type") != "Skipped"]
+    print("\n| # | proof | status | seconds | failure |\n|---|---|---|---|---|")
+    for step in proofs:
+        failure = (step.get("failure") or {}).get("message", "").replace("|", "\\|").replace("\n", " ")[:300]
+        print(f"| {step['number']} | {step['name']} | {step['status']} | {step['seconds']} | {failure} |")
+    print("\n| switch | calls | errors | max wait s | p95 wait s | calls held over 2 s |\n|---|---|---|---|---|---|")
+    for label, calls in (run.get("switches") or {}).items():
+        print(f"| {label} | {calls['calls']} | {calls['errors']} | {calls['max_wait_seconds']} | "
+              f"{calls['p95_wait_seconds']} | {calls['held_calls']} |")
+    for step in proofs:
+        if step.get("evidence"):
+            print(f"\n<details><summary>{step['number']} {step['name']}</summary>\n\n```json\n"
+                  f"{json.dumps(step['evidence'], indent=2, default=str)[:3000]}\n```\n</details>")
 
 
 def raw_import(report: dict) -> None:
@@ -138,6 +172,29 @@ def raw_import(report: dict) -> None:
                 print(f"\n**losses in {group}, {cause}** ({found['count']}): " + "; ".join(found["listed"][:10]))
     for name, value in (("local arm", local.get("headline")), *((f"cloud arm, {k} vault", (v or {}).get("cloud")) for k, v in run.get("targets", {}).items())):
         print(f"\n**{name}**\n\n```json\n{json.dumps(value, indent=2, ensure_ascii=False)}\n```")
+
+
+def home_import(report: dict) -> None:
+    run = report["stages"]["home_import"]
+    mailbox = run.get("mode") == "mailbox"
+    print("## Mailbox cell-volume rehearsal\n" if mailbox
+          else "## Home import filed by the cell (file-imports-on-the-cell task 5.1)\n")
+    print(f"- verdict: **{run.get('verdict') or 'none: the run did not finish'}** ({run.get('verdict_meaning', '')})")
+    fixture = run.get("fixture") or {}
+    if mailbox:
+        print(f"- fixture: {fixture.get('messages', 'unknown')} messages, {fixture.get('bytes', 'unknown')} bytes")
+        volume = run.get("volume_peak") or {}
+        print(f"- sampled peak increase above the pre-import cell volume: {_mib(volume.get('max_observed_increase_bytes'))} MiB")
+        print(f"- index queues: {run.get('index_queues', {}).get('state', 'unknown')}")
+        if run.get("failure"):
+            print(f"- **stage failed:** {run['failure'].get('message', '')[:600]}")
+    else:
+        print(f"- fixture: {fixture.get('files')} files, {fixture.get('filed')} eligible, "
+              f"{fixture.get('left_by_cell')} left by the cell, {fixture.get('left_by_cli')} left by the CLI")
+        print(f"- restart during filing: {run.get('restart_during_filing')}; restarts: {len(run.get('restarts', []))}")
+    for finding in run.get("findings", []):
+        print(f"- **finding:** {str(finding)[:600]}")
+    print(f"\n**filing view**\n\n```json\n{json.dumps(run.get('filing_view'), indent=2, default=str)[:2000]}\n```")
 
 
 def _mib(value: int | None) -> str:

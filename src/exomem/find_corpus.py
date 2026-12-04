@@ -22,9 +22,11 @@ from . import freshness, privacy_log, request_budget
 from .find_types import ParsedPage
 from .kbdir import managed_root, managed_split, outside_managed_root
 from .vault import _FM_PATTERN as FRONTMATTER_PATTERN
-from .vault import CORPUS_EXCLUDED_DIR_NAMES, relative_posix
+from .vault import CORPUS_EXCLUDED_DIR_NAMES, markdown_lf, opens_frontmatter_fence, relative_posix
 
 if TYPE_CHECKING:
+    from .note_types import Basis
+    from .reserved_paths import GenericFileSnapshot
     from .vault_store.read import PageMeta, StoredPage
 
 log = logging.getLogger(__name__)
@@ -113,6 +115,19 @@ class FrontmatterCache:
                 "body_chars": sum(len(page.body) for page in self.entries.values()),
                 "hits": int(self.hits),
             }
+
+    def resident(self, vault_root: Path, rel: str, snapshot_hash: str | None = None) -> ParsedPage | None:
+        """The page this cache holds for `rel`, from memory only, or None when it holds none.
+
+        Custody drops a row as soon as a governed write or a reconcile changes its page, so a held row
+        is current to the same standard as `get` without its read. `snapshot_hash`, when given, pins
+        the row to those exact bytes.
+        """
+        with self._lock:
+            cached = self.entries.get(Path(vault_root) / rel)
+        if cached is None or (snapshot_hash is not None and cached.snapshot_hash != snapshot_hash):
+            return None
+        return cached
 
     def clear(self) -> None:
         """Discard every row, and record it as a whole-cache re-derivation.
@@ -227,7 +242,7 @@ class FrontmatterCache:
         stored = stored_relative(path, vault_root)
         if stored is not None:
             return self._get_stored(path, vault_root, stored)
-        snapshot = _read_page_snapshot(path, vault_root)
+        snapshot = read_page_snapshot(path, vault_root)
         if snapshot is None:
             self._discard(path)
             return None
@@ -880,7 +895,8 @@ def _listed_names(directory: Path) -> frozenset[str] | None:
         return None
 
 
-def _read_page_snapshot(path: Path, vault_root: Path):
+def read_page_snapshot(path: Path, vault_root: Path) -> GenericFileSnapshot | None:
+    """Read the page at its physical spelling and keep the version of those bytes."""
     from . import reserved_paths
 
     try:
@@ -899,7 +915,7 @@ def _read_page_snapshot(path: Path, vault_root: Path):
 
 
 def _read_page_bytes(path: Path, vault_root: Path) -> bytes | None:
-    snapshot = _read_page_snapshot(path, vault_root)
+    snapshot = read_page_snapshot(path, vault_root)
     return snapshot.data if snapshot is not None else None
 
 
@@ -1023,7 +1039,7 @@ def _parse_page_after_checkpoint(
     # Markdown has a logical LF grammar even when editors persist CRLF on
     # Windows. Normalize for parsing while callers that need exact bytes keep
     # using the original `content`/PathGuard.
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = markdown_lf(text)
 
     fm_match = FRONTMATTER_PATTERN.match(text)
     frontmatter_valid = True
@@ -1054,9 +1070,11 @@ def _parse_page_after_checkpoint(
     else:
         frontmatter = {}
         body = text
-        if text.removeprefix("\ufeff").startswith("---\n"):
+        if opens_frontmatter_fence(text):
             # An opening fence without the complete frontmatter grammar is
-            # ambiguous metadata, not proof that the page has no metadata.
+            # ambiguous metadata, not proof that the page has no metadata. The
+            # grammar allows one byte-order mark, so a fence behind several is
+            # ambiguous too.
             frontmatter_valid = False
 
     if resolved_relative is not None:
@@ -1094,6 +1112,7 @@ def _parse_page_after_checkpoint(
 def passes_filters(
     page: ParsedPage,
     *,
+    type_basis: Basis | None = None,
     vault_root: Path | None = None,
     types: list[str] | None,
     projects: list[str] | None,
@@ -1127,7 +1146,11 @@ def passes_filters(
     # File-type scoping (opt-in; default None/None lets every kind through — a
     # search must never hide an artifact type by default).
     if file_types or exclude_file_types:
-        kind = page.file_kind
+        if type_basis is None:
+            # The caller builds its note-type basis once per request; one per page would load the
+            # overlay once per page.
+            raise TypeError("file-type filters need the caller's note-type basis")
+        kind = page.file_kind_under(type_basis)
         if file_types and kind not in {ft.lower() for ft in file_types}:
             return False
         if exclude_file_types and kind in {ft.lower() for ft in exclude_file_types}:

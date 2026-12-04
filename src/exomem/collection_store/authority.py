@@ -56,22 +56,22 @@ def _object(pairs):
     return result
 
 
-def parse_marker(root, raw):
+def parse_marker(root, raw, *, check=None):
     """Validate the file-default marker and its complete version-two ownership namespace.
 
     Recall checks ownership for every hit and due entry, so validation runs once per
     marker spelling. Every caller still gets its own copy to change.
     """
-    if not isinstance(raw, (str, bytes)):
+    if check is not None or not isinstance(raw, (str, bytes)):
         # Anything else, a missing marker included, is refused exactly as before, uncached.
-        return _parsed_marker.__wrapped__(str(root), managed_root_rel(), raw)
+        return _parsed_marker.__wrapped__(str(root), managed_root_rel(), raw, check)
     return copy.deepcopy(_parsed_marker(str(root), managed_root_rel(), raw))
 
 
 # Validation reads only the raw bytes, the root and the kb folder name, so those are the key.
 # A vault has one current marker; a few slots also cover a pending target and its predecessor.
 @functools.lru_cache(maxsize=8)
-def _parsed_marker(root, _kb_dirname, raw):
+def _parsed_marker(root, _kb_dirname, raw, check=None):
     try:
         marker = json.loads(raw, object_pairs_hook=_object)
     except (ValueError, UnicodeError, TypeError) as error:
@@ -91,6 +91,8 @@ def _parsed_marker(root, _kb_dirname, raw):
         _invalid()
     ids, paths = set(), set()
     for entry in marker["collections"]:
+        if check is not None:
+            check()
         if not isinstance(entry, dict):
             _invalid()
         cid, path = entry.get("collection_id"), entry.get("manifest_path")
@@ -113,6 +115,8 @@ def _parsed_marker(root, _kb_dirname, raw):
                 _invalid()
     if marker["version"] == 2:
         for index, entry in enumerate(marker["collections"]):
+            if check is not None:
+                check()
             for other in marker["collections"][:index]:
                 if _overlap(entry, other):
                     raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "collection ownership namespaces overlap")

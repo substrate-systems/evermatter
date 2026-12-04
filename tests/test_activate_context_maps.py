@@ -26,6 +26,7 @@ from test_working_set_index import _seed_structure
 from test_working_set_withheld_twins import _withhold
 
 from exomem import (
+    capabilities,
     capture_carrier,
     commands,
     context_catalogue,
@@ -33,6 +34,7 @@ from exomem import (
     freshness,
     lexstore,
     project_keys,
+    prominence,
     read_next_action,
     working_set_runtime,
 )
@@ -52,8 +54,22 @@ def _capture_chars(packet: dict) -> int:
 
 
 def _without_response_id(packet: dict) -> dict:
-    """Compare all served content while fresh row IDs identify separate responses."""
-    return {key: value for key, value in packet.items() if key != "served_context_id"}
+    """Compare all served content while fresh row IDs identify separate responses.
+
+    A Records entry also names the clock time of its own read, which differs between two calls by design.
+    """
+    out = {key: value for key, value in packet.items() if key != "served_context_id"}
+    records = out.get("records")
+    if isinstance(records, dict) and records.get("entries"):
+        entries = []
+        for entry in records["entries"]:
+            entry = dict(entry)
+            if "read_at" in entry:
+                entry["summary"] = entry["summary"].replace(f"read at {entry['read_at'][11:16]} UTC", "read at <time> UTC")
+                entry["read_at"] = "<time>"
+            entries.append(entry)
+        out["records"] = {**records, "entries": entries}
+    return out
 
 
 def test_the_default_mode_is_maps_and_anchors_is_the_rollback(vault: Path, monkeypatch: pytest.MonkeyPatch, caplog) -> None:
@@ -76,7 +92,7 @@ def test_the_default_mode_is_maps_and_anchors_is_the_rollback(vault: Path, monke
     assert _without_response_id(absent) == _without_response_id(explicit) == _without_response_id(invalid)
     assert _without_response_id(_activate(vault, **options)) == _without_response_id(invalid)
     assert sum("invalid EXOMEM_ACTIVATION_PACKET" in record.message for record in caplog.records) == 1
-    assert absent["map"]["items"] and absent["anchors"] == []
+    assert absent["map"]["items"] and "anchors" not in absent
     # The rollback: the one setting restores the anchors packet.
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "anchors")
     rollback = _activate(vault, **options)
@@ -85,6 +101,16 @@ def test_the_default_mode_is_maps_and_anchors_is_the_rollback(vault: Path, monke
     # The old encoder's exact wire shape remains unchanged when map_generation is omitted.
     expected = '{"conventions_hash":"c","generation":2,"identity":"i","refs":["p"],"roles":["r"],"roles_hash":"h","v":1}'
     assert encode(identity="i", roles_hash="h", conventions_hash="c", generation=2, refs=["p"], roles=["r"]) == base64.urlsafe_b64encode(expected.encode()).decode().rstrip("=")
+
+
+def test_a_served_maps_packet_carries_no_empty_anchors_arrays(vault: Path) -> None:
+    """An agent read the empty anchors arrays of a maps packet as a recall that found nothing."""
+    _seed_structure(vault)
+    _built(vault).close()
+    _activate(vault, turn="What are the Cargo Sled constraints?")  # warm the published recall inputs
+    found = _activate(vault, turn="What are the Cargo Sled constraints?")
+    assert "map" in found and all(key not in found for key in context_views.ANCHORS_MODE_ARRAYS)
+    assert found["turn_slice"]["items"]
 
 
 @pytest.mark.parametrize("mode", ["anchors", "maps"])
@@ -126,7 +152,7 @@ def test_an_empty_vault_returns_an_empty_map(vault: Path, monkeypatch: pytest.Mo
         refs=[TIDE], roles=[], thread="earlier-thread",
     )
     waiting = _activate(vault, turn="", continuity=previous)
-    assert waiting["abstention"] == {"reason": "index_warming"}
+    assert waiting["abstention"]["reason"] == "index_warming"
     assert waiting["next_action"]["state"] == "index_warming"
     assert waiting["next_action"]["tool"] == "search_memory"
     assert "map" not in waiting
@@ -150,17 +176,21 @@ def test_the_map_fits_the_budget(vault: Path, monkeypatch: pytest.MonkeyPatch) -
         packet = _activate(vault, turn="", max_chars=budget, include_timings=True)
         assert packet["abstained"] is False, packet.get("abstention")
         block = packet["map"]
-        rendered = [block["description"], *(context_views.map_item_line(item) for item in block["items"]), block["overflow"]]
+        rendered = [block["description"], *(context_views.map_item_line(item) for item in block["items"])]
+        if block.get("overflow"):
+            rendered.append(block["overflow"])
         if description := packet.get("turn_slice", {}).get("description"):
             rendered.append(description)
-        used = len("\n".join(rendered)) + len((packet.get("next_action") or {}).get("say", "")) + _capture_chars(packet)
+        used = (len("\n".join(rendered)) + len((packet.get("next_action") or {}).get("say", "")) + _capture_chars(packet)
+                + len(packet.get("later_turns", "")))
         # `used_chars` charges the prose; `serialized_chars` is the wire size of the packet without that field.
         sent = json.dumps({**packet, "budget": {"limit_chars": budget, "used_chars": used}}, separators=(",", ":"), ensure_ascii=False)
         assert packet["budget"] == {"limit_chars": budget, "used_chars": used, "serialized_chars": len(sent)}
         assert packet["budget"]["used_chars"] <= budget
         # A field with nothing to say is absent, not empty or null.
         assert all(item.get(field, "present") not in ([], None) for item in block["items"] for field in ("topics", "lifecycle_class", "state"))
-        assert "Domain maps:" in block["overflow"]
+        if block.get("overflow"):
+            assert "Domain maps:" in block["overflow"]
         decoded = working_set_runtime.decode_continuity(packet["continuity"])
         assert decoded["map_generation"] == block["generation"] == packet["generation"]["map_generation"]
         assert decoded["refs"] == []
@@ -172,6 +202,92 @@ def test_the_map_fits_the_budget(vault: Path, monkeypatch: pytest.MonkeyPatch) -
         with context_views._OWNER_MAPS_LOCK:
             context_views._OWNER_MAPS.clear()
         assert cached["map"] == _activate(vault, turn="", max_chars=budget)["map"]
+
+
+def test_the_first_requests_map_does_not_pay_for_the_capture_rules_text(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first request of a session carries the capture block, whose full-rule text has its own bound.
+
+    A map that shrank with that text would lose items on the turn where recall matters most.
+    """
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _world(vault, with_w=False)
+    _built(vault).close()
+    served = _activate(vault, turn="", max_chars=6000)
+    monkeypatch.setattr(prominence, "_CAPTURE_RULES", "More guidance. " * 200)
+
+    heavier = _activate(vault, turn="", max_chars=6000)
+
+    assert len(heavier["capture_policy"]["rules"]) > 3 * len(served["capture_policy"]["rules"])
+    assert served["map"]["items"]
+    assert heavier["map"] == served["map"]
+    assert heavier["budget"]["used_chars"] == served["budget"]["used_chars"]
+
+
+def _first_recall(vault: Path, monkeypatch: pytest.MonkeyPatch, *, surface: str, level: str, caller=None, **kwargs):
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EXOMEM_SURFACE", surface)
+    monkeypatch.setenv("EXOMEM_PROMINENCE", level)
+    _world(vault, with_w=True)
+    _seed_structure(vault)
+    _built(vault).close()
+    return _activate(vault, caller or principal.owner_principal(surface="mcp"), turn="", max_chars=6000, **kwargs)
+
+
+def test_a_hookless_agents_first_recall_asks_for_a_lookup_on_each_later_question(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent with no per-turn guidance recalled once and then answered later questions from general
+    knowledge, although the user's recorded view existed. A full map must not crowd that line out."""
+    first = _first_recall(vault, monkeypatch, surface="claude-ai", level="balanced")
+    later = _activate(
+        vault, principal.owner_principal(surface="mcp"), turn="", max_chars=6000, continuity=first["continuity"]
+    )
+
+    assert first["map"]["items"]
+    assert "search_memory" in first["later_turns"] and first["budget"]["used_chars"] <= 6000
+    assert "later_turns" not in later
+
+
+@pytest.mark.parametrize(
+    "surface,level,caller",
+    [
+        ("claude-code", "balanced", None),  # a hooked client gets per-turn guidance already
+        ("claude-ai", "off", None),  # off searches only when the user asks
+        ("claude-ai", "light", None),  # light recalls only when a turn is clearly on topic
+        ("claude-ai", "balanced", OWNER),  # a hook, CLI or REST fetch never shows the field
+    ],
+)
+def test_no_later_turns_move_where_it_does_not_apply(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, surface: str, level: str, caller
+) -> None:
+    assert "later_turns" not in _first_recall(vault, monkeypatch, surface=surface, level=level, caller=caller)
+
+
+def test_no_later_turns_move_names_a_call_the_surface_hides(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A surface that exposes recall but not search must not be told to search."""
+    recall_only = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product", tier2_enabled=True, product_commands=("activate_context",), tool_shape="public"
+    )
+    with capabilities.active_surface(recall_only):
+        packet = _first_recall(vault, monkeypatch, surface="claude-ai", level="balanced")
+
+    assert "later_turns" not in packet
+
+
+def test_a_small_first_recall_keeps_its_map_and_the_move_rides_only_on_room_left(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Holding the move's characters back from a small packet emptied its map; the map comes first."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EXOMEM_SURFACE", "claude-ai")
+    monkeypatch.setenv("EXOMEM_PROMINENCE", "balanced")
+    _world(vault, with_w=True)
+    _seed_structure(vault)
+    _built(vault).close()
+    packet = _activate(vault, principal.owner_principal(surface="mcp"), turn="", max_chars=800)  # holds one map item, but not one item plus the held-back move
+
+    assert packet["map"]["items"] and packet["budget"]["used_chars"] <= 800
+    assert ("later_turns" in packet) != ("later_turns_unavailable" in packet.get("diagnostics", []))
 
 
 def _topic_titles(packet: dict) -> set[str]:
@@ -347,8 +463,8 @@ def test_a_withheld_entry_changes_no_byte_of_the_maps_packet(vault: Path, tmp_pa
     owners, guests = [], []
     for root in (vault, twin):
         _cold()
-        owners.append(_activate(root, max_chars=1000))  # fill the owner cache before a restricted read
-        guests.append(_activate(root, _external(), max_chars=1000))
+        owners.append(_activate(root, max_chars=2000))  # fill the owner cache before a restricted read
+        guests.append(_activate(root, _external(), max_chars=2000))
     assert json.dumps(_without_response_id(guests[0]), sort_keys=True) == json.dumps(_without_response_id(guests[1]), sort_keys=True)
     assert guests[0]["generation"] == guests[1]["generation"]
     assert working_set_runtime.decode_continuity(guests[0]["continuity"]) == working_set_runtime.decode_continuity(guests[1]["continuity"])

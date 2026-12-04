@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Exomem Cloud restore tools. Run on the K3s server, as root, from a checkout
+# Evermatter Cloud restore tools. Run on the K3s server, as root, from a checkout
 # of the reviewed release. docs/runbooks/cloud-operator-restore.md says when to
 # use each one and what to record.
 #
 #   cloud_restore.sh drill CELL_ID SNAPSHOT REFERENCE
-#     Restore SNAPSHOT into a scratch namespace, hash each backup root
-#     and compare with REFERENCE: "live" (the running cell's roots) or
-#     "prior:<8 hex>" (the roots an earlier restore kept). The cell is never
-#     stopped, mounted by a new pod or written. The cell must run on this node.
+#     Restore SNAPSHOT into a scratch namespace, hash each backup root and
+#     judge it against REFERENCE: "live" (the running cell's roots) or
+#     "prior:<8 hex>" (the roots an earlier restore kept). Each reference entry
+#     unchanged since the snapshot's time must be restored with the same
+#     content; later changes are reported, not judged. The verdict is pass,
+#     fail or inconclusive. The cell is never stopped, mounted by a new pod or
+#     written. The cell must run on this node.
 #   cloud_restore.sh restore CELL_ID SNAPSHOT
 #     Replace the cell's backed-up paths (/data/vault and /data/host) with
 #     SNAPSHOT. The prior contents stay in /data/.restore-prior-<run ID>. The
@@ -19,8 +22,9 @@
 # /var/lib/exomem-restore/<run ID>, start them there as a transient systemd
 # unit, so a dropped SSH session cannot interrupt a run, and print the run ID.
 # The run's last log line gives its verdict; rc=0 means it passed and its
-# cleanup was verified. The log holds counts only. The hash lists name private
-# files, so they stay in the private run directory, removed after a pass.
+# cleanup was verified. A drill that judged no vault entry ends inconclusive,
+# rc=1. The log holds counts only. The hash lists name private files, so they
+# stay in the private run directory, removed after a pass.
 set -euo pipefail
 umask 077
 
@@ -32,19 +36,23 @@ MANIFESTS="$HERE/cloud_restore_manifests.py"
 DIGEST="$HERE/cloud_vault_digest.py"
 VOLUME="$HERE/cloud_restore_volume.sh"
 RELEASE_FILES=(infra/scripts/cloud_restore.sh infra/scripts/cloud_restore_manifests.py
-  infra/scripts/cloud_vault_digest.py infra/scripts/cloud_restore_volume.sh)
+  infra/scripts/cloud_vault_digest.py infra/scripts/cloud_restore_volume.sh infra/scripts/cloud_break_glass.sh)
 # The import runbook's sizing margin: room for the cell's own writes after the start.
 MARGIN_BYTES=$((2 * 1024 * 1024 * 1024))
 HELPER=cell-restore-helper
+# The one break-glass mint, which the access runbook uses too.
+# shellcheck source=/dev/null # shellcheck checks cloud_break_glass.sh as its own file
+. "$HERE/cloud_break_glass.sh"
 
 die() { echo "!! $*" >&2; exit 1; }
 py() { python3 -I "$@"; }
+# Every write, every log and every read runs as the node's admin kubeconfig. The break-glass
+# opening serves exec alone, which the connect guard admits only for its group.
 admin() { "$K3S" kubectl --kubeconfig "$ADMIN_KUBECONFIG" "$@"; }
-# kubectl is the break-glass shim mint_break_glass writes; see run().
-k() { kubectl --context break-glass "$@"; }
+opening() { "$K3S" kubectl --kubeconfig "$BG_DIR/kubeconfig" "$@"; }
 # cellctl's namespace; the platform chart fixes it (values.schema.json pins
 # cellctl.namespace) and names the Deployment cellctl (templates/cellctl.yaml).
-ctl() { k -n exomem-cloud "$@"; }
+ctl() { admin -n exomem-cloud "$@"; }
 
 # Shape checks, before the values reach names and paths. The manifests module
 # checks the cell and snapshot again.
@@ -68,16 +76,19 @@ launch() {
   shift
   check_arguments "$mode" "$@"
   [ "$(id -u)" = 0 ] || die 'run this on the K3s server as root'
-  # Only the server holds the admin kubeconfig, which mints break-glass and
-  # removes the scratch namespace even after break-glass expires.
+  # Only the server holds the admin kubeconfig, which mints break-glass, makes every
+  # write and removes the scratch namespace even after break-glass expires.
   [ -r "$ADMIN_KUBECONFIG" ] || die "no $ADMIN_KUBECONFIG; run this on the K3s server"
   release=$(cd -- "$HERE/../.." && pwd -P)
   run_id=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
   work="$STATE/$run_id"
   install -d -m 700 "$STATE" "$work"
   # A frozen copy: a later change to the checkout cannot reach a running unit.
-  (cd -- "$release" && cp --parents -r -- "${RELEASE_FILES[@]}" infra/cellctl/src/cellctl "$work/")
-  (cd -- "$work" && sha256sum "${RELEASE_FILES[@]}" infra/cellctl/src/cellctl/*.py) > "$work/release.sha256"
+  # The renderer is cellctl's, and cellctl takes the cell names from the key custodian package.
+  (cd -- "$release" && cp --parents -r -- "${RELEASE_FILES[@]}" infra/cellctl/src/cellctl \
+    infra/key-custodian/src/keycustodian "$work/")
+  (cd -- "$work" && sha256sum "${RELEASE_FILES[@]}" infra/cellctl/src/cellctl/*.py \
+    infra/key-custodian/src/keycustodian/*.py) > "$work/release.sha256"
   local limits=(--property=RuntimeMaxSec=3000 --property=TimeoutStopSec=1200)
   # A restore's worst case: about 40 minutes of scratch work, then 70 of
   # downtime. Stopping it runs the recovery, which may start the cell again.
@@ -98,71 +109,97 @@ follow() {
   tail -n 40 "$STATE/$1/run.log"
 }
 
-# --- break-glass (cloud-operator-access.md): one hour, in memory. It is
-# minted into a new directory and swapped in only once it works, so a failed
-# mint keeps the identity in use.
+# --- break-glass (cloud-operator-access.md): at most one hour, in memory, for exec alone. It
+# is minted into a new directory and swapped in only once it works, so a failed mint keeps
+# the identity in use. The opening is bound in this run's scratch namespace while that
+# exists, and in the cell's own namespace only from a restore's first exec there, which
+# comes after the scratch namespace is gone. A restore refused before then, and every
+# drill, which never execs into the live cell, leave the cell no binding, so the reaper
+# never restarts it for them. BG_NAMESPACES holds the namespaces the current opening is
+# bound in, space-delimited; BG_BINDINGS holds every binding the run made, as
+# NAMESPACE/NAME, for end_break_glass.
+BG_NAMESPACES=" " BG_BINDINGS=()
+
+# mint_break_glass [NAMESPACE]: a new opening, bound where the run needs one. NAMESPACE is
+# where the next exec goes; the opening also keeps every namespace that the current one is
+# bound in and that still exists. With no NAMESPACE and nothing left to keep, it mints none.
 mint_break_glass() {
-  local csr cert not_after server new="$BG_DIR.new"
-  local kc="$new/kubeconfig"
+  local target=${1:-} new="$BG_DIR.new" scratch opening namespace names=()
+  scratch=$(admin get namespace "$SCRATCH" --ignore-not-found -o name) || return 1
+  [ -z "$scratch" ] || names+=("$SCRATCH")
+  if [ "$MODE" = restore ] && { [ "$target" = "$NS" ] || [[ "$BG_NAMESPACES" == *" $NS "* ]]; }; then
+    names+=("$NS")
+  fi
+  if [ -n "$target" ] && [[ " ${names[*]} " != *" $target "* ]]; then
+    echo "!! this run binds no break-glass opening in $target" >&2
+    return 1
+  fi
+  if [ "${#names[@]}" -eq 0 ]; then
+    BG_NAMESPACES=" " BG_LAPSES=0
+    return 0
+  fi
   rm -rf -- "$new"
-  mkdir -m 700 "$new" "$new/bin" || return 1
-  csr="exomem-break-glass-$(date -u +%Y%m%dt%H%M%S)"
-  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$new/key.pem" 2>/dev/null || return 1
-  openssl req -new -key "$new/key.pem" -subj "/O=exomem:break-glass/CN=exomem-break-glass" \
-    -out "$new/csr.pem" || return 1
-  admin apply -f - >/dev/null <<CSR || return 1
-apiVersion: certificates.k8s.io/v1
-kind: CertificateSigningRequest
-metadata:
-  name: ${csr}
-spec:
-  request: $(base64 -w0 < "$new/csr.pem")
-  signerName: kubernetes.io/kube-apiserver-client
-  expirationSeconds: 3600
-  usages: [digital signature, client auth]
-CSR
-  admin certificate approve "$csr" >/dev/null || return 1
-  cert=""
-  for _ in $(seq 30); do
-    cert=$(admin get csr "$csr" -o jsonpath='{.status.certificate}') && [ -n "$cert" ] && break
-    sleep 1
-  done
-  [ -n "$cert" ] || return 1
-  printf '%s' "$cert" | base64 -d > "$new/cert.pem"
-  # The signer must have honoured expirationSeconds, never its default year.
-  not_after=$(date -u -d "$(openssl x509 -in "$new/cert.pem" -noout -enddate | cut -d= -f2)" +%s) || return 1
-  [ "$not_after" -le $(($(date -u +%s) + 3660)) ] || return 1
-  admin config view --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > "$new/ca.pem"
-  server=$(admin config view --raw -o jsonpath='{.clusters[0].cluster.server}') || return 1
-  "$K3S" kubectl --kubeconfig "$kc" config set-cluster exomem --server="$server" \
-    --certificate-authority="$new/ca.pem" --embed-certs=true >/dev/null
-  "$K3S" kubectl --kubeconfig "$kc" config set-credentials exomem-break-glass \
-    --client-certificate="$new/cert.pem" --client-key="$new/key.pem" --embed-certs=true >/dev/null
-  "$K3S" kubectl --kubeconfig "$kc" config set-context break-glass --cluster=exomem --user=exomem-break-glass >/dev/null
-  rm -f -- "$new/key.pem" "$new/csr.pem" "$new/cert.pem" "$new/ca.pem"
-  # The export runbook's shim: the manifests module calls `kubectl --context break-glass`.
-  printf '#!/bin/sh\nexec %s kubectl "$@"\n' "$K3S" > "$new/bin/kubectl"
-  chmod 700 "$new/bin/kubectl"
-  "$K3S" kubectl --kubeconfig "$kc" --context break-glass auth whoami | grep -qF 'exomem:break-glass' || return 1
+  mkdir -m 700 "$new" || return 1
+  break_glass_mint "$new" "$CELL_ID" "${names[@]}" || return 1
   rm -rf -- "$BG_DIR"
   mv -- "$new" "$BG_DIR"
-  BG_EXPIRES=$not_after
-  echo "break-glass csr=$csr"
+  opening=$(_break_glass_field "$BG_DIR" opening)
+  for namespace in "${names[@]}"; do BG_BINDINGS+=("$namespace/break-glass-$opening"); done
+  BG_NAMESPACES=" ${names[*]} " BG_LAPSES=$BREAK_GLASS_LAPSES_AT BG_BOUND=$BREAK_GLASS_MAX_TTL_SECONDS
 }
 
-# Mints again when less than 20 minutes remain, because a restore can outlast
-# one hour. It fails only when no identity with a minute left remains.
+# fresh_break_glass NAMESPACE [SECONDS]: before an exec into NAMESPACE. Mints an opening
+# when none is bound there, and the next one when the current one's bindings lapse within
+# SECONDS (15 minutes by default), because a restore can outlast an opening. The next
+# opening is bound before the current one lapses, so a namespace keeps a live binding and
+# the reaper restarts none of its pods mid-run. It fails only when no identity bound in
+# NAMESPACE with a minute left remains.
 fresh_break_glass() {
-  local left=$((BG_EXPIRES - $(date -u +%s)))
-  [ "$left" -gt 1200 ] && return 0
-  mint_break_glass && return 0
-  echo "!! break-glass mint failed; the current identity has $left s left" >&2
+  local namespace=$1 need=${2:-900} left=0
+  [[ "$BG_NAMESPACES" != *" $namespace "* ]] || left=$((BG_LAPSES - $(date -u +%s)))
+  # A deployment with a short bound renews at half of it, not before every call.
+  [ "$need" -le $((BG_BOUND / 2)) ] || need=$((BG_BOUND / 2))
+  [ "$left" -gt "$need" ] && return 0
+  mint_break_glass "$namespace" && return 0
+  echo "!! break-glass mint failed; the opening in $namespace lapses in $left s" >&2
   [ "$left" -gt 60 ]
+}
+
+# keep_break_glass [SECONDS]: on each round of a wait that can outlast the opening, such
+# as the in-place Job, which the reaper would otherwise delete while it writes the cell's
+# volume. While an opening is live, it mints the next one for the same namespaces when the
+# current one lapses within SECONDS (10 minutes by default, longer than one round of any
+# wait here). It mints no first opening and binds no new namespace, and a failed mint
+# does not end the wait: the next round or exec tries again.
+keep_break_glass() {
+  local need=${1:-600} left=$((BG_LAPSES - $(date -u +%s)))
+  [ "$left" -gt 0 ] || return 0
+  [ "$need" -le $((BG_BOUND / 2)) ] || need=$((BG_BOUND / 2))
+  [ "$left" -gt "$need" ] && return 0
+  mint_break_glass || echo "!! break-glass mint failed; the current opening lapses in $left s" >&2
+  return 0
+}
+
+# end_break_glass: on exit, shortens every binding the run made to 0s, so the reaper ends
+# the opening, and restarts a namespace that has no other live binding, on its next pass
+# while the operator watches, not when the TTL runs out. Admission lets any update shorten
+# a binding. A binding whose namespace is gone needs nothing.
+end_break_glass() {
+  local entry namespace name found ok=0
+  for entry in "${BG_BINDINGS[@]}"; do
+    namespace=${entry%%/*} name=${entry#*/}
+    found=$(admin -n "$namespace" get rolebinding "$name" --ignore-not-found -o name) || found=unknown
+    [ -n "$found" ] || continue
+    admin -n "$namespace" label rolebinding "$name" "$BREAK_GLASS_TTL_LABEL=0s" --overwrite >/dev/null && continue
+    echo "!! could not shorten $entry; it lapses at its TTL, or end it as cloud-operator-access.md says" >&2
+    ok=1
+  done
+  return "$ok"
 }
 
 # cellctl backs up and stops cells in its nightly window (cells.backupWindow).
 check_window() {
-  py "$MANIFESTS" outside-backup-window --context break-glass
+  py "$MANIFESTS" outside-backup-window --kubeconfig "$ADMIN_KUBECONFIG"
 }
 
 # The scratch pods run on this node beside live cells; refuse without headroom.
@@ -182,6 +219,7 @@ check_space() {
 wait_empty() {
   local out tries=0
   while [ "$tries" -lt 60 ]; do
+    keep_break_glass
     if out=$("$@") && [ -z "$out" ]; then return 0; fi
     tries=$((tries + 1))
     sleep 5
@@ -194,12 +232,13 @@ wait_empty() {
 wait_job() {
   local namespace=$1 job=$2 state="" reason pod_reason
   for _ in $(seq 196); do
-    state=$(k -n "$namespace" get job "$job" -o jsonpath='{.status.succeeded}/{.status.failed}') || state=""
+    keep_break_glass
+    state=$(admin -n "$namespace" get job "$job" -o jsonpath='{.status.succeeded}/{.status.failed}') || state=""
     case "$state" in 1/*) return 0 ;; */1) break ;; esac
     sleep 5
   done
-  reason=$(k -n "$namespace" get job "$job" -o jsonpath='{.status.conditions[*].reason}' 2>/dev/null) || reason=""
-  pod_reason=$(k -n "$namespace" get pods -l job-name="$job" \
+  reason=$(admin -n "$namespace" get job "$job" -o jsonpath='{.status.conditions[*].reason}' 2>/dev/null) || reason=""
+  pod_reason=$(admin -n "$namespace" get pods -l job-name="$job" \
     -o jsonpath='{.items[*].status.containerStatuses[*].state.terminated.reason}' 2>/dev/null) || pod_reason=""
   echo "!! restore Job did not succeed (succeeded/failed=$state) job=$reason pod=$pod_reason" >&2
   return 1
@@ -210,20 +249,20 @@ wait_job() {
 start_helper() {
   local namespace=$NS
   [ "$#" -eq 1 ] || namespace=$3
-  fresh_break_glass || return 1
-  py "$MANIFESTS" helper-pod --context break-glass --cell-id "$CELL_ID" --name "$1" \
+  fresh_break_glass "$namespace" || return 1
+  py "$MANIFESTS" helper-pod --kubeconfig "$ADMIN_KUBECONFIG" --cell-id "$CELL_ID" --name "$1" \
     --field-manager "$FIELD_MANAGER" "${@:2}" || return 1
-  k -n "$namespace" wait --for=condition=Ready "pod/$1" --timeout=180s >/dev/null
+  admin -n "$namespace" wait --for=condition=Ready "pod/$1" --timeout=180s >/dev/null
 }
 
 # The root of the running cell runtime's filesystem, read through this node's
 # container runtime, so only a runtime on this node has one.
 runtime_root() {
   local cid info pid node
-  cid=$(k -n "$NS" get pod cell-0 -o jsonpath='{.status.containerStatuses[?(@.name=="exomem")].containerID}') || return 1
+  cid=$(admin -n "$NS" get pod cell-0 -o jsonpath='{.status.containerStatuses[?(@.name=="exomem")].containerID}') || return 1
   [ -n "$cid" ] || { echo '!! the cell runtime does not run' >&2; return 1; }
   if ! info=$("$K3S" crictl inspect "${cid#*://}" 2>/dev/null); then
-    node=$(k -n "$NS" get pod cell-0 -o jsonpath='{.spec.nodeName}') || node=unknown
+    node=$(admin -n "$NS" get pod cell-0 -o jsonpath='{.spec.nodeName}') || node=unknown
     echo "!! the cell runs on node $node, not on this node; a drill reads it through this node's runtime" >&2
     return 1
   fi
@@ -247,9 +286,53 @@ hash_pod_roots() {
   local namespace=$1 pod=$2 label=$3 path name
   for path in "${BACKUP_PATHS[@]}"; do
     name=${path##*/}
-    k -n "$namespace" exec "$pod" -- python3 -I -c "$DIGEST_SOURCE" hash "$path" \
+    fresh_break_glass "$namespace" || die 'no break-glass opening for the hash'
+    opening -n "$namespace" exec "$pod" -- python3 -I -c "$DIGEST_SOURCE" hash "$path" \
       < /dev/null > "$HASH_DIR/$label-$name.hashes" || die "hashing $label $path failed"
     echo "$label $name entries=$(wc -l < "$HASH_DIR/$label-$name.hashes")"
+  done
+}
+
+# judge_verdict ROOT CODE: one root's verdict from the exit code of `cloud_vault_digest.py judge`.
+# A code that judge is not known to return fails the root, so a judge that did not run never passes.
+judge_verdict() {
+  case "$2" in
+    0) echo pass ;;
+    # Judging nothing proves nothing about a vault. The host root may hold only state the cell rewrote since.
+    4) if [ "$1" = /data/host ]; then echo pass; else echo inconclusive; fi ;;
+    *) echo fail ;;
+  esac
+}
+
+# The snapshot's own time is the cutoff for judge (design D2). The Job's TTL deletes it 300 s after
+# it finishes, so the log is read at once. A missing or unparsable line fails the drill.
+read_snapshot_cutoff() {
+  local log
+  log=$(admin -n "$SCRATCH" logs "job/$1" --limit-bytes=65536) || die "could not read the restore Job's log"
+  CUTOFF_NS=$(printf '%s\n' "$log" | py "$DIGEST" cutoff) || die "the restore Job's log has no snapshot time"
+  echo "snapshot time $(date -u -d "@$((CUTOFF_NS / 1000000000))" +%FT%TZ)"
+}
+
+# Judges each restored root against the reference capture, then sets VERDICT to the worst root's.
+judge_roots() {
+  local path name code root_verdict patterns pattern
+  local excludes=()
+  patterns=$(py "$MANIFESTS" exclude-patterns) || die 'cellctl names no readable backup excludes'
+  while IFS= read -r pattern; do excludes+=(--exclude "$pattern"); done <<< "$patterns"
+  VERDICT=pass
+  for path in "${BACKUP_PATHS[@]}"; do
+    name=${path##*/}
+    mkdir -m 700 "$HASH_DIR/judge-$name"
+    echo "== judge $path"
+    code=0
+    py "$DIGEST" judge "$HASH_DIR/snapshot-$name.hashes" "$HASH_DIR/reference-$name.hashes" \
+      "$CUTOFF_NS" "$HASH_DIR/judge-$name" --root "$path" "${excludes[@]}" || code=$?
+    root_verdict=$(judge_verdict "$path" "$code")
+    echo "$path verdict=$root_verdict judge_exit=$code"
+    case "$root_verdict" in
+      fail) VERDICT=fail ;;
+      inconclusive) [ "$VERDICT" = fail ] || VERDICT=inconclusive ;;
+    esac
   done
 }
 
@@ -269,23 +352,32 @@ compare_roots() {
 }
 
 scratch_restore() {
-  local started job
+  local started job sizes size roots
   echo "== restore the snapshot into $SCRATCH"
   started=$(date -u +%s)
-  py "$MANIFESTS" scratch --context break-glass --cell-id "$CELL_ID" --snapshot "$SNAPSHOT" \
+  py "$MANIFESTS" scratch --kubeconfig "$ADMIN_KUBECONFIG" --cell-id "$CELL_ID" --snapshot "$SNAPSHOT" \
     --scratch "$SCRATCH" --field-manager "$FIELD_MANAGER"
-  job=$(k -n "$SCRATCH" get jobs -o jsonpath='{.items[*].metadata.name}')
+  job=$(admin -n "$SCRATCH" get jobs -o jsonpath='{.items[*].metadata.name}')
   [[ "$job" =~ ^[a-z0-9-]+$ ]] || die "expected one restore Job in $SCRATCH"
-  k -n "$SCRATCH" wait --for=jsonpath='{.status.phase}'=Bound pvc/cell-data --timeout=300s >/dev/null
-  SCRATCH_PV=$(k -n "$SCRATCH" get pvc cell-data -o jsonpath='{.spec.volumeName}')
+  admin -n "$SCRATCH" wait --for=jsonpath='{.status.phase}'=Bound pvc/cell-data --timeout=300s >/dev/null
+  SCRATCH_PV=$(admin -n "$SCRATCH" get pvc cell-data -o jsonpath='{.spec.volumeName}')
   wait_job "$SCRATCH" "$job"
+  [ "$MODE" != drill ] || read_snapshot_cutoff "$job"
   echo "restore completed in $(($(date -u +%s) - started)) s (job deadline 900 s)"
 
   echo "== hash the restored backup roots"
   start_helper restore-verify --scratch "$SCRATCH"
   hash_pod_roots "$SCRATCH" restore-verify snapshot
-  RESTORED_BYTES=$(k -n "$SCRATCH" exec restore-verify -- df -B1 --output=used /data < /dev/null | tail -n 1 | tr -d ' ')
-  [[ "$RESTORED_BYTES" =~ ^[0-9]+$ ]] || die 'could not measure the restored size'
+  fresh_break_glass "$SCRATCH" || die 'no break-glass opening for the size'
+  # du, not df: where volumes share the node's filesystem (K3s local-path), df reports the whole disk as used.
+  sizes=$(opening -n "$SCRATCH" exec restore-verify -- du -sB1 -- "${BACKUP_PATHS[@]}" < /dev/null) \
+    || die 'could not measure the restored size'
+  RESTORED_BYTES=0 roots=0
+  while read -r size _; do
+    [[ "$size" =~ ^[0-9]+$ ]] || die 'could not measure the restored size'
+    RESTORED_BYTES=$((RESTORED_BYTES + size)) roots=$((roots + 1))
+  done <<< "$sizes"
+  [ "$roots" -eq "${#BACKUP_PATHS[@]}" ] || die 'could not measure the restored size of every backup root'
   echo "restored bytes=$RESTORED_BYTES"
 }
 
@@ -336,37 +428,34 @@ run_drill() {
     *) ref_path="/.restore-prior-${reference#prior:}" ;;
   esac
   check_memory
-  mint_break_glass
   check_window
   # The reference is read through the live runtime's root, never through a
-  # new pod on the cell's volume. File reads avoid atime updates.
+  # new pod on the cell's volume. File reads avoid atime updates. Its ctimes
+  # tell judge which entries the cell changed after the snapshot.
   root=$(runtime_root) || die 'reference not found through the live runtime'
   echo "reference=$reference capture started at $(date -u +%FT%TZ)"
   for path in "${BACKUP_PATHS[@]}"; do
     name=${path##*/}
-    py "$DIGEST" hash "$root$ref_path/$name" > "$HASH_DIR/reference-$name.hashes" \
+    py "$DIGEST" hash --ctime "$root$ref_path/$name" > "$HASH_DIR/reference-$name.hashes" \
       || die "hashing the reference $path failed"
     echo "reference $name entries=$(wc -l < "$HASH_DIR/reference-$name.hashes")"
   done
   echo "reference capture finished at $(date -u +%FT%TZ)"
   scratch_restore
-  compare_roots snapshot reference
-  VERDICT=pass
-  echo "drill PASS"
+  judge_roots
+  echo "drill ${VERDICT^^}"
 }
 
 # --- in-place restore ------------------------------------------------------
 
-helper() { k -n "$NS" exec "$HELPER" -- "$@" < /dev/null; }
-delete_helper() { k -n "$NS" delete pod "$HELPER" --ignore-not-found --wait=true >/dev/null; }
+helper() { opening -n "$NS" exec "$HELPER" -- "$@" < /dev/null; }
+delete_helper() { admin -n "$NS" delete pod "$HELPER" --ignore-not-found --wait=true >/dev/null; }
 # volume move|rollback: cloud_restore_volume.sh in the helper, on the cell's backed-up paths.
-volume() { k -n "$NS" exec -i "$HELPER" -- sh -s "$1" "$RUN_ID" "${BACKUP_PATHS[@]}" < "$VOLUME"; }
+volume() { opening -n "$NS" exec -i "$HELPER" -- sh -s "$1" "$RUN_ID" "${BACKUP_PATHS[@]}" < "$VOLUME"; }
 
-# Pods in the cell namespace that may still use the volume: every pod not yet
-# Succeeded or Failed (Kubernetes' terminal phases), except this run's helper.
+# Pods that could still use the volume, except this run's helper.
 running_pods() {
-  k -n "$NS" get pods -o jsonpath='{range .items[*]}{.metadata.name} {.status.phase}{"\n"}{end}' \
-    | awk -v helper="$HELPER" '$1 != helper && $2 != "Succeeded" && $2 != "Failed" {print $1}'
+  py "$MANIFESTS" running-pods --kubeconfig "$ADMIN_KUBECONFIG" --cell-id "$CELL_ID" --except-pod "$HELPER"
 }
 
 only_helper_runs() {
@@ -389,8 +478,8 @@ cellctl_pods() {
 wait_ready() {
   local deadline=$(($(date -u +%s) + $1 * 60)) left
   while left=$((deadline - $(date -u +%s))) && [ "$left" -gt 0 ]; do
-    fresh_break_glass || true
-    k -n "$NS" rollout status statefulset/cell --timeout="$((left < 300 ? left : 300))s" >/dev/null && return 0
+    keep_break_glass
+    admin -n "$NS" rollout status statefulset/cell --timeout="$((left < 300 ? left : 300))s" >/dev/null && return 0
     sleep 10
   done
   return 1
@@ -404,7 +493,6 @@ resume_cellctl() {
 run_restore() {
   local available
   check_memory
-  mint_break_glass
   check_window
   RESTORE_JOBS=$(py "$MANIFESTS" restore-job-selector)
 
@@ -413,30 +501,31 @@ run_restore() {
   scratch_restore
   [ -s "$HASH_DIR/snapshot-vault.hashes" ] || die 'the snapshot holds an empty vault; stop'
   cleanup_scratch || die 'the scratch namespace could not be removed; stop before any downtime'
-  # The free space, measured through the running cell on whatever node it
-  # runs; the helper measures it again after the stop.
-  if [ "$(k -n "$NS" get pod cell-0 -o jsonpath='{.status.phase}' 2>/dev/null)" = Running ]; then
-    available=$(k -n "$NS" exec cell-0 -c exomem -- df -B1 --output=avail /data < /dev/null | tail -n 1 | tr -d ' ')
-    check_space "$available"
-  else
-    echo 'the cell runtime does not run; the free space is checked after the stop'
-  fi
 
   # 2. Stop the cell. Paused, cellctl cannot start a backup, upgrade or hold,
   # or bring the runtime back mid-restore.
   echo "== stop"
-  fresh_break_glass
   check_window
   check_memory
   CELLCTL_REPLICAS=$(ctl get deployment cellctl -o jsonpath='{.spec.replicas}')
   [[ "$CELLCTL_REPLICAS" =~ ^[1-9][0-9]*$ ]] || die 'cellctl is already paused; another procedure may own the pause'
-  [ "$(k -n "$NS" get statefulset cell -o jsonpath='{.spec.replicas}')" = 1 ] || die 'the cell is not scaled to one'
-  py "$MANIFESTS" idle --context break-glass --cell-id "$CELL_ID"
+  [ "$(admin -n "$NS" get statefulset cell -o jsonpath='{.spec.replicas}')" = 1 ] || die 'the cell is not scaled to one'
+  py "$MANIFESTS" idle --kubeconfig "$ADMIN_KUBECONFIG" --cell-id "$CELL_ID"
+  # The free space, measured through the running cell on whatever node it runs; the helper
+  # measures it again after the stop. This is the run's first exec into the live cell, so it
+  # comes after every other check: only a refusal for space can follow its binding.
+  if [ "$(admin -n "$NS" get pod cell-0 -o jsonpath='{.status.phase}' 2>/dev/null)" = Running ]; then
+    fresh_break_glass "$NS" || die 'no break-glass opening for the free space'
+    available=$(opening -n "$NS" exec cell-0 -c exomem -- df -B1 --output=avail /data < /dev/null | tail -n 1 | tr -d ' ')
+    check_space "$available"
+  else
+    echo 'the cell runtime does not run; the free space is checked after the stop'
+  fi
   PHASE=stopping
   ctl scale deployment cellctl --replicas=0 >/dev/null
   wait_empty cellctl_pods || die 'cellctl pods are still running'
-  py "$MANIFESTS" idle --context break-glass --cell-id "$CELL_ID"
-  k -n "$NS" scale statefulset cell --replicas=0 >/dev/null
+  py "$MANIFESTS" idle --kubeconfig "$ADMIN_KUBECONFIG" --cell-id "$CELL_ID"
+  admin -n "$NS" scale statefulset cell --replicas=0 >/dev/null
   wait_empty running_pods || die "a pod still runs in $NS"
   date -u +"stopped at %FT%TZ"
 
@@ -452,8 +541,7 @@ run_restore() {
 
   # 4. Restore the snapshot onto the cell's own volume.
   echo "== restore in place"
-  fresh_break_glass
-  IN_PLACE_JOB=$(py "$MANIFESTS" in-place --context break-glass --cell-id "$CELL_ID" --snapshot "$SNAPSHOT" \
+  IN_PLACE_JOB=$(py "$MANIFESTS" in-place --kubeconfig "$ADMIN_KUBECONFIG" --cell-id "$CELL_ID" --snapshot "$SNAPSHOT" \
     --field-manager "$FIELD_MANAGER")
   echo "restore job=$IN_PLACE_JOB"
   wait_job "$NS" "$IN_PLACE_JOB"
@@ -469,7 +557,7 @@ run_restore() {
   # never rolls back.
   echo "== start"
   PHASE=starting
-  k -n "$NS" scale statefulset cell --replicas=1 >/dev/null
+  admin -n "$NS" scale statefulset cell --replicas=1 >/dev/null
   wait_ready 30 || die 'the cell did not become Ready'
   PHASE=served
   date -u +"serving again at %FT%TZ"
@@ -487,18 +575,14 @@ recover() {
   local ok=0
   case "$PHASE" in - | checks | finished) return 0 ;; esac
   echo "!! the restore failed during $PHASE; recovering" >&2
-  if ! fresh_break_glass; then
-    echo "!! no break-glass identity; recover by hand (cloud-operator-restore.md, 'Recover by hand')" >&2
-    return 1
-  fi
   if [ "$PHASE" = served ]; then
     resume_cellctl || { echo "!! cellctl did not come back; scale it to $CELLCTL_REPLICAS by hand" >&2; ok=1; }
     return "$ok"
   fi
   if [ "$PHASE" = moved ] || [ "$PHASE" = starting ]; then
-    k -n "$NS" scale statefulset cell --replicas=0 >/dev/null
+    admin -n "$NS" scale statefulset cell --replicas=0 >/dev/null
     # A stop during the restore leaves its Job writing to the volume.
-    k -n "$NS" delete job -l "$RESTORE_JOBS" --cascade=foreground --wait=true >/dev/null
+    admin -n "$NS" delete job -l "$RESTORE_JOBS" --cascade=foreground --wait=true >/dev/null
     # A fresh helper: one left from the run may still be terminating.
     if wait_empty running_pods && delete_helper && start_helper "$HELPER" && only_helper_runs \
       && volume rollback; then
@@ -512,7 +596,7 @@ recover() {
   delete_helper || ok=1
   # The prior contents are back, so cellctl may resume before the cell is
   # Ready; that keeps the pause, which stops every cell's reconcile, short.
-  k -n "$NS" scale statefulset cell --replicas=1 >/dev/null || ok=1
+  admin -n "$NS" scale statefulset cell --replicas=1 >/dev/null || ok=1
   resume_cellctl || { echo "!! cellctl did not come back; scale it to $CELLCTL_REPLICAS by hand" >&2; ok=1; }
   wait_ready 15 || { echo "!! the cell did not become Ready; inspect it" >&2; ok=1; }
   return "$ok"
@@ -526,6 +610,8 @@ on_exit() {
   trap '' INT TERM
   if [ "$MODE" = restore ]; then recover || rc=1; fi
   cleanup_scratch || rc=1
+  # A binding that stays lapses at its TTL; the warning names it, and the verdict stands.
+  end_break_glass
   rm -rf -- "$BG_DIR" "$BG_DIR.new"
   if [ "$rc" -eq 0 ] && [ "$VERDICT" != pass ]; then rc=1; fi
   if [ "$rc" -eq 0 ]; then rm -rf -- "$HASH_DIR"; fi
@@ -541,15 +627,21 @@ run() {
   CELL_ID=$1 SNAPSHOT=$2
   NS="exo-cell-$CELL_ID"
   SCRATCH="exo-scratch-$CELL_ID-$RUN_ID"
-  SCRATCH_PV="" SCRATCH_CLEAN=no PHASE=checks VERDICT=fail BG_EXPIRES=0 RESTORED_BYTES=0
+  SCRATCH_PV="" SCRATCH_CLEAN=no PHASE=checks VERDICT=fail BG_LAPSES=0 BG_BOUND=0 RESTORED_BYTES=0 CUTOFF_NS=""
   CELLCTL_REPLICAS="" BACKUP_PATHS=() IN_PLACE_JOB="" RESTORE_JOBS=""
   HASH_DIR="$STATE/$RUN_ID/hashes"
   BG_DIR="/dev/shm/exomem-break-glass-$RUN_ID"
   DIGEST_SOURCE=$(cat -- "$DIGEST")
   echo "run=$RUN_ID mode=$MODE started at $(date -u +%FT%TZ)"
-  sha256sum "$HERE/cloud_restore.sh" "$MANIFESTS" "$DIGEST" "$VOLUME" "$HERE/../cellctl/src/cellctl/manifests.py"
+  sha256sum "$HERE/cloud_restore.sh" "$HERE/cloud_break_glass.sh" "$MANIFESTS" "$DIGEST" "$VOLUME" \
+    "$HERE/../cellctl/src/cellctl/manifests.py" \
+    "$HERE/../key-custodian/src/keycustodian/cells.py"
   mkdir -m 700 "$HASH_DIR"
-  export KUBECONFIG="$BG_DIR/kubeconfig" PATH="$BG_DIR/bin:$PATH"
+  # The manifests module calls kubectl by name, and this node has only `k3s kubectl`.
+  mkdir -m 700 "$STATE/$RUN_ID/bin"
+  printf '#!/bin/sh\nexec %s kubectl "$@"\n' "$K3S" > "$STATE/$RUN_ID/bin/kubectl"
+  chmod 700 "$STATE/$RUN_ID/bin/kubectl"
+  export PATH="$STATE/$RUN_ID/bin:$PATH"
   trap on_exit EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
@@ -563,9 +655,12 @@ run() {
   fi
 }
 
-case "${1:-}" in
-  drill | restore) launch "$@" ;;
-  follow) follow "${2:-}" ;;
-  run) shift && run "$@" ;;
-  *) die 'usage: cloud_restore.sh drill CELL_ID SNAPSHOT REFERENCE | restore CELL_ID SNAPSHOT | follow RUN_ID' ;;
-esac
+# Sourcing the file only defines the functions, so a test can drive one of them.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  case "${1:-}" in
+    drill | restore) launch "$@" ;;
+    follow) follow "${2:-}" ;;
+    run) shift && run "$@" ;;
+    *) die 'usage: cloud_restore.sh drill CELL_ID SNAPSHOT REFERENCE | restore CELL_ID SNAPSHOT | follow RUN_ID' ;;
+  esac
+fi

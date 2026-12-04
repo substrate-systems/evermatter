@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 EDGE_PORT = 8769
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 AUDIENCE = "exomem-media-edge"
 # The backup Job's credential (collect-released-media D3). It may only condemn, and a runtime credential never may.
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 COLLECTOR_AUDIENCE = "exomem-media-edge-collector"
 READY_PATH = "/health/ready"
 GENERATION_PATH = "/v1/generation"
@@ -26,6 +28,7 @@ MAX_CREDENTIAL_CHARS = 8192
 STATUS_TOO_LARGE = 413
 STATUS_MISMATCH = 422
 STATUS_ABSENT = 404
+ABSENT_CODE = "MEDIA_EDGE_ABSENT"
 
 
 def object_key(cell: str, name: str) -> str:

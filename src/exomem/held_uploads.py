@@ -22,6 +22,7 @@ byte is copied.
 
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import hashlib
 import hmac
@@ -34,6 +35,7 @@ import shutil
 import tempfile
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -41,7 +43,7 @@ from typing import BinaryIO
 from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
-from . import private_state
+from . import media_capacity, private_state
 from .governance import principal
 
 #: The `download_url` scheme of a held handle. Never fetched.
@@ -204,6 +206,18 @@ def _usage(store: Path, binding: str) -> tuple[int, int]:
     return count, size
 
 
+def pending_count(store: Path, binding: str) -> tuple[int, int]:
+    """One binding's live holds and held bytes, swept under the store lock.
+
+    The count every reader should take: `_usage` alone reports expired holds as
+    waiting until the next writer sweeps them, and reads can race a mid-write
+    record — so this takes the FileLock and sweeps first, as `hold`/`redeem` do.
+    """
+    with FileLock(store / ".lock"):
+        _sweep(store, _now())
+        return _usage(store, binding)
+
+
 def _quota() -> HeldUploadError:
     return HeldUploadError(
         "HELD_UPLOAD_QUOTA",
@@ -216,6 +230,22 @@ def _write_record(store: Path, key: str, record: dict) -> None:
     private_state.write_record(store, key, record, temp_suffix=".part")
 
 
+@contextmanager
+def _hold_upload_room(vault_root: Path, *, device: int):
+    from .cli_ops import OpError
+
+    try:
+        with media_capacity.upload_room(vault_root, device=device) as room:
+            yield room
+    except OpError as error:
+        raise HeldUploadError(error.code, error.message) from error
+
+
+def upload_filename(filename: str) -> str:
+    """The file name a multipart hold records."""
+    return Path(filename.replace("\\", "/")).name.strip()[:255]
+
+
 def hold(
     vault_root: Path,
     stream: BinaryIO,
@@ -226,6 +256,7 @@ def hold(
     max_bytes: int,
     expected_sha256: str | None = None,
     secret: str | None = None,
+    import_key: str | None = None,
 ) -> dict:
     """Hold one upload for the verified session and return its file handle.
 
@@ -238,11 +269,11 @@ def hold(
         )
     if lane not in LANE_COMMANDS:
         raise HeldUploadError("INVALID_UPLOAD", f"lane must be one of {sorted(LANE_COMMANDS)}")
-    name = Path(str(filename or "").replace("\\", "/")).name.strip()[:255]
+    name = upload_filename(str(filename or ""))
     kind = (content_type or "").split(";", 1)[0].strip()[:255] or None
 
     store = _store(vault_root)
-    with FileLock(store / ".lock"):
+    with FileLock(store / ".lock"), _hold_upload_room(vault_root, device=store.stat().st_dev) as room:
         now = _now()
         _sweep(store, now)
         held_count, held_bytes = _usage(store, binding)
@@ -252,6 +283,8 @@ def hold(
         start = stream.tell()
         length = stream.seek(0, os.SEEK_END) - start
         stream.seek(start)
+        if room is not None:
+            room.require(length)
         if length > shutil.disk_usage(store).free:
             raise HeldUploadError("HELD_UPLOAD_NO_SPACE", "not enough free disk space to hold this upload")
         secret = secret if secret is not None else secrets.token_urlsafe(32)
@@ -286,30 +319,63 @@ def hold(
                 "content_type": kind,
                 "filename": name,
                 "expires": now + HOLD_TTL_SECONDS,
+                **({"import_key": import_key} if import_key is not None else {}),
             }
             _write_record(store, key, record)
         except BaseException:
             _remove(part, store / f"{key}.bin")
             raise
+    return _handle(record, secret, key)
+
+
+def _handle(record: dict, secret: str, key: str) -> dict:
+    """The file handle that names a live hold; its `download_url` is the secret that redeems it."""
     expires_at = dt.datetime.fromtimestamp(record["expires"], tz=dt.UTC)
     return {
         "state": "held",
-        "lane": lane,
-        "redeem_with": LANE_COMMANDS[lane],
+        "lane": record["lane"],
+        "redeem_with": LANE_COMMANDS[record["lane"]],
         "expires_at": expires_at.isoformat(timespec="seconds").replace("+00:00", "Z"),
-        "size": size,
+        "size": record["size"],
         "hash": record["sha256"],
         "hash_algorithm": "sha256",
-        "content_type": kind,
+        "content_type": record["content_type"],
         "file": {
             "download_url": HELD_SCHEME + secret,
             # Echoed into results and receipts, so it names the hold without
             # carrying the secret that redeems it.
             "file_id": f"held-{key[:16]}",
-            "mime_type": kind or "application/octet-stream",
-            "file_name": name or f"held-{key[:16]}",
+            "mime_type": record["content_type"] or "application/octet-stream",
+            "file_name": record["filename"] or f"held-{key[:16]}",
         },
     }
+
+
+def session_secret(session_id: str) -> str:
+    """The secret of the hold that one upload session becomes, derived so a repeated commit names the same hold."""
+    digest = hashlib.sha256(f"exomem-session-hold:{session_id}".encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
+
+def existing(vault_root: Path, secret: str) -> dict | None:
+    """The handle of the live hold that `secret` names for the calling session, or None.
+
+    A commit that a stop interrupted runs again, and its hold must not count against the session's quota twice.
+    """
+    binding = _binding()
+    store = _store(vault_root)
+    key = _key(secret)
+    with FileLock(store / ".lock"):
+        _sweep(store, _now())
+        try:
+            record = json.loads((store / f"{key}.json").read_text(encoding="utf-8"))
+            owned = binding is not None and hmac.compare_digest(
+                str(record["binding"]).encode("utf-8"), binding.encode("utf-8"))
+            if not owned or not (store / f"{key}.bin").is_file():
+                return None
+            return _handle(record, secret, key)
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
 
 
 def is_cancellable_reference(value: object) -> bool:

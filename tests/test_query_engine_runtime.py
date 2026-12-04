@@ -4,7 +4,8 @@ import json
 import pickle
 import runpy
 import sqlite3
-from contextlib import closing
+import threading
+from contextlib import ExitStack, closing
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,8 @@ from test_collection_store_writer import CID, KEY, OTHER, create, manifest_path,
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 
-from exomem.collection_store import connection, governance
+from exomem import request_budget
+from exomem.collection_store import connection, governance, reader_gate
 from exomem.collection_store.preview import preview_store
 from exomem.governance import authorization_session_authority
 from exomem.governance import store as authority_store
@@ -34,6 +36,26 @@ def test_query_reader_allows_private_temp_membership(store):
         assert reader.execute("PRAGMA cache_size").fetchone() == (-8192,)
         assert reader.execute("PRAGMA mmap_size").fetchone() == (0,)
         assert reader.execute("PRAGMA temp_store").fetchone() == (1,)
+
+
+def test_a_records_read_waits_out_a_brief_store_lock_as_it_opens(tmp_path):
+    """Defect: a Records query failed with "database is locked" when its first store read opened while
+    another connection held the store for a moment, as one does while it rebuilds the WAL index of a
+    store that had no open connection."""
+    path = tmp_path / "store.sqlite"
+    with closing(sqlite3.connect(path, check_same_thread=False)) as locker:
+        locker.execute("CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT)")
+        locker.execute("BEGIN EXCLUSIVE")
+        # Half a second covers the reader's first-call setup; the query's wall allowance is two seconds.
+        unlock = threading.Timer(0.5, locker.execute, ("COMMIT",))
+        unlock.start()
+        try:
+            deadline = runtime.Deadline(runtime.PROFILES["records"]["timeout_ms"])
+            with request_budget.checking(deadline.admission_checkpoint()):
+                with connection.head_reader(path) as reader:
+                    assert reader.execute("SELECT value FROM store_meta").fetchall() == []
+        finally:
+            unlock.join()
 
 
 def test_subjects_do_not_read_rows_before_manifest_admission(store):
@@ -71,7 +93,7 @@ def test_admission_identity_scan_uses_index_without_external_sort(store):
     for sql in scans:
         plan = [row[3] for row in store.connection.execute("EXPLAIN QUERY PLAN " + sql)]
         assert not any("TEMP B-TREE" in step for step in plan), plan
-        assert any("USING INDEX sqlite_autoindex_items_1" in step for step in plan), plan
+        assert any("USING INDEX sqlite_autoindex_item_rows_1" in step for step in plan), plan
 
 
 def values(admitted):
@@ -98,7 +120,7 @@ def test_withheld_row_is_absent_before_decode_and_projection(store):
         return value
 
     # Invalid JSON is an actual decode trap, not a mock of authorization.
-    store.connection.execute("UPDATE items SET values_json='not json' WHERE item_key=?", (OTHER,))
+    store.connection.execute("UPDATE item_rows SET values_json='not json' WHERE item_key=?", (OTHER,))
     with request_scope(_external()):
         with runtime.read_session(store.root, store.handle.path) as session:
             session.project_with(project, fields={"title", "count"})
@@ -175,11 +197,13 @@ def test_failure_closes_connection_and_releases_reader_slot(store, monkeypatch, 
                 raise RuntimeError("caller failed")
     with pytest.raises(sqlite3.ProgrammingError, match="closed"):
         conn.execute("SELECT 1")
-    with runtime.read_session(store.root, store.handle.path) as first:
-        with runtime.read_session(store.root, store.handle.path) as second:
-            assert first.connection is not second.connection
-            with pytest.raises(runtime.QueryError, match="QUERY_BUSY"), runtime.read_session(store.root, store.handle.path):
-                pass
+    gate = reader_gate.gate_for(store.handle.path)
+    with ExitStack() as readers:
+        sessions = [readers.enter_context(runtime.read_session(store.root, store.handle.path))
+                    for _ in range(gate.slots + gate.reserve)]
+        assert len({session.connection for session in sessions}) == len(sessions)
+        with pytest.raises(runtime.QueryError, match="QUERY_BUSY"), runtime.read_session(store.root, store.handle.path):
+            pass
 
 
 @pytest.mark.query_deadline
@@ -395,7 +419,7 @@ def test_oversized_value_refuses_before_json_materialization(store):
     """One large stored row cannot consume the whole reader memory budget."""
     create(store)
     store.append_record(CID, item={"title": "One"}, item_key=KEY, why="capture")
-    store.connection.execute("UPDATE items SET values_json=? WHERE item_key=?",
+    store.connection.execute("UPDATE item_rows SET values_json=? WHERE item_key=?",
                              ('{"title":"' + "x" * (256 * 1024) + '"}', KEY))
     with pytest.raises(runtime.QueryError, match="QUERY_COST_LIMIT"):
         with runtime.read_session(store.root, store.handle.path) as session:

@@ -26,6 +26,7 @@ from exomem import (
     due_state,
     graph_sync,
     lexstore,
+    recall_summary,
     review_state,
     working_set_index,
     working_set_runtime,
@@ -180,9 +181,10 @@ def test_a_rich_turn_promotes_the_boat_and_leaves_the_incidental_and_one_off_nam
     # A fresh session picks the work up.
     _as(monkeypatch, "fresh")
     due_state.reset_emission_state()
-    packet = call("activate_context", {
+    packet = recall_summary.expand(call("activate_context", {
         "turn": f"I want to take {BOAT} out this weekend. What should I remember?",
-    })
+        "response_detail": "full",
+    }))
     resolved = [
         item for item in packet["turn_slice"]["items"]
         if item.get("match") == "resolved" and item.get("path") == boat_path

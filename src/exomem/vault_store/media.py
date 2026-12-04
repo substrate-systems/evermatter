@@ -78,6 +78,17 @@ def off_store_thread(root: Path) -> bool:
     return server is None or server.thread is not threading.current_thread()
 
 
+def hop_available(root: Path) -> bool:
+    """Whether this process can commit a store-mode media page, which only the serving process can.
+
+    A vault outside store mode commits from any thread. In store mode only a process that serves
+    the store has the thread to hop to. The media child does not serve it, so it hands such work
+    to the parent (``media_jobs.HANDOFF_KINDS``) instead of raising ``projector.StoreNotServed``.
+    """
+    root = Path(root).resolve()
+    return not mode.store_mode_active(root) or runtime._server(root) is not None
+
+
 def on_store_thread(
     root: Path, work: Callable[[], _Result], *, operation: str = "vault_store_media_commit"
 ) -> _Result:

@@ -7,7 +7,7 @@ Turn a raw user turn into the minimum sufficient working-memory packet for a fre
 
 ### Requirement: Read-only activation operation
 The product SHALL expose a read-only operation `activate_context` that accepts a raw
-user turn (`turn`, non-empty text), an optional `max_chars` (default 4000, clamped
+user turn (`turn`, non-empty text), an optional `max_chars` (default 6000, clamped
 to 500..8000), an optional declared `purpose`, and an optional `include_timings`
 flag, and returns a working-memory packet. The operation SHALL be reachable over the
 same leaf function on MCP, the CLI (`exomem activate "<turn>"`) and the personal REST
@@ -743,7 +743,7 @@ The arms SHALL include a pull-instructions arm with no map. The cases SHALL incl
 - **THEN** activation still serves the `maps` packet by default
 
 ### Requirement: Activation carries the live capture policy
-When the request carries no continuity token, or its token names no capture-policy digest or a digest that differs from the current one, `activate_context` SHALL attach one `capture_policy` block. The block SHALL state the effective `proactive_capture` disposition in plain words and, unless that disposition is `off`, the vault's effective `link_acceptance` disposition, the durable-capture classes with their routing and quiet negatives, the check of the relation queue before an affiliation facet, the correction rule (stored advice the user says failed, or a claim the user corrects, is durable and is corrected under `proactive_capture`), the hand-over rule under `proactive_capture` (keep the exact bytes of every generated file handed to the user), and the route for a reported delivery (search for the artifact's Evidence receipt, then append one delivery Record that links it). The server SHALL build the block from the constants that bootstrap serves, attach it outside the packet cache, reserve its characters inside `limit_chars` from the map's room and not from the turn slice's share, and compute it independently of the turn's content and free of vault content. The server SHALL name the current digest in the continuity token that the response returns when the caller then holds the current policy, because the response carries the block or the request's token already named the digest, and SHALL keep no delivery state of its own. A token that is not valid or a digest field that is absent SHALL read as no digest. The block SHALL NOT exceed 1,320 bytes rendered, header included.
+When the request carries no continuity token, or its token names no capture-policy digest or a digest that differs from the current one, `activate_context` SHALL attach one `capture_policy` block. The block SHALL state the effective `proactive_capture` disposition in plain words and, unless that disposition is `off`, the vault's effective `link_acceptance` disposition, the durable-capture classes with their routing and quiet negatives, the check of the relation queue before an affiliation facet, the correction rule (stored advice the user says failed, or a claim the user corrects, is durable and is corrected under `proactive_capture`), the hand-over rule under `proactive_capture` (keep the exact bytes of every generated file handed to the user), and the route for a reported delivery (search for the artifact's Evidence receipt, then append one delivery Record that links it). Unless the disposition is `off`, the block SHALL carry the full capture rule under the key `rules`, and its `say` text SHALL carry a one-sentence form of that rule, because a hook installed before `rules` existed renders `say` alone. The server SHALL build the block from the constants that bootstrap serves, attach it outside the packet cache, reserve its characters inside `limit_chars` from the map's room and not from the turn slice's share, and compute it independently of the turn's content and free of vault content. The `rules` text SHALL have its own bound and SHALL NOT take map room: the server SHALL NOT reserve it, SHALL NOT count it in `budget.used_chars`, and SHALL NOT use it to decide whether the block fits. `budget.serialized_chars` SHALL still count it, because that field names what is sent. The server SHALL name the current digest in the continuity token that the response returns when the caller then holds the current policy, because the response carries the block or the request's token already named the digest, and SHALL keep no delivery state of its own. A token that is not valid or a digest field that is absent SHALL read as no digest. The `say` text SHALL NOT exceed 1,600 characters rendered, header included, at every disposition and link-acceptance value. The `rules` text SHALL NOT exceed 1,000 characters.
 
 #### Scenario: The block agrees with the bootstrap envelope
 - **WHEN** the effective disposition is `off`, `advisory` or `silent`, set by prominence, by an envelope override or by the unreadable-preference floor
@@ -791,7 +791,22 @@ When the request carries no continuity token, or its token names no capture-poli
 
 #### Scenario: The quiet disposition carries no doctrine
 - **WHEN** the effective disposition is `off`
-- **THEN** the block states that writes need an explicit request and carries no capture classes and no `link_acceptance` value
+- **THEN** the block states that writes need an explicit request and carries no capture classes, no `rules` and no `link_acceptance` value
+
+#### Scenario: A client with no hook receives the full rule
+- **WHEN** a client that has no hook calls `recall_context` at any disposition except `off`
+- **THEN** the packet's block carries the full capture rule under `rules`
+- **AND** the block's `say` text carries the one-sentence form of the rule
+
+#### Scenario: The full rule takes no map room
+- **WHEN** a request carries no continuity token and the block is attached with `rules`
+- **THEN** the map is the same whatever the length of the `rules` text
+- **AND** `budget.used_chars` does not count `rules`, and `budget.serialized_chars` does
+- **AND** the smallest `max_chars` that receives the block is the same as it was without `rules`
+
+#### Scenario: A hook that renders `say` alone still shows the rule
+- **WHEN** a hook installed before the `rules` key existed renders the block at any disposition and link-acceptance value except `off`
+- **THEN** its rendering is within 1,600 characters and contains the one-sentence form of the rule, not the lead sentence alone
 
 #### Scenario: The block carries the correction rule
 - **WHEN** the effective disposition is `advisory` or `silent`
@@ -836,3 +851,403 @@ An item of `task_context.methods` SHALL carry an `approval` field only when the 
 - **WHEN** the approval key or the approvals ledger cannot be read while a client activates a task with an approved method
 - **THEN** the method item carries no `approval` field
 - **AND** the packet reports the task-context lane as failed
+
+### Requirement: Served connections carry a reason
+Activation SHALL read a page's connections through one batched read of the graph owner's
+neighbour API in both directions, under the caller's view, and SHALL serve each connection with
+its relation key, its direction relative to the page, the target's canonical ref and title, and a
+`why`. The `why` SHALL state the relation and direction. When the caller has unrestricted
+source access, it SHALL quote the prose that accompanies the link in the authoring
+sentence or bullet when egress permits that quote. Otherwise it SHALL use the target's
+opening clause when egress permits it. If neither supplies releasable prose, the relation
+and direction stand alone. Callers whose source reads require a release projection receive
+the relation and direction as the `why`. Each quote SHALL pass the egress rules that govern
+unit text. A quote SHALL show a wikilink by its display name only when the
+link resolves to a page the caller can see. If any link fails that check, the quote is
+unavailable. The `why` SHALL contain no wikilink and SHALL NOT exceed 140 characters.
+Connections SHALL be ranked only by closed relation attributes, in this order: a relation
+carrying `replaces`, `corrects`, `opposes` or `settles`;
+then one carrying `sources`; then any other relation that is neither `generic` nor `associative`;
+then generic and associative relations. An inbound connection whose relation carries `replaces`
+SHALL rank first. Within a tier, a target whose planning status class is `open` SHALL rank first,
+and the owner API's order SHALL stand otherwise. A target the caller may not see SHALL never be
+named, and no relation key or family name SHALL decide the order. When the graph cannot answer,
+pages SHALL be served without connections and the packet SHALL report the gap with the existing
+missing reasons.
+
+#### Scenario: A replaced page names its replacement first
+- **WHEN** a served page is the target of a `supersedes` edge from a newer page and also links
+  three other pages with `links_to`
+- **AND** the newer page links to the replaced page in prose the caller can quote
+- **THEN** its first connection is the inbound `supersedes` edge to the newer page
+- **AND** its `why` names the relation, the inbound direction and the newer page's sentence that
+  carries the link
+
+#### Scenario: A note leads to the source it was compiled from
+- **WHEN** a served note authors `derived_from` to a source page and plain links to two notes
+- **THEN** the `derived_from` connection ranks before both plain links
+
+#### Scenario: A withheld page is never a connection
+- **WHEN** a restricted caller's served page links a page withheld from that caller
+- **THEN** no connection names the withheld page and no `why` quotes text that names it
+
+#### Scenario: Graph unavailable
+- **WHEN** the graph cannot answer during activation
+- **THEN** leads and anchors are served without connections and the packet reports the gap
+
+### Requirement: A lead keeps its first connection
+Task discovery SHALL admit each lead together with its first ranked connection when both fit the
+allowance. When only the lead fits, it SHALL be served without connections and the candidate
+SHALL count the connections it omits. A lead's own methods SHALL outrank its first connection: when
+a method does not fit beside the connection, the connection waits and returns only if room remains.
+A first connection MAY take the room of a later lead. Further connections SHALL fill the room that
+remains after every lead and method, in lead order. The connection line SHALL tell the agent to read a
+connection when its reason bears on the answer. The served-context record SHALL keep each offered
+connection's relation, target ref and tier, with no title or `why`.
+
+#### Scenario: A lead and its first connection are admitted together
+- **WHEN** the allowance holds four leads with one connection each, or six leads without
+  connections
+- **THEN** four leads are served, each with its first connection, and the remaining leads are
+  reported as cut for budget
+
+#### Scenario: A lead's method outranks its first connection
+- **WHEN** the allowance holds a lead with either its method or its first connection, not both
+- **THEN** the lead is served with its method, and the connection is served only if room remains
+
+#### Scenario: The record names what was offered
+- **WHEN** a packet serves a lead with two connections
+- **THEN** the served-context record lists both connections' relation, target ref and tier
+
+### Requirement: Resolved anchors serve their connections
+For each resolved anchor, activation SHALL serve up to four of the anchor page's ranked
+connections as `pointers[]` entries (ref, title, why) through the `graph` lane. The anchor's
+neighbourhood for the other lanes SHALL be traversed under the `recall` traversal profile at
+depth at most 2, within the existing node and edge bounds, and under the reader's release decision:
+a page the reader cannot see is never a hop, so a restricted packet is identical whether or not
+that page exists. A connection pointer's reason is `requires_read`.
+
+#### Scenario: An anchor names its typed connections
+- **WHEN** a turn resolves an entity anchor that one note `refines` and that links its owner's
+  page with `about_entity`
+- **THEN** the packet's `pointers[]` lists both, each with a `why`, and the `refines` connection
+  ranks first
+
+#### Scenario: A plainly linked note reaches the unit lanes
+- **WHEN** a resolved anchor links a note only through `links_to`
+- **THEN** that note is inside the anchor neighbourhood the unit lanes read
+
+### Requirement: A directly named note leads incidental task matches
+
+With full source access, the default task projection SHALL prefer a current compiled note when the turn reaches its released title by the existing title evidence rule. Routed collections SHALL retain precedence. Prior order SHALL hold within each group. The released-corpus lane SHALL retain its order. An enabled context-fit interpreter MAY reorder the result.
+
+#### Scenario: A named note and a peripheral share a request
+
+- **WHEN** a compound turn names a current admitted compiled note and another subject
+- **AND** an incidental candidate would rank above the note by discovery score
+- **THEN** the default task block puts the named note ahead of the incidental match
+
+#### Scenario: Only incidental text matches
+
+- **WHEN** the turn names no current admitted compiled note by title
+- **THEN** task discovery retains its existing order
+
+### Requirement: Readable Cross-Page Unit Replacements Retire Current Context
+
+For callers with unrestricted source access, stance, domain profiles and recorded positions SHALL omit a unit that a valid successor on a live or historical governed authoring page names through an exact cross-page relation with replacing behaviour. The original unit SHALL remain readable through its existing reference. If the lookup for admitted claims is incomplete, the affected projection SHALL be unavailable. Shared projections SHALL remain independent of these cross-page edges.
+
+#### Scenario: The replacement comes from outside the current-context set
+
+- **WHEN** a later inspection replaces one unit in the standing equipment summary through an exact typed link
+- **THEN** activation omits that unit from the current lines
+- **AND** another unit beside the predecessor remains current
+- **AND** the original unit remains readable at its reference
+
+#### Scenario: A newer unlinked claim is available
+
+- **WHEN** a newer inspection supplies similar text without an exact replacement relation
+- **THEN** the newer inspection alone does not retire the older unit
+
+#### Scenario: The successor is withheld
+
+- **WHEN** a caller can read the predecessor but cannot read the cross-page successor
+- **THEN** the predecessor's current-context state, counts and public metadata agree with the state in which the successor is absent
+
+### Requirement: Recall serves prior-attempt pointers for recurring groups
+
+The recall packet SHALL carry a `recurrence` block of at most two pointers from the `recurring_outcomes` projection for the caller's view. A group SHALL qualify when its group page or its bound collection's manifest is served in the same packet as an anchor, a task-context lead or a method. The block SHALL be absent when no group qualifies.
+
+#### Scenario: A served diagnosis carries its history
+
+- **WHEN** task context serves a diagnosis page that is the group page of a recurring group
+- **THEN** the packet carries a pointer for that group
+
+#### Scenario: A served collection carries its recurring groups
+
+- **WHEN** task context serves the manifest of a bound incident collection and no group page, and one group of that collection has four open rows
+- **THEN** the packet carries a pointer for that group
+
+#### Scenario: Nothing qualifies
+
+- **WHEN** no recurring group page or bound collection is served and no served page or resolved anchor has a matching project
+- **THEN** the packet carries no `recurrence` block
+
+### Requirement: A prior-attempt pointer is small and changes no ranking
+
+Qualifying groups SHALL be ordered by open count, then latest date, then group identity. Each pointer SHALL carry the group title and reference, the open count with its first and last dates, `regressed` where it applies, the two latest open row references, and no unit text. The block SHALL count against the packet budget, SHALL become overflow references when the budget is spent, and SHALL NOT change any other lane.
+
+#### Scenario: The budget is spent
+
+- **WHEN** the packet's prose budget is exhausted before the block
+- **THEN** each qualifying pointer appears as an overflow reference and no other lane loses an item to it
+
+### Requirement: The project rule follows project admission
+
+For a caller admitted to the project registry, a group SHALL also qualify when a served page or resolved anchor has a project that the bound collection's `claims.match.project` declares. A caller that may not read the project registry SHALL qualify groups by the served page and collection rule only. The project of a served page or anchor SHALL NOT qualify a group for that caller.
+
+#### Scenario: A restricted caller gets no project-derived pointer
+
+- **WHEN** a caller without project admission is served a page whose project matches a bound collection, and no recurring group page is served
+- **THEN** the packet carries no `recurrence` block
+
+#### Scenario: Work on a product meets its recurring failures
+
+- **WHEN** a turn does not name the product, task context serves a page whose `projects` names `example`, and a bound incident collection declares `claims.match.project: [example]` with a group of twelve open rows
+- **THEN** the packet carries a `recurrence` pointer for that group with open count twelve and its two latest open rows
+
+### Requirement: Task leads follow the fused ranking of the discovery lanes
+
+Task discovery SHALL order its leads by the reciprocal-rank fusion of its lanes' rankings for the turn and the focus, at search's adopted fusion constant, with the keyword and dense readings at search's per-lane depth and the method search at the lead limit. After fusion, a routed collection SHALL come first and a compiled note SHALL precede a Source it compiled. A restricted caller's released-corpus lane SHALL keep its own order.
+
+#### Scenario: A busier subject that shares a word does not fill every lead
+
+- **WHEN** more pages than the lead limit repeat one of the turn's words in another sense, and the agent gives no focus
+- **AND** the page the turn is about is the dense reading's first page, and the keyword reading ranks it within its candidate depth
+- **THEN** the fused ranking places that page ahead of every page that only the keyword reading ranks
+
+#### Scenario: One reading alone keeps its order
+
+- **WHEN** only the keyword reading lists pages for the turn: the dense reading and the method search list none, and the agent gives no focus
+- **THEN** the fused ranking follows the keyword reading's order
+
+### Requirement: A named page's ledger rides the packet
+
+A served `recall_context` packet SHALL carry a top-level `subject_records` block, outside `task_context`, when a ledger applies and the block holds an entry or its own state; otherwise it SHALL carry no such key. A ledger applies when a lead's evidence holds `exact_alias` and a readable collection declares `subject` and holds a turn term in its effective `claims`. An entry pairs that lead with a ledger citing it through `subject.field`. The block SHALL NOT change method items or `next_action`.
+
+#### Scenario: A named person's ledger is served
+
+- **WHEN** a ledger declares `subject`, its rows cite two people, and the turn names one of them and a claim term of the ledger
+- **THEN** `subject_records` holds one `ready` entry for that person, and the other person's rows count nowhere in it
+
+#### Scenario: A turn that does not touch the ledger gets no block
+
+- **WHEN** the turn names the person but holds no claim term of the ledger
+- **THEN** the packet carries no `subject_records` key
+
+#### Scenario: A page no row cites gets no block
+
+- **WHEN** the turn holds the ledger's claim term and names a page that no row of the ledger cites
+- **THEN** the packet carries no `subject_records` key
+
+#### Scenario: A lead the turn does not name gets no block
+
+- **WHEN** a lead's evidence does not hold `exact_alias`
+- **THEN** no entry is built for that lead
+
+#### Scenario: A starved task context keeps the ledger
+
+- **WHEN** the request's deadline runs out after the turn slice resolves its leads and before the task context is built
+- **THEN** the packet still carries the `ready` entry
+
+### Requirement: A ready entry reports its sums and unknowns honestly
+
+A `ready` entry SHALL lead with `summary`, a sentence built at render time from its own values. It SHALL carry `anchor`, `collection`, `measure`, `state`, `by_state` when `state` is declared, `total`, `unknown`, up to `recent` `newest` rows, and the `capture.method` page when it resolves for the caller. A row with no measure SHALL count in `rows` and `unknown.measure`, never in a sum. A sum SHALL keep its values' most decimal places, and with no known measure SHALL be null.
+
+#### Scenario: An unknown amount is not a zero
+
+- **WHEN** one cited row has no amount and another has no date
+- **THEN** the entry counts both rows, reports `unknown.measure` 1 and `unknown.order` 1, and the missing amount adds nothing to any sum
+
+#### Scenario: Decimal amounts sum without float noise
+
+- **WHEN** a person's settled rows hold 0.1, 0.2 and -4.15
+- **THEN** the settled sum is -3.85 in `by_state` and in `summary`
+
+#### Scenario: Amounts that cancel sum to zero, not minus zero
+
+- **WHEN** a person's settled rows hold -0.1, -0.2 and 0.3
+- **THEN** the settled sum is 0.0 in `by_state` and in `summary`, never -0.0
+
+#### Scenario: The summary repeats the values
+
+- **WHEN** a `ready` entry is served
+- **THEN** its first key is `summary`, and the sentence names the anchor, each state's sum, the unknown counts and the newest date
+
+### Requirement: The hook shows every ledger entry
+
+The Claude Code hook SHALL render the `subject_records` block in every layout that it renders a resolved packet in: the block's state and reason, and one line per entry with its `summary` and `measure.description`, or its page, collection and `reason`. Lines that its ceiling cuts, and pairs without an entry, SHALL be counted on a last line. When no whole line fits, one line SHALL count the entries.
+
+#### Scenario: A hook-served turn sees the tally and what its sign means
+
+- **WHEN** a hook-delivered packet carries a `ready` entry and an `omitted` stub
+- **THEN** the injected block holds the entry's `summary` with its `measure.description`, and the stub's `reason`, each with the collection's ref
+
+#### Scenario: A ceiling too small for any tally line
+
+- **WHEN** the hook's ceiling holds no whole tally line
+- **THEN** the injected block still holds one line that counts the entries
+
+### Requirement: A measure's description is bounded
+
+A `ready` entry's `measure.description` SHALL be the measure field's `description`, cut to 200 characters and ending in `…` when longer, so a long description cannot crowd an entry's sums out of the packet.
+
+#### Scenario: A long description is cut
+
+- **WHEN** the measure field's `description` runs to thousands of characters
+- **THEN** the entry stays `ready` with its sums, and its `measure.description` holds at most 200 characters ending in `…`
+
+### Requirement: A total is arithmetic, not a balance
+
+`total.sum` SHALL be the arithmetic sum of the measure over every state, and `summary` SHALL NOT call it a balance. Which states count toward what is owed is for the collection's method page to say.
+
+#### Scenario: A provisional row counts in the total
+
+- **WHEN** a person's rows hold 55 settled and 25 provisional
+- **THEN** `total.sum` is 80, and `by_state` shows the two states apart
+
+### Requirement: An entry without numbers says why
+
+A `warming`, `unavailable` or `omitted` entry SHALL lead with `reason`, a sentence that the agent can repeat, and SHALL carry `anchor`, `collection` and `state`. It SHALL carry no `measure`, no sum and no count. A link index still building for `subject.field` SHALL make the entry `warming`.
+
+#### Scenario: A building index says so
+
+- **WHEN** the ledger's link index for `subject.field` is still building
+- **THEN** the entry is `warming` with a reason and carries no sum and no `measure`
+
+### Requirement: A ledger entry admits rows as lead citations do
+
+The block SHALL use the admission of the packet's lead citations. Before it says anything of a pair, the server SHALL prove that the caller may read a row that cites the lead through `subject.field`. A pair without that proof SHALL get no entry of any state. Only then SHALL a field the sums need that the caller may not read make the entry `unavailable`. A row that the caller may not read SHALL be absent from every sum and count.
+
+#### Scenario: A withheld row leaves no trace
+
+- **WHEN** a purpose-narrowed rule withholds one cited row from the caller
+- **THEN** the entry's sums and counts are those of the rows that the caller may read, and the entry stays `ready`
+
+#### Scenario: A withheld amount field gives no total
+
+- **WHEN** the caller may read the ledger's rows but not its amount field
+- **THEN** the entry is `unavailable` with a reason and carries no sum
+
+#### Scenario: A withheld amount and withheld rows say nothing
+
+- **WHEN** the caller may read neither the amount field nor any row that cites the person
+- **THEN** the packet carries no `subject_records` key and does not name the ledger
+
+### Requirement: Nothing a turn names is dropped in silence
+
+The block SHALL hold `entries` and `omitted`, and SHALL count in `budget.used_chars` before the leads' `cited_by` lists. At most three entries SHALL carry numbers; each later pair SHALL be an `omitted` stub. An entry that does not fit SHALL drop `newest`, then become an `omitted` stub. `omitted` SHALL count the pairs that the cap or budget left without an entry, stubbed or not. A lead whose `ready` entry has `newest` SHALL fill `cited_by` from fields other than that ledger's `subject.field`.
+
+#### Scenario: A small packet keeps the sums
+
+- **WHEN** the full entry does not fit the packet's remaining characters but the entry without `newest` does
+- **THEN** the packet carries the entry without `newest`, and `budget.used_chars` counts it
+
+#### Scenario: A nearly full packet names what it left out
+
+- **WHEN** only a stub fits the packet's remaining characters
+- **THEN** `entries` holds an `omitted` stub for the pair, `omitted` is 1, and the stub carries no number
+
+#### Scenario: A fourth person is named as left out
+
+- **WHEN** a turn's leads are cited by four people's rows of one ledger
+- **THEN** the first three entries carry their numbers and the fourth is an `omitted` stub
+
+#### Scenario: The newest rows stand for their ledger's citations alone
+
+- **WHEN** a lead's `ready` entry carries `newest`, a row of another collection also cites the lead, and the ledger's collection id sorts before or after the other's
+- **THEN** the lead keeps `cited_by_count`, and its `cited_by` holds the other collection's citation and none of the ledger's
+
+#### Scenario: An entry without newest rows leaves the citations whole
+
+- **WHEN** the ledger declares `recent` 0, so its `ready` entry carries no `newest`
+- **THEN** the lead's `cited_by` keeps the ledger's citations
+
+### Requirement: A ledger whose claim is in the turn holds back its room
+
+When a readable `subject` collection holds a claim of the turn, the activation SHALL hold back a quarter of the packet's room, at least 1,000 characters, before it composes the other lanes, unless the rest would fall below the smallest budget. The composed lanes SHALL give up that room; room the block does not use SHALL stay open to the carriers charged after it. The block SHALL be charged before carriers that hold back no room.
+
+#### Scenario: Lanes that spend all their room leave the sums their room
+
+- **WHEN** a ledger with two states and short titles holds a claim of the turn, the turn names a person its rows cite, the other lanes spend every character they are given, and the packet's room exceeds 1,000 characters plus the smallest budget
+- **THEN** the packet carries that person's entry with its sums, at least without `newest`
+
+#### Scenario: A turn that touches no ledger keeps its whole room
+
+- **WHEN** no readable collection that declares `subject` holds a claim of the turn
+- **THEN** the activation holds back no room for the block
+
+### Requirement: A block that cannot be read says so
+
+Once a ledger applies, the block SHALL say what it could not read. A read session spent or cancelled in an admission or a proof and a page index that cannot be read SHALL each make the block `unavailable`, led by a `reason`, with no entries and `omitted` 0. A ledger whose `subject.field` index is still building SHALL make the block `warming`, beside the entries other ledgers prove. Neither state SHALL name a page, and whether a ledger applies SHALL NOT depend on the page asked about.
+
+#### Scenario: A deadline spent proving a pair makes the block unavailable
+
+- **WHEN** the read session's deadline passes during a pair's proof
+- **THEN** `subject_records` leads with a `reason`, is `unavailable`, holds no entries and has `omitted` 0
+
+#### Scenario: A deadline spent admitting a ledger makes the block unavailable
+
+- **WHEN** one ledger applies and the read session's deadline passes while a second ledger is admitted
+- **THEN** `subject_records` is `unavailable` and holds no entries, so the second ledger is not left out in silence
+
+#### Scenario: A page index that cannot be read reads alike for every page
+
+- **WHEN** the page index cannot be read, and the turn names a page that the ledger's rows cite or one that no row cites
+- **THEN** both packets carry the same `unavailable` block, which names neither page
+
+#### Scenario: A freshly declared ledger says warming
+
+- **WHEN** a ledger is declared and its index of `subject.field` is not built yet
+- **THEN** `subject_records` leads with a `reason`, is `warming`, holds no entries and names neither the page nor the ledger
+
+#### Scenario: A turn no ledger applies to hears nothing of a failure
+
+- **WHEN** the page index cannot be read, and the turn holds no claim term of any ledger
+- **THEN** the packet carries no `subject_records` key
+
+### Requirement: A collection that refuses its own admission costs the other ledgers nothing
+
+A collection whose own admission fails while the read session is live, such as one whose layout is being converted, SHALL add no entry and SHALL NOT give the block a state. The ledgers admitted beside it SHALL be served as if it were absent, whichever collection's id sorts first.
+
+#### Scenario: A collection mid-conversion leaves the ledger served
+
+- **WHEN** a collection that declares `subject` has no published layout, and its id sorts before or after the ledger's
+- **THEN** the ledger's entry is `ready` with its sums, and the block carries no state of its own
+
+### Requirement: A pair whose sums cannot be read says so in its entry
+
+A failure inside a proven pair's grouped aggregate, total or newest read SHALL make that pair's entry `unavailable`, led by a `reason` and carrying no number. The failure SHALL NOT by itself give the block a state, because the pair was already proven readable.
+
+#### Scenario: A sum past the integer range makes its entry unavailable
+
+- **WHEN** the integer sum of a person's rows exceeds the signed 64-bit range, within one state or across states
+- **THEN** the entry is `unavailable` with a reason and no total, and the block carries no state of its own
+
+### Requirement: A ledger block is bounded in statements and time
+
+Each pair SHALL use one bounded proof. A released join permits one grouped sum and at most one newest-row read bounded by `recent`. Neither read runs a statement per row. The tally SHALL use the Records digest's shared snapshot and deadline when present, or a standalone Records session. The two-state benchmark SHALL meet p95 of 300 ms at 5,000 cited rows and 1 s at 100,000 per pair.
+
+#### Scenario: The statements do not grow with the rows
+
+- **WHEN** a person is cited by four rows, and then by forty-four
+- **THEN** the entry costs the same two statements over its cited rows both times
+
+#### Scenario: A collection that is no ledger adds no statement
+
+- **WHEN** the vault gains a collection with a link field whose manifest declares no `subject`
+- **THEN** once its manifest has been read, a call runs as many statements as before
+
+#### Scenario: A whole call runs a fixed number of statements
+
+- **WHEN** the benchmark ledger serves one pair on typed rows, at 5,000 and at 100,000 cited rows
+- **THEN** the number of statements stays the same at both row counts, for served calls and gated calls in each encoding

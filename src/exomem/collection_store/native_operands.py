@@ -26,7 +26,7 @@ from ..query_engine.scalars import (
     ScalarValueError,
     scalar_key,
 )
-from . import native_numbers, native_rows, native_temporal
+from . import native_numbers, native_rows, native_temporal, title_fold
 from .native_layout import Codec
 from .native_metadata import FieldMetadata, snapshot_fields
 from .typed_storage import TypedStorageError
@@ -76,14 +76,32 @@ def family(kind: str) -> str:
     return "number" if kind == "integer" else kind
 
 
-def ranked_operand(value: object, kind: str) -> tuple[int, int, int, object]:
+def ranked_operand(value: object, kind: str, fold: str | None = None) -> tuple[int, int, int, object]:
     """A scalar operand with its null-placement rank: values, then null, then missing, ascending."""
-    tag, band, key = scalar_operand(value, kind)
+    tag, band, key = scalar_operand(value, kind, fold)
     return (2 if tag == MISSING_TAG else 1 if tag == NULL_TAG else 0), tag, band, key
 
 
-def scalar_operand(value: object, kind: str) -> tuple[int, int, object]:
-    """Use the same comparison domains for literals, released values and cells."""
+def folded_operand(parts: tuple[int, int, object]) -> tuple[int, int, object]:
+    """The operand of a folded key: its text is folded, and any other operand is its own folded form."""
+    tag, band, key = parts
+    return (tag, band, title_fold.title_fold_v1(key)) if tag == STRING_TAG else parts
+
+
+def scalar_operand(value: object, kind: str, fold: str | None = None) -> tuple[int, int, object]:
+    """Use the same comparison domains for literals, released values and cells.
+
+    A fold, when a plan's key names one, applies to the text key and to nothing else.
+    """
+    parts = _scalar_operand(value, kind)
+    if fold is None:
+        return parts
+    if fold != title_fold.FOLD:
+        raise ValueError("unknown index fold")
+    return folded_operand(parts)
+
+
+def _scalar_operand(value: object, kind: str) -> tuple[int, int, object]:
     if value is MISSING:
         return MISSING_TAG, 0, ""
     if value is None:
@@ -167,7 +185,8 @@ def register_native_operands(conn: sqlite3.Connection, *, databases: Mapping[Fil
     if any(type(database) is not str or not database for database in roles.values()):
         raise ValueError("native operand roles require database namespaces")
 
-    def operand(codec_id, collection_id, generation, ordinal, operand_family, path_json, role, cell, extent, component):
+    def operand_parts(codec_id, collection_id, generation, ordinal, operand_family, path_json, role, cell, extent,
+                      component):
         physical_role = FileRole(role)
         database = roles[physical_role]
         if component not in COMPONENTS:
@@ -180,7 +199,13 @@ def register_native_operands(conn: sqlite3.Connection, *, databases: Mapping[Fil
             metadata = scope.field_readers.get(ordinal)
         if metadata is None:
             metadata = FieldMetadata(conn, collection_id, generation, ordinal, database)
-        parts = cell_operand(Codec(codec_id), cell, metadata, operand_family, _path(path_json), values_bytes=extent)
-        return parts[COMPONENTS.index(component)]
+        return cell_operand(Codec(codec_id), cell, metadata, operand_family, _path(path_json), values_bytes=extent)
+
+    def operand(*arguments):
+        return operand_parts(*arguments)[COMPONENTS.index(arguments[-1])]
+
+    def folded(*arguments):
+        return folded_operand(operand_parts(*arguments))[COMPONENTS.index(arguments[-1])]
 
     conn.create_function(FUNCTION, 10, operand, deterministic=True)
+    conn.create_function(title_fold.FUNCTION, 10, folded, deterministic=True)

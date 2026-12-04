@@ -11,6 +11,7 @@ from typing import Any
 
 # A Source's original bytes, opaque under its page: `vocabulary_gate.begin_batch` binds their digest, never their content.
 SOURCE_ORIGINAL = "source-original"
+SOURCE_IMPORT_RECEIPT = "source-import-receipt"
 _ROLES = frozenset(  # nosemgrep: ep-word-set -- The sealed vocabulary writer manifest defines these code-owned roles of bound writes.
     {
         "relation-review",
@@ -22,6 +23,7 @@ _ROLES = frozenset(  # nosemgrep: ep-word-set -- The sealed vocabulary writer ma
         "registry-history",
         "compiled-history",  # The semantic writer retains its exact prior Markdown.
         SOURCE_ORIGINAL,
+        SOURCE_IMPORT_RECEIPT,
     }
 )
 # Primary-bound roles are admitted through their one primary (`vault._validate_batch_write_access`).
@@ -60,6 +62,7 @@ class DerivedAuxiliaryManifest:
     primary_before_sha256: str | None = None
     primary_before_source: str | None = field(repr=False, default=None)
     primary_guard: Any = field(repr=False, default=None)
+    retained_primary: bool = False
 
 
 def seal(
@@ -132,6 +135,39 @@ def seal(
     )
 
 
+
+def seal_retained_original(vault_root: Path, *, primary, original) -> DerivedAuxiliaryManifest:
+    """Seal an original whose already-installed Source is a read-only batch input."""
+    manifest = seal(vault_root, primary=primary, derived=((SOURCE_ORIGINAL, original),))
+    _retained_source_image(manifest)
+    return replace(manifest, retained_primary=True)
+
+
+def _retained_source_image(manifest: DerivedAuxiliaryManifest):
+    from . import vault
+
+    guard = manifest.primary_guard
+    text = manifest.primary_before_source
+    if (
+        not isinstance(guard, vault.PathGuard) or not guard.binds_bytes
+        or guard.target != manifest.primary_path or not isinstance(text, str)
+        or guard.expected_content_hash != manifest.primary_before_sha256
+        or manifest.primary_before_sha256 != manifest.primary_after_sha256
+        or _hash(text) != manifest.primary_after_sha256
+        or len(manifest.entries) != 1 or manifest.entries[0].role != SOURCE_ORIGINAL
+        or vault.in_append_only_tree(manifest.primary_path) != "Sources"
+    ):
+        raise ValueError("VOCABULARY_AUXILIARY_CHANGED")
+    guard.recheck(manifest.root)
+    fields = vault.parse_frontmatter(text, strict=True)[0]
+    claim = manifest.entries[0]
+    if fields.get("evidence_file") != claim.path or fields.get("binary_sha256") != claim.after_sha256:
+        raise ValueError("VOCABULARY_AUXILIARY_CHANGED")
+    return SimpleNamespace(
+        path=manifest.primary_path, after=text.encode("utf-8"),
+        before_sha256=manifest.primary_before_sha256, after_sha256=manifest.primary_after_sha256,
+    )
+
 def planned_images(vault_root: Path, writes: Iterable[Any]) -> Iterator[Any]:
     """Adapt complete guarded plans to the same validator as staged images.
 
@@ -192,6 +228,8 @@ def declared_originals(vault_root: Path, manifest: Any) -> dict[str, tuple[str, 
     for item in manifests:
         if not isinstance(item, DerivedAuxiliaryManifest) or item._seal is not _SEAL or item.root != root:
             raise ValueError("VOCABULARY_AUXILIARY_CHANGED")
+        if item.retained_primary:
+            _retained_source_image(item)
         declared.update(
             (claim.path, (claim.after_sha256, item.primary_path))
             for claim in item.entries if claim.role == SOURCE_ORIGINAL
@@ -235,6 +273,10 @@ def validate(vault_root: Path, images: Iterable[Any], manifest: Any) -> dict[str
             raise ValueError("VOCABULARY_AUXILIARY_CHANGED")
         by_path[image.path] = image
     primary = by_path.get(manifest.primary_path)
+    if manifest.retained_primary:
+        if primary is not None:
+            raise ValueError("VOCABULARY_AUXILIARY_CHANGED")
+        primary = _retained_source_image(manifest)
     if (
         primary is None
         or primary.after_sha256 != manifest.primary_after_sha256
@@ -259,6 +301,14 @@ def validate(vault_root: Path, images: Iterable[Any], manifest: Any) -> dict[str
         ):
             raise ValueError("VOCABULARY_AUXILIARY_CHANGED")
         roles[claim.path] = claim.role
+        if claim.role == SOURCE_IMPORT_RECEIPT:
+            from . import source_imports
+
+            if claim.before_sha256 is not None:
+                raise ValueError("VOCABULARY_AUXILIARY_CHANGED")
+            source_imports.validate_bound_receipt(
+                root, claim.path, image.after, page=manifest.primary_path, source=primary.after,
+            )
         if claim.role == "registry-history":
             from . import registry_history
 
@@ -284,10 +334,10 @@ def validate(vault_root: Path, images: Iterable[Any], manifest: Any) -> dict[str
     lifecycle = tuple(path for path, role in roles.items() if role == "lifecycle-review")
     if lifecycle:
         from . import find_corpus, relation_review, semantic_contract
-        from .memory_refs import ID_FIELD, normalize_id
+        from .memory_refs import read_identity
 
         page = find_corpus.parse_page(root / manifest.primary_path, 0, root, content=primary.after)
-        identity = normalize_id(page.frontmatter.get(ID_FIELD)) if page is not None else None
+        identity = read_identity(page.frontmatter).id if page is not None else None
         if identity is None:
             raise ValueError("VOCABULARY_AUXILIARY_CHANGED")
         slot = relation_review.lifecycle_prepared_path(root, identity).relative_to(root).as_posix()
@@ -319,10 +369,20 @@ def validate(vault_root: Path, images: Iterable[Any], manifest: Any) -> dict[str
     return roles
 
 
+@dataclass(frozen=True, slots=True)
+class PrimaryAdmission:
+    """Prepare one primary proof for an auxiliary census, or recheck it for one path."""
+
+    prepare: Callable[[], Callable[[str], bool]]
+
+    def __call__(self, path: str) -> bool:
+        return self.prepare()(path)
+
+
 def primary_admission(
     vault_root: Path, *, primary_path: str, current_source: str, proposed_source: str,
     primary_guard: Any, require_identity: bool = False,
-) -> Callable[[str], bool]:
+) -> PrimaryAdmission:
     """Admit bound auxiliary paths without inspecting candidate leaves.
 
     This prevents denied siblings from influencing edits. A false refusal costs
@@ -331,7 +391,7 @@ def primary_admission(
     from . import access, context_refs, find_corpus, state_paths, vault
     from .governance import connector_boundary, membership, policy
     from .governance.principal import effective_principal
-    from .memory_refs import ID_FIELD, memory_ref, normalize_id
+    from .memory_refs import memory_ref, read_identity
 
     root = Path(vault_root).resolve()
     who = effective_principal()
@@ -339,7 +399,7 @@ def primary_admission(
     identity = None
     for source in (current_source, proposed_source):
         page = find_corpus.parse_page(root / primary_path, 0, root, content=source.encode("utf-8"))
-        found = normalize_id(page.frontmatter.get(ID_FIELD)) if page is not None else None
+        found = read_identity(page.frontmatter).id if page is not None else None
         if page is None or require_identity and (found is None or identity is not None and found != identity):
             raise ValueError("WRITE_REFUSED: target is unavailable")
         identity = found
@@ -352,7 +412,7 @@ def primary_admission(
         ))
     proposed_hash = _hash(proposed_source)
 
-    def check_admission(path: str) -> bool:
+    def check_primary() -> tuple[policy.Policy, frozenset[str]]:
         if effective_principal() != who:
             raise ValueError("WRITE_REFUSED: target is unavailable")
         # Current and proposed admission must precede a content-staleness result.
@@ -371,25 +431,33 @@ def primary_admission(
         elif current_hash != proposed_hash:
             primary_guard.recheck(root)
             raise ValueError("WRITE_REFUSED: target is unavailable")
-        # An auxiliary inherits its classified primary's admission; relocating its metadata does not make it unclassified.
-        return (
-            not access.refuse_if_excluded(root, path)
-            and all(not denied.intersection(membership.evaluate_metadata_selectors(replace(subject, path=path), compiled))
-                    for subject in subjects)
-        )
+        return compiled, denied
 
-    def admit(path: str) -> bool:
-        # One invocation reuses host resolution; source and admission checks stay live.
+    def prepare() -> Callable[[str], bool]:
+        # A census reuses one live Access decision and one primary proof for all its children.
         with state_paths.resolution_scope():
-            return check_admission(path)
+            compiled, denied = check_primary()
+            _, indexable = access.indexable_filter(root)
 
-    return admit
+        def admit(path: str) -> bool:
+            # The auxiliary adds its own path selectors to the primary's admitted metadata.
+            return (
+                (indexable is None or indexable(path))
+                and (not denied or all(
+                    not denied.intersection(membership.evaluate_metadata_selectors(replace(subject, path=path), compiled))
+                    for subject in subjects
+                ))
+            )
+
+        return admit
+
+    return PrimaryAdmission(prepare)
 
 
 def lifecycle_admission(
     vault_root: Path, *, primary_path: str, current_source: str, proposed_source: str,
     primary_guard: Any,
-) -> Callable[[str], bool]:
+) -> PrimaryAdmission:
     """Keep lifecycle admission inside the primary's exact UUID directory."""
     from . import memory_refs, relation_review
 
@@ -401,11 +469,13 @@ def lifecycle_admission(
     identity = memory_refs.parse_memory_ref(memory_refs.ref_from_markdown(current_source))
     directory = relation_review.lifecycle_prepared_path(root, identity).parent.relative_to(root).as_posix()
 
-    def admit(path: str) -> bool:
-        allowed = primary(path)
-        return allowed and path.startswith(f"{directory}/") and "/" not in path.removeprefix(f"{directory}/")
+    def prepare() -> Callable[[str], bool]:
+        admit = primary.prepare()
+        prefix = f"{directory}/"
+        return lambda path: admit(path) and path.startswith(prefix) and "/" not in path.removeprefix(prefix)
 
     # Missing or empty directories cannot invoke the census predicate.
+    admit = PrimaryAdmission(prepare)
     if not admit(f"{directory}/prepared.json"):
         raise ValueError("WRITE_REFUSED: target is unavailable")
     return admit

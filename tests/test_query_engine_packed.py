@@ -24,12 +24,16 @@ def test_each_storage_class_round_trips_exactly(value):
     conn.executemany("INSERT INTO t VALUES(?,?)", [(1, value), (2, "plain")])
     sql = "SELECT n, v, json('[3]'), json_extract('{\"a\":{\"b\":1}}', '$.a') FROM t WHERE n >= ?"
     expected = conn.execute(sql, (0,)).fetchall()
-    got = packed.rows(conn, sql, (0,), 4)
+    charged = []
+    got = packed.rows(conn, sql, (0,), 4, before_replay=charged.append)
     assert sorted(got) == sorted(expected)
     assert [tuple(type(cell) for cell in row) for row in sorted(got)] == \
         [tuple(type(cell) for cell in row) for row in sorted(expected)]
     if value == 0.0:
         assert str(next(row for row in got if row[0] == 1)[1]) == str(value)
+        assert charged == [len(expected)]
+    else:
+        assert not charged
 
 
 def test_a_row_wider_than_the_function_argument_floor_reads_whole():

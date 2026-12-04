@@ -11,8 +11,9 @@ from pathlib import Path
 import pytest
 from test_activate_context_maps import _activate
 from test_context_catalogue import _built, _page
+from test_governance_egress import write_rule, write_scope
 
-from exomem import epistemic_graph, lexstore
+from exomem import context_task, epistemic_graph, find, lexstore
 from exomem._hooks import exomem_retrieve_nudge as hook
 from exomem.governance import egress
 
@@ -51,18 +52,56 @@ def test_a_lead_lists_typed_links_first_and_adds_no_neighbour_as_a_lead(vault: P
         f"{LEAD_BODY}\nThe report is [[{report.removesuffix('.md')}]].\n\n"
         f"## Relations\n\n- links_to [[{plain.removesuffix('.md')}]]\n- evidenced_by [[{report.removesuffix('.md')}]]\n"
     ))
-    # An inbound edge is the other page's link, not the lead's; listing it would reverse the relation.
+    # Inbound edges are connections too: the other page's link is served relative to the lead.
     _page(vault, "inbound-note", body=f"{UNRELATED}\nSee [[{lead.removesuffix('.md')}]].\n")
+    # The quoted-line reasons need the borrowed resolver a warm deployment already holds.
+    monkeypatch.setattr(
+        find, "borrow_query_resolver",
+        lambda root, visible=None, **kwargs: find._get_query_resolver(root),
+    )
     task = _discover(vault, monkeypatch)
     links = _lead(task, lead)["links"]
-    assert links == [
-        {"relation": "evidenced_by", "target_ref": f"exomem://memory/{REPORT_ID}", "title": "calibration-report"},
-        {"relation": "links_to", "target_ref": plain, "title": "site-notes"},
+    assert [
+        (link["relation"], link["direction"], link["target_ref"], link["title"], link["tier"])
+        for link in links
+    ] == [
+        ("evidenced_by", "outbound", f"exomem://memory/{REPORT_ID}", "calibration-report", 1),
+        ("links_to", "outbound", plain, "site-notes", 3),
+        ("links_to", "inbound", "Knowledge Base/Notes/Insights/inbound-note.md", "inbound-note", 3),
     ]
+    # The report is linked once in prose as well as by the relation bullet; the `why`
+    # quotes the first line that carries its link, with each link shown as its title.
+    assert links[0]["why"] == "evidenced_by (outbound): The report is calibration-report."
+    assert links[2]["why"] == "links_to (inbound): See alignment-visit."
+    assert all(len(link["why"]) <= 140 for link in links)
     assert "links_omitted" not in _lead(task, lead)
     # The old fixed expansion made each neighbour a lead tagged `graph`.
     assert {report, plain}.isdisjoint(item["source_ref"] for item in task["candidates"])
     assert all("graph" not in item["origins"] for item in task["candidates"])
+
+
+def test_a_lead_lists_an_ended_relation_last_and_marks_it_as_history(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ended relation is authored first and still comes after the current one; only it says it ended."""
+    former = _linked(vault, "former-relative")
+    current = _linked(vault, "current-relative")
+    lead = _page(vault, "alignment-visit", body=(
+        f"{LEAD_BODY}\n"
+        f"## Claim\n\n- id: former\n- relations: kin_of: [[{former.removesuffix('.md')}]]\n- until: 2020-06-30\n\n"
+        "The visit lead was a relative of the former contact.\n\n"
+        f"## Claim\n\n- id: current\n- relations: kin_of: [[{current.removesuffix('.md')}]]\n\n"
+        "The visit lead is a relative of the current contact.\n"
+    ))
+    monkeypatch.setattr(
+        find, "borrow_query_resolver",
+        lambda root, visible=None, **kwargs: find._get_query_resolver(root),
+    )
+
+    links = _lead(_discover(vault, monkeypatch), lead)["links"]
+
+    assert [(link["relation"], link["target_ref"], link.get("history", False)) for link in links] == [
+        ("kin_of", current, False),
+        ("kin_of", former, True),
+    ]
 
 
 def test_a_lead_with_more_links_than_five_counts_the_rest(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -74,6 +113,25 @@ def test_a_lead_with_more_links_than_five_counts_the_rest(vault: Path, monkeypat
     assert len(item["links"]) == 5
     assert item["links_omitted"] == 2
     assert {link["target_ref"] for link in item["links"]} <= set(targets)
+
+
+def test_a_lead_naming_more_entities_than_the_graph_reads_says_its_count_is_a_floor(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The graph reads a bounded share of a lead's mentions, so the links left out count only those it read.
+    The count read as exact; the lead now says more exist, and the hook line says so too."""
+    titles = [f"Calibration Rig {number:02}" for number in range(22)]
+    for title in titles:
+        entity = vault / f"Knowledge Base/Entities/Libraries/{title}.md"
+        entity.parent.mkdir(parents=True, exist_ok=True)
+        entity.write_text(f"---\ntitle: {title}\ntype: entity\nentity_type: library\nstatus: active\n---\n", encoding="utf-8")
+    lead = _page(vault, "alignment-visit", body=f"{LEAD_BODY}\nThe visit checks {', '.join(titles)}.\n")
+    packet = _discover_packet(vault, monkeypatch)
+    item = _lead(packet["task_context"], lead)
+    assert (len(item["links"]), item["links_omitted"], item.get("links_truncated")) == (5, 15, True)
+    lines = hook._format_map_with_slice(packet, 8000, "")[0].splitlines()
+    position = next(index for index, line in enumerate(lines) if line.startswith("- task lead:") and lead in line)
+    assert lines[position + 1].endswith("(+15 or more)")
 
 
 def test_links_spend_only_the_allowance_that_every_lead_leaves(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -109,6 +167,34 @@ def test_a_link_to_a_page_the_caller_may_not_see_is_not_listed(vault: Path, monk
     assert "restricted-reference" not in str(task)
 
 
+def test_source_access_narrowed_after_task_compilation_withholds_the_old_packet(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    target = _linked(vault, "calibration-report")
+    lead = _page(vault, "alignment-visit", body=f"{LEAD_BODY}\n- [[{target.removesuffix('.md')}]]\n")
+    pin = context_task.pin
+    compiled_links = []
+
+    def enable_governance(root, caller, block, *, limit):
+        compiled = pin(root, caller, block, limit=limit)
+        if not compiled_links:
+            compiled_links.extend(link["target_ref"] for link in _lead(block, lead)["links"])
+            write_scope(vault, paths=target.removeprefix("Knowledge Base/"))
+            write_rule(vault, audience="owner", ceiling=egress.LEVEL_EXCERPT)
+        return compiled
+
+    with monkeypatch.context() as during_compile, egress.policy_module.request_policy_snapshot():
+        assert egress.policy_module.load(vault).empty
+        during_compile.setattr(context_task, "pin", enable_governance)
+        stale = _discover_packet(vault, monkeypatch)
+    assert compiled_links == [target]
+    assert stale["abstention"]["reason"] == "withheld"
+
+    task = _discover(vault, monkeypatch)
+    assert "links" not in _lead(task, lead)
+
+
 def test_unavailable_graph_keeps_the_leads_and_says_links_are_missing(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Leads served without links must not read as a lead set that has none."""
     target = _linked(vault, "calibration-report")
@@ -140,8 +226,12 @@ def test_the_hook_renders_the_links_of_a_served_lead_under_its_lead_line(vault: 
     lines = hook._format_map_with_slice(packet, 8000, "")[0].splitlines()
     position = next(index for index, line in enumerate(lines) if line.startswith("- task lead:") and lead in line)
     assert lines[position + 1] == (
-        f'  links: evidenced_by "calibration-report" [exomem://memory/{REPORT_ID}]; links_to "site-notes" [{plain}]'
+        f'  links: "calibration-report" [exomem://memory/{REPORT_ID}]: evidenced_by (outbound): {UNRELATED.strip()}; '
+        f'"site-notes" [{plain}]: links_to (outbound): {UNRELATED.strip()}'
     )
+    # One advice line is served once for a block that lists any link.
+    assert "- task links: Read a link when its reason bears on the answer." in lines
+    assert sum("Read a link when its reason bears on the answer" in line for line in lines) == 1
 
 
 def test_the_hook_renders_a_named_pages_links_without_repeating_its_lead_line(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -151,5 +241,5 @@ def test_the_hook_renders_a_named_pages_links_without_repeating_its_lead_line(va
     packet = _discover_packet(vault, monkeypatch, turn_slice="on")
     lines = hook._format_map_with_slice(packet, 8000, "")[0].splitlines()
     assert not any(line.startswith("- task lead:") and f"[{lead}]" in line for line in lines)
-    assert f'  links from [{lead}]: links_to "calibration-report" [{target}]' in lines
+    assert f'  links from [{lead}]: "calibration-report" [{target}]: links_to (outbound): {UNRELATED.strip()}' in lines
     assert sum(line.startswith("- named") and f"[{lead}]" in line for line in lines) == 1

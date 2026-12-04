@@ -311,8 +311,7 @@ def test_sealed_collection_under_a_routing_marker_refuses_like_an_absent_one(sto
 
 
 def test_a_link_to_a_page_the_caller_cannot_read_never_shows_and_cannot_filter_or_sort(store):
-    """A typed row or group label naming a page the caller cannot read, for another audience or for the
-    owner under an access exclusion; a visible bare-title link dropped where the legacy query shows it;
+    """A typed row or group label naming a page the caller cannot read, for another audience; a visible bare-title link dropped where the legacy query shows it;
     or a filter or sort on stored link values that recovers what a row omits."""
     link, bare = "[[Private/Secret Plan]]", "[[Open Page]]"
     fields = {"id": "{type: string, required: true}", "count": "{type: integer, sortable: true}",
@@ -344,8 +343,9 @@ def test_a_link_to_a_page_the_caller_cannot_read_never_shows_and_cannot_filter_o
     write_scope(store.root, paths="Private/**")
     write_rule(store.root, ceiling=0)
     assert answers(_external()) == withheld
+    # An excluded page reads like a missing one; the owner sees its own saved text for both.
     (store.root / "Knowledge Base/_access.yaml").write_text('excluded: ["Private/Secret Plan.md"]\n')
-    assert answers(OWNER) == withheld
+    assert answers(OWNER) == (released_rows, released_groups)
     for who in (OWNER, _external()):
         for raw, at in (({**rows, "where": {"field": "related", "op": "eq", "value": link}}, "where.field"),
                         ({**rows, "order_by": [{"field": "related"}]}, "order_by[0].field")):

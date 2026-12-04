@@ -7,12 +7,14 @@ import json
 import os
 import secrets
 import sqlite3
+import threading
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import held_fs, record_formats, reserved_paths, vault
+from .. import held_fs, memory_refs, record_formats, request_budget, reserved_paths, vault
 from . import (
     authority,
     capability,
@@ -946,8 +948,51 @@ def stamp(identity: Mapping[str, str], version: int, payload_hash: str) -> dict[
     }
 
 
+class _RenderedViews:
+    """Views kept by everything they are rendered from, least recently used first, within a character budget."""
+
+    def __init__(self, budget: int) -> None:
+        self._lock = threading.Lock()
+        self._views: OrderedDict[object, str] = OrderedDict()
+        self._characters = 0
+        self._budget = budget
+
+    def get(self, key: object) -> str | None:
+        with self._lock:
+            view = self._views.get(key)
+            if view is not None:
+                self._views.move_to_end(key)
+            return view
+
+    def put(self, key: object, view: str) -> None:
+        with self._lock:
+            if key in self._views or len(view) > self._budget:
+                return
+            self._views[key] = view
+            self._characters += len(view)
+            while self._characters > self._budget:
+                _key, dropped = self._views.popitem(last=False)
+                self._characters -= len(dropped)
+
+
+#: Manifest views by the digest of the manifest text and the view stamp, in its order. A view reads nothing
+#: else, so an edited manifest or a new stamp reads another key. Each recall decides every store-owned manifest
+#: against its current render, so without this each one parses and dumps its YAML again on every request. The
+#: budget holds thousands of typical manifest views; past it the least recently used are rendered again.
+_MANIFEST_VIEWS = _RenderedViews(8 * 1024 * 1024)
+
+
 def manifest_view(text: str, view_stamp: Mapping[str, str | int]) -> str:
     """Normalize the manifest's properties, preserving its authored body."""
+    key = (hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest(), tuple(view_stamp.items()))
+    if (kept := _MANIFEST_VIEWS.get(key)) is not None:
+        return kept
+    view = _manifest_view(text, view_stamp)
+    _MANIFEST_VIEWS.put(key, view)
+    return view
+
+
+def _manifest_view(text: str, view_stamp: Mapping[str, str | int]) -> str:
     frontmatter, body, _ = vault.parse_frontmatter(text, strict=True)
     for name in ("record_audit", "plan_audit"):
         frontmatter.pop(name, None)
@@ -964,9 +1009,17 @@ def manifest_view(text: str, view_stamp: Mapping[str, str | int]) -> str:
 OWNED_VIEW_PATHS = "SELECT path FROM projection_state UNION SELECT view_path FROM items WHERE view_path IS NOT NULL"
 
 
-def owned_view_paths(operation) -> frozenset[str]:
-    """The vault-relative files this store owns as views, read in the operation's snapshot."""
-    return frozenset(path for (path,) in operation.conn.execute(OWNED_VIEW_PATHS))
+def owned_view_paths(conn, candidates: tuple[str, ...]) -> frozenset[str]:
+    """Return the inventory batch's owned files using the reader's existing SQL budget."""
+    request_budget.checkpoint()
+    paths = frozenset(path for (path,) in conn.execute(
+        "SELECT value FROM json_each(?) AS candidate "
+        "WHERE EXISTS (SELECT 1 FROM projection_state WHERE path=candidate.value) "
+        "OR EXISTS (SELECT 1 FROM items WHERE view_path=candidate.value)",
+        (json.dumps(candidates),),
+    ))
+    request_budget.checkpoint()
+    return paths
 
 
 def presentation_wikilinks(operation, *, fresh=False):
@@ -1059,6 +1112,20 @@ def presentation_namespace_contains(operation, candidate, listings):
     return False
 
 
+def presentation_identity(operation, raw):
+    """`memory_refs.resolve_identifier_read_only` for ``raw``, answered once per operation.
+
+    A view renders once to prepare its publication and again inside the publication boundary,
+    which holds this store's identity domain. A page id that the store does not hold resolves
+    through pending page custody, which needs the deferred index's domain, and a held domain
+    cannot widen. So the boundary's render reuses the answer of the render that prepared it.
+    """
+    known = operation._presentation_identities
+    if raw not in known:
+        known[raw] = memory_refs.resolve_identifier_read_only(operation.root, raw)
+    return known[raw]
+
+
 @contextmanager
 def presentation_resolver(conn, root, manifest, *, operation=None, observe_read=None, cache=None):
     """Use one canonical snapshot and authorization pass for a batch of item labels."""
@@ -1085,6 +1152,7 @@ def presentation_resolver(conn, root, manifest, *, operation=None, observe_read=
             targeted_namespace_contains=lambda candidate: presentation_namespace_contains(
                 operation, candidate, listings
             ),
+            resolve_identifier=lambda raw: presentation_identity(operation, raw),
         )
     finally:
         if owned:

@@ -411,7 +411,9 @@ def removed(mechanism: str) -> Iterator[None]:
         return
     if mechanism == "competing_senses":
         with (
-            mock.patch.object(working_set_resolve, "_competing_groups", lambda _resolved: ()),
+            mock.patch.object(
+                working_set_resolve, "_competing_groups", lambda _resolved, **_metadata: ()
+            ),
             mock.patch.object(
                 working_set_resolve, "_narrowed_by_qualifier", lambda anchors: tuple(anchors)
             ),
@@ -719,7 +721,11 @@ def recorded_report(
                 "fixtures": [fixture.case_id for fixture in tree.fixtures],
                 "published_anchors": len(tree.publication.anchors),
                 "indexed_pages": tree.publication.indexed_pages,
-                "graph": dict(tree.publication.graph),
+                # The audit scores the surfaced graph evidence, so it need not freeze
+                # the total number of edges across types the compiler may never read.
+                "graph": {
+                    key: value for key, value in tree.publication.graph.items() if key != "edges"
+                },
                 "topology_findings": [
                     dataclasses.asdict(finding)
                     for finding in audit_topology(tree.corpus, tree.publication)

@@ -622,18 +622,20 @@ def test_operator_configuration_keeps_certificate_verification(tmp_path: Path) -
 
 
 @pytest.mark.parametrize("requested", [False, True])
-def test_abort_only_renders_the_shipped_break_glass_binding(monkeypatch, tmp_path, requested) -> None:
-    """The optional operator must mint its own identity without breaking ordinary observer exec."""
+def test_abort_only_renders_the_one_cell_break_glass_role_and_the_mint_values(monkeypatch, tmp_path, requested) -> None:
+    """The optional operator mints its own opening, so it gets the role it binds and the values the mint reads,
+    and not the CONNECT guard."""
     from types import SimpleNamespace
 
-    import yaml
-
-    documents = list(yaml.safe_load_all((platform.PLATFORM_CHART / "templates/operator-access.yaml").read_text()))
-    binding = next(doc for doc in documents if doc["metadata"]["name"] == "exomem-break-glass")
+    # The documents stand in for the chart's templates/operator-access.yaml; the role's name is the chart's own value.
+    role = {"kind": "ClusterRole", "metadata": {"name": platform.BREAK_GLASS_ROLE}}
+    guard = {"kind": "ValidatingAdmissionPolicy", "metadata": {"name": "connect-guard"}}
+    reader = {"kind": "ClusterRole", "metadata": {"name": "routine-reader"}}
+    mint_values = {"kind": "ConfigMap", "metadata": {"name": "mint-values"}}
 
     def render(_stack, _values, **kwargs):
         return [("templates/cloud-storage-class.yaml", {"kind": "StorageClass", "metadata": {"name": "test-storage"}}),
-                *[("templates/operator-access.yaml", doc) for doc in documents
+                *[("templates/operator-access.yaml", doc) for doc in (guard, role, reader, mint_values)
                   if "templates/operator-access.yaml" in kwargs["show_only"]]]
 
     monkeypatch.setattr(platform, "render_chart", render)
@@ -642,7 +644,7 @@ def test_abort_only_renders_the_shipped_break_glass_binding(monkeypatch, tmp_pat
     stack = SimpleNamespace(postgres=SimpleNamespace(ip="192.0.2.3"), workdir=tmp_path, k3s=SimpleNamespace(ip="192.0.2.5"),
                             object_store=SimpleNamespace(endpoint=lambda **_kwargs: "https://192.0.2.4"))
     rendered = platform._render(stack, config).rendered
-    assert rendered[1:] == ([binding] if requested else [])
+    assert rendered[1:] == ([role, mint_values] if requested else [])
 
 
 def test_the_chart_value_for_the_transfer_tools_follows_the_setting_the_large_import_run_reads(monkeypatch, tmp_path) -> None:
@@ -732,3 +734,45 @@ def test_final_kernel_witness_uses_retained_stdout_and_rejects_loss_or_duplicate
     else:
         with pytest.raises(report.StepFailure, match="expected one final kernel witness"):
             observer_record(stdout)
+
+
+def test_the_stand_in_traefik_routes_the_gateway_through_a_transport_that_closes_idle_connections() -> None:
+    """The chart's route to the gateway names a ServersTransport that closes idle connections before the gateway
+    does, so the stand-in must too: without it the rehearsal fails on a race that the product has fixed."""
+
+    http = platform.ingress_routing("ingress-source")["http"]
+    transport = http["services"]["gateway"]["loadBalancer"]["serversTransport"]
+    assert http["serversTransports"][transport]["forwardingTimeouts"]["idleConnTimeout"]
+
+
+def test_the_s3_double_lists_each_name_newest_first_so_a_purged_file_is_not_current() -> None:
+    """S3 returns a page's versions and delete markers in two lists. Sorted by name alone, a delete marker follows
+    the version it hides, so cellctl reads every purged file as current and a rehearsal deletion records no hide."""
+    from datetime import UTC, datetime
+
+    from botocore.stub import Stubber
+    from keycustodian.storage.interface import current_names
+
+    from cloud_rehearsal.cellctl_entry import S3BackedFakeB2
+
+    double = S3BackedFakeB2(endpoint="http://s3.invalid", bucket="cells", access_key="key", secret_key="secret")
+    uploaded, hidden, again = (datetime(2026, 1, day, tzinfo=UTC) for day in (1, 2, 3))
+    stub = Stubber(double._s3)
+    stub.add_response("list_object_versions", {
+        "IsTruncated": False,
+        "Versions": [
+            {"Key": "cells/a/purged", "VersionId": "v1", "IsLatest": False, "LastModified": uploaded, "Size": 5},
+            {"Key": "cells/a/restored", "VersionId": "v3", "IsLatest": True, "LastModified": again, "Size": 5},
+            {"Key": "cells/a/restored", "VersionId": "v2", "IsLatest": False, "LastModified": uploaded, "Size": 5},
+        ],
+        "DeleteMarkers": [
+            {"Key": "cells/a/purged", "VersionId": "d1", "IsLatest": True, "LastModified": hidden},
+            {"Key": "cells/a/restored", "VersionId": "d2", "IsLatest": False, "LastModified": hidden},
+        ],
+    }, {"Bucket": "cells", "Prefix": "cells/a/"})
+
+    with stub:
+        listed = list(double.iter_object_versions("cells/a/"))
+
+    assert [version.version_id for version in listed] == ["d1", "v1", "v3", "d2", "v2"]
+    assert current_names(listed) == ["cells/a/restored"]

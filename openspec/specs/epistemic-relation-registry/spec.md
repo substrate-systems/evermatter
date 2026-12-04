@@ -250,3 +250,125 @@ Note-to-note edges SHALL have no target, and the census SHALL NOT refuse a write
 - **WHEN** the recorded generic share for edges that touch an entity exceeds the configured target
 - **THEN** the `relation_generic_share` audit check returns an informational review item with the measurement, window, source and coverage
 - **AND** raising the target above that share removes the item without changing any write permission
+
+### Requirement: Relations carry a display label rendered by one formatter
+
+A relation entry SHALL carry an optional `label` as registry data.
+When the label is absent, a core relation's label SHALL be its key, and an extension's label SHALL be the segment after its namespace.
+One registry formatter SHALL render a core relation as its label and an extension as `<label> (a kind of <parent label>)`.
+It SHALL add the namespace only when two active entries share a label, and SHALL mark a deprecated entry.
+Every response that emits a relation key SHALL also emit `relation_label` from that formatter, and prose renderings SHALL use the label.
+When a stored projection lacks admitted presentation evidence for an extension, `relation_label` SHALL be null.
+The producer SHALL NOT load an unrelated registry overlay to guess that label.
+Every existing key field SHALL keep the namespaced key as the machine identity, and a label SHALL resolve as an alias in calls.
+
+#### Scenario: An extension reads as a kind of its parent
+
+- **WHEN** graph context returns an edge of the extension `vault.has_pet` with parent `owns`
+- **THEN** the edge carries `relation_type: vault.has_pet` and `relation_label: has_pet (a kind of owns)`
+
+#### Scenario: A shared label is qualified
+
+- **WHEN** two active extensions in different namespaces share the label `applies`
+- **THEN** each rendering of either adds its namespace, and a core relation's rendering is unchanged
+
+### Requirement: Endpoint families and the generic marker are registry data
+
+A relation entry MAY declare `endpoints` with `subject` and `object` lists.
+Each list SHALL use the typed grammar `entity:<type>`, `entity:*`, or `role:<note role>`.
+Entity types SHALL come from the entity-type registry, and roles SHALL come from the note-type schema.
+An extension SHALL inherit its parent's endpoints, and a narrower declaration SHALL stay inside them.
+The core pack SHALL mark exactly one active relation `generic: true`, and extensions SHALL NOT inherit the marker.
+Code SHALL read genericity and endpoints from these attributes and SHALL NOT compare relation keys for them.
+An endpoint mismatch SHALL remain a non-blocking finding.
+The relation menu of the generic-relation refusal SHALL use fitting endpoint declarations as specified by `refuse-generic-relation-authoring`.
+
+#### Scenario: An extension narrows its parent's endpoints
+
+- **WHEN** an extension under `owns` narrows `entity:*` to `entity:animal` on its object side
+- **THEN** the save validates and the extension's endpoints are its own
+
+#### Scenario: A wider declaration is reported
+
+- **WHEN** an extension declares an object family outside its parent's declared object families
+- **THEN** validation reports a stable finding and the save is refused
+
+#### Scenario: A mismatched edge is kept
+
+- **WHEN** an agent authors an `owns` edge whose subject family is outside the declared subject families
+- **THEN** the edge is written and its receipt carries `endpoint_mismatch`
+
+### Requirement: Core Kin Relations
+The core pack SHALL declare `parent_of` and `child_of` as directed inverses and `sibling_of` as symmetric, each in the `kinship` family with person endpoints. `kin_of` SHALL remain for other relatives.
+
+#### Scenario: A parent found from the child's side
+- **WHEN** a page records `parent_of` to another person page
+- **THEN** a relation query from the other page for `parent_of` inbound returns the first page
+
+### Requirement: Core relations say how two people relate
+
+The core pack SHALL define `spouse_of`, `partner_of`, `friend_of`, `colleague_of`, `manages`, its inverse `reports_to`, and `knows`, with person endpoints on both sides.
+`partner_of` SHALL NOT assert marriage; `kin_of` stays the relation for relatives.
+`knows` SHALL carry the new `fallback` behaviour.
+A saved vault alias equal to one of these keys SHALL keep its binding with a warning.
+
+#### Scenario: Two people get person relations first
+- **WHEN** a write is refused for an untyped relation between two person entities in a vault with no usage of the person relations
+- **THEN** the menu lists the person relations before relations that declare no endpoints
+
+#### Scenario: A saved alias keeps its binding
+- **WHEN** a vault saved an extension with the alias `partner_of` before the core relation existed
+- **THEN** the registry loads, `partner_of` still resolves to that extension, and the load reports a `core_shadowed` warning
+- **AND** a refusal menu that offers the core relation gives `core.partner_of` as the spelling to write
+
+### Requirement: Core relations say how people, organizations and things relate
+
+The core pack SHALL define, with declared endpoints, `works_at` / `employs`, `founded` / `founded_by`, `subsidiary_of` / `has_subsidiary`, `uses` / `used_by`, `lives_in` / `home_of`, the symmetric `compatible_with`, `owned_by` as the inverse of `owns`, and `made_by` as the inverse of `produces`.
+Each new family SHALL belong to a dimension.
+
+#### Scenario: A person and an organization get employment and founding first
+- **WHEN** a write is refused for an untyped relation from a person entity to an organization entity
+- **THEN** the menu lists `works_at` and `founded` among the relations whose endpoints name both pages
+
+#### Scenario: Two things can be related without a person
+- **WHEN** a write is refused for an untyped relation between two entities of a vault-defined equipment type
+- **THEN** the menu offers `compatible_with` first, ahead of every epistemic relation, and the full list offers `part_of` and `contains`
+
+### Requirement: A fallback relation is the last option
+
+A relation with the `fallback` behaviour SHALL rank after every other admissible relation, whatever its tier or the vault's usage of it.
+The core relations `knows` and `mentions` SHALL carry the `fallback` behaviour. A vault extension SHALL NOT inherit `fallback` from its parent, because it names a more specific meaning.
+
+#### Scenario: Knows stays off the menu for two people
+- **WHEN** the vault already holds more `knows` edges between people than any other person relation
+- **THEN** the eight-option menu for two person entities does not list `knows`, and the full list ends with it
+
+#### Scenario: Mentions ranks last for two notes
+- **WHEN** a menu for two notes lists `mentions`
+- **THEN** it is the last option
+
+#### Scenario: An extension of knows ranks with the specific relations
+- **WHEN** a vault extends `knows` with a more specific person relation
+- **THEN** the menu ranks the extension by the ordinary keys, not last
+
+### Requirement: A page names the collection that holds its entries
+
+The core pack SHALL hold the directed relation `recorded_in`, with no inverse, no behaviour and no dimension.
+Its subject SHALL be a page with the `compiled` or `entity` role, and its object a page with the `collection` role.
+For an edge to a collection's manifest page, the menu SHALL list it first; for any other target it SHALL NOT be admissible.
+
+#### Scenario: A page links the collection that holds its entries
+- **WHEN** a note adds `- recorded_in [[Records/Car Service/_collection]]` and that path is a collection's manifest page
+- **THEN** the write commits with no endpoint finding, and the graph holds a qualified `recorded_in` edge to the manifest
+
+#### Scenario: The menu for an edge to a collection leads with recorded_in
+- **WHEN** a write adds a generic relation from a note or an entity to a collection's manifest page
+- **THEN** the refusal lists `recorded_in` first
+
+#### Scenario: recorded_in stays off other menus
+- **WHEN** a write adds a generic relation between two notes
+- **THEN** the refusal does not list `recorded_in`
+
+#### Scenario: An edge to a page that is not a collection gets a finding
+- **WHEN** a note adds `- recorded_in [[Some Person]]` and the target is a person entity
+- **THEN** the write commits with a non-blocking endpoint finding

@@ -50,7 +50,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
-from . import markdown_relations
+from . import foreground_priority, markdown_relations, note_types
 from .entity_candidates import _aliases as alias_values
 from .entity_candidates import identity_key
 from .entity_types import EntityTypeRegistry
@@ -297,6 +297,8 @@ class RegistryEntry:
     title: str
     #: Every name this entry answers to, NFKC-normalised: title plus aliases.
     identities: frozenset[str]
+    #: The same names as written: the title, then each alias.
+    names: tuple[str, ...]
     #: The identity tokens of all of those names, for the lexical assist.
     tokens: frozenset[str]
     entity_type: str
@@ -561,12 +563,21 @@ def registry_index(
     disk. One sweep must not pay a directory walk per candidate. `_registry_facts`
     names the frontmatter it reads, here and for `collect_evidence`.
     """
+    return registry_from_frontmatter(
+        ((str(page.rel_path), page.frontmatter) for page in pages), entity_types=entity_types,
+    )
+
+
+def registry_from_frontmatter(
+    pages: Iterable[tuple[str, Mapping[str, Any]]], *, entity_types: EntityTypeRegistry,
+) -> RegistryIndex:
+    """Resolve the active Entity names from a caller's parsed frontmatter."""
     prefix = entities_prefix()
     return registry_from_facts(
         (
-            (str(page.rel_path), _registry_facts(page.frontmatter))
-            for page in pages
-            if str(page.rel_path).startswith(prefix)
+            (path, _registry_facts(frontmatter))
+            for path, frontmatter in pages
+            if path.startswith(prefix)
         ),
         entity_types=entity_types,
     )
@@ -592,7 +603,7 @@ def registry_from_facts(
             continue
         if name.casefold() == "index.md":
             continue
-        if fields["type"].casefold() != "entity":
+        if not note_types.entity_hub(fields["type"]):
             continue
         if fields["status"].casefold() != "active":
             continue
@@ -609,6 +620,7 @@ def registry_from_facts(
                 path=rel_path,
                 title=title,
                 identities=identities,
+                names=names,
                 tokens=frozenset().union(*(identity_tokens(n) for n in names)),
                 entity_type=definition.id,
                 entity_family=entity_types.family_of(definition.id) or definition.id,
@@ -1616,6 +1628,12 @@ def collect_pages(
     """The full sweep: `collect_evidence` over pages the caller has already parsed."""
     cues = cue_grammar(entity_types)
     by_path = {str(page.rel_path): page for page in pages}
+
+    def complete(head: PageEvidence) -> PageEvidence:
+        # One unit per eligible page. The sweep holds only pages it already read, so a review pass may wait here.
+        foreground_priority.yield_in_bulk()
+        return page_evidence(by_path[head.path], cues=cues, keys=False)
+
     return collect_evidence(
         [page_head(page) for page in by_path.values()],
         vault_root=vault_root,
@@ -1625,7 +1643,7 @@ def collect_pages(
         indexable=indexable,
         make_resolver=make_resolver,
         # The connection check reaches few pages, so only those read their link keys.
-        complete=lambda head: page_evidence(by_path[head.path], cues=cues, keys=False),
+        complete=complete,
         attachment_probe=attachment_probe,
         registry=registry,
         connection=lambda evidence: connection_keys(by_path[evidence.path], evidence),

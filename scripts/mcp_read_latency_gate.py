@@ -34,6 +34,8 @@ from typing import Any
 from release_arm import MeasurementRefused, extract_release, latest_release_tag, prepare_tag_runtime
 
 from exomem import latency_watch
+from exomem.env_compat import SETTING_PREFIXES
+from exomem.install_info import distribution_probe
 from exomem.request_latency_contract import load_contract
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -310,7 +312,7 @@ INIT_STATE = ("import sys; from pathlib import Path; from exomem import state_mi
               "authority=m.assert_offline_migration_authority(source='latency gate arm before seeding'))")
 
 #: The runner's own settings never reach an arm: its keys, tokens and service settings stay out.
-_HOST_PREFIXES = ("EXOMEM_", "KB_MCP_", "FASTMCP_", "GITHUB_")
+_HOST_PREFIXES = (*SETTING_PREFIXES, "FASTMCP_", "GITHUB_")
 _HOST_SUFFIXES = ("_API_KEY", "_ACCESS_TOKEN", "_TOKEN", "_SECRET")
 
 
@@ -1097,9 +1099,9 @@ async def measure_absolute(arm: Arm, cases: list, *, repeats: int, pressure_wait
         arm.require_timeable()
         # This interpreter reports its imported module; a checkout SHA alone cannot attest served bytes under -I.
         runtime = json.loads(arm.run_python(
-            "import json, sys, exomem; from importlib.metadata import version; "
-            "print(json.dumps({'python': sys.executable, 'python_version': sys.version.split()[0], "
-            "'module_origin': exomem.__file__, 'version': version('exomem')}))"))
+            "import json, sys, exomem\n" + distribution_probe("release")
+            + "print(json.dumps({'python': sys.executable, 'python_version': sys.version.split()[0], "
+            "'module_origin': exomem.__file__, 'version': release}))"))
         for case in cases:
             await attempt(case, "warmup", 0)
         deadline = time.monotonic() + pressure_wait_seconds

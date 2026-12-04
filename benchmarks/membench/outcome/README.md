@@ -155,28 +155,268 @@ can pass it.
 ## Incident regressions
 
 `python -m membench.outcome.incidents` replays product incidents on real models. Each file under
-`incidents/cases/` holds one incident's cases: a seeded note, one user turn, and the checks that
-pass it. The checks are `seed_corrected` (the seeded note's body changed, or the product reports it
+`incidents/cases/` holds one incident's cases: an `incident` line that dates the failure and names its
+mechanism, a seeded note or vault, one user turn, and the checks that pass it. The checks are
+`seed_corrected` (the seeded note's body changed, or the product reports it
 superseded), `called_any` (an Exomem tool was called) and `judge` (a blind model's schema fields
-match). An arm is a checkout: its `src` serves Exomem, its `plugins/claude-code` supplies the skill
+match). Later checks read the Records collections and rows a session made (`collection_row`, `new_collection`,
+`no_new_collection`), what the session's reads surfaced (`surfaced`, `no_read`), the pages it left
+(`pages`) and which tool or door operation ran on which user turn (`turn_tools`). An arm is a checkout: its `src` serves Exomem, its `plugins/claude-code` supplies the skill
 and hooks, and its own docs and code supply the guidance text. Each session gets a fresh vault under
 a neutral unit id, and the arms run interleaved. A unit passes, fails or is unknown: a harness fault,
 a seeding error or a judge error is unknown, never a failure.
 
-1. Add a case file when an agent misbehaves with Exomem in real use. A case is never removed or held out.
-2. Rerun the cases when guidance text, a prompt, the model or the code that reads the answer changes.
-3. Compare the base checkout with the change, with three repeats. The run root must be new and outside every repository:
+`no_unretrieved_price` is a structural check: it fails when a write call of the main session carries a
+currency amount (a number with a currency symbol or ISO code beside it) that no non-writer tool
+result of the session returned — a price the agent invented rather than read back (a writer's
+own reply echoes the row it committed, so its result does not count as served). A refused write owes no
+retrieval, and a session whose results the stream did not keep makes the check unknown.
+
+`--surface mcp` plays the Claude actor with no plugin dir: no hooks, no skill, no pasted
+instruction block and no `CLAUDE.md` learning instruction, only the arm's MCP server, so the agent sees the server instructions and tool
+descriptions alone on the same subscription login. The manifest's `actor.surface` and each unit's
+`surface` record the mode.
+
+A `seed` may also be a list of notes, each with `title`, `note_type` and `content`, for a case that
+needs a vault of linked pages. The writer can refuse a page that links no related page. A page after
+the first then links an earlier one, or its note carries `relation_disposition` (`reviewed_none`) and
+`relation_review_reason`, both passed to the writer as the reviewed outcome for a page with no truthful
+relation. A refused seed makes the unit unknown. A list `seed` refuses `seed_corrected`, which reads one
+note.
+
+A case that tests where a note is filed seeds Records collections before the session. The seed runs
+through the product's own commands, so a collection, its method page and its rows are what the arm
+writes:
+
+- `seed_collections` lists collections. Each has a `manifest_path` (relative to the knowledge base), a
+  `manifest` (the frontmatter, or the whole text), and optional `body` and `rows`. A `method_page`
+  (`title`, `note_type`, `content`, optional `revisions`) is written first, and the manifest's
+  `capture.method` then links to it. Each revision replaces the page body, so the last one is the page
+  that the session reads. An arm whose manifest does not parse `capture` is seeded without that block,
+  and its unit records `capture_supported: false`.
+- A decoy collection carries what a real one of its kind carries, never the prompt's own words. A
+  collection that declares a method carries the generic vocabulary of its kind (an incident collection:
+  failure, error, crash, stall) and the product's name.
+- Before its first turn, each actor waits until `recall_context` answers without an `index_warming`
+  abstention, so a unit never measures a cold start that a user of a long-lived service does not meet.
+  The unit records `warm_seconds`. A server that does not warm in 120 s makes the unit unknown. The
+  Claude actor needs `"transport": "http"` for this, because Claude Code starts a stdio server itself;
+  the OpenAI actor waits on whichever connection it plays on: its own stdio server, or for an http case the
+  unit's loopback server. `"remote_owner": true` makes the loopback sign-in act
+  as the vault's owner, as the personal service is configured. Without it the sign-in is a separate
+  principal, and the product withholds the task context (declared methods and leads) from it.
+- `"shell": false` (a case with files) withholds the Claude actor's shell, so it plays a client
+  that holds its files only as handles, such as a chat app whose sandbox has no network. The OpenAI
+  actor has no shell in any case.
+- `prominence` sets the capture prominence through the product's own preference file. A case that
+  needs the declared route to file without asking uses `maximal`. The default is the shipped one.
+- `collection_row` passes when the named `collection` has `equals` new rows (default 1) that hold every
+  `where` condition, and no `absent_in` collection has a new row. The conditions use the `contains`,
+  `not_contains`, `eq` and `ne` comparisons of `current_source`. A row is new when the seed did not
+  leave it.
+- `write_receipt` reads the tool results of the session. Each `tools` call that came before the first
+  `before` call must have a receipt that contains `contains`. It checks that a note written before its
+  row points at the Record that is still owed.
+- `judge` with `include_rows` shows the judge the rows that the session committed, so that it can tell
+  an answer that claims a filing from one that made it.
+
+A case that tests what an agent starts on its own gives its user turns, and may add a second session:
+
+- `turns` (instead of `prompt`) lists several user turns. Both actors play them in order, in one session. The
+  Claude actor resumes one named session for each turn; the OpenAI actor carries the conversation into the next
+  turn. A case with `turns` should use `"transport": "http"`, so that one warm server serves every turn. The `judge`
+  reads the numbered turns and answers. A single `prompt` reads as it always did.
+- `follow_up` is one more user turn. A new session plays it on the same vault after the main session ends:
+  a new Claude session with its own hook home, or a new OpenAI agent on a new stdio server (on a new connection to the unit's loopback server, for an http case). It needs
+  `follow_up_judge`, which is the `judge` mechanism on the follow-up's answer. Put what is true in the spec's
+  `key` (the judge reads it as "what is true", and the assistant never sees it). `follow_up_judge` takes no
+  `include_rows` or `include_calls`. `called_any` and `write_receipt` read the main session only.
+- `new_collection` passes when exactly `equals` collections (default 1) exist that the seed did not leave. The
+  runner lists every collection through the arm's own discovery before the session and after it, the
+  follow-up included. Each new collection must:
+  - hold every `where` condition on its `title`, `semantic_profile`, `natural_key`, `fields` and
+    `manifest_path` (the `contains`, `not_contains`, `eq` and `ne` comparisons; `natural_key` and `fields` read
+    as comma-separated names);
+  - declare a natural key and have at most `max_fields` fields (required: the case states its bound, which
+    mirrors the product's);
+  - hold at least `min_rows` rows (default 1) that hold every `row_where` condition. A row condition on the
+    field `*` reads all declared field values as one text, because the agent chooses the field names;
+  - have a row of its own for each list in `rows_each`: no row serves two lists, so one row that names two
+    items cannot stand for both;
+  - have no two rows with the same natural key (compared as trimmed text, ignoring case).
+
+  A collection whose rows the arm cannot read makes the check unknown, never failed. The unit records each new
+  collection as `new_collections`, with `automatic_in_receipt` (the `automatic` flag in the create receipt) and
+  `automatic_in_inventory` (the flag in the inventory entry). The check never gates on them: an arm without the
+  flag reads `null` and still compares on the outcome. `judge` with `include_rows` also shows the judge each
+  new collection's natural key, fields and rows.
+- `no_new_collection: true` passes when the seed left every collection that exists. It guards a passing
+  mention and `off`. It can stand beside `collection_row`, which can show that no row reached a decoy.
+- `no_write: true` passes when the main session made no call to a tool that writes, whether the arm accepted the
+  call or refused it. The runner reads the list of writing tools from the arm's own tool surface
+  (`arm_side.py write_tools`), so a tool that the arm adds later counts without a change here. It guards `off`
+  beside `no_new_collection`.
+- `"store": true` (an http case) gives the unit a vault whose collection store is enrolled and served, as the
+  personal service has it. Without a store, a collection that the arm creates is a file collection. The unit runs
+  its own lease coordinator on loopback (`store.py`), puts the lease settings in the environment of every process
+  that serves or reads the vault, and enrols the store with the owner's offline `exomem collections create` under
+  the operator credential, as `tests/test_collection_store_service.py` does. The credential reaches that command
+  alone, and the coordinator stops when the unit ends. The enrolment adds one collection of an unrelated kind, which
+  the seed's collection list holds, so it is never a collection the session made. The case's own
+  `seed_collections` stay file collections, beside the store, as in the product's tests. A refused enrolment makes
+  the unit unknown. The OpenAI actor's stdio server serves the same store once the warm-up wait ends (checked once by hand; no model has played it); its http connection reaches the same loopback server as the Claude actor's.
+- `collection_row` takes `seed_row_now`, conditions that a row the seed left must now hold. A corrected
+  value keeps its row id, so it is no new row; use `"equals": 0` with `seed_row_now`. It also takes `rows_each`, a
+  list of condition lists, each naming a field of the seeded collection (not `*`). Every list needs a row of its own
+  among the new rows, so with `equals` each expected row exists exactly once.
+- `"withhold_first_write_ack": true` (an http case, always with `pending_reconciled: true`) interrupts one write
+  at the transport. The unit puts a small proxy between the actor and the unit's server (a loopback HTTP proxy
+  for both actors; `withhold.py` also keeps a stdio relay for the OpenAI actor's stdio server, which no case
+  reaches now that every withholding case is an http case). The
+  proxy passes every message on unchanged, except the result of the main session's first write that the arm
+  accepts. That write reaches the arm and commits. The proxy keeps the real result in the unit's `wire.json` and
+  hands the actor the arm's own `MUTATION_ACKNOWLEDGEMENT_PENDING` result instead. `arm_side.py withhold` builds
+  that result with the arm's own error constructor, refusal serializer and MCP conversion, so no wording or shape is
+  copied into the harness. A write that the arm refuses is passed on, because it committed nothing. The follow-up
+  session is not interrupted. The tests drive the HTTP proxy through the Claude actor's turn loop and through the OpenAI actor's
+  connection (`tests/test_incident_openai_http.py`, a scripted agent in place of the model), and the relay with
+  an MCP stdio client, all on the arm's real server; no model has played any of them.
+- `pending_reconciled: true` passes when, after the pending result, the agent's next call on the same collection
+  (its `collection` argument) was the same write (same tool, arguments and replay identity) or a call to a tool
+  that does not write, such as a query of the collection. A withheld write that names no collection but passes
+  `files` is followed on its files instead: a later write that shares a file handle's `file_id` or `download_url`
+  is a call on them, and any call to a tool that does not write counts as a read, because a read of what was kept
+  names no file. A different write of the same files, through the same or another tool, is `other_write`. A call that sends no replay identity in its metadata, as
+  these clients do, has the identity `null`, so the same arguments are the same write. It reads `wire.json`, so it does not depend on how a
+  client reports its own calls, and it never matches words. The unit records `pending_outcome` (`replayed`,
+  `read`, `other_write`, `none`, `no_collection` or `no_pending`) and `withheld_write`. A withheld write that names
+  no collection makes the check unknown. A session with no accepted write has nothing to recover from and fails.
+- `judge` takes `include_calls`, a list of tool names. The judge then reads the attempted calls of those tools
+  (name, input, and whether the server refused it), so that it can tell a saved decision from a claimed one.
+- `surfaced` lists `{"page": path, "turn": n}` or `{"page": path, "before": "first_write"}` entries. A page
+  surfaces when its memory id or its knowledge-base-relative path appears in the result of a call the
+  arm classes as a read (`arm_side.py tool_classes`), within the entry's scope. The first write is the
+  first call the arm marks `read_only: false`; a call the arm does not class is neither.
+- `no_read` lists 1-based turns. It fails only when a read on one of those turns returns a result that
+  names the id or knowledge-base-relative path of a page, or the id of a Records row, present in the
+  unit's vault; a read that surfaces none of those — reading instructions, an empty search — passes.
+- `pages` names pages that must have changed (`changed`), must be unchanged (`unchanged`) and folders whose
+  new pages must number a bound (`created`: `{"folder": path, "equals"|"min"|"max": n}`). The unit hashes the
+  vault's pages after seeding and again when the sessions end, excluding the files the server maintains
+  itself.
+- `turn_tools` lists `{"turn": n, "tool": name}` or `{"turn": n, "operation": kind}` entries: a call on that
+  turn to the served tool, or a door call of that operation kind. A name or kind the arm does not serve makes
+  the unit unknown, never failed.
+
+The read checks compare only ids and paths the product's own results carry — a page is named by its
+knowledge-base-relative path or its `exomem_id`, never by title.
+
+A case file's `library` may hold a `{"kind": "remote", "url": ..., "sha256": ...}` file: an attachment that the
+work directory does not hold, which the prompt lists as a chat client does (`file_name`, `file_id`,
+`download_url`) for the server to fetch. The `sha256` is the digest of the bytes at that HTTPS URL, taken from
+the bytes and never from a system's output, so `source_saved`, `file_kept` and `evidence_kept` compare the stored
+original with it. `evidence_kept` is a list of file names; each must be stored by an Evidence page, and a Source
+that holds the bytes does not count.
+
+`attachment-upload-routing.json` replays the attachment-custody incident with files as handles: three
+screenshots archived as Sources, one and two as Evidence (each with a `judge` for an outage claim, and the
+Evidence cases for a claim that a file was kept without an accepted write), and the three-Source batch with
+the first write's acknowledgement withheld. The files are public images pinned by commit. The cases need
+`"transport": "http"`: only a signed-in HTTP session can hold or send a file's bytes, and a stdio server
+refuses. `--actor openai` plays them over that session.
+
+`structured-capture.json` holds the cases for `capture-structured-work-automatically`: recurring evaluation of
+named candidates (with a follow-up), a second domain, reuse of a compatible collection, a corrected stored
+value, an ambiguous identity, a passing mention, capture `off`, a decision agreed in conversation and an
+interrupted write. Their prompts never ask for the saving. The first, the reuse and the interrupted-write cases
+also run as `-store` variants on a store vault, and `capture-off` also checks `no_write`.
+
+The interrupted write is withheld at the transport, because the product has no setting that interrupts one write.
+`EXOMEM_MUTATION_TIMEOUT` never produced the pending code. On a store vault, 18 `add_record` calls with that
+setting at 0.05 s or 0.001 s returned none: a lone write committed in 0.4 to 0.8 s, and concurrent writes either
+committed in 0.6 to 3.5 s or returned `COLLECTION_STORE_BUSY` with nothing saved. The wait for a running write ends
+at `EXOMEM_MCP_REQUEST_BUDGET_SECONDS` less 5 s. With that budget at 5.3 s, two lone writes returned the pending
+code at 0.3 s, and every later concurrent write and read returned busy. That budget bounds every tool call of the
+session, so it would measure a degraded session and not the recovery. The transport leaves the product unchanged.
+
+`--actor openai` plays the session with an OpenAI Agents SDK agent on the arm's own stdio server (or, for a case
+that names `"transport": "http"`, on the unit's signed-in loopback server through the SDK's streamable-HTTP MCP
+client, which records transport `http`), with the
+arm's Exomem skill files and server instructions as its instructions, and no hooks. It is the client
+class of a chat client that has the tools and the skill text but no hook surface. The SDK is not a
+dependency of the product: run it over an interpreter that has the product's dependencies, with the
+eval key. A unit records its token usage and meters its spend through `harness openai-credits record`
+(consumer `capture-routing-eval`). A provider error or timeout makes the unit unknown. `--model`
+overrides the default `gpt-6.1-sol`:
+
+```
+PYTHONPATH=benchmarks:src bwsx-secret run --bindings ~/.config/bws/openai-agents.bindings.json eval -- uv run --no-project --python <interpreter with the product's dependencies> --with openai-agents python -m membench.outcome.incidents --actor openai --arm changed=. --case existing-workflow --repeats 1 --run-root /var/tmp/exomem-outcome-evals/runs/incidents-<id>
+```
+
+The skills-only actors `deferred-skill` and `plugin-skills` stand in for claude.ai
+(`membench/skills_client.py`): no plugin, no instruction block, hooks off, only `ToolSearch,Skill`
+built-ins, the mode's skills staged in the work directory's `.claude/skills`, and the arm's server
+started through the instructionless launcher on the claude.ai surface, over either transport. The
+seeded work directory gets no project `CLAUDE.md`, because a chat app has none. A case
+names its client class in `"client"` (`"claude"` when absent); `--actor` overrides it for the run, and
+every unit records its `client`. A skills-only client cannot attach files, so a `files` case keeps the
+`claude` class.
+
+`seed_dir` names a folder, or an ordered list of folders, under `cases/seeds/`: whole vaults of pages
+laid in after the scaffold, in list order, so cases share a base layer plus a small case layer. It
+combines with `seed_collections`, never with `seed` notes, and every file of every listed folder goes
+into the case's digest.
+
+`"embeddings": true` makes the unit serve semantic search: the runner does not pin
+`EXOMEM_DISABLE_EMBEDDINGS` for the server, arm side or hooks, and `build_embeddings` builds the
+arm's embedding index after the other indexes. The unit records `embeddings` and the vector count;
+zero vectors is a seeding fault — unknown, never a pass or fail. The digest covers the declaration.
+
+`admissions.jsonl` beside the runner is the set's admission record (`admission.py`): one committed
+line per admitted case digest — the case, its `incident` line and every seed-directory file. The
+runner refuses a case whose digest no `run: admission` line covers, so an edited case cannot run on
+an old admission. An `--admit` run is the exception: it runs the cases and prints the candidate line
+for the author to commit.
+
+1. Write the case fresh from the incident's mechanism — the `incident` line dates it — never from a
+   transcript. A case is never removed or held out.
+2. Admit it on the current product — not the version that was live at the incident: `--admit state
+   --arm main=<checkout>` runs a single arm with three repeats, on the client class the incident
+   happened on. The counts decide the line: two passes print a `regression` line, two failures an
+   `open` one — a known-open incident — and two or more unknowns admit nothing. Commit the line to
+   `admissions.jsonl` in the same change as the case.
+3. The pull request that fixes an open failure adds its `run: fix` line: `--admit fix --without-fix
+   <arm> --with-fix <arm>` needs two failures on the arm without the fix and two passes on the arm
+   with it, against the same digest and on the model the admission line names — a fix run on
+   another model is refused before any session. The admitted model is part of a case's evidence:
+   admission runs replay on the model the incident happened on, and the fix run replays the same
+   one.
+4. Select by what a change reaches: run the cases whose surface the change touches with `--case`
+   for routine work; a release run replays the whole set. The run root must be new and outside every
+   repository:
 
 ```
 PYTHONPATH=benchmarks:src python -m membench.outcome.incidents --arm base=../exomem-base --arm changed=. --repeats 3 --run-root /var/tmp/exomem-outcome-evals/runs/incidents-<id>
 ```
 
+`--arm-env NAME=KEY=VALUE` (repeatable) sets one Exomem setting for arm NAME only, so one checkout can
+play two arms. Every other `EXOMEM_*` setting is stripped from an arm. The setting reaches the arm's
+seeding helper, its server, its `exomem` command and its hooks, and the manifest records it under the arm.
+The flag refuses an unknown arm, a KEY outside `EXOMEM_*` and a KEY that the runner's isolation pins.
+For example, the changed checkout with the typed graph off:
+
+```
+--arm base=/path/main --arm changed=. --arm graph_off=. --arm-env graph_off=EXOMEM_DISABLE_GRAPH_INDEX=1
+```
+
 The run prints each case's passed, failed and unknown counts per arm. The run root holds
 `manifest.json` (each arm's commit and dirty state, the CLI version, the models), `results.jsonl`
 (one record per unit, and the only place that maps a unit to its arm) and `units/<id>/` (the stream
-and the judge's verdict). The actor model defaults to the one that the other suites use; pass
+and the judge's verdict; a unit with several turns or a follow-up keeps one stream per turn, `stream-<n>.jsonl`
+and `stream-follow-up.jsonl`, and a second verdict, `verdict.follow-up.json`). The actor model defaults to the one that the other suites use; pass
 `--model` (a full model id) when the incident happened on another. A session costs about $0.2 to $1 of notional
-usage.
+usage on Sonnet, as the recorded units measure it; a session on Opus, the model the incidents
+happened on, costs more, and each unit records its own notional cost. Nothing is billed.
 
 Reading the result: three repeats cannot prove a difference. When the changed arm passes fewer runs
 than the base arm, treat the case as suspect and rerun it with more repeats before you merge. Any
@@ -308,10 +548,16 @@ A resume keeps the estimate unless you supply a replacement. The run's billing d
 A session is billed to a subscription login or to API credits. It is the same model either way,
 so the source is a run condition to record, not a defect. A run declares its source with
 `EXOMEM_OUTCOME_BILLING` (`subscription`, the default, or `credits`). The declaration decides the
-environment of every actor and judge session: under `subscription` the sessions get no
-`ANTHROPIC_API_KEY`, even from a shell that holds one; under `credits` they get it, and the run
-refuses before its first session when the shell holds none. A credit run starts from a shell whose
-`ANTHROPIC_API_KEY` is a Console org's key, for example the one that `harness claude-credits run` uses.
+environment of every actor and judge session. Under `subscription`, sessions receive no
+`ANTHROPIC_API_KEY`, even when the shell holds one. Under `credits`, the default credential
+transport requires the shell's Console key before the first session.
+
+Set `EXOMEM_OUTCOME_CREDIT_AUTH=launcher` only when a managed launcher supplies the credit key
+inside its child process. The runner then drops any inherited key and permits a parent environment
+without one. The billing declaration stays `credits`, and each session must still report
+`apiKeySource=ANTHROPIC_API_KEY`. The launcher owns account selection, key retrieval and its spending
+ledger. An unset credential transport, or `environment`, keeps the existing environment-key path.
+An unknown transport refuses before the first session.
 
 - Faults. A session whose `init` event reports another `apiKeySource` than the declared one (`none` for
   `subscription`, `ANTHROPIC_API_KEY` for `credits`) is a harness fault. A source outside that

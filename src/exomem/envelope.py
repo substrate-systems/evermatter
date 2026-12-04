@@ -1,8 +1,8 @@
 """The delegation envelope — per-action-class authority under hard ceilings.
 
-Where `prominence` answers "how much should Exomem participate in a
+Where `prominence` answers "how much should Evermatter participate in a
 conversation?", the envelope answers the question underneath it: **"what is
-Exomem allowed to do on its own, for this KIND of action?"**
+Evermatter allowed to do on its own, for this KIND of action?"**
 
 Three things are deliberately separate, and keeping them separate is the whole
 design:
@@ -42,7 +42,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from . import mode
+from . import context_refs, mode
 
 log = logging.getLogger(__name__)
 
@@ -115,11 +115,10 @@ CONFIRM_SHORTCUT: str = (
 #: current ceiling; it does not exist in v1, and only a deliberate founder
 #: ratification may ever create one. Pinned as its own refusal so it cannot be
 #: shadowed by the generic range refusal, and so the capability cannot drift in
-#: as a convenience.
-FOUNDER_GATE: str = (
-    "standing restructure delegation is absent in v1; founder ratification is required. "
-    "Automatic collections stay refused"
-)
+#: as a convenience. The ratified exceptions are not delegations: creating a
+#: minimal Records collection, and adding fields to a Records collection, inside the bounds of
+#: `automatic_collection` are `proactive_capture`, and the server enforces those bounds on every such write.
+FOUNDER_GATE: str = "standing restructure delegation is absent in v1; founder ratification is required"
 
 # The six actions are closed product operations, not vault vocabulary (O2/R3).
 # Registry saves here mean additive entries; edits to existing meanings stay restructure.
@@ -148,11 +147,11 @@ def _owner_actions(action_class: str) -> str:
 
 # Generate promotion clauses from the map so served prose cannot classify them differently.
 CONFIRM_REQUIRED: str = (
-    "confirm-required: restructure application, collection creation, supersession, entity merge, deletion, "
-    f"{_owner_actions('restructure_execution')}. Deletion has a server confirm parameter; "
+    "confirm-required: restructure application, out-of-bounds or Planning collection creation, supersession, "
+    f"entity merge, deletion, {_owner_actions('restructure_execution')}. Deletion has a server confirm parameter; "
     "adoption apply is preview-first; supersession has no server-side gate yet: future work. Additive owner "
-    f"promotions on v1: {_owner_actions('proactive_capture')} follow proactive_capture. "
-    "Meaning, alias, deprecation and deletion edits stay restructure."
+    f"promotions on v1: {_owner_actions('proactive_capture')}, bounded collection creation and added fields follow "
+    "proactive_capture. Meaning, alias, deprecation and deletion edits stay restructure."
 )
 
 #: The protocol the agent contract teaches for actions covered by the envelope.
@@ -172,7 +171,8 @@ DECIDER_PROTOCOL: tuple[str, ...] = (
 )
 
 _CONFIG_KEY = "envelope"
-ENVELOPE_PREFIX = "exomem://envelope/"
+ENVELOPE_NAMESPACE = "envelope/"
+ENVELOPE_PREFIX = f"{context_refs.SCHEME}://{ENVELOPE_NAMESPACE}"
 
 
 def _normalize_class(value: str | None) -> str:
@@ -189,15 +189,15 @@ def envelope_ref(action_class: str) -> str:
 
 
 def is_envelope_ref(value: str) -> bool:
-    return str(value or "").strip().lower().startswith(ENVELOPE_PREFIX)
+    return context_refs.parse_ref(str(value or "").strip(), ENVELOPE_NAMESPACE) is not None
 
 
 def parse_envelope_ref(value: str) -> str:
     """Return the addressed class; setters retain the canonical refusals."""
-    raw = str(value or "").strip()
-    if not raw.lower().startswith(ENVELOPE_PREFIX):
+    rest = context_refs.parse_ref(str(value or "").strip(), ENVELOPE_NAMESPACE)
+    if rest is None:
         raise ValueError(f"INVALID_ENVELOPE_REFERENCE: expected {ENVELOPE_PREFIX}<action-class>")
-    return _normalize_class(raw[len(ENVELOPE_PREFIX) :])
+    return _normalize_class(rest)
 
 
 def derive_envelope(

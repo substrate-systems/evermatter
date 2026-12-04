@@ -357,7 +357,7 @@ def _guest_over_mcp(vault: Path, monkeypatch: pytest.MonkeyPatch, turn: str) -> 
     """One external caller's `activate_context` through the built MCP server,
     its terminal egress pass included, without the field that differs between
     any two calls (the token's random thread)."""
-    from exomem import server as server_module
+    from exomem import recall_summary, server as server_module
 
     _refresh(vault)
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
@@ -370,7 +370,10 @@ def _guest_over_mcp(vault: Path, monkeypatch: pytest.MonkeyPatch, turn: str) -> 
     mcp = server_module.build_server(require_auth=False)
     with request_scope(_external()):
         result = asyncio.run(
-            mcp.call_tool("activate_context", {"turn": turn}, run_middleware=False)
+            mcp.call_tool(
+                "activate_context", {"turn": turn, "response_detail": "full"},
+                run_middleware=False,
+            )
         )
     payload = result.structured_content
     if isinstance(payload, dict):
@@ -378,6 +381,7 @@ def _guest_over_mcp(vault: Path, monkeypatch: pytest.MonkeyPatch, turn: str) -> 
     else:
         packet = json.loads(result.content[0].text)
     packet = json.loads(json.dumps(packet, default=str))
+    packet = recall_summary.expand(packet)
     packet.pop("continuity", None)
     return packet
 

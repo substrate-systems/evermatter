@@ -31,12 +31,15 @@ from test_vault_store_migration import (  # noqa: F401
     vault,
 )
 from test_vault_store_read_write import stored, writer  # noqa: F401
+from test_vault_store_write_path import commits_since
 
-from exomem import note_types, writer_lease
-from exomem.collection_store import connection, preview, runtime
+from exomem import commands, epistemic_graph, lexstore, note_types, semantic_index, writer_lease
+from exomem import find as find_module
+from exomem.cli_ops import OpError
+from exomem.collection_store import connection, preview, runtime, schema
 from exomem.collection_store.writer import CollectionWriter
 from exomem.governance import connector_boundary
-from exomem.vault_store import derive, mode, projection, rederive, verify, write
+from exomem.vault_store import derive, migrate, mode, projection, read, rederive, verify, write
 from exomem.vocabulary import instances
 
 POLICY = "Knowledge Base/_access.yaml"
@@ -60,6 +63,87 @@ def tier(root, rel):
 
 def revision(root):
     return rows(root, "SELECT revision FROM store_mode")[0][0]
+
+
+def test_unit_links_report_lag_until_the_older_store_finishes_backfill(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "relationship evidence", puts=(
+            write.PagePut(ALPHA, b"# Alpha\n\nRefer to [[Beta#^signal]].\n"),
+            write.PagePut(BETA, b"# Beta\n\n- [rule] A signal. ^signal\n"),
+        ),
+    ))
+    graph = epistemic_graph.EpistemicGraphIndex(stored)
+    assert graph.unit_links(ALPHA).total == 1
+
+    with writer.handle.transaction() as tx:
+        tx.execute("UPDATE store_meta SET value = '5' WHERE key = ?", (rederive.OWNER_SCHEMA,))
+        tx.execute("DROP TABLE graph_unit_links")
+    monkeypatch.setattr(rederive, "BATCH_PAGES", 1)
+    assert graph.unit_links(ALPHA).state == "lag"
+    assert rederive.settle(stored, writer) == rederive.ADVANCED
+    assert graph.unit_links(ALPHA).total is None
+    settle_to_the_end(stored, writer)
+    assert graph.unit_links(ALPHA).total == 1
+
+    # An older writer advances the ordinary graph generation without proving the new projection.
+    with writer.handle.transaction() as tx:
+        tx.execute("UPDATE graph_meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'generation'")
+    assert graph.unit_links(ALPHA).state == "lag"
+    assert mode.status(stored)["registry"] == mode.UNKNOWN
+    settle_to_the_end(stored, writer)
+    assert graph.unit_links(ALPHA).total == 1
+    assert mode.status(stored)["registry"] == rederive.CURRENT
+
+
+def test_the_owner_pass_creates_anchor_requests_aliases_and_names_on_a_stage_2_store(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    from exomem import audit
+
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "Import the page and its existing block names.", puts=(
+            write.PagePut(ALPHA, b"# Alpha\n\n[[Beta#^lamp]]\n"),
+            write.PagePut(BETA, b"# Beta\n\n- [rule] Light the lamp. ^lamp\n\n"
+                          b"## Claim\n- id: carriage\n- category: rule\n\nClose the carriage. ^lamp\n"),
+        ),
+    ))
+    anchor_objects = {
+        "store_unit_anchor_requests": "table",
+        "store_unit_anchor_requests_due": "index",
+        "store_unit_aliases": "table",
+        "store_unit_aliases_by_unit": "index",
+        "store_unit_block_names": "table",
+        "store_unit_referrer_reviews": "table",
+        "store_unit_referrer_reviews_subject": "index",
+    }
+    collection_objects = (
+        "SELECT name, type, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' "
+        "AND name NOT IN (SELECT name FROM store_mode_objects) ORDER BY name"
+    )
+    with writer.handle.transaction() as tx:
+        tx.execute("DROP TABLE store_unit_anchor_requests")
+        tx.execute("DROP TABLE store_unit_aliases")
+        tx.execute("DROP TABLE store_unit_block_names")
+        tx.execute("DROP TABLE store_unit_referrer_reviews")
+        tx.executemany("DELETE FROM store_mode_objects WHERE name = ?", [(name,) for name in anchor_objects])
+        tx.execute("UPDATE store_meta SET value = ? WHERE key = ?",
+                   (str(rederive.UNIT_LINKS_OWNER_VERSION), rederive.OWNER_SCHEMA))
+    before = rows(stored, collection_objects)
+    collection_version = schema.schema_version(writer.connection)
+
+    monkeypatch.setattr(rederive, "BATCH_PAGES", 1)
+    assert rederive.settle(stored, writer) == rederive.ADVANCED
+    registered = dict(rows(stored, "SELECT name, type FROM store_mode_objects"))
+    assert {name: registered.get(name) for name in anchor_objects} == anchor_objects
+
+    settle_to_the_end(stored, writer)
+    assert mode.status(stored)["owner_schema"] == "current"
+    assert schema.schema_version(writer.connection) == collection_version
+    assert rows(stored, collection_objects) == before
+    [conflict] = [finding for finding in audit._check_relationship_orphans(stored) if finding.path == BETA]
+    assert conflict.meta["block_name"] == "lamp" and conflict.meta["referring_links"]["total"] == 1
 
 
 @contextmanager
@@ -99,6 +183,8 @@ def project(bound, root):
             # The file carries the page's own mtime, so a cold derivation of the files can equal
             # the stored rows.
             os.utime(target, ns=(mtime_ns, mtime_ns))
+        elif operation == "delete":
+            (root / rel).unlink(missing_ok=True)
         else:
             raise AssertionError(f"this suite projects writes only, not {operation}")
     with bound.handle.transaction() as tx:
@@ -121,7 +207,8 @@ def assert_cold_derivation(root, tmp_path):
     agree."""
     expected = tmp_path / "expected.sqlite"
     verify.derive_expected(root, expected)
-    with closing(connection.open_reader(connection.store_path(root))) as reader:
+    # A whole-table comparison attaches the derivation, which the store guard refuses on a governed reader.
+    with closing(connection.open_reader(connection.store_path(root), governed=False)) as reader:
         comparison = verify.compare_tables(reader, expected)
         assert [difference.describe() for difference in comparison.differences] == []
         live = dict(reader.execute("SELECT key, value FROM graph_meta"))
@@ -196,6 +283,77 @@ def test_a_store_migrated_under_an_older_lexical_schema_answers_the_duplicate_in
         lexstore.clear_stores()
         build_indexes(vault)
         assert migrate_apply(vault) == 0
+    lexstore.clear_stores()
+
+    assert mode.status(vault)["owner_schema"] == "behind"
+    assert lexstore.payload_candidates(vault, digest) is None
+    monkeypatch.setattr(rederive, "BATCH_PAGES", 1)
+    with store_writer(vault) as bound:
+        assert rederive.settle(vault, bound) == rederive.ADVANCED
+        with monkeypatch.context() as rollback:
+            rollback.setattr(lexstore, "SCHEMA_VERSION", lexstore.SCHEMA_VERSION - 1)
+            rollback.setattr(rederive, "OWNER_SCHEMA_VERSION", rederive.OWNER_SCHEMA_VERSION - 1)
+            assert mode.status(vault)["owner_schema"] == "behind"
+        settle_to_the_end(vault, bound)
+
+    assert mode.status(vault)["owner_schema"] == "current"
+    assert lexstore.payload_candidates(vault, digest) == (rel,)
+    lookup = duplicates.find_duplicate(vault, sha256=digest, lane=duplicates.EVIDENCE, protected=False)
+    assert lookup.available and lookup.hit is not None and lookup.hit.path == rel
+
+
+def test_rollback_after_foreground_derivation_rebuilds_an_older_catalogue(stored, writer, monkeypatch):  # noqa: F811
+    assert mode.status(stored)["owner_schema"] == "current"
+    with monkeypatch.context() as upgrade:
+        upgrade.setattr(lexstore, "SCHEMA_VERSION", lexstore.SCHEMA_VERSION + 1)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Create a note before the upgrade pass.",
+            puts=(write.PagePut(GAMMA, GAMMA_TEXT),),
+        ))
+        assert rows(stored, "SELECT title FROM pages WHERE path = ?", GAMMA) == [("Gamma",)]
+
+    assert mode.status(stored)["owner_schema"] == "behind"
+    result = commands.op_find(
+        stored, mode="keyword", graph=False, filters={"page.capture_date": {"$eq": "2020-03-14"}},
+    )
+    assert result["notice"] and result["lag"]["registry"] == mode.UNKNOWN
+    settle_to_the_end(stored, writer)
+    assert mode.status(stored)["owner_schema"] == "current"
+
+
+@pytest.mark.parametrize(
+    ("old_stamp", "schema_16_shape"),
+    [(True, False), (True, True), (False, True)],
+    ids=["stamp-only", "without-schema-17-columns", "current-stamp-over-schema-16-shape"],
+)
+def test_a_store_with_a_current_owner_version_and_an_old_lexical_catalogue_answers_once_the_pass_settles(
+    vault, old_stamp, schema_16_shape  # noqa: F811
+):
+    """A store that a lexical-16 build migrated and a later build only settled keeps its stamp or its page
+    shape, so its lexical readers answer None for good unless either one makes the owner state behind."""
+    from duplicate_fixtures import legacy_evidence_filing
+    from test_vault_store_migration import build_indexes
+
+    from exomem import duplicates, freshness, lexstore
+
+    original = b"original kept by a store that a lexical-16 build migrated"
+    rel = legacy_evidence_filing(vault, original)
+    digest = hashlib.sha256(original).hexdigest()
+    freshness.clear()
+    lexstore.clear_stores()
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    with store_writer(vault) as bound, bound.handle.transaction() as tx:
+        if old_stamp:
+            tx.execute(
+                "UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(lexstore.SCHEMA_VERSION - 1),)
+            )
+        if schema_16_shape:
+            # Schema 17 added these two columns; their indexes go first, as SQLite refuses to drop an indexed column.
+            for index in ("pages_payload_hash", "pages_source_url"):
+                tx.execute(f"DROP INDEX {index}")
+            for column in ("payload_hash", "source_url"):
+                tx.execute(f"ALTER TABLE pages DROP COLUMN {column}")
     lexstore.clear_stores()
 
     assert mode.status(vault)["owner_schema"] == "behind"
@@ -280,6 +438,56 @@ def test_a_kept_registry_version_is_no_overlay_change(stored, writer):  # noqa: 
     )
     assert mode.status(stored)["registry"] == rederive.CURRENT
     assert rederive.settle(stored, writer) == rederive.IDLE
+
+
+LANGUAGE = "Knowledge Base/_Schema/semantic-language-registry.yaml"
+SIGHTING = {"lantern_sighting": {"description": "A lantern seen from the pier"}}
+PROTOCOL_PAGE = "Knowledge Base/Notes/Drill.md"
+PROTOCOL_TEXT = b"---\ntitle: Drill\ntype: note\n---\n# Drill\n\n## Protocol\n\nRing the bell twice.\n"
+
+
+def commit_language(bound, categories, kinds):
+    """A save of the semantic-language overlay (JSON is YAML, so the loader reads it as written)."""
+    body = json.dumps({"schema_version": 1, "categories": categories, "kinds": kinds}).encode()
+    write.commit(
+        bound,
+        write.StoreChange(write.Origin.GOVERNED, "language", puts=(write.PagePut(LANGUAGE, body),)),
+    )
+
+
+def test_a_semantic_language_category_save_runs_the_pass(stored, writer, tmp_path):  # noqa: F811
+    """A store that treats every semantic-language save as heading data and skips the pass that a
+    category change needs."""
+    commit_language(writer, SIGHTING, {})
+    project(writer, stored)
+
+    assert mode.status(stored)["registry"] == rederive.REBUILDING
+    settle_to_the_end(stored, writer)
+    assert mode.status(stored)["registry"] == rederive.CURRENT
+    assert_cold_derivation(stored, tmp_path)
+
+
+def test_a_kind_save_starts_no_pass_and_keeps_the_rows_a_cold_derivation_gives(
+    stored, writer, tmp_path  # noqa: F811
+):
+    """A whole-vault pass for a save that changes no stored row, or rows that come to depend on
+    the vault's kinds while the save that changes them skips the pass."""
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.GOVERNED, "note", puts=(write.PagePut(PROTOCOL_PAGE, PROTOCOL_TEXT),)
+        ),
+    )
+    commit_language(writer, SIGHTING, {})
+    project(writer, stored)
+    settle_to_the_end(stored, writer)
+
+    commit_language(writer, SIGHTING, {"protocol": {"description": "A fixed procedure"}})
+    project(writer, stored)
+
+    assert mode.status(stored)["registry"] == rederive.CURRENT
+    assert rederive.settle(stored, writer) == rederive.IDLE
+    assert_cold_derivation(stored, tmp_path)
 
 
 def test_a_registry_overlay_that_a_binding_puts_in_the_review_folder_is_an_overlay_change(
@@ -399,7 +607,7 @@ def test_a_commit_between_two_batches_is_not_blocked_and_its_page_is_derived_by_
         write.StoreChange(write.Origin.GOVERNED, "note", puts=(write.PagePut(GAMMA, GAMMA_TEXT),)),
     )
     project(writer, stored)
-    assert revision(stored) == during + 1, "the write committed while the pass was part way"
+    assert commits_since(stored, during) == 1, "the write committed while the pass was part way"
     assert mode.status(stored)["registry"] == rederive.REBUILDING
 
     settle_to_the_end(stored, writer, limit=200)
@@ -585,6 +793,117 @@ def test_a_pass_over_an_unknown_state_keeps_its_target_when_a_commit_lands(
     )
 
 
+@pytest.mark.parametrize("legacy_cursor", [False, True], ids=["older-generation", "legacy-cursor"])
+def test_an_owner_upgrade_restarts_an_older_pass_and_resumes_its_own_generation(
+    stored, tmp_path, monkeypatch, legacy_cursor,  # noqa: F811
+):
+    """An old cursor must not skip pre-cursor pages in a newly empty projection or expose partial exclusions."""
+    target_generation = rederive.OWNER_SCHEMA_VERSION
+    # Version 2 shipped page admission without unit/title projections; deriving this from the target hid that collision.
+    old_generation = 2
+    assert target_generation > old_generation
+    positive = {"unit.dimension": {"$eq": "attribution"}}
+    dependent = [
+        positive,
+        {"$not": positive},
+        {"unit.dimension": {"$ne": "attribution"}},
+        {"$or": [positive, {"unit.kind": {"$eq": "decision"}}]},
+    ]
+
+    def search(filters, *, query="", result_level="unit", limit=100):
+        return commands.op_ask_memory(
+            stored, query=query, mode="keyword", scope="kb-only", result_level=result_level,
+            filters=filters, graph=False, limit=limit, detail="full",
+        )["hits"]
+
+    with store_writer(stored) as upgrading:
+        write.commit(upgrading, write.StoreChange(
+            write.Origin.GOVERNED, "notes", puts=(
+                write.PagePut(ALPHA, b"# Alpha\n\n## Claim\n- asserted_by: Survey team\n\nThe beacon is lit.\n"),
+                write.PagePut(BETA, b"# Beta\n\n## Claim\n- asserted_by: Survey team\n\nThe tide is rising.\n"),
+                write.PagePut(GAMMA, ("# Gamma\n\n" + "\n".join(
+                    f"## Claim\n- id: noise-{n}\n\nThe signal is steady {n}. See [[Alpha]].\n" for n in range(24)
+                )).encode()),
+            ),
+        ))
+        project(upgrading, stored)
+        expected = [{hit["unit_ref"] for hit in search(expression)} for expression in dependent]
+        assert len(expected[0]) == 2
+        inbound_before = commands.op_list_inbound_links(stored, target=ALPHA)["count"]
+        assert inbound_before > 0
+        with upgrading.handle.transaction() as tx:
+            tx.execute("UPDATE store_meta SET value = ? WHERE key = ?",
+                       (str(old_generation), rederive.OWNER_SCHEMA))
+            tx.execute("DELETE FROM store_meta WHERE key = ?", (rederive.REGISTRY_REVISION,))
+            prefix = tx.execute("SELECT COUNT(*) FROM store_pages WHERE path <= ?", (ALPHA,)).fetchone()[0]
+        monkeypatch.setattr(rederive, "BATCH_PAGES", prefix)
+        with monkeypatch.context() as older:
+            older.setattr(rederive, "OWNER_SCHEMA_VERSION", old_generation)
+            assert rederive.settle(stored, upgrading) == rederive.ADVANCED
+        with upgrading.handle.transaction() as tx:
+            cursor = json.loads(tx.execute("SELECT value FROM store_meta WHERE key = ?", (rederive.PASS,)).fetchone()[0])
+            assert cursor["after"] == ALPHA
+            if legacy_cursor:
+                cursor.pop("owner_schema", None)
+            else:
+                cursor["owner_schema"] = old_generation
+            tx.execute("UPDATE store_meta SET value = ? WHERE key = ?", (json.dumps(cursor), rederive.PASS))
+            tx.execute("DROP TABLE unit_row_keys")
+            tx.execute("DROP TABLE title_fts")
+            tx.execute("DROP TABLE wikilink_keys")
+            tx.execute("ALTER TABLE graph_dependencies DROP COLUMN body_link")
+            tx.execute("DROP INDEX idx_graph_edges_raw_target")
+            tx.execute("ALTER TABLE graph_edges DROP COLUMN raw_target")
+        legacy_write = "Knowledge Base/Notes/Upgrade write.md"
+        write.commit(upgrading, write.StoreChange(
+            write.Origin.GOVERNED, "note", puts=(write.PagePut(
+                legacy_write, b"# Upgrade write\n\n## Claim\n\nA write during background upgrade. See [[Alpha]].\n",
+            ),),
+        ))
+        # The store lacks the pass's graph columns, yet the write derives its edges at once.
+        assert rows(stored, "SELECT COUNT(*) FROM graph_edges WHERE source_path = ?", legacy_write)[0][0] > 0
+        write.commit(upgrading, write.StoreChange(
+            write.Origin.GOVERNED, "note", deletes=(write.PageDelete(legacy_write),),
+        ))
+        project(upgrading, stored)
+        find_module.clear_cache()  # The new build has no hot results from the old process.
+
+        assert rederive.settle(stored, upgrading) == rederive.ADVANCED
+        assert rows(stored, "SELECT DISTINCT parent_path FROM unit_row_keys") == [(ALPHA,)]
+        assert rederive.owner_schema_behind(upgrading.connection)
+        assert commands.op_list_inbound_links(stored, target=ALPHA)["count"] == inbound_before
+        for expression in dependent:
+            with pytest.raises(find_module.RetrievalIndexWarming):
+                search(expression)
+        for query in ("", "beacon"):
+            with pytest.raises(find_module.RetrievalIndexWarming):
+                search(positive, query=query, result_level="page")
+        assert search(None)
+        assert search({"unit.dimension": {"$eq": "kind"}})
+        with pytest.raises(find_module.RetrievalIndexWarming):
+            search({"$or": [
+                {"unit.dimension": {"$eq": "currency"}}, {"unit.kind": {"$eq": "claim"}},
+            ]})
+        resumed_from = rows(stored, "SELECT value FROM store_meta WHERE key = ?", rederive.PASS)
+        first_revision = rows(stored, "SELECT revision FROM unit_revisions WHERE parent_path = ?", ALPHA)
+        original_collection_schema = schema.schema_version(upgrading.connection)
+
+    # Reopening the writer represents an interruption after the batch and its cursor committed.
+    with store_writer(stored) as restarted:
+        assert rederive.settle(stored, restarted) == rederive.ADVANCED
+        resumed = rows(stored, "SELECT value FROM store_meta WHERE key = ?", rederive.PASS)
+        assert json.loads(resumed[0][0])["after"] > json.loads(resumed_from[0][0])["after"]
+        assert rows(stored, "SELECT revision FROM unit_revisions WHERE parent_path = ?", ALPHA) == first_revision
+        monkeypatch.setattr(rederive, "BATCH_PAGES", 32)
+        settle_to_the_end(stored, restarted, limit=200)
+        assert not rederive.owner_schema_behind(restarted.connection)
+        assert schema.schema_version(restarted.connection, ceiling=original_collection_schema) == original_collection_schema
+        for expression, wanted in zip(dependent, expected, strict=True):
+            assert {hit["unit_ref"] for hit in search(expression)} == wanted
+        assert len(search(positive, limit=2)) == len(search({"$not": positive}, limit=2)) == 2
+    assert_cold_derivation(stored, tmp_path)
+
+
 def test_an_overlay_revision_that_is_not_a_number_reads_unknown_until_a_pass_settles_it(
     stored, writer  # noqa: F811
 ):
@@ -599,6 +918,102 @@ def test_an_overlay_revision_that_is_not_a_number_reads_unknown_until_a_pass_set
 
     assert mode.status(stored)["registry"] == rederive.CURRENT
     assert rederive.settle(stored, writer) == rederive.IDLE
+
+
+@pytest.mark.parametrize("legacy_cursor", [False, True], ids=["older-parser", "legacy-cursor"])
+def test_parser_upgrade_rederives_stored_units_before_reporting_current(
+    stored, tmp_path, monkeypatch, legacy_cursor,  # noqa: F811
+):
+    """A future parser upgrade must not turn valid stored units or a cached miss into an exact empty answer."""
+    previous = semantic_index.PARSER_VERSION
+    future = previous + 1
+    before_cursor = "Knowledge Base/Notes/Aardvark.md"
+    after_cursor = "Knowledge Base/Notes/Zulu.md"
+    text = b"# Alpha\n\n## Claim\n- id: first\n\nThe beacon is lit.\n\n## Claim\n\nThe tide is rising.\n"
+
+    def ask(query=""):
+        return commands.op_ask_memory(
+            stored, query=query, mode="keyword", scope="kb-only", result_level="unit",
+            filters={"unit.kind": {"$eq": "claim"}}, limit=2, graph=False,
+        )
+
+    initial = mode.status(stored)
+    with store_writer(stored) as upgrading:
+        assert rederive.pending(upgrading.connection, stored) == rederive.IDLE
+        write.commit(upgrading, write.StoreChange(write.Origin.GOVERNED, "notes", puts=(
+            write.PagePut(ALPHA, text), write.PagePut(BETA, b"# Beta\n\nSee [[Alpha#first]].\n"),
+        )))
+        project(upgrading, stored)
+        assert len(ask()["hits"]) == 2
+        inbound = commands.op_list_inbound_links(stored, target=ALPHA)["count"]
+        assert inbound > 0
+        with upgrading.handle.transaction() as tx:
+            tx.execute("DELETE FROM store_meta WHERE key = ?", (rederive.REGISTRY_REVISION,))
+            prefix = tx.execute("SELECT COUNT(*) FROM store_pages WHERE path <= ?", (ALPHA,)).fetchone()[0]
+        monkeypatch.setattr(rederive, "BATCH_PAGES", prefix)
+        assert rederive.settle(stored, upgrading) == rederive.ADVANCED
+        with upgrading.handle.transaction() as tx:
+            cursor = json.loads(tx.execute("SELECT value FROM store_meta WHERE key = ?", (rederive.PASS,)).fetchone()[0])
+            if legacy_cursor:
+                cursor.pop("parser_version", None)
+            else:
+                cursor["parser_version"] = previous
+            tx.execute("UPDATE store_meta SET value = ? WHERE key = ?", (json.dumps(cursor), rederive.PASS))
+        assert ask("no matching words")["hits"] == []  # Cache a legitimate miss before the upgrade.
+        monkeypatch.setattr(semantic_index, "PARSER_VERSION", future)
+
+        with pytest.raises(find_module.RetrievalIndexWarming):
+            ask("no matching words")
+        with pytest.raises(find_module.RetrievalIndexWarming):
+            ask()
+        assert initial["parser_version"] == initial["required_parser_version"] == previous
+        assert rederive.pending(upgrading.connection, stored) == rederive.READY
+        assert read.owned_bytes(stored, ALPHA) == text
+        assert "Alpha.md" in read.listing(stored, "Knowledge Base/Notes", True).pages
+        assert commands.op_list_inbound_links(stored, target=ALPHA)["count"] == inbound
+        assert lexstore.get_store(stored).heading_unit_counts(["claim"]) is None
+        with read.snapshot(stored) as snapshot:
+            view = epistemic_graph.GraphView(stored, snapshot.connection)
+            with pytest.raises(OpError) as refused:
+                view.indexed_units("missing-parent#missing-unit")
+            assert getattr(refused.value, "code", None) == read.DERIVED_BEHIND
+        objects = rows(stored, "SELECT name, sql FROM sqlite_master ORDER BY name")
+        assert rederive.settle(stored, upgrading) == rederive.ADVANCED
+        assert rows(stored, "SELECT name, sql FROM sqlite_master ORDER BY name") == objects
+        status = mode.status(stored)
+        assert status["owner_schema"] == "current"
+        assert status["parser_version"] == previous
+        assert status["required_parser_version"] == future
+        with pytest.raises(find_module.RetrievalIndexWarming):
+            ask()
+        first = json.loads(rows(stored, "SELECT value FROM store_meta WHERE key = ?", rederive.PASS)[0][0])
+        assert first["after"] == ALPHA
+        assert first["parser_version"] == future
+        write.commit(upgrading, write.StoreChange(write.Origin.GOVERNED, "notes", puts=(
+            write.PagePut(ALPHA, text.replace(b"lit", b"bright")),
+            write.PagePut(before_cursor, b"# Aardvark\n\n## Claim\n\nAn earlier note.\n"),
+            write.PagePut(after_cursor, b"# Zulu\n\n## Claim\n\nA later note.\n"),
+        ), deletes=(write.PageDelete(BETA),)))
+        project(upgrading, stored)
+        commit_policy(upgrading, stored, READ_ONLY_NOTES)
+        project(upgrading, stored)
+        first_revision = rows(stored, "SELECT revision FROM unit_revisions WHERE parent_path = ?", ALPHA)
+
+    with store_writer(stored) as restarted:
+        assert rederive.settle(stored, restarted) == rederive.ADVANCED
+        resumed = json.loads(rows(stored, "SELECT value FROM store_meta WHERE key = ?", rederive.PASS)[0][0])
+        assert resumed["after"] > first["after"]
+        assert resumed["target"] == first["target"]
+        assert rows(stored, "SELECT revision FROM unit_revisions WHERE parent_path = ?", ALPHA) == first_revision
+        monkeypatch.setattr(rederive, "BATCH_PAGES", 32)
+        settle_to_the_end(stored, restarted, limit=200)
+        assert mode.status(stored)["parser_version"] == future
+        assert mode.status(stored)["registry"] == rederive.REBUILDING
+        assert rederive.pending(restarted.connection, stored) == rederive.READY
+        assert ask()["hits"], "ordinary overlay lag stays a notice after parser qualification"
+        settle_to_the_end(stored, restarted, limit=200)
+    assert mode.status(stored)["registry"] == rederive.CURRENT
+    assert_cold_derivation(stored, tmp_path)
 
 
 @pytest.fixture
@@ -624,13 +1039,10 @@ def served_store(tmp_path, monkeypatch):
                 "INSERT INTO store_mode(id, mode, revision, changed_at, release) "
                 "VALUES (1, 'store', 5, 'now', 'test')"
             )
-            for key in (rederive.OVERLAY_REVISION, rederive.REGISTRY_REVISION):
-                tx.execute("INSERT INTO store_meta(key, value) VALUES (?, '5')", (key,))
-            # As this build's migration records it: the store holds this build's owner objects.
-            tx.execute(
-                "INSERT INTO store_meta(key, value) VALUES (?, ?)",
-                (rederive.OWNER_SCHEMA, str(rederive.OWNER_SCHEMA_VERSION)),
-            )
+            migrate.create_owner_schema(tx)
+            lexstore.create_catalogue_schema(tx)
+            lexstore.stamp_catalogue_schema(tx)
+            rederive.record_derived_from_files(tx, 5)
     monkeypatch.setattr(writer_lease, "active_manager", lambda: manager)
     # The state manifest of a real migration is another suite's subject; this one needs the answer.
     monkeypatch.setattr(mode, "store_mode_for_reads", lambda _root: True)
@@ -644,6 +1056,23 @@ def served_store(tmp_path, monkeypatch):
     if thread.runtime._handle is not None:
         thread.runtime._handle.close()
     manager._stop.set()
+
+
+@pytest.mark.parametrize("parser_stamp", [None, "damaged"], ids=["missing", "malformed"])
+def test_an_unqualified_parser_stamp_owes_a_full_pass_even_when_no_pages_exist(served_store, parser_stamp):
+    """An empty older store that silently declares its semantic projection current."""
+    root = served_store.root
+    with store_writer(root) as bound:
+        with bound.handle.transaction() as tx:
+            tx.execute("DELETE FROM store_meta WHERE key = ?", (rederive.PARSER_VERSION,))
+            if parser_stamp is not None:
+                tx.execute("INSERT INTO store_meta(key, value) VALUES (?, ?)",
+                           (rederive.PARSER_VERSION, parser_stamp))
+        assert rederive.pending(bound.connection, root) == rederive.READY
+        assert rederive.read(bound.connection).parser_version is None
+        assert rederive.settle(root, bound) == rederive.DONE
+        assert rederive.pending(bound.connection, root) == rederive.IDLE
+        assert rederive.read(bound.connection).parser_version == semantic_index.PARSER_VERSION
 
 
 def test_idle_registry_ticks_leave_the_commit_generation_and_the_idle_clock_alone(served_store):
@@ -675,16 +1104,19 @@ def test_a_registry_tick_runs_a_batch_once_the_overlay_is_on_disk_and_not_before
                 "VALUES (?, 6, 'write', 'now')",
                 (PROFILES,),
             )
-    generation = writer_lease.read_commit_generation(root)
+    with closing(connection.open_reader(connection.store_path(root))) as reader:
+        before = rederive.read(reader)
+    assert before.state != rederive.CURRENT
 
     assert runtime.StoreServer._registry_tick(served_store) == runtime.DERIVED_RETRY_SECONDS
-    assert writer_lease.read_commit_generation(root) == generation
+    # A batch takes no vault boundary, so the registry state, not the commit generation, says one ran.
+    with closing(connection.open_reader(connection.store_path(root))) as reader:
+        assert rederive.read(reader) == before
     with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
         with handle.transaction() as tx:
             tx.execute("DELETE FROM store_projection_queue")
 
     runtime.StoreServer._registry_tick(served_store)
 
-    assert writer_lease.read_commit_generation(root) == generation + 1
     with closing(connection.open_reader(connection.store_path(root))) as reader:
         assert rederive.read(reader).state == rederive.CURRENT

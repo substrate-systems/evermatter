@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,15 +13,15 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .embedding_index import ChunkRef
 
-from . import find_policy, find_results, find_types
-from .find_types import FindTimings, GraphProvenance, ParsedPage, RankingPage
+from . import find_policy, find_results, find_types, request_budget
+from .find_types import FindTimings, GraphProvenance, ParsedPage, RankingInputs
 from .ranking_config import LANE_ORDER, RankingConfig
 
 log = logging.getLogger(__name__)
 _span = find_types.timing_span
 _mark_source = find_types.timing_mark_source
 
-PageOf = Callable[[str], ParsedPage | RankingPage | None]
+PageOf = Callable[[str], ParsedPage | RankingInputs | None]
 
 
 @dataclass(frozen=True)
@@ -77,7 +77,8 @@ def _prepare_clip_query(vault_root: Path, query: str) -> PreparedQuery:
             return PreparedQuery(index, non_applicable_reason="no_image_vectors")
         if readiness.should_defer("clip"):
             return PreparedQuery(index, deferred=True)
-        return PreparedQuery(index, vector=embeddings.embed_clip_text(query))
+        with embeddings.query_turn():
+            return PreparedQuery(index, vector=embeddings.embed_clip_text(query))
     except Exception as error:  # noqa: BLE001 - the image lane reports the retained failure.
         return PreparedQuery(error=error)
 
@@ -86,15 +87,16 @@ def prepare_query_inputs(
     vault_root: Path, query: str, *, unit: bool, page: bool, timings: Any = None,
 ) -> PreparedQueryInputs:
     """Run encoders before retaining catalogue rows; replay failures in their lanes."""
-    from . import embeddings, readiness, recall_migration, recall_space, runtime_resources
+    from . import embeddings, readiness, recall_migration, runtime_resources
 
     prepared = PreparedQueryInputs()
 
     def encode(index: Any) -> PreparedQuery:
         identity = getattr(index, "identity", None)
         try:
-            with _span(timings, "vector.embed"), recall_space.encoding_for(index):
-                vector = embeddings.embed_texts([query], is_query=True)[0]
+            # The query's own turn: it never queues behind a bulk batch or a model load on the shared slot.
+            with _span(timings, "vector.embed"):
+                vector = embeddings.encode_query(index, query)
             return PreparedQuery(index, identity, vector)
         except Exception as error:  # noqa: BLE001 - the existing lane classifies this failure.
             return PreparedQuery(index, identity, error=error)
@@ -146,6 +148,91 @@ def prepare_query_inputs(
     return prepared
 
 
+class RankingRows(Mapping[str, "RankingInputs | None"]):
+    """A store-mode request's ranking rows, read in batches as ranking reaches them.
+
+    `ensure` reads the paths that no batch has read yet in one query. A row read for
+    a page brings its emitted parent's row along, as `ranking_metadata` returns it.
+    A lookup of a path no batch has read reads it first, so an answer never comes
+    from a partial read; the ranking steps call `ensure` before they look up.
+    """
+
+    def __init__(self, fetch: Callable[[set[str]], Mapping[str, RankingInputs | None]]) -> None:
+        self._fetch = fetch
+        self._rows: dict[str, RankingInputs | None] = {}
+        self._read: set[str] = set()
+
+    def ensure(self, paths: Iterable[str]) -> None:
+        wanted = {path for path in paths if path not in self._read}
+        if not wanted:
+            return
+        rows = self._fetch(wanted)
+        self._rows.update(rows)
+        self._read |= wanted
+        self._read.update(rows)
+
+    def __getitem__(self, path: str) -> RankingInputs | None:
+        if path not in self._read:
+            self.ensure((path,))
+        return self._rows[path]
+
+    def __contains__(self, path: object) -> bool:
+        if not isinstance(path, str):
+            return False
+        if path not in self._read:
+            self.ensure((path,))
+        return path in self._rows
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._rows)
+
+    def __len__(self) -> int:
+        return len(self._rows)
+
+
+class RankedCandidates:
+    """Fused candidates in their final order, ranked only as deep as a reader iterates.
+
+    `rank(n)` returns the multiplier pass bounded at `n`: its first `n` entries are
+    the exact final order, and the rest keep raw order
+    (`find_policy.apply_post_rrf_multipliers`). A reader that walks past the depth
+    ranked so far doubles it and ranks again, up to `ceiling`, the depth an unbounded
+    request ranks at. So a reader sees the order of `rank(ceiling)`, however many
+    candidates it skips. Each candidate's ranking row is read before it is yielded.
+    """
+
+    def __init__(
+        self,
+        rank: Callable[[int], list[tuple[str, float]]],
+        depth: int,
+        ceiling: int,
+        rows: RankingRows,
+    ) -> None:
+        self._rank = rank
+        self._ceiling = ceiling
+        # At least one, so the doubling grows: an adopted config may set the depth to zero.
+        self._depth = min(max(depth, 1), ceiling)
+        self._rows = rows
+        self.fused = rank(self._depth)
+
+    def _settled(self) -> bool:
+        return self._depth >= self._ceiling or self._depth >= len(self.fused)
+
+    def __iter__(self) -> Iterator[tuple[str, float]]:
+        index = 0
+        while index < len(self.fused):
+            if not self._settled() and index >= self._depth:
+                self._depth = min(2 * self._depth, self._ceiling)
+                self.fused = self._rank(self._depth)
+                continue
+            # Rows are read one ranked depth at a time, so a reader that stops early reads no more.
+            end = min(len(self.fused), index + max(self._depth, 1)) if self._settled() else self._depth
+            self._rows.ensure(path for path, _score in self.fused[index:end])
+            while index < end:
+                yield self.fused[index]
+                index += 1
+
+
 @dataclass
 class CandidateBundle:
     """All candidate-lane state needed to build semantic find hits."""
@@ -181,7 +268,20 @@ class CandidateBundle:
     #: are the ones fusion used, so they no longer hold these pages.
     lexical_votes_withheld: dict[str, dict[str, int]] = field(default_factory=dict)
     frame_sources: dict[str, str] = field(default_factory=dict)
-    ranking_pages: dict[str, RankingPage | None] = field(default_factory=dict)
+    ranking_pages: Mapping[str, RankingInputs | None] = field(default_factory=dict)
+    neutral_prefix: tuple[str, ...] = ()
+    #: The fused candidates in final order for a reader that walks them; `fused`
+    #: when the whole list is already in final order.
+    ranked: Iterable[tuple[str, float]] | None = None
+
+    def in_order(self) -> Iterable[tuple[str, float]]:
+        return self.fused if self.ranked is None else self.ranked
+
+    def every_fused_page_has_row(self) -> bool:
+        paths = [path for path, _score in self.fused]
+        if isinstance(self.ranking_pages, RankingRows):
+            self.ranking_pages.ensure(paths)
+        return all(self.ranking_pages.get(path) is not None for path in paths)
 
 
 def empty_bundle(
@@ -326,6 +426,7 @@ def collect_candidates(
     temporal: bool,
     intent: str | None,
     prefer_compiled: bool,
+    prefer_source_passages: bool = False,
     prefer_active: bool,
     prefer_used: bool,
     config: RankingConfig,
@@ -342,6 +443,7 @@ def collect_candidates(
     lexical_repair: bool = True,
     eligible_paths: set[str] | None = None,
     filtered: bool = False,
+    media_restricted: bool = False,
     admitted_paths: set[str] | None = None,
     capture_trace: bool = False,
     query_vector_provider: Callable[[], Any] | None = None,
@@ -349,7 +451,8 @@ def collect_candidates(
     shadow: Callable[[list[str]], list[str]] | None = None,
     status_basis: Any = None,
     type_basis: Any = None,
-    ranking_metadata: Callable[[set[str]], Mapping[str, RankingPage | None]] | None = None,
+    ranking_metadata: Callable[[set[str]], Mapping[str, RankingInputs | None]] | None = None,
+    bounded_ranking: bool = False,
 ) -> CandidateBundle:
     """Collect vector/BM25/keyword/CLIP/graph/temporal lanes and fuse them.
 
@@ -364,6 +467,12 @@ def collect_candidates(
     reaches their whole eligible set. Admission alone never deepens it: every
     lane already ranks only `eligible_paths`, so each hands fusion its top
     `candidate_k` admitted pages, as it would over a corpus without the rest.
+
+    `bounded_ranking` (store mode, with `ranking_metadata`) reads ranking rows
+    only for the candidates a step reads: the pages whose stored row names an
+    emitted parent, the graph seeds, and the prefix of the fused list that the
+    multiplier pass and its reader visit (`RankedCandidates`). The lanes, and the
+    order a reader sees, stay those of the full pass over the filtered pool.
     """
     from . import (
         bm25,
@@ -382,9 +491,11 @@ def collect_candidates(
         from . import usage as usage_module
         usage_map = usage_module.activation_map(config)
 
+    # The depth a reader of the fused list needs (`_find_semantic` builds at most `limit * 3`
+    # hits); a filter's pool deepens the lanes, and the bounded pass reads past it on demand.
+    window_k = max(limit * config.candidate_multiplier, config.candidate_floor)
     candidate_k = max(
-        limit * config.candidate_multiplier,
-        config.candidate_floor,
+        window_k,
         len(eligible_paths) if filtered and eligible_paths is not None else 0,
     )
     semantic_paths = (
@@ -426,6 +537,15 @@ def collect_candidates(
             timings.skipped("vector")
         if degraded_out is not None:
             degraded_out.append("embeddings")
+    elif request_budget.skipped_at_deadline("vector"):
+        if capture_trace:
+            lane_statuses["vector"] = {
+                "status": "unavailable",
+                "reason": "request_budget",
+                "model": embeddings.MODEL_NAME,
+            }
+        if timings is not None:
+            timings.skipped("vector")
     else:
         try:
             with _span(timings, "vector"):
@@ -459,8 +579,7 @@ def collect_candidates(
                             encoded_for, query_vec = query_vector_provider()
                         else:
                             encoded_for = getattr(idx, "identity", None)
-                            with recall_space.encoding_for(idx):
-                                query_vec = embeddings.embed_texts([query], is_query=True)[0]
+                            query_vec = embeddings.encode_query(idx, query)
                 recall_space.require_same_space(idx, encoded_for, query_vec)
                 sources = [idx]
                 if building is not None:
@@ -611,6 +730,15 @@ def collect_candidates(
             timings.skipped("clip")
         if degraded_out is not None:
             degraded_out.append("clip")
+    elif request_budget.skipped_at_deadline("clip"):
+        if capture_trace:
+            lane_statuses["clip"] = {
+                "status": "unavailable",
+                "reason": "request_budget",
+                "model": embeddings.CLIP_MODEL_NAME,
+            }
+        if timings is not None:
+            timings.skipped("clip")
     else:
         try:
             with _span(timings, "clip"):
@@ -627,14 +755,22 @@ def collect_candidates(
                     clip_qvec,
                     k=candidate_k * 8,
                     allowed_paths=allowed_images,
-                    alpha=config.clip_semantic_alpha,
+                    # The caller restricted this search to pictures. The band guards mixed results
+                    # against a picture that matches only by chance; among pictures alone it only
+                    # withholds. An alpha of 0 has no chance level, so the index applies no band.
+                    alpha=0.0 if media_restricted else config.clip_semantic_alpha,
                     min_population=config.clip_semantic_min_population,
                 )
                 for img_rel, frame_ts, score in clip_search.hits:
                     if len(clip_ranking) >= candidate_k:
                         break
                     sidecar_rel = img_rel + ".md"
-                    if sidecar_rel not in clip_score_by_path and (vault_root / sidecar_rel).exists():
+                    # Inside a restriction every row comes from the indexed eligible pages, so their
+                    # sidecars exist; a stat per row would cost tens of ms at 20,000 pictures.
+                    if sidecar_rel not in clip_score_by_path and (
+                        (media_restricted and sidecar_rel in semantic_paths)
+                        or (vault_root / sidecar_rel).exists()
+                    ):
                         clip_ranking.append(sidecar_rel)
                         clip_score_by_path[sidecar_rel] = score
                         clip_frame_ts_by_path[sidecar_rel] = frame_ts
@@ -644,6 +780,7 @@ def collect_candidates(
                         "backend": type(clip_idx).__name__,
                         "model": embeddings.CLIP_MODEL_NAME,
                         "band": clip_search.band,
+                        "media_restricted": media_restricted,
                         "withheld_pages": clip_search.withheld_pages,
                         "metric": {
                             "name": "cosine_similarity",
@@ -744,6 +881,7 @@ def collect_candidates(
                         },
                     }
         except lexstore.CatalogUnavailable:
+            # The ranking query ends the search, not the lane: the caller names the stage on its refusal.
             raise
         except ImportError as e:
             if capture_trace:
@@ -817,67 +955,121 @@ def collect_candidates(
             )
         if hint_result.readiness.complete:
             parent_hints = hint_result.value
+        elif lexstore.stopped_in_search(hint_result.readiness):
+            request_budget.note_truncated("parent_hints")
 
-    ranking_pages: dict[str, RankingPage | None] = {}
+    ranking_pages: dict[str, RankingInputs | None] = {}
+    # An explain request reports every candidate's multipliers, so it reads every row up front.
+    rows = (
+        RankingRows(ranking_metadata)
+        if bounded_ranking and ranking_metadata is not None and not capture_trace
+        else None
+    )
     ranking_of = page_of
-    if ranking_metadata is not None:
+    collapse_of = page_of
+    if rows is not None:
+        ranking_of = collapse_of = rows.get
+        if admitted_raw_paths:
+            # A page whose stored row names no emitted parent collapses as itself, so its row
+            # is not read here. The hint comes from that same row; a page under pending
+            # custody has a newer generation than the row, so its own row is read instead.
+            ordinary: set[str] = set()
+            if parent_hints is not None:
+                ordinary = {
+                    path for path in admitted_raw_paths if parent_hints.get(path, "") is None
+                }
+                if shadow is not None:
+                    ordinary = set(shadow(list(ordinary)))
+            parented = admitted_raw_paths - ordinary
+            with _span(timings, "fusion"):
+                rows.ensure(parented | {
+                    parent for path in parented
+                    if parent_hints is not None and (parent := parent_hints.get(path)) is not None
+                })
+
+            def collapse_view(rel: str) -> RankingInputs | None:
+                return None if rel in ordinary else rows.get(rel)
+            collapse_of = collapse_view
+    elif ranking_metadata is not None:
         if admitted_raw_paths:
             with _span(timings, "fusion"):
                 ranking_pages.update(ranking_metadata(admitted_raw_paths))
-        ranking_of = ranking_pages.get
+        ranking_of = collapse_of = ranking_pages.get
+    metadata_paths = None
+    if ranking_metadata is not None:
+        metadata_paths = (rows if rows is not None else ranking_pages).keys()
 
     vector_ranking = collapse_frame_children(
         vector_ranking,
         vault_root,
-        ranking_of,
+        collapse_of,
         frame_attribution,
         chunk_text_by_path,
         vector_score_by_path,
         parent_hints=parent_hints,
         recall_paths=recall_paths,
-        metadata_paths=ranking_pages.keys() if ranking_metadata is not None else None,
+        metadata_paths=metadata_paths,
         frame_sources=frame_sources,
     )
     vector_ranking = _eligible(vector_ranking)
     clip_ranking = collapse_frame_children(
         clip_ranking,
         vault_root,
-        ranking_of,
+        collapse_of,
         frame_attribution,
         clip_score_by_path,
         clip_frame_ts_by_path,
         parent_hints=parent_hints,
         recall_paths=recall_paths,
-        metadata_paths=ranking_pages.keys() if ranking_metadata is not None else None,
+        metadata_paths=metadata_paths,
         frame_sources=frame_sources,
     )
     clip_ranking = _eligible(clip_ranking)
     bm25_ranking = collapse_frame_children(
         bm25_ranking,
         vault_root,
-        ranking_of,
+        collapse_of,
         frame_attribution,
         bm25_score_by_path,
         parent_hints=parent_hints,
         recall_paths=recall_paths,
-        metadata_paths=ranking_pages.keys() if ranking_metadata is not None else None,
+        metadata_paths=metadata_paths,
         frame_sources=frame_sources,
     )
     bm25_ranking = _eligible(bm25_ranking)
     keyword_ranking = collapse_frame_children(
         keyword_ranking,
         vault_root,
-        ranking_of,
+        collapse_of,
         frame_attribution,
         parent_hints=parent_hints,
         recall_paths=recall_paths,
-        metadata_paths=ranking_pages.keys() if ranking_metadata is not None else None,
+        metadata_paths=metadata_paths,
         frame_sources=frame_sources,
     )
     keyword_ranking = _eligible(keyword_ranking)
     visibility = _LEXICALLY_VISIBLE
     if mode != "vector" and vector_ranking:
         guard_weights = config.intent_weights(intent or find_policy.classify_intent(query))
+        guard_view = ranking_of
+        if rows is not None:
+            lead = vector_ranking[0]
+            rows.ensure((lead,))
+
+            lanes_read = False
+
+            def lane_view(path: str) -> RankingInputs | None:
+                nonlocal lanes_read
+                if path != lead and not lanes_read:
+                    # Past the dense lead the guard walks the fused lanes: one read for all of
+                    # them, once, so each later page is a lookup and the walk stays linear.
+                    rows.ensure(
+                        candidate for lane in (vector_ranking, bm25_ranking, keyword_ranking)
+                        for candidate in lane
+                    )
+                    lanes_read = True
+                return rows.get(path)
+            guard_view = lane_view
         with _span(timings, "lexical_guard"):
             visibility = _lexical_visibility(
                 query=query_norm,
@@ -886,7 +1078,7 @@ def collect_candidates(
                 lane_weights=tuple(guard_weights[:3]),
                 rrf_k=config.rrf_k,
                 window=candidate_k,
-                page_of=ranking_of,
+                page_of=guard_view,
             )
     if capture_trace and mode != "vector":
         lane_statuses["keyword"] = {
@@ -930,6 +1122,15 @@ def collect_candidates(
                 "status": "non_applicable",
                 "reason": "request_disabled",
             }
+    elif request_budget.skipped_at_deadline("graph"):
+        graph = False
+        if capture_trace:
+            lane_statuses["graph"] = {
+                "status": "unavailable",
+                "reason": "request_budget",
+            }
+        if timings is not None:
+            timings.skipped("graph")
     if graph:
         # A restricted caller resolves links over the pages it may see, as in a
         # vault without the others; `recall_paths` is already that view. The
@@ -941,6 +1142,10 @@ def collect_candidates(
             graph_seeds: list[str] = []
             seen_seed: set[str] = set()
             with _span(timings, "graph.seeds"):
+                if rows is not None:
+                    rows.ensure(
+                        p for r in (vector_ranking, bm25_ranking) for p in r[:config.graph_seed_cap]
+                    )
                 for r in (vector_ranking, bm25_ranking):
                     for p in r[:config.graph_seed_cap]:
                         if p in seen_seed:
@@ -1010,23 +1215,30 @@ def collect_candidates(
                 # still tallied for EVERY edge, matching the existing invariant.
                 with _span(timings, "graph.expand"):
                     best_tier_for_target: dict[str, int] = {}
+                    best_rank_for_target: dict[str, tuple[int, int]] = {}
                     best_neighbor_for_target: dict[str, epistemic_graph.GraphNeighbor] = {}
                     first_pos_for_target: dict[str, int] = {}
                     for pos, neighbor in enumerate(neighbors):
                         target_rel = neighbor.other_rel
                         if target_rel not in recall_paths:
                             continue
-                        graph_in_degree_by_path[target_rel] = (
-                            graph_in_degree_by_path.get(target_rel, 0) + 1
-                        )
+                        # An ended relation is no current connection: it adds no in-degree.
+                        if not neighbor.history:
+                            graph_in_degree_by_path[target_rel] = (
+                                graph_in_degree_by_path.get(target_rel, 0) + 1
+                            )
                         if target_rel in primary_set:
                             continue
                         if eligible_paths is not None and target_rel not in eligible_paths:
                             continue
-                        tier = 0 if neighbor.typed else 1
-                        current_best = best_tier_for_target.get(target_rel)
-                        if current_best is None or tier < current_best:
+                        # An ended typed relation ranks with the plain links, not before them. Among equals the
+                        # typed edge is the provenance, so the hit says which relation ended.
+                        tier = 0 if neighbor.typed and not neighbor.history else 1
+                        rank = (tier, 0 if neighbor.typed else 1)
+                        current_best = best_rank_for_target.get(target_rel)
+                        if current_best is None or rank < current_best:
                             best_tier_for_target[target_rel] = tier
+                            best_rank_for_target[target_rel] = rank
                             best_neighbor_for_target[target_rel] = neighbor
                             first_pos_for_target[target_rel] = pos
                     typed_targets = sorted(
@@ -1040,6 +1252,7 @@ def collect_candidates(
                             direction=neighbor.direction,
                             seed=neighbor.seed_rel,
                             relation_label=neighbor.relation_label,
+                            history=neighbor.history,
                         )
                     seen_target = set(typed_targets)
 
@@ -1157,6 +1370,8 @@ def collect_candidates(
             pool: list[str] = []
             for lane in (vector_ranking, bm25_ranking, keyword_ranking, clip_ranking):
                 pool.extend(lane)
+            if rows is not None:
+                rows.ensure(pool)
             temporal_ranking = find_policy.recency_ranking(pool, ranking_of, candidate_k)
         if capture_trace:
             lane_statuses["temporal"] = {
@@ -1175,6 +1390,11 @@ def collect_candidates(
     with _span(timings, "fusion"):
         intent_label = intent or find_policy.classify_intent(query)
         weights = config.intent_weights(intent_label)
+        if media_restricted:
+            weights = tuple(
+                config.clip_media_restricted_weight if lane == "clip" else weight
+                for lane, weight in zip(LANE_ORDER, weights, strict=True)
+            )
         if shadow is not None:
             graph_ranking = shadow(graph_ranking)
             temporal_ranking = shadow(temporal_ranking)
@@ -1195,34 +1415,55 @@ def collect_candidates(
         fused = fusion.reciprocal_rank_fusion_weighted(
             active_lists, active_weights, k=config.rrf_k
         )
-        if ranking_metadata is not None:
+        if ranking_metadata is not None and rows is None:
             missing = {path for path, _score in fused if path not in ranking_pages}
             if missing:
                 ranking_pages.update(ranking_metadata(missing))
+        prefetch = rows.ensure if rows is not None else None
+        neutral_prefix = ()
+        if prefer_source_passages:
+            neutral = find_policy.apply_post_rrf_multipliers(
+                fused, query, config, prefer_compiled=False, prefer_active=prefer_active,
+                status_basis=status_basis, type_basis=type_basis, temporal=temporal,
+                page_of=ranking_of, usage_map=usage_map, top_n=3, prefetch=prefetch,
+            )
+            neutral_prefix = tuple(path for path, _score in neutral[:3])
         raw_fused_score_by_path = dict(fused) if capture_trace else {}
         multiplier_chain_by_path: (
             dict[str, list[dict[str, float | str]]] | None
         ) = ({} if capture_trace else None)
-        fused = find_policy.apply_post_rrf_multipliers(
-            fused,
-            query,
-            config,
-            prefer_compiled=prefer_compiled,
-            prefer_active=prefer_active,
-            status_basis=status_basis,
-            type_basis=type_basis,
-            temporal=temporal,
-            page_of=ranking_of,
-            usage_map=usage_map,
-            evidence_out=multiplier_chain_by_path,
+        rrf_fused = fused
+
+        def rank_to(depth: int) -> list[tuple[str, float]]:
+            return find_policy.apply_post_rrf_multipliers(
+                rrf_fused,
+                query,
+                config,
+                prefer_compiled=prefer_compiled,
+                prefer_active=prefer_active,
+                status_basis=status_basis,
+                type_basis=type_basis,
+                temporal=temporal,
+                page_of=ranking_of,
+                usage_map=usage_map,
+                evidence_out=multiplier_chain_by_path,
+                top_n=depth,
+                prefetch=prefetch,
+            )
+
+        ranked = None
+        if rows is not None:
+            # Rank the depth a reader needs; `RankedCandidates` ranks deeper when it reads on.
+            ranked = RankedCandidates(rank_to, window_k, candidate_k, rows)
+            fused = ranked.fused
+        else:
             # Bound the pass at the depth this system already says it needs.
             # `candidate_k` is at least `limit * 5` and at least the 50-entry
             # floor, while the consumer in `_find_semantic` stops building hits
             # at `limit * 3` — so the exact prefix always covers what is read,
             # with headroom for the candidates that loop skips. Without this the
             # pass loads every fused page from disk purely to rank them (#283).
-            top_n=candidate_k,
-        )
+            fused = rank_to(candidate_k)
         adjusted_score_by_path = dict(fused) if capture_trace else {}
 
     trace_lane_rankings = (
@@ -1260,5 +1501,7 @@ def collect_candidates(
         lexical_crossing=visibility.crossing,
         lexical_votes_withheld=lexical_votes_withheld,
         frame_sources=frame_sources,
-        ranking_pages=ranking_pages,
+        ranking_pages=rows if rows is not None else ranking_pages,
+        neutral_prefix=neutral_prefix,
+        ranked=ranked,
     )

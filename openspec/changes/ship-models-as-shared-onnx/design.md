@@ -92,7 +92,6 @@ Two things key on this record:
 - **The vector space follows one rule.** A same-precision substitution that passes the encoder parity bound keeps the vector space, and its new artifact identity is recorded. This is the principle of `swap-embedding-runtime-to-onnx`: a backend swap is not a model change. Another model, precision, pooling, prefix set or sequence limit is another space.
   - The recall encoder keeps its stricter canonical rule. `multilingual-recall` scenario "Another build of the same model is refused" makes another artifact digest another space. This change covers the other encoders, and does not relax that rule.
 - **Calibrated values follow the space.** A value calibrated on an encoder's output keys by its vector space. A space-keeping substitution carries it; a space change voids it until it is calibrated again. A value calibrated on another model's output keys by its artifact identity.
-  - The image-tags threshold (`EXOMEM_IMAGE_TAGS_THRESHOLD`) carries across an fp32 ONNX build of the image model that passes the bound.
   - The sensed model's cosine proposer keys θ = 0.72 by the recall encoder's fingerprint, `BAAI/bge-m3|cls|l2|74068c180d6514e8` in `sensed_model.COSINE_THETA`. That fingerprint includes the artifact digest, so any rebuilt artifact voids θ until it is calibrated again. This change keeps the bge-m3 bytes. Disabling prepacking is a session option outside the fingerprint, and the task 5.4 probe gave bit-identical vectors with it, so θ still applies on Cloud.
 
 ### D5. Sharing is measured, not assumed

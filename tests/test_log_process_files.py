@@ -5,7 +5,11 @@ from __future__ import annotations
 
 import json
 import logging
+import subprocess
+import sys
+import threading
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -64,6 +68,78 @@ def test_configured_log_file_is_jsonl(tmp_path: Path) -> None:
     payload = json.loads(line)
     assert payload["message"] == "a plain message"
     assert payload["level"] == "INFO"
+
+
+def test_http_log_queue_reports_dropped_records_when_the_file_recovers(tmp_path, monkeypatch):
+    monkeypatch.setattr(logging_config, "_HTTP_LOG_QUEUE_SIZE", 2)
+    entered, release = threading.Event(), threading.Event()
+    emit = logging_config._ReopeningRotatingFileHandler.emit
+
+    def stall(handler, record):
+        if record.msg == "first":
+            entered.set()
+            release.wait(5)
+        emit(handler, record)
+
+    monkeypatch.setattr(logging_config._ReopeningRotatingFileHandler, "emit", stall)
+    handler = logging_config.configure_logging(tmp_path, queued=True)
+    log = logging.getLogger("exomem.test")
+    try:
+        log.info("first")
+        assert entered.wait(3)
+        for message in ("kept one", "kept two", "dropped one", "dropped two"):
+            log.info(message)
+    finally:
+        release.set()
+        handler.close()
+
+    rows = [json.loads(line) for line in (tmp_path / "exomem.log").read_text().splitlines()]
+    assert [row["message"] for row in rows if row["event"] is None] == ["first", "kept one", "kept two"]
+    assert [row["fields"] for row in rows if row["event"] == "log_write_error"] == [{"dropped_records": 2}]
+
+
+def test_http_log_queue_reports_a_record_lost_to_a_file_error_after_recovery(tmp_path, monkeypatch):
+    should_roll = logging_config._ReopeningRotatingFileHandler.shouldRollover
+
+    def unavailable(handler, record):
+        if record.msg == "lost":
+            raise OSError("log storage is unavailable")
+        return should_roll(handler, record)
+
+    monkeypatch.setattr(logging_config._ReopeningRotatingFileHandler, "shouldRollover", unavailable)
+    handler = logging_config.configure_logging(tmp_path, queued=True)
+    log = logging.getLogger("exomem.test")
+    try:
+        log.info("lost")
+        log.info("recovered")
+    finally:
+        handler.close()
+
+    rows = [json.loads(line) for line in (tmp_path / "exomem.log").read_text().splitlines()]
+    assert [row["message"] for row in rows if row["event"] is None] == ["recovered"]
+    assert [row["fields"] for row in rows if row["event"] == "log_write_error"] == [{"dropped_records": 1}]
+
+
+def test_interpreter_shutdown_does_not_wait_for_a_stalled_http_file_sink(tmp_path):
+    code = dedent("""
+        import logging
+        import sys
+        import threading
+        from pathlib import Path
+        from exomem.logging_config import configure_logging
+
+        handler = configure_logging(Path(sys.argv[1]), queued=True)
+        entered = threading.Event()
+
+        def stall(_record):
+            entered.set()
+            threading.Event().wait()
+
+        handler.emit = stall
+        logging.getLogger("exomem.test").info("pending log")
+        assert entered.wait(3)
+    """)
+    subprocess.run([sys.executable, "-c", code, str(tmp_path)], check=True, timeout=6)
 
 
 def test_log_max_mb_and_backups_env_configure_the_rotating_handler(

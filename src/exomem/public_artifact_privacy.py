@@ -235,7 +235,7 @@ _PRIVATE_OUTPUT_MARKER = ".exomem-private-output.json"
 # Binary handling is intentionally format-scoped and documented.  Adding another
 # public binary format requires adding an equally explicit provenance declaration.
 DEFAULT_BINARY_PROVENANCE: tuple[BinaryProvenance, ...] = (
-    BinaryProvenance("*.ico", "repository-authored Exomem application icon"),
+    BinaryProvenance("*.ico", "repository-authored Evermatter application icon"),
     # This closed inventory names the two approved brand assets and their generated locations.
     *(
         BinaryProvenance(
@@ -245,10 +245,34 @@ DEFAULT_BINARY_PROVENANCE: tuple[BinaryProvenance, ...] = (
             "plugins/cloud/assets",
             "plugins/cloud/generated/claude/assets",
             "plugins/cloud/generated/claude-hooks/assets",
+            "plugins/cloud/generated/claude-connector-hooks/assets",
             "plugins/cloud/generated/openai/assets",
             "assets",
         )
         for name in ("icon.png", "icon-small.png")
+    ),
+    # The session-close replay's invented images, which render_fixtures.py draws from fixed text.
+    *(
+        BinaryProvenance(
+            f"benchmarks/import_guidance/scenarios/session-close/fixtures/{name}",
+            "invented image fixture that render_fixtures.py writes from fixed text",
+        )
+        for name in ("label.png", "card.png")
+    ),
+    # The picture-recall replay's invented images, which picture_phase_images.py draws as plain shapes.
+    *(
+        BinaryProvenance(
+            f"benchmarks/membench/outcome/incidents/cases/seeds/picture-phase-recall/Evidence/Photos/image/{name}",
+            "invented plain-shape image that picture_phase_images.py draws",
+        )
+        for name in (
+            "IMG_20250308_101422.jpg",
+            "IMG_20250315_103105.jpg",
+            "IMG_20250412_110247.jpg",
+            "IMG_20250426_094810.jpg",
+            "IMG_20250614_172033.jpg",
+            "IMG_20250628_174109.jpg",
+        )
     ),
     # Each committed sample in a binary or provenance-checked format is named: a glob
     # here would also admit any file added under that folder later, and fnmatch's

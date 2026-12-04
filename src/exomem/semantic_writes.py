@@ -14,11 +14,11 @@ import os
 import re
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from . import (
     activation_manifest,
@@ -42,11 +42,15 @@ from . import (
     semantic_contract,
     semantic_index,
     semantic_language_registry,
+    semantic_units,
     source_closure,
     source_custody,
     temporal,
     trash_metadata,
+    unit_edges,
+    unit_references,
     vault,
+    vault_skills,
 )
 from . import (
     find as find_module,
@@ -55,7 +59,13 @@ from .kbdir import managed_form, managed_relative, managed_split
 from .mutation_timings import MutationTimings, mutation_timing_span
 from .vault_store import read
 
+if TYPE_CHECKING:
+    from .vault_store.unit_anchors import AnchorLanding
+    from .vault_store.write import Expect as StoreExpectation
+    from .vocabulary_auxiliaries import PrimaryAdmission
+
 log = logging.getLogger(__name__)
+DUPLICATE_SEMANTIC_ANCHOR = "DUPLICATE_SEMANTIC_ANCHOR"
 
 # v2 froze the authored *instant* alongside the authored day. v1 tokens are
 # rejected: a token minted before the bump carries no knowledge-time stamp,
@@ -114,7 +124,7 @@ def _reject_generic_structured_item_write(path: str, source: str) -> None:
     if route is None:
         return
     # The route is a grouped command; the message names the tool the active surface lists for its writes.
-    owner = "/".join(capabilities.active_tools(route, "write"))
+    owner = capabilities.active_tools_text(route, "write")
     raise SemanticWriteError(
         "STRUCTURED_ITEM_REQUIRES_PRODUCT_ROUTE",
         f"{path} is owned by {owner}; use that product route so its schema and audit chain remain valid",
@@ -124,7 +134,9 @@ def _reject_generic_structured_item_write(path: str, source: str) -> None:
 def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[str, int]:
     """Pure canonical path-only rewrite shared by move staging and review carry.
 
-    An origin carrier is recorded data, so a link inside one keeps its bytes.
+    It rewrites the links a write reads as live (`vault.rewritable_link_ranges`): a link in code,
+    in a fence or in an origin carrier keeps its bytes. The pointer-write proof counts links by
+    the same grammar, so a page it must admit changes only inside link targets.
     The count covers only links whose bytes change. A bare-name link to a file
     that keeps its basename resolves as before and keeps its bytes, so a page
     holding only such links is neither rewritten nor, when append-only, refused.
@@ -136,17 +148,20 @@ def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[s
     old_stripped = managed_relative(old_full)
     new_stripped = managed_relative(new_full)
     old_basename = old_no_ext.rsplit("/", 1)[-1]
+    if old_basename not in text:
+        # Each target this move rewrites ends in the old basename, so a text without it holds none.
+        # A batch asks this of every referring page for every move, and the link grammar below
+        # costs more than this check.
+        return text, 0
     new_basename = new_no_ext.rsplit("/", 1)[-1]
     changed = 0
-    inside_carrier = provenance.in_carrier(text)
-
-    def replace(match: re.Match[str]) -> str:
-        nonlocal changed
-        original = match.group(0)
-        if inside_carrier(match.start(), match.end()):
-            return original
-        target = match.group(1).strip()
-        alias = match.group(2) or ""
+    pieces: list[str] = []
+    kept = 0
+    for start, end in vault.rewritable_link_ranges(text):
+        # A link's target holds no `|`, so the first one starts its alias.
+        target, bar, label = text[start + 2 : end - 2].partition("|")
+        alias = bar + label
+        target = target.strip()
         target_path, marker, anchor = target.partition("#")
         anchor_suffix = f"#{anchor}" if marker else ""
         target_path = target_path.rstrip()
@@ -160,13 +175,14 @@ def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[s
         ):
             replacement = new_basename
         else:
-            return original
+            continue
         rewritten = f"[[{replacement}{anchor_suffix}{alias}]]"
-        if rewritten != original:
+        if rewritten != text[start:end]:
             changed += 1
-        return rewritten
-
-    return MOVE_WIKILINK_PATTERN.sub(replace, text), changed
+            pieces += (text[kept:start], rewritten)
+            kept = end
+    pieces.append(text[kept:])
+    return "".join(pieces), changed
 
 
 def _bounded_feedback_text(value: str, truncation: dict[str, int]) -> str:
@@ -414,11 +430,11 @@ class SemanticWriteError(ValueError):
                 **dict(self.details or {}),
                 "mutated": False,
             }
-        if self.code == relation_barrier.CODE:
+        if self.code in relation_barrier.REMEDIATIONS:
             return {
                 "code": self.code,
                 "message": self.reason,
-                "remediation": relation_barrier.REMEDIATION,
+                "remediation": relation_barrier.REMEDIATIONS[self.code],
                 **dict(self.details or {}),
                 "validation_state": "rejected",
                 "mutated": False,
@@ -749,15 +765,13 @@ def evaluate_posthoc_batch(
         )
         grandfathered = bool(
             manifest is not None
-            and activation_manifest.is_grandfathered(
+            and _grandfathered(
                 root,
-                state.path,
-                source_hash=state.source_hash,
-                exomem_id=(state.identity if state.identity_kind == "exomem_id" else None),
+                state,
+                text=None,
                 manifest=manifest,
                 census=corpus.activation_census,
                 identity_census=corpus.identity_census,
-                eligible_compiled=state.eligible_compiled,
                 status_basis=status_basis,
             )
         )
@@ -987,6 +1001,15 @@ class CreationPreflight:
     profile_source_hash: str | None = None
     #: Whether the page is a profile, so its preview says when its proof may be used.
     profile: bool = False
+    #: `corpus` with `semantic_state` added, as the structural evaluation judged it. Retained so no
+    #: later step of the save derives it again.
+    after_corpus: semantic_contract.SemanticCorpusContext | None = field(
+        default=None, compare=False, repr=False
+    )
+    #: The weak relations a preview found in the draft (`relation_barrier.WEAK_PREVIEW_NEXT_ACTION`), and
+    #: how many it adds.
+    weak_relations: tuple[relation_barrier.WeakEdge, ...] = ()
+    weak_relation_count: int = 0
 
     @property
     def draft_hash(self) -> str | None:
@@ -1024,9 +1047,10 @@ class CreationPreflight:
             value["placement"] = self.placement
         if fields := self.review_fields.as_dict():
             value["relation_review_fields"] = fields
-        if self.profile:
-            value["next_action"] = PROFILE_PREVIEW_NEXT_ACTION
+        if next_action := _review_next_action(self.profile, self.weak_relations):
+            value["next_action"] = next_action
             value["review_token"] = creation_review(self.draft_id, self.draft_hash, self.draft_token)
+        value.update(_weak_relations_fields(self.weak_relations, self.weak_relation_count))
         return value
 
 
@@ -1069,12 +1093,12 @@ class CreationCommit:
     ignored_review_fields: tuple[str, ...] = ()
     #: The hash of the page as this commit wrote it, as `ExistingCommit.after_hash` is for an edit.
     after_hash: str | None = None
+    #: Whether the page this commit wrote is a `SKILL.md` page without the fields that make it a skill.
+    not_a_skill: bool = False
 
-    def review_field_warnings(self) -> list[str]:
-        """The one warning a commit owes for the review fields it dropped, if any."""
-        if not self.ignored_review_fields:
-            return []
-        return [relation_review.ignored_review_fields_warning(self.ignored_review_fields)]
+    def receipt_warnings(self) -> list[str]:
+        """What a commit adds to its receipt's warnings: the review fields it dropped, and a page that is no skill."""
+        return [*relation_review.review_field_warnings(self.ignored_review_fields), *_not_a_skill_warning(self)]
 
     def as_dict(self) -> dict[str, Any]:
         value = {
@@ -1152,6 +1176,16 @@ class ExistingPreflight:
     provenance_server_at: str | None = None
     #: The page is a profile, so the preview tells the agent what a commit needs (`PROFILE_PREVIEW_NEXT_ACTION`).
     profile: bool = False
+    #: Review fields the caller sent for a page that takes no relation review; the write drops them.
+    ignored_review_fields: tuple[str, ...] = ()
+    relationship_plan: unit_edges.StoredPlan | None = None
+    store_expectations: Mapping[str, StoreExpectation] | None = None
+    anchor_landings: tuple[AnchorLanding, ...] = ()
+    retire_units: tuple[str, ...] = ()
+    #: The weak relations a preview found in the write (`relation_barrier.WEAK_PREVIEW_NEXT_ACTION`), and
+    #: how many it adds; a commit never carries them, because it refuses or has been reviewed.
+    weak_relations: tuple[relation_barrier.WeakEdge, ...] = ()
+    weak_relation_count: int = 0
 
     @property
     def before_hash(self) -> str:
@@ -1173,10 +1207,13 @@ class ExistingPreflight:
         }
         if self.operation == "tier2_overwrite":
             value["draft_token"] = self.transition_token
-        if self.profile:
-            value["next_action"] = PROFILE_PREVIEW_NEXT_ACTION
+        if fields := relation_review.ReviewFieldCheck(ignored=self.ignored_review_fields).as_dict():
+            value["relation_review_fields"] = fields
+        if next_action := _review_next_action(self.profile, self.weak_relations):
+            value["next_action"] = next_action
             # An in-place change's proof is its transition token alone, so the token is its `review_token`.
             value["review_token"] = self.transition_token
+        value.update(_weak_relations_fields(self.weak_relations, self.weak_relation_count))
         return value
 
 
@@ -1214,6 +1251,14 @@ class ExistingCommit:
     # Exact canonical write bytes, not the normalized semantic source hash.
     # Absent on legacy/replay results without an exact byte proof.
     after_hash: str | None = None
+    #: Review fields the commit dropped because the page takes no relation review.
+    ignored_review_fields: tuple[str, ...] = ()
+    #: Whether the page this commit wrote is a `SKILL.md` page without the fields that make it a skill.
+    not_a_skill: bool = False
+
+    def receipt_warnings(self) -> list[str]:
+        """What a commit adds to its receipt's warnings: the review fields it dropped, and a page that is no skill."""
+        return [*relation_review.review_field_warnings(self.ignored_review_fields), *_not_a_skill_warning(self)]
 
     def as_dict(self) -> dict[str, Any]:
         value = {
@@ -1257,7 +1302,6 @@ class MovePageEvaluation:
     after_contracts: memory_schema.ResolvedMemoryContracts
     before_review: semantic_contract.RelationReviewState | None
     after_review: semantic_contract.RelationReviewState | None
-    grandfathered: bool
     transition_token: str
     contract_result: semantic_contract.SemanticContractResult
     requested_decision: relation_review.LifecycleDecision | None = None
@@ -1309,6 +1353,15 @@ class MovePreflight:
                 for item in self.evaluations
             },
         }
+
+
+def _not_a_skill_warning(commit: CreationCommit | ExistingCommit) -> list[str]:
+    return [vault_skills.NOT_A_SKILL] if commit.not_a_skill else []
+
+
+def _leaves_no_skill(state: Any) -> bool:
+    """Whether the page `state` describes is a `SKILL.md` page without the fields that make it a skill."""
+    return vault_skills.is_skill_file(state.path) and vault_skills.recognise(state.path, state.frontmatter) is None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1487,7 +1540,8 @@ RecoveryMutation = Callable[[], None]
 
 
 def _existing_transition_token(
-    *, operation: str, path: str, before_hash: str, after_hash: str, stamp: str | None = None
+    *, operation: str, path: str, before_hash: str, after_hash: str, stamp: str | None = None,
+    relationship_digest: str | None = None,
 ) -> str:
     payload: dict[str, Any] = {
         "version": 1,
@@ -1504,6 +1558,8 @@ def _existing_transition_token(
     # validated ones instead of drifting whenever the clock ticks between calls.
     if stamp is not None:
         payload["stamp"] = stamp
+    if relationship_digest is not None:
+        payload["relationship_digest"] = relationship_digest
     # The release that planned the transition rides in the token, so an exact
     # retry after an upgrade re-plans the same history bytes.
     from . import __version__
@@ -1640,7 +1696,8 @@ def _decode_existing_transition_token(token: str) -> dict[str, Any]:
     }
     # `stamp` is optional so a token minted before this field existed still
     # decodes; a token that omits it simply cannot pin the writer's instant.
-    if type(value) is not dict or (not required <= set(value) or bool(set(value) - required - {"stamp", "history_at", "exomem_version"})):
+    optional = {"stamp", "history_at", "exomem_version", "relationship_digest"}
+    if type(value) is not dict or not required <= set(value) or set(value) - required - optional:
         raise SemanticWriteError(
             "LIFECYCLE_TRANSITION_INVALID_TOKEN", "transition token is invalid"
         )
@@ -1658,6 +1715,12 @@ def _decode_existing_transition_token(token: str) -> dict[str, Any]:
             "LIFECYCLE_TRANSITION_INVALID_TOKEN", "transition token is invalid"
         )
     if "stamp" in value and (type(value["stamp"]) is not str or not value["stamp"]):
+        raise SemanticWriteError(
+            "LIFECYCLE_TRANSITION_INVALID_TOKEN", "transition token is invalid"
+        )
+    if "relationship_digest" in value and (
+        type(value["relationship_digest"]) is not str or len(value["relationship_digest"]) != 64
+    ):
         raise SemanticWriteError(
             "LIFECYCLE_TRANSITION_INVALID_TOKEN", "transition token is invalid"
         )
@@ -1880,6 +1943,37 @@ def creation_review_fields(review: str) -> tuple[str, str, str] | None:
     return fields[0], fields[1], fields[2]
 
 
+def _review_next_action(profile: bool, weak: Sequence[relation_barrier.WeakEdge]) -> str | None:
+    """What a preview tells the agent to do before a commit: the profile step, the weak-relation step, or both."""
+    steps = [PROFILE_PREVIEW_NEXT_ACTION] if profile else []
+    if weak:
+        steps.append(relation_barrier.weak_preview_next_action(weak))
+    return " ".join(steps) or None
+
+
+def _weak_relations_fields(weak: Sequence[relation_barrier.WeakEdge], count: int) -> dict[str, Any]:
+    """The preview fields that name the weak relations a write adds; none when it adds none."""
+    if not weak:
+        return {}
+    return {"weak_relations": [edge.as_dict() for edge in weak], "weak_relation_count": count}
+
+
+#: The existing-page operations whose public writers (`edit_note`, `add_observation`) take `review`.
+_REVIEWED_OPERATIONS = frozenset({"edit", "observe"})
+
+
+def _weak_review(reviewable: bool, *, validate_only: bool, reviewed: bool) -> relation_barrier.Weak:
+    """How the barrier treats a weak relation: a preview lists it, a reviewed write passes it, any other refuses it.
+
+    A writer that takes no `review` refuses it even in a preview, because no review could follow.
+    """
+    if not reviewable:
+        return "refuse"
+    if validate_only:
+        return "list"
+    return "skip" if reviewed else "refuse"
+
+
 def _is_profile(vault_root: Path, *page_types: object) -> bool:
     types = note_types.Basis(vault_root).reading()
     return any(types.selects(semantic_contract.normalized_compiled_type(value), note_types.profile) for value in page_types)
@@ -2053,12 +2147,16 @@ def preflight_existing(
     validate_only: bool = False,
     timings: MutationTimings | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
+    relationship_plan: unit_edges.StoredPlan | None = None,
+    retire_units: tuple[str, ...] = (),
+    accepted_relation: tuple[str, str] | None = None,
 ) -> ExistingPreflight:
     """Evaluate an existing-page transition without mutating any shared state.
 
     `timings` is a pure instrument: pass a `MutationTimings` to collect
     per-stage spans, or omit it and nothing about the behaviour or the
-    returned payload changes.
+    returned payload changes. `accepted_relation` is internal: only the relation
+    queue's accept step sets it, never a wire parameter.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     with (
@@ -2079,7 +2177,22 @@ def preflight_existing(
             validate_only=validate_only,
             timings=timings,
             status_basis=status_basis,
+            relationship_plan=relationship_plan,
+            retire_units=retire_units,
+            accepted_relation=accepted_relation,
         )
+
+
+def _check_unit_names(
+    after: semantic_units.SemanticUnitDocument, before: semantic_units.SemanticUnitDocument | None = None,
+) -> None:
+    prior = {} if before is None else before.name_counts()
+    for name, owners in sorted(after.name_counts().items()):
+        if owners > 1 and owners > prior.get(name, 0):
+            raise SemanticWriteError(
+                DUPLICATE_SEMANTIC_ANCHOR,
+                f"more than one unit uses the name {name!r} on this page",
+            )
 
 
 def _preflight_existing(
@@ -2097,6 +2210,9 @@ def _preflight_existing(
     validate_only: bool = False,
     timings: MutationTimings | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
+    relationship_plan: unit_edges.StoredPlan | None = None,
+    retire_units: tuple[str, ...] = (),
+    accepted_relation: tuple[str, str] | None = None,
 ) -> ExistingPreflight:
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     relation_disposition = relation_review.normalize_relation_disposition(relation_disposition)
@@ -2105,11 +2221,8 @@ def _preflight_existing(
             "LIFECYCLE_TRANSITION_INVALID_OPERATION",
             "existing semantic write operation is unsupported",
         )
-    if relation_disposition not in {None, "reviewed_none"}:
-        raise SemanticWriteError(
-            "INVALID_RELATION_REVIEW",
-            "relation disposition must be 'reviewed_none' or 'reviewed-none'",
-        )
+    if (refused := relation_review.disposition_refusal(relation_disposition)) is not None:
+        raise SemanticWriteError("INVALID_RELATION_REVIEW", refused)
     root = Path(vault_root)
     # Idempotent backstop, deliberately kept: every caller today already hands
     # over a canonical rel (the Tier 2 writers via `resolve_under_vault`,
@@ -2121,6 +2234,7 @@ def _preflight_existing(
     # re-spell stays self-consistent, and a canonical input is a no-op.
     path = vault.canonical_vault_rel(root, path)
     entry_generation = _entry_commit_generation(root)
+    entry_identity = semantic_contract.entry_store_identity(root)
     with mutation_timing_span(timings, "preflight.read_guarded"):
         exact_before_source, primary_guard = vault.read_guarded_text(root, root / path)
     raw_before_hash = vault.content_hash(exact_before_source)
@@ -2132,8 +2246,9 @@ def _preflight_existing(
         raise SemanticWriteError(
             page_lineage.PROTECTED_CODE, page_lineage.protected_reason(lineage_change)
         )
-    after_source = _place_origin_source(path, after_source, before_source=before_source)
-    origin_inputs = _prepare_origin_inputs(root, path, after_source, before_source=before_source)
+    with mutation_timing_span(timings, "preflight.origin_inputs"):
+        after_source = _place_origin_source(path, after_source, before_source=before_source)
+        origin_inputs = _prepare_origin_inputs(root, path, after_source, before_source=before_source)
     if expected_before_hash is not None and expected_before_hash != raw_before_hash:
         raise SemanticWriteError("STALE_SEMANTIC_WRITE", "page changed before semantic preflight")
     # Tier-2 overwrite is the deliberate break-glass route for repairing a
@@ -2143,26 +2258,28 @@ def _preflight_existing(
     if operation != "tier2_overwrite":
         _reject_generic_structured_item_write(path, before_source)
 
-    closure_required = bool(
-        operation == "tier2_overwrite"
-        or source_closure.source_claims(before_source, note_types.Basis(root))
-        != source_closure.source_claims(after_source, note_types.Basis(root))
-    )
-    closure_plan = source_closure.prepare_source_closure(
-        root,
-        after_source,
-        destination=path,
-        prior_markdown=before_source,
-        required=closure_required,
-    )
-    if closure_required and not closure_plan.inspection.closed:
-        raise SemanticWriteError(
-            source_closure.UNRESOLVED_CODE,
-            source_closure.UNRESOLVED_MESSAGE,
-            details=closure_plan.inspection.public_details(),
+    with mutation_timing_span(timings, "preflight.source_closure"):
+        closure_required = bool(
+            operation == "tier2_overwrite"
+            or source_closure.source_claims(before_source, note_types.Basis(root))
+            != source_closure.source_claims(after_source, note_types.Basis(root))
         )
+        closure_plan = source_closure.prepare_source_closure(
+            root,
+            after_source,
+            destination=path,
+            prior_markdown=before_source,
+            required=closure_required,
+        )
+        if closure_required and not closure_plan.inspection.closed:
+            raise SemanticWriteError(
+                source_closure.UNRESOLVED_CODE,
+                source_closure.UNRESOLVED_MESSAGE,
+                details=closure_plan.inspection.public_details(),
+            )
 
-    with mutation_timing_span(timings, "preflight.registries"):
+    # Close the registry snapshot before the freshness checks and commit.
+    with read.request_snapshot(root), mutation_timing_span(timings, "preflight.registries"):
         registry = relation_registry.load_registry(root)
         language = semantic_language_registry.load_registry(root)
         loaded_contracts = memory_schema.load_saved_contracts(root)
@@ -2179,12 +2296,14 @@ def _preflight_existing(
             registry=corpus_registry,
             language_registry=corpus_language,
             status_basis=status_basis,
+            writer_preflight=True,
         )
     resolver_freshness_after = freshness.triple(root, "vault")
     resolver_freshness = (
         resolver_freshness_before if resolver_freshness_before == resolver_freshness_after else None
     )
-    with mutation_timing_span(timings, "preflight.page_states"):
+    # Keep the before and after page states at one revision for preflight only.
+    with read.request_snapshot(root), mutation_timing_span(timings, "preflight.page_states"):
         before = semantic_contract.build_page_state(
             root,
             path,
@@ -2226,6 +2345,35 @@ def _preflight_existing(
             origin_inputs = _prepare_origin_inputs(
                 root, path, after_source, before_source=before_source
             )
+        if relationship_plan is not None and relationship_plan.writes:
+            pages = {}
+            for planned in relationship_plan.writes:
+                rel = planned.path.relative_to(root).as_posix()
+                assert isinstance(planned.content, str)
+                pages[rel] = semantic_contract.build_page_state(
+                    root, rel, planned.content, relation_registry=registry,
+                    language_registry=language, status_basis=status_basis,
+                )
+            after_corpus = after_corpus.with_pages(pages, prior_claims=after_corpus.prior_claims)
+        before_corpus, after_corpus = unit_edges.with_stored_facts(
+            root, path, before_corpus, after_corpus, relationship_plan,
+        )
+        _check_unit_names(after.document, before.document)
+        unit_names = [(path, before.document, after.document)]
+        moved = relationship_plan.moved_unit_refs if relationship_plan is not None else ()
+        relocated = relationship_plan.relocated_units if relationship_plan is not None else ()
+        if relationship_plan is not None and relationship_plan.writes:
+            for rel, proposed in pages.items():
+                prior = before_corpus.pages.get(rel)
+                unit_names.append((rel, prior.document if prior is not None else None, proposed.document))
+                if prior is not None:
+                    unit_references.require_kept(
+                        root, rel, prior.document, proposed.document, kept=moved, relocated_ids=relocated,
+                    )
+        unit_references.require_available_names(root, unit_names)
+        unit_references.require_kept(
+            root, path, before.document, after.document, kept=(*retire_units, *moved), relocated_ids=relocated,
+        )
     if not validate_only:
         require_profile_preview(root, before.page_type, after.page_type, previewed=transition_token is not None)
     before_contracts = memory_schema.resolve_contracts(
@@ -2255,7 +2403,8 @@ def _preflight_existing(
                 proposed_source=after_source,
                 primary_guard=primary_guard,
             )
-        with mutation_timing_span(timings, "preflight.relation_review"):
+        # Close the relation-review snapshot before entering the commit boundary.
+        with read.request_snapshot(root), mutation_timing_span(timings, "preflight.relation_review"):
             before_review = relation_review.load_relation_review(
                 root, before, corpus=before_corpus, admission=admission,
             )
@@ -2263,16 +2412,19 @@ def _preflight_existing(
                 root, after, corpus=after_corpus, admission=admission,
             )
 
+    relationship_digest = relationship_plan.digest if relationship_plan is not None else None
     token = transition_token or _existing_transition_token(
         operation=operation,
         path=path,
         before_hash=raw_before_hash,
         after_hash=after.source_hash,
         stamp=stamp,
+        relationship_digest=relationship_digest,
     )
     token_value = _decode_existing_transition_token(token)
     committed_replay = bool(
         transition_token is not None
+        and relationship_plan is None
         and token_value["operation"] == operation
         and token_value["path"] == path
         and token_value["after_hash"] == raw_before_hash
@@ -2282,6 +2434,7 @@ def _preflight_existing(
         token_value["operation"] != operation
         or token_value["path"] != path
         or token_value["after_hash"] != after.source_hash
+        or token_value.get("relationship_digest") != relationship_digest
         or (token_value["before_hash"] != raw_before_hash and not committed_replay)
     ):
         raise SemanticWriteError(
@@ -2314,12 +2467,20 @@ def _preflight_existing(
     # transition has no validate result to copy a hash from; the server's own `transition_hash`
     # stands in for it.
     review_requested: semantic_contract.RelationReviewState | None = None
+    ignored_review_fields: tuple[str, ...] = ()
+    if applicability != "full":
+        # A page the review never reaches has no use for review fields: record no decision and
+        # report them dropped, as a creation does. A refusal would only make the caller resend.
+        ignored_review_fields = relation_review.check_review_fields(
+            {
+                "relation_disposition": relation_disposition,
+                "relation_review_hash": relation_review_hash,
+                "relation_review_reason": relation_review_reason,
+            },
+            False,
+        ).ignored
+        relation_disposition = None
     if relation_disposition == "reviewed_none":
-        if applicability != "full":
-            raise SemanticWriteError(
-                "INVALID_RELATION_REVIEW",
-                "reviewed-none applies only to an active compiled result",
-            )
         if not validate_only and relation_review_hash is None:
             if transition_token is not None:
                 absent = relation_review.missing_review_fields_error(
@@ -2361,29 +2522,36 @@ def _preflight_existing(
             reason=requested_decision.reason,
             reference=requested_decision.reference,
         )
-    refusal = relation_barrier.evaluate(
+    # An edit that carries the transition token of its own preview has been reviewed: the token binds
+    # the exact before and after bytes, and the check above refused any other. The preview lists the
+    # weak relations instead of refusing them.
+    reviewable = operation in _REVIEWED_OPERATIONS
+    verdict = relation_barrier.evaluate(
         after,
         after_corpus,
         prior=before,
         prior_corpus=before_corpus,
         operation=operation,
+        weak=_weak_review(reviewable, validate_only=validate_only, reviewed=transition_token is not None),
+        reviewable=reviewable,
+        accepted=accepted_relation,
     )
-    if refusal is not None:
-        raise SemanticWriteError(relation_barrier.CODE, refusal.reason, details=refusal.details())
+    if verdict.refusal is not None:
+        raise SemanticWriteError(
+            verdict.refusal.code, verdict.refusal.reason, details=verdict.refusal.details()
+        )
 
     manifest = activation_manifest.load_manifest(root)
     boundary = activation_manifest.plan_activation_boundary(
         before_corpus.activation_census, manifest=manifest, vault_root=root
     )
-    grandfathered = activation_manifest.is_grandfathered(
+    grandfathered = _grandfathered(
         root,
-        path,
-        source_hash=before.source_hash,
-        exomem_id=before.identity if before.identity_kind == "exomem_id" else None,
+        before,
+        text=before_source,
         manifest=boundary.manifest,
         census=before_corpus.activation_census,
         identity_census=before_corpus.identity_census,
-        eligible_compiled=before.eligible_compiled,
         status_basis=status_basis,
     )
     def evaluate_with(review: semantic_contract.RelationReviewState | None):
@@ -2421,6 +2589,7 @@ def _preflight_existing(
             corpus_census=before_corpus_census,
             status_dependencies=after_corpus.status_dependencies,
             definitions=semantic_contract.page_definitions_witnesses(before, after),
+            entry_store_identity=entry_identity,
         )
     return ExistingPreflight(
         applicability,
@@ -2454,6 +2623,11 @@ def _preflight_existing(
         origin_inputs,
         provenance_server_at=provenance_server_at,
         profile=_is_profile(root, before.page_type, after.page_type),
+        ignored_review_fields=ignored_review_fields,
+        relationship_plan=relationship_plan,
+        retire_units=retire_units,
+        weak_relations=verdict.weak,
+        weak_relation_count=verdict.weak_count,
     )
 
 
@@ -2463,17 +2637,13 @@ def _reevaluate_existing(
     manifest: activation_manifest.ActivationManifest,
     status_basis: lifecycle_statuses.Basis,
 ) -> tuple[semantic_contract.SemanticContractResult, bool]:
-    grandfathered = activation_manifest.is_grandfathered(
+    grandfathered = _grandfathered(
         preflight.before_corpus.vault_root,
-        preflight.path,
-        source_hash=preflight.before.source_hash,
-        exomem_id=(
-            preflight.before.identity if preflight.before.identity_kind == "exomem_id" else None
-        ),
+        preflight.before,
+        text=preflight.before_source,
         manifest=manifest,
         census=preflight.activation_census,
         identity_census=preflight.before_corpus.identity_census,
-        eligible_compiled=preflight.before.eligible_compiled,
         status_basis=status_basis,
     )
     result = semantic_contract.evaluate(
@@ -2526,6 +2696,8 @@ def _commit_existing_locked(
     history_write = compiled_history.plan_entry(
         root, preflight=preflight, token=_decode_existing_transition_token(preflight.transition_token),
         reason=history_reason,
+        stored_before=preflight.before_corpus.stored_relation_facts,
+        stored_after=preflight.after_corpus.stored_relation_facts,
     )
     if history_write is not None:
         auxiliaries = (*auxiliaries, history_write)
@@ -2604,8 +2776,16 @@ def _commit_existing_locked(
     lifecycle_writes: tuple[vault.PlannedWrite, ...] = ()
     required_guards: tuple[vault.PathGuard | vault.DirectoryCensusGuard, ...] = ()
     lifecycle_state: str | None = None
+    # The relationship transaction carries its own history. A primary lifecycle
+    # receipt cannot distinguish a before and after with the same page hash.
+    relationship_only = (
+        preflight.relationship_plan is not None
+        and preflight.before_hash == preflight.after.source_hash
+        and preflight.requested_decision is None
+    )
     stable_active = (
-        preflight.applicability == "full"
+        not relationship_only
+        and preflight.applicability == "full"
         and preflight.after.identity_kind == "exomem_id"
         and preflight.after.review_fingerprint is not None
         and preflight.after_corpus.identity_census.paths_by_identity.get(preflight.after.identity)
@@ -2665,6 +2845,16 @@ def _commit_existing_locked(
         required_guards = lifecycle.required_guards
 
     writes = [*lifecycle_writes, *auxiliaries]
+    relationship_plan = preflight.relationship_plan
+    relationship_guards = ()
+    if relationship_plan is not None:
+        visible = vault.writer_link_visibility(root)
+        if visible is not None and not all(visible(path) for path in relationship_plan.target_paths):
+            raise SemanticWriteError(
+                "RELATIONSHIP_END_NOT_FOUND", "the relationship target is unavailable",
+            )
+        writes.extend(relationship_plan.writes)
+        relationship_guards = relationship_plan.guards
     primary_write = vault.PlannedWrite(
             root / preflight.path,
             preflight.after_source,
@@ -2711,8 +2901,10 @@ def _commit_existing_locked(
         for reference in custody_refs:
             source_custody.require_publishable(root, reference)
         if admission is not None:
-            if not admission(relation_review.lifecycle_prepared_path(root, preflight.after.identity).relative_to(root).as_posix()):
-                raise ValueError("WRITE_REFUSED: target is unavailable")
+            slot = relation_review.lifecycle_prepared_path(root, preflight.after.identity)
+            _recheck_lifecycle_admission(
+                root, admission, (slot.relative_to(root).as_posix(),), required_guards,
+            )
             if publication_entered and preflight.primary_guard.leaf_policy != "store":
                 # Files publish before this call; the store publishes every after-image atomically later.
                 source, _ = vault.read_guarded_text(root, root / preflight.path)
@@ -2730,11 +2922,17 @@ def _commit_existing_locked(
             written = vault.batch_atomic_write(
                 writes,
                 vault_root=root,
-                required_guards=(*required_guards, *origin_guards, *preflight.read_dependency_guards, *source_guards),
+                required_guards=(
+                    *required_guards, *origin_guards, *preflight.read_dependency_guards,
+                    *source_guards, *relationship_guards,
+                ),
                 index_reports=reports,
                 semantic_states={preflight.path: semantic_index.from_semantic_page_state(preflight.after)},
                 _vocabulary_auxiliaries=manifest,
                 _validate_prepared_bindings=validate_bindings,
+                _relationship_change=relationship_plan.change if relationship_plan else None,
+                _store_expectations=preflight.store_expectations,
+                _anchor_landings=preflight.anchor_landings,
             )
     except vault.PathGuardError as error:
         _recheck_origin_guards(root, origin_guards)
@@ -2810,13 +3008,15 @@ def _revalidate_existing_preflight(
                 path=preflight.path,
                 after_source=preflight.after_source,
                 operation=preflight.operation,
-                expected_before_hash=preflight.before.source_hash,
+                expected_before_hash=preflight.before_hash,
                 transition_token=preflight.transition_token,
                 relation_disposition=relation_disposition,
                 relation_review_hash=relation_review_hash,
                 relation_review_reason=relation_review_reason,
                 status_basis=status_basis,
                 timings=nested,
+                relationship_plan=preflight.relationship_plan,
+                retire_units=preflight.retire_units,
             )
         finally:
             if timings is not None and nested is not None:
@@ -2824,6 +3024,9 @@ def _revalidate_existing_preflight(
         return replace(
             refreshed, read_dependency_guards=preflight.read_dependency_guards,
             provenance_server_at=preflight.provenance_server_at,
+            ignored_review_fields=preflight.ignored_review_fields,
+            store_expectations=preflight.store_expectations,
+            anchor_landings=preflight.anchor_landings,
         )
 
 
@@ -2856,13 +3059,15 @@ def _structure_suggestion(
     unreadable review state, costs the caller the question, never the write:
     asking on every write when decisions cannot be read would turn it into noise.
 
-    A response carries one question. The ownership question leads the cohesion question:
+    A response carries one suggestion. A rename after the user's own retitle leads: it
+    asks nothing, the edit is the approval. The ownership question leads the cohesion question:
     a page's home decides what its size means. `created` and `previous` (the page before
     an edit) tell the ownership review whether this write opens its item.
     """
-    from . import note_cohesion, ownership_review
+    from . import name_drift, note_cohesion, ownership_review
 
     questions: tuple[Callable[[], dict[str, Any] | None], ...] = (
+        lambda: name_drift.suggestion_after_write(vault_root, state, previous=previous),
         lambda: ownership_review.suggestion_after_write(
             vault_root, state, created=created, previous=previous
         ),
@@ -2884,13 +3089,30 @@ def _records_routing_from_terms(
     terms: Sequence[str],
     facets: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, Any] | None:
-    """Route authored terms through visible projected claims. Advisory; fail open."""
-    try:
-        from . import collection_claims, due_state
+    """Route authored terms through visible projected claims, naming the collection's capture method.
 
-        return collection_claims.route(
-            terms, due_state.routing_targets(vault_root), facets=facets
+    Advisory; fail open.
+    """
+    try:
+        from . import capture_method, collection_claims, due_state
+
+        targets = due_state.routing_targets(vault_root, projected=True)
+        routed = collection_claims.route(terms, targets, facets=facets)
+        if routed is None:
+            return None
+        declared = next(
+            (target.capture_method for target in targets if target.collection == routed["collection"]), None
         )
+        # Naming the method is a courtesy of the route, never a condition of it: a method that does not
+        # resolve for this caller leaves the route as it was.
+        method = (
+            capture_method.resolve(vault_root, declared, readable=due_state.routing_visibility(vault_root))
+            if declared
+            else None
+        )
+        if method is None:
+            return routed
+        return {**routed, "method": {"title": method.title, "read_ref": method.ref}}
     except Exception:  # noqa: BLE001 -- routing advice never breaks a commit
         log.debug("collection claims routing failed (non-fatal)", exc_info=True)
         return None
@@ -3292,6 +3514,8 @@ def commit_existing(
     context = _relation_advisory_context(vault_root, preflight.after)
     return replace(
         committed,
+        ignored_review_fields=preflight.ignored_review_fields,
+        not_a_skill=_leaves_no_skill(preflight.after),
         structure_suggestion=suggestion,
         records_routing=delivered_routing,
         due_state=due,
@@ -3586,15 +3810,18 @@ def _corpus_with_pages(
 
     A link that names a path some page left resolves by the lineage these pages hold, before the
     index has refreshed: the claims are the index's with these pages applied.
+
+    `corpus` is patched by these pages, so a move step re-derives only the links they reach, not
+    every relation in the vault (`SemanticCorpusContext.with_pages`).
     """
     status_basis = status_basis or lifecycle_statuses.Basis(root)
-    states = dict(corpus.pages)
+    delta: dict[str, semantic_contract.SemanticPageState | None] = {}
     changed: dict[str, semantic_contract.SemanticPageState] = {}
     for rel, text in pages.items():
         if text is None:
-            states.pop(rel, None)
+            delta[rel] = None
             continue
-        state = semantic_contract.build_page_state(
+        delta[rel] = changed[rel] = semantic_contract.build_page_state(
             root,
             rel,
             text,
@@ -3602,24 +3829,10 @@ def _corpus_with_pages(
             language_registry=language,
             status_basis=status_basis,
         )
-        states[rel] = state
-        changed[rel] = state
-    identity_census = corpus.identity_census.with_pages(
-        {rel: changed.get(rel) for rel in pages}, casefold_paths=vault.vault_casefolds(root)
-    )
     claims = prior_claims.current(root).with_pages(
         {rel: None if text is None else text.encode("utf-8") for rel, text in pages.items()}
     )
-    return (
-        semantic_contract.SemanticCorpusContext.from_states(
-            root,
-            states.values(),
-            registry=registry,
-            identity_census=identity_census,
-            prior_claims=claims,
-        ),
-        changed,
-    )
+    return corpus.with_pages(delta, prior_claims=claims), changed
 
 
 def _move_dependency_signature(
@@ -3817,6 +4030,84 @@ def _corpus_before_rename(
     )
 
 
+def _grandfathered(
+    root: Path,
+    page: semantic_contract.SemanticPageState,
+    *,
+    text: str | None,
+    manifest: activation_manifest.ActivationManifest | None,
+    census: activation_manifest.ActivationCensus | None,
+    identity_census: semantic_contract.StableIdentityCensus,
+    status_basis: lifecycle_statuses.Basis,
+) -> bool:
+    """Whether `page` belongs to the activation baseline, through the moves its lineage records.
+
+    A page whose id the manifest holds is matched by that id wherever it lives. Any other page,
+    including one that the id backfill stamped after activation, is matched by its path and
+    bytes, and a governed move changes both: it leaves the path and appends the lineage entry
+    that names it. Removing that entry gives back the bytes the move found
+    (`page_lineage.remove_latest`), so the page still matches the entry its old path holds.
+    `text` is the page's logical text when the caller has it; otherwise it is read only for an
+    unmatched page that records a move and has no entry by id.
+
+    The old path's baseline passes only to the page that alone left it. A copy that stands
+    beside its original, or one of two copies of a moved page, inherits nothing: no page may
+    stand at the old path, and the path's prior claims must name this page only, the rule by
+    which a link to that path resolves (`prior_claims`). Every caller judges the vault's
+    current state, so the index's current claims are the ones it holds.
+    """
+    exomem_id = page.identity if page.identity_kind == "exomem_id" else None
+
+    def held(path: str, source_hash: str) -> bool:
+        return activation_manifest.is_grandfathered(
+            root,
+            path,
+            source_hash=source_hash,
+            exomem_id=exomem_id,
+            manifest=manifest,
+            census=census,
+            identity_census=identity_census,
+            eligible_compiled=page.eligible_compiled,
+            status_basis=status_basis,
+        )
+
+    if held(page.path, page.baseline_hash):
+        return True
+    # The frozen frontmatter holds tuples, which `page_lineage.entries` refuses, so the
+    # entries are parsed from the text below.
+    records_lineage = any(page.frontmatter.get(name) for name in page_lineage.FIELDS)
+    if (
+        manifest is None or not page.eligible_compiled or not records_lineage
+        # An entry that holds the page's id matches it wherever it lives, and `held` decided.
+        # A page stamped after activation has no such entry, so its path baseline travels
+        # through the lineage like an unstamped page's.
+        or activation_manifest.stable_entry(manifest, exomem_id) is not None
+    ):
+        return False
+    if text is None:
+        try:
+            raw, _guard = vault.read_guarded_text(root, root / page.path)
+        except (OSError, UnicodeDecodeError, vault.PathGuardError):
+            return False
+        text = vault.markdown_lf(raw)
+    if vault.content_hash(text) != page.source_hash:
+        return False
+    for entry in reversed(page_lineage.entries(page_lineage.read_front(text)[0])):
+        prior = page_lineage.entry_path(entry)
+        if prior is None:
+            return False
+        try:
+            text = page_lineage.remove_latest(text, prior)
+        except page_lineage.LineageError:
+            return False
+        if held(prior, activation_manifest.baseline_hash(text)):
+            if vault.served_page_bytes(root, prior) is not None:
+                return False
+            claimants = prior_claims.current(root).claimants(prior.removesuffix(".md"))
+            return claimants == (page.path,)
+    return False
+
+
 def _renewed_decision(
     root: Path,
     identity: str,
@@ -3846,8 +4137,6 @@ def _evaluate_relocation(
     after_corpus: semantic_contract.SemanticCorpusContext,
     loaded_contracts: tuple[memory_schema.LoadedMemoryContract, ...],
     language: semantic_language_registry.SemanticLanguageRegistry,
-    manifest: activation_manifest.ActivationManifest | None,
-    status_basis: lifecycle_statuses.Basis,
 ) -> list[MovePageEvaluation]:
     """Judge each page a relocation changes, as `move`: the moved page as the move's own write,
     every other page as a read whose links the relocation rewrites.
@@ -3931,21 +4220,6 @@ def _evaluate_relocation(
                         )
                 except relation_review.RelationReviewError as error:
                     raise SemanticWriteError(error.code, error.reason) from error
-        grandfathered = bool(
-            before.identity_kind == "exomem_id"
-            and before.eligible_compiled
-            and activation_manifest.is_grandfathered(
-                root,
-                before.path,
-                source_hash=before.source_hash,
-                exomem_id=before.identity,
-                manifest=manifest,
-                census=before_corpus.activation_census,
-                identity_census=before_corpus.identity_census,
-                eligible_compiled=before.eligible_compiled,
-                status_basis=status_basis,
-            )
-        )
         result = semantic_contract.evaluate(
             before=before,
             after=after,
@@ -3957,7 +4231,10 @@ def _evaluate_relocation(
             after_corpus=after_corpus,
             before_review=before_review,
             after_review=after_review,
-            grandfathered=grandfathered,
+            # A relocation changes paths and link spellings, not what a page says: each page,
+            # moved or rewritten, grandfathered or not, is refused only for the error keys the
+            # relocation adds.
+            non_worsening=True,
             include_relation_disposition=applicability == "full",
             language_registry=language,
         )
@@ -3980,7 +4257,6 @@ def _evaluate_relocation(
                 after_contracts,
                 before_review,
                 after_review,
-                grandfathered,
                 token,
                 result,
                 requested_decision,
@@ -4144,8 +4420,6 @@ def preflight_move(
         after_corpus=after_corpus,
         loaded_contracts=loaded_contracts,
         language=language,
-        manifest=boundary.manifest,
-        status_basis=status_basis,
     )
     return MovePreflight(
         old_path,
@@ -4183,6 +4457,49 @@ def _plan_move_lifecycle(
     )
 
 
+def _carry_lifecycle(
+    root: Path,
+    *,
+    operation: str,
+    identity: str,
+    before: relation_review.LifecyclePrimaryBinding,
+    after: relation_review.LifecyclePrimaryBinding,
+    token: str,
+    decision: relation_review.LifecycleDecision | None,
+    carried_from: relation_review.LifecycleDecision | None,
+    auxiliary_hash: str,
+    admission: Callable[[str], bool] | None = None,
+) -> relation_review.LifecycleTransitionPlan:
+    """Plan the lifecycle record that binds a page's next bytes, for a write that moves it on.
+
+    A pending or stale record for the page refuses, as it does for every write of that page.
+    """
+    try:
+        prepared = relation_review.build_lifecycle_prepared_transition(
+            transition_id=_existing_transition_id(token),
+            operation=operation,
+            page_identity=identity,
+            before_path=before.path,
+            before_source_hash=before.source_hash,
+            after_path=after.path,
+            after_source_hash=after.source_hash,
+            after_fingerprint=after.review_fingerprint,
+            decision=decision,
+            transition_token=token,
+            auxiliary_hash=auxiliary_hash,
+            carried_from=carried_from,
+        )
+        return relation_review.plan_lifecycle_transition(
+            root,
+            decision=decision,
+            prepared=prepared,
+            current=before,
+            admission=admission,
+        )
+    except relation_review.RelationReviewError as error:
+        raise SemanticWriteError(error.code, error.reason) from error
+
+
 def _plan_relocation_lifecycle(
     root: Path,
     evaluations: tuple[MovePageEvaluation, ...],
@@ -4213,33 +4530,21 @@ def _plan_relocation_lifecycle(
         )
         if not stable_active:
             continue
-        try:
-            prepared = relation_review.build_lifecycle_prepared_transition(
-                transition_id=_existing_transition_id(item.transition_token),
-                operation="move",
-                page_identity=item.after.identity,
-                before_path=item.before.path,
-                before_source_hash=item.before.source_hash,
-                after_path=item.after.path,
-                after_source_hash=item.after.source_hash,
-                after_fingerprint=item.after.review_fingerprint,
-                decision=item.requested_decision,
-                transition_token=item.transition_token,
-                auxiliary_hash=auxiliary_hash,
-                carried_from=item.carried_from,
-            )
-            plan = relation_review.plan_lifecycle_transition(
-                root,
-                decision=item.requested_decision,
-                prepared=prepared,
-                current=relation_review.LifecyclePrimaryBinding(
-                    item.before.path,
-                    item.before.source_hash,
-                    item.before.review_fingerprint,
-                ),
-            )
-        except relation_review.RelationReviewError as error:
-            raise SemanticWriteError(error.code, error.reason) from error
+        plan = _carry_lifecycle(
+            root,
+            operation="move",
+            identity=item.after.identity,
+            before=relation_review.LifecyclePrimaryBinding(
+                item.before.path, item.before.source_hash, item.before.review_fingerprint,
+            ),
+            after=relation_review.LifecyclePrimaryBinding(
+                item.after.path, item.after.source_hash, item.after.review_fingerprint,
+            ),
+            token=item.transition_token,
+            decision=item.requested_decision,
+            carried_from=item.carried_from,
+            auxiliary_hash=auxiliary_hash,
+        )
         writes.extend(plan.writes)
         guards.extend(plan.required_guards)
         states.append((item.after.identity, plan.state))
@@ -4289,11 +4594,6 @@ class ProjectedMoves:
         )
         self._disk_claims = prior_claims.current(root)
         self._contracts = memory_schema.load_saved_contracts(root)
-        self._manifest = activation_manifest.plan_activation_boundary(
-            self._disk.activation_census,
-            manifest=activation_manifest.load_manifest(root),
-            vault_root=root,
-        ).manifest
         # The corpus last judged, its claims, and the text of each page it holds apart from the
         # vault's.
         self._corpus = self._disk
@@ -4332,8 +4632,6 @@ class ProjectedMoves:
             after_corpus=after_corpus,
             loaded_contracts=self._contracts,
             language=self._language,
-            manifest=self._manifest,
-            status_basis=self._status_basis,
         ))
 
     def _at(
@@ -4457,11 +4755,6 @@ def preflight_rewrites(
         language=language,
         status_basis=status_basis,
     )
-    boundary = activation_manifest.plan_activation_boundary(
-        before_corpus.activation_census,
-        manifest=activation_manifest.load_manifest(root),
-        vault_root=root,
-    )
     evaluations = _evaluate_relocation(
         root,
         pairs=tuple((rel, rel) for rel in sorted(changed)),
@@ -4471,8 +4764,6 @@ def preflight_rewrites(
         after_corpus=after_corpus,
         loaded_contracts=memory_schema.load_saved_contracts(root),
         language=language,
-        manifest=boundary.manifest,
-        status_basis=status_basis,
     )
     return RewritePreflight(rewrite_tuple, tuple(evaluations), after_corpus)
 
@@ -4570,6 +4861,98 @@ def require_lifecycle_settled(vault_root: Path, pages: Mapping[str, str]) -> Non
             )
 
 
+def _recheck_lifecycle_admission(
+    root: Path,
+    admission: PrimaryAdmission,
+    paths: Iterable[str],
+    guards: Iterable[vault.PathGuard | vault.DirectoryCensusGuard],
+) -> None:
+    from . import state_paths
+    from .governance import policy
+
+    # A stored census binds the policy's admitted names, even if no stored bytes changed.
+    with state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot():
+        check_path = admission.prepare()
+        if not all(check_path(path) for path in paths):
+            raise ValueError("WRITE_REFUSED: target is unavailable")
+        for guard in guards:
+            relation_review._recheck_stored_lifecycle_census(root, guard, check_path)
+
+
+def plan_anchor_lifecycle(
+    vault_root: Path, rel: str, before_text: str, after_text: str, *, primary_guard: vault.PathGuard,
+) -> tuple[
+    tuple[vault.PlannedWrite, ...],
+    tuple[vault.PathGuard | vault.DirectoryCensusGuard, ...],
+    Callable[[], None] | None,
+]:
+    """The lifecycle record that the anchor writer commits with a page's anchored bytes.
+
+    A block anchor changes the page's bytes, and with them the fingerprint that its lifecycle
+    record binds; it changes nothing the page says. The record then carries the page's review
+    forward as an edit that keeps it does. The decision can outlive its slot. A pending record
+    is an interrupted write that its own retry finishes first, and a stale one is
+    for reconcile to settle: both refuse here, and the caller leaves the page unanchored.
+    """
+    from . import memory_refs, vocabulary_auxiliaries
+
+    root = Path(vault_root)
+    # A caller's filtered vocabulary does not decide which exact review records bind the page.
+    identity = memory_refs.identity_from_markdown(before_text)
+    if identity is None:
+        return (), (), None
+    if identity != memory_refs.identity_from_markdown(after_text):
+        raise SemanticWriteError("LIFECYCLE_TRANSITION_MISMATCH", "anchoring changed the page identity")
+    before, after = (
+        relation_review.LifecyclePrimaryBinding(rel, vault.content_hash(text),
+                                                semantic_contract.review_content_fingerprint(identity, text))
+        for text in (before_text, after_text)
+    )
+    admission = vocabulary_auxiliaries.lifecycle_admission(
+        root, primary_path=rel, current_source=before_text, proposed_source=after_text,
+        primary_guard=primary_guard,
+    )
+    slot = relation_review.lifecycle_prepared_path(root, identity).relative_to(root).as_posix()
+    checked_paths = {slot}
+
+    def require_bindings() -> None:
+        _recheck_lifecycle_admission(root, admission, checked_paths, (identity_guard,))
+
+    try:
+        prior, slot_guard = relation_review._load_lifecycle_prepared_bound(root, identity, admission=admission)
+        if slot_guard is None and prior is None:
+            slot_guard = vault.PathGuard.capture(root, slot, leaf_policy="absent")
+        carried_from, review_guards = relation_review.bound_decision_for_carry(
+            root, identity, before.review_fingerprint, None if prior is None else prior.carried_from,
+            admission=admission,
+        )
+        checked_paths.update(guard.target for guard in review_guards)
+        guards = ((slot_guard,) if slot_guard is not None else ()) + review_guards
+        if prior is None and carried_from is None:
+            _, _, identity_guard = relation_review._inspect_lifecycle_identity(root, identity, admission=admission)
+            return (), (*guards, identity_guard), require_bindings
+        if prior is not None and prior.decision_reference is not None:
+            checked_paths.add(prior.decision_reference)
+    except relation_review.RelationReviewError as error:
+        raise SemanticWriteError(error.code, error.reason) from error
+    plan = _carry_lifecycle(
+        root,
+        operation="edit",
+        identity=identity,
+        before=before,
+        after=after,
+        token=_existing_transition_token(
+            operation="edit", path=rel, before_hash=before.source_hash, after_hash=after.source_hash,
+        ),
+        decision=None,
+        carried_from=carried_from,
+        auxiliary_hash=relation_review.lifecycle_auxiliary_hash((), root),
+        admission=admission,
+    )
+    identity_guard = next(guard for guard in plan.required_guards if isinstance(guard, vault.DirectoryCensusGuard))
+    return plan.writes, (*guards, *plan.required_guards), require_bindings
+
+
 def _corpus_with_recovery_states(
     root: Path,
     base: semantic_contract.SemanticCorpusContext,
@@ -4583,10 +4966,11 @@ def _corpus_with_recovery_states(
         tuple(entry for entry in base.identity_census.entries if entry.path not in removed_paths),
         base.identity_census.reference_only_entries,
     )
-    casefold_paths = vault.vault_casefolds(root)
-    for state in states:
-        pages[state.path] = state
-        identity_census = identity_census.with_page(state, casefold_paths=casefold_paths)
+    recovered = {state.path: state for state in states}
+    pages.update(recovered)
+    identity_census = identity_census.with_pages(
+        recovered, casefold_paths=vault.vault_casefolds(root)
+    )
     return semantic_contract.SemanticCorpusContext.from_states(
         root,
         pages.values(),
@@ -4745,7 +5129,7 @@ def preflight_recovery(
             and activation_manifest.is_grandfathered(
                 root,
                 after.path,
-                source_hash=after.source_hash,
+                source_hash=after.baseline_hash,
                 exomem_id=after.identity,
                 manifest=manifest,
                 census=after_corpus.activation_census,
@@ -5196,6 +5580,7 @@ def _evaluate_structural(
     source: str,
     operation: str,
     status_basis: lifecycle_statuses.Basis | None = None,
+    writer_preflight: bool = False,
 ) -> tuple[
     semantic_contract.SemanticContractResult,
     semantic_contract.SemanticPageState,
@@ -5219,7 +5604,7 @@ def _evaluate_structural(
     source = _place_origin_source(destination, source)
     contracts = memory_schema.load_saved_contracts(root)
     before, before_census = semantic_contract.build_corpus_context_with_census(
-        root, status_basis=status_basis
+        root, status_basis=status_basis, writer_preflight=writer_preflight
     )
     candidate, source = _structural_candidate(
         root, destination, source, before=before, status_basis=status_basis
@@ -5284,6 +5669,8 @@ def preflight_creation(
     status_basis: lifecycle_statuses.Basis | None = None,
     resolver: vault.WikilinkResolver | None = None,
     draft_bound: bool = True,
+    validate_only: bool = False,
+    reviewed_draft_hash: str | None = None,
 ) -> CreationPreflight:
     # A fixed phase label. Its fields split out the two corpus-sized parts as
     # whole milliseconds: `structural_ms` and `relation_review_ms`.
@@ -5307,6 +5694,8 @@ def preflight_creation(
             status_basis=status_basis,
             resolver=resolver,
             draft_bound=draft_bound,
+            validate_only=validate_only,
+            reviewed_draft_hash=reviewed_draft_hash,
         )
 
 
@@ -5330,16 +5719,16 @@ def _preflight_creation(
     status_basis: lifecycle_statuses.Basis | None,
     resolver: vault.WikilinkResolver | None,
     draft_bound: bool,
+    validate_only: bool,
+    reviewed_draft_hash: str | None,
 ) -> CreationPreflight:
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     root = Path(vault_root)
-    origin_inputs = _prepare_origin_inputs(root, path, source)
+    with call_spans.span("preflight.origin_inputs"):
+        origin_inputs = _prepare_origin_inputs(root, path, source)
     relation_disposition = relation_review.normalize_relation_disposition(relation_disposition)
-    if relation_disposition not in {None, "reviewed_none"}:
-        raise SemanticWriteError(
-            "INVALID_RELATION_REVIEW",
-            "relation disposition must be 'reviewed_none' or 'reviewed-none'",
-        )
+    if (refused := relation_review.disposition_refusal(relation_disposition)) is not None:
+        raise SemanticWriteError("INVALID_RELATION_REVIEW", refused)
     supplied_review_fields = {
         "relation_disposition": relation_disposition,
         "relation_review_hash": relation_review_hash,
@@ -5362,26 +5751,35 @@ def _preflight_creation(
         raise SemanticWriteError(
             page_lineage.PROTECTED_CODE, page_lineage.protected_reason(lineage_change)
         )
-    closure_plan = source_closure.prepare_source_closure(
-        root,
-        source,
-        destination=path,
-        resolver=resolver,
-    )
-    if not closure_plan.inspection.closed:
-        raise SemanticWriteError(
-            source_closure.UNRESOLVED_CODE,
-            source_closure.UNRESOLVED_MESSAGE,
-            details=closure_plan.inspection.public_details(),
+    with call_spans.span("preflight.source_closure"):
+        closure_plan = source_closure.prepare_source_closure(
+            root,
+            source,
+            destination=path,
+            resolver=resolver,
         )
+        if not closure_plan.inspection.closed:
+            raise SemanticWriteError(
+                source_closure.UNRESOLVED_CODE,
+                source_closure.UNRESOLVED_MESSAGE,
+                details=closure_plan.inspection.public_details(),
+            )
     entry_generation = _entry_commit_generation(root)
+    entry_identity = semantic_contract.entry_store_identity(root)
     started = time.perf_counter()
     try:
         result, state, corpus_census, before_corpus, source, after_corpus = _evaluate_structural(
-            root, destination=path, source=source, operation=operation, status_basis=status_basis
+            root,
+            destination=path,
+            source=source,
+            operation=operation,
+            status_basis=status_basis,
+            writer_preflight=True,
         )
     finally:
         measured["structural_ms"] = round((time.perf_counter() - started) * 1000.0)
+    _check_unit_names(state.document)
+    unit_references.require_available_names(root, ((path, None, state.document),))
     origin_inputs = _prepare_origin_inputs(root, path, source)
     if semantic_contract.requires_semantic_unit(state):
         if draft_id is None:
@@ -5398,18 +5796,21 @@ def _preflight_creation(
                 requested_disposition=relation_disposition,
                 predecessor_path=predecessor_path,
                 predecessor_content_hash=predecessor_content_hash,
+                structural=(before_corpus, state, after_corpus),
             )
         finally:
             measured["relation_review_ms"] = round((time.perf_counter() - started) * 1000.0)
         validation = attempt.validation
         artifact = attempt.artifact
-        _refuse_generic_relations(
+        verdict = _judge_relations(
             state,
             after_corpus,
             before_corpus,
             operation=operation,
             writer=writer,
             predecessor_path=predecessor_path,
+            validate_only=validate_only,
+            reviewed=reviewed_draft_hash is not None and reviewed_draft_hash == validation.draft_hash,
         )
         provenance_server_at = _new_provenance_time(root)
         if (
@@ -5444,6 +5845,7 @@ def _preflight_creation(
                 sorted(set(before_corpus.status_dependencies) | {state.status_dependency})
             ),
             definitions=semantic_contract.page_definitions_witnesses(state),
+            entry_store_identity=entry_identity,
         )
         return CreationPreflight(
             "full",
@@ -5472,19 +5874,26 @@ def _preflight_creation(
             ),
             draft_bound=draft_bound,
             profile=_is_profile(root, state.page_type),
+            after_corpus=after_corpus,
+            weak_relations=verdict.weak,
+            weak_relation_count=verdict.weak_count,
         )
     applicability: Literal["structural", "not_semantic"] = (
         "structural"
         if state.page_type is not None or semantic_contract.compiled_intent(state)
         else "not_semantic"
     )
-    _refuse_generic_relations(
+    # Without a review draft, the draft hash that a structural preview returns is the hash of its exact source.
+    source_hash = vault.content_hash(source)
+    verdict = _judge_relations(
         state,
         after_corpus,
         before_corpus,
         operation=operation,
         writer=writer,
         predecessor_path=predecessor_path,
+        validate_only=validate_only,
+        reviewed=reviewed_draft_hash is not None and reviewed_draft_hash == source_hash,
     )
     census_token = _capture_validity_stamp(
         root,
@@ -5494,6 +5903,7 @@ def _preflight_creation(
             sorted(set(before_corpus.status_dependencies) | {state.status_dependency})
         ),
         definitions=semantic_contract.page_definitions_witnesses(state),
+        entry_store_identity=entry_identity,
     )
     profile = _is_profile(root, state.page_type)
     return CreationPreflight(
@@ -5516,12 +5926,21 @@ def _preflight_creation(
         ) if vocabulary_binding is not None else (),
         origin_inputs,
         review_fields=relation_review.check_review_fields(supplied_review_fields, False),
-        profile_source_hash=vault.content_hash(source) if profile else None,
+        profile_source_hash=source_hash if profile or verdict.weak else None,
         profile=profile,
+        after_corpus=after_corpus,
+        weak_relations=verdict.weak,
+        weak_relation_count=verdict.weak_count,
     )
 
 
-def _refuse_generic_relations(
+#: The writers whose public tool takes no `review`: a weak relation is added later, with `edit_note`.
+#: `link` is `create_entity`, and `create_file` is `manage_memory` `files.create`; a creation with a
+#: predecessor is `supersede_note`.
+_UNREVIEWED_WRITERS = frozenset({"link", "create_file"})
+
+
+def _judge_relations(
     state: semantic_contract.SemanticPageState,
     after_corpus: semantic_contract.SemanticCorpusContext,
     before_corpus: semantic_contract.SemanticCorpusContext,
@@ -5529,18 +5948,30 @@ def _refuse_generic_relations(
     operation: str,
     writer: str,
     predecessor_path: str | None,
-) -> None:
-    """Refuse a creation that adds a generic relation."""
-    refusal = relation_barrier.evaluate(
+    validate_only: bool,
+    reviewed: bool,
+) -> relation_barrier.Verdict:
+    """Refuse a creation that adds an untyped relation or an unreviewed weak one; the verdict lists a preview's weak ones.
+
+    `reviewed` is whether the draft hash the caller sent equals the hash of this draft, which proves
+    that the agent previewed this exact write.
+    """
+    reviewable = writer not in _UNREVIEWED_WRITERS and predecessor_path is None
+    verdict = relation_barrier.evaluate(
         state,
         after_corpus,
         prior=before_corpus.pages.get(predecessor_path) if predecessor_path is not None else None,
         prior_corpus=before_corpus,
         operation=operation,
         writer=writer,
+        weak=_weak_review(reviewable, validate_only=validate_only, reviewed=reviewed),
+        reviewable=reviewable,
     )
-    if refusal is not None:
-        raise SemanticWriteError(relation_barrier.CODE, refusal.reason, details=refusal.details())
+    if verdict.refusal is not None:
+        raise SemanticWriteError(
+            verdict.refusal.code, verdict.refusal.reason, details=verdict.refusal.details()
+        )
+    return verdict
 
 
 def _entry_commit_generation(root: Path):  # noqa: ANN201 - int | None
@@ -5559,6 +5990,7 @@ def _capture_validity_stamp(
     corpus_census: tuple | None = None,
     status_dependencies: tuple[tuple[str, str], ...] | None = None,
     definitions: tuple[Any, ...] = (),
+    entry_store_identity: semantic_contract.StoreIdentity | None = None,
 ) -> tuple | None:
     """Assemble the preflight validity stamp WITHOUT a second corpus walk.
 
@@ -5585,6 +6017,7 @@ def _capture_validity_stamp(
             if corpus_census is not None
             else semantic_contract.cached_corpus_census(root)
         ),
+        entry_store_identity=entry_store_identity,
     )
     if sc_token is None:
         return None
@@ -5705,6 +6138,7 @@ def _creation_post_commit(
     return replace(
         committed,
         after_hash=vault.content_hash(preflight.source),
+        not_a_skill=_leaves_no_skill(preflight.semantic_state),
         structure_suggestion=suggestion,
         records_routing=delivered_routing,
         due_state=due,
@@ -6034,13 +6468,19 @@ def _structural_verdicts(
     return _judge_batch(root, before, states, operation=operation), before, states
 
 
-def _holds_planned_bytes(write: vault.PlannedWrite) -> bool:
-    """Whether `write`'s file holds exactly the text this batch planned for it."""
+def _holds_planned_bytes(root: Path, write: vault.PlannedWrite) -> bool:
+    """Whether `write`'s page holds exactly the text this batch planned for it.
+
+    A store-mode page is the store's, and its file is only a projection that lags the commit. The
+    probe runs inside the write's own error handler, so any failure of it reads as "not proven
+    written" and the write's own error is raised.
+    """
     try:
         return isinstance(write.content, str) and (
-            Path(write.path).read_bytes() == write.content.encode("utf-8")
+            vault.read_bytes_without_pinning(Path(write.path), root)
+            == write.content.encode("utf-8")
         )
-    except OSError:
+    except Exception:  # noqa: BLE001 - a failed probe must not replace the error it runs under.
         return False
 
 
@@ -6182,8 +6622,8 @@ def _commit_structural(
         # The write kept workspace state and may have kept pages, so it is no refusal.
         return (), error
     except Exception as error:
-        if any(_holds_planned_bytes(write) for write in primary_writes):
-            # The write failed after its commit point, so the pages are on disk.
+        if any(_holds_planned_bytes(root, write) for write in primary_writes):
+            # The write failed after its commit point, so the pages are written.
             return (), error
         raise
     finally:

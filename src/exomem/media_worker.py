@@ -14,6 +14,7 @@ are returned to the host. Inline mode preserves a deterministic test/debug path.
 
 from __future__ import annotations
 
+import base64
 import collections
 import contextlib
 import hashlib
@@ -30,25 +31,30 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from . import (
+    __version__,
     asr_runtime,
     backoff,
+    capture_metadata,
     cuda_containment,
     deferred_index,
     embeddings,
     epistemic_graph,
     extract,
     extraction_parts,
+    foreground_activity,
     graph_sync,
     index_sync,
     media_brakes,
     media_engines,
     media_jobs,
+    media_publication,
     media_slot_client,
+    media_types,
     preserve,
     prior_extraction,
     provenance,
@@ -57,10 +63,11 @@ from . import (
     runtime_resources,
     scene_frames,
     semantic_segments,
-    temporal,
+    speech_tracks,
 )
 from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, AsrFacts
 from .backfill import iter_kb_files
+from .capture_metadata import CaptureFacts
 from .cli_ops import OpError
 from .governance import projected_retrieval
 from .kbdir import managed_root
@@ -75,7 +82,7 @@ from .media_jobs import (
     MediaJob as _Job,
 )
 from .media_worker_child import _reap_group
-from .ocr_facts import OcrFacts
+from .ocr_facts import OcrFacts, engine_with_ocr_text
 from .vault import (
     MISSING_CONTENT_HASH,
     ContentHashMismatchError,
@@ -121,10 +128,13 @@ def _is_canonical_sidecar(sidecar: Path, binary: Path) -> bool:
 _COMPLETE = "complete"
 _HANDOFF = "handoff"
 _STALE = "stale"
+_PREVIEW_SETTLEMENT = "preview_settlement"
+_PREVIEW_SETTLEMENT_ATTEMPTS = 3
 # A hydration failure that returns the job to the queue with no attempt spent (D3, M4).
 _RETURNED = "returned"
 _RENDERER_ACTION = "check the timestamp renderer, then retry"
 _FAILED_ACTION = "repair or replace the media artifact, then retry"
+_TRACKS_ACTION = "reprocess the recording with its tracks"
 _LANGUAGE_ACTION = (
     "choose a language the speech model supports and process the file again with reprocess, "
     "or correct EXOMEM_ASR_LANGUAGE"
@@ -158,6 +168,24 @@ _SLOT_TOO_SMALL_EXIT_CODE = 80
 #: The child found the GPU busy for the speech engine and left only speech work pending. The
 #: jobs are still pending: nothing is blocked, and the supervisor starts the next child later.
 _GPU_BUSY_EXIT_CODE = 81
+#: The exit statuses of the parent-child protocol above. A child that exits with one decided
+#: what happens to its job itself; any other non-zero status ends the job as a crash does.
+_PROTOCOL_EXIT_CODES = frozenset({
+    _TRANSIENT_EXIT_CODE,
+    _LOCK_UNAVAILABLE_EXIT_CODE,
+    _MEMORY_RECYCLE_EXIT_CODE,
+    _MEMORY_WAIT_EXIT_CODE,
+    _AUTHORITY_UNAVAILABLE_EXIT_CODE,
+    _SLOT_TOO_SMALL_EXIT_CODE,
+    _GPU_BUSY_EXIT_CODE,
+})
+#: The POSIX signals that ask a process to end: a service manager's stop, an operator's kill,
+#: a closed terminal. A child that dies by one was told to stop, which says nothing about its
+#: job. SIGKILL is not one: the kernel's out-of-memory kill also sends it, and a file that drives
+#: the child into it every time is a file that kills it. Windows has no SIGHUP.
+_STOP_REQUEST_SIGNALS = frozenset(
+    {signal.SIGTERM, signal.SIGINT, *((signal.SIGHUP,) if hasattr(signal, "SIGHUP") else ())}
+)
 #: Relaunch delay after consecutive authority refusals: from the follower cadence,
 #: doubling to this ceiling, so a lease that frees up still starts work within it.
 _AUTHORITY_BACKOFF_MAX_SECONDS = 60.0
@@ -184,6 +212,8 @@ _LOCK_UNAVAILABLE_RECHECK_SECONDS = 30.0
 _SUPERVISE_POLL_SECONDS = 0.5
 #: How often the supervisor checks the eviction target between jobs (D3, M3).
 _EVICTION_INTERVAL_SECONDS = 60.0
+#: The handed-off offloads and scene frames one pass of the hand-off thread takes; the next pass takes the rest.
+_HANDOFF_PASS_LIMIT = 32
 #: Backstop for the writes a signature comparison cannot separate from its own.
 #: Two of them: a foreign worker pid dying without writing anything at all, and
 #: a commit that lands between `needs_worker()`'s read and the signature taken
@@ -301,6 +331,17 @@ class _ProcessOutcome:
     blocked_reason: str | None = None
 
 
+def _settle_known_preview(store: MediaJobStore, job: _Job, error: str | None) -> _ProcessOutcome:
+    """Keep a known preview outcome when the exact-claim write has to wait."""
+    try:
+        store.finish_preview(job, error=error, recover_install=False)
+    except (sqlite3.Error, OpError) as refusal:
+        if not _ledger_busy(refusal):
+            raise
+        return _ProcessOutcome(_PREVIEW_SETTLEMENT, error)
+    return _ProcessOutcome(_COMPLETE)
+
+
 def _hydration_outcome(error: Exception) -> _ProcessOutcome:
     """Map a failure to bring a job's original onto the volume (D3, M4).
 
@@ -316,6 +357,26 @@ def _hydration_outcome(error: Exception) -> _ProcessOutcome:
     if error.code == media_store.HYDRATION_TOO_LARGE_CODE:
         return _ProcessOutcome(BLOCKED, str(error), media_jobs.HYDRATION_TOO_LARGE)
     raise error
+
+
+#: How a failed offload settles: it waits for shared capacity or a busy writer and spends no attempt
+#: (`_OFFLOAD_WAIT`), or it fails (`_OFFLOAD_FAIL`).
+_OFFLOAD_WAIT = "wait"
+_OFFLOAD_FAIL = "fail"
+
+
+def _offload_disposition(error: BaseException) -> str:
+    """The one rule for an offload's failure, which the child and the serving process both settle by.
+
+    The child's `run_child` also defers any stage's transient `OpError`, by the same codes.
+    """
+    from . import media_store
+
+    if isinstance(error, media_store.MediaStoreError) and error.code == media_store.STORE_BUSY_CODE:
+        return _OFFLOAD_WAIT  # D12, choice 3: a wait for the shared capacity spends no attempt
+    if isinstance(error, OpError) and error.code in _TRANSIENT_OPERATION_CODES:
+        return _OFFLOAD_WAIT
+    return _OFFLOAD_FAIL
 
 
 def _content_digest(path: Path) -> str | None:
@@ -367,6 +428,45 @@ def _result_basis_holds(
         media_processing.has_completed_transcript(content, media_type=media_type)
         and prior_extraction.extraction_digest(content) == replaces
     )
+
+
+def _result_key(result: media_jobs.MediaJobResult) -> tuple[int, int]:
+    """The identity of a recorded result: its job and the claim that produced it."""
+    return (result.job_id, result.claim_revision)
+
+
+def _result_replaces(result: media_jobs.MediaJobResult) -> str | None:
+    """Set only by a reprocess: the extraction this result replaces."""
+    return result.payload.get("replaces") if result.kind == "extraction" else None
+
+
+def _result_basis_holds_for(result: media_jobs.MediaJobResult, content: str) -> bool:
+    return _result_basis_holds(
+        content,
+        media_type=result.job.media_type,
+        replaces=_result_replaces(result),
+        expected_hash=result.sidecar_before_hash,
+        expected_version=result.sidecar_before_evidence_version,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _StagedResult:
+    """A result whose writes join the batch commit, with the receipts and parts it owes."""
+
+    result: media_jobs.MediaJobResult
+    writes: tuple[PlannedWrite, ...]
+    receipts: list[deferred_index.DeferredReceipt]
+    surplus: tuple[Path, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _TerminalResult:
+    """A result that ends in a recorded failure and writes no page."""
+
+    result: media_jobs.MediaJobResult
+    state: str
+    error: str
 
 
 def _sidecar_is_pending(path: Path) -> bool:
@@ -456,11 +556,11 @@ class MediaWorker:
         self._vault_root = vault_root
         #: The owner census that consecutive offloads share; it ends when this worker has no job left (D10).
         self._offload_batch = media_store.OffloadBatch(vault_root)
-        selected = execution_mode or os.environ.get("EXOMEM_MEDIA_WORKER_MODE", "process")
+        selected = execution_mode or media_engines.worker_mode()
         if selected not in {"process", "inline"}:
             raise ValueError("media worker mode must be process or inline")
         self._execution_mode = selected
-        self._idle_seconds = idle_seconds if idle_seconds is not None else _idle_seconds()
+        self._idle_seconds = idle_seconds if idle_seconds is not None else idle_seconds_setting()
         self._q: queue.Queue[_Job | None] = queue.Queue()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -469,6 +569,7 @@ class MediaWorker:
         self._wake = threading.Event()
         self._stop_event = threading.Event()
         self._child: subprocess.Popen | None = None
+        self._child_exit_proven = True
         # The node media-slot lease: None unless cellctl rendered its URL into this cell.
         self._slot = media_slot_client.SlotClient.from_env()
         #: The anonymous bytes of the slot the next child is started under.
@@ -478,8 +579,21 @@ class MediaWorker:
         self._gpu_preflight: cuda_containment.Preflight | None = None
         #: The supervisor killed the running child itself, so its signal exit is not a crash.
         self._child_stopped = False
+        #: When this process last committed a result batch (`_clock`), for the spacing between batches.
+        self._last_batch_at: float | None = None
+        #: When the progress floor opens, from the last read of the queue; None until a gated drain reads it.
+        self._floor_opens_at: float | None = None
+        #: Results that failed to publish alone, with when. They stay out of batches until they are
+        #: retried alone, so one result cannot spoil the rest. An entry ends when its result ends.
+        self._set_aside: dict[tuple[int, int], float] = {}
+        #: The results of a failed batch, still to be bisected, in batch order.
+        self._suspects: list[tuple[int, int]] = []
+        #: The thread that completes the handed-off offloads and scene frames, one result at a time.
+        self._handoff_thread: threading.Thread | None = None
         #: A stop of the dead child that the ledger has not recorded yet: its kind, cell and settings.
         self._unrecorded_stop: tuple[str, media_brakes.CellMemory, media_brakes.Settings] | None = None
+        #: The child whose abort `_record_allocation_abort` counted as a memory stop, so a replayed exit counts once.
+        self._allocation_abort_of: int | None = None
         self._memory_hold_until = 0.0
         self._memory_recovery_at = 0.0
         self._memory_recovery_interval = _MEMORY_RECOVERY_SECONDS
@@ -512,6 +626,17 @@ class MediaWorker:
                     log.info(
                         "media worker: recovered %d sidecar sharing failure(s)",
                         sharing_recovered,
+                    )
+                # A file that killed the media process under another release gets one more
+                # try under this one, which may carry the fix.
+                crash_returns = self._store.recover_crash_blocks(
+                    __version__, stop_limit=media_brakes.settings().stop_limit
+                )
+                if crash_returns:
+                    log.info(
+                        "media worker: returned %d file(s) that crashed the media process under "
+                        "another release to the queue",
+                        crash_returns,
                     )
                 # Read here, converged on the supervisor thread: presenting a dropped
                 # job as pending writes its sidecar, which must not hold up startup.
@@ -581,7 +706,8 @@ class MediaWorker:
         self._clip_index.purge_markdown_paths_if_present([rel])
         return False
 
-    def stop(self) -> None:
+    def stop(self) -> bool:
+        """Stop the worker and report whether it and its publication work exited."""
         self._stop_event.set()
         self._wake.set()
         if self._execution_mode == "inline":
@@ -593,6 +719,13 @@ class MediaWorker:
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=5)
+        handoff = self._handoff_thread
+        if handoff is not None and handoff is not threading.current_thread():
+            handoff.join(timeout=5)  # an offload in progress ends before the store shuts down, or the wait ends
+        if thread is not None and thread.is_alive():
+            return False
+        handoff = self._handoff_thread
+        return self._child_exit_proven and (handoff is None or not handoff.is_alive())
 
     def join(self, timeout: float | None = None) -> None:
         """Block until the queue drains — used in tests."""
@@ -628,13 +761,52 @@ class MediaWorker:
             finally:
                 self._q.task_done()
 
-    def _process(self, job: _Job) -> _ProcessOutcome:
+    def _process_preview(self, job: _Job, store: MediaJobStore, *, deadline: float | None) -> _ProcessOutcome:
+        from . import media_previews, media_store, originals, reserved_paths
+
+        if job.preview_finish_error is not None:
+            store.finish_preview(job, error=job.preview_finish_error)
+        elif media_engines.preview_generation_enabled():
+            try:
+                installed = media_previews.generate(self._vault_root, job, store, deadline=deadline)
+            except media_previews.InitialRecordUnavailable:
+                store.return_for_retry(job, "preview record unavailable")
+            except Exception as error:  # noqa: BLE001 - a preview failure ends only this claim
+                if (isinstance(error, media_store.MediaStoreError)
+                        and error.code in media_store.RETRYABLE_HYDRATION_CODES):
+                    store.return_for_retry(job, error.code)
+                elif ((isinstance(error, OpError) and error.code in _TRANSIENT_OPERATION_CODES)
+                      or _ledger_busy(error)):
+                    store.retry_preview(job)
+                elif (isinstance(error, (reserved_paths.ReservedPathLeafError, originals.RetirementUnconfirmed))
+                      or (isinstance(error, media_store.MediaStoreError)
+                          and error.code in {"MEDIA_ORIGINAL_CHANGED", "MEDIA_ORIGINAL_UNVERIFIED"})):
+                    return _ProcessOutcome(_PREVIEW_SETTLEMENT, "preview original unavailable")
+                else:
+                    log.warning("media preview unavailable (%s)", type(error).__name__)
+                    store.finish_preview(job, error="preview unavailable")
+            else:
+                return _ProcessOutcome(_PREVIEW_SETTLEMENT, None if installed else "preview unavailable")
+        else:
+            store.retry_preview(job)
+        return _ProcessOutcome(_COMPLETE)
+
+    def _process(self, job: _Job, *, deadline: float | None = None) -> _ProcessOutcome:
         from . import held_fs, media_store, originals, reserved_paths
+
+        if job.media_type == media_jobs.PREVIEW_MEDIA_TYPE:
+            store = self._store or MediaJobStore(self._vault_root, create=False)
+            outcome = self._process_preview(job, store, deadline=deadline)
+            if outcome.state == _PREVIEW_SETTLEMENT:
+                return _settle_known_preview(store, job, outcome.error)
+            return outcome
 
         offload_error = None
         # Offload runs before extraction can hand a blocked result to the parent.
         # A store outage leaves its generation pending while extraction continues.
         if job.do_offload:
+            if (handed := self._hand_offload_to_parent(job)) is not None:
+                return handed
             try:
                 media_store.offload(self._vault_root, job.binary_path, batch=self._offload_batch, job=job)
             except (media_store.MediaStoreError, held_fs.HeldFsError, reserved_paths.ReservedPathLeafError, OSError) as error:
@@ -671,8 +843,7 @@ class MediaWorker:
         if outcome.state == _HANDOFF:
             return outcome
         if offload_error is not None:
-            # An offload that waits for the shared capacity spends no attempt (D12, choice 3).
-            if isinstance(offload_error, media_store.MediaStoreError) and offload_error.code == media_store.STORE_BUSY_CODE:
+            if _offload_disposition(offload_error) == _OFFLOAD_WAIT:
                 if not (job.do_ocr or job.do_clip or job.do_reembed):
                     return _ProcessOutcome(_RETURNED, str(offload_error))
                 # The other stages ran, so the row keeps only its offload stage when it completes.
@@ -680,14 +851,46 @@ class MediaWorker:
             raise offload_error
         return outcome
 
+    def _hands_work_to_parent(self) -> bool:
+        """Whether this process, a child with a job ledger, cannot commit to the vault's store and leaves that to the parent."""
+        from .vault_store import media as store_media
+
+        return self._store is not None and not store_media.hop_available(self._vault_root)
+
+    def _hand_offload_to_parent(self, job: _Job) -> _ProcessOutcome | None:
+        """Leave an offload to the serving process when this one cannot publish it; None when it can.
+
+        A store-mode vault commits the reference that an offload publishes only on the store thread,
+        which the media child does not have. The parent offloads the original itself, so a result
+        of kind ``offload`` carries no payload: the parent reads the original, as a claim does.
+        """
+        if not self._hands_work_to_parent():
+            return None
+        expected_binary = self._identity(job)
+        if expected_binary is None:
+            return None  # the offload itself says what it found, as before
+        if not self._store.record_result(
+            job,
+            kind="offload",
+            sidecar_before_hash=content_hash(""),  # an offload reads no sidecar; the result requires the field
+            binary_identity=_result_binary_identity(expected_binary),
+            payload={},
+        ):
+            return _ProcessOutcome(_RETURNED, "the offload hand-off to the serving process was not recorded")
+        return _ProcessOutcome(_HANDOFF)
+
     def _process_original(self, job: _Job) -> _ProcessOutcome:
         outcome = _ProcessOutcome(_COMPLETE)
-        if job.do_ocr and media_engines.stage_enabled(job.media_type):
+        if job.do_ocr and (media_engines.stage_enabled(job.media_type) or job.diarize is not None):
             outcome = self._run_extraction(job)
         if outcome.state == _HANDOFF:
             return outcome
         if job.do_clip:
-            self._run_clip(job)
+            # A handed-off result ends the claim, so a claim whose extraction came out blocked or stale
+            # keeps the CLIP vectors and gives up the frames, which only add to them.
+            frames_end_the_claim = outcome.state == _COMPLETE or not self._hands_work_to_parent()
+            if self._run_clip(job) if frames_end_the_claim else self._run_clip(job, hand_off_frames=False):
+                return _ProcessOutcome(_HANDOFF)  # the parent completes the CLIP stage's frames; the other stages queue
         if job.do_reembed:
             self._run_reembed(job)
         return outcome
@@ -711,15 +914,16 @@ class MediaWorker:
         earlier embed (transcript+speaker signals only) remains valid.
         """
         try:
-            with get_manager().mutation_guard(
-                self._vault_root,
-                operation="background_media_reembed_commit",
-                holder_kind="background",
-            ):
-                if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
-                    return
-                index_sync.upsert_after_write(self._vault_root, [job.sidecar_path])
-            log.info("re-embedded %s (post-frame-OCR segmentation)", job.sidecar_path.name)
+            # A re-embed changes no canonical byte, so it takes no vault boundary: encoding
+            # runs with none held, and the embedding store's own write transaction
+            # re-checks the sidecar's signature, admission and policy identity.
+            if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
+                return
+            outcome = index_sync.refresh_embeddings(self._vault_root, [job.sidecar_path])
+            log.info(
+                "re-embed of %s (post-frame-OCR segmentation): %s (%s)",
+                job.sidecar_path.name, outcome.outcome, outcome.code,
+            )
         except OpError as exc:
             if exc.code in _TRANSIENT_OPERATION_CODES:
                 raise
@@ -781,6 +985,7 @@ class MediaWorker:
             language, multilingual = job.language, job.language_mode == LANGUAGE_MODE_MULTILINGUAL
         else:
             language, multilingual = preserve.asr_language_pin(claimed_content)
+        diarize = job.diarize if job.diarize is not None else preserve.diarize_pin(claimed_content)
         expected_sidecar = guard.expected_content_hash
         expected_evidence_version = _evidence_version_or_none(claimed_content)
         expected_binary = self._identity(job)
@@ -798,7 +1003,25 @@ class MediaWorker:
             return self._publication_outcome(
                 committed, BLOCKED, self._asr_runtime_failure
             )
+        if job.tracks_unreadable is not None:
+            # The stored row is wrong, not the media: every retry reads the same row,
+            # so only a new declaration repairs it. The error names that remedy as well,
+            # because a reprocess over a complete transcript keeps only the error, on the job row.
+            unreadable = f"{job.tracks_unreadable}; {_TRACKS_ACTION}"
+            committed = self._commit_processing_failure(
+                job,
+                expected_sidecar=expected_sidecar,
+                expected_evidence_version=expected_evidence_version,
+                expected_binary=expected_binary,
+                state=FAILED,
+                error=unreadable,
+                next_action=_TRACKS_ACTION,
+                retryable=False,
+            )
+            return self._publication_outcome(committed, FAILED, unreadable)
         try:
+            if job.diarize is not None and not media_engines.stage_enabled(job.media_type):
+                raise extract.EngineDisabled(media_engines.SPEECH, "the speech engine is switched off")
             kwargs = {"media_type": job.media_type, "vault_root": self._vault_root}
             signature = inspect.signature(extract.extract_text)
             parameters = signature.parameters.values()
@@ -809,6 +1032,12 @@ class MediaWorker:
                 kwargs["language"] = language
             if multilingual:
                 kwargs["multilingual"] = True
+            if diarize is not None:
+                kwargs["diarize"] = diarize
+            # A request's declaration wins over the one the sidecar records; the commit then records it.
+            tracks = speech_tracks.as_data(job.tracks) if job.tracks is not None else preserve.speech_tracks_pin(claimed_content)
+            if tracks is not None:
+                kwargs["tracks"] = tracks
             with media_store.logical_view(self._vault_root, job.binary_path) as view:
                 result = extract.extract_text(view, **kwargs)
         except extract.TimestampRenderingUnavailable as e:
@@ -907,6 +1136,9 @@ class MediaWorker:
             )
             return self._publication_outcome(committed, FAILED, error)
         text = _within_result_limit(result.sidecar_text, job.sidecar_path.name)
+        result.capture = capture_metadata.with_name_date(
+            self._vault_root, result.capture, job.media_type, capture_metadata.given_name(parse_frontmatter(claimed_content)[0], job.binary_path.name)
+        )
         if preserve._has_ambiguous_legacy_preserved_notes(claimed_content):
             return _ProcessOutcome(
                 BLOCKED,
@@ -935,6 +1167,7 @@ class MediaWorker:
                     speaker_verification=result.speaker_verification or "unavailable",
                     asr=result.asr,
                     ocr=result.ocr,
+                    capture=result.capture,
                     replaces=replaces,
                 )
             except preserve.PreserveError as exc:
@@ -1084,6 +1317,26 @@ class MediaWorker:
             blocked_context=context,
         )
 
+    def publish_crash_block(self, job: _Job, error: str, context: str) -> bool:
+        """Show that the file crashed the media process the stop limit of times.
+
+        `error` and `context` are the `media_jobs.crash_verdict` pair the ledger recorded.
+        """
+        expected_sidecar = _content_digest(job.sidecar_path)
+        expected_binary = self._identity(job)
+        if expected_sidecar is None or expected_binary is None:
+            return False
+        return self._commit_processing_failure(
+            job,
+            expected_sidecar=expected_sidecar,
+            expected_binary=expected_binary,
+            state=BLOCKED,
+            error=error,
+            next_action=media_jobs.CHILD_CRASHED_ACTION,
+            blocked_reason=media_jobs.CHILD_CRASHED,
+            blocked_context=context,
+        )
+
     def _room_for_next_job(self) -> bool:
         """Pressure is low and the next pending job's budget fits under the ceiling."""
         assert self._store is not None
@@ -1102,10 +1355,9 @@ class MediaWorker:
 
         A job whose engine is now available, or whose wait for a disabled engine has
         ended, returns to pending; one parked for a missing module returns once that
-        module is found. A job blocked on an engine the deployment switched
-        off loses that stage: its sidecar is first shown as pending again, so no old
-        install instruction stays, and its media waits with no job until the engine
-        is enabled.
+        module is found. An inferred job for a newly disabled engine loses its
+        stage and its sidecar returns to pending. An explicit speaker choice
+        keeps its queued extraction until the engine is available again.
         """
         assert self._store is not None
         enabled = media_engines.enabled_engines()
@@ -1115,7 +1367,7 @@ class MediaWorker:
                 if job.blocked_context in enabled:
                     requeued += self._store.requeue_engine_wait(job)
             elif not media_engines.stage_enabled(job.media_type):
-                if self._present_pending(job):
+                if job.diarize is None and self._present_pending(job):
                     dropped += self._store.drop_extraction_stage(job)
             elif _module_findable(job.blocked_context) and media_engines.stage_available(job.media_type):
                 requeued += self._store.requeue_engine_wait(job)
@@ -1218,6 +1470,11 @@ class MediaWorker:
         nothing of ``unit`` run when the boundary stays busy."""
         from .vault_store import media as store_media
         from .vault_store import projector as store_projector
+
+        # The worker re-takes the boundary per unit; a keyed write that waits
+        # in line or at the boundary takes it first (batch work slows, never
+        # starves a writer).
+        get_manager().yield_to_waiting_writes(self._vault_root)
 
         def guard() -> contextlib.AbstractContextManager[Any]:
             return get_manager().mutation_guard(
@@ -1332,6 +1589,83 @@ class MediaWorker:
             _reap_group(child.pid)
         self._record_stop()
 
+    def _record_allocation_abort(self, child_pid: int, returncode: int | None) -> bool:
+        """Count the abort of a child that ran a PDF as a hard-limit memory stop; say whether it was one.
+
+        PDFium answers an allocation that fails under the child's data limit by aborting the process,
+        where every other engine raises `MemoryError`. The exit shows only the signal, so the abort of a
+        child that ran a PDF job under the brakes is read as that stop. Without it the job would start
+        a child again for ever instead of ending over budget. An abort of another cause reads the same;
+        the stop limit then ends the job, and the log names the signal.
+        """
+        assert self._store is not None
+        if self._allocation_abort_of == child_pid:
+            return True
+        if returncode != -signal.SIGABRT or self._child_stopped:
+            return False
+        jobs = [job for job in self._store.running_jobs() if job.media_type == "pdf"]
+        if not jobs:
+            return False
+        cell = media_brakes.read_cell()
+        config = media_brakes.settings(cell=cell)
+        context = self._context_for(cell, config)
+        for job in jobs:
+            verdict = self._store.record_memory_stop(
+                job, kind=media_brakes.HARD_LIMIT, stop_limit=config.stop_limit, context=context(job)
+            )
+            log.warning(
+                "media worker: the child that ran %s died by SIGABRT under its data limit; job now %s",
+                job.binary_path.name,
+                verdict,
+            )
+            if verdict == media_jobs.OVER_BUDGET:
+                self.publish_over_budget(job, context(job))
+        self._allocation_abort_of = child_pid
+        return True
+
+    def _record_crash_stops(self, returncode: int | None) -> None:
+        """Count a death of the media child that the supervisor did not cause against each job it ran.
+
+        The caller passes only a child that died without its own cleanup, so it still owns the runtime
+        record and the running jobs are its own. The recovery after this returns each job to run again,
+        so without the count a file that kills its child would start a child for ever at the head of
+        the queue. After the stop limit of crashes under one release the job is blocked as crashed and
+        the jobs behind it run. A preview job keeps its own attempt limit. A recorded stop takes the job
+        out of running, so a replayed exit counts it once.
+        """
+        assert self._store is not None
+        if returncode is None or returncode == 0 or returncode in _PROTOCOL_EXIT_CODES:
+            return
+        stop_requested = returncode < 0 and -returncode in _STOP_REQUEST_SIGNALS
+        if self._child_stopped or self._stop_event.is_set() or stop_requested:
+            return
+        signal_name = cuda_containment.signal_name(-returncode) if returncode < 0 else None
+        stop_limit = media_brakes.settings().stop_limit
+        error, context = media_jobs.crash_verdict(
+            signal_name=signal_name,
+            exit_status=None if returncode < 0 else returncode,
+            release=__version__,
+        )
+        for job in self._store.running_jobs():
+            if job.media_type == media_jobs.PREVIEW_MEDIA_TYPE:
+                continue
+            verdict = self._store.record_crash_stop(
+                job,
+                release=__version__,
+                stop_limit=stop_limit,
+                error=error,
+                context=context,
+                progress=self._speech_progress(job),
+            )
+            if verdict == media_jobs.CHILD_CRASHED:
+                log.error(
+                    "media worker: the media process kept dying while it ran %s (last %s); "
+                    "blocked until a retry or another release",
+                    job.binary_path.name,
+                    signal_name or f"exit status {returncode}",
+                )
+                self.publish_crash_block(job, error, context)
+
     def _record_stop(self) -> None:
         """Record the stop that `_stop_child` made for each job its child ran, once.
 
@@ -1345,6 +1679,9 @@ class MediaWorker:
         if kind == media_brakes.TIMEOUT:
             exceeded = media_brakes.timeout_context(config)
             for job in self._store.running_jobs():
+                if job.media_type == media_jobs.PREVIEW_MEDIA_TYPE:
+                    self._store.defer_preview_acknowledgement(job, "preview worker timed out")
+                    continue
                 verdict = self._store.record_timeout_stop(
                     job,
                     stop_limit=config.stop_limit,
@@ -1361,6 +1698,9 @@ class MediaWorker:
         else:
             context = self._context_for(cell, config)
             for job in self._store.running_jobs():
+                if job.media_type == media_jobs.PREVIEW_MEDIA_TYPE:
+                    self._store.defer_preview_acknowledgement(job, "preview worker exceeded memory")
+                    continue
                 self._store.record_memory_stop(
                     job,
                     kind=kind,
@@ -1384,21 +1724,24 @@ class MediaWorker:
         speaker_verification: str | None = None,
         asr: AsrFacts | None = None,
         ocr: OcrFacts | None = None,
+        capture: CaptureFacts | None = None,
         replaces: str | None = None,
     ) -> bool:
         if self._store is not None:
             payload: dict[str, object] = {
                 "text": text,
-                "engine": engine,
+                "engine": engine_with_ocr_text(engine, ocr),
                 "speakers": speakers or [],
                 "speaker_verification": speaker_verification or "unavailable",
             }
             if asr is not None and asr.reported:
                 payload["asr"] = asr.as_payload()
             if ocr is not None:
-                payload["ocr"] = OcrFacts(
-                    ocr.confidence, preserve._cap_low_confidence_text(ocr.low_confidence_text)
+                payload["ocr"] = replace(
+                    ocr, low_confidence_text=preserve._cap_low_confidence_text(ocr.low_confidence_text)
                 ).as_payload()
+            if capture is not None:
+                payload.update(media_jobs.extraction_capture_fields(capture))
             if replaces is not None:
                 payload["replaces"] = replaces
             return self._store.record_result(
@@ -1444,6 +1787,7 @@ class MediaWorker:
                 speaker_verification=speaker_verification,
                 asr=asr,
                 ocr=ocr,
+                capture=capture,
                 reprocessing=replaces is not None,
             )
             receipts = deferred_index.add_full_receipts(
@@ -1451,27 +1795,23 @@ class MediaWorker:
                 [write.path.relative_to(self._vault_root).as_posix() for write in writes],
             )
             try:
-                handoff = preserve.commit_media_sidecar_writes(
-                    self._vault_root,
-                    writes,
-                    post_commit_fanout=False,
-                    defer_graph_completion=True,
-                )
+                handoff, epoch_published = self._commit_deferred(writes)
             except ContentHashMismatchError:
                 return _STOPPED
             except PathGuardError as error:
                 if error.code != "PATH_GUARD_CONTENT":
                     raise
                 return _STOPPED
-            assert isinstance(handoff, DeferredGraphCompletion)
-            return handoff, receipts, surplus
+            return handoff, receipts, surplus, epoch_published
 
         committed = self._holding_boundary("background_media_extraction_commit", commit)
         if committed is _STOPPED or committed is _BUSY:
             return False
-        handoff, receipts, surplus = committed
-        self._complete_deferred_graph_completion(handoff, receipts)
+        handoff, receipts, surplus, epoch_published = committed
+        self._complete_deferred_graph_completion(handoff, receipts, epoch_published=epoch_published)
         self._retire_surplus_parts(surplus)
+        # The transcript is published: a multitrack recording's track records are no longer needed to resume.
+        self._discard_speech_progress(job)
         return True
 
     def _extraction_writes(
@@ -1486,69 +1826,28 @@ class MediaWorker:
         speaker_verification: str | None,
         asr: AsrFacts | None,
         ocr: OcrFacts | None,
+        capture: CaptureFacts | None,
         reprocessing: bool,
     ) -> tuple[tuple[PlannedWrite, ...], tuple[Path, ...]]:
-        """The writes for a finished extraction, and the part pages to retire once they commit.
-
-        The first write is the sidecar. It holds the first part of the text; the rest is on
-        part pages in the same batch. A reprocess adds the pages for the old extraction, with its
-        parts, so the sidecar always holds one extraction, and a rejected batch leaves the old
-        text where it was.
-        """
-        from . import media_processing
-
-        fields = dict(
+        """The writes for a job's finished extraction (`prior_extraction.extraction_writes`)."""
+        return prior_extraction.extraction_writes(
+            self._vault_root,
+            job.sidecar_path,
+            before,
+            guard,
+            binary_path=job.binary_path,
+            text=text,
             engine=engine,
             speakers=speakers,
             speaker_verification=speaker_verification,
+            diarize=job.diarize,
+            speech_tracks=job.tracks,
             attempts=max(1, job.attempts),
             asr=asr,
             ocr=ocr,
-            # Both callers have just revalidated the original; a page stored with it records these.
-            binary_hints=media_processing.read_timestamp_hints(
-                media_processing.held_path(self._vault_root, job.binary_path)
-            ),
+            capture=capture,
+            reprocessing=reprocessing,
         )
-        if not reprocessing:
-            plan, write = preserve.sidecar_extraction_writes(
-                self._vault_root, job.sidecar_path, before, guard, text=text, **fields
-            )
-            return (write, *plan.writes), plan.surplus
-        page, ordinal = prior_extraction.next_page(
-            job.sidecar_path, prior_extraction.links_of(before)
-        )
-        date_iso = temporal.stamp(temporal.now())
-        old_pieces = extraction_parts.split(
-            extraction_parts.text_with_gaps(self._vault_root, job.sidecar_path, before)
-        )
-        old_plan = extraction_parts.plan(
-            self._vault_root, page, old_pieces,
-            inherited=parse_frontmatter(before)[0], date_iso=date_iso,
-        )
-        prior_page = prior_extraction.render(
-            before,
-            artifact_name=job.sidecar_path.name.removesuffix(".md"),
-            sidecar_link=prior_extraction.link_to(self._vault_root, job.sidecar_path),
-            ordinal=ordinal,
-            date_iso=date_iso,
-            text=old_pieces[0],
-            parts=extraction_parts.layout(page, old_pieces),
-        )
-        plan, write = preserve.sidecar_extraction_writes(
-            self._vault_root, job.sidecar_path, before, guard, text=text,
-            prior_extractions=(
-                *prior_extraction.links_of(before),
-                prior_extraction.link_to(self._vault_root, page),
-            ),
-            reset_speakers=True,
-            **fields,
-        )
-        return (
-            write,
-            PlannedWrite(page, prior_page, expected_hash=MISSING_CONTENT_HASH),
-            *old_plan.writes,
-            *plan.writes,
-        ), plan.surplus
 
     def _reprocesses_completed(self, job: _Job) -> bool:
         """Whether this job re-extracts a transcript that is complete, so it must not touch the sidecar."""
@@ -1643,11 +1942,8 @@ class MediaWorker:
                     [job.sidecar_path.relative_to(self._vault_root).as_posix()],
                 )
                 try:
-                    handoff = preserve.commit_media_sidecar_writes(
-                        self._vault_root,
-                        (PlannedWrite(job.sidecar_path, target, expected_hash=content_hash(before), guard=guard),),
-                        post_commit_fanout=False,
-                        defer_graph_completion=True,
+                    handoff, epoch_published = self._commit_deferred(
+                        (PlannedWrite(job.sidecar_path, target, expected_hash=content_hash(before), guard=guard),)
                     )
                 except ContentHashMismatchError:
                     return _RETRY
@@ -1655,18 +1951,97 @@ class MediaWorker:
                     if conflict.code != "PATH_GUARD_CONTENT":
                         raise
                     return _RETRY
-                assert isinstance(handoff, DeferredGraphCompletion)
-                return handoff, receipts
+                return handoff, receipts, epoch_published
 
             committed = self._holding_boundary("background_media_failure_commit", commit)
             if committed is _RETRY:
                 continue
             if committed is _STOPPED or committed is _BUSY:
                 return False
-            handoff, receipts = committed
-            self._complete_deferred_graph_completion(handoff, receipts)
+            handoff, receipts, epoch_published = committed
+            self._complete_deferred_graph_completion(handoff, receipts, epoch_published=epoch_published)
             return True
         return False
+
+    def _commit_deferred(
+        self,
+        writes: tuple[PlannedWrite, ...],
+        *,
+        publication_intents: list[object] | None = None,
+    ) -> tuple[DeferredGraphCompletion, bool]:
+        """Commit media writes and publish their graph epoch inside the caller's one boundary hold.
+
+        The epoch used to take the boundary a second time, and a foreground write could be
+        refused that take, which left the graph floor ahead of its checkpoint and sent the
+        next write to a whole-vault rebuild. The flag says whether the epoch is published.
+        """
+        handoff = preserve.commit_media_sidecar_writes(
+            self._vault_root,
+            writes,
+            post_commit_fanout=False,
+            defer_graph_completion=True,
+            publication_intents_out=publication_intents,
+        )
+        assert isinstance(handoff, DeferredGraphCompletion)
+        return handoff, self._publish_epoch_in_hold(handoff)
+
+    def _publish_epoch_in_hold(self, handoff: DeferredGraphCompletion) -> bool:
+        """Publish a committed batch's graph epoch inside the hold that committed it; True once published."""
+        if handoff.checkpoint is None:
+            return True  # a store-mode commit carries its graph rows; no epoch is owed
+        try:
+            return self._publish_deferred_epoch(handoff)
+        except Exception:  # noqa: BLE001 - the pages are committed; the completion recovers the epoch
+            log.warning("media graph epoch not published inside the commit hold", exc_info=True)
+            return False
+
+    def _publish_deferred_epoch(self, token: DeferredGraphCompletion) -> bool:
+        """Write the batch's graph floor and checkpoint; the caller holds the vault boundary.
+
+        True once the checkpoint is durable. False when the floor or checkpoint moved since the
+        content commit, so the epoch needs recovery instead. The checkpoint stays a separate
+        transaction from the media pages (a rollback of pages must not drag an open checkpoint
+        file down with it on Windows), yet it rides the commit's own boundary hold: a second take
+        could be refused by a foreground write and leave the floor ahead of the checkpoint.
+        """
+        assert token.checkpoint is not None
+        floor_path = graph_sync.floor_path(self._vault_root)
+        checkpoint_path = graph_sync.checkpoint_path(self._vault_root)
+        try:
+            floor_raw = graph_sync._read_bounded_bytes(
+                floor_path, limit=graph_sync._FLOOR_READ_LIMIT, vault_root=self._vault_root
+            )
+        except FileNotFoundError:
+            return False
+        floor = graph_sync.GraphSyncGenerationFloor.parse(floor_raw)
+        if floor is None or floor.generation != token.checkpoint.generation:
+            return False
+        floor_content = floor_raw.decode("utf-8")
+        try:
+            checkpoint_raw = graph_sync._read_bounded_bytes(
+                checkpoint_path, limit=graph_sync._CHECKPOINT_READ_LIMIT, vault_root=self._vault_root
+            )
+        except FileNotFoundError:
+            predecessor = None
+            checkpoint_hash = MISSING_CONTENT_HASH
+        else:
+            predecessor = graph_sync.GraphSyncCheckpoint.parse(checkpoint_raw)
+            checkpoint_hash = (
+                content_hash(checkpoint_raw.decode("utf-8")) if predecessor is not None else None
+            )
+        if predecessor != token.predecessor or checkpoint_hash is None:
+            return False
+        batch_atomic_write(
+            [
+                PlannedWrite(floor_path, floor_content, expected_hash=content_hash(floor_content)),
+                PlannedWrite(
+                    checkpoint_path, token.checkpoint.render(), expected_hash=checkpoint_hash
+                ),
+            ],
+            vault_root=self._vault_root,
+            post_commit_fanout=False,
+        )
+        return True
 
     def _complete_deferred_graph_completion(
         self,
@@ -1676,7 +2051,9 @@ class MediaWorker:
         publication_intents: tuple[object, ...] | list[object] = (),
         recover_on_mismatch: bool = False,
         parent_receipted_handoff: bool = False,
+        epoch_published: bool = False,
     ) -> bool:
+        """Publish the epoch (unless the commit's own hold already did), then fan out the batch."""
         publication_intents = tuple(publication_intents)
         if token.checkpoint is None:
             # A store-mode commit: the graph rows committed with the page, so no fan-out is owed.
@@ -1687,62 +2064,13 @@ class MediaWorker:
         registered_checkpoint: graph_sync.GraphSyncCheckpoint | None = None
         try:
             needs_recovery = False
-            with get_manager().mutation_guard(
-                self._vault_root,
-                operation="background_media_graph_completion",
-                holder_kind="background",
-            ):
-                floor_path = graph_sync.floor_path(self._vault_root)
-                checkpoint_path = graph_sync.checkpoint_path(self._vault_root)
-                try:
-                    floor_raw = graph_sync._read_bounded_bytes(
-                        floor_path,
-                        limit=graph_sync._FLOOR_READ_LIMIT,
-                        vault_root=self._vault_root,
-                    )
-                except FileNotFoundError:
-                    needs_recovery = True
-                else:
-                    floor = graph_sync.GraphSyncGenerationFloor.parse(floor_raw)
-                    if floor is None or floor.generation != token.checkpoint.generation:
-                        needs_recovery = True
-                    else:
-                        floor_content = floor_raw.decode("utf-8")
-                        try:
-                            checkpoint_raw = graph_sync._read_bounded_bytes(
-                                checkpoint_path,
-                                limit=graph_sync._CHECKPOINT_READ_LIMIT,
-                                vault_root=self._vault_root,
-                            )
-                        except FileNotFoundError:
-                            predecessor = None
-                            checkpoint_hash = MISSING_CONTENT_HASH
-                        else:
-                            predecessor = graph_sync.GraphSyncCheckpoint.parse(checkpoint_raw)
-                            checkpoint_hash = (
-                                content_hash(checkpoint_raw.decode("utf-8"))
-                                if predecessor is not None
-                                else None
-                            )
-                        if predecessor != token.predecessor or checkpoint_hash is None:
-                            needs_recovery = True
-                        else:
-                            batch_atomic_write(
-                                [
-                                    PlannedWrite(
-                                        floor_path,
-                                        floor_content,
-                                        expected_hash=content_hash(floor_content),
-                                    ),
-                                    PlannedWrite(
-                                        checkpoint_path,
-                                        token.checkpoint.render(),
-                                        expected_hash=checkpoint_hash,
-                                    )
-                                ],
-                                vault_root=self._vault_root,
-                                post_commit_fanout=False,
-                            )
+            if not epoch_published:
+                with get_manager().mutation_guard(
+                    self._vault_root,
+                    operation="background_media_graph_completion",
+                    holder_kind="background",
+                ):
+                    needs_recovery = not self._publish_deferred_epoch(token)
             if needs_recovery:
                 if not recover_on_mismatch or not index_sync.recover_full_receipt_graph_epoch(
                     self._vault_root, build=False
@@ -1768,6 +2096,11 @@ class MediaWorker:
                         list(token.replaced),
                         index_reports if parent_receipted_handoff else None,
                         None,
+                        # The checkpoint names the pages this batch created; the fan-out must
+                        # report the same set or the incremental refresh refuses the batch.
+                        created_paths=[
+                            self._vault_root / rel for rel in token.checkpoint.created_paths
+                        ],
                         publication_intents=publication_intents,
                     )
                 finally:
@@ -1808,23 +2141,30 @@ class MediaWorker:
                 )
         return False
 
-    def _run_clip(self, job: _Job) -> None:
+    def _run_clip(self, job: _Job, *, hand_off_frames: bool = True) -> bool:
         """CLIP-embed an image (one vector) or a video (per-keyframe vectors) so it's
-        findable by visual content — video at the specific moment, not as one blur."""
+        findable by visual content — video at the specific moment, not as one blur.
+
+        True when a video's scene frames went to the parent, which commits them (`_persist_scene_frames`).
+        """
         if not embeddings.clip_enabled():
             # A job queued before CLIP was turned off skips it, as the scan does.
-            return
+            return False
         if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
-            return
-        from . import media_processing, media_store
+            return False
+        from . import face_scan, face_store, media_processing, media_store
 
         is_video = job.media_type == "video"
         scene_pairs: list | None = None
         parent_clip_samples: tuple[projected_retrieval.ProjectionClipSample, ...] | None = None
+        # The face step reads the pictures this step decodes: each video keyframe it embeds, or the image.
+        faces_on = face_store.active(self._vault_root)
+        keyframes: list[tuple[float, object]] | None = [] if faces_on and is_video else None
+        faces = None
         expected_binary = self._identity(job)
         if expected_binary is None:
             log.warning("CLIP skip %s: media identity unavailable", job.binary_path.name)
-            return
+            return False
         try:
             with media_store.logical_view(self._vault_root, job.binary_path) as view:
                 if is_video and scene_frames.scene_frames_enabled():
@@ -1832,53 +2172,74 @@ class MediaWorker:
                     # representative images to persist (EXOMEM_VIDEO_SCENE_FRAMES).
                     frames, scene_pairs = embeddings.embed_video_scenes(view)
                     parent_clip_samples = scene_frames.projection_clip_samples(frames)
+                    if keyframes is not None:
+                        keyframes.extend((float(scene.rep_ts), image) for scene, image in scene_pairs)
+                elif is_video and keyframes is not None:
+                    frames = embeddings.embed_video_frames(view, keyframes_out=keyframes)
                 elif is_video:
                     frames = embeddings.embed_video_frames(view)
                 else:
                     vec = embeddings.embed_image(view)
+                if faces_on:
+                    # Never raises: a face failure leaves the CLIP result as it is.
+                    faces = face_scan.detect(self._vault_root, view, keyframes)
+                    keyframes = None
         except embeddings.ClipUnavailable as e:
             log.warning("CLIP unavailable for %s: %s", job.binary_path.name, e)
-            return
+            return False
         except runtime_resources.ModelBusyError:
             raise
         except Exception:  # noqa: BLE001 — a bad image must not kill the worker
             log.exception("CLIP embedding failed for %s", job.binary_path.name)
-            return
+            return False
         # The CLIP commit writes only the CLIP index, which no semantic input or canonical
         # page reads, so it must not advance the commit generation and stale the stamps of
-        # concurrent writes. Scene frames take their own mutation_guard when they persist.
+        # concurrent writes. Scene frames take their own mutation_guard, after this one is released.
         clip_guard = get_manager().projection_guard(
             self._vault_root, operation="background_media_clip_commit"
         )
+        persist_scene_frames = False
+        face_page: tuple[str, float] | None = None
         with clip_guard:
             if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
-                return
+                return False
             if self._identity(job) != expected_binary:
                 log.warning(
                     "CLIP result stale for %s; changed media was not indexed",
                     job.binary_path.name,
                 )
-                return
+                return False
             try:
                 rel = job.binary_path.resolve().relative_to(self._vault_root.resolve()).as_posix()
                 mtime = media_processing.held_path(self._vault_root, job.binary_path).stat().st_mtime
             except (ValueError, OSError) as e:
                 log.warning("CLIP skip %s: %s", job.binary_path.name, e)
-                return
+                return False
             if is_video:
                 self._clip_index.upsert_frames(rel, frames, mtime)
                 log.info("CLIP-indexed %s (%d keyframes)", job.binary_path.name, len(frames))
-                if scene_pairs:
-                    assert parent_clip_samples is not None
-                    self._persist_scene_frames(
-                        job,
-                        scene_pairs,
-                        parent_clip_samples=parent_clip_samples,
-                        expected_binary=expected_binary,
-                    )
+                persist_scene_frames = bool(scene_pairs)
             else:
                 self._clip_index.upsert(rel, vec, mtime)
                 log.info("CLIP-indexed %s", job.binary_path.name)
+            face_page = (rel, mtime)
+        # The faces commit after the guard is released, so a foreground write never waits for grouping. They
+        # carry the scanned bytes' mtime; a change since then has its own CLIP job, which scans them again.
+        # Without faces the commit only drops faces of changed bytes, by mtime, so it needs no identity check.
+        if face_page is not None and (faces is None or self._identity(job) == expected_binary):
+            face_scan.commit(self._vault_root, face_page[0], faces, mtime=face_page[1])
+        if persist_scene_frames:
+            # The frames take their own hold once the projection guard is released: encoding them
+            # runs with no boundary held, and only the commit of their files holds it.
+            assert parent_clip_samples is not None and scene_pairs is not None
+            return self._persist_scene_frames(
+                job,
+                scene_pairs,
+                parent_clip_samples=parent_clip_samples,
+                expected_binary=expected_binary,
+                hand_off=hand_off_frames,
+            )
+        return False
 
     def _persist_scene_frames(
         self,
@@ -1887,42 +2248,160 @@ class MediaWorker:
         *,
         parent_clip_samples: tuple[projected_retrieval.ProjectionClipSample, ...],
         expected_binary: tuple[tuple[int, int, int, int, int], str | None] | None = None,
-    ) -> None:
+        hand_off: bool = True,
+    ) -> bool:
         """Write scene JPEGs + pending sidecars, then queue each frame for OCR only.
 
         Soft-fails entirely: the video's vectors are already upserted, so a frame
         persistence failure only costs the viewable frames, never the search index.
         OCR jobs go through the normal queue (`do_clip=False` — frame children never
         get their own ClipIndex rows; the parent video's vectors own visual search).
+
+        True when the frames went to the parent: a store-mode vault commits them only on the
+        store thread, which the media child does not have (`_hand_scene_frames_to_parent`).
         """
-        def persist():
-            if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
+        if self._hands_work_to_parent():
+            if not hand_off:
+                log.info("scene frames for %s dropped: this claim has another outcome to settle", job.binary_path.name)
+                return False
+            return self._hand_scene_frames_to_parent(
+                job, pairs, parent_clip_samples=parent_clip_samples, expected_binary=expected_binary
+            )
+        # Encoding the JPEGs and rendering their sidecars needs no vault state, so it runs before
+        # the boundary is taken; the hold below only publishes the prepared files.
+        if not self._scene_frames_hold(job, expected_binary):
+            return False
+        try:
+            prepared = scene_frames.prepare_scene_frames(
+                self._vault_root,
+                job.binary_path,
+                pairs,
+                parent_clip_samples=parent_clip_samples,
+            )
+        except Exception:  # noqa: BLE001 — persistence is strictly additive
+            log.exception("scene frame persistence failed for %s", job.binary_path.name)
+            return False
+        if prepared is not None:
+            self._commit_prepared_scene_frames(job, prepared, expected_binary)
+        return False
+
+    def _scene_frames_hold(
+        self,
+        job: _Job,
+        expected_binary: tuple[tuple[int, int, int, int, int], str | None] | None,
+    ) -> bool:
+        """Whether the video and its sidecar are still the ones that the frames were decoded from."""
+        if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
+            return False
+        if expected_binary is not None and self._identity(job) != expected_binary:
+            log.warning(
+                "scene-frame result stale for %s; changed media was not persisted",
+                job.binary_path.name,
+            )
+            return False
+        return True
+
+    def _hand_scene_frames_to_parent(
+        self,
+        job: _Job,
+        pairs: list,
+        *,
+        parent_clip_samples: tuple[projected_retrieval.ProjectionClipSample, ...],
+        expected_binary: tuple[tuple[int, int, int, int, int], str | None] | None,
+    ) -> bool:
+        """Record the encoded frames and their CLIP vectors for the parent to commit; True once recorded.
+
+        Soft-fails like the commit does: a frame set that cannot be recorded costs only the viewable frames.
+        """
+        if expected_binary is None or not self._scene_frames_hold(job, expected_binary):
+            return False
+        try:
+            content, _guard = read_guarded_text(self._vault_root, job.sidecar_path)
+            payload = {
+                "frames": [
+                    {
+                        "rep_ts": float(scene.rep_ts),
+                        "jpeg": None if jpeg is None else base64.b64encode(jpeg).decode("ascii"),
+                    }
+                    for scene, jpeg in scene_frames.encode_jpegs(pairs)
+                ],
+                "clip_samples": [
+                    {"ms": sample.frame_timestamp_ms, "vector": list(sample.vector)}
+                    for sample in parent_clip_samples
+                ],
+            }
+            recorded = self._store.record_result(
+                job,
+                kind="scene_frames",
+                sidecar_before_hash=content_hash(content),
+                binary_identity=_result_binary_identity(expected_binary),
+                payload=payload,
+            )
+        except Exception:  # noqa: BLE001 — persistence is strictly additive
+            log.exception("scene frame hand-off failed for %s", job.binary_path.name)
+            return False
+        if not recorded:
+            log.warning("scene frames for %s were not handed to the parent", job.binary_path.name)
+        return recorded
+
+    def _commit_prepared_scene_frames(
+        self,
+        job: _Job,
+        prepared: scene_frames.PreparedSceneFrames,
+        expected_binary: tuple[tuple[int, int, int, int, int], str | None] | None,
+    ) -> bool:
+        """Publish prepared frames under one hold, fan them out, and queue each for OCR; closes ``prepared``.
+
+        False when the vault boundary stayed busy, so the caller may try again.
+        """
+        publication_intents: list[object] = []
+
+        def commit():
+            if not self._scene_frames_hold(job, expected_binary):
                 return None
-            if expected_binary is not None and self._identity(job) != expected_binary:
-                log.warning(
-                    "scene-frame result stale for %s; changed media was not persisted",
-                    job.binary_path.name,
-                )
-                return None
+            # Dropped here as well as in the commit, so no receipt names a frame that a moved page reserves.
+            prepared.drop_reserved()
+            # A full-index receipt per frame sidecar is durable before the files exist, so a crash
+            # between the commit and the fan-out leaves the replay that finishes it.
+            receipts = deferred_index.add_full_receipts(
+                self._vault_root,
+                [
+                    sidecar.relative_to(self._vault_root).as_posix()
+                    for _jpg, sidecar in prepared.written
+                ],
+            )
             try:
-                return scene_frames.write_scene_frames(
-                    self._vault_root,
-                    job.binary_path,
-                    pairs,
-                    parent_clip_samples=parent_clip_samples,
+                frames, handoff = scene_frames.commit_scene_frames(
+                    prepared, deferred=True, publication_intents_out=publication_intents
                 )
             except Exception:  # noqa: BLE001 — persistence is strictly additive
+                # The receipts stay: a refusal after the frames were published leaves them to the replay.
                 log.exception("scene frame persistence failed for %s", job.binary_path.name)
                 return None
+            if handoff is None or not frames:
+                deferred_index.clear_full_receipts(self._vault_root, receipts)
+                return None
+            return frames, handoff, receipts, self._publish_epoch_in_hold(handoff)
 
-        written = self._holding_boundary("background_media_scene_frame_commit", persist)
-        if written is _BUSY:
+        try:
+            committed = self._holding_boundary("background_media_scene_frame_commit", commit)
+        finally:
+            prepared.close()
+        if committed is _BUSY:
             log.info(
                 "scene frames for %s skipped: the vault boundary stayed busy", job.binary_path.name
             )
-            return
-        if written is None:
-            return
+            return False
+        if committed is None:
+            return True
+        written, handoff, receipts, epoch_published = committed
+        # The frames are committed. Their index fan-out runs with no boundary held.
+        self._complete_deferred_graph_completion(
+            handoff,
+            receipts,
+            publication_intents=publication_intents,
+            epoch_published=epoch_published,
+        )
         for jpg, sidecar in written:
             self.enqueue(
                 binary_path=jpg,
@@ -1947,6 +2426,7 @@ class MediaWorker:
             log.info(
                 "scene frames: wrote %d frame(s) for %s", len(written), job.binary_path.name
             )
+        return True
 
     def _launch_child(self) -> subprocess.Popen:
         args = [
@@ -2096,7 +2576,7 @@ class MediaWorker:
                                 if self._store.has_parent_work():
                                     # A retained result may make no write; retry next pass.
                                     idle_signature = None
-                                    self._drain_parent_results()
+                                    self._drain_parent_results(gated=True)
                                 else:
                                     # Capture after close; the check can change the WAL.
                                     idle_signature = _job_store_signature(self._store)
@@ -2115,14 +2595,20 @@ class MediaWorker:
                         # replays this exit whole. Each of these writes holds when it runs twice. A stop
                         # is recorded first, so the recovery below does not return its job uncounted.
                         self._record_stop()
+                        aborted = brakes and self._record_allocation_abort(child_pid, returncode)
                         owns_runtime = self._store.worker_pid() == child_pid
+                        if owns_runtime and not aborted:
+                            # A child that still owns the runtime died without its own cleanup.
+                            self._record_crash_stops(returncode)
                         recovered = self._store.recover_interrupted() if owns_runtime else 0
                         if owns_runtime:
                             self._store.clear_worker(child_pid)
                         self._child = None
+                        # The exit is handled whole and cannot replay; a later child that reuses the pid is another exit.
+                        self._allocation_abort_of = None
                         idle_signature = None
                         gpu_hold = False
-                        crashed = returncode is not None and returncode < 0 and not self._child_stopped
+                        crashed = returncode is not None and returncode < 0 and not self._child_stopped and not aborted
                         crashes_before, crashes = crashes, crashes + 1 if crashed else 0
                         if crashed:
                             # After the recovery, so the record names the job that the next child claims.
@@ -2131,7 +2617,7 @@ class MediaWorker:
                             )
                         elif crashes_before:
                             self._record_status(MediaJobStore.clear_child_crashes)
-                        if returncode == _MEMORY_RECYCLE_EXIT_CODE:
+                        if returncode == _MEMORY_RECYCLE_EXIT_CODE or aborted:
                             delay = 0.5
                         elif returncode == _MEMORY_WAIT_EXIT_CODE:
                             delay = _MEMORY_WAIT_SECONDS
@@ -2214,9 +2700,10 @@ class MediaWorker:
                                 and now < forced_recheck_at
                             )
                             parent_work = not settled and self._store.has_parent_work()
-                            if parent_work:
+                            # A drain that left results waiting for a quiet gap in foreground writes
+                            # falls through, so the next job starts and the supervisor keeps polling.
+                            if parent_work and self._drain_parent_results(gated=True):
                                 recheck_interval = _SUPERVISE_FORCED_RECHECK_SECONDS
-                                self._drain_parent_results()
                             elif not settled and self._store.needs_worker():
                                 idle_signature = None
                                 recheck_interval = _SUPERVISE_FORCED_RECHECK_SECONDS
@@ -2241,7 +2728,7 @@ class MediaWorker:
                                         self._release_slot()
                                         log.exception("media worker: could not start child")
                                         relaunch_after = _clock() + 5.0
-                            elif not settled:
+                            elif not settled and not parent_work:
                                 # Nothing to do.  Record the signature AFTER the check,
                                 # not the one read before it: `needs_worker()` opens the
                                 # store, and that open writes to the WAL, so a
@@ -2265,12 +2752,16 @@ class MediaWorker:
                     # One handed-over row per pass, after the child watch above. The next pass starts at once
                     # while rows remain, and a stop ends the sweep after the row in hand.
                     requeuing = not self._stop_event.is_set() and self._requeue_next_runtime_block(self._store)
-                except Exception as exc:  # noqa: BLE001 - `_ledger_busy` names the one kind that a pass outlasts
-                    if not _ledger_busy(exc):
+                except Exception as exc:  # noqa: BLE001 - retry only the ledger availability failures below
+                    # A child can hand back its claim while the ledger still refuses writes. The next
+                    # pass reopens it and retains the existing claim and PID recovery order.
+                    readonly = (
+                        isinstance(exc, sqlite3.OperationalError)
+                        and getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_READONLY
+                    )
+                    if not readonly and not _ledger_busy(exc):
                         raise
-                    # The job ledger is busy past its own wait: another connection holds it, or its open meets
-                    # contention that is not SQLite's. The pass ends here and the next one starts after one poll.
-                    # Nothing recorded an answer, so it asks the store again.
+                    # Wait a poll before asking again. Without a completed pass there is no idle answer to cache.
                     idle_signature = None
                     # The first held pass warns, the passes after it log at debug, and the first free pass
                     # warns again, so a long hold writes two warnings.
@@ -2279,8 +2770,9 @@ class MediaWorker:
                         ledger_held_since = _clock()
                     log.log(
                         logging.WARNING if first else logging.DEBUG,
-                        "media worker: the job ledger is held; supervisor pass retried after %.1fs "
+                        "media worker: the job ledger is %s; supervisor pass retried after %.1fs "
                         "(child running: %s, handed-over rows waiting: %d)",
+                        "read-only" if readonly else "held",
                         _SUPERVISE_POLL_SECONDS,
                         self._child is not None and self._child.poll() is None,
                         len(self._runtime_requeues),
@@ -2322,6 +2814,8 @@ class MediaWorker:
                         child.terminate()
                     with contextlib.suppress(subprocess.TimeoutExpired):
                         child.wait(timeout=5)
+            if child is not None and child.poll() is None:
+                self._child_exit_proven = False
             self._child = None
             self._release_slot()
 
@@ -2352,8 +2846,13 @@ class MediaWorker:
         if self._slot is not None:
             self._slot.release()
 
-    def _drain_parent_results(self) -> None:
-        """Publish bounded child results while the disposable child remains alive."""
+    def _drain_parent_results(self, *, gated: bool = False) -> bool:
+        """Publish bounded child results while the disposable child remains alive.
+
+        A gated drain (the supervisor's) publishes only when `_publication_due` allows. It returns
+        False when it left finished results waiting for a quiet gap, so the supervisor keeps
+        starting children meanwhile.
+        """
         assert self._store is not None
         for blocked in self._store.blocked_compute_presentations_needing_convergence(
             limit=32
@@ -2365,15 +2864,238 @@ class MediaWorker:
                     self.converge_compute_runtime_blocked(blocked)
                 except Exception:  # noqa: BLE001 - retained for the next parent pass
                     log.warning("media parent blocked presentation deferred", exc_info=True)
-        for result in self._store.pending_results(limit=32):
+        if gated and not self._publication_due():
+            return False
+        self._start_handoff()
+        # Set-aside results can fill the front of the queue; the window leaves room for a whole batch behind them.
+        results = self._store.pending_results(
+            limit=media_publication.BATCH_RESULT_LIMIT + len(self._set_aside), handoff=False
+        )
+        if results:
+            self._publish_parent_results(results)
+        self._floor_opens_at = None  # the queue changed; the next gated drain reads it again
+        return True
+
+    def _start_handoff(self) -> None:
+        """Start the thread that completes the results only this process can commit (`media_jobs.HANDOFF_KINDS`).
+
+        One thread runs at a time and works through the results that waited when it started. An offload
+        copies a whole original, so it runs beside the supervisor, which keeps watching the child.
+        """
+        assert self._store is not None
+        thread = self._handoff_thread
+        if thread is not None and thread.is_alive():
+            return
+        keys = self._store.pending_result_keys(limit=_HANDOFF_PASS_LIMIT, handoff=True)
+        if not keys:
+            return
+        self._handoff_thread = threading.Thread(
+            target=self._complete_handoffs, args=(keys,), name="exomem-media-handoff", daemon=True
+        )
+        self._handoff_thread.start()
+
+    def _complete_handoffs(self, keys: list[tuple[int, int]]) -> None:
+        """Complete the results that these keys name, loading one payload at a time."""
+        assert self._store is not None
+        try:
+            for key in keys:
+                if self._stop_event.is_set():
+                    return
+                try:
+                    for result in self._store.pending_results(limit=1, keys=[key], handoff=True):
+                        self._complete_handoff(result)
+                except Exception:  # noqa: BLE001 - the result stays recorded; the next pass completes it
+                    log.warning("media handoff deferred for job %s", key[0], exc_info=True)
+        finally:
+            self._offload_batch.end()
+            self._wake.set()  # the stages that the hand-off left queued are claimable now
+
+    def _complete_handoff(self, result: media_jobs.MediaJobResult) -> None:
+        assert self._store is not None
+        if result.job.claim_revision != result.claim_revision:
+            self._store.discard_result(result)  # a newer claim owns the job; this packet is superseded
+        elif result.kind == "offload":
+            self._complete_offload_handoff(result)
+        else:
+            self._complete_scene_frames_handoff(result)
+
+    def _complete_offload_handoff(self, result: media_jobs.MediaJobResult) -> None:
+        """Offload the original that the child left to this process, then settle the claim as the child would."""
+        from . import media_store
+
+        assert self._store is not None
+        job = result.job
+        try:
+            media_store.offload(self._vault_root, job.binary_path, batch=self._offload_batch, job=job)
+        except Exception as error:  # noqa: BLE001 - an offload's failure is settled by `_offload_disposition`
+            if _offload_disposition(error) == _OFFLOAD_WAIT:
+                settled = self._store.return_result_for_retry(result, str(error))
+            else:
+                log.warning("media offload of %s failed", job.binary_path.name, exc_info=True)
+                settled = self._store.terminalize_result(
+                    result, state=media_jobs.FAILED, error=f"{type(error).__name__}: {error}"
+                )
+        else:
+            self._store.complete_offload(job)
+            settled = self._store.finalize_result(result, requeue_remaining=True)
+        if not settled:
+            self._store.discard_result(result)  # the claim moved on; a result that nothing settles would repeat
+
+    def _complete_scene_frames_handoff(self, result: media_jobs.MediaJobResult) -> None:
+        """Commit the scene frames that the child encoded, then settle the CLIP stage as the child would.
+
+        Scene frames are additive: the video's CLIP vectors are already stored, so a frame set that is
+        stale or cannot be committed is dropped and the stage still ends.
+        """
+        assert self._store is not None
+        job = result.job
+        current = self._identity(job)
+        if current is not None and _result_binary_identity(current) == result.binary_identity:
             try:
-                self._publish_parent_result(result)
+                frames = result.payload["frames"]
+                pairs = [
+                    (
+                        embeddings.Scene(frame["rep_ts"], frame["rep_ts"], frame["rep_ts"], 0.0),
+                        None if frame["jpeg"] is None else base64.b64decode(frame["jpeg"]),
+                    )
+                    for frame in frames
+                ]
+                samples = tuple(
+                    projected_retrieval.ProjectionClipSample(sample["ms"], tuple(sample["vector"]))
+                    for sample in result.payload["clip_samples"]
+                )
+                prepared = scene_frames.prepare_scene_frames(
+                    self._vault_root, job.binary_path, pairs, parent_clip_samples=samples
+                )
+                if prepared is not None and not self._commit_prepared_scene_frames(job, prepared, current):
+                    return  # the boundary stayed busy; the recorded result waits for the next pass
+            except Exception:  # noqa: BLE001 - persistence is strictly additive
+                log.exception("scene frame persistence failed for %s", job.binary_path.name)
+        else:
+            log.warning("scene-frame result stale for %s; changed media was not persisted", job.binary_path.name)
+        if not self._store.finalize_result(result, requeue_remaining=True):
+            self._store.discard_result(result)  # the claim moved on; a result that nothing settles would repeat
+
+    def _publication_due(self) -> bool:
+        """Whether a batch may take the boundary now: foreground writes are quiet, or a result has waited its floor.
+
+        The spacing and the quiet gap read no store. The queue is read only while foreground writes
+        are busy, and then once per floor, because the floor's opening time follows from one read.
+        """
+        assert self._store is not None
+        now = _clock()
+        since_last = None if self._last_batch_at is None else now - self._last_batch_at
+        if since_last is not None and since_last < media_publication.MIN_BATCH_SPACING_SECONDS:
+            return False
+        if foreground_activity.idle_seconds(self._vault_root) >= media_publication.QUIET_GAP_SECONDS:
+            return True
+        if self._floor_opens_at is None:
+            try:
+                count, oldest = self._store.pending_result_facts()
+            except sqlite3.Error:
+                # The gate only defers publication to be polite to foreground writes. A queue it cannot
+                # read must not hold results back; the drain reads the same store and handles the error.
+                return True
+            if not count:
+                return True  # no result waits, or the count is unknown; the drain reads the queue itself
+            self._floor_opens_at = now + media_publication.floor_wait_seconds(
+                oldest_age_seconds=0.0 if oldest is None else max(0.0, time.time() - oldest),
+                since_last_batch_seconds=since_last,
+            )
+        return now >= self._floor_opens_at
+
+    def _plan_parent_results(self, results: list[media_jobs.MediaJobResult]) -> list[media_jobs.MediaJobResult]:
+        """Settle the results that need no sidecar commit; return those that still need one."""
+        planned: list[media_jobs.MediaJobResult] = []
+        for result in results:
+            try:
+                if self._plan_parent_result(result) is not None:
+                    planned.append(result)
             except Exception:  # noqa: BLE001 - durable result custody is retried
                 log.warning("media parent publication deferred for job %s", result.job_id, exc_info=True)
+        return planned
 
-    def _publish_parent_result(self, result: media_jobs.MediaJobResult) -> None:
+    def _publish_parent_results(self, results: list[media_jobs.MediaJobResult]) -> None:
+        """Publish drained results as one batch: one hold, one commit, one generation advance, one fan-out.
+
+        A batch lands whole or rolls back, and a batch that rolls back leaves its results pending.
+        The next passes bisect exactly those results, one half a pass, until a result that cannot
+        publish stands alone; it is set aside, which only keeps it out of the batches of the others.
+        Isolating it costs one failed hold a pass, never a burst of holds. A set-aside result retries
+        alone in the first pass that has no other batch to publish, and otherwise at the first pass
+        after it has waited the progress floor. One set-aside result retries per pass, longest first.
+        """
+        suspects = (
+            self._plan_parent_results(self._store.pending_results(limit=len(self._suspects), keys=self._suspects))
+            if self._suspects
+            else []
+        )
+        if suspects:
+            rank = {key: place for place, key in enumerate(self._suspects)}
+            suspects.sort(key=lambda result: rank[_result_key(result)])
+            batch = suspects[: max(1, len(suspects) // 2)]
+        else:
+            self._suspects = []
+            batch = [r for r in self._plan_parent_results(results) if _result_key(r) not in self._set_aside]
+            batch = batch[: media_publication.BATCH_RESULT_LIMIT]  # the read window also holds room for set-aside results
+        if batch:
+            self._publish_or_isolate(batch)
+        self._retry_set_aside(nothing_else_ran=not batch)
+
+    def _retry_set_aside(self, *, nothing_else_ran: bool) -> None:
+        """Retry one set-aside result alone, the one that waited longest; forget the ended ones.
+
+        It retries in a pass that had no other batch, and in any pass once it has waited the progress
+        floor, so a busy queue cannot hold it back forever.
+        """
+        now = _clock()
+        waited = sorted(self._set_aside.items(), key=lambda item: item[1])  # oldest attempt first
+        due = [
+            key for key, since in waited[: media_publication.BATCH_RESULT_LIMIT]
+            if nothing_else_ran or now - since >= media_publication.MAX_DEFER_SECONDS
+        ]
+        if not due:
+            return
+        waiting = self._store.pending_results(limit=len(due), keys=due)
+        for key in set(due) - {_result_key(result) for result in waiting}:
+            del self._set_aside[key]  # its result ended: published, failed or superseded
+        planned = self._plan_parent_results(waiting)
+        if planned:
+            planned.sort(key=lambda result: self._set_aside[_result_key(result)])
+            self._publish_or_isolate(planned[:1])
+
+    def _publish_or_isolate(self, batch: list[media_jobs.MediaJobResult]) -> None:
+        """Publish `batch`; when it fails, bisect its results, or set a lone result aside."""
+        keys = [_result_key(result) for result in batch]
+        try:
+            finished = self._publish_batch(batch)
+        except Exception as error:  # noqa: BLE001 - durable result custody is retried
+            if not _ledger_busy(error):
+                self._suspects = keys if len(batch) > 1 else [key for key in self._suspects if key != keys[0]]
+                if len(batch) == 1:
+                    self._set_aside[keys[0]] = _clock()
+                log.warning(
+                    "media parent batch of %d rolled back; %s",
+                    len(batch), "bisecting its results" if len(batch) > 1 else "the result is set aside", exc_info=True,
+                )
+                return
+            finished = None
+        if finished is None:
+            # The boundary was busy and nothing ran: the same batch is due again, whole.
+            log.info("media parent publication waits: the boundary is busy (%d results)", len(batch))
+            return
+        # Every attempted result either ended or stayed pending without failing the batch, so none is suspect.
+        self._suspects = [key for key in self._suspects if key not in keys]
+        for result in finished:
+            self._set_aside.pop(_result_key(result), None)
+
+    def _plan_parent_result(self, result: media_jobs.MediaJobResult) -> media_jobs.MediaJobResult | None:
+        """Settle a result that needs no sidecar commit, with no boundary held.
+
+        Returns the result when it still needs one, and None when this ended it (superseded, stale,
+        already committed, or republished for a changed binary).
+        """
         job = result.job
-        publication_intents: list[object] = []
         if job.claim_revision != result.claim_revision:
             # A prior version could retry a terminal result. Never let an old
             # packet publish into its successor's claim, but do release it so
@@ -2393,17 +3115,10 @@ class MediaWorker:
             current_binary is None
             or _result_binary_identity(current_binary) != result.binary_identity
         )
-        # Set only by a reprocess: the extraction this result replaces.
-        replaces = result.payload.get("replaces") if result.kind == "extraction" else None
+        replaces = _result_replaces(result)
 
         def basis_holds(content: str) -> bool:
-            return _result_basis_holds(
-                content,
-                media_type=job.media_type,
-                replaces=replaces,
-                expected_hash=result.sidecar_before_hash,
-                expected_version=result.sidecar_before_evidence_version,
-            )
+            return _result_basis_holds_for(result, content)
 
         prepared_target = (
             result.target_hash is not None
@@ -2508,113 +3223,157 @@ class MediaWorker:
                     error="stale media result: sidecar content changed",
                 )
             return
-        terminal_error: str | None = None
-        terminal_state = media_jobs.BLOCKED
-        def publish():
-            nonlocal terminal_error, terminal_state
-            receipts = None
-            if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
-                return _STOPPED
-            before, guard = read_guarded_text(self._vault_root, job.sidecar_path)
-            if _result_binary_identity(self._identity(job) or ((-1,) * 5, None)) != result.binary_identity:
-                return _STOPPED
-            if not basis_holds(before):
-                return _STOPPED
-            writes: tuple[PlannedWrite, ...] = ()
-            surplus: tuple[Path, ...] = ()
-            try:
-                if result.kind == "extraction":
-                    asr = result.payload.get("asr")
-                    ocr = result.payload.get("ocr")
-                    writes, surplus = self._extraction_writes(
-                        job,
-                        before,
-                        guard,
-                        text=str(result.payload["text"]),
-                        engine=str(result.payload["engine"]),
-                        speakers=list(result.payload.get("speakers", [])),
-                        speaker_verification=str(result.payload.get("speaker_verification", "unavailable")),
-                        asr=AsrFacts.from_payload(asr) if asr is not None else None,
-                        ocr=OcrFacts.from_payload(ocr) if ocr is not None else None,
-                        reprocessing=replaces is not None,
-                    )
-                    target = writes[0].content
-                elif result.payload.get("presented_state") == media_jobs.PENDING:
-                    target = preserve.render_sidecar_processing_pending(
-                        before,
-                        attempts=max(1, job.attempts),
-                        next_action=str(result.payload["next_action"]),
-                    )
-                else:
-                    target = preserve.render_sidecar_processing_failure(
-                        before,
-                        state=media_jobs.PENDING if result.kind == "pending" else job.state,
-                        attempts=max(1, job.attempts),
-                        error=str(result.payload["error"]),
-                        retryable=bool(result.payload.get("retryable", True)),
-                        next_action=str(result.payload["next_action"]),
-                    )
-            except preserve.PreserveError as exc:
-                if exc.code == "AMBIGUOUS_SIDECAR_BOUNDARY":
-                    terminal_error = f"{exc.code}: {exc.reason}"
-                else:
-                    terminal_error = f"{type(exc).__name__}: {exc}"
-                    terminal_state = media_jobs.FAILED
-                handoff = None
-            if terminal_error is not None:
-                pass
-            else:
-                if not writes:
-                    writes = (
-                        PlannedWrite(job.sidecar_path, target, expected_hash=content_hash(before), guard=guard),
-                    )
-                rel = job.sidecar_path.relative_to(self._vault_root).as_posix()
-                receipts = deferred_index.add_full_receipts(
-                    self._vault_root,
-                    [write.path.relative_to(self._vault_root).as_posix() for write in writes],
-                )
-                receipt = next(item for item in receipts if item.rel_path == rel)
-                if not self._store.persist_prepared_result(
-                    result,
-                    target_hash=_target_digest(target),
-                    target_evidence_version=_evidence_version_or_none(target),
-                    target_size=len(target.encode("utf-8")),
-                    receipt_revision=receipt.revision,
-                ):
-                    deferred_index.clear_full_receipts(self._vault_root, receipts)
-                    return _STOPPED
-                handoff = preserve.commit_media_sidecar_writes(
-                    self._vault_root,
-                    writes,
-                    post_commit_fanout=False,
-                    defer_graph_completion=True,
-                    publication_intents_out=publication_intents,
-                )
-                assert isinstance(handoff, DeferredGraphCompletion)
-            return handoff, receipts, surplus
+        return result
 
-        published = self._holding_boundary("background_media_parent_publication", publish)
-        if published is _STOPPED or published is _BUSY:
-            return  # a busy boundary leaves the prepared result for the next drain
-        handoff, receipts, surplus = published
-        if terminal_error is not None:
-            self._store.terminalize_result(
-                result, state=terminal_state, error=terminal_error
+    def _stage_parent_result(
+        self, result: media_jobs.MediaJobResult, taken: set[Path]
+    ) -> _StagedResult | _TerminalResult | None:
+        """Prepare one result's writes under the batch's hold; None leaves it pending for the next batch."""
+        job = result.job
+        replaces = _result_replaces(result)
+        if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
+            return None
+        before, guard = read_guarded_text(self._vault_root, job.sidecar_path)
+        if _result_binary_identity(self._identity(job) or ((-1,) * 5, None)) != result.binary_identity:
+            return None
+        if not _result_basis_holds_for(result, before):
+            return None
+        writes: tuple[PlannedWrite, ...] = ()
+        surplus: tuple[Path, ...] = ()
+        try:
+            if result.kind == "extraction":
+                asr = result.payload.get("asr")
+                ocr = result.payload.get("ocr")
+                writes, surplus = self._extraction_writes(
+                    job,
+                    before,
+                    guard,
+                    text=str(result.payload["text"]),
+                    engine=str(result.payload["engine"]),
+                    speakers=list(result.payload.get("speakers", [])),
+                    speaker_verification=str(result.payload.get("speaker_verification", "unavailable")),
+                    asr=AsrFacts.from_payload(asr) if asr is not None else None,
+                    ocr=OcrFacts.from_payload(ocr) if ocr is not None else None,
+                    capture=media_jobs.extraction_capture(result.payload),
+                    reprocessing=replaces is not None,
+                )
+                target = writes[0].content
+            elif result.payload.get("presented_state") == media_jobs.PENDING:
+                target = preserve.render_sidecar_processing_pending(
+                    before,
+                    attempts=max(1, job.attempts),
+                    next_action=str(result.payload["next_action"]),
+                )
+            else:
+                target = preserve.render_sidecar_processing_failure(
+                    before,
+                    state=media_jobs.PENDING if result.kind == "pending" else job.state,
+                    attempts=max(1, job.attempts),
+                    error=str(result.payload["error"]),
+                    retryable=bool(result.payload.get("retryable", True)),
+                    next_action=str(result.payload["next_action"]),
+                )
+        except preserve.PreserveError as exc:
+            if exc.code == "AMBIGUOUS_SIDECAR_BOUNDARY":
+                return _TerminalResult(result, media_jobs.BLOCKED, f"{exc.code}: {exc.reason}")
+            return _TerminalResult(result, media_jobs.FAILED, f"{type(exc).__name__}: {exc}")
+        if not writes:
+            writes = (
+                PlannedWrite(job.sidecar_path, target, expected_hash=content_hash(before), guard=guard),
             )
-            return
-        assert handoff is not None
+        if any(write.path in taken for write in writes):
+            return None  # two results meet on one page; the next batch takes this one
+        rel = job.sidecar_path.relative_to(self._vault_root).as_posix()
+        receipts = deferred_index.add_full_receipts(
+            self._vault_root,
+            [write.path.relative_to(self._vault_root).as_posix() for write in writes],
+        )
+        receipt = next(item for item in receipts if item.rel_path == rel)
+        if not self._store.persist_prepared_result(
+            result,
+            target_hash=_target_digest(target),
+            target_evidence_version=_evidence_version_or_none(target),
+            target_size=len(target.encode("utf-8")),
+            receipt_revision=receipt.revision,
+        ):
+            deferred_index.clear_full_receipts(self._vault_root, receipts)
+            return None
+        taken.update(write.path for write in writes)
+        return _StagedResult(result, writes, receipts, surplus)
+
+    def _publish_batch(self, results: list[media_jobs.MediaJobResult]) -> list[media_jobs.MediaJobResult] | None:
+        """Commit up to one hold's worth of `results` together, then fan out once.
+
+        Inside one boundary hold: stage each result, commit every write as one batch and publish the
+        graph epoch. Outside it: one fan-out for the batch, then each result ends. Results that did
+        not fit the hold's size or time cap stay pending for the next batch. Returns the results this
+        call ended, or None when the boundary was busy and nothing ran.
+        """
+        publication_intents: list[object] = []
+        staged: list[_StagedResult] = []
+        terminals: list[_TerminalResult] = []
+
+        entered = False
+
+        def publish():
+            nonlocal entered
+            entered = True
+            deadline = _clock() + media_publication.BATCH_HOLD_SECONDS
+            taken: set[Path] = set()
+            for result in results:
+                if staged and _clock() >= deadline:
+                    break
+                try:
+                    item = self._stage_parent_result(result, taken)
+                except Exception:  # noqa: BLE001 - one result's staging stops only itself
+                    # Staging is per result, so the failure names its result. It stays pending, and the
+                    # others commit in the same hold without a second one.
+                    log.warning("media parent staging failed for job %s", result.job_id, exc_info=True)
+                    continue
+                if isinstance(item, _TerminalResult):
+                    terminals.append(item)
+                elif item is not None:
+                    staged.append(item)
+            if not staged:
+                return None
+            return self._commit_deferred(
+                tuple(write for item in staged for write in item.writes),
+                publication_intents=publication_intents,
+            )
+
+        try:
+            published = self._holding_boundary("background_media_parent_publication", publish)
+        finally:
+            if entered:
+                # A hold that ran advanced the commit generation, whatever it staged and even if it
+                # rolled back: the next batch waits out the spacing.
+                self._last_batch_at = _clock()
+        if published is _BUSY:
+            return None  # a busy boundary leaves the prepared results for the next drain
+        for terminal in terminals:
+            self._store.terminalize_result(terminal.result, state=terminal.state, error=terminal.error)
+        ended = [terminal.result for terminal in terminals]
+        if published is None:
+            return ended
+        handoff, epoch_published = published
         if not self._complete_deferred_graph_completion(
             handoff,
-            receipts,
+            [receipt for item in staged for receipt in item.receipts],
             publication_intents=publication_intents,
             recover_on_mismatch=True,
             parent_receipted_handoff=True,
+            epoch_published=epoch_published,
         ):
-            return
-        self._retire_surplus_parts(surplus)
-        self._store.finalize_result(
-            result, requeue_remaining=result.kind in {"extraction", "pending"}
-        )
+            return ended
+        for item in staged:
+            self._retire_surplus_parts(item.surplus)
+            self._store.finalize_result(
+                item.result, requeue_remaining=item.result.kind in {"extraction", "pending"}
+            )
+            if item.result.kind == "extraction":
+                self._discard_speech_progress(item.result.job)
+            ended.append(item.result)
+        return ended
 
     def _finish_prepared_target(
         self, result: media_jobs.MediaJobResult, *, expected_sidecar: str
@@ -2676,26 +3435,23 @@ class MediaWorker:
             ):
                 deferred_index.clear_full_receipts(self._vault_root, [receipt])
                 return _STOPPED
-            handoff = preserve.commit_media_sidecar_writes(
-                self._vault_root,
+            handoff, epoch_published = self._commit_deferred(
                 (PlannedWrite(job.sidecar_path, target, expected_hash=content_hash(before), guard=guard),),
-                post_commit_fanout=False,
-                defer_graph_completion=True,
-                publication_intents_out=publication_intents,
+                publication_intents=publication_intents,
             )
-            assert isinstance(handoff, DeferredGraphCompletion)
-            return handoff, receipt
+            return handoff, receipt, epoch_published
 
         published = self._holding_boundary("background_media_parent_pending_publication", publish)
         if published is _STOPPED or published is _BUSY:
             return False
-        handoff, receipt = published
+        handoff, receipt, epoch_published = published
         if not self._complete_deferred_graph_completion(
             handoff,
             [receipt],
             publication_intents=publication_intents,
             recover_on_mismatch=True,
             parent_receipted_handoff=True,
+            epoch_published=epoch_published,
         ):
             return False
         return self._store.finalize_result(result, requeue_remaining=True, keep_ocr=True)
@@ -2810,7 +3566,7 @@ class MediaWorker:
         unplaced = (item.path for item in media_processing.unplaced_originals(self._vault_root))
         for f in chain(iter_kb_files(kb), unplaced):
             mt = extract.media_type_for(f)
-            if mt not in ("image", "video"):  # video is CLIP-able too (keyframes)
+            if mt not in media_types.VISUAL_KINDS:
                 continue
             sidecar = f.with_name(f.name + ".md")
             if not self._is_automatic_media_sidecar(sidecar):
@@ -2857,6 +3613,8 @@ def _engines_loaded(job: _Job) -> list[str | None]:
 
     The tower loads when the CLIP stage runs and image search is on, as `_run_clip` decides.
     """
+    if job.media_type == media_jobs.PREVIEW_MEDIA_TYPE:
+        return [media_engines.PREVIEWS]
     engines: list[str | None] = [media_engines.engine_for(job.media_type)] if job.do_ocr else []
     if job.do_clip and embeddings.clip_enabled():
         engines.append(media_brakes.CLIP_BUDGET_KEY)
@@ -2877,7 +3635,8 @@ def _join_with_timeout(q: queue.Queue, timeout: float) -> None:
         time.sleep(0.02)
 
 
-def _idle_seconds() -> float:
+def idle_seconds_setting() -> float:
+    """How long a media child waits without work before it exits and closes every file it holds."""
     try:
         return max(0.1, float(os.environ.get("EXOMEM_MEDIA_IDLE_SECONDS") or "300"))
     except ValueError:
@@ -2909,13 +3668,20 @@ def _claimable_job(vault_root: Path) -> _Job | None:
 
 
 def _drain(vault_root: Path) -> None:
-    """Hydrate a turned-off store's evicted originals that fit and count the rest, on the same tick (D12)."""
-    from . import media_store
+    """Hydrate a turned-off store's evicted originals that fit and count the rest, on the same tick (D12).
+
+    The same tick refreshes a served store's storage record.
+    """
+    from . import media_storage_record, media_store
 
     try:
         media_store.drain_tick(vault_root, claimable=lambda: _claimable_job(vault_root))
     except Exception:  # noqa: BLE001 - the next tick tries again
         log.warning("media worker: drain deferred", exc_info=True)
+    try:
+        media_storage_record.refresh(vault_root)  # The backup Job copies it for Home (task 4.9); it is due every quarter hour.
+    except Exception:  # noqa: BLE001 - the record ages out and the report says unknown; the next tick tries again
+        log.warning("media worker: storage record deferred", exc_info=True)
 
 
 def run_child(
@@ -2953,12 +3719,16 @@ def run_child(
     gpu_busy = False
     #: The jobs this child returned to pending for that reason; it asks the GPU about each only once.
     deferred_for_gpu: set[int] = set()
+    supervisor_recovers = False
 
     def budget_of(job: _Job) -> media_brakes.Budget:
         assert config is not None
         return _budget_for(job, config)
 
     def fail(job: _Job, error: str | None) -> None:
+        if job.media_type == media_jobs.PREVIEW_MEDIA_TYPE:
+            store.finish_preview(job, error="preview worker failed")
+            return
         worker._discard_speech_progress(job)
         store.mark(job, FAILED, error)
 
@@ -3024,12 +3794,19 @@ def run_child(
                 if config is not None:
                     media_brakes.apply_hard_limit(budget_of(job), config)
                 try:
-                    outcome = worker._process(job)
+                    if job.media_type == media_jobs.PREVIEW_MEDIA_TYPE:
+                        deadline = None if config is None else last_work + config.job_timeout_seconds
+                        outcome = worker._process_preview(job, store, deadline=deadline)
+                    else:
+                        outcome = worker._process(job)
                 finally:
                     if config is not None:
                         media_brakes.lift_hard_limit()
             except MemoryError as exc:
                 assert job.id is not None
+                if job.media_type == media_jobs.PREVIEW_MEDIA_TYPE:
+                    store.finish_preview(job, error="preview worker exceeded memory")
+                    return _MEMORY_RECYCLE_EXIT_CODE
                 if config is None:
                     log.exception("media child job crashed: %s", job.binary_path)
                     fail(job, f"{type(exc).__name__}: {exc}")
@@ -3111,7 +3888,30 @@ def run_child(
                     if brakes:
                         return 0  # one job per child under the brakes
                     continue
-                if outcome.state == BLOCKED:
+                if outcome.state == _PREVIEW_SETTLEMENT:
+                    # Known outcomes settle outside the failure handler. Only an unknown result needs receipt recovery.
+                    storage_error_logged = False
+                    for attempt in range(_PREVIEW_SETTLEMENT_ATTEMPTS):
+                        if attempt:
+                            if not _parent_alive(parent_pid):
+                                return 0
+                            time.sleep(0.25 * 2 ** (attempt - 1))
+                        try:
+                            outcome = _settle_known_preview(store, job, outcome.error)
+                        except sqlite3.Error as write_error:
+                            if not storage_error_logged:
+                                log.warning(
+                                    "media worker: preview settlement could not write the ledger (%s)",
+                                    getattr(write_error, "sqlite_errorname", type(write_error).__name__),
+                                    exc_info=True,
+                                )
+                                storage_error_logged = True
+                        if outcome.state != _PREVIEW_SETTLEMENT:
+                            break
+                    else:
+                        supervisor_recovers = True
+                        return _TRANSIENT_EXIT_CODE
+                elif outcome.state == BLOCKED:
                     store.mark(job, BLOCKED, outcome.error, blocked_reason=outcome.blocked_reason)
                 elif outcome.state == FAILED:
                     fail(job, outcome.error)
@@ -3154,7 +3954,8 @@ def run_child(
         log.info("media worker: parent exited; child stopping")
         return 0
     finally:
-        store.clear_worker(os.getpid())
+        if not supervisor_recovers:
+            store.clear_worker(os.getpid())
 
 
 def _parent_alive(parent_pid: int) -> bool:

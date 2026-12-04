@@ -142,6 +142,11 @@ def _unpack(cell: object) -> tuple[int, int]:
     raise TypedStorageError("native instant cell or frame is invalid")
 
 
+def reconstruction_format(cell: object) -> tuple[int, int]:
+    """Return a validated instant cell's format ID and the wire format's byte limit."""
+    return _unpack(cell)[1], _FORMAT_BYTES
+
+
 def instant_days(metadata: FieldMetadata):
     """Return one scan's day-only instant readers, ``(inline, accept)``, for one datetime field.
 

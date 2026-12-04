@@ -300,6 +300,10 @@ def test_default_attention_union_is_pinned() -> None:
     an item the vault still holds open while events about it have already landed,
     which is a discrepancy to read, not an obligation that has expired.
 
+    `recurring_outcomes` joins beside `unreflected_observations` by the
+    surface-recurring-failures `attention-queue` delta: the same authored-binding
+    argument — a vault with no `recurrence` declaration never sees it.
+
     Claims-derived observation gaps join after their 24-hour grace window.
     Collection-candidate suggestions remain opt-in. Authored role and current-state
     review join by the surface-artifact-role-and-transient-state-review contract.
@@ -311,8 +315,20 @@ def test_default_attention_union_is_pinned() -> None:
     `original_fixity` joins after it by the verify-stored-originals contract: a
     missing or damaged original is what every note citing it rests on.
 
+    `source_identity_conflict` joins after `original_fixity` by the verify-research-source-identity
+    `attention-queue` delta: a Source whose document names a different work than
+    its metadata misleads every note that cites it. It reports only a recorded
+    `conflict`, so Sources captured before the check add nothing.
+
     `ownership_review` joins last by the add-ownership-review contract: a backlog whose
     intake the daily rotation bounds, shown to a client that names no category.
+
+    `name_drift` joins after it by the align-names-with-titles `attention-queue` delta: one
+    item for the whole vault, whose call renames the next batch, so it adds one row however
+    many names drifted. A stale name is housekeeping, so it sits below a page's home.
+
+    `relationship_orphan` follows `relation_debt` by the canonical vault store contract.
+    An owner can see a stored relationship that needs repair in the ordinary review list.
     """
     assert attention_module.DEFAULT_ATTENTION_CATEGORIES == (
         "bridge_review",
@@ -322,14 +338,18 @@ def test_default_attention_union_is_pinned() -> None:
         "stale_review",
         "unprocessed_source",
         "relation_debt",
+        "relationship_orphan",
         "entity_type_unregistered",
         "unreflected_outcomes",
         "unreflected_observations",
+        "recurring_outcomes",
         "artifact_role_promotion",
         "transient_state_review",
         "collection_view_corrections",
         "original_fixity",
+        "source_identity_conflict",
         "ownership_review",
+        "name_drift",
     )
 
 

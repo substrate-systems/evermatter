@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +11,7 @@ from . import (
     entity_types,
     get_page,
     memory_refs,
+    note_types,
     relation_registry,
     topic_carrier_considerations,
     vault,
@@ -198,20 +198,13 @@ def _validate_live_choice(vault_root: Path, item: WorkItem, decision: Mapping[st
         if proposing:
             if registry.resolve(canonical) is not None:
                 raise ValueError("VOCABULARY_DECISION_INVALID: this canonical type already exists")
-            definitions = {}
-            for key, definition in registry.extensions.items():
-                value = asdict(definition)
-                value.pop("id")
-                value.pop("core")
-                definitions[key] = {
-                    field: list(entry) if isinstance(entry, tuple) else entry
-                    for field, entry in value.items()
-                    if entry is not None
-                }
-            definitions[canonical] = choice["definition"]
-            findings = entity_types.validate_proposal(
-                {"schema_version": 1, "entity_types": definitions}
-            )
+            adapter = entity_types.SPEC.adapter
+            proposal = adapter.document(None)
+            entries = adapter.entries(registry)
+            for key in registry.extensions:
+                adapter.put(proposal, key, entries[key], existing=False)
+            proposal["entity_types"][canonical] = choice["definition"]
+            findings = entity_types.validate_proposal(proposal)
         else:
             definition = registry.resolve(canonical)
             if definition is None or definition.id != canonical or definition.status != "active":
@@ -233,7 +226,7 @@ def _validate_live_choice(vault_root: Path, item: WorkItem, decision: Mapping[st
         page = _read(vault_root, item.to_dict(), canonical)
         frontmatter = page.get("frontmatter", {})
         if (
-            frontmatter.get("type") != "entity"
+            not note_types.entity_hub(frontmatter.get("type"))
             or frontmatter.get("status") in {"deprecated", "archived", "deleted"}
             or entity_types.load_entity_types(vault_root).resolve(
                 frontmatter.get("entity_type", "")
@@ -311,7 +304,7 @@ def _read(vault_root: Path, item: Mapping[str, Any], ref: str) -> dict[str, Any]
         raw = get_page.get_page(vault_root, path=path)
     except (get_page.GetError, OSError) as exc:
         raise ValueError("VOCABULARY_EVIDENCE_UNAVAILABLE: refresh the canonical evidence") from exc
-    if ref.startswith(memory_refs.REF_PREFIX) and memory_refs.ref_from_markdown(raw.content) != ref:
+    if memory_refs.has_ref_prefix(ref) and memory_refs.identity_from_markdown(raw.content) != memory_refs.parse_memory_ref(ref):
         raise ValueError("VOCABULARY_EVIDENCE_UNAVAILABLE: canonical identity has changed")
     released = egress.annotate_page(vault_root, raw.as_dict(), snapshot_content=raw.content)
     if not released or "body" not in released or released.get("content_hash") != raw.content_hash:
@@ -526,7 +519,7 @@ def context(
             "content_hash": page["content_hash"],
             "frontmatter": {
                 key: str(page["frontmatter"][key])[:256]
-                for key in ("type", "title", "exomem_id")
+                for key in ("type", "title", *memory_refs.IDENTITY_KEYS)
                 if key in page["frontmatter"]
             },
             "body": page["body"][:max_body_chars],

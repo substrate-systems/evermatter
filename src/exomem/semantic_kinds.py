@@ -1,4 +1,4 @@
-"""The unit kinds Exomem ships, their heading spellings and the closed kind-trait set.
+"""The unit kinds Evermatter ships, their heading spellings and the closed kind-trait set.
 
 The shipped kinds are data in the `kinds.yaml` pack. This leaf module reads that
 pack once, so `semantic_blocks` (which parses headings) and
@@ -19,9 +19,10 @@ from . import semantic_labels
 from .vocabulary import registry as vocabulary_registry
 
 #: The closed kind-trait set. Each member is something code does with a unit of that kind, read
-#: through `SemanticLanguageRegistry.has`, `traits_of` and `kinds_with`. Adding a member is a code
-#: change and a schema change, because a trait is a promise code keeps; the pack and a vault
-#: assign members to kinds, and an assignment that names another trait is refused.
+#: through `SemanticLanguageRegistry.has`, `traits_of` and `kinds_with`, or of that category, read
+#: through `categories_with`. Adding a member is a code change and a schema change, because a trait
+#: is a promise code keeps; the pack and a vault assign members to kinds and categories, and an
+#: assignment that names another trait is refused.
 # nosemgrep: ep-word-set -- the closed set this schema declares and code implements, not text
 KIND_TRAITS = frozenset(
     (
@@ -34,6 +35,15 @@ KIND_TRAITS = frozenset(
         "closable",
         "credence",
         "dated_event",
+        # `position` marks a unit as the person's own standing position, which recall carries with
+        # attribution. A category can carry it as well as a kind.
+        "position",
+        # The shipped carrier is the default when superseding a compact observation.
+        "replacement",
+        # The kind a dated observation takes when the caller names none: a compact unit carries no
+        # metadata rows, so `as_of` or `until` with no `kind` writes the one kind carrying it. Only
+        # the shipped pack sets it, so every vault has exactly one such kind.
+        "dated_default",
     )
 )
 
@@ -121,6 +131,10 @@ def _from_pack(text: str) -> dict[str, PackKind]:
                 compact=compact,
                 teach=vocabulary_registry.pack_teach("kinds", key, value.get("teach")),
             )
+    if len(data["compact_kinds"]) != 1:
+        raise RuntimeError("shipped kinds pack: the compact grammar needs exactly one kind")
+    if sum("replacement" in kind.traits for kind in kinds.values()) != 1:
+        raise RuntimeError("shipped kinds pack: exactly one kind must carry the replacement trait")
     return kinds
 
 
@@ -134,6 +148,19 @@ def block_kinds() -> frozenset[str]:
 def compact_kinds() -> frozenset[str]:
     """The shipped kinds that have no heading, such as the one-line observation."""
     return frozenset(key for key, kind in pack().items() if kind.compact)
+
+
+@lru_cache(maxsize=1)
+def compact_kind() -> str:
+    """The one kind the compact grammar uses, because its line has no kind field."""
+    (kind,) = compact_kinds()
+    return kind
+
+
+@lru_cache(maxsize=1)
+def replacement_kind() -> str:
+    """The shipped kind for a supersession of a compact observation."""
+    return next(key for key, kind in pack().items() if "replacement" in kind.traits)
 
 
 @lru_cache(maxsize=1)

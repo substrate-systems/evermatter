@@ -1,4 +1,4 @@
-"""Derived epistemic graph sidecar over Exomem Markdown files.
+"""Derived epistemic graph sidecar over Evermatter Markdown files.
 
 The graph is rebuildable measurement state. Markdown remains canonical; this
 module indexes files, semantic blocks, and deterministic relations into a SQLite
@@ -7,11 +7,13 @@ sidecar, then exposes read-only context and propose-only relation suggestions.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import heapq
 import json
 import logging
 import os
+import posixpath
 import re
 import secrets
 import sqlite3
@@ -19,18 +21,24 @@ import stat
 import threading
 import time
 import weakref
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
-from contextlib import ExitStack, contextmanager, nullcontext
+from bisect import bisect_right
+from collections import Counter
+from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
+from datetime import date
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple, TypeVar
 
 from . import (
     access,
     call_spans,
+    context_refs,
+    date_precision,
     deferred_index,
+    entity_recurrence,
     entity_types,
     foreground_priority,
     freshness,
@@ -38,12 +46,15 @@ from . import (
     graph_read_publication,
     graph_sync,
     lifecycle_statuses,
+    markdown_regions,
     markdown_relations,
     memory_refs,
     mutation_lock,
+    name_mentions,
     note_types,
     recall_policy,
     relation_registry,
+    request_budget,
     reserved_paths,
     runtime_resources,
     semantic_blocks,
@@ -52,6 +63,7 @@ from . import (
     semantic_units,
     sidecar_store,
     traversal_profiles,
+    unit_rows,
     view_lag,
     vocabulary_recovery,
 )
@@ -83,8 +95,8 @@ _PUBLISH_BEHIND: ContextVar[bool] = ContextVar("graph_publish_behind", default=F
 
 
 @contextmanager
-def _publishing_behind() -> Iterator[None]:
-    token = _PUBLISH_BEHIND.set(True)
+def _publishing_behind(*, allowed: bool = True) -> Iterator[None]:
+    token = _PUBLISH_BEHIND.set(allowed)
     try:
         yield
     finally:
@@ -101,8 +113,24 @@ def _sqlite_connect_owned(
 ) -> sqlite3.Connection:
     return sqlite3.connect(database, *args, **kwargs)
 
-# Older rows can retain stale edges after their topology history disappears; rebuild them once.
-SCHEMA_VERSION = 15
+# Generation16 adds authored resolver targets and ordinary-body dependency presence;
+# rebuild old rows before publishing them.
+SCHEMA_VERSION = 18
+_ENTITY_MENTION_NAMES = "entity_mention_names"
+#: What an Entity's inbound read says while name walks for its names still run.
+NAME_MENTIONS_PENDING_OUTCOME = (
+    "The mention list is still being built; it shows the mentions found so far."
+)
+#: What it says once such a walk has failed on a page: the walk retries, but the list may stay
+#: short.
+NAME_MENTIONS_INCOMPLETE_OUTCOME = (
+    "Some pages could not be checked yet, so the mention list may be incomplete; "
+    "it shows the mentions found so far."
+)
+_NAME_MENTIONS_OUTCOMES = {
+    "pending": NAME_MENTIONS_PENDING_OUTCOME,
+    "incomplete": NAME_MENTIONS_INCOMPLETE_OUTCOME,
+}
 _DEPENDENCY_FORMAT = 2
 UNIT_SEED_MAX_BATCHES = 4
 #: Page cache for a private whole-vault rebuild connection, in KiB (see `_connect_retained`).
@@ -148,6 +176,63 @@ GRAPH_QUARANTINE_CHANGE_BACKOFF_SECONDS = 5.0
 # `EpistemicGraphIndex.epoch_admits_incremental_repair` for why observing it is
 # usually a sampling artifact rather than a lineage fault.
 REPAIRABLE_EPOCH_KINDS = frozenset({"legacy", "coherent"})
+
+
+_DRAIN_COVERAGE_KEY = "graph_drain_coverage"
+# A closed graph witness: the page is safely present but excluded from graph rows.
+_EXCLUDED_SOURCE = "excluded"
+
+
+class _DrainedSource(NamedTuple):
+    guard: vault_module.PathGuard
+    witness: str | None
+
+
+class _GraphDataFamilySample(NamedTuple):
+    witness: str
+    main_identity: str
+
+
+@dataclass(frozen=True)
+class _RepairCoverage:
+    digest: str
+    policy: tuple[str, str]
+    topology: str
+    paths: dict[str, str | None]
+
+    def render(self) -> str:
+        return json.dumps([self.digest, self.policy, self.topology, self.paths], sort_keys=True)
+
+    @classmethod
+    def parse(cls, raw: str) -> _RepairCoverage | None:
+        try:
+            digest, policy, topology, paths = json.loads(
+                raw, object_pairs_hook=graph_sync._reject_duplicate_json_keys,
+            )
+            if (
+                not graph_sync._is_digest(digest)
+                or not isinstance(policy, list) or len(policy) != 2
+                or not all(isinstance(item, str) for item in policy)
+                or not graph_sync._is_digest(topology)
+                or not isinstance(paths, dict)
+                or len(paths) > graph_sync._PATH_LIMIT
+                or any(
+                    not graph_sync._is_canonical_relative_path(rel)
+                    or (
+                        value is not None and value != _EXCLUDED_SOURCE
+                        and not graph_sync._is_digest(value)
+                    )
+                    for rel, value in paths.items()
+                )
+            ):
+                return None
+            return cls(digest, (policy[0], policy[1]), topology, paths)
+        except (TypeError, ValueError, RecursionError):
+            return None
+
+
+class _StartupSourceProofPending(Exception):
+    """Incremental publication lost its inherited source proof before commit."""
 
 
 class _DrainPublicationMoved(Exception):
@@ -240,6 +325,7 @@ _FALLBACK_DISPOSITIONS = {
     "incremental_marker_refused": "defer",
     "unreachable": "defer",
     "resolver_snapshot_unavailable": "defer",
+    "entity_names_changed": "defer",
     "checkpoint_scope_is_not_paths": "rebuild",
     "graph_snapshot_unavailable": "rebuild",
     "recall_checkpoint_absent_or_registry_not_live": "rebuild",
@@ -327,6 +413,8 @@ _DEPENDENCY_PROOF_KEY = "dependency_index_complete"
 _DEPENDENCY_PROOF_VERSION = 1
 #: SQLite's default cap on bound variables is 999; a batch of `IN (?, ...)` stays below it.
 _SQL_PARAMETER_BATCH = 900
+_UNIT_LINK_PAGE_SIZE = 50
+_UnitLinkRead = TypeVar("_UnitLinkRead")
 #: The tables the proof describes, each with whether only its file rows count.
 _DEPENDENCY_PROOF_TABLES = (
     ("graph_nodes", True),
@@ -433,13 +521,19 @@ class GraphEdge:
         }
 
 
+def edge_is_history(edge: Mapping[str, Any]) -> bool:
+    """Whether `GraphView.edge` marked this edge as ended: its authoring unit's `until` passed."""
+    return (edge.get("metadata") or {}).get("history") is True
+
+
 @dataclass(frozen=True)
 class GraphNeighbor:
     """One typed edge touching a find-lane seed, resolved to file endpoints.
 
     `direction` is relative to the seed: "outbound" when the seed is the edge
     source, "inbound" when the seed is the edge destination. `plain_link` says
-    the relation carries the `plain_link` behaviour.
+    the relation carries the `plain_link` behaviour. `origin` is the edge's
+    stored origin, so a reader can tell a derived edge from a written one.
     """
 
     seed_rel: str
@@ -448,6 +542,9 @@ class GraphNeighbor:
     direction: str
     plain_link: bool
     relation_label: str | None = None
+    origin: str | None = None
+    #: The authoring unit has ended: a reader marks the edge history, not current.
+    history: bool = False
 
     @property
     def typed(self) -> bool:
@@ -472,6 +569,64 @@ class RelationMatch:
     matched_via: str
     requested_relation: str | None = None
     resolved_relation: str | None = None
+    # The dates of the unit that authors the edge, as it states them, and whether their end
+    # makes the edge history. All empty for an edge that no dated unit authors.
+    as_of: str | None = None
+    as_of_precision: str | None = None
+    until: str | None = None
+    until_precision: str | None = None
+    history: bool = False
+
+
+#: What a participant's qualifying edge gives its match: (relation type, direction, counterpart,
+#: matched via, matched key, the edge's metadata, whether the edge is history).
+_MatchedEdge = tuple[str | None, str, str, str, str | None, Mapping[str, Any], bool]
+
+
+class _ParticipantMatches(Mapping[str, RelationMatch]):
+    """Each participant's `RelationMatch`, built when a caller reads that participant.
+
+    A hub has thousands of participants and a caller shows the match of the few it returns. The
+    participants and each one's qualifying edge are fixed when the lookup ends; only the match
+    object waits for its first read, and a second read returns the same object.
+    """
+
+    __slots__ = ("_edges", "_identity", "_matches")
+
+    def __init__(
+        self,
+        edges: dict[str, _MatchedEdge],
+        identity: Callable[[str | None, str], tuple[str | None, str | None]],
+    ) -> None:
+        self._edges = edges
+        self._identity = identity
+        self._matches: dict[str, RelationMatch] = {}
+
+    def __getitem__(self, page: str) -> RelationMatch:
+        match = self._matches.get(page)
+        if match is None:
+            (
+                relation_type, direction, counterpart, matched_via, matched_key, facts, history,
+            ) = self._edges[page]
+            match = self._matches[page] = RelationMatch(
+                relation_type, direction, counterpart, matched_via,
+                *self._identity(matched_key, matched_via),
+                as_of=facts.get("as_of"),
+                as_of_precision=facts.get("as_of_precision"),
+                until=facts.get("until"),
+                until_precision=facts.get("until_precision"),
+                history=history,
+            )
+        return match
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._edges)
+
+    def __len__(self) -> int:
+        return len(self._edges)
+
+    def __contains__(self, page: object) -> bool:
+        return page in self._edges
 
 
 @dataclass(frozen=True)
@@ -487,7 +642,7 @@ class RelationFilterResult:
 
     status: str
     paths: frozenset[str] = frozenset()
-    provenance: dict[str, RelationMatch] = dataclass_field(default_factory=dict)
+    provenance: Mapping[str, RelationMatch] = dataclass_field(default_factory=dict)
     reason: str | None = None
 
 
@@ -521,6 +676,8 @@ class UnitEdge:
     target_unit: str | None
     relation: str
     parent: str | None = None
+    family: str | None = None
+    behaviours: frozenset[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -581,6 +738,7 @@ def _connect_existing_owner_target(
     path: Path,
     *,
     readonly: bool,
+    identity_deadline: float | None = None,
     **kwargs: Any,
 ) -> sqlite3.Connection:
     """Open one existing graph SQLite target through its retained owner leaf."""
@@ -595,6 +753,7 @@ def _connect_existing_owner_target(
             root,
             descriptor_ids=(descriptor_id,),
             identity_may_change=not readonly,
+            deadline=identity_deadline,
         ):
             with reserved_paths._sqlite_owner_target_scope(
                 root,
@@ -639,7 +798,10 @@ def holds_page(vault_root: Path, rel_path: str, *, source_hash: str, reference: 
                 "UNION ALL SELECT 1 FROM graph_parent_refs WHERE path = ? AND parent_ref = ? "
                 "UNION ALL SELECT 1 FROM graph_dependency_coverage "
                 "WHERE source_path = ? AND source_hash = ? LIMIT 1",
-                (rel_path, source_hash, rel_path, reference, rel_path, source_hash),
+                (
+                    rel_path, source_hash, rel_path, context_refs.stored(reference),
+                    rel_path, source_hash,
+                ),
             ).fetchone() is not None
         finally:
             conn.close()
@@ -1015,6 +1177,7 @@ _PUBLICATION_FAILURE_TYPES: tuple[type[BaseException], ...] = (
     # builder, an incoherent epoch lineage, a refused lineage reset.  None of
     # them is evidence that the event registry stopped naming the file set.
     graph_sync.GraphRebuildRegistrationError,
+    deferred_index.GraphFullRebuildStateUnavailable,
 )
 
 # `OpError` codes raised by the shared vault mutation boundary.  A publication
@@ -1067,6 +1230,14 @@ class GraphPublicationSuperseded(GraphPublicationUnavailable):
     still a `graph_sync.GraphRebuildRegistrationError`, so `is_publication_failure`
     answers True and `may_mark_external_pending` answers False.
     """
+
+
+class _GraphSidecarRequiresReplacement(graph_sync.GraphRebuildRegistrationError):
+    def __init__(self) -> None:
+        super().__init__(
+            "GRAPH_SYNC_SIDECAR_REQUIRES_REPLACEMENT",
+            "Restore or replace the damaged graph sidecar offline.",
+        )
 
 
 class GraphProjectionMoved(RuntimeError):
@@ -1231,6 +1402,8 @@ def _retire_covered_full_marker(vault_root: Path, observed: tuple[int, int] | No
 
 #: Every reason `recover_suspended_graph` can decline, as a stable token.
 RECOVERY_DECLINE_QUEUE_OWNS_REPAIR = "queue_owns_repair"
+RECOVERY_DECLINE_ACKNOWLEDGEMENT_IN_FLIGHT = "acknowledgement_in_flight"
+RECOVERY_DECLINE_MARKER_OWNS_REPAIR = "marker_owns_repair"
 RECOVERY_DECLINE_EXTERNAL_PENDING = "external_change_pending"
 RECOVERY_DECLINE_GRAPH_DISABLED = "graph_disabled"
 RECOVERY_DECLINE_NO_SIDECAR = "no_sidecar"
@@ -1273,11 +1446,22 @@ def recovery_decline_reason(vault_root: Path) -> str | None:
     one receipt that never drains, behind writes that do, held the barrier for
     good, because their progress restarts the stall escalation's clock. A queue
     that only loses races to live commits stays the queue's, whatever its age.
-    """
-    from . import freshness
 
+    A watcher batch between raising the barrier as its fence and queueing its
+    repair owns the barrier next, ahead of an external mark: the mark is
+    retired before the repair is queued, so for that window the barrier has
+    neither receipts nor a mark and would read as nobody's.
+    """
+    from . import freshness, graph_drain
+
+    details = deferred_index.graph_full_rebuild_details(vault_root)
+    if details is not None and details.fatal_family is not None:
+        # The marker owner checks the data family before any recovery write.
+        return RECOVERY_DECLINE_MARKER_OWNS_REPAIR
     if _graph_receipts_own_repair(vault_root):
         return RECOVERY_DECLINE_QUEUE_OWNS_REPAIR
+    if graph_drain.acknowledgement_in_flight(vault_root):
+        return RECOVERY_DECLINE_ACKNOWLEDGEMENT_IN_FLIGHT
     if freshness.external_pending(vault_root):
         return RECOVERY_DECLINE_EXTERNAL_PENDING
     if not graph_enabled():
@@ -1302,6 +1486,11 @@ def _graph_receipts_own_repair(vault_root: Path) -> bool:
     not refused by the epoch or by an unready vault. The oldest receipt's age
     bounds it: a requeue keeps a receipt's first enqueue time, so a receipt
     that never drains ages past the threshold however much drains around it.
+    That age counts only from when this process first saw receipts queued
+    (`graph_drain.observed_receipt_age`): a receipt queued before it, by a
+    worker that never drained it, is unseen here, and its age across process
+    lifetimes is not a stall. It runs whichever pass drains or fails, so a
+    queue this process cannot clear escalates after the threshold.
     The age does not bound a queue whose latest pass cleared nothing only
     because live commits won the race for it
     (`graph_drain.per_path_repair_raced`): that queue is old because writes keep
@@ -1314,13 +1503,17 @@ def _graph_receipts_own_repair(vault_root: Path) -> bool:
     if graph_drain.per_path_repair_blocked(vault_root):
         return False
     try:
-        count, oldest_age = deferred_index.graph_queue_age(vault_root)
+        oldest_age = graph_drain.observed_receipt_age(
+            vault_root, deferred_index.graph_oldest_receipt_age(vault_root)
+        )
         return (
-            count > 0
-            and oldest_age is not None
+            oldest_age is not None
             and (
                 oldest_age < graph_drain.stall_seconds()
                 or graph_drain.per_path_repair_raced(vault_root)
+                or deferred_index.graph_receipts_in_read_grace(
+                    vault_root, seconds=GRAPH_POISON_MIN_AGE_SECONDS,
+                )
             )
             and deferred_index.graph_full_rebuild_pending(vault_root) is None
         )
@@ -1372,7 +1565,10 @@ def recover_suspended_graph(vault_root: Path) -> bool:
     from . import freshness
     from . import vault as vault_module
 
-    decline = recovery_decline_reason(vault_root)
+    try:
+        decline = recovery_decline_reason(vault_root)
+    except deferred_index.GraphFullRebuildStateUnavailable:
+        return False
     _note_recovery_decline(vault_root, decline)
     if decline is not None:
         return False
@@ -1446,8 +1642,8 @@ def _sidecar_file_identity(live: Path) -> tuple[Any, ...]:
 
     Sampled before a reader opens its snapshot, so a publication landing after
     the sample keys a newer identity than the verdict was proved against. An
-    empty WAL is the same as an absent one: the first reader creates it, and
-    that is not a change to anything the proof read.
+    empty or header-only WAL is the same as an absent one: it carries no
+    revised database pages.
     """
     identity: list[Any] = []
     for path in (live, live.with_name(live.name + "-wal")):
@@ -1456,7 +1652,9 @@ def _sidecar_file_identity(live: Path) -> tuple[Any, ...]:
         except OSError:
             identity.append(None)
             continue
-        identity.append((st.st_ino, st.st_size, st.st_mtime_ns) if st.st_size else None)
+        # SQLite fixes the frame-free WAL header at 32 bytes: sqlite.org/fileformat.html#walformat.
+        empty = st.st_size == 0 or (path != live and st.st_size == 32)
+        identity.append(None if empty else (st.st_ino, st.st_size, st.st_mtime_ns))
     return tuple(identity)
 
 
@@ -1580,7 +1778,7 @@ def _run_background_proof(vault_root: Path, registry_key: str) -> None:
                 _BACKGROUND_PROOFS.pop(registry_key, None)
 
 
-def _await_publication_hold(key: str) -> None:
+def _await_publication_hold(key: str, *, check: Callable[[], None] | None = None) -> None:
     """Block a new reader for the bounded replacement window, then proceed.
 
     Failing open after the wait is deliberate: the hold exists to make the
@@ -1598,7 +1796,9 @@ def _await_publication_hold(key: str) -> None:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return
-            _SIDECAR_READERS_CHANGED.wait(remaining)
+            if check is not None:
+                check()
+            _SIDECAR_READERS_CHANGED.wait(min(remaining, 0.05) if check is not None else remaining)
 
 
 def _register_sidecar_reader(key: str, conn: sqlite3.Connection) -> None:
@@ -2062,6 +2262,129 @@ def _records_suppressed_path(vault_root: Path, rel_path: str) -> bool:
 GraphSourceSignature = tuple[int, int, int, str]
 
 
+_STARTUP_SOURCE_LOCK = threading.Lock()
+_STARTUP_SOURCE_GATES: dict[str, Callable[[], bool] | None] = {}
+
+
+def require_startup_source_proof(vault_root: Path) -> None:
+    """Prevent incremental publication until this worker proves its inherited source origin."""
+    from .vault_store import mode
+
+    if mode.store_mode_active(vault_root):
+        return
+    with _STARTUP_SOURCE_LOCK:
+        _STARTUP_SOURCE_GATES[_sidecar_registry_key(sidecar_path(vault_root))] = None
+
+
+def startup_source_proof_pending(vault_root: Path) -> bool:
+    key = _sidecar_registry_key(sidecar_path(vault_root))
+    with _STARTUP_SOURCE_LOCK:
+        if key not in _STARTUP_SOURCE_GATES:
+            return False
+        observes = _STARTUP_SOURCE_GATES[key]
+        if observes is None:
+            return True
+        if observes():
+            return False
+        _STARTUP_SOURCE_GATES[key] = None
+        return True
+
+
+def _admit_startup_source(vault_root: Path) -> None:
+    with _STARTUP_SOURCE_LOCK:
+        _STARTUP_SOURCE_GATES.pop(_sidecar_registry_key(sidecar_path(vault_root)), None)
+
+
+class _GraphStartupState(NamedTuple):
+    floor: tuple
+    checkpoint: tuple
+    generation: int
+    policy: tuple[str, str]
+    observations: int
+    identity: tuple
+    values: dict[str, str]
+    recall_generation: int | None
+    epoch: graph_sync.GraphEpochState
+    coherent: bool
+
+
+STARTUP_FULL_MARKER_REQUIRED: Literal["full_marker_required"] = "full_marker_required"
+_SQLITE_FATAL_GRAPH_ERRORS = frozenset({sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB})
+
+
+@contextmanager
+def _observe_fatal_graph_read(output: list[int] | None) -> Iterator[None]:
+    """Capture fatal SQLite results only around statements on the graph connection."""
+    try:
+        yield
+    except sqlite3.Error as error:
+        code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+        if output is not None and code in _SQLITE_FATAL_GRAPH_ERRORS:
+            output.append(code)
+        raise
+
+
+class _GraphSidecarDamage(NamedTuple):
+    kind: Literal["metadata", "fatal"]
+    identity: tuple[Any, ...]
+
+
+class _DamagedGraphDestination(NamedTuple):
+    damage: _GraphSidecarDamage
+    epoch: graph_sync.GraphPublicationEpoch
+
+
+@dataclass(frozen=True)
+class CarriedStartupGraph:
+    """Sealed topology for the normal watcher's new seed generation."""
+
+    state: _GraphStartupState
+    resolver: vault_module.WikilinkResolver
+    observations: int
+    observes: Callable[[], bool] | None = None
+
+    def handoff_current(self, vault_root: Path, *, finished: bool = False) -> bool:
+        """Keep source admission conditional until the live watcher takes over."""
+        key = _sidecar_registry_key(sidecar_path(vault_root))
+        with _STARTUP_SOURCE_LOCK:
+            if self.observes is None or _STARTUP_SOURCE_GATES.get(key) is not self.observes:
+                return False
+            if not self.observes():
+                _STARTUP_SOURCE_GATES[key] = None
+                return False
+            if finished:
+                del _STARTUP_SOURCE_GATES[key]
+            return True
+
+    def bind(self, vault_root: Path) -> None:
+        if self.observes is not None and not self.handoff_current(vault_root):
+            return
+        checkpoint = freshness.live_recall_checkpoint(vault_root, "vault")
+        if (
+            checkpoint is None
+            or (checkpoint.policy_version, checkpoint.access_policy_fingerprint)
+            != self.state.policy
+            or freshness.external_observation_stamp() != self.observations
+            or _sidecar_file_identity(sidecar_path(vault_root)) != self.state.identity
+        ):
+            return
+        find_module.publish_proved_recall_resolver(vault_root, checkpoint, self.resolver)
+        if freshness.external_pending(vault_root) or not self.state.coherent:
+            return
+        key = _sidecar_registry_key(sidecar_path(vault_root))
+        marker = _availability_freshness_value((checkpoint.triple, *self.state.policy))
+        if self.state.values.get(_AVAILABILITY_FRESHNESS_KEY) == marker:
+            identity = (
+                tuple(sorted(
+                    (key, value) for key, value in self.state.values.items()
+                    if key not in {_DRAIN_COVERAGE_KEY, "generation", "instance"}
+                )),
+                marker, self.state.identity, checkpoint,
+            )
+            with _SNAPSHOT_PROOFS_LOCK:
+                _SNAPSHOT_PROOFS[key] = (identity, True)
+
+
 @dataclass(frozen=True)
 class _SnapshotSourceSeal:
     """Exact source checks retained after the expensive topology proof."""
@@ -2236,7 +2559,7 @@ def _dependency_lookup_keys(raw_target: str) -> set[str]:
     target = target.removesuffix(".md").strip().strip("/")
     if not target:
         return set()
-    keys = {target.casefold()}
+    keys = {target.casefold(), vault_module.title_key(target)}
     if managed_split(target) is not None:
         keys.add(managed_relative(target).casefold())
     else:
@@ -2246,26 +2569,77 @@ def _dependency_lookup_keys(raw_target: str) -> set[str]:
     return keys
 
 
+def name_mention_dependency_key(name: str) -> str:
+    return f"{relation_registry.NAME_MENTION_ORIGIN}:{entity_recurrence.identity_key(name)}"
+
+
+def is_name_mention_dependency(key: str, raw_target: str) -> bool:
+    """Whether a `graph_dependencies` row records a derived name, not a link target the page
+    wrote."""
+    return key == name_mention_dependency_key(raw_target)
+
+
+def dependency_key_matches(key: str, raw_target: str) -> bool:
+    """Whether an authored target or derived name can produce this dependency key."""
+    return is_name_mention_dependency(key, raw_target) or key in _dependency_lookup_keys(raw_target)
+
+
 def _dependency_records(
     body: str, candidates: semantic_units.SemanticUnitCandidates
-) -> list[tuple[str, str]]:
+) -> list[tuple[str, str, bool]]:
     """Deduplicated authored body targets and their conservative lookup keys."""
-    records: list[tuple[str, str]] = []
-    seen: set[tuple[str, str]] = set()
-    targets = [match.group(0)[2:-2].strip() for match in vault_module.find_body_wikilinks(body)]
-    targets.extend(
-        relation.target for item in candidates.rich for relation in item.heading.relations
+    notes = markdown_relations.interpret_markdown_relations(
+        candidates.note_relations,
+        relation_types=frozenset(item.kind for item in candidates.note_relations.candidates),
+        retain_unknown=True,
     )
-    targets.extend(relation.target for relation in candidates.note_relations.candidates)
-    for raw_target in targets:
+    canonical_lines = {relation.line for relation in notes.relations if relation.canonical}
+    targets: dict[str, bool] = {}
+    line, previous = 1, 0
+    for match in vault_module.find_body_wikilinks(body):
+        line += body.count("\n", previous, match.start())
+        previous = match.start()
+        raw = match.group(0)[2:-2].strip()
+        targets[raw] = targets.get(raw, False) or line not in canonical_lines
+    for raw in (
+        *(relation.target for item in candidates.rich for relation in item.heading.relations),
+        *(relation.target for relation in candidates.note_relations.candidates),
+    ):
+        targets.setdefault(raw, False)
+    records: list[tuple[str, str, bool]] = []
+    for raw_target, body_link in targets.items():
         if not raw_target or raw_target.endswith("/"):
             continue
-        for lookup_key in sorted(_dependency_lookup_keys(raw_target)):
-            record = (lookup_key, raw_target)
-            if record not in seen:
-                seen.add(record)
-                records.append(record)
+        keys = _dependency_lookup_keys(raw_target)
+        if not keys:
+            page, fragment = _split_target_fragment(raw_target)
+            if not page and fragment:
+                keys.add("")  # A local fragment has no external name to look up.
+        for lookup_key in sorted(keys):
+            records.append((lookup_key, raw_target, body_link))
     return records
+
+
+def fragment_dependency_targets(
+    root: Path, resolver: vault_module.WikilinkResolver,
+    dependencies: Iterable[tuple[str, str, bool]],
+    *, source_path: str,
+) -> set[tuple[str, str]]:
+    """The resolved page and fragment pairs a store drain can load in a batch."""
+    targets = {_split_target_fragment(raw) for _, raw, _ in dependencies if "#" in raw}
+    resolved = set()
+    for target, fragment in targets:
+        if not fragment:
+            continue
+        try:
+            canonical, warning = vault_module.normalize_wikilink(
+                target or source_path, root, resolver=resolver, strict=False,
+            )
+        except ValueError:
+            continue
+        if canonical and not warning:
+            resolved.add((canonical, fragment))
+    return resolved
 
 
 def _dependency_proof_value() -> str:
@@ -2330,7 +2704,16 @@ def _dependency_changed_keys(
         for resolver in resolvers:
             title = resolver.title_key_for_path(rel)
             if title:
-                keys.add(title.casefold())
+                keys.update((title, title.casefold()))
+    return keys
+
+
+def dependency_keys_for_page(path: str, title: str | None) -> set[str]:
+    """The indexed dependency names that can resolve to this page; no resolver walk or I/O."""
+    keys = _dependency_lookup_keys(path)
+    keys.add(path.removesuffix(".md").rsplit("/", 1)[-1].casefold())
+    if title:
+        keys.add(vault_module.title_key(title))
     return keys
 
 
@@ -2344,25 +2727,28 @@ def _resident_topology_fingerprint(
     vault_root: Path,
     resolver: vault_module.WikilinkResolver,
     publication: object,
+    check: Callable[[], None] | None = None,
 ) -> str:
     """Cache the topology digest of the exact resident maps copied by the borrower."""
     key = Path(vault_root)
     cached = _RESIDENT_TOPOLOGY_DIGESTS.get(key)
     if cached is not None and cached[0] is publication:
         return cached[1]
-    digest = _resolver_topology_fingerprint(resolver)
+    digest = _resolver_topology_fingerprint(resolver, check=check)
     _RESIDENT_TOPOLOGY_DIGESTS[key] = (publication, digest)
     return digest
 
 
 def _resolver_topology_fingerprint(
     resolver: vault_module.WikilinkResolver,
+    *, check: Callable[[], None] | None = None,
 ) -> str:
     """Digest every path/title input that can change wikilink resolution."""
-    topology = [
-        (rel, resolver.title_key_for_path(rel))
-        for rel in sorted(resolver.full_paths)
-    ]
+    topology = []
+    for rel in sorted(resolver.full_paths):
+        if check is not None:
+            check()
+        topology.append((rel, resolver.title_key_for_path(rel)))
     payload = json.dumps(topology, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -2392,15 +2778,118 @@ class PageGraphRows:
     """Every graph row one page derives, as plain data; `write_page_graph_rows` writes them.
 
     ``nodes`` is the file node, then the page's unit nodes. ``dependencies`` are
-    `(lookup_key, raw_target)` pairs. ``source_hash`` is the hash of the bytes the rows derive from.
+    `(lookup_key, raw_target, body_link)` triples. ``source_hash`` names the source bytes.
     """
 
     rel: str
     nodes: tuple[GraphNode, ...]
     parent_ref: str | None
     edges: tuple[GraphEdge, ...]
-    dependencies: tuple[tuple[str, str], ...]
+    dependencies: tuple[tuple[str, str, bool], ...]
     source_hash: str
+    unit_links: tuple[UnitLink, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class UnitLink:
+    occurrence: int
+    line: int
+    embed: bool
+    raw_target: str
+    src_key: str
+    target_path: str | None
+    fragment: str
+    dst_key: str | None
+    resolution: str
+    alias_source_path: str | None = None
+    alias_conflict: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class UnitLinkPage:
+    """One internal keyset page. An absent total means the graph's answer is incomplete."""
+
+    links: tuple[tuple[str, UnitLink], ...] = ()
+    total: int | None = None
+    next_after: tuple[str, int] | None = None
+
+    @property
+    def state(self) -> Literal["ready", "lag"]:
+        return "lag" if self.total is None else "ready"
+
+
+def _unit_link_rows(
+    root: Path,
+    state: semantic_index.SemanticParentIndexState,
+    rel: str,
+    resolver: vault_module.WikilinkResolver,
+    landing: Callable[[str, str], tuple[str, str, dict[str, str]]],
+) -> tuple[UnitLink, ...]:
+    from heapq import heappop, heappush
+
+    body = state.body
+    if "#" not in body or "[[" not in body:
+        return ()
+    candidates = iter(semantic_units.structural_occurrences(state.candidates))
+    candidate = next(candidates, None)
+    spans: list[tuple[int, int, str]] = []
+    rows = []
+    line, previous = 1, 0
+    for occurrence, match in enumerate(vault_module.iter_body_wikilinks(body)):
+        start = match.start()
+        line += body.count("\n", previous, start)
+        previous = start
+        raw = match.group(0)[2:-2].strip()
+        _, fragment = _split_target_fragment(raw)
+        if not semantic_units.is_unit_anchor_shaped(fragment):
+            continue
+        landed = _link_target(
+            root, raw, resolver, None, source_path=rel, landing=landing,
+        )
+        if landed is None:
+            continue
+        _, destination, page_key, details = landed
+        outcome = details["fragment_resolution"]
+        # A heading on the neutral target can be a unit anchor on a visible namesake.
+        embed = start > 0 and body[start - 1] == "!"
+        position = start - int(embed)
+        while candidate is not None and candidate.span.start_offset <= position:
+            span = candidate.span
+            key = _candidate_key(rel, candidate.key, candidate.form)
+            heappush(spans, (-span.start_offset, span.end_offset, key))
+            candidate = next(candidates, None)
+        while spans and spans[0][1] <= position:
+            heappop(spans)
+        resolved_page = page_key.removeprefix("file:")
+        rows.append(UnitLink(
+            occurrence, line, embed, raw, spans[0][2] if spans else _file_key(rel),
+            resolved_page if details["target_resolution"] != "unresolved" else None,
+            fragment, destination if outcome == "unit" else None, outcome,
+            details.get("alias_source_path"),
+            details.get("alias_conflict") is True,
+        ))
+    return tuple(rows)
+
+
+@dataclass(frozen=True, slots=True)
+class PageGraphRecords:
+    """The exact SQLite bindings for one table of a page's graph rows."""
+
+    table: str
+    columns: tuple[str, ...]
+    values: tuple[tuple[Any, ...], ...]
+    replace: bool = False
+
+    def write(self, conn: sqlite3.Connection) -> None:
+        if self.values:
+            statement = _graph_insert(self.table, self.columns, replace=self.replace)
+            conn.executemany(statement, self.values)
+
+
+def _graph_insert(table: str, columns: tuple[str, ...], *, replace: bool = True) -> str:
+    command = "INSERT OR REPLACE" if replace else "INSERT"
+    placeholders = ", ".join("?" for _ in columns)
+    return f"{command} INTO {table}({', '.join(columns)}) VALUES ({placeholders})"
 
 
 def graph_registry_stamps(vault_root: Path) -> tuple[tuple[str, str], ...]:
@@ -2420,6 +2909,116 @@ def graph_registry_stamps(vault_root: Path) -> tuple[tuple[str, str], ...]:
     )
 
 
+def _file_pass_entity_names(
+    vault_root: Path, resolver: vault_module.WikilinkResolver,
+) -> name_mentions.NameIndex:
+    """Build one Entity name index from the pages the file pass can already resolve."""
+    from . import semantic_contract
+
+    prefix = entity_recurrence.entities_prefix()
+
+    def frontmatter() -> Iterator[tuple[str, Mapping[str, Any]]]:
+        for spelling in sorted(path for path in resolver.full_paths if path.startswith(prefix)):
+            rel = _page_rel(spelling)
+            try:
+                raw, _ = vault_module.read_guarded_text(vault_root, vault_root / rel)
+            except (OSError, UnicodeError, vault_module.PathGuardError):
+                continue
+            yield rel, vault_module.parse_frontmatter(raw)[0]
+
+    snapshot = semantic_contract.borrow_published_corpus(vault_root)
+    pages = (
+        ((path, page.frontmatter) for path, page in snapshot.pages(path_prefix=prefix)
+         if path.removesuffix(".md") in resolver.full_paths)
+        if snapshot is not None else frontmatter()
+    )
+    return name_mentions.index_frontmatter(vault_root, pages)
+
+
+def _indexed_entity_name_spellings(conn: sqlite3.Connection) -> dict[str, frozenset[str]]:
+    prefix = f"file:{entity_recurrence.entities_prefix()}"
+    return {
+        path: frozenset(json.loads(spellings))
+        for path, spellings in conn.execute(
+            "SELECT path, json_extract(metadata, ?) FROM graph_nodes "
+            "WHERE node_key >= ? AND node_key < ?",
+            (f"$.{STRUCTURAL_METADATA}.{_ENTITY_MENTION_NAMES}", prefix, prefix[:-1] + "0"),
+        ) if spellings is not None
+    }
+
+
+def _refresh_entity_name_spellings(
+    root: Path,
+    conn: sqlite3.Connection,
+    paths: Collection[str],
+    resolver: vault_module.WikilinkResolver,
+) -> tuple[name_mentions.NameIndex, dict[str, dict[str, frozenset[str]]], dict[str, str]]:
+    """Use the graph's committed Entity generation plus the pages selected for this batch: the name
+    index, each touched Entity's changed keys with their spellings, and the witnesses read."""
+    before = _indexed_entity_name_spellings(conn)
+    touched = {path for path in paths if path.startswith(entity_recurrence.entities_prefix())}
+    if not touched:
+        return name_mentions.index_spellings(before.items()), {}, {}
+    facts = []
+    witnesses = {}
+    for rel in sorted(touched):
+        if rel.removesuffix(".md") not in resolver.full_paths:
+            continue
+        raw, _ = vault_module.read_guarded_text(root, root / rel)
+        facts.append((rel, vault_module.parse_frontmatter(raw)[0]))
+        witnesses[rel] = vault_module.content_hash(raw)
+    current = name_mentions.index_frontmatter(root, facts).names_by_path
+    changed = name_mentions.changed_spellings(
+        {path: before.get(path, frozenset()) for path in touched},
+        {path: current.get(path, frozenset()) for path in touched},
+    )
+    names = {path: spellings for path, spellings in before.items() if path not in touched}
+    names.update(current)
+    return name_mentions.index_spellings(names.items()), changed, witnesses
+
+
+class _FileNameCandidates:
+    """A file-mode walk's name candidates: the file catalogue's index, or the graph's page
+    membership."""
+
+    def __init__(self, root: Path, conn: sqlite3.Connection) -> None:
+        self.root, self.conn = root, conn
+
+    def seek(self, key: str, after: str, size: int) -> list[tuple[str, str]] | None:
+        from . import lexstore
+
+        return lexstore.get_store(self.root).file_name_mention_candidates(
+            key, after=after, limit=size
+        )
+
+    def scan(self, after: str, size: int) -> list[tuple[str, str]]:
+        from .vault_store import name_mention_pass
+
+        # The open graph probe holds the complete previous page membership. A new
+        # page is independently queued and derives with the latest Entity names.
+        # A path position orders as its node key does, so walks can share this scan.
+        prefix = f"file:{managed_join('')}"
+        position = (
+            after.removeprefix(name_mention_pass.SCAN)
+            if after.startswith(name_mention_pass.SCAN)
+            else ""
+        )
+        return [(path, f"{name_mention_pass.SCAN}{path}") for (path,) in self.conn.execute(
+            "SELECT path FROM graph_nodes WHERE node_key > ? AND node_key < ? "
+            "ORDER BY node_key LIMIT ?",
+            (f"file:{position}" if position else prefix, prefix[:-1] + "0", size),
+        )]
+
+    def sources(self, paths: Sequence[str]) -> dict[str, str]:
+        texts = {}
+        for rel in paths:
+            try:
+                texts[rel] = vault_module.read_guarded_text(self.root, self.root / rel)[0]
+            except (OSError, UnicodeDecodeError, vault_module.PathGuardError):
+                continue  # A page that cannot be read now is queued on its own.
+        return texts
+
+
 def page_graph_rows(
     vault_root: Path,
     rel: str,
@@ -2431,6 +3030,12 @@ def page_graph_rows(
     type_basis: note_types.Basis,
     target_exists: Callable[[str], bool],
     landing: Callable[[str, str], tuple[str, str, dict[str, str]]],
+    prepared_structure: Mapping[str, Any] | None = None,
+    prepared_unit_rows: Sequence[unit_rows.UnitRow] | None = None,
+    prepared_dependencies: tuple[tuple[str, str, bool], ...] | None = None,
+    entity_names: name_mentions.NameIndex | None = None,
+    prepared_mention_regions: name_mentions.ProseRegions | None = None,
+    unit_links: bool = True,
 ) -> PageGraphRows | None:
     """The graph rows of one page, derived from ``raw`` and the inputs below.
 
@@ -2450,13 +3055,14 @@ def page_graph_rows(
     """
     if not _is_graph_page(rel) or not recall_policy.admits_markdown_content(vault_root, rel, raw):
         return None
+    if prepared_unit_rows is None:
+        prepared_unit_rows = unit_rows.build(rel, state)
     file_node = _file_node(
-        vault_root, page, raw.decode("utf-8"), state=state, type_basis=type_basis
+        vault_root, page, raw.decode("utf-8"), state=state, type_basis=type_basis,
+        prepared_structure=prepared_structure,
+        mention_names=entity_names.names_by_path.get(rel) if entity_names is not None else None,
     )
-    unit_nodes = [
-        _candidate_node(page, unit, state)
-        for unit in semantic_units.candidate_units(state.candidates)
-    ]
+    unit_nodes = [_candidate_node(page, row) for row in prepared_unit_rows]
     edges = _structural_edges_for_page(
         vault_root,
         page,
@@ -2466,56 +3072,215 @@ def page_graph_rows(
         target_exists=target_exists,
         landing=landing,
     )
+    dependencies = (
+        tuple(_dependency_records(state.body, state.candidates))
+        if prepared_dependencies is None else prepared_dependencies
+    )
+    if entity_names is not None:
+        derived, names = _name_mention_rows(
+            vault_root, page, state, resolver, edges, entity_names, prepared_mention_regions,
+        )
+        edges.extend(derived)
+        dependencies = _merge_dependency_rows(dependencies, names)
     return PageGraphRows(
         rel=rel,
         nodes=(file_node, *unit_nodes),
         parent_ref=state.parent_ref,
         edges=tuple(edges),
-        dependencies=tuple(_dependency_records(state.body, state.candidates)),
+        dependencies=dependencies,
         source_hash=file_node.source_hash,
+        unit_links=(
+            _unit_link_rows(vault_root, state, rel, resolver, landing)
+            if unit_links else ()
+        ),
     )
+
+
+def _merge_dependency_rows(
+    *groups: Iterable[tuple[str, str, bool]],
+) -> tuple[tuple[str, str, bool], ...]:
+    """One row per `graph_dependencies` primary key. A body link keeps its body flag."""
+    merged: dict[tuple[str, str], bool] = {}
+    for key, target, body_link in (row for group in groups for row in group):
+        merged[(key, target)] = merged.get((key, target), False) or bool(body_link)
+    return tuple((key, target, body_link) for (key, target), body_link in merged.items())
+
+
+def _name_mention_rows(
+    vault_root: Path,
+    page: ParsedPage,
+    state: semantic_index.SemanticParentIndexState,
+    resolver: vault_module.WikilinkResolver,
+    authored_edges: Sequence[GraphEdge],
+    index: name_mentions.NameIndex,
+    regions: name_mentions.ProseRegions | None,
+) -> tuple[list[GraphEdge], tuple[tuple[str, str, bool], ...]]:
+    """Derive one row per Entity from the location of its first unlinked mention."""
+    if not index.owners:
+        return [], ()
+    try:
+        if regions is None:
+            regions = name_mentions.page_prose_regions(
+                state.body, state.prose_carriers, frontmatter=page.frontmatter,
+            )
+    except markdown_regions.MarkdownPositionError:
+        return [], ()
+    matches = name_mentions.find_mentions(state.body, index, regions.mask)
+    if not matches:
+        return [], ()
+
+    rel = page.rel_path
+    own_key = _file_key(rel)
+    linked = {own_key}
+    linked.update(
+        edge.dst_page_key or edge.dst_key for edge in authored_edges
+        if edge.origin in relation_registry.AUTHORED_ORIGINS
+    )
+    frontmatter_targets = {
+        (edge.dst_key if edge.src_key == own_key else edge.src_key).removeprefix("file:")
+        for edge in authored_edges if edge.origin == "frontmatter"
+    }
+    # A link links every page that it names for some reader, so a withheld page that shares the
+    # Entity's name changes no row (stored rows never depend on what a reader may see).
+    for target in frontmatter_targets.union(regions.wikilinks):
+        linked.update(
+            _file_key(path)
+            for path in vault_module.wikilink_candidate_paths(target, vault_root, resolver)
+        )
+    linked.update(
+        _file_key(posixpath.normpath(posixpath.join(posixpath.dirname(rel), link.target)))
+        for link in markdown_regions.local_links(state.body) if not link.image
+    )
+
+    units = sorted(state.document.units, key=lambda unit: unit.span.start_offset)
+    starts = [unit.span.start_offset for unit in units]
+    line_starts, _ = markdown_regions.line_bounds(state.body)
+    first: dict[str, tuple[name_mentions.Mention, str, str | None, int]] = {}
+    counts: Counter[tuple[str, str]] = Counter()
+    dependencies = {
+        (key, target, False)
+        for target in frontmatter_targets for key in _dependency_lookup_keys(target)
+    }
+    for mention in matches:
+        dst = _file_key(mention.path)
+        if dst in linked:
+            continue
+        at = bisect_right(starts, mention.start) - 1
+        unit = units[at] if at >= 0 and mention.end <= units[at].span.end_offset else None
+        src = _unit_candidate_key(rel, unit) if unit is not None else own_key
+        anchor = _unit_anchor(unit) if unit is not None else None
+        line = bisect_right(line_starts, mention.start)
+        first.setdefault(dst, (mention, src, anchor, line))
+        counts[(src, dst)] += 1
+        dependencies.add((name_mention_dependency_key(mention.written), mention.written, False))
+
+    registry = relation_registry.core_registry()
+    edges = [
+        _edge(
+            src, dst, registry.name_mention_key, relation_registry.NAME_MENTION_ORIGIN,
+            source_path=rel, source_anchor=anchor, registry=registry,
+            page_type=page.page_type, source_hash=state.parent_source_hash,
+            metadata={"name": mention.written, "count": counts[(src, dst)], "line": first_line},
+        )
+        for dst, (mention, src, anchor, first_line) in first.items()
+    ]
+    return edges, tuple(sorted(dependencies))
 
 
 def write_page_graph_rows(
     conn: sqlite3.Connection,
     rows: PageGraphRows,
     registry_stamps: Iterable[tuple[str, str]],
+    *,
+    derived_columns: bool = True,
+    unit_links: bool = True,
+    relationship_batches: Iterable[tuple[GraphEdge, ...]] = (),
+    before_write: Callable[[str, tuple[PageGraphRecords, ...], bool], None] | None = None,
 ) -> None:
     """Replace the page's graph rows with ``rows`` and store ``registry_stamps`` beside them.
 
-    ``registry_stamps`` is `graph_registry_stamps` of the pass. The caller owns the transaction.
+    ``registry_stamps`` is `graph_registry_stamps` of the pass. ``before_write`` receives the page
+    and its records before the write. Its last argument is true for the replacement and false
+    for appended relationship batches. ``derived_columns`` is False for
+    a store whose tables lack the columns that the owner pass adds
+    (``graph_dependencies.body_link``, ``graph_edges.raw_target``): its rows omit them. The caller
+    owns the transaction.
     """
     rel = rows.rel
-    conn.execute("DELETE FROM graph_edges WHERE source_path = ?", (rel,))
-    conn.execute("DELETE FROM graph_nodes WHERE path = ?", (rel,))
-    conn.execute("DELETE FROM graph_parent_refs WHERE path = ?", (rel,))
-    conn.execute("DELETE FROM graph_dependencies WHERE source_path = ?", (rel,))
-    conn.execute("DELETE FROM graph_dependency_coverage WHERE source_path = ?", (rel,))
+    parent = PageGraphRecords(
+        "graph_parent_refs", ("path", "parent_ref"),
+        # The cache is keyed by the stored reference, so a unit reference in either scheme finds it.
+        ((rel, context_refs.stored(rows.parent_ref)),) if rows.parent_ref is not None else (),
+        replace=True,
+    )
+    if derived_columns:
+        dependencies = PageGraphRecords(
+            "graph_dependencies", ("source_path", "lookup_key", "raw_target", "body_link"),
+            tuple((rel, key, target, body_link) for key, target, body_link in rows.dependencies),
+        )
+    else:
+        # An owner1 store remains writable before the bounded owner2 pass creates
+        # its derived columns.
+        dependencies = PageGraphRecords(
+            "graph_dependencies", ("source_path", "lookup_key", "raw_target"),
+            tuple((rel, key, target) for key, target, _body_link in rows.dependencies),
+        )
+    edge_columns = _EDGE_COLUMNS if derived_columns else _OWNER1_EDGE_COLUMNS
+    edges = PageGraphRecords(
+        "graph_edges", edge_columns,
+        tuple(_edge_values(edge)[: len(edge_columns)] for edge in rows.edges), replace=True,
+    )
+    coverage = PageGraphRecords(
+        "graph_dependency_coverage",
+        ("source_path", "source_hash", "dependency_format", "expected_count"),
+        ((rel, rows.source_hash, _DEPENDENCY_FORMAT, len(rows.dependencies)),),
+    )
+    link_rows = PageGraphRecords(
+        "graph_unit_links",
+        ("source_path", "occurrence", "line", "embed", "raw_target", "src_key",
+         "target_path", "fragment", "dst_key", "resolution"),
+        tuple(
+            (rel, link.occurrence, link.line, link.embed, link.raw_target, link.src_key,
+             link.target_path, link.fragment, link.dst_key, link.resolution)
+            for link in rows.unit_links
+        ),
+    )
+    if before_write is not None:
+        nodes = PageGraphRecords(
+            "graph_nodes", _NODE_COLUMNS, tuple(_node_values(node) for node in rows.nodes),
+            replace=True,
+        )
+        records = (nodes, parent, edges, dependencies, coverage)
+        before_write(rel, (*records, link_rows) if unit_links else records, True)
+
+    EpistemicGraphIndex._drop_own_rows(conn, rel, unit_links=unit_links)
     for key, value in registry_stamps:
         conn.execute("INSERT OR REPLACE INTO graph_meta(key, value) VALUES (?, ?)", (key, value))
-    for node in rows.nodes:
-        _insert_node(conn, node)
-    if rows.parent_ref is not None:
-        conn.execute(
-            "INSERT OR REPLACE INTO graph_parent_refs(path, parent_ref) VALUES (?, ?)",
-            (rel, rows.parent_ref),
+    if before_write is None:
+        for node in rows.nodes:
+            _insert_node(conn, node)
+        parent.write(conn)
+        edges.write(conn)
+    else:
+        nodes.write(conn)
+        parent.write(conn)
+        edges.write(conn)
+    dependencies.write(conn)
+    coverage.write(conn)
+    if unit_links:
+        link_rows.write(conn)
+    for batch in relationship_batches:
+        stored_edges = PageGraphRecords(
+            "graph_edges", edge_columns,
+            tuple(_edge_values(edge)[: len(edge_columns)] for edge in batch), replace=True,
         )
-    for edge in rows.edges:
-        _insert_edge(conn, edge)
-    conn.executemany(
-        "INSERT INTO graph_dependencies(source_path, lookup_key, raw_target) VALUES (?, ?, ?)",
-        [(rel, lookup_key, raw_target) for lookup_key, raw_target in rows.dependencies],
-    )
-    conn.execute(
-        "INSERT INTO graph_dependency_coverage("
-        "source_path, source_hash, dependency_format, expected_count"
-        ") VALUES (?, ?, ?, ?)",
-        (rel, rows.source_hash, _DEPENDENCY_FORMAT, len(rows.dependencies)),
-    )
+        if before_write is not None:
+            before_write(rel, (stored_edges,), False)
+        stored_edges.write(conn)
     _bump_generation(conn)
 
 
-def drop_page_graph_rows(conn: sqlite3.Connection, rel: str) -> None:
+def drop_page_graph_rows(conn: sqlite3.Connection, rel: str, *, unit_links: bool = True) -> None:
     """Remove the rows that the page's own bytes derived, and no others.
 
     The caller owns the transaction.
@@ -2523,7 +3288,7 @@ def drop_page_graph_rows(conn: sqlite3.Connection, rel: str) -> None:
     Edges that other pages authored toward ``rel`` stay: they derive from those pages' bytes, and
     `dependent_paths` names the pages to re-derive when ``rel`` goes.
     """
-    EpistemicGraphIndex._drop_own_rows(conn, rel)
+    EpistemicGraphIndex._drop_own_rows(conn, rel, unit_links=unit_links)
     _bump_generation(conn)
 
 
@@ -2563,10 +3328,15 @@ def dependent_paths(
     return found - changed
 
 
+class GraphSnapshotUnavailable(RuntimeError):
+    """The graph's read snapshot could not be opened after the index reported itself available."""
+
+
 class EpistemicGraphIndex:
     #: Set by `_rebuild_all_locked` when its pass returns `behind`.
     _behind_build: _BehindBuild | None = None
     _publication_resolver: vault_module.WikilinkResolver | None = None
+    _damaged_destination: _DamagedGraphDestination | None = None
 
     def __init__(
         self,
@@ -2817,7 +3587,7 @@ class EpistemicGraphIndex:
                 source_anchor TEXT, metadata TEXT NOT NULL,
                 resolver_project TEXT, resolver_page_type TEXT,
                 resolver_source_kind TEXT, resolver_target_kind TEXT,
-                resolver_origin TEXT, review_evidence TEXT NOT NULL
+                resolver_origin TEXT, review_evidence TEXT NOT NULL, raw_target TEXT
             )
         """)
         conn.execute("""
@@ -2839,9 +3609,29 @@ class EpistemicGraphIndex:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS graph_dependencies (
                 source_path TEXT NOT NULL, lookup_key TEXT NOT NULL, raw_target TEXT NOT NULL,
+                body_link INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(source_path, lookup_key, raw_target)
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS graph_unit_links (
+                source_path TEXT NOT NULL, occurrence INTEGER NOT NULL, line INTEGER NOT NULL,
+                embed INTEGER NOT NULL, raw_target TEXT NOT NULL, src_key TEXT NOT NULL,
+                target_path TEXT, fragment TEXT NOT NULL, dst_key TEXT, resolution TEXT NOT NULL,
+                PRIMARY KEY(source_path, occurrence)
+            )
+        """)
+        dependency_columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(graph_dependencies)")
+        }
+        if "body_link" not in dependency_columns:
+            conn.execute(
+                "ALTER TABLE graph_dependencies ADD COLUMN body_link INTEGER NOT NULL DEFAULT 0"
+            )
+        # A real column, not an expression index on `metadata`, so the store's room sizer
+        # (`vault_store.write`) can bound its index records.
+        if "raw_target" not in {row[1] for row in conn.execute("PRAGMA table_info(graph_edges)")}:
+            conn.execute("ALTER TABLE graph_edges ADD COLUMN raw_target TEXT")
         conn.execute(
             "INSERT OR IGNORE INTO graph_meta(key, value) VALUES ('instance', ?)",
             (secrets.token_hex(16),),
@@ -2881,7 +3671,16 @@ class EpistemicGraphIndex:
             "CREATE INDEX IF NOT EXISTS idx_graph_edges_dst_page ON graph_edges(dst_page_key)"
         )
         conn.execute(
+            f"CREATE INDEX IF NOT EXISTS {_NAME_MENTIONS_INDEX} "
+            "ON graph_edges(dst_page_key, source_path) "
+            f"WHERE origin = '{relation_registry.NAME_MENTION_ORIGIN}'"
+        )
+        conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_graph_edges_source_path ON graph_edges(source_path)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_graph_edges_raw_target "
+            "ON graph_edges(source_path, raw_target)"
         )
         # Relation-type indexes back the relation-filtered-recall lookups; the two
         # columns are queried by separate UNIONed branches (an OR across them would
@@ -2912,6 +3711,21 @@ class EpistemicGraphIndex:
             "CREATE INDEX IF NOT EXISTS idx_graph_dependencies_lookup "
             "ON graph_dependencies(lookup_key, source_path)"
         )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_graph_fragment_dependencies "
+            "ON graph_dependencies(lookup_key, source_path) WHERE instr(raw_target, '#') > 0"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_graph_unit_links_target "
+            "ON graph_unit_links(target_path, fragment)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_graph_unit_links_dst ON graph_unit_links(dst_key)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_graph_unit_links_authored "
+            "ON graph_unit_links(source_path, raw_target)"
+        )
         current = set()
         for name, statement in _dependency_proof_triggers():
             current.add(name)
@@ -2926,6 +3740,9 @@ class EpistemicGraphIndex:
             if "dependency_proof" in name and name not in current:
                 conn.execute(f'DROP TRIGGER "{name}"')
         if publication:
+            from .vault_store import name_mention_pass
+
+            name_mention_pass.create_schema(conn)
             graph_publication.install(conn)
 
     def _connect_existing(
@@ -3107,6 +3924,593 @@ class EpistemicGraphIndex:
             and (checkpoint is None or _checkpoint_from_value(checkpoint) is not None)
         )
 
+    @staticmethod
+    def _read_startup_metadata(conn: sqlite3.Connection) -> dict[str, str]:
+        """Read the bounded metadata set used by startup and its damage probe."""
+        graph_sync.limit_graph_metadata_read(conn)
+        return dict(conn.execute(
+            "SELECT key, value FROM graph_meta WHERE key IN "
+            "('schema_version', 'core_registry_version', 'extension_registry_hash', "
+            "'recall_policy_version', 'recall_access_fingerprint', "
+            "'recall_projection_identity', 'recall_projection_checkpoint', "
+            "'recall_resolver_topology', 'read_barrier', 'graph_sync_generation', "
+            "'graph_sync_digest', 'graph_sync_checkpoint', 'generation', 'instance', ?)",
+            (_DRAIN_COVERAGE_KEY,),
+        ))
+
+    def _startup_state(self, *, deadline: float | None = None) -> _GraphStartupState | None:
+        """Sample bounded graph, canonical and observation state under the held boundary."""
+        from .writer_lease import read_commit_generation
+
+        if deadline is None:
+            deadline = time.monotonic() + 0.05
+        floor = graph_sync.floor_state(self.vault_root, deadline=deadline)
+        checkpoint = graph_sync.checkpoint_state(self.vault_root, deadline=deadline)
+        if floor[0] == "unreadable" or checkpoint[0] == "unreadable":
+            return None
+        generation = read_commit_generation(self.vault_root)
+        policy = recall_policy.recall_publication_policy_identity(self.vault_root)
+        if generation is None or policy is None:
+            return None
+        observation = freshness.external_observation_stamp()
+        identity = _sidecar_file_identity(self.path)
+        with closing(self._connect_existing(
+            readonly=True, timeout=0.0, identity_deadline=deadline,
+        )) as conn:
+            values = self._read_startup_metadata(conn)
+        if (
+            _sidecar_file_identity(self.path) != identity
+            or freshness.external_observation_stamp() != observation
+        ):
+            return None
+        acknowledgement = _graph_sync_acknowledgement(values)
+        ack_fields = any(key in values for key in (
+            "graph_sync_generation", "graph_sync_digest", "graph_sync_checkpoint"
+        ))
+        ack_state = (
+            "valid" if acknowledgement is not None else "malformed" if ack_fields else "absent"
+        )
+        epoch = graph_sync._classify_epoch_states(
+            *floor, *checkpoint, ack_state,
+            graph_sync.GraphBuildOutcome.covering(acknowledgement)
+            if acknowledgement is not None else None,
+        )
+        coherent = (
+            epoch.kind in {"legacy", "pre_floor", "coherent"}
+            and acknowledgement == epoch.checkpoint
+            and _READ_BARRIER_KEY not in values
+            and _AVAILABILITY_FRESHNESS_KEY in values
+            and (values.get("recall_policy_version"), values.get("recall_access_fingerprint"))
+            == policy
+            and self._snapshot_metadata_current(values)
+        )
+        return _GraphStartupState(
+            floor, checkpoint, generation, policy, observation, identity, values,
+            freshness.recall_generation(self.vault_root, "vault"), epoch, coherent,
+        )
+
+    def _standalone_snapshot_state(self, *, deadline: float) -> _GraphStartupState | None:
+        """Sample the published generation without walking the corpus or waiting for a writer."""
+        try:
+            with self._canonical_mutation_coordinator().try_hold(
+                operation="epistemic_graph_standalone_snapshot", holder_kind="graph",
+            ) as held:
+                if (
+                    not held or time.monotonic() >= deadline
+                    or freshness.external_pending(self.vault_root)
+                ):
+                    return None
+                state = self._startup_state(deadline=deadline)
+                if state is not None and state.coherent and time.monotonic() < deadline:
+                    return state
+        except (OSError, OpError, reserved_paths.SqliteIdentityBusyError, sqlite3.Error):
+            pass  # Contention or unavailable metadata leaves coverage unknown.
+        return None
+
+    def _standalone_snapshot_is_current(
+        self, conn: sqlite3.Connection, state: _GraphStartupState, *, deadline: float,
+    ) -> bool:
+        # The lookup used this transaction. Only that same published state can seal its answer.
+        return (
+            time.monotonic() < deadline
+            and self._read_startup_metadata(conn) == state.values
+            and self._standalone_snapshot_state(deadline=deadline) == state
+        )
+
+    def promotion_proof_stamp(
+        self, observe: Callable[[], tuple[object, int] | None]
+    ) -> tuple[_GraphStartupState, tuple[object, int]] | None:
+        """Take a short boundary sample after establishing live observation."""
+        try:
+            with self._canonical_mutation_coordinator().try_hold(
+                operation="epistemic_graph_promotion_sample", holder_kind="graph"
+            ) as held:
+                observation = observe() if held else None
+                state = self._startup_state() if observation is not None else None
+                if state is not None and observation is not None:
+                    return state, observation
+        except (OSError, OpError, reserved_paths.SqliteIdentityBusyError, sqlite3.Error):
+            pass
+        return None
+
+    def seal_promoted_snapshot(
+        self,
+        initial: tuple[_GraphStartupState, tuple[object, int]],
+        adoption: SnapshotAdoption,
+        *,
+        observe: Callable[[], tuple[object, int] | None],
+        deadline: float,
+    ) -> tuple[CarriedStartupGraph | None, str]:
+        """Commit an observed source proof before its worker admits writes."""
+        state, observed = initial
+        reads = adoption.proof_reads
+        resolver = adoption.proved_resolver
+        if not adoption.adopted:
+            return None, adoption.reason
+        if time.monotonic() >= deadline:
+            return None, "proof_deadline_passed"
+        if (
+            reads is None or resolver is None
+            or reads.policy_identity != state.policy
+            or adoption.proved_token != _published_snapshot_token(state.values)
+        ):
+            return None, "promotion_seal_changed"
+        try:
+            with self._canonical_mutation_coordinator().try_hold(
+                operation="epistemic_graph_promotion_seal", holder_kind="graph"
+            ) as held:
+                if time.monotonic() >= deadline:
+                    return None, "proof_deadline_passed"
+                if not held or self._startup_state() != state or observe() != observed:
+                    return None, "promotion_seal_changed"
+                if state.epoch.kind not in REPAIRABLE_EPOCH_KINDS:
+                    return None, "graph_epoch_unproven"
+                if adoption.residue:
+                    try:
+                        applied = self.apply_adopted_residue(adoption.residue)
+                    except Exception:  # noqa: BLE001 - fallback keeps the repair pending
+                        log.warning(
+                            "promotion could not persist adopted graph residue", exc_info=True,
+                        )
+                        applied = False
+                    if not applied:
+                        return None, "residue_enqueue_failed"
+                    freshness.mark_external_pending(self.vault_root, paths=adoption.residue)
+                    sealed_state = self._startup_state()
+                    if sealed_state is None:
+                        return None, "promotion_seal_changed"
+                    state = sealed_state
+                elif not state.coherent:
+                    # A source match alone cannot acknowledge lost lineage.
+                    return None, "graph_epoch_unproven"
+                def observes() -> bool:
+                    stamp = observe()
+                    return stamp is not None and stamp[0] == observed[0]
+
+                carried = CarriedStartupGraph(
+                    state, resolver, freshness.external_observation_stamp(), observes,
+                )
+                with _STARTUP_SOURCE_LOCK:
+                    _STARTUP_SOURCE_GATES[_sidecar_registry_key(self.path)] = observes
+                return carried, ""
+        except (OSError, OpError, reserved_paths.SqliteIdentityBusyError, sqlite3.Error):
+            return None, "promotion_seal_unavailable"
+
+    def _probe_graph_sidecar_damage(self, *, deadline: float) -> _GraphSidecarDamage | None:
+        """Identify structural damage to the same owner-validated SQLite family."""
+        def family_identity() -> tuple[Any, ...]:
+            identity: list[Any] = []
+            for suffix in ("", "-wal", "-journal", "-shm"):
+                try:
+                    member = mutation_lock.nofollow_regular_file_identity(
+                        self.path.with_name(self.path.name + suffix)
+                    )
+                except FileNotFoundError:
+                    identity.append(None)
+                else:
+                    # Reader bookkeeping can change without changing any rows.
+                    identity.append(
+                        member[:3] if suffix == "-shm" else
+                        None if suffix == "-wal" and member[3] == 0 else member
+                    )
+            return tuple(identity)
+
+        try:
+            identity = family_identity()
+            if identity[0] is None:
+                return None
+            kind: Literal["metadata", "fatal"]
+            try:
+                with closing(self._connect_existing(
+                    readonly=True, timeout=0.0, identity_deadline=deadline,
+                )) as conn:
+                    graph_sync.limit_graph_metadata_read(conn)
+                    table = conn.execute(
+                        "SELECT type FROM main.sqlite_schema "
+                        "WHERE name = 'graph_meta' COLLATE NOCASE"
+                    ).fetchone()
+                    columns = {
+                        name.casefold() for (name,) in conn.execute(
+                            "SELECT name FROM pragma_table_info('graph_meta', 'main') "
+                            "WHERE name COLLATE NOCASE IN ('key', 'value')"
+                        )
+                    } if table == ("table",) else set()
+                    if columns == {"key", "value"}:
+                        self._read_startup_metadata(conn)
+                        return None
+                    kind = "metadata"
+            except sqlite3.Error as error:
+                if getattr(error, "sqlite_errorcode", 0) & 0xFF not in _SQLITE_FATAL_GRAPH_ERRORS:
+                    return None
+                kind = "fatal"
+            if time.monotonic() <= deadline and family_identity() == identity:
+                return _GraphSidecarDamage(kind, identity)
+        except (OSError, RuntimeError):
+            pass  # An unreadable or changing owner family proves nothing.
+        return None
+
+    def _fence_damaged_startup_sidecar(self) -> bool:
+        with self._canonical_mutation_coordinator().try_hold(
+            operation="epistemic_graph_startup_damage", holder_kind="graph",
+        ) as held:
+            if not held:
+                return False
+            deadline = time.monotonic() + 0.05
+            damage = self._probe_graph_sidecar_damage(deadline=deadline)
+            status, checkpoint = graph_sync.checkpoint_state(self.vault_root, deadline=deadline)
+            if damage is None or status == "unreadable":
+                return False
+            require_startup_source_proof(self.vault_root)
+            deferred_index.mark_graph_full_rebuild(
+                self.vault_root, generation=checkpoint.generation if checkpoint is not None else 0,
+            )
+            return True
+
+    def _graph_data_family_sample(self, *, deadline: float) -> _GraphDataFamilySample | None:
+        """Separate a bounded fault witness from the file identity that keeps its fence."""
+        with (
+            reserved_paths._subsystem_authority_scope("epistemic_graph"),
+            reserved_paths._identity_coordination_scope(
+                self.vault_root, descriptor_ids=("graph-store",),
+                identity_may_change=False, deadline=deadline,
+            ),
+        ):
+            try:
+                with reserved_paths._sqlite_owner_target_scope(
+                    self.vault_root, self.path, "graph-store", create=False,
+                ) as target:
+                    family: list[tuple[int, ...] | None] = []
+                    main_identity: tuple[int, int] | None = None
+                    for suffix in ("", "-wal", "-journal", "-shm"):
+                        info: os.stat_result | None
+                        try:
+                            info = target.with_name(target.name + suffix).lstat()
+                        except FileNotFoundError:
+                            if not suffix:
+                                raise OSError("graph data family changed during sampling") from None
+                            info = None
+                        if info is not None and (
+                            not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                            or getattr(info, "st_file_attributes", 0)
+                            & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                        ):
+                            raise OSError("graph data family has an unsafe member")
+                        if not suffix:
+                            if info is None or info.st_ino <= 0:
+                                raise OSError("graph main file identity is unavailable")
+                            main_identity = (info.st_dev, info.st_ino)
+                        # SHM and an empty WAL carry only reader bookkeeping.
+                        if suffix == "-shm":
+                            continue
+                        family.append(
+                            None if info is None or (suffix == "-wal" and not info.st_size) else (
+                                info.st_dev, info.st_ino, info.st_mode, info.st_size,
+                                info.st_mtime_ns, info.st_ctime_ns,
+                            )
+                        )
+            except FileNotFoundError:
+                return None
+        if time.monotonic() > deadline:
+            raise TimeoutError("graph data family sample expired")
+        if main_identity is None:
+            raise OSError("graph main file identity is unavailable")
+        # Touches, in-place writes and companion churn cannot prove offline replacement.
+        identity = ["graph-sidecar-main:v1", *main_identity]
+        return _GraphDataFamilySample(
+            hashlib.sha256(json.dumps(family, separators=(",", ":")).encode("ascii")).hexdigest(),
+            hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode("ascii")).hexdigest(),
+        )
+
+    def _check_graph_rebuild_destination(
+        self, details: deferred_index.GraphFullRebuildDetails | None,
+        *, deadline: float | None = None,
+    ) -> None:
+        if details is None or details.fatal_family is None:
+            return
+        require_startup_source_proof(self.vault_root)
+        try:
+            family = self._graph_data_family_sample(
+                deadline=deadline if deadline is not None else time.monotonic() + 0.05,
+            )
+            if family is None:
+                raise OSError("attested graph main file is missing")
+        except (OSError, OpError, RuntimeError) as error:
+            raise graph_sync.GraphEpochUnreadable(
+                "graph data family could not be verified",
+            ) from error
+        if family.main_identity == details.fatal_family:
+            raise _GraphSidecarRequiresReplacement()
+
+    def _keep_attested_graph_fence(self, *, deadline: float | None = None) -> bool:
+        """Keep the existing fence without changing its data family under the boundary."""
+        if self.path != sidecar_path(self.vault_root):
+            return False  # A private build has no published family to fence.
+        if deadline is None:
+            deadline = time.monotonic() + 0.05
+        details = deferred_index.graph_full_rebuild_details(self.vault_root, deadline=deadline)
+        try:
+            self._check_graph_rebuild_destination(details, deadline=deadline)
+        except _GraphSidecarRequiresReplacement:
+            return True
+        return False
+
+    def validate_startup_snapshot(self) -> bool | Literal["full_marker_required"] | None:
+        """Admit the snapshot, retry a pending check, or fence proved repair debt."""
+        coordinator = self._canonical_mutation_coordinator()
+        boundary = {"operation": "epistemic_graph_startup_validation", "holder_kind": "graph"}
+        fatal_read: list[int] = []
+        try:
+            with coordinator.try_hold(**boundary) as held:
+                if not held:
+                    return None
+                details = deferred_index.graph_full_rebuild_details(
+                    self.vault_root, deadline=time.monotonic() + 0.05,
+                )
+                try:
+                    self._check_graph_rebuild_destination(details)
+                except _GraphSidecarRequiresReplacement:
+                    return STARTUP_FULL_MARKER_REQUIRED
+                if not self.path.exists():
+                    _admit_startup_source(self.vault_root)
+                    return True
+                initial = self._startup_state()
+                if initial is None:
+                    return None
+                data_family = self._graph_data_family_sample(deadline=time.monotonic() + 0.05)
+                if data_family is None:
+                    return None
+            if not initial.coherent or freshness.external_pending(self.vault_root):
+                recovered = self._recover_startup_scoped_debt(initial, fatal_read)
+                if recovered is not False and not fatal_read:
+                    return recovered
+            else:
+                negative: list[_SnapshotSourceSeal] = []
+                conn = self._open_read_snapshot(
+                    prove=True, startup_negative=negative, fatal_read_out=fatal_read,
+                )
+                if conn is not None:
+                    conn.close()
+                    with coordinator.try_hold(**boundary) as held:
+                        if not held or self._startup_state() != initial:
+                            return None
+                        _admit_startup_source(self.vault_root)
+                        return True
+                if not fatal_read:
+                    if not negative:
+                        recovered = self._recover_startup_scoped_debt(initial, fatal_read)
+                        if not fatal_read:
+                            return recovered if recovered is not False else None
+                    elif not self._snapshot_source_seal_matches_disk(negative[0]):
+                        return None
+
+            # The source replay is outside the hold. A writer or observation
+            # after that replay invalidates the negative before it can fence.
+            with coordinator.try_hold(**boundary) as held:
+                if not held or self._startup_state() != initial:
+                    return None
+                if fatal_read:
+                    if (
+                        self._graph_data_family_sample(deadline=time.monotonic() + 0.05)
+                        != data_family
+                    ):
+                        return None
+                    require_startup_source_proof(self.vault_root)
+                    checkpoint = initial.epoch.checkpoint
+                    deferred_index.mark_graph_full_rebuild(
+                        self.vault_root, generation=checkpoint.generation if checkpoint else 0,
+                        fatal_family=data_family.main_identity,
+                    )
+                    return STARTUP_FULL_MARKER_REQUIRED
+                self.suspend_reads(identity_deadline=time.monotonic() + 0.05)
+                return False
+        except sqlite3.Error as error:
+            code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+            if not fatal_read and (
+                code == sqlite3.SQLITE_ERROR or code in _SQLITE_FATAL_GRAPH_ERRORS
+            ):
+                try:
+                    if self._fence_damaged_startup_sidecar():
+                        return STARTUP_FULL_MARKER_REQUIRED
+                except (OSError, OpError, RuntimeError, sqlite3.Error):
+                    pass
+            return None
+        except (OSError, OpError, vault_module.PathGuardError, RuntimeError):
+            # A lock miss, unsafe read or replaced source establishes no negative.
+            return None
+
+    def recover_startup_graph(self, admission: bool | Literal["full_marker_required"]) -> bool:
+        """Recover a settled negative even when no file watcher owns startup."""
+        from . import index_sync
+
+        if admission is True:
+            return True
+        require_startup_source_proof(self.vault_root)
+        try:
+            if admission == STARTUP_FULL_MARKER_REQUIRED:
+                result = converge_full_graph_marker(self.vault_root)
+                if result.outcome != "completed":
+                    log.info("damaged startup graph recovery pending (%s)", result.code)
+                    return False
+            else:
+                if deferred_index.graph_full_rebuild_pending(self.vault_root) is None:
+                    checkpoint = graph_sync.read_checkpoint(self.vault_root)
+                    deferred_index.mark_graph_full_rebuild(
+                        self.vault_root, generation=checkpoint.generation if checkpoint else 0,
+                    )
+                find_module.evict_resolver_caches(self.vault_root)
+                vault_module.evict_inbound_index(self.vault_root)
+                if not index_sync.recover_full_receipt_graph_epoch(self.vault_root, build=False):
+                    return False
+                with _publishing_behind(allowed=False):
+                    self.rebuild_all()
+            return self.available()
+        except graph_sync.GraphRebuildInProgress:
+            log.info("startup graph validation joined an active external owner")
+        except Exception:  # noqa: BLE001 - the persisted marker owns the next attempt
+            log.exception("startup graph validation failed")
+        return False
+
+    def _recover_startup_scoped_debt(
+        self, initial: _GraphStartupState, fatal_read: list[int],
+    ) -> bool | None:
+        """Revalidate partial rows and bounded residue before choosing whole-vault repair."""
+        from . import graph_drain
+        from .index_sync import _graph_stat_token
+
+        if (
+            initial.epoch.kind not in REPAIRABLE_EPOCH_KINDS
+            or not freshness.recall_is_live(self.vault_root, "vault")
+            or freshness.external_pending_unscoped(self.vault_root)
+            or deferred_index.graph_full_rebuild_pending(self.vault_root) is not None
+        ):
+            return False
+        receipts = deferred_index.snapshot_graph(self.vault_root, limit=graph_sync._PATH_LIMIT + 1)
+        pending = {receipt.rel_path for receipt in receipts}
+        raw = initial.values.get(_DRAIN_COVERAGE_KEY)
+        coverage = _RepairCoverage.parse(raw) if raw is not None else None
+        if (
+            len(pending) > graph_sync._PATH_LIMIT
+            or not freshness.external_pending_only_for(self.vault_root, pending)
+        ):
+            return False
+        checkpoint = initial.epoch.checkpoint
+        already_acknowledged = (
+            checkpoint is not None
+            and initial.epoch.acknowledgement == graph_sync.GraphBuildOutcome.covering(checkpoint)
+        )
+        if checkpoint is not None and checkpoint.scope != "paths" and not already_acknowledged:
+            return False
+        required = {rel for rel, _ in checkpoint.paths} if checkpoint is not None else set()
+        held_proofs = deferred_index.held_graph_proofs(
+            self.vault_root, digest=checkpoint.checkpoint_sha256, paths=required,
+        ) if checkpoint is not None else {}
+        held_pages: dict[str, _ProofPage] = {}
+        if held_proofs and vault_module.STAT_GENERATION_TRUSTED:
+            try:
+                with closing(self._connect_existing(readonly=True, timeout=0.0)) as conn:
+                    conn.execute("BEGIN")
+                    held = self._valid_held_graph_paths(
+                        conn, held_proofs, policy=initial.policy,
+                        topology=initial.values.get(_RESOLVER_TOPOLOGY_KEY, ""),
+                        fatal_read_out=fatal_read,
+                    )
+                    with _observe_fatal_graph_read(fatal_read):
+                        titles = dict(conn.execute(
+                            "SELECT path, title FROM graph_nodes WHERE kind = 'file' "
+                            "AND path IN (SELECT value FROM json_each(?))",
+                            (json.dumps(sorted(held)),),
+                        ))
+            except sqlite3.Error:
+                if fatal_read:
+                    return None
+                raise
+            for rel in held:
+                witness = held_proofs[rel]
+                if witness.cold_generation is None:
+                    continue
+                path = self.vault_root / rel
+                guard = vault_module.PathGuard.capture(
+                    self.vault_root, rel, leaf_policy="generation",
+                    expected_generation=witness.cold_generation,
+                )
+                if _graph_stat_token(path) != witness.signature:
+                    return None
+                held_pages[rel] = _ProofPage(
+                    witness.retained_source, titles[rel], guard, guard,
+                )
+        if not pending and coverage is None and not held_pages:
+            return False
+        same_epoch = bool(
+            coverage is not None and checkpoint is not None
+            and coverage.digest == checkpoint.checkpoint_sha256
+            and coverage.policy == initial.policy
+            and coverage.topology == initial.values.get(_RESOLVER_TOPOLOGY_KEY)
+            and coverage.paths.keys() <= required
+        )
+        accounted = pending | held_pages.keys() | (
+            set(coverage.paths) if coverage is not None and same_epoch else set()
+        )
+        if not already_acknowledged and not required <= accounted:
+            return False
+        known_debt = accounted | (set(coverage.paths) if coverage is not None else set())
+        proof = self.adopt_published_snapshot(
+            apply_residue=False, prime_resolver=False, known_queued=known_debt,
+            held_pages=held_pages, fatal_read_out=fatal_read,
+        )
+        if not proof.adopted or proof.proof_reads is None or proof.proved_resolver is None:
+            if proof.reason in (
+                "source_unsafe", "source_unparseable", "proof_raised",
+                "sources_kept_moving", "projection_moved_during_proof",
+                "recall_membership_unreadable", "registry_refused_origin",
+            ):
+                return None
+            return False
+        reads = proof.proof_reads
+        residue = set(proof.residue)
+        if coverage is not None:
+            for rel, witness in coverage.paths.items():
+                try:
+                    if not same_epoch or self._drain_source(rel).witness != witness:
+                        residue.add(rel)
+                except (OSError, vault_module.PathGuardError):
+                    return None
+        if len(residue - known_debt) > graph_drain.DRAIN_LIMIT:
+            return False
+        resolver = proof.proved_resolver
+        live = freshness.live_recall_checkpoint(self.vault_root, "vault")
+        if live is None:
+            return None
+        with self._canonical_mutation_coordinator().try_hold(
+            operation="epistemic_graph_startup_resume_repair", holder_kind="graph",
+        ) as held:
+            if (
+                not held or self._startup_state() != initial
+                or reads.policy_identity != initial.policy
+                or proof.proved_token != _published_snapshot_token(initial.values)
+            ):
+                return None
+            if held_pages and (
+                checkpoint is None or deferred_index.held_graph_proofs(
+                    self.vault_root, digest=checkpoint.checkpoint_sha256, paths=held_proofs,
+                    deadline=time.monotonic() + 0.05,
+                ) != held_proofs
+            ):
+                return None
+            if residue and not self.apply_adopted_residue(residue):
+                return None
+            sealed = initial
+            if residue:
+                freshness.mark_external_pending(self.vault_root, paths=residue)
+                refreshed = self._startup_state()
+                if refreshed is None:
+                    return None
+                sealed = refreshed
+            observation = freshness.external_observation_stamp()
+            _admit_startup_source(self.vault_root)
+        # The completed cold proof can bind a current marker or a held topology.
+        CarriedStartupGraph(sealed, resolver, observation).bind(self.vault_root)
+        return True
+
     def _open_read_snapshot(
         self,
         *,
@@ -3117,6 +4521,9 @@ class EpistemicGraphIndex:
         outcome_out: list[str] | None = None,
         refusal_out: list[str] | None = None,
         reader: Callable[[str], bool] | None = None,
+        check: Callable[[], None] | None = None,
+        startup_negative: list[_SnapshotSourceSeal] | None = None,
+        fatal_read_out: list[int] | None = None,
     ) -> sqlite3.Connection | None:
         """Open one validated read transaction without creating or migrating schema.
 
@@ -3200,6 +4607,8 @@ class EpistemicGraphIndex:
         its existing path.
         """
         # Optional compiler enrichment must never wait for publication or start cold proof.
+        if check is not None:
+            check()
         if live_only and not require_current_projection:
             raise ValueError("live_only requires the current graph projection")
         if live_only:
@@ -3220,6 +4629,13 @@ class EpistemicGraphIndex:
             lent = store_read.lend(self.vault_root)
             if lent is not None:
                 return lent
+        if (
+            require_current_projection and startup_negative is None
+            and startup_source_proof_pending(self.vault_root)
+        ):
+            if refusal_out is not None:
+                refusal_out.append("unproven")
+            return None
         if require_current_projection and freshness.external_pending(self.vault_root):
             # For a restricted caller the marks decide per-path: a batch naming
             # only pages it may not see changes nothing it can read. An unscoped
@@ -3256,11 +4672,11 @@ class EpistemicGraphIndex:
                 if registry_key in _SIDECAR_PUBLICATION_HOLDS:
                     return None
         else:
-            _await_publication_hold(registry_key)
+            _await_publication_hold(registry_key, check=check)
         try:
             # Bounded readers decline contention instead of SQLite's default wait.
             connection_options: dict[str, Any] = (
-                {"timeout": 0.0} if not allow_cold_projection else {}
+                {"timeout": 0.0} if not allow_cold_projection or check is not None else {}
             )
             conn = self._connect_existing(
                 readonly=True,
@@ -3363,7 +4779,7 @@ class EpistemicGraphIndex:
                 current_checkpoint = (
                     freshness.recall_checkpoint(self.vault_root, "vault")
                     if stored_checkpoint is not None
-                    else None
+                    else freshness.live_recall_checkpoint(self.vault_root, "vault")
                 )
                 current_identity = (
                     _incremental_projection_identity(self.vault_root)
@@ -3388,7 +4804,32 @@ class EpistemicGraphIndex:
                 and (live_only or freshness.recall_is_live(self.vault_root, "vault"))
                 and stored_checkpoint == current_checkpoint
             )
-            if current and not exact_live_checkpoint:
+            if startup_negative is not None and not current:
+                # A registry mismatch is not source evidence. Bind the cold
+                # result and membership before startup can act on that mismatch.
+                seal: list[_SnapshotSourceSeal] = []
+                try:
+                    sealed = self._snapshot_sources_match_disk(
+                        conn, resolver_fingerprint=values.get(_RESOLVER_TOPOLOGY_KEY),
+                        fold=True, seal_out=seal, negative_out=startup_negative,
+                        fatal_read_out=fatal_read_out,
+                    )
+                except foreground_priority.BulkCancelled:
+                    conn.close()
+                    raise
+                if sealed:
+                    startup_negative.extend(seal)
+            if current and (not exact_live_checkpoint or startup_negative is not None):
+                # The first SELECT pins the snapshot; a preceding write cannot
+                # borrow an older proof.
+                if (
+                    not exact_live_checkpoint
+                    and _sidecar_file_identity(self.path) != sidecar_identity
+                ):
+                    if outcome_out is not None:
+                        outcome_out.append("unproven")
+                    conn.close()
+                    return None
                 # Remembered per everything the verdict depends on (#1454):
                 # outside the exact live checkpoint an inherited sidecar never
                 # reaches the fast path, so an unremembered proof is re-paid by
@@ -3397,6 +4838,7 @@ class EpistemicGraphIndex:
                     tuple(sorted(values.items())),
                     _availability_freshness_value(current_identity),
                     sidecar_identity,
+                    current_checkpoint,
                 )
                 # One proof per sidecar at a time. A reader that waited loops
                 # back to the claim: the running proof may have raised or
@@ -3410,7 +4852,10 @@ class EpistemicGraphIndex:
                     background = False
                     with _SNAPSHOT_PROOFS_LOCK:
                         remembered = _SNAPSHOT_PROOFS.get(registry_key)
-                        covered = remembered is not None and remembered[0] == proof_identity
+                        covered = (
+                            remembered is not None and remembered[0] == proof_identity
+                            and startup_negative is None
+                        )
                         if not covered and prove:
                             claim = _PROOFS_IN_FLIGHT.get(registry_key)
                             if claim is None and defer_to_background:
@@ -3432,7 +4877,10 @@ class EpistemicGraphIndex:
                     if (
                         not prove
                         or background
-                        or (in_flight is not None and prove == SINGLE_FLIGHT)
+                        or (
+                            in_flight is not None
+                            and (prove == SINGLE_FLIGHT or startup_negative is not None)
+                        )
                     ):
                         if outcome_out is not None:
                             outcome_out.append("unproven")
@@ -3445,19 +4893,33 @@ class EpistemicGraphIndex:
                         # whose proof is slow (#1454). The owner may be a bulk
                         # pass (startup validation), whose proof walks yield.
                         with foreground_priority.awaiting_bulk():
-                            in_flight.wait()
+                            if check is None:
+                                in_flight.wait()
+                            else:
+                                try:
+                                    while not in_flight.wait(0.05):
+                                        check()
+                                except BaseException:
+                                    conn.close()
+                                    raise
                         continue
                     try:
                         decline: list[str] = []
                         current = self._snapshot_sources_match_disk(
                             conn,
                             resolver_fingerprint=values.get(_RESOLVER_TOPOLOGY_KEY),
-                            reason_out=decline,
+                            reason_out=decline, check=check,
+                            fold=startup_negative is not None,
+                            negative_out=startup_negative,
+                            fatal_read_out=fatal_read_out,
                         )
                         # A proof that raised proved nothing about the sidecar.
                         if decline != ["proof_raised"] and not self_owned:
                             with _SNAPSHOT_PROOFS_LOCK:
                                 _SNAPSHOT_PROOFS[registry_key] = (proof_identity, current)
+                    except BaseException:
+                        conn.close()
+                        raise
                     finally:
                         if mine is not None:
                             with _SNAPSHOT_PROOFS_LOCK:
@@ -3614,6 +5076,8 @@ class EpistemicGraphIndex:
         readability of what was already projected; it does not claim a
         generation was projected that was not.
         """
+        if startup_source_proof_pending(self.vault_root):
+            return None
         if not graph_enabled() or not self.path.exists():
             return False
         try:
@@ -3724,6 +5188,7 @@ class EpistemicGraphIndex:
                     (recall.triple, recall.policy_version, recall.access_policy_fingerprint),
                     checkpoint=local or stored_checkpoint,
                     graph_checkpoint=epoch.checkpoint,
+                    full_source_proof=True,
                 )
                 self._record_complete_read_publication(
                     resolvers[0] if resolvers else None, full_source_proof=True,
@@ -3808,9 +5273,13 @@ class EpistemicGraphIndex:
         self,
         *,
         apply_residue: bool = True,
+        prime_resolver: bool = True,
+        known_queued: Collection[str] = (),
+        held_pages: Mapping[str, _ProofPage] | None = None,
         prior_reads: _ProofReads | None = None,
         deadline: float | None = None,
         cancelled: Callable[[], bool] | None = None,
+        fatal_read_out: list[int] | None = None,
     ) -> SnapshotAdoption:
         """Prove an inherited sidecar and make its checkpoint live for this process.
 
@@ -3883,6 +5352,7 @@ class EpistemicGraphIndex:
         residue: set[str] = set()
         decline: list[str] = []
         reads: list[_ProofReads] = []
+        resolved: list[vault_module.WikilinkResolver] = []
         try:
             stored_checkpoint = self._stored_recall_checkpoint(conn)
             # Read in the transaction the proof compares rows against, so it
@@ -3900,8 +5370,11 @@ class EpistemicGraphIndex:
                 fold=True,
                 prior_reads=prior_reads,
                 reads_out=reads,
+                resolver_out=resolved if not prime_resolver else None,
+                held_pages=held_pages,
                 deadline=deadline,
                 cancelled=cancelled,
+                fatal_read_out=fatal_read_out,
             )
         finally:
             conn.close()
@@ -3911,7 +5384,7 @@ class EpistemicGraphIndex:
             )
         if stored_checkpoint is None:
             return SnapshotAdoption(False, reason="stored_checkpoint_absent")
-        if len(residue) > graph_drain.DRAIN_LIMIT:
+        if len(residue.difference(known_queued)) > graph_drain.DRAIN_LIMIT:
             # One drain pass is the bound: a residue larger than that is not a
             # handoff leaving a few deferred writes behind, it is a different
             # corpus, and the whole-vault pass is the honest repair.
@@ -3939,13 +5412,15 @@ class EpistemicGraphIndex:
         # problem: its registry sits at the adopted origin, so the resolver
         # built now *is* the pre-delta topology. One walk at start-up, in place
         # of a whole-vault rebuild on the first write.
-        find_module.recall_resolver_snapshot(self.vault_root)
+        if prime_resolver:
+            find_module.recall_resolver_snapshot(self.vault_root)
         return SnapshotAdoption(
             True,
             residue=tuple(sorted(residue)),
             reason="adopted",
             proved_token=proved_token,
             proof_reads=reads[0] if reads else None,
+            proved_resolver=resolved[0] if resolved else None,
         )
 
     def _snapshot_sources_match_disk(
@@ -3960,8 +5435,12 @@ class EpistemicGraphIndex:
         fold: bool = False,
         prior_reads: _ProofReads | None = None,
         reads_out: list[_ProofReads] | None = None,
+        negative_out: list[_SnapshotSourceSeal] | None = None,
+        held_pages: Mapping[str, _ProofPage] | None = None,
         deadline: float | None = None,
         cancelled: Callable[[], bool] | None = None,
+        check: Callable[[], None] | None = None,
+        fatal_read_out: list[int] | None = None,
     ) -> bool:
         """Prove a cold/foreign sidecar against human-owned Markdown bytes.
 
@@ -4039,6 +5518,8 @@ class EpistemicGraphIndex:
         """
 
         def declined(reason: str) -> bool:
+            if interrupted is not None:
+                raise interrupted
             # `reason_out` is the same shape as `residue_out` above and for the
             # same reason: a caller that reports this decline to an operator
             # needs to say what the proof found, and "declined" is not that. A
@@ -4048,10 +5529,26 @@ class EpistemicGraphIndex:
                 reason_out.append(reason)
             return False
 
+        # A stopping bulk pass, such as startup validation in a worker being
+        # shut down for a handoff, ends at its next page, walked path or
+        # recheck. The supervisor gives a stopping worker seconds; a proof
+        # that ran to its end held one for two minutes on 2026-11-23. The stop
+        # unwinds as `BulkCancelled`, so no caller acts on a half-run proof.
+        stop = foreground_priority.cancellation_event()
         interrupt: Callable[[], None] | None = None
-        if deadline is not None or cancelled is not None:
+        interrupted: BaseException | None = None
+        if deadline is not None or cancelled is not None or check is not None or stop is not None:
 
             def interrupt() -> None:
+                nonlocal interrupted
+                if stop is not None and stop.is_set():
+                    raise foreground_priority.BulkCancelled()
+                if check is not None:
+                    try:
+                        check()
+                    except BaseException as error:
+                        interrupted = error
+                        raise
                 if deadline is not None and time.monotonic() >= deadline:
                     raise _ProofDeadlinePassed
                 if cancelled is not None and cancelled():
@@ -4078,14 +5575,15 @@ class EpistemicGraphIndex:
                 if memberships is None:
                     return declined("recall_membership_unreadable")
                 resolver_membership, indexed_membership = memberships
-            stored_hashes = {
-                str(path): str(source_hash)
-                for path, source_hash in conn.execute(
+            with _observe_fatal_graph_read(fatal_read_out):
+                stored_rows = conn.execute(
                     "SELECT path, source_hash FROM graph_nodes WHERE kind = 'file'"
                 ).fetchall()
-            }
+            stored_hashes = {str(path): str(source_hash) for path, source_hash in stored_rows}
             admitted = resolver_membership | indexed_membership
             pages: dict[str, _ProofPage] = dict(seed.pages) if seed is not None else {}
+            if held_pages:
+                pages.update((rel, page) for rel, page in held_pages.items() if rel in admitted)
             to_read = sorted(admitted - pages.keys())
             rounds = 0
             while True:
@@ -4105,7 +5603,7 @@ class EpistemicGraphIndex:
                     if page is None:
                         return declined("source_unparseable")
                     pages[rel] = page
-                if residue_out is None and (
+                if residue_out is None and negative_out is None and (
                     not stored_hashes.keys() <= indexed_membership
                     or any(
                         stored_hashes.get(rel) != page.snapshot_hash
@@ -4116,7 +5614,7 @@ class EpistemicGraphIndex:
                     return declined("indexed_sources_differ")
 
                 # Stabilize the cold proof after every read. A direct editor
-                # does not participate in Exomem's mutation lock and may
+                # does not participate in Evermatter's mutation lock and may
                 # replace bytes while this O(vault) proof is running. Re-read
                 # each captured source, then repeat both path censuses and the
                 # policy identity so a mid-proof edit cannot bless the older
@@ -4167,6 +5665,22 @@ class EpistemicGraphIndex:
             residue: set[str] = set()
             unchanged_without_row: set[str] = set()
             if stored_hashes != current_hashes:
+                if residue_out is None:
+                    if negative_out is not None:
+                        # Retain the actual differing bytes or proved absence,
+                        # never a guard recaptured from a newer present page.
+                        guards = tuple(
+                            pages[rel].fold_guard
+                            for rel in current_hashes
+                            if current_hashes[rel] != stored_hashes.get(rel)
+                        ) + tuple(
+                            vault_module.PathGuard.capture(
+                                self.vault_root, rel, leaf_policy="absent",
+                            )
+                            for rel in stored_hashes.keys() - current_hashes.keys()
+                        )
+                        negative_out.append(replace(seal, guards=guards))
+                    return declined("indexed_sources_differ")
                 # Only a caller with `residue_out` reaches this: the read loop
                 # declined any difference for one without.
                 #
@@ -4195,15 +5709,16 @@ class EpistemicGraphIndex:
                 # stored topology saw, so its title is unchanged: leave it out
                 # of the revert below, which would otherwise treat it as absent.
                 # It stays residue, so the drain repairs it with one rebuild.
-                unchanged_without_row = {
-                    rel
-                    for rel in created
-                    if conn.execute(
-                        "SELECT 1 FROM graph_dependency_coverage "
-                        "WHERE source_path = ? AND source_hash = ?",
-                        (rel, current_hashes[rel]),
-                    ).fetchone()
-                }
+                with _observe_fatal_graph_read(fatal_read_out):
+                    unchanged_without_row = {
+                        rel
+                        for rel in created
+                        if conn.execute(
+                            "SELECT 1 FROM graph_dependency_coverage "
+                            "WHERE source_path = ? AND source_hash = ?",
+                            (rel, current_hashes[rel]),
+                        ).fetchone()
+                    }
             resolver = vault_module.WikilinkResolver.from_entries(
                 self.vault_root,
                 [(rel, pages[rel].title) for rel in sorted(resolver_membership)],
@@ -4214,11 +5729,14 @@ class EpistemicGraphIndex:
                 or bool(
                     explained
                     and self._residue_explains_topology(
-                        conn, resolver, explained, resolver_fingerprint
+                        conn, resolver, explained, resolver_fingerprint,
+                        fatal_read_out=fatal_read_out,
                     )
                 )
             )
             if not topology_matches:
+                if negative_out is not None:
+                    negative_out.append(seal)
                 return declined("resolver_topology_mismatch")
             if not fold and not self._snapshot_source_seal_matches_disk(seal):
                 return declined("projection_moved_during_proof")
@@ -4227,7 +5745,7 @@ class EpistemicGraphIndex:
                 residue_out.update(residue)
             if seal_out is not None:
                 seal_out.append(seal)
-            if resolver_out is not None and not residue:
+            if resolver_out is not None:
                 resolver_out.append(resolver)
             if reads_out is not None:
                 reads_out.append(
@@ -4241,6 +5759,10 @@ class EpistemicGraphIndex:
         except _ProofCancelled:
             return declined("proof_cancelled")
         except Exception as error:  # noqa: BLE001 - an incomplete cold proof fails closed
+            if interrupted is not None:
+                if interrupted is error:
+                    raise
+                raise interrupted from error
             # The class at INFO, so a declined proof is diagnosable from the
             # service log; the traceback stays at DEBUG.
             log.info("cold snapshot proof raised %s", type(error).__name__)
@@ -4448,6 +5970,8 @@ class EpistemicGraphIndex:
         resolver: vault_module.WikilinkResolver,
         residue: set[str],
         stored_fingerprint: str,
+        *,
+        fatal_read_out: list[int] | None = None,
     ) -> bool:
         """Whether reverting the residue's resolver entries reproduces the stored topology.
 
@@ -4459,7 +5983,8 @@ class EpistemicGraphIndex:
         outside the indexed corpus has no stored title to put back, so any
         change to one still declines.
         """
-        entries = {rel: self._stored_resolver_entry(conn, rel) for rel in residue}
+        with _observe_fatal_graph_read(fatal_read_out):
+            entries = {rel: self._stored_resolver_entry(conn, rel) for rel in residue}
         present = [(rel, title) for rel, (exists, title) in sorted(entries.items()) if exists]
         absent = [rel for rel, (exists, _title) in sorted(entries.items()) if not exists]
         before = resolver.fork()
@@ -4467,6 +5992,16 @@ class EpistemicGraphIndex:
         return _resolver_topology_fingerprint(before) == stored_fingerprint
 
     def _read_publication_epoch(self) -> tuple[Any, Any, Any]:
+        damaged = self._damaged_destination
+        if damaged is not None:
+            deadline = time.monotonic() + 0.05
+            epoch = graph_sync.canonical_publication_epoch(self.vault_root, deadline=deadline)
+            if (
+                epoch != damaged.epoch
+                or self._probe_graph_sidecar_damage(deadline=deadline) != damaged.damage
+            ):
+                raise graph_sync.GraphEpochIncoherent("damaged graph destination no longer matches")
+            return epoch, epoch.checkpoint, None
         epoch = graph_sync.publication_epoch(self.vault_root)
         required = epoch.checkpoint
         prior_acknowledgement = (
@@ -4497,6 +6032,8 @@ class EpistemicGraphIndex:
         the far side of the batch rather than inside it. The common path pays
         nothing.
         """
+        if self._damaged_destination is not None:
+            return self._read_publication_epoch()
         try:
             return self._read_publication_epoch()
         except (graph_sync.GraphEpochIncoherent, graph_sync.GraphEpochUnreadable):
@@ -4530,6 +6067,21 @@ class EpistemicGraphIndex:
             return True
         with _sampling_boundary(self._canonical_mutation_coordinator()):
             return graph_sync.classify_epoch(self.vault_root).kind in REPAIRABLE_EPOCH_KINDS
+
+    def drain_epoch_admission(self) -> bool | None:
+        """An inconclusive sample under contention is pending, never a negative."""
+        if not self.path.exists():
+            return False
+        try:
+            with self._canonical_mutation_coordinator().try_hold(
+                operation="epistemic_graph_drain_admission", holder_kind="graph",
+            ) as held:
+                state = self._startup_state() if held else None
+        except (OSError, OpError, reserved_paths.SqliteIdentityBusyError, sqlite3.Error):
+            return None
+        if state is None:
+            return None
+        return state.epoch.kind in REPAIRABLE_EPOCH_KINDS
 
     def rebuild_all(self) -> dict[str, int]:
         if not graph_enabled():
@@ -4576,7 +6128,12 @@ class EpistemicGraphIndex:
             attempts += 1
             # Read before this attempt samples its epoch: whole-vault debt that
             # already exists now is paid by the publication this attempt makes.
-            covered_marker = _observe_full_marker(self.vault_root)
+            # No deadline: this read holds no boundary, so it waits out a brief
+            # lock (another connection's close checkpoints the WAL) instead of
+            # stopping the whole rebuild on it.
+            marker = deferred_index.graph_full_rebuild_details(self.vault_root)
+            self._check_graph_rebuild_destination(marker)
+            covered_marker = marker.token if marker is not None else None
             prepared_recall = freshness.prepare_recall_publication(self.vault_root, "vault")
             if prepared_recall is None:
                 self._reconcile_recall_publication()
@@ -4749,6 +6306,9 @@ class EpistemicGraphIndex:
                     operation="epistemic_graph_publish_rebuild", holder_kind="graph"
                 ):
                     foreground_priority.check_cancelled()
+                    self._check_graph_rebuild_destination(deferred_index.graph_full_rebuild_details(
+                        self.vault_root, deadline=time.monotonic() + 0.05,
+                    ))
                     if not (
                         self._behind_ticket_matches(behind_ticket)
                         if behind_ticket is not None
@@ -4854,6 +6414,7 @@ class EpistemicGraphIndex:
                 # After the swap, not inside the private copy's transaction. A
                 # behind graph is not readable yet; the drain's publication
                 # signals when it is.
+                _admit_startup_source(self.vault_root)
                 self._note_graph_published()
             return published
         if epoch_error is not None:
@@ -4877,6 +6438,14 @@ class EpistemicGraphIndex:
             "graph publication did not stabilize after "
             f"{REBUILD_PUBLICATION_ATTEMPTS} attempts; {graph_sync._RECONCILE_HINT}",
         )
+
+    def publish_recall_projection(self) -> None:
+        """Make the vault's recall projection live in this process, as a whole rebuild does.
+
+        A drain proves its repair against the live projection and declines without one. A service's
+        watcher makes it live; an offline lease holder (a migration) has to do it here.
+        """
+        self._reconcile_recall_publication()
 
     def _reconcile_recall_publication(self) -> None:
         """Seed/reconcile recall outside publication authority, then rebuild fresh."""
@@ -4994,6 +6563,7 @@ class EpistemicGraphIndex:
                             direct,
                             checkpoint=recall.checkpoint,
                             graph_checkpoint=required or prior_acknowledgement,
+                            full_source_proof=True,
                         )
                     conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
                     if conn.execute("PRAGMA integrity_check").fetchone() != ("ok",):
@@ -5110,10 +6680,14 @@ class EpistemicGraphIndex:
             return None
 
     def _publication_ticket_matches(self, ticket: _GraphPublicationTicket) -> bool:
-        """The complete bounded publication gate; no walk, policy read, or SQLite."""
+        """The bounded publication gate, including any proved damaged destination."""
         try:
+            if self._damaged_destination is None:
+                epoch = graph_sync.canonical_publication_epoch(self.vault_root)
+            else:
+                epoch, _checkpoint, _acknowledgement = self._read_publication_epoch()
             return (
-                graph_sync.canonical_publication_epoch(self.vault_root) == ticket.epoch
+                epoch == ticket.epoch
                 and freshness.peek_recall_publication(
                     self.vault_root,
                     "vault",
@@ -5928,7 +7502,7 @@ class EpistemicGraphIndex:
         return created
 
     @staticmethod
-    def _drop_own_rows(conn: sqlite3.Connection, rel: str) -> None:
+    def _drop_own_rows(conn: sqlite3.Connection, rel: str, *, unit_links: bool = True) -> None:
         """Remove what the pass derived from `rel`'s own bytes, and nothing more.
 
         Not `_delete_path`: edges other pages authored toward `rel` stay, because
@@ -5940,6 +7514,8 @@ class EpistemicGraphIndex:
         conn.execute("DELETE FROM graph_parent_refs WHERE path = ?", (rel,))
         conn.execute("DELETE FROM graph_dependencies WHERE source_path = ?", (rel,))
         conn.execute("DELETE FROM graph_dependency_coverage WHERE source_path = ?", (rel,))
+        if unit_links:
+            conn.execute("DELETE FROM graph_unit_links WHERE source_path = ?", (rel,))
 
     def _rebuild_all_pass(
         self,
@@ -5951,6 +7527,7 @@ class EpistemicGraphIndex:
                 # A full rebuild starts a new proof; it must not retain invalid old rows.
                 graph_publication.withdraw(conn)
                 conn.execute("DELETE FROM graph_edges")
+                conn.execute("DELETE FROM graph_unit_links")
                 conn.execute("DELETE FROM graph_nodes")
                 conn.execute("DELETE FROM graph_parent_refs")
                 conn.execute("DELETE FROM graph_dependencies")
@@ -6021,6 +7598,7 @@ class EpistemicGraphIndex:
         kb = managed_root(self.vault_root)
         type_basis = producer_type_basis(self.vault_root)
         registry_stamps = graph_registry_stamps(self.vault_root)
+        names = _file_pass_entity_names(self.vault_root, resolver)
         if kb.is_dir():
             for md in find_module._walk_md(kb):
                 # The pass writes only its private sidecar, so a
@@ -6034,6 +7612,7 @@ class EpistemicGraphIndex:
                     commit=False,
                     type_basis=type_basis,
                     registry_stamps=registry_stamps,
+                    entity_names=names,
                 ):
                     indexed += 1
         return indexed
@@ -6061,7 +7640,7 @@ class EpistemicGraphIndex:
         "marker missing, barrier set" exactly as it did before. Nothing persists
         differently.
         """
-        if not self.path.exists():
+        if not self.path.exists() or self._keep_attested_graph_fence():
             return
         conn = self._connect_existing(readonly=False)
         try:
@@ -6085,7 +7664,7 @@ class EpistemicGraphIndex:
         ):
             self._mark_unavailable()
 
-    def suspend_reads(self) -> None:
+    def suspend_reads(self, *, identity_deadline: float | None = None) -> None:
         """Block public reads while preserving an incremental repair checkpoint."""
         if not self.path.exists():
             return
@@ -6093,7 +7672,12 @@ class EpistemicGraphIndex:
             operation="epistemic_graph_suspend_reads",
             holder_kind="graph",
         ):
-            conn = self._connect_existing(readonly=False)
+            if self._keep_attested_graph_fence(deadline=identity_deadline):
+                return
+            options: dict[str, Any] = {"timeout": 0.0} if identity_deadline is not None else {}
+            conn = self._connect_existing(
+                readonly=False, identity_deadline=identity_deadline, **options,
+            )
             try:
                 with conn:
                     conn.execute(
@@ -6267,6 +7851,7 @@ class EpistemicGraphIndex:
         *,
         checkpoint: freshness.RecallFreshnessCheckpoint | None = None,
         graph_checkpoint: graph_sync.GraphSyncCheckpoint | None = None,
+        full_source_proof: bool = False,
     ) -> None:
         conn = self._connect_existing(readonly=False)
         try:
@@ -6276,6 +7861,7 @@ class EpistemicGraphIndex:
                     identity,
                     checkpoint=checkpoint,
                     graph_checkpoint=graph_checkpoint,
+                    full_source_proof=full_source_proof,
                 )
         finally:
             conn.close()
@@ -6344,6 +7930,7 @@ class EpistemicGraphIndex:
         checkpoint: freshness.RecallFreshnessCheckpoint | None = None,
         graph_checkpoint: graph_sync.GraphSyncCheckpoint | None = None,
         topology: str | None = None,
+        full_source_proof: bool = False,
     ) -> None:
         """Publish the availability marker and the lineage it stands on.
 
@@ -6361,7 +7948,9 @@ class EpistemicGraphIndex:
             "INSERT OR REPLACE INTO graph_meta(key, value) VALUES (?, ?)",
             ("schema_version", str(SCHEMA_VERSION)),
         )
-        conn.execute("DELETE FROM graph_meta WHERE key = ?", (_READ_BARRIER_KEY,))
+        conn.execute(
+            "DELETE FROM graph_meta WHERE key IN (?, ?)", (_READ_BARRIER_KEY, _DRAIN_COVERAGE_KEY)
+        )
         if checkpoint is None:
             conn.execute("DELETE FROM graph_meta WHERE key = ?", (_RECALL_CHECKPOINT_KEY,))
         else:
@@ -6372,6 +7961,9 @@ class EpistemicGraphIndex:
         if graph_checkpoint is not None:
             self._write_graph_sync_acknowledgement(conn, graph_checkpoint)
         graph_publication.publish(conn)
+        # Full builders prove every source; incremental publication still needs its live origin.
+        if not full_source_proof and startup_source_proof_pending(self.vault_root):
+            raise _StartupSourceProofPending
         # No publication signal here: this transaction may be writing a private
         # rebuild that is swapped into place later, or refused. Each caller
         # signals once its commit or swap has made the marker readable.
@@ -6397,7 +7989,7 @@ class EpistemicGraphIndex:
     ) -> bool:
         if freshness.external_pending(self.vault_root):
             return False
-        self._publish_available_marker(identity, checkpoint=checkpoint)
+        self._publish_available_marker(identity, checkpoint=checkpoint, full_source_proof=True)
         return (
             not freshness.external_pending(self.vault_root)
             and _recall_projection_identity(
@@ -7437,6 +9029,8 @@ class EpistemicGraphIndex:
         # sources once those are computed. A bail-out enqueues whatever is known
         # at the point it fires; earlier bail-outs know less, and knowing less
         # is not the same as knowing nothing.
+        from .vault_store import name_mention_pass
+
         deferred_scope: set[str] = {
             rel
             for candidate in (*paths, *created_paths)
@@ -7541,10 +9135,22 @@ class EpistemicGraphIndex:
             graph_values = dict(
                 snapshot.execute(
                     "SELECT key, value FROM graph_meta WHERE key IN "
-                    "('graph_sync_generation', 'graph_sync_digest', 'graph_sync_checkpoint', ?)",
-                    (_RESOLVER_TOPOLOGY_KEY,),
+                    "('graph_sync_generation', 'graph_sync_digest', "
+                    "'graph_sync_checkpoint', ?, ?, ?)",
+                    (_RESOLVER_TOPOLOGY_KEY, _DRAIN_COVERAGE_KEY, _READ_BARRIER_KEY),
                 )
             )
+            if _DRAIN_COVERAGE_KEY in graph_values or (
+                _READ_BARRIER_KEY in graph_values
+                and deferred_index.graph_full_rebuild_pending(self.vault_root) is None
+                and deferred_index.graph_repair_owed_outside(self.vault_root, deferred_scope)
+            ):
+                snapshot.close()
+                pending = defer("scoped_repair_pending")
+                if pending is not None:
+                    pending["scoped_repair_pending"] = 1
+                    return pending
+                return fallback("graph_snapshot_unavailable")
             predecessor = graph_checkpoint.generation - 1
             acknowledged = _graph_sync_acknowledgement(graph_values)
             if not (
@@ -7719,6 +9325,17 @@ class EpistemicGraphIndex:
             for path in set(delta.changed | delta.deleted)
             if (rel := _vault_rel(self.vault_root, Path(path))) is not None
         }
+        prepared_names = None
+        changed_names: dict[str, dict[str, frozenset[str]]] = {}
+        name_witnesses: dict[str, str] = {}
+        if any(rel.startswith(entity_recurrence.entities_prefix()) for rel in delta_rels):
+            name_snapshot = self._open_read_snapshot(require_current_projection=False)
+            if name_snapshot is None:
+                return fallback("graph_snapshot_unavailable")
+            with closing(name_snapshot):
+                prepared_names, changed_names, name_witnesses = _refresh_entity_name_spellings(
+                    self.vault_root, name_snapshot, delta_rels, resolver,
+                )
         resolver_fingerprint: str | None = None
         topology_affected: set[str] = set()
         if topology_changed:
@@ -7833,16 +9450,25 @@ class EpistemicGraphIndex:
                 if (rel := _vault_rel(self.vault_root, Path(path))) is not None
             }
 
+            def start_name_walks(conn: sqlite3.Connection) -> None:
+                # The changed Entities' rows land in this pass and the graph stays readable. Their
+                # name walks run behind them on the graph drain, as the vault store runs its own.
+                if changed_names:
+                    name_mention_pass.restart(conn, changed_names)
+
             def publish_incremental(conn: sqlite3.Connection) -> None:
                 if not (
                     _incremental_projection_identity(self.vault_root) == before
                     and self._delta_target_still_current(delta)
                     and set(indexed_versions) == expected_refresh_rels
+                    and all(rel in indexed_versions and indexed_versions[rel][3] == witness
+                            for rel, witness in name_witnesses.items())
                     and self._source_versions_current(indexed_versions)
                     and registry_describes_affected()
                     and freshness.recall_checkpoint(self.vault_root, "vault") == checkpoint
                 ):
                     raise RuntimeError("incremental graph publication proof changed")
+                start_name_walks(conn)
                 self._publish_available_marker_in_transaction(
                     conn,
                     before,
@@ -7855,7 +9481,10 @@ class EpistemicGraphIndex:
                 resolver=resolver,
                 indexed_versions=indexed_versions,
                 resolver_fingerprint=resolver_fingerprint,
-                before_commit=publish_incremental if graph_checkpoint is not None else None,
+                before_commit=(
+                    publish_incremental if graph_checkpoint is not None else start_name_walks
+                ),
+                entity_names=prepared_names,
             )
             if graph_checkpoint is not None:
                 self._note_graph_published()
@@ -7865,6 +9494,14 @@ class EpistemicGraphIndex:
                     and freshness.live_recall_checkpoint(self.vault_root, "vault") == checkpoint
                 ):
                     self._record_complete_read_publication(resolver)
+            # A drain steps the walks only for a queued Entity. The receipt names the generation
+            # this pass acknowledged, which no lineage probe asks about, so its partial set claims
+            # nothing.
+            if changed_names and not self._queue_graph_repair(
+                set(changed_names), reason="entity_name_walks", graph_checkpoint=graph_checkpoint,
+            ):
+                stable = True
+                return fallback("entity_names_changed")
             if graph_checkpoint is None:
                 if registry_describes_affected() and self._mark_incremental_available(
                     before,
@@ -7879,6 +9516,13 @@ class EpistemicGraphIndex:
                 return rebuilt
             stable = True
             return report
+        except _StartupSourceProofPending:
+            self._mark_unavailable()
+            queued = self._queue_graph_repair(
+                deferred_scope, reason="startup_source_unproved", graph_checkpoint=graph_checkpoint,
+            )
+            stable = True
+            return {"indexed_files": 0, "deferred": 1, "queued": int(queued), "startup_pending": 1}
         finally:
             if pass_started and not stable:
                 self._mark_unavailable()
@@ -8051,6 +9695,181 @@ class EpistemicGraphIndex:
             conn.close()
         return current, stale
 
+    def quarantine_graph_failure(self, receipt: deferred_index.DeferredReceipt) -> bool:
+        """Move an exhausted receipt to quarantine and retain exact warm held evidence."""
+        from .index_sync import _graph_stat_token
+
+        rel = receipt.rel_path
+        path = self.vault_root / rel
+        sampled = time.time_ns()
+        signature = _graph_stat_token(path)
+        try:
+            guard = vault_module.PathGuard.capture(self.vault_root, rel, leaf_policy="stable")
+        except (OSError, vault_module.PathGuardError):
+            guard = None
+        checkpoint = freshness.live_recall_checkpoint(self.vault_root, "vault")
+        resident = (
+            find_module.recall_resolver_publication_at_checkpoint(self.vault_root, checkpoint)
+            if checkpoint is not None else None
+        )
+        topology = (
+            _resident_topology_fingerprint(self.vault_root, *resident)
+            if resident is not None else None
+        )
+        with self._canonical_mutation_coordinator().try_hold(
+            operation="epistemic_graph_quarantine", holder_kind="graph",
+        ) as acquired:
+            if not acquired:
+                return False
+            committed = graph_sync.read_checkpoint(self.vault_root)
+            held = None
+            if (
+                guard is not None and committed is not None and committed.scope == "paths"
+                and receipt.graph_generation == committed.generation
+                and rel in dict(committed.paths)
+                and not startup_source_proof_pending(self.vault_root)
+                and not freshness.external_pending_for(self.vault_root, [rel])
+                and checkpoint is not None and resident is not None and topology is not None
+                and freshness.live_recall_checkpoint(self.vault_root, "vault") == checkpoint
+                and find_module.recall_resolver_publication_at_checkpoint(
+                    self.vault_root, checkpoint,
+                ) == resident
+            ):
+                try:
+                    guard.recheck(self.vault_root)
+                except (OSError, vault_module.PathGuardError):
+                    return False
+                if _graph_stat_token(self.vault_root / rel) != signature:
+                    return False
+                with closing(self._connect_existing(readonly=True, timeout=0.0)) as conn:
+                    conn.execute("BEGIN")
+                    values = dict(conn.execute(
+                        "SELECT key, value FROM graph_meta WHERE key IN "
+                        "('instance', 'schema_version', 'core_registry_version', "
+                        "'extension_registry_hash', 'recall_policy_version', "
+                        "'recall_access_fingerprint', 'recall_resolver_topology')"
+                    ))
+                    source = conn.execute(
+                        "SELECT source_hash FROM graph_nodes WHERE kind = 'file' AND path = ?",
+                        (rel,),
+                    ).fetchone()
+                    if (
+                        values.get(_RESOLVER_TOPOLOGY_KEY) == topology
+                        and values.get("instance")
+                        and self._snapshot_metadata_current(values)
+                        and source is not None
+                        and graph_sync._is_digest(source[0])
+                        and self._dependency_proof_recorded(conn)
+                        and self._stored_resolver_entry(conn, rel)
+                        == self._live_resolver_entry(resident[0], rel)
+                        and recall_policy.is_recall_candidate(
+                            self.vault_root, self.vault_root / rel,
+                        )
+                    ):
+                        info = path.lstat()
+                        # The same byte-binding prerequisites as the existing
+                        # source guard. Warm held policy also works without this.
+                        cold_generation = (
+                            vault_module.stat_generation(info)
+                            if vault_module.generation_can_bind_bytes(info, sampled) else None
+                        )
+                        if _graph_stat_token(path) != signature:
+                            return False
+                        held = deferred_index.GraphHeldProof(
+                            committed.checkpoint_sha256, receipt.revision, signature, source[0],
+                            values["instance"],
+                            (checkpoint.policy_version, checkpoint.access_policy_fingerprint),
+                            topology,
+                            cold_generation,
+                        )
+            return deferred_index.quarantine_graph_receipt(
+                self.vault_root, receipt, signature=signature, held=held,
+            )
+
+    def _valid_held_graph_paths(
+        self,
+        conn: sqlite3.Connection,
+        proofs: Mapping[str, deferred_index.GraphHeldProof],
+        *,
+        policy: tuple[str, str],
+        topology: str,
+        fatal_read_out: list[int] | None = None,
+    ) -> set[str]:
+        """Prove the exact retained rows and exclude superseded observations."""
+        from .index_sync import _graph_stat_token
+
+        if not proofs or not self._dependency_proof_recorded(conn):
+            return set()
+        instance = conn.execute("SELECT value FROM graph_meta WHERE key = 'instance'").fetchone()
+        if instance is None:
+            return set()
+        with _observe_fatal_graph_read(fatal_read_out):
+            rows = dict(conn.execute(
+                "SELECT path, source_hash FROM graph_nodes WHERE kind = 'file' "
+                "AND path IN (SELECT value FROM json_each(?))",
+                (json.dumps(tuple(proofs)),),
+            ))
+        observed = freshness.external_pending_path_epochs(self.vault_root, proofs)
+        if freshness.external_pending_unscoped(self.vault_root):
+            return set()
+        observed_paths = {freshness.registry_rel(self.vault_root, key) for key in observed}
+        valid = set()
+        for rel, proof in proofs.items():
+            if (
+                rel in observed_paths or proof.graph_instance != instance[0]
+                or proof.retained_source != rows.get(rel) or proof.policy != policy
+                or proof.topology != topology
+                or not recall_policy.is_recall_candidate(self.vault_root, self.vault_root / rel)
+                or proof.signature != _graph_stat_token(self.vault_root / rel)
+            ):
+                continue
+            valid.add(rel)
+        return valid
+
+    def _drain_source(self, rel: str) -> _DrainedSource:
+        path = self.vault_root / rel
+        try:
+            info = path.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            return _DrainedSource(
+                vault_module.PathGuard.capture(self.vault_root, rel, leaf_policy="absent"),
+                None,
+            )
+        if not recall_policy.is_recall_candidate(self.vault_root, path):
+            if (
+                recall_policy._is_collection_manifest(rel.split("/"))
+                and access.is_indexable(self.vault_root, rel)
+            ):
+                # Admission of a manifest depends on its bytes. A refused
+                # owner read proves nothing about that admission.
+                raw, guard = vault_module.read_bounded_guarded_bytes(
+                    self.vault_root, rel, limit=recall_policy._MAX_MANIFEST_BYTES,
+                )
+                raw.decode("utf-8")
+                if recall_policy.admits_markdown_content(self.vault_root, rel, raw):
+                    raise vault_module.PathGuardError(
+                        "PATH_GUARD_CHANGED", "manifest admission moved",
+                    )
+                return _DrainedSource(guard, _EXCLUDED_SOURCE)
+            return _DrainedSource(
+                vault_module.PathGuard.capture(self.vault_root, rel, leaf_policy="stable"),
+                _EXCLUDED_SOURCE,
+            )
+        raw, guard, generation = vault_module.read_bounded_guarded_bytes_with_generation(
+            self.vault_root, rel, limit=info.st_size,
+        )
+        return _DrainedSource(generation or guard, hashlib.sha256(raw).hexdigest())
+
+    def _drain_source_is_current(self, rel: str, source: _DrainedSource) -> bool:
+        try:
+            source.guard.recheck(self.vault_root)
+            return (
+                source.witness != _EXCLUDED_SOURCE
+                or not recall_policy.is_recall_candidate(self.vault_root, self.vault_root / rel)
+            )
+        except (OSError, vault_module.PathGuardError):
+            return False
+
     def _refresh_paths_pass(
         self,
         paths: list[Path],
@@ -8059,6 +9878,10 @@ class EpistemicGraphIndex:
         indexed_versions: dict[str, GraphSourceSignature] | None = None,
         resolver_fingerprint: str | None = None,
         before_commit=None,  # noqa: ANN001
+        drain_sources: dict[str, _DrainedSource] | None = None,
+        repaired: set[str] | None = None,
+        commit_publication: Callable[[sqlite3.Connection], None] | None = None,
+        entity_names: name_mentions.NameIndex | None = None,
     ) -> dict[str, int]:
         conn = self._connect()
         indexed = 0
@@ -8068,9 +9891,29 @@ class EpistemicGraphIndex:
             rel for path in paths if (rel := _vault_rel(self.vault_root, Path(path))) is not None
         }
         try:
+            if entity_names is None:
+                entity_names = name_mentions.index_spellings(
+                    _indexed_entity_name_spellings(conn).items()
+                )
             with conn:
                 with self._keeping_dependency_proof(conn, touched):
                     for path in paths:
+                        rel = _vault_rel(self.vault_root, path)
+                        source = (
+                            drain_sources.get(rel)
+                            if drain_sources is not None and rel is not None else None
+                        )
+                        if drain_sources is not None and source is None:
+                            continue
+                        if source is not None and source.witness in (None, _EXCLUDED_SOURCE):
+                            assert rel is not None and repaired is not None
+                            if source.witness is None:
+                                self._drop_own_rows(conn, rel)
+                                _bump_generation(conn)
+                            else:
+                                self._delete_path(conn, rel, commit=False)
+                            repaired.add(rel)
+                            continue
                         if self._index_path(
                             conn,
                             path,
@@ -8079,12 +9922,33 @@ class EpistemicGraphIndex:
                             indexed_versions=indexed_versions,
                             type_basis=type_basis,
                             registry_stamps=registry_stamps,
+                            entity_names=entity_names,
+                            preserve_on_failure=drain_sources is not None,
                         ):
                             indexed += 1
+                            if source is not None:
+                                assert (
+                                    rel is not None and repaired is not None
+                                    and indexed_versions is not None
+                                )
+                                if indexed_versions[rel][3] != source.witness:
+                                    raise _DrainPublicationMoved("source_changed_during_derivation")
+                                repaired.add(rel)
+                        elif (
+                            source is not None and rel is not None
+                            and not self._drain_source_is_current(rel, source)
+                        ):
+                            raise _DrainPublicationMoved("source_changed_during_derivation")
+                        elif source is not None and rel is not None and repaired is not None:
+                            # A resolver-only source has no graph rows to derive.
+                            if not _is_graph_page(rel):
+                                repaired.add(rel)
                 if resolver_fingerprint is not None:
                     self._write_resolver_topology(conn, resolver_fingerprint)
                 if before_commit is not None:
                     before_commit(conn)
+                if commit_publication is not None:
+                    commit_publication(conn)
         finally:
             conn.close()
         # No row totals: counting `graph_edges` inside the hold read the whole table, which took
@@ -8097,6 +9961,7 @@ class EpistemicGraphIndex:
         rels: set[str],
         *,
         resolver: vault_module.WikilinkResolver,
+        topology_sources: set[str] | None = None,
     ) -> set[str] | None:
         """Find topology dependants from complete persisted raw dependencies.
 
@@ -8156,8 +10021,9 @@ class EpistemicGraphIndex:
             affected.update(
                 str(row[0])
                 for row in conn.execute(
-                    "SELECT DISTINCT source_path FROM graph_edges WHERE dst_page_key = ?",
-                    (_file_key(rel),),
+                    "SELECT DISTINCT source_path FROM graph_edges "
+                    "WHERE dst_page_key = ? AND origin != ?",
+                    (_file_key(rel), relation_registry.NAME_MENTION_ORIGIN),
                 )
             )
         keys = _dependency_changed_keys(moved, resolver) | {
@@ -8167,6 +10033,8 @@ class EpistemicGraphIndex:
             source_path
             for source_path, _raw_target in self._dependency_sources_for_keys(conn, keys)
         )
+        if topology_sources is not None:
+            topology_sources.update(moved | affected)
         affected.update(self._fragment_sources(conn, rels - moved, resolver))
         if opened_snapshot:
             conn.rollback()
@@ -8203,271 +10071,414 @@ class EpistemicGraphIndex:
         return found
 
     def drain_paths(self, paths: list[Path]) -> dict[str, Any]:
-        """Repair these paths and their topology dependants, then republish availability.
+        """Repair one scoped batch and commit exact checkpoint coverage with its rows."""
+        from . import graph_drain, index_sync
+        from .vault_store import name_mention_pass
+        from .writer_lease import read_commit_generation
 
-        The proportional counterpart to `rebuild_all`, and the reason the durable
-        queue is worth having: work follows changed pages and their dependants.
-        The window a concurrent writer can invalidate shrinks instead of
-        growing with the vault.
-
-        Every identity it samples is the event-maintained one. Using
-        `_recall_projection_identity` here -- the direct-disk walk the full
-        rebuild uses -- would reintroduce an O(vault) cost per drain and give
-        back the whole improvement while still looking incremental. Membership
-        and resolver source versions are deliberately not proved either: both
-        are whole-vault, and what actually needs proving is that the pages this
-        pass indexed did not move under it, which `indexed_versions` says
-        exactly.
-
-        Publication is allowed to fail. The indexing is already durable in the
-        sidecar, so a refused marker costs a later republish, not the work; and
-        a write that landed mid-drain has enqueued its own receipt at a new
-        revision, which this drain's compare-and-swap clear cannot retire. Only
-        a page this pass indexed moving under it rolls the pass back; movement
-        elsewhere keeps the proven rows and withholds the publication.
-
-        Proving a row against its own bytes is not enough on its own: the
-        resolver it was derived under must have seen those bytes too. A batch
-        whose pages the resolver's checkpoint does not record as the disk has
-        them -- a write whose bytes landed before its corpus publication --
-        lands nothing and returns `moved`.
-        """
-        report: dict[str, Any] = {
-            "indexed_files": 0,
-            "published": False,
-            "indexed": (),
-        }
-        if not paths:
-            committed = graph_sync.read_checkpoint(self.vault_root)
-            if committed is None or not committed.changes_no_input:
-                return report
+        report: dict[str, Any] = {"indexed_files": 0, "published": False, "indexed": ()}
         if not graph_enabled():
             return {**report, "disabled": 1}
         if not self.path.exists():
-            # An absent sidecar is not a dirty-path problem: there is nothing to
-            # repair incrementally, and indexing a handful of pages into a fresh
-            # database would publish a graph that is missing every other page.
             return {**report, "requires_rebuild": 1}
-        # Cold resolver construction (or waiting for its single-flight builder)
-        # can walk the whole corpus. Keep it outside the interactive write lock.
-        # The returned fork is private to this pass; the guarded checkpoint
-        # comparison below refuses it if a writer changed its source projection.
-        external_epoch = freshness.external_pending_epoch(self.vault_root)
-        checkpoint = freshness.recall_checkpoint(self.vault_root, "vault")
-        if not freshness.recall_is_live(self.vault_root, "vault"):
-            return {**report, "requires_rebuild": 1}
-        resolver = find_module.recall_resolver_snapshot(
-            self.vault_root, expected_checkpoint=checkpoint
+        if startup_source_proof_pending(self.vault_root):
+            return {**report, "startup_pending": 1}
+        input_paths = {
+            rel for path in paths
+            if (rel := freshness.registry_rel(self.vault_root, str(path.absolute()))) is not None
+        }
+        floor = graph_sync.floor_state(self.vault_root)
+        committed = graph_sync.read_checkpoint(self.vault_root)
+        required = (
+            {rel for rel, _ in committed.paths}
+            if committed is not None and committed.scope == "paths" else set()
         )
-        if resolver is None:
-            return {**report, "requires_rebuild": 1}
-        with self._mutation_coordinator.hold(
-            operation="epistemic_graph_drain_paths", holder_kind="graph"
+        held_proofs = deferred_index.held_graph_proofs(
+            self.vault_root, digest=committed.checkpoint_sha256, paths=required,
+        ) if committed is not None else {}
+        if not input_paths and not held_proofs and (
+            committed is None or not committed.changes_no_input
         ):
-            # Cache-only admission avoids a policy reprojection under the lock.
-            # Preserve the drain's existing external-pending semantics: queued
-            # paths can repair their own fence before the watcher dispatches it.
-            # The map is the one the resolver's checkpoint describes; the batch
-            # is proved against it below.
+            return report
+        generations = read_commit_generation(self.vault_root)
+        selected_receipts = (
+            deferred_index.snapshot_graph(self.vault_root, paths=input_paths) if input_paths else []
+        )
+        observed = freshness.external_pending_path_epochs(self.vault_root, input_paths)
+        observed_rels = {
+            rel for key in observed
+            if (rel := freshness.registry_rel(self.vault_root, key)) is not None
+        }
+        sources: dict[str, _DrainedSource] = {}
+        for rel in input_paths:
             try:
-                live, recorded = freshness.recall_projection_snapshot(
-                    self.vault_root, "vault", allow_fallback=False
-                )
-            except freshness.RecallProjectionUnavailable:
-                live, recorded = None, {}
-            if (
-                live != checkpoint
-                or freshness.external_pending_epoch(self.vault_root) != external_epoch
+                sources[rel] = self._drain_source(rel)
+            except (OSError, UnicodeDecodeError, vault_module.PathGuardError):
+                # An inaccessible page is neither admitted nor deleted.
+                continue
+        if observed:
+            if not observed_rels <= sources.keys():
+                return report
+            up = [rel for rel in observed_rels if sources[rel].witness is not None]
+            deleted = [rel for rel in observed_rels if sources[rel].witness is None]
+            if not index_sync.publish_graph_observations(
+                self.vault_root, changed=up, deleted=deleted,
+                guards=tuple(sources[rel].guard for rel in observed_rels),
             ):
-                log.info("deferred graph drain outcome=moved_before_pass queued=%d", len(paths))
-                # A commit landed between sampling and the lock: a live writer
-                # won the race, not a fault of this pass's pages. Callers tell
-                # it apart from a pass that failed for a reason of its own.
-                return {**report, "moved": 1, "commit_race": 1}
-            before = _incremental_projection_identity(self.vault_root)
-            queued_rels = {
-                rel
-                for path in paths
-                if (rel := _vault_rel(self.vault_root, Path(path))) is not None
-            }
-            probe = self._connect()
-            try:
-                # One snapshot, so the ownership proof and the widening that
-                # relies on it read the same rows.
-                if not probe.in_transaction:
-                    probe.execute("BEGIN")
-                version = probe.execute(
-                    "SELECT value FROM graph_meta WHERE key = 'schema_version'"
-                ).fetchone()
-                affected: set[str] | None = None
-                widened_rels = set(queued_rels)
-                owns_topology = False
-                # Old rows can hide stale edges after their carry was consumed.
-                # Only a full rebuild may cross this version boundary.
-                if version is not None and version[0] == str(SCHEMA_VERSION):
-                    owns_topology = self._drain_owns_topology(probe, resolver, widened_rels)
-                    if not owns_topology:
-                        widened_rels.update(self._indexed_pages_differing(probe, resolver))
-                        owns_topology = self._drain_owns_topology(
-                            probe, resolver, widened_rels
-                        )
-                    if owns_topology:
-                        affected = self._topology_affected_sources(
-                            probe, widened_rels, resolver=resolver
-                        )
-            finally:
-                probe.close()
-            if affected is None or not owns_topology:
-                committed = graph_sync.read_checkpoint(self.vault_root)
-                deferred_index.mark_graph_full_rebuild(
-                    self.vault_root, generation=0 if committed is None else committed.generation
-                )
-                return {**report, "requires_rebuild": 1}
-            batch = sorted({
-                *paths, *(self.vault_root / rel for rel in affected | widened_rels)
-            })
-            if not self._registry_describes(recorded, batch):
-                # A write's bytes land before its corpus publication; rows derived
-                # here would come from a resolver that never saw them.
-                log.info(
-                    "deferred graph drain outcome=bytes_ahead_of_checkpoint queued=%d",
-                    len(paths),
-                )
                 return {**report, "moved": 1}
+        observation = freshness.external_observation_stamp()
+        try:
+            checkpoint, recorded = freshness.recall_projection_snapshot(
+                self.vault_root, "vault", allow_fallback=False,
+            )
+        except freshness.RecallProjectionUnavailable:
+            return {**report, "requires_rebuild": 1}
+        if checkpoint is None:
+            return {**report, "requires_rebuild": 1}
+        borrowed = find_module.borrow_recall_resolver(self.vault_root)
+        if borrowed is None or borrowed[1] != checkpoint:
+            find_module.recall_resolver_snapshot(self.vault_root, expected_checkpoint=checkpoint)
+            borrowed = find_module.borrow_recall_resolver(self.vault_root)
+        if borrowed is None or borrowed[1] != checkpoint:
+            return {**report, "requires_rebuild": 1}
+        resolver, _, resolver_publication = borrowed
+        policy = (checkpoint.policy_version, checkpoint.access_policy_fingerprint)
+        before = (checkpoint.triple, *policy)
+        instance = _sidecar_file_identity(self.path)
+        older: _RepairCoverage | None = None
+        stored_topology: str | None = None
+        old_schema = False
+        ack_before: graph_sync.GraphSyncCheckpoint | None = None
+        target_topology = _resident_topology_fingerprint(
+            self.vault_root, resolver, resolver_publication,
+        )
+        affected = None
+        later: set[str] = set()
+        topology_sources: set[str] = set()
+        widened = set(input_paths)
+        entity_names = None
+        name_witnesses: dict[str, str] = {}
+        name_walks: tuple[list[name_mention_pass.Walk], list[name_mention_pass.Walk]] = ([], [])
+        name_dependents: set[str] = set()
+        with closing(self._connect_existing(readonly=True)) as probe:
+            probe.execute("BEGIN")
+            version = probe.execute(
+                "SELECT value FROM graph_meta WHERE key = 'schema_version'"
+            ).fetchone()
+            old_schema = version is None or version[0] != str(SCHEMA_VERSION)
+            ack_before = _graph_sync_acknowledgement(dict(probe.execute(
+                "SELECT key, value FROM graph_meta WHERE key IN "
+                "('graph_sync_generation', 'graph_sync_digest', 'graph_sync_checkpoint')"
+            )))
+            if not old_schema:
+                row = probe.execute(
+                    "SELECT value FROM graph_meta WHERE key = ?", (_DRAIN_COVERAGE_KEY,),
+                ).fetchone()
+                if row is not None:
+                    older = _RepairCoverage.parse(row[0])
+                    if older is None:
+                        return {**report, "requires_rebuild": 1}
+                row = probe.execute(
+                    "SELECT value FROM graph_meta WHERE key = ?", (_RESOLVER_TOPOLOGY_KEY,),
+                ).fetchone()
+                stored_topology = row[0] if row is not None else None
+                owns_topology = (
+                    stored_topology == target_topology
+                    or self._drain_owns_topology(probe, resolver, widened)
+                )
+                if not owns_topology:
+                    moved = self._indexed_pages_differing(probe, resolver)
+                    # Restore resolver entries whose checkpoint rows are held
+                    # for later batches. Those rows stay under the read fence.
+                    if len(required) > graph_drain.DRAIN_LIMIT:
+                        later = (moved & required) - input_paths
+                    if later:
+                        resolver = self._resolver_before(
+                            resolver,
+                            {rel: self._stored_resolver_entry(probe, rel) for rel in later},
+                        )
+                        target_topology = _resolver_topology_fingerprint(resolver)
+                    widened.update(moved - later)
+                    owns_topology = self._drain_owns_topology(probe, resolver, widened)
+                if owns_topology:
+                    affected = self._topology_affected_sources(
+                        probe, widened, resolver=resolver, topology_sources=topology_sources,
+                    )
+                    if affected is not None:
+                        affected.difference_update(later)
+                        topology_sources.difference_update(later)
+                        entity_names, changed_names, name_witnesses = (
+                            _refresh_entity_name_spellings(
+                                self.vault_root, probe, widened, resolver,
+                            )
+                        )
+                        walks = name_mention_pass.continuing(probe, sorted(widened), changed_names)
+                        if walks:
+                            named, remaining, ended = name_mention_pass.advance(
+                                probe, walks, names=entity_names,
+                                covered=widened | affected | later,
+                                candidates=_FileNameCandidates(self.vault_root, probe),
+                            )
+                            name_walks = (remaining, ended)
+                            affected.update(named)
+                            name_dependents.update(named)
+        if affected is None:
+            # The topology or schema cannot explain the rows. Check the
+            # settled negative under the boundary before scheduling recovery.
+            with self._mutation_coordinator.try_hold(
+                operation="epistemic_graph_drain_recovery", holder_kind="graph",
+            ) as held:
+                if (
+                    not held or generations is None
+                    or _sidecar_file_identity(self.path) != instance
+                    or read_commit_generation(self.vault_root) != generations
+                    or freshness.recall_generation(self.vault_root, "vault")
+                    != checkpoint.generation
+                    or freshness.external_observation_stamp() != observation
+                ):
+                    return {**report, "moved": 1, "commit_race": 1}
+                deferred_index.mark_graph_full_rebuild(
+                    self.vault_root, generation=0 if committed is None else committed.generation,
+                )
+            return {**report, "requires_rebuild": 1}
+        if committed is not None and ack_before != committed:
+            acknowledged = ack_before.generation if ack_before is not None else 0
+            gap = range(acknowledged + 1, committed.generation)
+            if len(gap) > deferred_index.MAX_GRAPH_DEBT_GENERATIONS:
+                return {**report, "requires_rebuild": 1}
+            if gap:
+                recorded_debt, _ = deferred_index.graph_debt_generations_recorded(
+                    self.vault_root, gap,
+                )
+                if not set(gap) <= recorded_debt:
+                    return {**report, "requires_rebuild": 1}
+        batch_rels = widened | affected
+        for rel in batch_rels - input_paths:
+            try:
+                sources[rel] = self._drain_source(rel)
+            except (OSError, UnicodeDecodeError, vault_module.PathGuardError):
+                continue
+        if any(
+            rel not in sources or sources[rel].witness != witness
+            for rel, witness in name_witnesses.items()
+        ):
+            return {**report, "moved": 1}
+        batch = [self.vault_root / rel for rel in sorted(batch_rels)]
+        previously_covered: dict[str, _DrainedSource] = {}
+        restored: set[str] = set()
+        observed_repairs = observed_rels & {receipt.rel_path for receipt in selected_receipts}
+        if older is not None:
+            if (
+                committed is not None and older.digest == committed.checkpoint_sha256
+                and older.topology == stored_topology and older.policy == policy
+                and older.paths.keys() <= required
+            ):
+                for rel, witness in older.paths.items():
+                    if rel in observed_repairs:
+                        # This selected receipt and observation already own
+                        # the repair. Its prior rows give no coverage.
+                        continue
+                    try:
+                        current = self._drain_source(rel)
+                    except (OSError, UnicodeDecodeError, vault_module.PathGuardError):
+                        restored.add(rel)
+                        continue
+                    if current.witness == witness:
+                        previously_covered[rel] = current
+                    else:
+                        restored.add(rel)
+            else:
+                restored.update(older.paths)
+
+        with self._mutation_coordinator.try_hold(
+            operation="epistemic_graph_drain_paths", holder_kind="graph",
+        ) as held:
+            sample_deadline = time.monotonic() + 0.05
+            current_resolver = find_module.recall_resolver_publication_at_checkpoint(
+                self.vault_root, checkpoint,
+            )
+            if (
+                not held or generations is None
+                or read_commit_generation(self.vault_root) != generations
+                or freshness.recall_generation(self.vault_root, "vault") != checkpoint.generation
+                or freshness.external_observation_stamp() != observation
+                or current_resolver is None or current_resolver[1] is not resolver_publication
+                or _sidecar_file_identity(self.path) != instance
+                or graph_sync.floor_state(self.vault_root, deadline=sample_deadline) != floor
+                or graph_sync.checkpoint_state(self.vault_root, deadline=sample_deadline) != (
+                    ("absent", None) if committed is None else ("valid", committed)
+                )
+                or recall_policy.recall_publication_policy_identity(self.vault_root) != policy
+            ):
+                return {**report, "moved": 1, "commit_race": 1}
+            if restored:
+                # Restore durable ownership before replacing the coverage record.
+                if not _record_graph_repair_demand(
+                    self.vault_root, (self.vault_root / rel for rel in restored),
+                ):
+                    return {**report, "requires_rebuild": 1}
+                freshness.mark_external_pending(self.vault_root, paths=restored)
+                observation = freshness.external_observation_stamp()
+            if not self._registry_describes(recorded, batch):
+                return {**report, "moved": 1}
+
             indexed_versions: dict[str, GraphSourceSignature] = {}
+            repaired: set[str] = set()
+            held_paths: set[str] = set()
             published = False
-            # For the outcome line: what the batch covered of the committed
-            # checkpoint, and which projection proof moved, if one did.
             withheld: str | None = None
             coverage: _DrainCoverage | None = None
+            moved_coverage: set[str] = set()
+            # The drained Entities whose name walks continue keep their receipts queued; reads
+            # serve meanwhile.
+            pending_names = {path for walk in name_walks[0] for path in walk.paths} & widened
+
+            def retirable() -> dict[str, int]:
+                return {
+                    key: epoch for key, epoch in observed.items()
+                    if freshness.registry_rel(self.vault_root, key) in repaired
+                }
 
             def publish_drain(conn: sqlite3.Connection) -> None:
-                # Same seam, and for the same reason, as the incremental
-                # refresh path's own publication: the acknowledgement is
-                # written in the transaction that writes the rows it describes,
-                # having re-proved the projection did not move under the pass.
-                #
-                # Publishing afterwards through a second connection tears the
-                # two apart, and an acknowledgement that lands against a moved
-                # projection is exactly what the lineage check refuses --
-                # `GRAPH_SYNC_LINEAGE_CONFLICT`, raised at the *next* write
-                # rather than here.
-                nonlocal published, withheld, coverage
-                if not self._source_versions_current(indexed_versions):
-                    # A page this pass indexed moved under it: those rows are
-                    # stale, so nothing here may land.
-                    raise _DrainPublicationMoved
-                if not self._registry_describes(recorded, batch):
-                    # The check that soundness rests on: a page can change after
-                    # the early check above and before the pass reads it.
-                    raise _DrainPublicationMoved("bytes_ahead_at_publish")
-                # Read at commit time, not before the pass: the coverage claim
-                # has to be about the generation that is committed now, not
-                # the one that was committed when the drain started.
-                coverage = self._drained_graph_checkpoint(batch)
-                # Checked in this order, stopping at the first that moved.
-                if _incremental_projection_identity(self.vault_root) != before:
-                    withheld = "projection"
-                elif freshness.recall_checkpoint(self.vault_root, "vault") != checkpoint:
-                    withheld = "recall_checkpoint"
-                elif freshness.external_pending_epoch(self.vault_root) != external_epoch:
-                    withheld = "external_epoch"
-                elif deferred_index.graph_repair_owed_outside(
-                    self.vault_root,
-                    (
-                        rel
-                        for path in batch
-                        if (rel := _vault_rel(self.vault_root, path)) is not None
-                    ),
+                nonlocal published, withheld, coverage, held_paths
+                if (
+                    any(not self._drain_source_is_current(rel, sources[rel]) for rel in repaired)
+                    or not self._registry_describes(recorded, batch)
+                    or recall_policy.recall_publication_policy_identity(self.vault_root) != policy
+                    or not self._source_versions_current(indexed_versions)
                 ):
-                    # Repair outside this batch is still queued: a truncated
-                    # batch, or the rest of a deferral queued at one instant.
-                    # Its pages' rows may be stale, so this batch may neither
-                    # restore readability nor acknowledge, even a checkpoint
-                    # it fully covers; the drain that empties the queue does.
+                    raise _DrainPublicationMoved("projection_changed_during_derivation")
+                if target_topology != stored_topology and not topology_sources <= repaired:
+                    raise _DrainPublicationMoved("incomplete_topology_derivation")
+                if not name_dependents <= repaired:
+                    raise _DrainPublicationMoved("incomplete_name_mention_derivation")
+                witnesses = {
+                    **{rel: source.witness for rel, source in previously_covered.items()},
+                    **{rel: sources[rel].witness for rel in repaired & required},
+                }
+                current_held = deferred_index.held_graph_proofs(
+                    self.vault_root, digest=committed.checkpoint_sha256, paths=held_proofs,
+                    deadline=time.monotonic() + 0.05,
+                ) if held_proofs and committed is not None else {}
+                held_paths = self._valid_held_graph_paths(
+                    conn, current_held, policy=policy, topology=target_topology,
+                )
+                coverage = self._drained_graph_checkpoint(witnesses.keys() | held_paths)
+                if coverage.committed != committed:
+                    raise _DrainPublicationMoved("canonical_checkpoint_moved")
+                if freshness.recall_generation(self.vault_root, "vault") != checkpoint.generation:
+                    withheld = "recall_checkpoint"
+                elif freshness.external_observation_stamp() != observation:
+                    withheld = "external_observation"
+                elif not freshness.external_pending_only_for(
+                    self.vault_root, observed_rels & repaired,
+                ) or freshness.external_pending_path_epochs(
+                    self.vault_root, observed_rels & repaired,
+                ) != retirable():
+                    withheld = "external_pending"
+                elif input_paths and deferred_index.snapshot_graph(
+                    self.vault_root, paths=input_paths, deadline=time.monotonic() + 0.05,
+                ) != selected_receipts:
+                    withheld = "receipt_revision"
+                elif deferred_index.graph_repair_owed_outside(
+                    self.vault_root, repaired, deadline=time.monotonic() + 0.05,
+                ):
                     withheld = "queued"
-                # Rows and their complete resolver topology commit together,
-                # even when unrelated movement withholds public availability.
-                self._write_resolver_topology(conn, _resolver_topology_fingerprint(resolver))
+                elif ack_before != committed and (
+                    coverage.missing or (committed is not None and committed.scope != "paths")
+                ):
+                    withheld = "checkpoint_paths"
+                if target_topology != stored_topology:
+                    self._write_resolver_topology(conn, target_topology)
+                if any(not walk.paths & repaired for walk in (*name_walks[0], *name_walks[1])):
+                    raise _DrainPublicationMoved("entity_name_source_uncovered")
+                name_mention_pass.store(conn, *name_walks)
                 if withheld is not None:
+                    if (
+                        committed is not None and committed.scope == "paths"
+                        and ack_before != committed
+                    ):
+                        conn.execute(
+                            "INSERT OR REPLACE INTO graph_meta(key, value) VALUES (?, ?)",
+                            (_DRAIN_COVERAGE_KEY, _RepairCoverage(
+                                committed.checkpoint_sha256, policy, target_topology, witnesses,
+                            ).render()),
+                        )
+                    else:
+                        conn.execute("DELETE FROM graph_meta WHERE key = ?", (_DRAIN_COVERAGE_KEY,))
+                    if ack_before != committed or freshness.external_pending(self.vault_root):
+                        conn.execute(
+                            "INSERT OR REPLACE INTO graph_meta(key, value) VALUES (?, ?)",
+                            (_READ_BARRIER_KEY, "unavailable"),
+                        )
                     return
                 self._publish_available_marker_in_transaction(
-                    conn,
-                    before,
-                    checkpoint=checkpoint,
-                    graph_checkpoint=coverage.acknowledges,
+                    conn, before, checkpoint=checkpoint, graph_checkpoint=coverage.acknowledges,
                 )
+                if freshness.external_observation_stamp() != observation:
+                    raise _DrainPublicationMoved("new_observation_before_commit")
                 published = True
+
+            def commit_drain(conn: sqlite3.Connection) -> None:
+                with freshness.external_observation_guard():
+                    # A partial commit also retires work for its repaired sources.
+                    final_sources = {rel: sources[rel] for rel in repaired}
+                    if published:
+                        # Every acknowledged source must still match at the final commit seal.
+                        final_sources = {**previously_covered, **final_sources}
+                    moved_coverage.update(
+                        rel for rel, source in final_sources.items()
+                        if not self._drain_source_is_current(rel, source)
+                    )
+                    if moved_coverage:
+                        raise _DrainPublicationMoved("coverage_changed_before_commit")
+                    if published and freshness.external_observation_stamp() != observation:
+                        raise _DrainPublicationMoved("new_observation_before_commit")
+                    conn.commit()
+                    freshness.retire_external_pending_paths(self.vault_root, retirable())
 
             try:
                 pass_report = self._refresh_paths_pass(
-                    batch,
-                    resolver=resolver,
-                    indexed_versions=indexed_versions,
-                    before_commit=publish_drain,
+                    batch, resolver=resolver, indexed_versions=indexed_versions,
+                    before_commit=publish_drain, drain_sources=sources, repaired=repaired,
+                    commit_publication=commit_drain, entity_names=entity_names,
                 )
+            except _StartupSourceProofPending:
+                return {**report, "startup_pending": 1}
             except _DrainPublicationMoved as moved:
-                # The pass rolled back with it, so nothing is half-applied and
-                # no receipt is cleared. The queue still holds this work and
-                # the next drain repairs it against the projection that moved.
-                if moved.args:
-                    log.info("deferred graph drain outcome=%s queued=%d", moved.args[0], len(paths))
-                else:
-                    log.info(
-                        "deferred graph drain did not publish; projection moved under the pass"
-                    )
-                return {**report, "moved": 1}
+                log.info("deferred graph drain rolled back: %s", moved)
+                if moved_coverage:
+                    if not _record_graph_repair_demand(
+                        self.vault_root, (self.vault_root / rel for rel in moved_coverage),
+                    ):
+                        return {**report, "requires_rebuild": 1}
+                    freshness.mark_external_pending(self.vault_root, paths=moved_coverage)
+                return {**report, "moved": 1, "commit_race": int(bool(moved_coverage))}
             if published:
                 self._note_graph_published()
-                if (
-                    self._source_versions_current(indexed_versions)
-                    and freshness.live_recall_checkpoint(self.vault_root, "vault") == checkpoint
-                ):
-                    self._record_complete_read_publication(resolver)
+                self._record_complete_read_publication(resolver)
+            if pending_names:
+                graph_drain.note_graph_debt()
             if coverage is not None:
                 _log_drain_outcome(len(paths), withheld, coverage)
         return {
             **pass_report,
             "published": published,
-            "indexed": tuple(sorted(indexed_versions)),
+            "indexed": tuple(sorted(repaired - pending_names)),
+            **({"pending_names": tuple(sorted(pending_names))} if pending_names else {}),
+            "held_paths": tuple(sorted(held_paths)),
         }
 
-    def _drained_graph_checkpoint(self, batch: list[Path]) -> _DrainCoverage:
-        """What this pass covered of the committed generation, and so may acknowledge.
-
-        Repairing the pages is only half of convergence. Until the graph_sync
-        acknowledgement moves, every reader still sees a stale epoch, the
-        sidecar stays unavailable, and the next dispatch schedules the
-        whole-vault rebuild regardless -- which would leave the queue as pure
-        overhead beside the expensive path rather than a replacement for it.
-
-        Acknowledging is also the only irreversible claim this path makes, so
-        the bar is coverage of the *whole* committed path set, not of whatever
-        subset this drain happened to dequeue. A `limit`-truncated batch, or a
-        batch left over from an older generation, covers nothing and
-        acknowledges nothing; the later drain that does cover it acknowledges
-        then. `scope == "full"` never qualifies -- that marker exists precisely
-        because the change was too large to enumerate, so no path list can
-        prove it converged.
-
-        Coverage is membership in the *processed* batch rather than in the
-        indexed set: a deletion named by the checkpoint is processed by
-        removing its rows and has no source bytes to index, so an
-        indexed-set test would stall every generation containing one forever.
-        That the indexed pages did not move under the pass is a separate
-        proof, carried by `source_versions`.
-        """
-        committed = graph_sync.read_checkpoint(self.vault_root)
+    def _drained_graph_checkpoint(self, witnessed: Collection[str]) -> _DrainCoverage:
+        """Count paths whose successful derivation covers the exact durable checkpoint."""
+        status, committed = graph_sync.checkpoint_state(
+            self.vault_root, deadline=time.monotonic() + 0.05,
+        )
+        if status not in {"absent", "valid"}:
+            raise _DrainPublicationMoved("canonical_checkpoint_unreadable")
         if committed is None or committed.scope != "paths":
             return _DrainCoverage(committed, None)
-        processed = {
-            rel
-            for path in batch
-            if (rel := _vault_rel(self.vault_root, Path(path))) is not None
-        }
-        required = {rel for rel, _content_hash in committed.paths}
-        required.update(committed.created_paths)
-        return _DrainCoverage(committed, len(required - processed))
+        return _DrainCoverage(committed, len({rel for rel, _ in committed.paths} - set(witnessed)))
 
     def delete_paths(self, rel_paths: list[str]) -> int:
         with self._mutation_coordinator.hold(
@@ -8507,6 +10518,7 @@ class EpistemicGraphIndex:
                     changed = 0
                     for path in paths:
                         file_key = f"file:{path}"
+                        conn.execute("DELETE FROM graph_unit_links WHERE source_path = ?", (path,))
                         changed += conn.execute(
                             "DELETE FROM graph_edges WHERE source_path = ? "
                             "OR src_key = ? OR dst_page_key = ?",
@@ -8624,6 +10636,121 @@ class EpistemicGraphIndex:
         finally:
             conn.close()
 
+    def count_name_mentioned_entities(self, paths: Collection[str]) -> int | None:
+        """Count Entities with a derived name mention in the current owner graph."""
+        if not paths:
+            return 0
+        conn = self._open_read_snapshot()
+        if conn is None:
+            return None
+        try:
+            return conn.execute(
+                "SELECT COUNT(*) FROM json_each(?) AS entity WHERE EXISTS ("
+                "SELECT 1 FROM graph_edges WHERE dst_page_key = entity.value AND origin = ?)",
+                (
+                    json.dumps([_file_key(path) for path in paths]),
+                    relation_registry.NAME_MENTION_ORIGIN,
+                ),
+            ).fetchone()[0]
+        finally:
+            conn.close()
+
+    def inbound_name_mentions(
+        self, path: str, *, after: str, limit: int,
+        reader: Callable[[str], bool] | None,
+    ) -> dict[str, Any]:
+        """Page the admitted sources of derived mentions to an Entity.
+
+        The status is ``pending`` while a name walk for one of the Entity's names, or one that its
+        own change started, still runs, and ``incomplete`` once such a walk has failed on a page:
+        the mentions served are those found so far. A restricted reader hears either only for walks
+        that an Entity it may see started or restarted.
+        """
+        from . import request_budget
+        from .vault_store import read as store_read
+
+        conn = self._open_read_snapshot(reader=reader, check=request_budget.checkpoint)
+        if conn is None:
+            return {"status": "unavailable"}
+        # Count and continue from admitted rows. Withheld sources only move an
+        # internal seek key, which stays within the request's read budget.
+        status = "partial" if reader is not None else "available"
+        size = limit + 1
+        mentions: list[dict[str, Any]] = []
+        try:
+            view = GraphView(self.vault_root, conn, keep=reader)
+            pinned = store_read.request_memo(self.vault_root) is not None
+            if pinned:
+                view.admit([path])
+            if view.allowed(path):
+                origin = relation_registry.NAME_MENTION_ORIGIN
+                target = _file_key(path)
+                walks = self._entity_name_walks(conn, path)
+                if pinned:
+                    view.admit(path for walk in walks for path in walk.paths)
+                heard = [
+                    walk for walk in walks if reader is None or any(map(view.allowed, walk.paths))
+                ]
+                if heard:
+                    status = "incomplete" if any(walk.attempts for walk in heard) else "pending"
+
+                def fetch(
+                    last: dict[str, tuple[Any, ...] | None],
+                ) -> dict[str, list[tuple[Any, ...]]]:
+                    previous = last[target]
+                    seek = after if previous is None else previous[0]
+                    return {target: conn.execute(
+                        "SELECT source_path, json_extract(metadata, '$.line') FROM graph_edges "
+                        "WHERE dst_page_key = ? AND origin = ? AND source_path > ? "
+                        "ORDER BY source_path LIMIT ?",
+                        (target, origin, seek, size),
+                    ).fetchall()}
+
+                def admitted(
+                    pages: dict[str, list[tuple[Any, ...]]],
+                ) -> dict[str, list[tuple[Any, ...]]]:
+                    if pinned:
+                        view.admit(source for source, _line in pages[target])
+                    return {target: [row for row in pages[target] if view.allowed(row[0])]}
+
+                found, open_keys = _seek_admitted(fetch, admitted, [target], want=size, size=size)
+                mentions = [
+                    {"path": source, "body_line": line, "origin": origin}
+                    for source, line in found[target]
+                ]
+                if len(mentions) > limit:
+                    return _name_mentions_page(
+                        status, mentions[:limit], mentions[limit - 1]["path"]
+                    )
+                if open_keys:
+                    # The budget ran out mid-seek: answer as when it runs out anywhere else.
+                    raise request_budget.ReadBudgetExhausted()
+            return _name_mentions_page(status, mentions)
+        except request_budget.ReadBudgetExhausted:
+            # Resume after the last admitted row; a withheld path never becomes a cursor.
+            if status not in _NAME_MENTIONS_OUTCOMES:
+                status = "partial"
+            return _name_mentions_page(status, mentions, mentions[-1]["path"] if mentions else None)
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _entity_name_walks(conn: sqlite3.Connection, path: str) -> list[Any]:
+        """The name walks for the Entity's names as its graph node holds them, and those its own
+        change started."""
+        from .vault_store import name_mention_pass
+
+        row = conn.execute(
+            "SELECT json_extract(metadata, ?) FROM graph_nodes WHERE node_key = ?",
+            (f"$.{STRUCTURAL_METADATA}.{_ENTITY_MENTION_NAMES}", _file_key(path)),
+        ).fetchone()
+        spellings = json.loads(row[0]) if row is not None and row[0] is not None else []
+        keys = sorted({entity_recurrence.identity_key(spelling) for spelling in spellings} - {""})
+        return (
+            name_mention_pass.for_paths(conn, [_page_rel(path)])
+            + name_mention_pass.for_keys(conn, keys)
+        )
+
     def _edges_from_snapshot(
         self,
         conn: sqlite3.Connection,
@@ -8658,6 +10785,8 @@ class EpistemicGraphIndex:
         indexed_versions: dict[str, GraphSourceSignature] | None = None,
         type_basis: note_types.Basis | None = None,
         registry_stamps: tuple[tuple[str, str], ...] | None = None,
+        entity_names: name_mentions.NameIndex | None = None,
+        preserve_on_failure: bool = False,
     ) -> bool:
         """Index one file into ``conn``: the file-mode driver of `page_graph_rows`.
 
@@ -8672,6 +10801,8 @@ class EpistemicGraphIndex:
         if not _is_graph_page(rel):
             return False
         if not path.exists():
+            if preserve_on_failure:
+                return False
             # Own rows only, as a rebuild leaves them: a drain or refresh re-derives
             # the pages linking here, and removing their edges erased the
             # unresolved edge an earlier path in the same pass had just written.
@@ -8682,7 +10813,8 @@ class EpistemicGraphIndex:
         # Admission is deliberately before title/body parsing.  Raw Records
         # may never become a graph node, edge source, or resolver entry.
         if not recall_policy.is_recall_candidate(self.vault_root, path):
-            self._delete_path(conn, rel, commit=commit)
+            if not preserve_on_failure:
+                self._delete_path(conn, rel, commit=commit)
             return False
         try:
             raw_bytes = vault_module.read_bytes_without_pinning(path)
@@ -8699,10 +10831,12 @@ class EpistemicGraphIndex:
         )
         if page is None:
             return False
+        type_basis = type_basis or producer_type_basis(self.vault_root)
         state = semantic_index.current_parent_index_state(
             self.vault_root,
             path,
             source=raw,
+            owner_type_basis=type_basis,
         )
         rows = page_graph_rows(
             self.vault_root,
@@ -8711,13 +10845,15 @@ class EpistemicGraphIndex:
             page=page,
             state=state,
             resolver=resolver,
-            type_basis=type_basis or producer_type_basis(self.vault_root),
+            type_basis=type_basis,
             target_exists=_target_exists_on_disk(self.vault_root),
             landing=_landing_on_disk(self.vault_root),
+            entity_names=entity_names,
         )
         if rows is None:
             # The disk gate admitted the file, but the bytes read since are not admitted.
-            self._delete_path(conn, rel, commit=commit)
+            if not preserve_on_failure:
+                self._delete_path(conn, rel, commit=commit)
             return False
         with conn if commit else nullcontext():
             # Direct editors can replace a file while parsing/edge resolution is
@@ -8728,12 +10864,14 @@ class EpistemicGraphIndex:
                 current = vault_module.read_bytes_without_pinning(path).decode("utf-8")
                 current_signature = _source_signature(path, current)
             except (OSError, UnicodeDecodeError):
-                self._delete_path(conn, rel, commit=commit)
+                if not preserve_on_failure:
+                    self._delete_path(conn, rel, commit=commit)
                 return False
             if current_signature != source_signature or not recall_policy.is_recall_candidate(
                 self.vault_root, path
             ):
-                self._delete_path(conn, rel, commit=commit)
+                if not preserve_on_failure:
+                    self._delete_path(conn, rel, commit=commit)
                 return False
             write_page_graph_rows(
                 conn, rows, registry_stamps or graph_registry_stamps(self.vault_root)
@@ -8758,6 +10896,7 @@ class EpistemicGraphIndex:
                 "DELETE FROM graph_edges WHERE source_path = ? OR src_key = ? OR dst_page_key = ?",
                 (rel_path, _file_key(rel_path), _file_key(rel_path)),
             )
+            conn.execute("DELETE FROM graph_unit_links WHERE source_path = ?", (rel_path,))
             cur = conn.execute("DELETE FROM graph_nodes WHERE path = ?", (rel_path,))
             conn.execute("DELETE FROM graph_parent_refs WHERE path = ?", (rel_path,))
             conn.execute("DELETE FROM graph_dependencies WHERE source_path = ?", (rel_path,))
@@ -8767,12 +10906,93 @@ class EpistemicGraphIndex:
             _bump_generation(conn)
         return cur.rowcount if cur.rowcount is not None else 0
 
+    def unit_links(
+        self, path: str, *, incoming: bool = False, limit: int = _UNIT_LINK_PAGE_SIZE,
+        after: tuple[str, int] | None = None, keep: Callable[[str], bool] | None = None,
+        resolver: vault_module.WikilinkResolver | None = None,
+        bindings: Mapping[str, Collection[str] | None] | None = None,
+    ) -> UnitLinkPage:
+        """Read unit links in one store snapshot. Public graph readers do not call this door."""
+        if not 1 <= limit <= _UNIT_LINK_PAGE_SIZE:
+            raise ValueError("unit link page limit must be between 1 and 50")
+        return self._read_unit_links(
+            lambda view: view.unit_links(
+                _page_rel(path), incoming=incoming, limit=limit, after=after, bindings=bindings,
+            ), keep=keep, resolver=resolver,
+        ) or UnitLinkPage()
+
+    def first_unit_referrer(
+        self, path: str, *, keep: Callable[[str], bool] | None,
+        bindings: Mapping[str, Collection[str] | None],
+    ) -> tuple[bool, UnitLink | None]:
+        """Return currentness and one visible witness for a governed edit."""
+        def first(view: GraphView) -> tuple[bool, UnitLink | None]:
+            matches = view.visible_unit_links(
+                _page_rel(path), incoming=True, bindings=bindings, ordered=False,
+            )
+            return True, next((link for _, link in matches), None)
+
+        return self._read_unit_links(first, keep=keep) or (False, None)
+
+    def _read_unit_links(
+        self, read: Callable[[GraphView], _UnitLinkRead], *, keep: Callable[[str], bool] | None,
+        resolver: vault_module.WikilinkResolver | None = None,
+    ) -> _UnitLinkRead | None:
+        from .vault_store import derivation, mode, rederive
+        from .vault_store import read as store_read
+
+        with ExitStack() as scope:
+            scope.enter_context(
+                store_read.request_snapshot(self.vault_root, holder="epistemic_graph")
+            )
+            if not mode.store_mode_for_reads(self.vault_root):
+                return None
+            conn = store_read.lend(self.vault_root)
+            if conn is None:
+                return None
+            scope.enter_context(closing(conn))
+            with request_budget.bound_to(derivation.READ_WAIT_SECONDS) as budget:
+                def expired():
+                    return time.monotonic() >= budget.deadline
+
+                def check():
+                    if expired():
+                        raise GraphSnapshotUnavailable("unit links read timed out")
+
+                conn.set_progress_handler(lambda: int(expired()), 1000)
+                try:
+                    if rederive.owner_schema_behind(
+                        conn, required_version=rederive.UNIT_LINKS_OWNER_VERSION,
+                    ):
+                        return None
+                    store_read.require_current_parser(conn)
+                    view = GraphView(
+                        self.vault_root, conn, keep=keep, resolver=resolver, check=check,
+                    )
+                    return read(view)
+                except GraphSnapshotUnavailable:
+                    return None
+                except OpError as error:
+                    if error.code == store_read.DERIVED_BEHIND:
+                        return None
+                    raise
+                except sqlite3.OperationalError as error:
+                    error_code = getattr(error, "sqlite_errorcode", None)
+                    if error_code == sqlite3.SQLITE_INTERRUPT and expired():
+                        return None
+                    raise
+
     def neighbors_for(
         self,
         seeds: list[str],
         *,
         keep: Callable[[str], bool] | None = None,
         resolver: vault_module.WikilinkResolver | None = None,
+        refuse_unavailable: bool = False,
+        unread: set[str] | None = None,
+        derived_per_seed: int = 0,
+        truncated: set[str] | None = None,
+        admits: Callable[[str], bool] | None = None,
     ) -> list[GraphNeighbor]:
         """Typed edges touching `seeds` in both directions, batched over SQL.
 
@@ -8800,7 +11020,31 @@ class EpistemicGraphIndex:
         sharing a stem or title could drop or redirect a visible page's edge;
         those links re-resolve in the reader's view (`_neighbor_rows`).
         `resolver` is the request's recall resolver for that re-resolution.
+        `refuse_unavailable` raises `GraphSnapshotUnavailable` when the read
+        snapshot cannot be opened, for a caller that must tell an unreadable
+        graph from a seed with no edges; otherwise that case returns no
+        neighbours. `unread`, when given, receives the admitted pages whose
+        selected interpretation this lookup could not read, whose edges may
+        therefore be missing from the neighbours returned.
+
+        Edges derived from the Entity names (`relation_registry.DERIVED_ORIGINS`)
+        join only when `derived_per_seed` is positive, and then at most that many
+        per seed and direction: the first in the order above whose other end the
+        reader may see. That end must pass `keep` and `admits`, the caller's own
+        admission of the pages it serves, and a derived edge to any other page is
+        neither counted nor returned. An Entity named in many pages has a mention
+        fan-in that grows with the vault, so the read seeks past withheld rows
+        until it has one edge more than the bound, within the request's read
+        budget. `truncated`, when given, receives each seed whose derived edges
+        went past the bound, or whose seek the budget stopped; a caller passes
+        it only for a reader from whom nothing is withheld, since a stop would
+        tell a restricted reader that withheld mentions came first. Find
+        ranking, find's graph hits and referent corroboration read only what
+        pages wrote, so they keep the default; a reader that serves each edge
+        with its origin asks for as many as it can serve.
         """
+        from .vault_store import read as store_read
+
         if not seeds:
             return []
         allowed_paths: dict[str, bool] = {}
@@ -8822,6 +11066,8 @@ class EpistemicGraphIndex:
         seed_paths = list(seed_order)
         conn = self._open_read_snapshot()
         if conn is None:
+            if refuse_unavailable:
+                raise GraphSnapshotUnavailable("the graph read snapshot is unavailable")
             return []
         rows: list[tuple[int, tuple[str, int], GraphNeighbor]] = []
         try:
@@ -8835,20 +11081,6 @@ class EpistemicGraphIndex:
                 return []
             keys = list(seed_rel_by_key)
             key_placeholders = ",".join("?" for _ in keys)
-            batches = {
-                "outbound": conn.execute(
-                    f"SELECT e.source_path, e.rowid, e.src_key, n.path, {EDGE_COLUMNS} "
-                    "FROM graph_edges e JOIN graph_nodes n ON n.node_key = e.dst_key "
-                    f"WHERE e.src_key IN ({key_placeholders})",
-                    keys,
-                ).fetchall(),
-                "inbound": conn.execute(
-                    f"SELECT e.source_path, e.rowid, e.dst_key, n.path, {EDGE_COLUMNS} "
-                    "FROM graph_edges e JOIN graph_nodes n ON n.node_key = e.src_key "
-                    f"WHERE e.dst_key IN ({key_placeholders})",
-                    keys,
-                ).fetchall(),
-            }
             # `reads_placeholders=False` is safe only because every caller
             # drops a neighbour outside the reader's view before using it:
             # `find_candidates` drops each row whose other end is outside
@@ -8860,13 +11092,78 @@ class EpistemicGraphIndex:
                 self.vault_root, conn, keep=keep, admitted=allowed_paths,
                 resolver=resolver, reads_placeholders=False,
             )
+            served_ends: dict[str, bool] = {}
+
+            def _serves(other_path: str) -> bool:
+                """Whether the reader may see a derived edge's other end: the derived bound counts
+                only those."""
+                verdict = served_ends.get(other_path)
+                if verdict is None:
+                    # The caller's own admission first: it turns a withheld end away before any
+                    # decision.
+                    # `_path_allowed` decides recall alone, so the reader's `keep` decides here too.
+                    verdict = served_ends[other_path] = (
+                        (admits is None or admits(other_path))
+                        and _path_allowed(other_path)
+                        and (keep is None or keep(other_path))
+                    )
+                return verdict
+
+            # These reads only bound the fetch. The checks below hold for every row served, a row
+            # that the reader's view re-derived too.
+            written = f" AND NOT {derived_edge_sql('e')}"
+            batches = {
+                "outbound": conn.execute(
+                    f"SELECT e.source_path, e.rowid, e.src_key, n.path, {EDGE_COLUMNS} "
+                    "FROM graph_edges e JOIN graph_nodes n ON n.node_key = e.dst_key "
+                    f"WHERE e.src_key IN ({key_placeholders}){written}",
+                    keys,
+                ).fetchall(),
+                "inbound": conn.execute(
+                    f"SELECT e.source_path, e.rowid, e.dst_key, n.path, {EDGE_COLUMNS} "
+                    "FROM graph_edges e JOIN graph_nodes n ON n.node_key = e.src_key "
+                    f"WHERE e.dst_key IN ({key_placeholders}){written}",
+                    keys,
+                ).fetchall(),
+            }
+            if derived_per_seed > 0:
+                pinned = store_read.request_memo(self.vault_root) is not None
+                # Read once, in the read's own transaction, so the seeks name only an index its
+                # schema holds.
+                pin = _has_index(conn, _NAME_MENTIONS_INDEX)
+                # One more than the bound tells a seed that went past it.
+                want = derived_per_seed + 1
+                size = max(want, _DERIVED_SEEK_ROWS)
+                pages = sorted(set(seed_rel_by_key.values()))
+                for direction, seed_of in (
+                    ("outbound", {page: page for page in pages}),
+                    ("inbound", {_file_key(page): page for page in pages}),
+                ):
+                    found, stopped = _seek_admitted(
+                        functools.partial(
+                            _derived_neighbour_pages, conn, direction, size=size, pin=pin,
+                        ),
+                        functools.partial(
+                            _derived_neighbours_seen, seed_of, _serves, admits,
+                            view if pinned and keep is not None else None, want,
+                        ),
+                        seed_of, want=want, size=size,
+                    )
+                    for seek_key, found_rows in found.items():
+                        batches[direction].extend(found_rows)
+                        if truncated is not None and (
+                            len(found_rows) > derived_per_seed or seek_key in stopped
+                        ):
+                            truncated.add(seed_of[seek_key])
             positioned = _neighbor_rows(
                 None if keep is None else view, seed_rel_by_key, batches
             )
+            derived_served: Counter[tuple[str, str]] = Counter()
             # Each edge takes its authoring page's selected meaning before its
             # behaviours are read; a candidate no page emits is no neighbour.
             for direction, batch in positioned.items():
-                for position, seed_key, other_path, stored in batch:
+                # In neighbour order, so the derived bound keeps the first edges.
+                for position, seed_key, other_path, stored in sorted(batch, key=lambda row: row[0]):
                     seed_rel = seed_rel_by_key.get(seed_key)
                     if (
                         seed_rel is None
@@ -8878,6 +11175,14 @@ class EpistemicGraphIndex:
                     edge = view.edge(stored)
                     if edge is None:
                         continue
+                    if edge.get("origin") in relation_registry.DERIVED_ORIGINS:
+                        if derived_per_seed <= 0 or not _serves(str(other_path)):
+                            continue
+                        derived_served[seed_rel, direction] += 1
+                        if derived_served[seed_rel, direction] > derived_per_seed:
+                            if truncated is not None:
+                                truncated.add(seed_rel)
+                            continue
                     relation_type = edge.get("relation_type")
                     authored = view.registry_for(str(edge.get("source_path") or ""))
                     definition = authored.definition(str(relation_type or ""))
@@ -8896,9 +11201,13 @@ class EpistemicGraphIndex:
                                     if definition
                                     else None
                                 ),
+                                origin=edge.get("origin"),
+                                history=edge_is_history(edge),
                             ),
                         )
                     )
+            if unread is not None:
+                unread.update(view.unavailable)
         finally:
             conn.close()
         rows.sort(key=lambda item: (item[0], item[1]))
@@ -9100,7 +11409,7 @@ class EpistemicGraphIndex:
             if not plan.exact_keys and anchor_rel is None:
                 return RelationFilterResult(status="available")
             candidates = (
-                _relation_candidates(conn, view, plan, registry, slim=True)
+                _relation_candidates(conn, view, plan, registry, slim=True, written=True)
                 if plan.exact_keys
                 else _anchor_candidates(conn, anchor_rel)
             )
@@ -9123,8 +11432,9 @@ class EpistemicGraphIndex:
         finally:
             conn.close()
 
-        paths: set[str] = set()
-        provenance: dict[str, RelationMatch] = {}
+        # Each participant with its first admitted match, which owns the page's provenance.
+        matched_edges: dict[str, _MatchedEdge] = {}
+        verdict = allowed_paths.get
 
         def _query_identity(
             matched_key: str | None, matched_via: str
@@ -9150,30 +11460,27 @@ class EpistemicGraphIndex:
             cand_dir: str,
             matched_via: str,
             matched_key: str | None,
+            edge: Mapping[str, Any],
         ) -> None:
+            # The batch pass above admitted most of these pages; any other page is decided here.
             if (
                 (anchor_rel is not None and page == anchor_rel)
-                or not _path_allowed(str(page))
-                or not _path_allowed(str(counterpart))
+                or not (verdict(page) or _path_allowed(page))
+                or not (verdict(counterpart) or _path_allowed(counterpart))
             ):
                 return
-            paths.add(page)
-            if page in provenance:
+            ended = edge_is_history(edge)
+            held = matched_edges.get(page)
+            # The first admitted match owns page provenance. A current edge replaces an ended
+            # one, so a page with both is not described by the relation that has ended.
+            if held is not None and not (held[6] and not ended):
                 return
-            # The first admitted match owns page provenance.
-            requested_relation, resolved_relation = _query_identity(
-                matched_key, matched_via
-            )
-            provenance[page] = RelationMatch(
-                relation_type,
-                cand_dir,
-                counterpart,
-                matched_via,
-                requested_relation,
-                resolved_relation,
+            matched_edges[page] = (
+                relation_type, cand_dir, counterpart, matched_via, matched_key,
+                edge.get("metadata") or {}, ended,
             )
 
-        for src_path, dst_path, relation_type, matched_via, matched_key, symmetric, _edge in rows:
+        for src_path, dst_path, relation_type, matched_via, matched_key, symmetric, edge in rows:
             if src_path == dst_path:
                 continue
             if anchor_rel is not None:
@@ -9202,6 +11509,7 @@ class EpistemicGraphIndex:
                     cand_dir,
                     matched_via,
                     matched_key,
+                    edge,
                 )
             else:
                 if symmetric or direction in ("any", "outbound"):
@@ -9212,6 +11520,7 @@ class EpistemicGraphIndex:
                         "outbound",
                         matched_via,
                         matched_key,
+                        edge,
                     )
                 if symmetric or direction in ("any", "inbound"):
                     _add(
@@ -9221,10 +11530,13 @@ class EpistemicGraphIndex:
                         "inbound",
                         matched_via,
                         matched_key,
+                        edge,
                     )
 
         return RelationFilterResult(
-            status="available", paths=frozenset(paths), provenance=provenance
+            status="available",
+            paths=frozenset(matched_edges),
+            provenance=_ParticipantMatches(matched_edges, _query_identity),
         )
 
     def relation_edges(
@@ -9314,6 +11626,7 @@ class EpistemicGraphIndex:
     def _reader_resolver(
         self,
         request: Callable[[], vault_module.WikilinkResolver] | None,
+        *, check: Callable[[], None] | None = None,
     ) -> tuple[vault_module.WikilinkResolver, str | None, str | None] | None:
         """The link resolver a restricted reader's re-derivation reads the open snapshot with, or
         None when none resolves as its rows were derived, and the ``graph_meta`` pair it was
@@ -9329,6 +11642,8 @@ class EpistemicGraphIndex:
         the read at once: a built resolver describes the same live vault, so hashing it would pay
         a second fingerprint for the same answer.
         """
+        if check is not None:
+            check()
         try:
             probe = self._connect_existing(readonly=True)
         except (RuntimeError, sqlite3.Error, OSError):
@@ -9351,7 +11666,10 @@ class EpistemicGraphIndex:
             resident, checkpoint, publication = borrowed
             if stored is not None and checkpoint == stored:
                 return resident, topology, meta.get(_RECALL_CHECKPOINT_KEY)
-            if _resident_topology_fingerprint(self.vault_root, resident, publication) == topology:
+            if (
+                _resident_topology_fingerprint(self.vault_root, resident, publication, check=check)
+                == topology
+            ):
                 return resident, topology, meta.get(_RECALL_CHECKPOINT_KEY)
             # A built resolver would describe the same live vault and hash to the same
             # fingerprint: one topology hash decides this read.
@@ -9366,7 +11684,7 @@ class EpistemicGraphIndex:
             return None
         return (
             (built, topology, meta.get(_RECALL_CHECKPOINT_KEY))
-            if _resolver_topology_fingerprint(built) == topology
+            if _resolver_topology_fingerprint(built, check=check) == topology
             else None
         )
 
@@ -9378,6 +11696,7 @@ class EpistemicGraphIndex:
         keep: Callable[[str], bool] | None = None,
         resolver: Callable[[], vault_module.WikilinkResolver] | None = None,
         reader: Callable[[str], bool] | None = None,
+        check: Callable[[], None] | None = None,
     ) -> UnitEdgeResult:
         """Every typed edge of `keys`, with each end at the grain the graph holds it, in one read.
 
@@ -9413,9 +11732,9 @@ class EpistemicGraphIndex:
         from .vault_store import read as store_read
 
         if not store_mode.store_mode_for_reads(self.vault_root):
-            return self._unit_edges(keys, pages, keep, resolver, reader, stored=False)
-        with store_read.request_snapshot(self.vault_root):
-            return self._unit_edges(keys, pages, keep, resolver, reader, stored=True)
+            return self._unit_edges(keys, pages, keep, resolver, reader, stored=False, check=check)
+        with store_read.request_snapshot(self.vault_root, holder="epistemic_graph"):
+            return self._unit_edges(keys, pages, keep, resolver, reader, stored=True, check=check)
 
     def _unit_edges(
         self,
@@ -9426,7 +11745,12 @@ class EpistemicGraphIndex:
         reader: Callable[[str], bool] | None,
         *,
         stored: bool,
+        check: Callable[[], None] | None = None,
     ) -> UnitEdgeResult:
+        from .collection_store.connection import checked_sql
+
+        if check is not None:
+            check()
         requested_keys = [str(k) for k in keys if k]
         if not requested_keys or (pages is not None and not pages):
             return UnitEdgeResult(status="available")
@@ -9457,62 +11781,92 @@ class EpistemicGraphIndex:
                     status="temporarily_unavailable", reason="resolver_unavailable"
                 )
         else:
-            decided = self._reader_resolver(resolver)
+            decided = self._reader_resolver(resolver, check=check)
             if decided is None:
                 return UnitEdgeResult(
                     status="temporarily_unavailable", reason="resolver_unavailable"
                 )
             link_resolver, topology, checkpoint_value = decided
             expected_meta = (topology, checkpoint_value)
-        conn = self._open_read_snapshot(reader=reader)
+        conn = self._open_read_snapshot(reader=reader, check=check)
         if conn is None:
             return UnitEdgeResult(status="warming")
         try:
-            if expected_meta is not None:
-                # The resolver was chosen against a probe read of the sidecar; this
-                # transaction must be the same one it decided for.
-                meta = dict(
-                    conn.execute(
-                        "SELECT key, value FROM graph_meta WHERE key IN (?, ?)",
-                        (_RESOLVER_TOPOLOGY_KEY, _RECALL_CHECKPOINT_KEY),
-                    ).fetchall()
-                )
-                if (
-                    meta.get(_RESOLVER_TOPOLOGY_KEY),
-                    meta.get(_RECALL_CHECKPOINT_KEY),
-                ) != expected_meta:
-                    return UnitEdgeResult(
-                        status="temporarily_unavailable", reason="resolver_unavailable"
+            with checked_sql(conn, check):
+                if stored:
+                    from .vault_store import read as store_read
+
+                    registry = store_read.derived_registry(conn)
+                    if registry is not None and registry.parser_behind:
+                        return UnitEdgeResult(status="warming", reason=store_read.DERIVED_BEHIND)
+                if expected_meta is not None:
+                    # The resolver was chosen against a probe read of the sidecar; this
+                    # transaction must be the same one it decided for.
+                    meta = dict(
+                        conn.execute(
+                            "SELECT key, value FROM graph_meta WHERE key IN (?, ?)",
+                            (_RESOLVER_TOPOLOGY_KEY, _RECALL_CHECKPOINT_KEY),
+                        ).fetchall()
                     )
-            view = GraphView(
-                self.vault_root, conn, keep=keep, admitted=allowed_paths, resolver=link_resolver,
-                reads_placeholders=False,
-            )
-            meaning = _relation_meaning(view, anchor=None, registry_scope=None)
-            if meaning is None:
-                return UnitEdgeResult(
-                    status="temporarily_unavailable", reason="registry_unavailable"
+                    if (
+                        meta.get(_RESOLVER_TOPOLOGY_KEY),
+                        meta.get(_RECALL_CHECKPOINT_KEY),
+                    ) != expected_meta:
+                        return UnitEdgeResult(
+                            status="temporarily_unavailable", reason="resolver_unavailable"
+                        )
+                view = GraphView(
+                    self.vault_root,
+                    conn,
+                    keep=keep,
+                    admitted=allowed_paths,
+                    resolver=link_resolver,
+                    reads_placeholders=False,
+                    check=check,
                 )
-            instance, registry = meaning
-            plan = traversal_profiles.relation_query_plan(
-                registry, requested_keys, instance_id=instance
-            )
-            if not plan.exact_keys:
-                return UnitEdgeResult(status="available")
-            candidates = _relation_candidates(conn, view, plan, registry, pages=pages)
-            rederived = view.changed_sources() if keep is not None else set()
-            if rederived:
-                candidates = [row for row in candidates if row[2][0] not in rederived]
-                for page in sorted(rederived):
-                    for index, authored in enumerate(view.authored_edges(page) or ()):
-                        src_path = view.node_path(str(authored["src_key"]))
-                        dst_path = view.node_path(str(authored["dst_key"]))
-                        if src_path is None or dst_path is None:
-                            continue
-                        if pages is not None and src_path not in pages and dst_path not in pages:
-                            continue
-                        candidates.append((src_path, dst_path, (page, index), authored))
-            rows = _matched_rows(view, candidates, plan)
+                meaning = _relation_meaning(view, anchor=None, registry_scope=None)
+                if meaning is None:
+                    return UnitEdgeResult(
+                        status="temporarily_unavailable", reason="registry_unavailable"
+                    )
+                instance, registry = meaning
+                plan = traversal_profiles.relation_query_plan(
+                    registry, requested_keys, instance_id=instance
+                )
+                if not plan.exact_keys:
+                    return UnitEdgeResult(status="available")
+                candidates = _relation_candidates(conn, view, plan, registry, pages=pages)
+                rederived: set[str] = set()
+                if keep is not None:
+                    if pages is None:
+                        rederived = view.changed_sources()
+                    else:
+                        # Indexed inbound authors include newly resolved edges
+                        # without enumerating unrelated pages.
+                        for page in sorted(pages):
+                            view._check()
+                            for source in {page, *view.inbound_sources(page)}:
+                                view._check()
+                                if keep(source) and view.authored_edges(source) is not None:
+                                    rederived.add(source)
+                if rederived:
+                    candidates = [row for row in candidates if row[2][0] not in rederived]
+                    for page in sorted(rederived):
+                        view._check()
+                        for index, authored in enumerate(view.authored_edges(page) or ()):
+                            view._check()
+                            src_path = view.node_path(str(authored["src_key"]))
+                            dst_path = view.node_path(str(authored["dst_key"]))
+                            if src_path is None or dst_path is None:
+                                continue
+                            if (
+                                pages is not None
+                                and src_path not in pages
+                                and dst_path not in pages
+                            ):
+                                continue
+                            candidates.append((src_path, dst_path, (page, index), authored))
+                rows = _matched_rows(view, candidates, plan)
         except sqlite3.Error:
             return UnitEdgeResult(status="warming")
         finally:
@@ -9520,6 +11874,8 @@ class EpistemicGraphIndex:
 
         edges: dict[UnitEdge, None] = {}
         for src_path, dst_path, relation_type, _via, _key, _symmetric, edge in rows:
+            if check is not None:
+                check()
             if relation_type is None or not _path_allowed(src_path) or not _path_allowed(dst_path):
                 continue
             src_key, dst_key = str(edge["src_key"]), str(edge["dst_key"])
@@ -10366,10 +12722,10 @@ class EpistemicGraphIndex:
             for candidate in ordered:
                 target = str(candidate["to"])
                 relation_type = str(candidate["relation_type"])
-                # A generic candidate is settled once a specific authored relation joins the
-                # two pages.
+                # A generic or plain-link candidate is settled once a specific authored relation
+                # joins the two pages.
                 if bool(candidate.get("_authored")) or (
-                    selected_registries[source].is_generic(relation_type)
+                    selected_registries[source].is_bare(relation_type)
                     and frozenset((source, target)) in specific_pairs
                 ):
                     filtered["authored_edge"] += 1
@@ -10430,12 +12786,15 @@ class EpistemicGraphIndex:
                     "signal_version": signal_version,
                     "source_path": source,
                 }
-                # A generic candidate names no relation: it carries the ranked options and the
-                # plain link, and accept refuses without a choice.
+                if len(visible) >= item_cap:
+                    # The page shows `item_cap` items; this one is dropped below and only marks
+                    # the page truncated, so it takes no menu.
+                    visible.append(item)
+                    continue
+                # A generic candidate names no relation: it carries the ranked options, and accept
+                # refuses without a choice.
                 generic = relation_queue.generic_choice(
-                    selected_registries[source],
-                    candidate,
-                    fit.options(candidate, registry=selected_registries[source]),
+                    fit, selected_registries[source], candidate
                 )
                 if generic is not None:
                     item.update({**generic, "relation_label": None})
@@ -10648,6 +13007,33 @@ def edge_columns(alias: str = "e") -> str:
 EDGE_COLUMNS = edge_columns()
 
 
+#: The partial index that holds the derived mention rows in neighbour order, by the page key
+#: they land on.
+_NAME_MENTIONS_INDEX = "idx_graph_name_mentions"
+
+
+def _has_index(conn: sqlite3.Connection, name: str) -> bool:
+    """Whether the schema that `conn` reads holds the index `name`.
+
+    A store that an older build set up lacks a newer index until its owner pass creates it.
+    """
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (name,)
+    ).fetchone() is not None
+
+
+def derived_edge_sql(alias: str = "e") -> str:
+    """SQL that is true for an edge derived from the vault's Entity names, not written in its
+    page."""
+    # The derived origins are closed, schema-checked identifiers, so they can be quoted inline.
+    origins = sorted(relation_registry.DERIVED_ORIGINS)
+    if len(origins) == 1:
+        # SQLite uses the partial index `_NAME_MENTIONS_INDEX` for an equality, never for an IN
+        # list.
+        return f"{alias}.origin = '{origins[0]}'"
+    return f"{alias}.origin IN ({', '.join(f'{origin!r}' for origin in origins)})"
+
+
 def _relation_meaning(
     view: GraphView, *, anchor: str | None, registry_scope: str | None
 ) -> tuple[str, relation_registry.RelationRegistry] | None:
@@ -10668,19 +13054,302 @@ def _relation_labels(
     aliases or children; an extension meaning only through the query's own.
     """
     labels = set(plan.exact_keys | plan.replacement_keys)
+    labels.update(f"core.{key}" for key in labels & plan.core_keys)
     for adapter in (registry, *admitted):
         own = adapter is registry
         for label in (*adapter.keys, *adapter.aliases):
             definition = adapter.resolve(label).definition
             if definition is None:
                 continue
-            direct = definition.key in plan.exact_keys | plan.replacement_keys
-            family = definition.parent in plan.parent_keys
-            if (direct and (own or definition.key in plan.core_keys)) or (
-                family and (own or definition.parent in plan.core_keys)
-            ):
-                labels.add(label)
+            terminal = adapter.definition(
+                adapter.terminal_replacement(definition.key) or definition.key
+            )
+            # A deprecated authored label can reach a core meaning through its author's replacement.
+            for meaning in (definition, terminal):
+                if meaning is None:
+                    continue
+                direct = meaning.key in plan.exact_keys | plan.replacement_keys
+                family = meaning.parent in plan.parent_keys
+                if (direct and (own or meaning.key in plan.core_keys)) or (
+                    family and (own or meaning.parent in plan.core_keys)
+                ):
+                    labels.add(label)
+                    break
     return frozenset(labels)
+
+
+def family_relation_keys(
+    registry: relation_registry.RelationRegistry, families: Collection[str],
+    behaviours: Collection[str] = (),
+) -> list[str]:
+    """Every key, core or vault, whose family is one of `families` or that has one of `behaviours`.
+
+    A vault relation can declare a behaviour that its parent lacks, so selection reads each key's
+    own behaviours instead of relying on an extension rolling up to its parent.
+    """
+    return sorted(key for key in registry.keys
+                  if registry.family_of(registry.terminal_replacement(key) or key) in families
+                  or not registry.behaviours_of(key).isdisjoint(behaviours))
+
+
+def _family_relation_predicate(
+    registry: relation_registry.RelationRegistry, families: Collection[str],
+    interpretations: semantic_index.Interpretations, behaviours: Collection[str] = (),
+) -> tuple[str, list[Any]]:
+    keys = family_relation_keys(registry, families, behaviours)
+    plan = traversal_profiles.relation_query_plan(registry, keys)
+    labels = _relation_labels(
+        plan,
+        registry,
+        (
+            snapshots["relations"].typed
+            for _instance, snapshots in interpretations.admitted_instances()
+        ),
+    )
+    # A neutral occurrence-to-parent structural edge never supplies dimension membership.
+    relation = (
+        "NOT (e.dst_key = 'file:' || e.source_path "
+        "AND json_extract(e.metadata, '$.occurrence_key') IS NOT NULL "
+        "AND e.raw_target IS NULL) AND "
+        "(e.relation_type IN (SELECT value FROM json_each(?)) "
+        "OR e.parent_relation IN (SELECT value FROM json_each(?)) "
+        "OR (e.registry_status = ? AND e.raw_relation IN (SELECT value FROM json_each(?))))"
+    )
+    return relation, [
+        json.dumps(sorted(plan.exact_keys | plan.replacement_keys)),
+        json.dumps(sorted(plan.parent_keys)),
+        CANDIDATE_STATUS,
+        json.dumps(sorted(labels)),
+    ]
+
+
+def family_proposal(
+    vault_root: Path, conn: sqlite3.Connection, families: Collection[str]
+) -> tuple[str, list[Any]]:
+    """The pages an edge of `families` may touch, as SQL over `u`, read once from indexed rows.
+
+    A page qualifies when it authors or receives such an edge, or when a raw target of one could
+    resolve to it at any wikilink lookup stage. Selected interpretation then decides each unit.
+    """
+    registry = relation_registry.load_registry(vault_root)
+    relation, bound = _family_relation_predicate(
+        registry, families, semantic_index.Interpretations(vault_root)
+    )
+    link = registry.family_of(registry.link_key) in families
+    plain = " UNION SELECT {} FROM graph_dependencies WHERE body_link = 1" if link else ""
+    pages = {str(path) for (path,) in conn.execute(
+        "SELECT n.path FROM graph_edges e JOIN graph_nodes n ON n.node_key = e.src_key "
+        f"WHERE {relation} UNION SELECT substr(e.dst_page_key, 6) FROM graph_edges e "
+        f"WHERE substr(e.dst_page_key, 1, 5) = 'file:' AND {relation}"
+        + plain.format("source_path"),
+        [*bound, *bound],
+    ) if path is not None}
+    stages: dict[str, set[str]] = {}
+    for (raw,) in conn.execute(
+        f"SELECT e.raw_target FROM graph_edges e WHERE e.raw_target IS NOT NULL AND {relation}"
+        + plain.format("raw_target"),
+        bound,
+    ):
+        for axis, key in vault_module.wikilink_lookup_stages(_split_target_fragment(str(raw))[0]):
+            stages.setdefault(axis, set()).add(key)
+    for axis, keys in sorted(stages.items()):
+        # Lookup axes are the normalizer's closed protocol, never authored SQL identifiers.
+        pages.update(str(path) for (path,) in conn.execute(
+            f"SELECT path FROM wikilink_keys WHERE {axis}_key IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted(keys), ensure_ascii=False),),
+        ))
+    return "u.parent_path IN (SELECT value FROM json_each(?))", [
+        json.dumps(sorted(pages), ensure_ascii=False)
+    ]
+
+
+def stored_family_edges(
+    vault_root: Path, conn: sqlite3.Connection, pages: Collection[str], lookups: Any, *,
+    keep: Callable[[str], bool] | None = None, behaviours: Collection[str] = (),
+    view: GraphView | None = None,
+) -> Iterator[UnitEdge]:
+    """Selected edges of an explicit candidate batch, from neutral stored inputs alone."""
+    from . import lexstore
+    from .governance import egress
+    from .vault_store import read as store_read
+    from .vault_store import rederive
+    from .vocabulary.registry import RegistryError
+
+    if conn is None:
+        raise find_module.RetrievalIndexWarming(site="relation_graph")
+    store_read.require_current_parser(conn)
+    generation = store_read.derived_registry(conn)
+    # A partial projection can turn a negative predicate into a false complete
+    # answer; only its dependent read waits.
+    if generation is not None and (
+        generation.owner_schema_version is None
+        or generation.owner_schema_version < rederive.UNIT_ROW_KEYS_OWNER_VERSION
+    ):
+        raise find_module.RetrievalIndexWarming(site="relation_graph")
+    if not pages:
+        return
+    view = view or GraphView(
+        vault_root, conn, keep=egress.edge_view(vault_root, keep), reads_placeholders=False
+    )
+    registry = lookups.relations
+    relation, bound = _family_relation_predicate(
+        registry, lookups.by_family, view.interpretations, behaviours
+    )
+    named = conn.execute(
+        "SELECT path, title FROM pages WHERE path IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted(pages)),),
+    ).fetchall()
+    dependency_keys = sorted(
+        {key for path, title in named for key in dependency_keys_for_page(path, title)}
+    )
+    plain_links = registry.family_of(
+        registry.link_key
+    ) in lookups.by_family or not registry.behaviours_of(registry.link_key).isdisjoint(behaviours)
+    incoming = conn.execute(
+        "SELECT DISTINCT d.source_path FROM graph_dependencies d "
+        "WHERE d.lookup_key IN (SELECT value FROM json_each(?)) "
+        "AND ((d.body_link = 1 AND ?) OR EXISTS(SELECT 1 FROM graph_edges e "
+        "WHERE e.source_path = d.source_path "
+        "AND e.raw_target = d.raw_target "
+        f"AND {relation}))",
+        (json.dumps(dependency_keys), int(plain_links), *bound),
+    ).fetchall()
+    near = conn.execute(
+        "SELECT e.source_path FROM graph_nodes n JOIN graph_edges e ON e.src_key = n.node_key "
+        f"WHERE n.path IN (SELECT value FROM json_each(?)) AND {relation} UNION "
+        "SELECT e.source_path FROM graph_edges e WHERE e.dst_page_key IN "
+        f"(SELECT 'file:' || value FROM json_each(?)) AND {relation}",
+        (json.dumps(sorted(pages)), *bound, json.dumps(sorted(pages)), *bound),
+    ).fetchall()
+    authors = {str(path) for (path,) in (*incoming, *near)} | set(pages)
+    view.admit(authors)
+    view.prefetch(authors)
+    authors = {path for path in authors if view.allowed(path)}
+    rows = [_edge_row_to_dict(row) for row in conn.execute(
+        f"SELECT {EDGE_COLUMNS} FROM graph_edges e "
+        f"WHERE e.source_path IN (SELECT value FROM json_each(?)) AND {relation}",
+        (json.dumps(sorted(authors)), *bound),
+    )]
+    body_targets = conn.execute(
+        "SELECT DISTINCT source_path, raw_target FROM graph_dependencies "
+        "WHERE source_path IN (SELECT value FROM json_each(?)) AND body_link = 1",
+        (json.dumps(sorted(authors)),),
+    ).fetchall() if plain_links else []
+    tokens = {}
+    for author, raw in (
+        *((str(row["source_path"]), str(row["metadata"]["raw_target"])) for row in rows
+          if row["metadata"].get("raw_target")),
+        *((str(author), str(raw)) for author, raw in body_targets),
+    ):
+        view._check()
+        target, fragment = _split_target_fragment(raw)
+        tokens[author, raw] = author if not target and fragment else target
+    # Retired aliases name removed files; this operation requires ordinary
+    # admitted existing endpoint nodes.
+    try:
+        resolutions = lexstore.get_store(vault_root).family_target_resolutions(
+            conn,
+            set(tokens.values()),
+            admit=view.admit,
+            allowed=view.allowed,
+            proofs=view._family_target_proofs,
+            check=view._check,
+        )
+    except TimeoutError as error:
+        raise find_module.RetrievalIndexWarming(site="catalog_proof_incomplete") from error
+    target_pages = set(authors) | {value.candidate.path for value in resolutions.values()
+                                  if value.status == "resolved"}
+    endpoint_keys = {str(row[end]) for row in rows for end in ("src_key", "dst_key")}
+    node_rows = conn.execute(
+        f"{NODE_SELECT} WHERE node_key IN (SELECT value FROM json_each(?)) "
+        "OR path IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted(endpoint_keys)), json.dumps(sorted(target_pages))),
+    ).fetchall()
+    paths = {str(row[2]) for row in node_rows}
+    view.admit(paths)
+    view.prefetch(paths)
+    existing = {str(row[2]) for row in node_rows if row[1] == "file"}
+    for row in node_rows:
+        view._check()
+        node = _node_row_to_dict(row)
+        key = str(node["node_key"])
+        view._node_paths[key] = str(node["path"])
+        view._nodes[key] = view.serve(node)
+    for key in endpoint_keys - view._node_paths.keys():
+        view._node_paths[key] = None
+        view._nodes[key] = None
+    for row in rows:
+        view._check()
+        raw = row["metadata"].get("raw_target")
+        if row["origin"] == "wikilink":
+            # Dependencies include unresolved ordinary links and preserve page-level landing.
+            continue
+        if raw:
+            selected = resolutions[tokens[str(row["source_path"]), str(raw)]]
+            if selected.status != "resolved":
+                continue
+            _target, fragment = _split_target_fragment(str(raw))
+            dst, dst_page, target_kind, metadata = _land_relation_target(
+                vault_root, selected.canonical, fragment, landing=view._snapshot_landing,
+                target_exists=existing.__contains__,
+            )
+            row = {**row, "dst_key": dst, "dst_page_key": dst_page,
+                   "metadata": {**row["metadata"], **metadata, "target_kind": target_kind}}
+        yield from _stored_family_edge(view, row, pages, lookups.by_family, behaviours)
+    for author, raw in body_targets:
+        view._check()
+        selected = resolutions[tokens[str(author), str(raw)]]
+        if selected.status != "resolved" or selected.candidate.path not in existing:
+            continue
+        canonical = selected.canonical
+        row = _edge(
+            _file_key(author), _file_key(canonical), registry.link_key, "wikilink",
+            source_path=author, registry=view.registry_for(author),
+        ).as_dict()
+        yield from _stored_family_edge(view, row, pages, lookups.by_family, behaviours)
+    if view.unavailable:
+        raise RegistryError("REGISTRY_UNAVAILABLE: selected dimension endpoints are incomplete")
+
+
+def _stored_family_edge(
+    view: GraphView, row: dict[str, Any], pages: Collection[str], families: Mapping[str, Any],
+    behaviours: Collection[str],
+) -> Iterator[UnitEdge]:
+    view._check()
+    edge = view.edge(row)
+    if edge is None or edge.get("relation_type") is None:
+        return
+    registry = view.registry_for(str(edge["source_path"]))
+    relation = str(edge["relation_type"])
+    terminal = registry.terminal_replacement(relation) or relation
+    family = registry.family_of(terminal)
+    if family not in families and registry.behaviours_of(terminal).isdisjoint(behaviours):
+        return
+    src, dst = str(edge["src_key"]), str(edge["dst_key"])
+    source, target = view.node_path(src), view.node_path(dst)
+    if source is None or target is None or not (source in pages or target in pages):
+        return
+    if (
+        not view.allowed(source)
+        or not view.allowed(target)
+        or view._nodes.get(src) is None
+        or view._nodes.get(dst) is None
+    ):
+        return
+    source_unit = None if src == _file_key(source) else src
+    target_unit = None if dst == _file_key(target) else dst
+    if src == dst or source == target and (source_unit is None) != (target_unit is None):
+        return
+    yield UnitEdge(
+        source,
+        source_unit,
+        target,
+        target_unit,
+        relation,
+        edge.get("parent_relation"),
+        family,
+        registry.behaviours_of(terminal),
+    )
 
 
 #: One relation-query candidate: (source page, target page, position, edge).
@@ -10696,12 +13365,14 @@ def _relation_candidates(
     *,
     pages: Collection[str] | None = None,
     slim: bool = False,
+    written: bool = False,
 ) -> list[_RelationCandidate]:
     """Stored edges that could match `plan` under some authoring page's own meaning.
 
     Core rows match by indexed relation columns; candidate rows by indexed raw
     label. `_matched_rows` interprets each one before it is ranked. `pages`, when
-    given, keeps only the edges with an end on one of those pages.
+    given, keeps only the edges with an end on one of those pages. `written` keeps
+    only the edges a page wrote, never one derived from an Entity's name.
     """
     columns = _RELATION_MATCH_COLUMNS if slim else EDGE_COLUMNS
     select = (
@@ -10709,14 +13380,14 @@ def _relation_candidates(
         "JOIN graph_nodes s ON s.node_key = e.src_key "
         "JOIN graph_nodes d ON d.node_key = e.dst_key "
     )
-    near = ""
-    near_params: list[str] = []
+    narrow = f" AND NOT {derived_edge_sql('e')}" if written else ""
+    narrow_params: list[str] = []
     if pages is not None:
         if not pages:
             return []
         page_marks = ",".join("?" for _ in pages)
-        near = f" AND (s.path IN ({page_marks}) OR d.path IN ({page_marks}))"
-        near_params = [*sorted(pages), *sorted(pages)]
+        narrow += f" AND (s.path IN ({page_marks}) OR d.path IN ({page_marks}))"
+        narrow_params = [*sorted(pages), *sorted(pages)]
     branches: list[str] = []
     params: list[str] = []
     for match_keys, column in (
@@ -10726,9 +13397,9 @@ def _relation_candidates(
     ):
         if match_keys:
             branches.append(
-                f"{select}WHERE e.{column} IN ({','.join('?' for _ in match_keys)}){near}"
+                f"{select}WHERE e.{column} IN ({','.join('?' for _ in match_keys)}){narrow}"
             )
-            params.extend((*sorted(match_keys), *near_params))
+            params.extend((*sorted(match_keys), *narrow_params))
     admitted = view.interpretations.admitted_instances()
     labels = sorted(_relation_labels(
         plan, registry,
@@ -10737,9 +13408,9 @@ def _relation_candidates(
     if labels:
         marks = ",".join("?" for _ in labels)
         branches.append(
-            f"{select}WHERE e.registry_status = ? AND e.raw_relation IN ({marks}){near}"
+            f"{select}WHERE e.registry_status = ? AND e.raw_relation IN ({marks}){narrow}"
         )
-        params.extend((CANDIDATE_STATUS, *labels, *near_params))
+        params.extend((CANDIDATE_STATUS, *labels, *narrow_params))
     raw_rows = conn.execute(" UNION ".join(branches), params).fetchall() if branches else []
     return _stored_candidates(raw_rows, conn=conn if slim else None)
 
@@ -10747,7 +13418,11 @@ def _relation_candidates(
 def _anchor_candidates(
     conn: sqlite3.Connection, anchor_rel: str | None
 ) -> list[_RelationCandidate]:
-    """Every typed edge touching the anchor, never an unfiltered edge scan."""
+    """Every typed edge touching the anchor that a page wrote, never an unfiltered edge scan.
+
+    A derived mention is not a relation (find reads only written edges), and a hub Entity's
+    mention fan-in grows with the vault, so the read leaves those rows out.
+    """
     anchor_node_keys = [
         row[0]
         for row in conn.execute("SELECT node_key FROM graph_nodes WHERE path = ?", (anchor_rel,))
@@ -10760,6 +13435,7 @@ def _anchor_candidates(
         "JOIN graph_nodes s ON s.node_key = e.src_key "
         "JOIN graph_nodes d ON d.node_key = e.dst_key "
         "WHERE (e.relation_type IS NOT NULL OR e.registry_status = ?) "
+        f"AND NOT {derived_edge_sql('e')} "
     )
     raw_rows = conn.execute(
         f"{select}AND e.src_key IN ({marks}) UNION {select}AND e.dst_key IN ({marks})",
@@ -10840,6 +13516,7 @@ def _matched_rows(
         view.prefetch(paths)
     core = relation_registry.core_registry()
     for src_path, dst_path, position, stored in candidates:
+        view._check()
         # Non-candidate rows carry fixed core meaning, independent of page vocabulary instances.
         fixed = slim and stored.get("registry_status") != CANDIDATE_STATUS
         edge = stored if fixed else view.edge(stored)
@@ -11439,7 +14116,7 @@ def _without_settled_generics(
     The same rule as the batch read in `relation_review_batch`. An unavailable snapshot keeps
     every candidate, as the graph-backed generators return none then.
     """
-    if not any(registry.is_generic(str(item.get("relation_type") or "")) for item in candidates):
+    if not any(registry.is_bare(str(item.get("relation_type") or "")) for item in candidates):
         return candidates
     conn = EpistemicGraphIndex(vault_root)._open_read_snapshot()
     if conn is None:
@@ -11454,7 +14131,7 @@ def _without_settled_generics(
         item
         for item in candidates
         if not (
-            registry.is_generic(str(item.get("relation_type") or ""))
+            registry.is_bare(str(item.get("relation_type") or ""))
             and frozenset((rel, _page_rel(str(item.get("to") or "")))) in pairs
         )
     ]
@@ -11517,8 +14194,8 @@ def suggest_relations(
         warnings.append("model-backed graph relation suggestions unavailable")
     from . import relation_queue
 
-    # A generic proposal names no relation: it carries the ranked specific relations and the
-    # plain link, so the agent chooses one instead of taking the generic as the answer.
+    # A generic proposal names no relation: it carries the ranked specific relations, so the agent
+    # chooses one instead of taking the generic as the answer.
     fit = relation_queue.RelationFit(vault_root)
     proposed = _dedupe_candidates(candidates)[: max(0, limit)]
     from .vault_store import read as store_read
@@ -11559,7 +14236,7 @@ def suggest_relations(
                 registry, str(candidate.get("relation_type") or "")
             ),
         }
-        generic = relation_queue.generic_choice(registry, candidate, fit.options(candidate))
+        generic = relation_queue.generic_choice(fit, registry, candidate)
         if generic is not None:
             entry.update({**generic, "relation_label": None})
         review = reviews.get(relation_queue.candidate_identity(candidate))
@@ -11590,6 +14267,22 @@ def _bump_generation(conn: sqlite3.Connection) -> None:
     conn.execute(
         "INSERT INTO graph_meta(key, value) VALUES ('generation', '1') "
         "ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1"
+    )
+
+
+def unit_links_generation_current(conn: sqlite3.Connection) -> bool:
+    """An older writer can change graph rows without updating the unit link projection."""
+    return conn.execute(
+        "SELECT 1 FROM graph_meta AS proof LEFT JOIN graph_meta AS generation "
+        "ON generation.key = 'generation' WHERE proof.key = 'unit_links_generation' "
+        "AND proof.value = COALESCE(generation.value, '0')",
+    ).fetchone() is not None
+
+
+def stamp_unit_links_generation(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO graph_meta(key, value) VALUES ('unit_links_generation', "
+        "COALESCE((SELECT value FROM graph_meta WHERE key = 'generation'), '0'))",
     )
 
 
@@ -11675,6 +14368,10 @@ def published_snapshot_token(conn: sqlite3.Connection) -> str:
         (_RECALL_CHECKPOINT_KEY, _GRAPH_SYNC_CHECKPOINT_KEY),
     ).fetchall()
     values = {str(key): value for key, value in rows}
+    return _published_snapshot_token(values)
+
+
+def _published_snapshot_token(values: Mapping[str, Any]) -> str:
     return json.dumps(
         [values.get(_RECALL_CHECKPOINT_KEY), values.get(_GRAPH_SYNC_CHECKPOINT_KEY)],
         sort_keys=True,
@@ -11703,6 +14400,9 @@ class SnapshotAdoption:
     #: The page reads the proof ended on, set only on an adoption. A standby
     #: passes them back as `prior_reads` when promotion finds the snapshot moved.
     proof_reads: _ProofReads | None = dataclass_field(default=None, compare=False, repr=False)
+    proved_resolver: vault_module.WikilinkResolver | None = dataclass_field(
+        default=None, compare=False, repr=False,
+    )
 
     def __bool__(self) -> bool:
         return self.adopted
@@ -11834,9 +14534,27 @@ def _converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
             # The marker and its raise count, so the clear below declines for
             # any debt raised after this sample -- including a repeat at the
             # same value, which a value compare-and-swap would erase.
-            observed = deferred_index.graph_full_rebuild_observation(root)
-            if observed is None:
-                return GraphDispatchResult.not_required()
+            try:
+                details = deferred_index.graph_full_rebuild_details(
+                    root, deadline=time.monotonic() + 0.05,
+                )
+                if details is None:
+                    return GraphDispatchResult.not_required()
+                index = EpistemicGraphIndex(root, mutation_coordinator=coordinator)
+                index._check_graph_rebuild_destination(details)
+            except _GraphSidecarRequiresReplacement:
+                return GraphDispatchResult(
+                    "failed", "graph_sidecar_requires_replacement",
+                    graph_sync.read_checkpoint(root),
+                )
+            except (
+                deferred_index.GraphFullRebuildStateUnavailable, graph_sync.GraphEpochUnreadable,
+            ):
+                checkpoint = graph_sync.read_checkpoint(root)
+                return GraphDispatchResult(
+                    "deferred" if checkpoint is not None else "failed",
+                    "graph_epoch_unavailable", checkpoint,
+                )
             state = graph_sync.classify_epoch(root)
             if state.kind in {"pre_floor", "recoverable"}:
                 # Never wait on a committing batch while holding the writers'
@@ -11849,16 +14567,30 @@ def _converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
                 state = graph_sync.classify_epoch(root)
             checkpoint = graph_sync.read_checkpoint(root)
             if state.kind not in {"legacy", "coherent"}:
+                deadline = time.monotonic() + 0.05
+                damage = index._probe_graph_sidecar_damage(deadline=deadline)
+                if damage is not None and damage.kind == "fatal":
+                    require_startup_source_proof(root)
+                    return GraphDispatchResult(
+                        "failed", "graph_sidecar_requires_replacement", checkpoint,
+                    )
                 if checkpoint is None:
                     return GraphDispatchResult("failed", "graph_epoch_unavailable")
-                return GraphDispatchResult(
-                    "deferred", "graph_epoch_unavailable", checkpoint
-                )
-            index = EpistemicGraphIndex(root, mutation_coordinator=coordinator)
+                if damage is None:
+                    return GraphDispatchResult("deferred", "graph_epoch_unavailable", checkpoint)
+                try:
+                    epoch = graph_sync.canonical_publication_epoch(root, deadline=deadline)
+                except graph_sync.GraphEpochIncoherent:
+                    return GraphDispatchResult("deferred", "graph_epoch_unavailable", checkpoint)
+                if epoch.floor is None or epoch.checkpoint != checkpoint:
+                    return GraphDispatchResult("deferred", "graph_epoch_unavailable", checkpoint)
+                require_startup_source_proof(root)
+                # Only the proved derived acknowledgement is dispensable.
+                index._damaged_destination = _DamagedGraphDestination(damage, epoch)
         # The drain owns the debt, so a pass that saw only recorded movement may
         # pay it by publishing behind: the queue it leaves is the drain's own.
         try:
-            with _publishing_behind():
+            with _publishing_behind(allowed=not startup_source_proof_pending(root)):
                 if checkpoint is None:
                     behind = bool(index.rebuild_all().get("behind"))
                 else:
@@ -11881,7 +14613,7 @@ def _converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
         if checkpoint is None:
             return GraphDispatchResult("failed", "graph_convergence_failed")
         return GraphDispatchResult("deferred", "graph_convergence_deferred", checkpoint)
-    deferred_index.retire_observed_graph_full_rebuild(root, observed)
+    deferred_index.retire_observed_graph_full_rebuild(root, details.token)
     return GraphDispatchResult("completed", code, checkpoint)
 
 
@@ -12300,6 +15032,16 @@ def _checkpoint_binding_refusal(
     return None
 
 
+def _startup_source_repair_result(
+    required: graph_sync.GraphSyncCheckpoint | None, *, queued: bool,
+) -> GraphDispatchResult:
+    if not queued:
+        return GraphDispatchResult("failed", "graph_startup_source_unproved", required)
+    if required is None:
+        return GraphDispatchResult("completed", "graph_repair_queued_for_drain")
+    return GraphDispatchResult("deferred", "graph_repair_queued", required)
+
+
 def upsert_after_write(
     vault_root: Path,
     written_paths: list[Path],
@@ -12340,6 +15082,34 @@ def upsert_after_write(
                 vault_root, required, state_root=mutation_coordinator.state_root
             )
             return GraphDispatchResult("deferred", "graph_scheduling_disabled", required)
+        startup_pending = startup_source_proof_pending(vault_root)
+        outside_observation = (
+            required is not None
+            and not freshness.external_pending_unscoped(vault_root)
+            and freshness.external_pending(vault_root)
+            and not freshness.external_pending_only_for(vault_root, (*written_paths, *created))
+        )
+        if startup_pending or outside_observation:
+            covered_gap = (
+                not startup_pending
+                and required is not None
+                and index._graph_sync_predecessor_state(required)
+                == "graph_sync_gap_covered_by_receipts"
+            )
+            scope = {
+                rel for path in (*written_paths, *created)
+                if (rel := _vault_rel(vault_root, Path(path))) is not None
+            }
+            if scope and index._queue_graph_repair(
+                scope,
+                reason="startup_source_unproved" if startup_pending else "outside_observation",
+                graph_checkpoint=required,
+            ):
+                if covered_gap and not _caller_can_carry_pending(vault_root, mutation_coordinator):
+                    return GraphDispatchResult("deferred", "graph_repair_covered_gap", required)
+                return _startup_source_repair_result(required, queued=True)
+            if startup_pending:
+                return GraphDispatchResult("failed", "graph_startup_source_unproved", required)
         if required is not None and not index.available():
             predecessor_state = index._graph_sync_predecessor_state(required)
             unreadable = predecessor_state == "graph_sync_predecessor_unreadable"
@@ -12441,6 +15211,8 @@ def upsert_after_write(
                 if created
                 else index.refresh_paths(written_paths, graph_checkpoint=required, **replay)
             )
+            if report.get("startup_pending"):
+                return _startup_source_repair_result(required, queued=bool(report.get("queued")))
             if report.get("deferred"):
                 if report.get("queued") and _caller_can_carry_pending(
                     vault_root, mutation_coordinator
@@ -12471,6 +15243,8 @@ def upsert_after_write(
                     return GraphDispatchResult(
                         "deferred", "graph_repair_covered_gap", required
                     )
+                if report.get("scoped_repair_pending") and report.get("queued"):
+                    return GraphDispatchResult("deferred", "graph_repair_queued", required)
                 if report.get("external_pending") and report.get("queued"):
                     # The fence door, with its own code for D2's reason: the
                     # doctor and the recovery alarm must be able to tell a write
@@ -12542,6 +15316,8 @@ def upsert_after_write(
             if created
             else index.refresh_paths(written_paths, **acknowledged_batch, **replay)
         )
+        if report.get("startup_pending"):
+            return _startup_source_repair_result(required, queued=bool(report.get("queued")))
         if (
             required is not None
             and report.get("deferred")
@@ -12706,6 +15482,17 @@ def delete_after_remove(vault_root: Path, removed_rel_paths: list[str]) -> Graph
                 vault_root, required, state_root=mutation_coordinator.state_root
             )
             return GraphDispatchResult("deferred", "graph_index_disabled", required)
+        if startup_source_proof_pending(vault_root):
+            scope = set(removed_rel_paths)
+            if not index._queue_graph_repair(
+                scope, reason="startup_source_unproved", graph_checkpoint=required,
+            ):
+                return GraphDispatchResult("failed", "graph_startup_source_unproved", required)
+            if required is not None and not graph_scheduling_enabled():
+                graph_sync.register_deferred(
+                    vault_root, required, state_root=mutation_coordinator.state_root,
+                )
+            return _startup_source_repair_result(required, queued=True)
         index.delete_paths(removed_rel_paths)
         return GraphDispatchResult("completed", "delete_completed", required)
     except OpError as error:
@@ -12819,25 +15606,33 @@ def _file_node(
     *,
     state: semantic_index.SemanticParentIndexState,
     type_basis: note_types.Basis,
+    prepared_structure: Mapping[str, Any] | None = None,
+    mention_names: frozenset[str] | None = None,
 ) -> GraphNode:
     from . import activation
 
     frontmatter = page.frontmatter
     origin_date = frontmatter.get("created") or frontmatter.get("captured")
     updated = frontmatter.get("updated")
+    structure = prepared_structure
+    if structure is None:
+        structure = semantic_index.structural_metadata(state)
     metadata: dict[str, Any] = {
         "page_type": page.page_type,
         "status": frontmatter.get("status") if isinstance(frontmatter.get("status"), str) else None,
-        "scope": page.scope,
+        "scope": page.scope_under(type_basis),
         "origin": "file",
         # One versioned structural summary; readers interpret it per operation.
         STRUCTURAL_METADATA: {
-            **semantic_index.structural_metadata(state),
+            **structure,
             "frontmatter_link_counts": activation.frontmatter_link_counts(frontmatter),
             "body_wikilinks": len(activation.find_body_wikilinks(state.body)),
+            **({_ENTITY_MENTION_NAMES: sorted(mention_names)} if mention_names else {}),
         },
     }
-    if page.page_type == "entity" and frontmatter.get("entity_type"):
+    if type_basis.selects(page.page_type, note_types.entity_role) and frontmatter.get(
+        "entity_type"
+    ):
         # The authored label only; each reader resolves it with its own definitions.
         metadata["entity_type_raw"] = str(frontmatter["entity_type"])
     return GraphNode(
@@ -12860,7 +15655,7 @@ def _file_node(
             vault_root, page, selects=note_types.governed_endpoint, type_basis=type_basis
         ),
         activation_signal_version=activation._signal_version(page),
-        exomem_id=memory_refs.normalize_id(frontmatter.get(memory_refs.ID_FIELD)),
+        exomem_id=memory_refs.read_identity(frontmatter).id,
     )
 
 
@@ -12890,7 +15685,7 @@ def _unit_candidate_key(rel_path: str, unit: semantic_units.SemanticUnit) -> str
     return _candidate_key(rel_path, key, unit.form)
 
 
-def _unit_anchor(unit: semantic_units.SemanticUnit) -> str | None:
+def _unit_anchor(unit: semantic_units.SemanticUnit | unit_rows.UnitRow) -> str | None:
     if unit.form == "rich":
         return (
             unit.anchor
@@ -12900,7 +15695,9 @@ def _unit_anchor(unit: semantic_units.SemanticUnit) -> str | None:
     return unit.anchor
 
 
-def _parent_stamps(state: semantic_index.SemanticParentIndexState) -> dict[str, Any]:
+def _parent_stamps(
+    state: semantic_index.SemanticParentIndexState | unit_rows.UnitRow,
+) -> dict[str, Any]:
     return {
         "parent_generation": state.parent_generation,
         "parent_source_hash": state.parent_source_hash,
@@ -12908,7 +15705,7 @@ def _parent_stamps(state: semantic_index.SemanticParentIndexState) -> dict[str, 
     }
 
 
-def _candidate_metadata(unit: semantic_units.SemanticUnit) -> dict[str, Any]:
+def _candidate_metadata(unit: semantic_units.SemanticUnit | unit_rows.UnitRow) -> dict[str, Any]:
     """Selection-free unit facts a served unit node reports."""
     return {
         "form": unit.form,
@@ -12920,32 +15717,28 @@ def _candidate_metadata(unit: semantic_units.SemanticUnit) -> dict[str, Any]:
     }
 
 
-def _candidate_node(
-    page, unit: semantic_units.SemanticUnit, state: semantic_index.SemanticParentIndexState,
-) -> GraphNode:
-    key = semantic_units.occurrence_key(unit.form, unit.span, unit.source_hash)
+def _candidate_node(page, row: unit_rows.UnitRow) -> GraphNode:
+    """The graph node of one unit row. The row holds each fact; this holds the graph's own rules."""
     return GraphNode(
-        node_key=_candidate_key(page.rel_path, key, unit.form),
+        node_key=_candidate_key(row.path, row.occurrence_key, row.form),
         kind=CANDIDATE_KIND,
-        path=page.rel_path,
-        anchor=_unit_anchor(unit),
-        title=unit.title,
-        text=_node_text(
-            page, unit.content if unit.form == "compact" else unit.body or unit.title or ""
-        ),
-        source_hash=state.parent_source_hash,
-        line_start=unit.line,
-        line_end=unit.end_line,
+        path=row.path,
+        anchor=_unit_anchor(row),
+        title=row.title,
+        text=_unit_text(page, row.form, row.content, row.title),
+        source_hash=row.parent_source_hash,
+        line_start=row.line,
+        line_end=row.end_line,
         metadata={
             "origin": "structural_occurrence",
-            "occurrence_key": key,
-            **_candidate_metadata(unit),
-            **_parent_stamps(state),
+            "occurrence_key": row.occurrence_key,
+            **_candidate_metadata(row),
+            **_parent_stamps(row),
         },
         # Raw labels in the selected adapters' normalization domain; selected
         # interpretation decides every match these columns propose.
-        unit_category=semantic_language_registry.normalize_label(unit.category_raw),
-        unit_kind=unit.kind_key,
+        unit_category=row.category,
+        unit_kind=row.kind_key,
     )
 
 
@@ -12985,8 +15778,8 @@ def _unit_node(
         path=page.rel_path,
         anchor=_unit_anchor(unit),
         title=unit.title,
-        text=_node_text(
-            page, unit.content if unit.form == "compact" else unit.body or unit.title or ""
+        text=_unit_text(
+            page, unit.form, unit.content if unit.form == "compact" else unit.body, unit.title,
         ),
         source_hash=state.parent_source_hash,
         line_start=unit.line,
@@ -13067,17 +15860,30 @@ def _structural_edges_for_page(
             if destination is None:
                 continue
             dst_key, dst_page_key, target_kind, metadata = destination
-            edges.append(candidate_edge(
-                node_key, dst_key, relation.kind, "semantic_relation",
-                source_path=rel, source_anchor=anchor,
-                # Normalized so a reader can look candidates up by label.
-                raw_relation=relation_registry.normalize_relation(relation.raw.split(":", 1)[0]),
-                dst_page_key=dst_page_key, target_kind=target_kind,
-                metadata={
-                    **base, "line": relation.line, "raw": relation.raw,
-                    "target_kind": target_kind, **metadata,
-                },
-            ))
+            edges.append(
+                candidate_edge(
+                    node_key,
+                    dst_key,
+                    relation.kind,
+                    "semantic_relation",
+                    source_path=rel,
+                    source_anchor=anchor,
+                    # Normalized so a reader can look candidates up by label.
+                    raw_relation=relation_registry.normalize_relation(
+                        relation.raw.split(":", 1)[0]
+                    ),
+                    dst_page_key=dst_page_key,
+                    target_kind=target_kind,
+                    metadata={
+                        **base,
+                        "line": relation.line,
+                        "raw": relation.raw,
+                        "raw_target": relation.target,
+                        "target_kind": target_kind,
+                        **metadata,
+                    },
+                )
+            )
     # The note grammar admits every grammar-valid row with a target; membership
     # of a legacy row without a colon is the selected interpretation's choice.
     notes = markdown_relations.interpret_markdown_relations(
@@ -13099,18 +15905,31 @@ def _structural_edges_for_page(
             canonical_lines.add(relation.line)
         dst_key, dst_page_key, target_kind, metadata = destination
         dependent = relation.kind not in core_labels
-        edges.append((candidate_edge if dependent else page_edge)(
-            file_key, dst_key, relation.kind,
-            "markdown_relation" if relation.canonical else "semantic_relation",
-            source_path=rel, source_anchor=f"line-{relation.line}", raw_relation=relation.kind,
-            dst_page_key=dst_page_key, source_kind="file", target_kind=target_kind,
-            metadata={
-                "line": relation.raw, "canonical": relation.canonical,
-                **({"has_colon": colon.get(relation.line, False), "target_kind": target_kind}
-                   if dependent else {}),
-                **metadata,
-            },
-        ))
+        edges.append(
+            (candidate_edge if dependent else page_edge)(
+                file_key,
+                dst_key,
+                relation.kind,
+                "markdown_relation" if relation.canonical else "semantic_relation",
+                source_path=rel,
+                source_anchor=f"line-{relation.line}",
+                raw_relation=relation.kind,
+                dst_page_key=dst_page_key,
+                source_kind="file",
+                target_kind=target_kind,
+                metadata={
+                    "line": relation.raw,
+                    "canonical": relation.canonical,
+                    "raw_target": relation.target,
+                    **(
+                        {"has_colon": colon.get(relation.line, False), "target_kind": target_kind}
+                        if dependent
+                        else {}
+                    ),
+                    **metadata,
+                },
+            )
+        )
     edges.extend(_page_level_edges(
         vault_root, page, page_edge, body=page.body, canonical_lines=canonical_lines,
         resolver=resolver, visible=visible, check=check,
@@ -13135,6 +15954,27 @@ def _relation_target(
     resolve through the ordinary audience-aware vault resolver. `landing` and
     `target_exists` answer for the target page; without them the vault's files do.
     """
+    result = _link_target(
+        vault_root, raw_target, resolver, visible,
+        source_path=source_path, check=check, landing=landing,
+    )
+    if result is None:
+        return None
+    canonical, dst, page, details = result
+    return dst, page, _target_kind(vault_root, canonical, target_exists), details
+
+
+def _link_target(
+    vault_root: Path,
+    raw_target: str,
+    resolver: vault_module.WikilinkResolver,
+    visible: Callable[[str], bool] | None,
+    *,
+    source_path: str,
+    check: Callable[[], None] | None = None,
+    landing: Callable[[str, str], tuple[str, str, dict[str, str]]] | None = None,
+) -> tuple[str, str, str, dict[str, Any]] | None:
+    """Resolve an authored address and land its fragment without classifying the target file."""
     if check is not None:
         check()
     target, fragment = _split_target_fragment(raw_target)
@@ -13167,13 +16007,35 @@ def _relation_target(
         else:
             fragment_metadata = _unlanded_fragment(fragment)
     else:
-        dst_key, dst_page_key, fragment_metadata = (
-            _relation_destination(vault_root, canonical, fragment)
-            if landing is None else landing(canonical, fragment)
+        return canonical, *_land_link_target(
+            vault_root, canonical, fragment, landing=landing, resolved=not warning,
         )
-    return dst_key, dst_page_key, _target_kind(vault_root, canonical, target_exists), {
-        "target_resolution": "unresolved" if warning else "resolved",
-        **fragment_metadata,
+    return canonical, dst_key, dst_page_key, {
+        "target_resolution": "unresolved", **fragment_metadata,
+    }
+
+
+def _land_relation_target(
+    vault_root: Path, canonical: str, fragment: str, *,
+    landing: Callable[[str, str], tuple[str, str, dict[str, str]]] | None = None,
+    target_exists: Callable[[str], bool] | None = None, resolved: bool = True,
+) -> tuple[str, str, str, dict[str, Any]]:
+    """Land an already-normalized address for both the producer and stored typed target proofs."""
+    dst, page, details = _land_link_target(
+        vault_root, canonical, fragment, landing=landing, resolved=resolved,
+    )
+    return dst, page, _target_kind(vault_root, canonical, target_exists), details
+
+
+def _land_link_target(
+    vault_root: Path, canonical: str, fragment: str, *,
+    landing: Callable[[str, str], tuple[str, str, dict[str, str]]] | None,
+    resolved: bool,
+) -> tuple[str, str, dict[str, str]]:
+    dst, page, metadata = (_relation_destination(vault_root, canonical, fragment)
+                           if landing is None else landing(canonical, fragment))
+    return dst, page, {
+        "target_resolution": "resolved" if resolved else "unresolved", **metadata,
     }
 
 
@@ -13225,6 +16087,7 @@ def _page_level_edges(
                 "links_to",
                 "wikilink",
                 source_path=rel,
+                metadata={"raw_target": observation["target"]},
                 review_evidence={
                     "evidence": {
                         "source_path": rel,
@@ -13235,6 +16098,32 @@ def _page_level_edges(
             )
         )
     return edges
+
+
+def stored_relationship_edge(
+    relationship_id: str, relation_type: str, source: semantic_units.SemanticUnit,
+    path: str, target_path: str, target_key: str, target_parent: str | None,
+    target_anchor: str | None, target_kind: str | None,
+) -> GraphEdge:
+    """Project one canonical relationship as an exact unit relation candidate."""
+    occurrence = semantic_units.occurrence_key(source.form, source.span, source.source_hash)
+    candidate = _edge(
+        _candidate_key(path, occurrence, source.form), target_key, relation_type,
+        "semantic_relation",
+        source_path=path, source_anchor=source.anchor, source_hash=source.source_hash,
+        dst_page_key=_file_key(target_path), source_kind=source.kind, target_kind=target_kind,
+        metadata={
+            "occurrence_key": occurrence, "stored_relationship": relationship_id,
+            "bound_target_path": target_path, "bound_target_parent": target_parent,
+            "bound_source_parent": source.unit_ref.rpartition("#")[0] if source.unit_ref else None,
+            "target_fragment": target_anchor, "target_kind": target_kind,
+            "fragment_resolution": "unit" if target_anchor else None,
+        },
+    )
+    return replace(
+        candidate, edge_key=f"stored:{relationship_id}", relation_type=None,
+        parent_relation=None, registry_status=CANDIDATE_STATUS, resolver_source_kind=None,
+    )
 
 
 def _edges_for_page(
@@ -13325,6 +16214,12 @@ def _node_text(page, text: str) -> str:
     """Unit text as stored: withheld before it is written, because node text is
     what a graph query's `LIKE` matches, so a payload must not decide a match."""
     return _served(page.rel_path, text)
+
+
+def _unit_text(page, form: str, content: str | None, title: str | None) -> str:
+    """A rich unit without a body reads as its title."""
+    text = content if form == "compact" else content or title
+    return _node_text(page, text or "")
 
 
 def _body_wikilink_paths(
@@ -13444,6 +16339,39 @@ def landing_from_bytes(
     return lambda canonical, fragment: _relation_destination(
         vault_root, canonical, fragment, page_bytes=page_bytes
     )
+
+
+def graph_dependencies(
+    state: semantic_index.SemanticParentIndexState,
+) -> tuple[tuple[str, str, bool], ...]:
+    return tuple(_dependency_records(state.body, state.candidates))
+
+
+def neutral_summary_landing(
+    path: str, fragment: str, selected: semantic_units.SelectedStructure,
+) -> tuple[str, str, dict[str, str]] | None:
+    """Land a proven neutral summary. Misses still need the byte-based heading check."""
+    match = selected.resolve_fragment(fragment)
+    page_key = _file_key(path)
+    if match.index is not None:
+        unit = selected.units[match.index]
+        return named_unit_landing(path, fragment, [(unit.occurrence_key, unit.form)])
+    if match.status == "ambiguous":
+        return page_key, page_key, {"target_fragment": fragment, "fragment_resolution": "ambiguous"}
+    return None
+
+
+def named_unit_landing(
+    path: str, fragment: str, matches: Sequence[tuple[str, str]],
+) -> tuple[str, str, dict[str, str]]:
+    """Land one or more neutral occurrences of a name on the current page."""
+    page_key = _file_key(path)
+    if len(matches) == 1:
+        key, form = matches[0]
+        return _candidate_key(path, key, form), page_key, {
+            "target_fragment": fragment, "fragment_resolution": "unit",
+        }
+    return page_key, page_key, {"target_fragment": fragment, "fragment_resolution": "ambiguous"}
 
 
 def _relation_destination(
@@ -13581,6 +16509,55 @@ def _file_key(rel_path: str) -> str:
     return f"file:{_page_rel(rel_path)}"
 
 
+def _name_mentions_page(
+    status: str, mentions: list[dict[str, Any]], continuation: str | None = None
+) -> dict[str, Any]:
+    page: dict[str, Any] = {"status": status, "mentions": mentions}
+    if status in _NAME_MENTIONS_OUTCOMES:
+        page["outcome"] = _NAME_MENTIONS_OUTCOMES[status]
+    if continuation is not None:
+        page["continuation"] = continuation
+    return page
+
+
+def _seek_admitted(
+    fetch: Callable[[dict[str, tuple[Any, ...] | None]], dict[str, list[tuple[Any, ...]]]],
+    admitted: Callable[[dict[str, list[tuple[Any, ...]]]], dict[str, list[tuple[Any, ...]]]],
+    keys: Iterable[str],
+    *,
+    want: int,
+    size: int,
+) -> tuple[dict[str, list[tuple[Any, ...]]], set[str]]:
+    """Up to `want` rows per key that the reader may see, read in keyset order `size` rows
+    at a time.
+
+    `fetch` reads, in one statement, the next page of each open key after the last row read for that
+    key (None before the first), each page in keyset order. `admitted` returns the rows of those
+    pages that the reader may see, in the same order. A withheld row only moves its key's seek
+    position, and the reads stay within the request's read budget: the keys still open when it runs
+    out come back second, with the rows found so far.
+    """
+    from . import request_budget
+
+    found: dict[str, list[tuple[Any, ...]]] = {key: [] for key in keys}
+    after: dict[str, tuple[Any, ...] | None] = dict.fromkeys(found)
+    try:
+        while after:
+            request_budget.checkpoint()
+            pages = fetch(after)
+            kept = admitted(pages)
+            for key in list(after):
+                page = pages.get(key, [])
+                found[key].extend(kept.get(key, [])[: want - len(found[key])])
+                if len(found[key]) >= want or len(page) < size:
+                    del after[key]
+                else:
+                    after[key] = page[-1]
+    except request_budget.ReadBudgetExhausted:
+        return found, set(after)
+    return found, set()
+
+
 def _hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
 
@@ -13650,86 +16627,98 @@ def _edge(
     )
 
 
-def _insert_node(conn: sqlite3.Connection, node: GraphNode) -> None:
+# SQLite column order shared by prepared graph records and the ordinary writer.
+_NODE_COLUMNS = (
+    "node_key", "kind", "path", "anchor", "title", "text", "source_hash", "line_start",
+    "line_end", "metadata", "unit_ref", "unit_category", "unit_kind", "page_type",
+    "lifecycle_status", "tags_json", "project", "origin_date", "updated_date", "access_tier",
+    "review_eligible", "activation_signal_version", "exomem_id", "activation_priority",
+    "activation_connected", "activation_typed_relations", "activation_assertion_blocks",
+    "activation_provenance_relations", "activation_unregistered",
+)
+_EDGE_COLUMNS = (
+    "edge_key", "src_key", "dst_key", "dst_page_key", "relation_type", "raw_relation",
+    "parent_relation", "registry_status", "registry_version", "registry_hash", "origin",
+    "source_path", "source_anchor", "metadata", "resolver_project", "resolver_page_type",
+    "resolver_source_kind", "resolver_target_kind", "resolver_origin", "review_evidence",
+    "raw_target",
+)
+# A store before the owner pass that adds `raw_target` (the last column) writes the others.
+_OWNER1_EDGE_COLUMNS = _EDGE_COLUMNS[:-1]
+_INSERT_NODE = _graph_insert("graph_nodes", _NODE_COLUMNS)
+_INSERT_EDGE = _graph_insert("graph_edges", _EDGE_COLUMNS)
+
+
+def _node_values(node: GraphNode) -> tuple[Any, ...]:
     metadata = node.metadata or {}
     # Shared rows never hold a selected public unit ref or activation measure:
     # both depend on each page's selected instance. The legacy columns keep
     # their neutral values until the next schema change removes them.
-    conn.execute(
-        "INSERT OR REPLACE INTO graph_nodes "
-        "(node_key, kind, path, anchor, title, text, source_hash, line_start, "
-        "line_end, metadata, unit_ref, unit_category, unit_kind, page_type, "
-        "lifecycle_status, tags_json, project, origin_date, updated_date, access_tier, "
-        "review_eligible, activation_signal_version, exomem_id, activation_priority, "
-        "activation_connected, activation_typed_relations, activation_assertion_blocks, "
-        "activation_provenance_relations, activation_unregistered) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-        "?, ?, ?, ?, ?, ?)",
-        (
-            node.node_key,
-            node.kind,
-            node.path,
-            node.anchor,
-            node.title,
-            node.text,
-            node.source_hash,
-            node.line_start,
-            node.line_end,
-            json.dumps(metadata, sort_keys=True),
-            None,
-            node.unit_category,
-            node.unit_kind,
-            node.page_type,
-            node.lifecycle_status,
-            json.dumps(list(node.tags), ensure_ascii=False, sort_keys=True),
-            node.project,
-            node.origin_date,
-            node.updated_date,
-            node.access_tier,
-            int(node.review_eligible),
-            node.activation_signal_version,
-            node.exomem_id,
-            node.activation_priority,
-            int(node.activation_connected),
-            node.activation_typed_relations,
-            node.activation_assertion_blocks,
-            node.activation_provenance_relations,
-            node.activation_unregistered,
-        ),
+    return (
+        node.node_key,
+        node.kind,
+        node.path,
+        node.anchor,
+        node.title,
+        node.text,
+        node.source_hash,
+        node.line_start,
+        node.line_end,
+        json.dumps(metadata, sort_keys=True),
+        None,
+        node.unit_category,
+        node.unit_kind,
+        node.page_type,
+        node.lifecycle_status,
+        json.dumps(list(node.tags), ensure_ascii=False, sort_keys=True),
+        node.project,
+        node.origin_date,
+        node.updated_date,
+        node.access_tier,
+        int(node.review_eligible),
+        node.activation_signal_version,
+        node.exomem_id,
+        node.activation_priority,
+        int(node.activation_connected),
+        node.activation_typed_relations,
+        node.activation_assertion_blocks,
+        node.activation_provenance_relations,
+        node.activation_unregistered,
     )
+
+
+def _edge_values(edge: GraphEdge) -> tuple[Any, ...]:
+    return (
+        edge.edge_key,
+        edge.src_key,
+        edge.dst_key,
+        edge.dst_page_key or edge.dst_key,
+        edge.relation_type,
+        edge.raw_relation,
+        edge.parent_relation,
+        edge.registry_status,
+        edge.registry_version,
+        edge.registry_hash,
+        edge.origin,
+        edge.source_path,
+        edge.source_anchor,
+        json.dumps(edge.metadata or {}, sort_keys=True),
+        edge.resolver_project,
+        edge.resolver_page_type,
+        edge.resolver_source_kind,
+        edge.resolver_target_kind,
+        edge.resolver_origin,
+        json.dumps(edge.review_evidence or {}, ensure_ascii=False, sort_keys=True),
+        (edge.metadata or {}).get("raw_target"),
+    )
+
+
+def _insert_node(conn: sqlite3.Connection, node: GraphNode) -> None:
+    conn.execute(_INSERT_NODE, _node_values(node))
 
 
 def _insert_edge(conn: sqlite3.Connection, edge: GraphEdge) -> None:
-    conn.execute(
-        "INSERT OR REPLACE INTO graph_edges "
-        "(edge_key, src_key, dst_key, dst_page_key, relation_type, raw_relation, "
-        "parent_relation, registry_status, registry_version, registry_hash, origin, "
-        "source_path, source_anchor, metadata, resolver_project, resolver_page_type, "
-        "resolver_source_kind, resolver_target_kind, resolver_origin, review_evidence) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            edge.edge_key,
-            edge.src_key,
-            edge.dst_key,
-            edge.dst_page_key or edge.dst_key,
-            edge.relation_type,
-            edge.raw_relation,
-            edge.parent_relation,
-            edge.registry_status,
-            edge.registry_version,
-            edge.registry_hash,
-            edge.origin,
-            edge.source_path,
-            edge.source_anchor,
-            json.dumps(edge.metadata or {}, sort_keys=True),
-            edge.resolver_project,
-            edge.resolver_page_type,
-            edge.resolver_source_kind,
-            edge.resolver_target_kind,
-            edge.resolver_origin,
-            json.dumps(edge.review_evidence or {}, ensure_ascii=False, sort_keys=True),
-        ),
-    )
+    conn.execute(_INSERT_EDGE, _edge_values(edge))
 
 
 def _node_row_to_dict(row) -> dict[str, Any]:
@@ -13933,6 +16922,24 @@ def _current_unit_status(
     parent_ref, separator, _fragment = str(unit_ref or "").rpartition("#")
     if not separator or not parent_ref:
         return "missing", [], [], {}, False
+    from .vault_store import mode as store_mode
+    from .vault_store import unit_anchors
+
+    if store_mode.store_mode_for_reads(view.vault_root):
+        alias = unit_anchors.lookup_many(view.conn, (unit_ref,)).get(unit_ref)
+        if alias is not None:
+            path = alias.parent_path
+            if not view.allowed(path) or (view.seed_keep is not None and not view.seed_keep(path)):
+                return unit_anchors.hidden(unit_ref).status, [], [], {}, False
+            target = _current_page_unit(
+                view.vault_root,
+                path,
+                lambda document: unit_anchors.resolve(document, unit_ref, alias),
+            )
+            if target.drift is not None:
+                return "stale", [], [], {}, False
+            seed = _unit_node(target.page, target.unit, target.state).as_dict()
+            return "found", [path], [seed], {}, False
     paths, seeds, drift_counts, work_exhausted = _current_unit_parent_paths(
         view,
         parent_ref=parent_ref,
@@ -13996,7 +17003,10 @@ def _current_page_unit(
         return unanswered("missing", "missing_parent")
     except (OSError, UnicodeError):
         return unanswered("missing", "parent_unavailable")
-    if parent_ref is not None and memory_refs.ref_from_markdown(source) != parent_ref:
+    if parent_ref is not None and (
+        context_refs.stored(memory_refs.ref_from_markdown(source))
+        != context_refs.stored(parent_ref)
+    ):
         return unanswered("missing", "parent_ref_mismatch")
     try:
         loader = (
@@ -14242,6 +17252,14 @@ def _homonym_paths(
     return homonyms
 
 
+def warm_homonyms(vault_root: Path, check: Callable[[], None]) -> None:
+    """Group the resident recall resolver's names, so a restricted reader's first request need not.
+
+    The groups hold nothing of a caller (see `_HOMONYM_PATHS`), so one pass serves every reader.
+    """
+    _homonym_paths(vault_root, find_module.recall_resolver_snapshot(vault_root), check)
+
+
 @contextmanager
 def homonyms_across_patch(
     vault_root: Path, resolver: vault_module.WikilinkResolver, rels: Iterable[str],
@@ -14430,18 +17448,26 @@ class GraphView:
         self._authored: dict[str, list[dict[str, Any]] | None] = {}
         self._evidence: dict[str, dict[str, dict[str, Any]]] = {}
         self._node_paths: dict[str, str | None] = {}
+        self._family_target_proofs: dict[tuple[str, str], vault_module.WikilinkMatches] = {}
+
+    def _require_current_parser(self) -> None:
+        from .vault_store import read as store_read
+
+        store_read.require_current_parser(self.conn)
 
     def _summaries(self, paths: list[str]) -> dict[str, Mapping[str, Any]]:
+        self._require_current_parser()
         if self.source_limit is not None:
             return self._bounded_summaries(paths)
-        return {
-            str(path): _json(metadata).get(STRUCTURAL_METADATA) or {}
-            for path, metadata in self.conn.execute(
-                "SELECT path, metadata FROM graph_nodes "
-                "WHERE node_key IN (SELECT 'file:' || value FROM json_each(?))",
-                (json.dumps(paths),),
-            )
-        }
+        summaries: dict[str, Mapping[str, Any]] = {}
+        for path, metadata in self.conn.execute(
+            "SELECT path, metadata FROM graph_nodes "
+            "WHERE node_key IN (SELECT 'file:' || value FROM json_each(?))",
+            (json.dumps(paths),),
+        ):
+            self._check()
+            summaries[str(path)] = _json(metadata).get(STRUCTURAL_METADATA) or {}
+        return summaries
 
     def _check(self) -> None:
         if self.check is not None:
@@ -14555,6 +17581,7 @@ class GraphView:
 
     def parent(self, rel_path: str) -> semantic_index.SelectedParent | None:
         """The admitted page's selected interpretation, or None when unavailable."""
+        self._require_current_parser()
         self.preflight([rel_path])
         if rel_path in self.interrupted:
             return None
@@ -14588,6 +17615,25 @@ class GraphView:
         self.parents.hold(
             rel_path, None if metadata is None else _json(metadata).get(STRUCTURAL_METADATA) or {}
         )
+
+    def admit(self, paths: Iterable[str]) -> None:
+        """Prepare stored candidates' admission in bounded metadata/body batches
+        before point selection.
+        """
+        from . import request_budget
+        from .governance import egress
+        from .vault_store import read as store_read
+
+        unknown = sorted({path for path in paths if path not in self.parents._admitted})
+        if not unknown:
+            return
+        with store_read.snapshot(self.vault_root) as snapshot:
+            for start in range(0, len(unknown), store_read.KEYS_PER_QUERY):
+                request_budget.checkpoint()
+                chunk = unknown[start:start + store_read.KEYS_PER_QUERY]
+                with snapshot.prefetch(chunk):
+                    egress.announce(chunk)
+                    self.parents._admitted.update(self.parents._allowed_many(chunk))
 
     def prefetch(self, paths: Iterable[str]) -> None:
         """Read many admitted pages' stored summaries in one query before serving."""
@@ -14629,7 +17675,7 @@ class GraphView:
             return row
         metadata = dict(row.get("metadata") or {})
         served = {**row, "metadata": metadata}
-        if metadata.get("page_type") != "entity":
+        if not note_types.entity_hub(metadata.get("page_type")):
             return served
         parent = self.parent(path)
         if parent is None or parent.definitions is None:
@@ -14652,9 +17698,11 @@ class GraphView:
 
     def unit_parent_candidates(self, unit_ref: str) -> tuple[list[str], bool]:
         """Admit indexed parents before interpretation, diagnostics, or the cap."""
+        self._require_current_parser()
         parent_ref, separator, _fragment = str(unit_ref or "").rpartition("#")
         if not separator or not parent_ref:
             return [], False
+        parent_ref = context_refs.stored(parent_ref)
         if parent_ref not in self._unit_parents:
             candidates: list[str] = []
             overflow = False
@@ -14707,6 +17755,138 @@ class GraphView:
         """Serve one row selected as `EDGE_COLUMNS`."""
         return self.edge(_edge_row_to_dict(row))
 
+    def replaced_units(
+        self, predecessors: Mapping[str, tuple[str, str]], *, edge_limit: int, source_limit: int,
+    ) -> frozenset[str] | None:
+        """Find exact predecessor keys through incoming unit relations in an unrestricted view."""
+        # The graph snapshot must cover the predecessor bytes admitted earlier.
+        pages = json.dumps(dict(predecessors.values()))
+        different = self.conn.execute(
+            "SELECT 1 FROM json_each(?) AS predecessor "
+            "LEFT JOIN graph_nodes AS page ON page.node_key = 'file:' || predecessor.key "
+            "WHERE page.source_hash IS NOT predecessor.value LIMIT 1",
+            (pages,),
+        ).fetchone()
+        if different is not None:
+            return None
+        replacing, relation_parameters = _family_relation_predicate(
+            relation_registry.core_registry(), (), self.interpretations, ("replaces",),
+        )
+        self._check()
+        # The neutral row can land elsewhere. The selected parser owns the exact end.
+        rows = self.conn.execute(
+            f"SELECT predecessor.key, {EDGE_COLUMNS} FROM json_each(?) AS predecessor "
+            "CROSS JOIN graph_edges AS e ON e.dst_page_key = 'file:' || predecessor.key "
+            "WHERE e.origin = 'semantic_relation' AND e.source_path <> predecessor.key "
+            f"AND {replacing} "
+            "AND json_extract(e.metadata, '$.target_fragment') IS NOT NULL "
+            "LIMIT ?",
+            (pages, *relation_parameters, edge_limit + 1),
+        ).fetchall()
+        sources = {str(row[11]) for row in rows}
+        if len(rows) > edge_limit or len(sources) > source_limit:
+            return None
+        if not rows:
+            return frozenset()
+        paths = sources | {str(row[0]) for row in rows}
+        # The source-count cap cannot bound the combined parser summaries.
+        sizes = self.conn.execute(
+            "SELECT length(CAST(metadata AS BLOB)) FROM graph_nodes "
+            "WHERE node_key IN (SELECT 'file:' || value FROM json_each(?))",
+            (json.dumps(sorted(paths)),),
+        )
+        summary_bytes = 0
+        for size, in sizes:
+            self._check()
+            summary_bytes += size or 0
+            if summary_bytes > runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES:
+                return None
+        self.prefetch(paths)
+        by_source: dict[str, list[dict[str, Any]]] = {}
+        for path, *row in rows:
+            self._node_paths[row[2]] = path
+            edge = self.edge_row(row)
+            if (
+                edge is not None
+                and edge["dst_key"] in predecessors
+                and (edge.get("metadata") or {}).get("unit_ref")
+                and relation_registry.traversable_resolution_status(edge.get("registry_status"))
+                and self.has(edge, "replaces")
+            ):
+                by_source.setdefault(edge["source_path"], []).append(edge)
+        if self.unavailable:
+            return None
+        return self._validate_replacement_sources(by_source)
+
+    def _validate_replacement_sources(
+        self, by_source: Mapping[str, Sequence[dict[str, Any]]],
+    ) -> frozenset[str] | None:
+        """Check normal unit diagnostics that the structural graph does not retain."""
+        from . import activation
+        from .vault_store import read as store_read
+
+        if not by_source:
+            return frozenset()
+        authors: dict[str, tuple[str, Sequence[dict[str, Any]]]] = {}
+        type_basis = note_types.Basis(self.vault_root)
+        status_basis = lifecycle_statuses.Basis(self.vault_root)
+        for path, edges in by_source.items():
+            parent = self.parent(path)
+            if parent is None:
+                return None
+            page = ParsedPage(
+                path=self.vault_root / path, rel_path=path, frontmatter=dict(parent.frontmatter),
+                body="", title="", mtime=0.0,
+            )
+            if not activation.structurally_eligible(
+                self.vault_root, page, selects=note_types.governed_endpoint, type_basis=type_basis,
+            ):
+                continue
+            status = status_basis.classify(
+                page.frontmatter.get("status"), path=path, frontmatter=page.frontmatter,
+            )
+            if status.lifecycle_class is None:
+                return None
+            # A later replacement or archival does not undo a historical author's decision.
+            if status.live or status.historical:
+                source_hash = parent.metadata.get("parent_source_hash")
+                if not source_hash:
+                    return None
+                authors[path] = (source_hash, edges)
+        if not authors:
+            return frozenset()
+        snapshot = store_read.snapshot_for_connection(self.conn)
+        batch = snapshot.prefetch(authors) if snapshot is not None else nullcontext()
+        replaced: set[str] = set()
+        with batch:
+            if snapshot is not None:
+                total_bytes = sum(meta.size for meta in snapshot.page_metas(authors).values())
+                if total_bytes > runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES:
+                    return None
+            for path, (source_hash, edges) in authors.items():
+                try:
+                    with runtime_resources.semantic_preparation(
+                        self.vault_root, self.vault_root / path,
+                        limit_bytes=runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES,
+                        check=self._check, expected_hash=source_hash,
+                    ) as prepared:
+                        state = semantic_index.selected_parent_index_state(
+                            self.vault_root, path, source=prepared.source,
+                        )
+                        wanted = {edge["src_key"] for edge in edges}
+                        validity = {}
+                        for unit in state.document.units:
+                            self._check()
+                            key = _unit_candidate_key(path, unit)
+                            if key in wanted:
+                                validity[key] = not state.document.has_errors_in(unit)
+                except (OSError, ValueError, runtime_resources.PreparationBudgetExceeded):
+                    return None
+                if state.definitions_unavailable or validity.keys() != wanted:
+                    return None
+                replaced.update(edge["dst_key"] for edge in edges if validity[edge["src_key"]])
+        return frozenset(replaced)
+
     def node_row(self, row: tuple[Any, ...]) -> dict[str, Any] | None:
         """Serve one row selected as `NODE_SELECT`."""
         return self.serve(_node_row_to_dict(row))
@@ -14720,6 +17900,7 @@ class GraphView:
         `exomem_edge_behaves(EDGE_COLUMNS, behaviour)` returns 1 or 0 for whether the served
         relation has that behaviour, and NULL on the same candidates.
         """
+        self._require_current_parser()
         # SQLite asks for a row's relation and status back to back; keeping only
         # the last row serves both without holding one object per edge.
         last: list[Any] = [None, None]
@@ -14749,6 +17930,9 @@ class GraphView:
         self.conn.create_function("exomem_edge_behaves", width + 1, behaves)
 
     def node(self, key: str) -> dict[str, Any] | None:
+        # These prefixes are the graph's closed node-key protocol for semantic occurrences.
+        if key.startswith(("unit:", "block:")):
+            self._require_current_parser()
         if key not in self._nodes:
             path = self.node_path(key) if self.source_limit is not None else None
             if path is not None:
@@ -14782,12 +17966,26 @@ class GraphView:
             parent = self.parent(str(row.get("source_path") or ""))
             if parent is None:
                 return None
+            if metadata.get("stored_relationship"):
+                target = self.parent(str(metadata["bound_target_path"]))
+                target_ref = metadata["bound_target_parent"]
+                if (target is None or context_refs.stored(parent.structure.parent_ref)
+                        != context_refs.stored(metadata["bound_source_parent"])
+                        or (target_ref is not None
+                            and context_refs.stored(target.structure.parent_ref)
+                            != context_refs.stored(target_ref))):
+                    return None
+                fragment = metadata.get("target_fragment")
+                if fragment and target.structure.resolve_fragment(fragment).index is None:
+                    return None
             occurrence = metadata.get("occurrence_key")
             unit = parent.structure.unit(str(occurrence)) if occurrence else None
             if occurrence and unit is None:
                 return None
             raw = str(row.get("raw_relation") or "")
             registry = parent.relations
+            if metadata.get("stored_relationship") and registry.definition(raw) is None:
+                return None
             if unit is None and not (metadata.get("canonical") or metadata.get("has_colon")) and (
                 raw not in registry.keys and raw not in registry.aliases
             ):
@@ -14824,6 +18022,8 @@ class GraphView:
                     kind=unit.kind, category=unit.category,
                     **({"block_kind": unit.kind} if unit.form == "rich" else {}),
                 )
+                # A unit's relation takes the unit's dates; its end makes the edge history.
+                metadata.update(date_precision.record(unit, date.today()))
             row = {
                 **row,
                 "relation_type": resolution.canonical,
@@ -14845,11 +18045,12 @@ class GraphView:
 
     def _land(self, row: dict[str, Any]) -> dict[str, Any]:
         """Land a fragment on the unit the target page's own interpretation names."""
+        self._require_current_parser()
         metadata = dict(row.get("metadata") or {})
+        if "alias_anchor" in metadata:
+            return self._land_alias(row, metadata)
         dst = str(row.get("dst_key") or "")
-        target_path = dst.removeprefix("file:") if dst.startswith("file:") else _path_for_node_key(
-            self.conn, dst
-        )
+        target_path = dst.removeprefix("file:") if dst.startswith("file:") else self.node_path(dst)
         page_key = _file_key(target_path) if target_path else dst
         target = self.parent(target_path) if target_path else None
         outcome = str(metadata.get("fragment_resolution") or "")
@@ -14867,6 +18068,33 @@ class GraphView:
         metadata["fragment_resolution"] = outcome
         return {**row, "dst_key": dst_key, "metadata": metadata}
 
+    def _land_alias(self, row: dict[str, Any], metadata: dict[str, Any]) -> dict[str, Any]:
+        """Verify the current and former targets without exposing alias metadata."""
+        anchor = metadata.pop("alias_anchor")
+        old_path = metadata.pop("alias_source_path")
+        parent_ref = metadata.pop("alias_parent_ref")
+        metadata.pop("alias_conflict", None)
+        old = self.parent(old_path)
+        key = _file_key(old_path)
+        outcome = "missing"
+        if old is not None:
+            path = self.node_path(str(row.get("dst_key") or ""))
+            target = self.parent(path) if path is not None else None
+            if (
+                path is not None
+                and target is not None
+                and target.structure.parent_ref is not None
+                and context_refs.stored(target.structure.parent_ref)
+                == context_refs.stored(parent_ref)
+            ):
+                reference = semantic_units._anchored_unit_ref(target.structure.parent_ref, anchor)
+                current = target.structure.resolve_unit(reference)
+                if current.index is not None:
+                    unit = target.structure.units[current.index]
+                    key, outcome = _candidate_key(path, unit.occurrence_key, unit.form), "unit"
+        metadata["fragment_resolution"] = outcome
+        return {**row, "dst_key": key, "metadata": metadata}
+
     def _shared_resolver(self) -> vault_module.WikilinkResolver:
         """The recall resolver the graph itself is built with, read once per view.
 
@@ -14875,6 +18103,185 @@ class GraphView:
         if self._resolver is None:
             self._resolver = find_module.recall_resolver_snapshot(self.vault_root)
         return self._resolver
+
+    def unit_links(
+        self, path: str, *, incoming: bool, limit: int, after: tuple[str, int] | None,
+        bindings: Mapping[str, Collection[str] | None] | None = None,
+    ) -> UnitLinkPage:
+        """Resolve candidates under this view before counting or choosing a continuation."""
+        total = 0
+        window: list[tuple[str, UnitLink]] = []
+        for source, link in self.visible_unit_links(path, incoming=incoming, bindings=bindings):
+            total += 1
+            if (after is None or (source, link.occurrence) > after) and len(window) <= limit:
+                window.append((source, link))
+        more = len(window) > limit
+        links = tuple(window[:limit])
+        next_after = (links[-1][0], links[-1][1].occurrence) if more else None
+        return UnitLinkPage(links, total, next_after)
+
+    def visible_unit_links(
+        self,
+        path: str,
+        *,
+        incoming: bool,
+        bindings: Mapping[str, Collection[str] | None] | None = None,
+        ordered: bool = True,
+    ) -> Iterator[tuple[str, UnitLink]]:
+        """Stream selected unit links, in order when a page needs it."""
+        self.parents.admit([path])
+        if not self.allowed(path):
+            return
+        shared = self._shared_resolver()
+        pending = self.conn.execute("SELECT path FROM store_derivation_queue ORDER BY path")
+        while pending_paths := [row[0] for row in pending.fetchmany(_SQL_PARAMETER_BATCH)]:
+            if self.keep is None or path in pending_paths:
+                raise GraphSnapshotUnavailable("the unit link index has pending pages")
+            # A visible pending page can add a link absent from the current dependency index.
+            self.parents.admit(pending_paths)
+            if any(self.allowed(source) for source in pending_paths):
+                raise GraphSnapshotUnavailable("the unit link index has pending pages")
+        if incoming:
+            from .governance import trusted_views
+
+            prior_paths = trusted_views.source(self.conn, "prior_paths")
+            names = {path, *(prior for (prior,) in self.conn.execute(
+                f"SELECT prior_path FROM {prior_paths} WHERE path = ?", (path,),  # noqa: S608
+            ))}
+            keys = sorted(_dependency_changed_keys(names, shared))
+            # An existence proof can stop in either indexed branch. A page needs both in order.
+            combine = " UNION " if ordered else " UNION ALL "
+            order = " ORDER BY l.source_path, l.occurrence" if ordered else ""
+            # Use the name and destination indexes even when statistics are skewed by hubs.
+            candidates = self.conn.execute(
+                "WITH candidates AS ("
+                " SELECT source_path, occurrence FROM graph_unit_links"
+                " INDEXED BY idx_graph_unit_links_target WHERE target_path = ?" + combine +
+                " SELECT l.source_path, l.occurrence FROM graph_dependencies AS d"
+                " INDEXED BY idx_graph_fragment_dependencies"
+                " CROSS JOIN graph_unit_links AS l INDEXED BY idx_graph_unit_links_authored"
+                " ON l.source_path = d.source_path AND l.raw_target = d.raw_target"
+                " WHERE d.lookup_key IN (SELECT value FROM json_each(?))"
+                " AND instr(d.raw_target, '#') > 0"
+                ") SELECT l.* FROM candidates AS c"
+                " CROSS JOIN graph_unit_links AS l USING(source_path, occurrence)" + order,
+                (path, json.dumps(keys)),
+            )
+        else:
+            candidates = self.conn.execute(
+                "SELECT * FROM graph_unit_links WHERE source_path = ? ORDER BY occurrence", (path,),
+            )
+        destinations: dict[str, str | None] = {}
+        landed: dict[tuple[str, str], tuple[str, str] | None] = {}
+        batch_size = _SQL_PARAMETER_BATCH if ordered else _UNIT_LINK_PAGE_SIZE
+        while batch := candidates.fetchmany(batch_size):
+            self._check()
+            sources = {row[0] for row in batch}
+            self.parents.admit(sources)
+            visible_rows = [
+                (source, UnitLink(*record)) for source, *record in batch if self.allowed(source)
+            ]
+            addresses = [
+                (source, link, _page_target(link.raw_target) or source)
+                for source, link in visible_rows
+            ]
+            if not self._land_unit_addresses(
+                {(address, link.fragment) for _, link, address in addresses}, destinations, landed,
+            ):
+                raise GraphSnapshotUnavailable("the unit link index lacks a selected target")
+            for source, link, address in addresses:
+                target = destinations[address]
+                resolved = landed.get((target, link.fragment)) if target is not None else None
+                if resolved is None or (incoming and resolved[0] != path):
+                    continue
+                target, destination = resolved
+                if bindings is not None:
+                    if destination not in bindings:
+                        continue
+                    fragments = bindings[destination]
+                    if fragments is not None and link.fragment not in fragments:
+                        continue
+                yield source, replace(
+                    link, target_path=target, dst_key=destination,
+                    resolution="unit", embed=bool(link.embed),
+                )
+
+    def _land_unit_addresses(
+        self, addresses: set[tuple[str, str]], destinations: dict[str, str | None],
+        landed: dict[tuple[str, str], tuple[str, str] | None],
+    ) -> bool:
+        """Land the batch against the selected view. False means incomplete coverage."""
+        shared = self._shared_resolver()
+        names = {address for address, _ in addresses}.difference(destinations)
+        self.parents.admit({
+            candidate for address in names for candidate in _link_candidates(shared, address)
+        })
+        for address in names:
+            destinations[address] = None
+            try:
+                canonical, warning = vault_module.normalize_wikilink(
+                    address, self.vault_root, resolver=shared, strict=False, visible=self.allowed,
+                )
+            except ValueError:
+                continue
+            if canonical and not warning:
+                destinations[address] = _page_rel(canonical)
+        self.parents.prefetch(
+            target for address in names if (target := destinations[address]) is not None
+        )
+        references: dict[str, list[tuple[str, str]]] = {}
+        for address, fragment in addresses:
+            target = destinations[address]
+            if target is None or not self.allowed(target):
+                continue
+            key = target, fragment
+            if key in landed:
+                continue
+            parent = self.parent(target)
+            if parent is None or not parent.structure.complete:
+                return False
+            match = parent.structure.resolve_fragment(fragment)
+            landed[key] = None
+            if match.index is not None:
+                unit = parent.structure.units[match.index]
+                landed[key] = target, _candidate_key(target, unit.occurrence_key, unit.form)
+            if parent.structure.parent_ref:
+                reference = semantic_units._anchored_unit_ref(
+                    parent.structure.parent_ref, fragment.removeprefix("^")
+                )
+                references.setdefault(reference, []).append(key)
+        self._land_unit_link_aliases(references, landed)
+        return True
+
+    def _land_unit_link_aliases(
+        self,
+        references: dict[str, list[tuple[str, str]]],
+        landed: dict[tuple[str, str], tuple[str, str] | None],
+    ) -> None:
+        from .vault_store import unit_anchors
+
+        aliases = unit_anchors.lookup_many(self.conn, references)
+        paths = {identity.parent_path for identity in aliases.values()}
+        self.parents.admit(paths)
+        self.parents.prefetch(path for path in paths if self.allowed(path))
+        for reference, identity in aliases.items():
+            for key in references[reference]:
+                landed[key] = None
+            target = self.parent(identity.parent_path)
+            # The identity holds the stored reference; the unit is bound with the page's own.
+            if target is None or target.structure.parent_ref is None or context_refs.stored(
+                target.structure.parent_ref
+            ) != context_refs.stored(unit_anchors.identity_parent(identity)):
+                continue
+            parent_ref = target.structure.parent_ref
+            current = semantic_units._anchored_unit_ref(parent_ref, identity.anchor)
+            match = target.structure.resolve_unit(current)
+            if match.index is None:
+                continue
+            unit = target.structure.units[match.index]
+            path = identity.parent_path
+            for key in references[reference]:
+                landed[key] = path, _candidate_key(path, unit.occurrence_key, unit.form)
 
     def target_changes(self, raw_target: str) -> bool:
         """True when a page this link could resolve to is one the reader may not see.
@@ -14938,12 +18345,15 @@ class GraphView:
             if rel_path in self.interrupted:
                 return []
             changed = False
-            for (target,) in self.conn.execute(
-                "SELECT DISTINCT raw_target FROM graph_dependencies WHERE source_path = ? "
+            for key, target in self.conn.execute(
+                "SELECT lookup_key, raw_target FROM graph_dependencies WHERE source_path = ? "
                 "ORDER BY raw_target",
                 (rel_path,),
             ):
                 self._check()
+                # A derived name is no link: the vault-wide name index, not the reader, decides it.
+                if is_name_mention_dependency(str(key), str(target)):
+                    continue
                 if self.target_changes(str(target)):
                     changed = True
                     break
@@ -15042,7 +18452,7 @@ class GraphView:
                     self.vault_root, page, state,
                     source_hash=source_hash or vault_module.content_hash(raw),
                     resolver=self._shared_resolver(), visible=self.keep,
-                    check=self._check if bounded else None,
+                    check=self._check,
                     landing=self._snapshot_landing if bounded else None,
                     target_exists=target_exists,
                 )
@@ -15055,6 +18465,13 @@ class GraphView:
                             edge.review_evidence or {}, ensure_ascii=False, sort_keys=True,
                         ))
                     rows.append(json.loads(json.dumps(edge.as_dict(), sort_keys=True)))
+                # Name mentions come from the vault-wide name index, not from the reader's view of
+                # links, so the page's stored rows carry through, after its written edges as stored.
+                rows.extend(_edge_row_to_dict(row) for row in self.conn.execute(
+                    f"SELECT {EDGE_COLUMNS} FROM graph_edges e "
+                    f"WHERE e.source_path = ? AND {derived_edge_sql('e')} ORDER BY e.rowid",
+                    (rel_path,),
+                ))
                 if prepared is not None:
                     prepared.guard.recheck(self.vault_root)
                 self._evidence[rel_path] = evidence
@@ -15163,13 +18580,12 @@ class GraphView:
         if self.keep is None:
             return set()
         keys = _dependency_changed_keys({rel_path}, self._shared_resolver())
-        return {
-            source
-            for source, raw_target in EpistemicGraphIndex._dependency_sources_for_keys(
-                self.conn, keys
-            )
-            if source != rel_path and self.target_changes(raw_target) and self.keep(source)
-        }
+        found = set()
+        for source, raw_target in EpistemicGraphIndex._dependency_sources_for_keys(self.conn, keys):
+            self._check()
+            if source != rel_path and self.target_changes(raw_target) and self.keep(source):
+                found.add(source)
+        return found
 
     def _visible_rows(
         self,
@@ -15285,61 +18701,145 @@ class GraphView:
         so a page's rows to itself or to another page the caller already holds cannot crowd them.
         """
         if row_limit is None:
-            rows, overflow = _neighbor_edges(self.conn, frontier, set(), limit=_VIEW_ROW_LIMIT)
-        else:
-            row_limit = min(row_limit, _VIEW_ROW_LIMIT)
-            if self.keep is None:
-                rows, overflow = _neighbor_edges(
-                    self.conn, frontier, set(), limit=row_limit, end_types=end_types,
-                    beyond=beyond,
-                )
-            else:
-                rows, overflow = self._visible_rows(frontier, row_limit, end_types, beyond)
-        if self.keep is not None:
-            pages = {
-                path
-                for path in (_path_for_node_key(self.conn, key) for key in sorted(frontier))
-                if path
-            }
-            affected: set[str] = set()
-            for page in sorted(pages):
-                if self.page_edges(page) is not None:
-                    affected.add(page)
-                for source in sorted(self.inbound_sources(page)):
-                    if self.page_edges(source) is not None:
-                        affected.add(source)
-            if affected:
-                by_key = {
-                    str(row["edge_key"]): row
-                    for row in rows
-                    if not (
-                        row.get("source_path") in affected
-                        and row.get("origin") in _RESOLVED_LINK_ORIGINS
-                    )
-                }
-                for source in sorted(affected):
-                    for edge in self.page_edges(source) or ():
-                        if edge["src_key"] in frontier or edge["dst_key"] in frontier:
-                            by_key.setdefault(str(edge["edge_key"]), edge)
-                rows = [by_key[key] for key in sorted(by_key)]
-        if row_limit is not None:
-            # A page re-derived for the reader adds rows to the stored ones; the bound covers both.
-            if len(rows) > row_limit:
-                rows, overflow = rows[:row_limit], True
-            self.parents.prefetch(
-                str(row["source_path"]) for row in rows if row.get("source_path")
+            # `_serve_edges` stops after `limit` live rows, so the stored rows are read as it takes
+            # them and a hub's rows are not all read.
+            rows = _read_edges(self.conn, frontier, limit=_VIEW_ROW_LIMIT)
+            if (rederived := self._rederived_rows(frontier)) is not None:
+                rows = _merge_rederived(rows, *rederived)
+            return self._serve_edges(rows, limit=limit, accept=accept)
+        row_limit = min(row_limit, _VIEW_ROW_LIMIT)
+        if self.keep is None:
+            found, overflow = _neighbor_edges(
+                self.conn, frontier, set(), limit=row_limit, end_types=end_types, beyond=beyond,
             )
+        else:
+            found, overflow = self._visible_rows(frontier, row_limit, end_types, beyond)
+        if (rederived := self._rederived_rows(frontier)) is not None:
+            found = list(_merge_rederived(_listed(found, overflow), *rederived))
+        # A page re-derived for the reader adds rows to the stored ones; the bound covers both.
+        if len(found) > row_limit:
+            found, overflow = found[:row_limit], True
+        self.parents.prefetch(
+            str(row["source_path"]) for row in found if row.get("source_path")
+        )
+        return self._serve_edges(_listed(found, overflow), limit=limit, accept=accept)
+
+    def _rederived_rows(
+        self, frontier: set[str],
+    ) -> tuple[set[str], dict[str, dict[str, Any]]] | None:
+        """For a reader other than the owner: the pages whose link rows are re-derived for it, and
+        the re-derived rows that touch `frontier`, by edge key. `None` when no page changes."""
+        if self.keep is None:
+            return None
+        pages = {
+            path
+            for path in (_path_for_node_key(self.conn, key) for key in sorted(frontier))
+            if path
+        }
+        affected: set[str] = set()
+        for page in sorted(pages):
+            if self.page_edges(page) is not None:
+                affected.add(page)
+            for source in sorted(self.inbound_sources(page)):
+                if self.page_edges(source) is not None:
+                    affected.add(source)
+        if not affected:
+            return None
+        added: dict[str, dict[str, Any]] = {}
+        for source in sorted(affected):
+            for edge in self.page_edges(source) or ():
+                if edge["src_key"] in frontier or edge["dst_key"] in frontier:
+                    added.setdefault(str(edge["edge_key"]), edge)
+        return affected, added
+
+    def _serve_edges(
+        self,
+        rows: Generator[dict[str, Any], None, bool],
+        *,
+        limit: int,
+        accept: Callable[[dict[str, Any]], bool] | None,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """The live edges of `rows`, up to `limit`, and whether `rows` or the limit cut any."""
         live: list[dict[str, Any]] = []
-        for row in rows:
-            served = self.edge(row)
-            if served is None or (accept is not None and not accept(served)):
-                continue
-            live.append(served)
-            if len(live) > limit:
-                return live[:limit], True
-        return live, overflow
+        try:
+            while True:
+                try:
+                    row = next(rows)
+                except StopIteration as end:
+                    return live, end.value
+                served = self.edge(row)
+                if served is None or (accept is not None and not accept(served)):
+                    continue
+                live.append(served)
+                if len(live) > limit:
+                    return live[:limit], True
+        finally:
+            rows.close()
 
 
+def _read_edges(
+    conn: sqlite3.Connection, frontier: set[str], *, limit: int,
+) -> Generator[dict[str, Any], None, bool]:
+    """Up to `limit` edges touching `frontier` in edge-key order, one batch of rows at a time.
+
+    The generator returns whether more edges remain beyond `limit`.
+    """
+    if not frontier:
+        return False
+    sql, params = _neighbor_edges_query(frontier, set(), frozenset())
+    cursor = conn.execute(sql + " LIMIT ?", (*params, limit + 1))
+    try:
+        taken = 0
+        while batch := cursor.fetchmany(_VIEW_ROW_BATCH):
+            for row in batch:
+                if taken == limit:
+                    return True
+                taken += 1
+                yield _edge_row_to_dict(row)
+    finally:
+        cursor.close()
+    return False
+
+
+def _listed(
+    rows: Iterable[dict[str, Any]], overflow: bool
+) -> Generator[dict[str, Any], None, bool]:
+    """`rows`, as the stream `_serve_edges` takes."""
+    yield from rows
+    return overflow
+
+
+def _merge_rederived(
+    stored: Generator[dict[str, Any], None, bool],
+    affected: set[str],
+    added: Mapping[str, dict[str, Any]],
+) -> Generator[dict[str, Any], None, bool]:
+    """`stored` rows in edge-key order, without the link rows of `affected` pages, with `added` rows
+    among them by edge key. A stored row that stays wins over an added row of the same key."""
+    keys = sorted(added)
+    at = 0
+    while True:
+        try:
+            row = next(stored)
+        except StopIteration as end:
+            cut = end.value
+            break
+        key = str(row["edge_key"])
+        while at < len(keys) and keys[at] < key:
+            yield added[keys[at]]
+            at += 1
+        if row.get("source_path") in affected and row.get("origin") in _RESOLVED_LINK_ORIGINS:
+            continue
+        if at < len(keys) and keys[at] == key:
+            at += 1
+        yield row
+    yield from (added[key] for key in keys[at:])
+    return cut
+
+
+#: Rows per statement of a seed's derived seek: a larger page no longer speeds a withheld seek
+#: and slows the owner's.
+_DERIVED_SEEK_ROWS = 256
 #: Rows a reader's view reads before re-applying the caller's inspection cap.
 _VIEW_ROW_LIMIT = 100_000
 #: Rows (and node keys) per statement of a reader's bounded read, under SQLite's variable limit.
@@ -15347,6 +18847,91 @@ _VIEW_ROW_BATCH = 500
 #: Fewest rows one batch of a reader's bounded read asks for, so a run of withheld rows does not
 #: cost a query each.
 _VIEW_ROW_FLOOR = 64
+
+
+def _derived_neighbour_pages(
+    conn: sqlite3.Connection,
+    direction: str,
+    last: dict[str, tuple[Any, ...] | None],
+    *,
+    size: int,
+    pin: bool,
+) -> dict[str, list[tuple[Any, ...]]]:
+    """Each seed's next `size` derived edges in one direction after the last row read for it, in
+    neighbour order.
+
+    An edge derives from its own page's text and lands on its target's page key, so each seed reads
+    one index range. A row is `neighbors_for`'s (source path, rowid, seed key, other path, edge
+    columns), with no other path when no node holds that end. `pin` says the schema holds
+    `_NAME_MENTIONS_INDEX`.
+    """
+    column, seed_end, other_end = (
+        ("source_path", "src_key", "dst_key")
+        if direction == "outbound"
+        else ("dst_page_key", "dst_key", "src_key")
+    )
+    # With planner statistics the page-key index can win and sort every mention of an Entity; this
+    # partial index holds the rows of the one derived origin in neighbour order. Without it the same
+    # rows are read, only slower. The pin needs the equality form of `derived_edge_sql`: a second
+    # derived origin makes it an IN list, which the partial index does not serve, and the pinned
+    # statement fails with "no query solution".
+    indexed = f" INDEXED BY {_NAME_MENTIONS_INDEX}" if direction == "inbound" and pin else ""
+    seeks = [[key, *(("", 0) if row is None else row[:2])] for key, row in last.items()]
+    pages: dict[str, list[tuple[Any, ...]]] = {}
+    for seek_key, *row in conn.execute(
+        "SELECT json_extract(seek.value, '$[0]'), e.source_path, e.rowid, "
+        f"e.{seed_end}, n.path, {EDGE_COLUMNS} "
+        "FROM json_each(?) seek JOIN graph_edges e ON e.rowid IN "
+        f"(SELECT d.rowid FROM graph_edges d{indexed} "
+        f"WHERE d.{column} = json_extract(seek.value, '$[0]') AND {derived_edge_sql('d')} "
+        "AND (d.source_path, d.rowid) > "
+        "(json_extract(seek.value, '$[1]'), json_extract(seek.value, '$[2]')) "
+        "ORDER BY d.source_path, d.rowid LIMIT ?) "
+        f"LEFT JOIN graph_nodes n ON n.node_key = e.{other_end}",
+        (json.dumps(seeks), size),
+    ):
+        pages.setdefault(seek_key, []).append(tuple(row))
+    for page in pages.values():
+        page.sort(key=lambda row: (row[0], row[1]))
+    return pages
+
+
+def _derived_neighbours_seen(
+    seed_of: dict[str, str],
+    serves: Callable[[str], bool],
+    admits: Callable[[str], bool] | None,
+    view: GraphView | None,
+    want: int,
+    pages: dict[str, list[tuple[Any, ...]]],
+) -> dict[str, list[tuple[Any, ...]]]:
+    """The first `want` rows of each page whose other end the reader may see, other than the seed
+    itself.
+
+    `admits`, the caller's own admission of the pages it serves, turns a withheld end away before
+    any decision. `view`, when given, then decides the remaining ends in one batch, as a pinned
+    request does.
+    """
+    ends = {
+        key: [
+            row
+            for row in page
+            if row[3] is not None
+            and row[3] != seed_of[key]
+            and (admits is None or admits(row[3]))
+        ]
+        for key, page in pages.items()
+    }
+    if view is not None:
+        view.admit(row[3] for page in ends.values() for row in page)
+    seen: dict[str, list[tuple[Any, ...]]] = {}
+    for key, page in ends.items():
+        rows = seen[key] = []
+        for row in page:
+            if len(rows) == want:
+                break
+            if serves(row[3]):
+                rows.append(row)
+    return seen
 
 
 def _neighbor_rows(

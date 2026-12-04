@@ -7,9 +7,28 @@ other function here is single-row.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 
-from .state import CellRow, ClusterObservation, RolloutRow
+from .state import (
+    CANARY_EXPORTING,
+    CANARY_IMAGE_UNQUALIFIED,
+    CANARY_PARKED,
+    CANARY_QUALIFICATION_UNAVAILABLE,
+    CellRow,
+    ClusterObservation,
+    RolloutRow,
+)
+
+
+@dataclass(frozen=True)
+class ImageQualification:
+    """The platform's snapshot, or an unavailable read for an enabled floor."""
+
+    images: frozenset[str] | None = None
+
+    def permits(self, image: str | None) -> bool:
+        return self.images is not None and image in self.images
 
 
 def current_image(row: CellRow, observation: ClusterObservation) -> str | None:
@@ -68,8 +87,13 @@ def should_attempt_upgrade(
     *,
     now: datetime,
     refused: bool = False,
+    exporting: bool = False,
 ) -> bool:
     if rollout.paused:
+        return False
+    # An export's transfer Jobs run the image its pause ran, and the deploy tier admits no other image for
+    # them. So an upgrade waits until the export leaves `packing`, which is bounded by its deadline.
+    if exporting:
         return False
     if observation.statefulset_hold_kind or row.hold_kind:
         return False
@@ -100,12 +124,15 @@ def select_upgrade_candidates(
     concurrency_per_node: int = 1,
     refused: frozenset[str] = frozenset(),
     due: frozenset[str] | None = None,
+    exporting: frozenset[str] = frozenset(),
+    qualification: ImageQualification | None = None,
 ) -> set[str]:
     """automate-cloud-releases D4: the cells that start an attempt this pass.
     Only the canary may start while its image differs from its target. An
     ineligible canary blocks the fleet. After the canary, eligible cells fill
     each PV node's quota in rollout-priority order, or oldest candidate first
-    when windows supply a due set. A restore hold blocks every start."""
+    when windows supply a due set. A restore hold blocks every start. A cell
+    in `exporting` starts nothing, and when it is the canary the fleet waits."""
 
     if restore_active or rollout.paused or not rows:
         return set()
@@ -113,11 +140,14 @@ def select_upgrade_candidates(
     owner = owner_cell(rows)
     owner_target = target_image(owner, cell_image)
     if owner_target is not None and current_image(owner, observations[owner.cell_id]) != owner_target:
+        if qualification is not None and not qualification.permits(owner_target):
+            return set()
         # The canary's own attempt occupies its node's quota too.
         if (upgrading_per_node or {}).get(observations[owner.cell_id].pv_node, 0) >= concurrency_per_node:
             return set()
         if should_attempt_upgrade(
-            owner, rollout, observations[owner.cell_id], cell_image, now=now, refused=owner.cell_id in refused
+            owner, rollout, observations[owner.cell_id], cell_image, now=now, refused=owner.cell_id in refused,
+            exporting=owner.cell_id in exporting,
         ):
             return {owner.cell_id}
         return set()
@@ -126,8 +156,10 @@ def select_upgrade_candidates(
         row
         for row in rows
         if _is_candidate(row, observations[row.cell_id], cell_image)
+        and (qualification is None or qualification.permits(target_image(row, cell_image)))
         and should_attempt_upgrade(
-            row, rollout, observations[row.cell_id], cell_image, now=now, refused=row.cell_id in refused
+            row, rollout, observations[row.cell_id], cell_image, now=now, refused=row.cell_id in refused,
+            exporting=row.cell_id in exporting,
         )
         and (due is None or row.cell_id in due)
     ]
@@ -153,21 +185,29 @@ def owner_cell(rows: list[CellRow]) -> CellRow:
     return min(rows, key=lambda row: (row.rollout_priority, row.cell_id))
 
 
-def parked_canary(
+def waiting_canary(
     rows: list[CellRow],
     observations: dict[str, ClusterObservation],
     cell_image: str | None,
     refused: frozenset[str],
-) -> str | None:
-    """D6: the owner cell, when the rollout is waiting on it because its
-    last apply was refused, so the wait is visible on the rollout row."""
+    exporting: frozenset[str],
+    qualification: ImageQualification | None = None,
+) -> tuple[str, str] | None:
+    """D6: the owner cell and the code that says why the rollout waits on it, so the wait is visible on the
+    rollout row: its last apply was refused (CANARY_PARKED), or it has an export in `packing`, which ends by
+    itself (CANARY_EXPORTING). A refusal is named first, because only a fixed cause or a backoff clears it."""
 
     if not rows:
         return None
     owner = owner_cell(rows)
     owner_target = target_image(owner, cell_image)
-    if owner.cell_id not in refused or owner_target is None:
+    if owner_target is None or current_image(owner, observations[owner.cell_id]) == owner_target:
         return None
-    if current_image(owner, observations[owner.cell_id]) == owner_target:
-        return None
-    return owner.cell_id
+    if qualification is not None and not qualification.permits(owner_target):
+        wait = CANARY_QUALIFICATION_UNAVAILABLE if qualification.images is None else CANARY_IMAGE_UNQUALIFIED
+        return wait, owner.cell_id
+    if owner.cell_id in refused:
+        return CANARY_PARKED, owner.cell_id
+    if owner.cell_id in exporting:
+        return CANARY_EXPORTING, owner.cell_id
+    return None

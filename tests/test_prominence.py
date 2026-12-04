@@ -9,6 +9,9 @@ would report one cadence while the hooks ran another.
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -236,6 +239,26 @@ def test_hook_env_beats_config(config, hook, monkeypatch):
     assert hook._prominence() == "maximal"
 
 
+@pytest.mark.skipif(shutil.which("bash") is None or os.name == "nt", reason="the printed lines are bash")
+def test_hook_env_lines_leave_each_tunable_under_one_name(config, capsys):
+    """The failure: `eval "$(exomem prominence --hook-env)"` exported EXOMEM_X, which outranks an EVERMATTER_X."""
+    from exomem.__main__ import _prominence_main
+
+    prominence.write_prominence("light")
+    assert _prominence_main(["--hook-env"]) == 0
+    printed = capsys.readouterr().out
+    earlier = {"EXOMEM_RETRIEVE_NUDGE_MIN_CHARS": "1", "EVERMATTER_RETRIEVE_NUDGE_DISABLE": "1", "KB_MCP_CAPTURE_NUDGE_DISABLE": "1"}
+
+    shell = subprocess.run(
+        ["bash", "-c", printed + "\nenv"], env={"PATH": os.environ["PATH"], **earlier},
+        capture_output=True, text=True, timeout=30, check=True,
+    ).stdout
+
+    held = dict(line.split("=", 1) for line in shell.splitlines() if line.startswith(("EXOMEM_", "EVERMATTER_", "KB_MCP_")))
+    expected = {"EVERMATTER_" + k[len("EXOMEM_"):]: v for k, v in prominence.hook_env("light").items() if v != ""}
+    assert held == expected
+
+
 def test_off_disables_both_hooks():
     env = prominence.hook_env("off")
     assert env["EXOMEM_CAPTURE_NUDGE_DISABLE"] == "1"
@@ -405,9 +428,10 @@ def test_effective_capture_applies_authored_posture_under_the_active_level(
 # the projection-parity pin below is the structural guard, this one names the
 # doctrines a rewrite has already dropped once.
 _BASE_CARRIER_REVISION = "fdc9ab4d"
+# The first `balanced` pin holds the open-question clause of capture-held-views-open-questions-and-values, not base text.
 _BASE_CAPTURE_SENTENCES = {
     "balanced": (
-        "Not mid-thought exploration, tangents, or unresolved questions.",
+        "Not mid-thought exploration or tangents; a question the work leaves open is saved as an open question.",
         "Route stated intent to Planning and observed outcome to Records.",
         "Transition only on explicit user intent",
     ),
@@ -488,7 +512,7 @@ EXPECTED_HOOK_CADENCE = {
     "reads": "operator environment, then this client machine's exomem configuration file",
     "saved_preference_reaches_hooks": False,
     "change_with": (
-        "exomem prominence <level> on the client machine "
+        "evermatter prominence <level> on the client machine "
         "(changes hook cadence only; a saved preference still decides what is served)"
     ),
 }
@@ -622,7 +646,7 @@ def test_an_unusable_record_resolves_to_the_generic_default(config, saved):
     """An unreadable record must not hand a user MORE proactivity than they chose.
 
     The hookless surface default is `maximal`, so falling through to it turned an
-    identity that may well have saved `off` into the eagerest level Exomem has.
+    identity that may well have saved `off` into the eagerest level Evermatter has.
     The generic default is the honest floor: the record is gone, so the client's
     own preference cannot be the thing that widens it.
     """

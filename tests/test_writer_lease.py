@@ -179,7 +179,8 @@ def test_unrelated_owner_mode_does_not_block_private_claim_or_replay(tmp_path: P
     first = store.run("fresh", "digest", leaf)
     replay = store.run("fresh", "digest", lambda: pytest.fail("replay ran the leaf"))
 
-    assert first == replay == {"ok": True, "value": "saved"}
+    assert first == {"ok": True, "value": "saved"}
+    assert replay == {"ok": True, "value": "saved", "replayed": True}
     assert calls == 1
     assert set(owners.iterdir()) == original_entries
     assert stat.S_IMODE(unrelated.stat().st_mode) == 0o644
@@ -236,7 +237,8 @@ def test_legacy_owner_owned_runtime_state_is_hardened_before_sqlite_open(
     store = IdempotencyStore(database)
 
     assert store.run("legacy", "digest", lambda: pytest.fail("legacy replay lost")) == {
-        "kept": True
+        "kept": True,
+        "replayed": True,
     }
     assert stat.S_IMODE(state.stat().st_mode) == 0o700
     assert stat.S_IMODE(database.stat().st_mode) == 0o600
@@ -486,7 +488,9 @@ def test_concurrent_cold_idempotency_initialization_keeps_both_clients_usable(tm
 
     for role, result in zip(("first", "second"), results, strict=True):
         # pytest truncates a tuple message; the formatted text keeps the child's full diagnostics.
-        assert result[:4] == ("ok", {"writer": role}, {"writer": role}, None), pprint.pformat(result)
+        assert result[:4] == (
+            "ok", {"writer": role}, {"writer": role, "replayed": True}, None
+        ), pprint.pformat(result)
         if os.name != "nt":
             assert result[4] and all(mode == 0o600 for mode in result[4])
 
@@ -516,7 +520,9 @@ def test_concurrent_legacy_idempotency_initialization_preserves_completed_result
     results = _run_concurrent_idempotency_initialization(database, legacy=True)
 
     for role, result in zip(("first", "second"), results, strict=True):
-        assert result[:4] == ("ok", {"writer": role}, {"writer": role}, {"kept": True}), pprint.pformat(result)
+        assert result[:4] == (
+            "ok", {"writer": role}, {"writer": role, "replayed": True}, {"kept": True, "replayed": True}
+        ), pprint.pformat(result)
         if os.name != "nt":
             assert result[4] and all(mode == 0o600 for mode in result[4])
 
@@ -1026,6 +1032,61 @@ def test_single_host_status_read_reconnects_once_when_the_coordinator_dropped_th
         assert client.status().holder is None
         assert client.status().holder is None
     assert len(connections) == 2
+
+
+@pytest.mark.parametrize("topology", ["single-host", "multi-host"])
+def test_passive_coordinator_read_stops_while_the_response_is_still_arriving(topology):
+    """A responding socket can keep a regular body read alive after the busy-check decision deadline."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from exomem import request_budget
+
+    started = threading.Event()
+    finish = threading.Event()
+    final_byte_started = threading.Event()
+    drip_interval = 0.03
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b'{"holder":null,"expires_at":null,"fencing_token":1}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            started.set()
+            try:
+                for offset, byte in enumerate(body):
+                    if finish.wait(drip_interval):
+                        return
+                    if offset == len(body) - 1:
+                        final_byte_started.set()
+                    self.wfile.write(bytes([byte]))
+            except OSError:
+                pass
+
+        def log_message(self, *_args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, ThreadPoolExecutor(max_workers=2) as pool:
+        serve = pool.submit(server.serve_forever, poll_interval=0.05)
+        client = writer_lease_module.LeaseCoordinatorClient(LeaseConfig(
+            url=f"http://127.0.0.1:{server.server_port}", vault_id="main", replica_id="local", topology=topology))
+
+        def lookup():
+            check = request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=0.25), bound_store_reads=True)
+            with request_budget.checking(check):
+                return client.status()
+
+        try:
+            passive_read = pool.submit(lookup)
+            assert started.wait(timeout=_OBSERVE_SECONDS)
+            with pytest.raises(OpError) as refused:
+                passive_read.result(timeout=_OBSERVE_SECONDS)
+            assert refused.value.code == "WRITER_COORDINATOR_UNAVAILABLE"
+            assert not final_byte_started.is_set()
+        finally:
+            finish.set()
+            server.shutdown()
+            serve.result(timeout=_OBSERVE_SECONDS)
 
 
 def test_readiness_measures_each_status_over_one_kept_coordinator_connection(tmp_path: Path):
@@ -2840,8 +2901,8 @@ def test_superseded_replica_cannot_land_staged_write(
     resume = threading.Event()
     original_create_artifact = vault_module._BatchWorkspace.create_artifact
 
-    def pause_after_staging(workspace, name: str, content: bytes):  # noqa: ANN001
-        result = original_create_artifact(workspace, name, content)
+    def pause_after_staging(workspace, name: str, content: bytes, **options):  # noqa: ANN001, ANN003
+        result = original_create_artifact(workspace, name, content, **options)
         if name.startswith("stage-"):
             staged.set()
             assert resume.wait(_HOLD_SECONDS)
@@ -2910,7 +2971,10 @@ def test_idempotency_returns_saved_result_and_rejects_mismatch(tmp_path: Path) -
     manager = _manager(tmp_path, LeaseRecord("desktop", 99, 4))
     command = _command(writes=True, leaf=lambda value: calls.append(value) or {"value": value})
     assert manager.invoke(command, (), {"value": 1}, idempotency_key="request-1") == {"value": 1}
-    assert manager.invoke(command, (), {"value": 1}, idempotency_key="request-1") == {"value": 1}
+    assert manager.invoke(command, (), {"value": 1}, idempotency_key="request-1") == {
+        "value": 1,
+        "replayed": True,
+    }
     with pytest.raises(OpError, match="IDEMPOTENCY_KEY_REUSED"):
         manager.invoke(command, (), {"value": 2}, idempotency_key="request-1")
     assert calls == [1]
@@ -2938,7 +3002,8 @@ def test_idempotency_replays_reviewed_none_alias_as_the_same_mutation(tmp_path: 
         idempotency_key="reviewed-none-retry",
     )
 
-    assert first == replay == {"relation_disposition": "reviewed_none"}
+    assert first == {"relation_disposition": "reviewed_none"}
+    assert replay == {"relation_disposition": "reviewed_none", "replayed": True}
     assert calls == ["reviewed_none"]
 
 
@@ -2997,7 +3062,56 @@ def test_identical_inflight_retry_waits_for_original_terminal_result(
     assert not original.is_alive()
     assert not retry.is_alive()
     expected = {"committed": True, "value": 1}
-    assert outcomes == {"original": expected, "retry": expected}
+    assert outcomes == {"original": expected, "retry": {**expected, "replayed": True}}
+    assert calls == [1]
+
+
+def test_a_retry_that_finds_the_canonical_commit_before_the_completed_row_reads_as_a_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The original call has committed but not completed: its retry answers it without the leaf."""
+    canonical_committed = threading.Event()
+    retry_returned = threading.Event()
+    calls: list[int] = []
+    outcomes: dict[str, object] = {}
+    vault = tmp_path / "vault"
+    (vault / "Knowledge Base").mkdir(parents=True)
+    manager = LeaseManager(
+        LeaseConfig(state_dir=tmp_path), mutation_timeout_seconds=0, idempotency_wait_seconds=2
+    )
+    command = _command(
+        writes=True, leaf=lambda _vault, value: calls.append(value) or {"committed": True, "value": value}
+    )
+    release_attempt = manager.idempotency._release_attempt
+
+    def held_release(key: str, attempt: object) -> None:
+        # The first release is the original call's, right after its canonical commit.
+        if not canonical_committed.is_set():
+            canonical_committed.set()
+            assert retry_returned.wait(_HOLD_SECONDS)
+        release_attempt(key, attempt)
+
+    monkeypatch.setattr(manager.idempotency, "_release_attempt", held_release)
+
+    def invoke(name: str) -> None:
+        try:
+            outcomes[name] = manager.invoke(
+                command, (vault,), {"value": 1}, implicit_idempotency_scope="principal:alice"
+            )
+        except BaseException as error:  # noqa: BLE001 - assert thread outcome below
+            outcomes[name] = error
+
+    original = threading.Thread(target=invoke, args=("original",), daemon=True)
+    original.start()
+    assert canonical_committed.wait(_OBSERVE_SECONDS)
+    retry = threading.Thread(target=invoke, args=("retry",), daemon=True)
+    retry.start()
+    retry.join(timeout=_HOLD_SECONDS)
+    retry_returned.set()
+    original.join(timeout=_HOLD_SECONDS)
+
+    expected = {"committed": True, "value": 1}
+    assert outcomes == {"original": expected, "retry": {**expected, "replayed": True}}
     assert calls == [1]
 
 
@@ -3035,7 +3149,7 @@ def test_terminal_receipt_survives_acknowledgement_cancellation(tmp_path: Path) 
         {"value": 1},
         idempotency_key="ack-lost",
         idempotency_principal_scope="principal:alice",
-    ) == {"committed": True, "value": 1}
+    ) == {"committed": True, "value": 1, "replayed": True}
     assert calls == [1]
 
 
@@ -3498,7 +3612,7 @@ def test_uncommitted_result_is_completed_without_a_graph_receipt(
     ) == {"validate_only": True, "committed": False}
     assert manager.invoke(
         command, (), {}, idempotency_key="validate-receipt-failure"
-    ) == {"validate_only": True, "committed": False}
+    ) == {"validate_only": True, "committed": False, "replayed": True}
 
     assert calls == 1
 
@@ -4183,7 +4297,8 @@ def test_implicit_idempotency_is_bounded_and_principal_scoped(tmp_path: Path) ->
         "value": 1
     }
     assert manager.invoke(command, (), {"value": 1}, implicit_idempotency_scope="alice") == {
-        "value": 1
+        "value": 1,
+        "replayed": True,
     }
     assert manager.invoke(command, (), {"value": 1}, implicit_idempotency_scope="bob") == {
         "value": 1
@@ -5926,35 +6041,31 @@ def test_startup_sweep_is_bounded_and_takes_the_oldest_rows_first(
     assert swept.status_summary()["pending"] == 3
 
 
-def test_startup_sweep_reads_a_released_store_without_changing_its_schema(
-    tmp_path: Path,
-) -> None:
-    """A 0.82.0 store carries every column the sweep reads; nothing migrates."""
+def test_startup_sweep_upgrades_a_released_store_once(tmp_path: Path) -> None:
     database = tmp_path / "state" / "idempotency.sqlite"
-    released = IdempotencyStore(database)
+    database.parent.mkdir(mode=0o700)
     with sqlite3.connect(database) as conn:
-        before = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'mutations'").fetchone()
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(mutations)").fetchall()}
-    assert columns == {
-        "key",
-        "digest",
-        "state",
-        "result",
-        "updated_at",
-        "owner",
-        "attempt_id",
-        "commit_token",
-        "commit_secret",
-    }
-    del released
+        conn.execute(
+            "CREATE TABLE mutations (key TEXT PRIMARY KEY, digest TEXT NOT NULL, state TEXT NOT NULL, "
+            "result BLOB, updated_at REAL NOT NULL, owner TEXT, attempt_id TEXT, commit_token TEXT, commit_secret BLOB)"
+        )
+    if os.name != "nt":
+        database.chmod(0o600)
     _seed_idempotency_row(database, "dead:legacy", owner="4244:deadbeefdeadbeef", updated_at=1.0)
 
     IdempotencyStore(database)
 
     with sqlite3.connect(database) as conn:
-        after = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'mutations'").fetchone()
-    assert after == before
+        migrated = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'mutations'").fetchone()
+        assert conn.execute(
+            "SELECT refusal_scope, refusal_receipt FROM mutations WHERE key = 'dead:legacy'"
+        ).fetchone() == (None, None)
     assert _row_state(database, "dead:legacy")[0] == "completed"
+
+    IdempotencyStore(database)
+
+    with sqlite3.connect(database) as conn:
+        assert conn.execute("SELECT sql FROM sqlite_master WHERE name = 'mutations'").fetchone() == migrated
 
 
 def test_startup_sweep_counts_stay_content_free_in_coordination_status(
@@ -6021,7 +6132,7 @@ def test_startup_sweep_leaves_an_executing_row_for_its_evidence_bearing_retry(
         resume_canonically_committed=lambda _stored: {"canonical": "resumed"},
     )
 
-    assert replayed == {"canonical": "resumed"}
+    assert replayed == {"canonical": "resumed", "replayed": True}
     assert _row_state(database, "proved:one")[0] == "completed"
 
 
@@ -6092,3 +6203,151 @@ def test_idempotency_store_holds_no_sqlite_handle_after_construction(tmp_path: P
 
     assert "idempotency.sqlite-wal" not in before
     assert before == after
+
+
+def _refuses_before_committing():  # noqa: ANN202
+    raise ValueError("LIFECYCLE_TRANSITION_STALE: the page's review record matches neither of its sides")
+
+
+def _stored_state(database: Path, key: str) -> str | None:
+    with sqlite3.connect(database) as conn:
+        row = conn.execute("SELECT state FROM mutations WHERE key = ?", (key,)).fetchone()
+    return row[0] if row else None
+
+
+def test_a_refusal_kept_for_an_intake_retry_is_not_a_row_that_the_previous_release_reads_as_success(
+    tmp_path: Path,
+) -> None:
+    """Defect to avoid: a stored refusal in a `completed` row reads as the write's success after a downgrade
+    that reopens this database. The retry then reports `applied` for a page that never changed."""
+    database = tmp_path / "idempotency.sqlite"
+    store = IdempotencyStore(database)
+    marked: list[bool] = []
+
+    def refuses_once_the_intake_marked_the_identity():  # noqa: ANN202
+        # The first attempt outran the caller's wait, and the intake marked its identity meanwhile.
+        marked.append(True)
+        _refuses_before_committing()
+
+    with pytest.raises(ValueError, match="LIFECYCLE_TRANSITION_STALE"):
+        store.run("intake:1", "digest", refuses_once_the_intake_marked_the_identity, existing_only=lambda: bool(marked))
+
+    with pytest.raises(OpError) as replayed:
+        store.run("intake:1", "digest", lambda: pytest.fail("the refused leaf ran again"), existing_only=lambda: True)
+
+    assert (replayed.value.code, replayed.value.as_public_dict()["committed"]) == ("LIFECYCLE_TRANSITION_STALE", False)
+    # v0.217.0 decodes exactly these states and raises IDEMPOTENCY_IN_PROGRESS for any other.
+    previous_release_states = {
+        "pending", "reserved", "executing", "completed", "committed_failure", "committed_uncertain",
+        "graph_pending", "canonically_committed", "abandoned", "outcome_unknown",
+    }
+    assert _stored_state(database, "intake:1") not in previous_release_states
+
+
+def test_a_refusal_outside_an_intake_replay_leaves_no_row_so_the_retry_runs_the_leaf_again(tmp_path: Path) -> None:
+    store = IdempotencyStore(tmp_path / "idempotency.sqlite")
+    with pytest.raises(ValueError, match="LIFECYCLE_TRANSITION_STALE"):
+        store.run("explicit:1", "digest", _refuses_before_committing)
+
+    assert store.run("explicit:1", "digest", lambda: {"ok": True}) == {"ok": True}
+
+
+def test_a_busy_intake_attempt_can_run_again_after_the_handoff(tmp_path: Path) -> None:
+    store = IdempotencyStore(tmp_path / "idempotency.sqlite")
+
+    def refused_by_handoff() -> None:
+        raise OpError("COLLECTION_STORE_BUSY", "the store handoff is in progress")
+
+    with pytest.raises(OpError, match="COLLECTION_STORE_BUSY"):
+        store.run("intake:1", "digest", refused_by_handoff, existing_only=lambda: False)
+
+    assert store.run("intake:1", "digest", lambda: {"ok": True}, existing_only=lambda: False) == {"ok": True}
+
+
+@pytest.mark.parametrize("acknowledgement_pending", [False, True])
+def test_intake_replans_a_server_auxiliary_after_its_guard_moves(
+    tmp_path: Path, acknowledgement_pending: bool,
+) -> None:
+    from exomem.relation_review import AuxiliaryGuardMoved
+
+    store = IdempotencyStore(tmp_path / "idempotency.sqlite")
+
+    def refused_by_guard() -> None:
+        try:
+            raise AuxiliaryGuardMoved("PATH_GUARD_CONTENT", "guarded content changed")
+        except AuxiliaryGuardMoved as error:
+            raise OpError(error.code, error.reason) from error
+
+    with pytest.raises(OpError, match="PATH_GUARD_CONTENT"):
+        store.run("intake:1", "digest", refused_by_guard, existing_only=lambda: False)
+
+    assert store.run("intake:1", "digest", lambda: {"ok": True},
+                     existing_only=lambda: acknowledgement_pending) == {"ok": True}
+
+
+def test_an_expired_refusal_row_is_removed_like_any_other_terminal(tmp_path: Path) -> None:
+    now = [1000.0]
+    database = tmp_path / "idempotency.sqlite"
+    store = IdempotencyStore(database, clock=lambda: now[0])
+    with pytest.raises(ValueError, match="LIFECYCLE_TRANSITION_STALE"):
+        store.run("intake:1", "digest", _refuses_before_committing, existing_only=lambda: False)
+    assert _stored_state(database, "intake:1") == "refused"
+
+    now[0] += 3600
+    store.run("intake:2", "digest", lambda: {"ok": True}, expires_after=60)
+
+    assert _stored_state(database, "intake:1") is None
+
+
+def test_a_failed_refusal_cleanup_does_not_change_the_replayed_outcome(tmp_path, monkeypatch):
+    store = IdempotencyStore(tmp_path / "idempotency.sqlite")
+    with pytest.raises(ValueError, match="LIFECYCLE_TRANSITION_STALE"):
+        store.run("intake:1", "digest", _refuses_before_committing, existing_only=lambda: False)
+
+    def cleanup_blocked(*_args):
+        raise sqlite3.OperationalError("database is locked")
+
+    def unexpected_replay():
+        pytest.fail("the replay ran the save again")
+
+    monkeypatch.setattr(store, "_prune_refusals", cleanup_blocked)
+    with pytest.raises(OpError) as replayed:
+        store.run("intake:1", "digest", unexpected_replay, expires_after=60)
+    assert replayed.value.code == "LIFECYCLE_TRANSITION_STALE"
+    assert replayed.value.as_public_dict()["committed"] is False
+
+
+@pytest.mark.parametrize("permission", ["dispatcher", "requeue"])
+def test_a_proved_reference_refusal_waits_for_retry_permission(tmp_path, permission):
+    from dataclasses import replace
+
+    from exomem import write_intake
+    from exomem.writer_lease import StoredRefusal
+
+    store = IdempotencyStore(tmp_path / "idempotency.sqlite")
+    claim = write_intake._Claim("receipt", "episode_memory", {}, {}, None, 1, 0, None, None)
+    replay = write_intake._Replay(tmp_path, claim)
+    token = write_intake._REPLAY.set(replay)
+    error = OpError(
+        "REFERENCE_PREPARATION_UNAVAILABLE", "reference ownership could not be validated",
+        details={"status": "retryable", "committed": False},
+    )
+
+    def refused_before_writing():
+        raise error
+
+    try:
+        with pytest.raises(OpError, match=error.code):
+            store.run("intake:receipt", "digest", refused_before_writing, existing_only=lambda: False)
+        with pytest.raises(StoredRefusal, match=error.code):
+            store.run("intake:receipt", "digest", lambda: pytest.fail("the terminal leaf ran again"),
+                      existing_only=lambda: True)
+        if permission == "dispatcher":
+            write_intake.authorize_handed_off_refusal(error)
+        else:
+            replay = write_intake._Replay(tmp_path, replace(claim, requeued_refusal=error.code))
+            write_intake._REPLAY.set(replay)
+        assert store.run("intake:receipt", "digest", lambda: {"ok": True},
+                         existing_only=lambda: True) == {"ok": True}
+    finally:
+        write_intake._REPLAY.reset(token)

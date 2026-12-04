@@ -29,7 +29,7 @@ from test_vault_store_migration import (  # noqa: F401
     OPERATOR_SECRET,
     vault,
 )
-from test_vault_store_write_path import planned, revision, store_rows, tree
+from test_vault_store_write_path import commits_since, planned, revision, store_rows, tree
 
 from exomem import (
     curation,
@@ -121,7 +121,7 @@ def test_a_trash_whose_commit_refuses_puts_the_binary_back(served, writer, monke
         delete_file.delete_file(served, path=DIAGRAM, confirm=True)
 
     assert refused.value.code == "STALE_DELETE"
-    assert revision(served) == start + 1, "only the competing commit may have committed"
+    assert commits_since(served, start) == 1, "only the competing commit may have committed"
     assert tree(served) == before, "nothing moved, and no sidecar or temporary stays"
 
 
@@ -375,8 +375,8 @@ def test_a_folder_trash_refuses_a_note_nothing_imported_and_a_page_added_after_i
 
     with pytest.raises(Exception) as refused:
         delete_directory.delete_directory(served, path=FOLDER, confirm=True, recursive=True)
-    assert getattr(refused.value, "code", None) == "VAULT_STORE_WRITER_UNROUTED"
-    assert "Loose" not in str(refused.value)
+    assert getattr(refused.value, "code", None) == "VAULT_STORE_FOLDER_UNSETTLED"
+    assert f"{FOLDER}/Loose.md" in str(refused.value)
     loose.unlink()
     del before[loose]
     race_after_check(
@@ -387,7 +387,7 @@ def test_a_folder_trash_refuses_a_note_nothing_imported_and_a_page_added_after_i
         delete_directory.delete_directory(served, path=FOLDER, confirm=True, recursive=True)
 
     assert raced.value.code == "PATH_GUARD_CHANGED"
-    assert revision(served) == start + 1, "only the competing commit may have committed"
+    assert commits_since(served, start) == 1, "only the competing commit may have committed"
     assert tree(served) == before, "nothing moved, and no sidecar or temporary stays"
 
 
@@ -486,7 +486,7 @@ def test_a_folder_recovery_refuses_a_page_added_below_its_destination_after_its_
         recover_from_trash.recover_from_trash(served, trash_path=trashed)
 
     assert refused.value.code == "DEST_EXISTS"
-    assert revision(served) == start + 1, "only the competing commit may have committed"
+    assert commits_since(served, start) == 1, "only the competing commit may have committed"
     assert tree(served) == before
 
 
@@ -686,6 +686,23 @@ def test_a_clear_killed_before_its_commit_heals_after_one_sweep_and_one_reconcil
     importer.Importer(served, run=lambda work: work(writer)).sweep()
     assert frame_rows(served)[1] == [], "the sweep drops the records of the gone JPEGs"
     project_by_hand(served)
+
+    report = reconcile.reconcile(served)
+
+    assert frame_rows(served) == ([], [])
+    assert report.frame_orphans_removed == 1
+    assert report.frame_orphans_kept == []
+
+
+def test_reconcile_finds_a_frame_folder_whose_sidecar_pages_have_no_file_yet(served, writer):
+    """Reconcile found a frame folder by its files, so sidecar pages that the projector had not
+    written stayed in the store until it did, and then went with the next run."""
+    store_frames(served, lambda work: work(writer))
+    for jpg in (served / FRAMES).iterdir():
+        jpg.unlink()
+    (served / FRAMES).rmdir()
+    importer.Importer(served, run=lambda work: work(writer)).sweep()
+    assert not (served / FRAMES).exists(), "no file may exist for this check to mean anything"
 
     report = reconcile.reconcile(served)
 

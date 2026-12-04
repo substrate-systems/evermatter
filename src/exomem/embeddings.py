@@ -17,6 +17,7 @@ Sidecar lives outside `_Schema/` deliberately:
 from __future__ import annotations
 
 import contextlib
+import functools
 import gc
 import hashlib
 import logging
@@ -46,9 +47,13 @@ from . import (
     runtime_resources,
     vecstore,
 )
-from .clip_index import CLIP_DIM, ClipIndex
+from .clip_index import CLIP_DIM as CLIP_DIM
+from .clip_index import ClipIndex
 from .embedding_index import VECTOR_DIM as VECTOR_DIM  # the legacy width, re-exported
-from .embedding_index import EmbeddingIndex, expected_parent_state
+from .embedding_index import EmbeddingIndex, PageScorer, expected_parent_state
+from .perceptual_hash import average_hash as _avg_hash
+from .perceptual_hash import hamming as _hamming
+from .perceptual_hash import hash_bits as _hash_bits
 from .vector_index_common import vec_gate as _vec_gate
 
 log = logging.getLogger(__name__)
@@ -108,6 +113,21 @@ _ACTIVATION_GATE_LOCK = threading.Lock()
 #: concurrently, never wait for (or are refused behind) a bulk batch.
 _INTERACTIVE_GATE: runtime_resources.ModelAdmissionGate | None = None
 _INTERACTIVE_GATE_LOCK = threading.Lock()
+#: The query-turn lane: a search query that waits for its turn, on a model that
+#: can encode concurrently, waits only for other such queries (`query_turn`).
+_QUERY_TURN_GATE: runtime_resources.ModelAdmissionGate | None = None
+_QUERY_TURN_GATE_LOCK = threading.Lock()
+
+
+@dataclass(frozen=True)
+class _QueryLane:
+    """Set by `query_turn`: the lane a search query's batches take, and what ends their wait."""
+
+    gate: runtime_resources.ModelAdmissionGate
+    cancel_event: runtime_resources.StopSignal | None
+
+
+_QUERY_TURN: ContextVar[_QueryLane | None] = ContextVar("embedding_query_turn", default=None)
 #: Tokens of an activation turn that are read, the model's special tokens on
 #: top. A turn's head says what it is about, and the request path has no budget
 #: for reading a pasted page.
@@ -325,29 +345,34 @@ def get_model():
 def get_reranker():
     """Load the configured CrossEncoder backend lazily."""
     global _RERANKER
+    resident = _RERANKER
+    if resident is not None:
+        # As in `get_model`, the slot serializes a load, not a lookup.
+        return resident
+    backend = RERANKER_BACKEND
+    if backend not in _RERANKER_BACKENDS:
+        raise ValueError(
+            f"unknown {RERANKER_BACKEND_ENV}: {backend!r}; "
+            f"valid: {sorted(_RERANKER_BACKENDS)}"
+        )
+    # The tokenizer guard first, before any import a lean install lacks. Both run before the
+    # model slot: a cold import under it held every query encode behind it for tens of seconds.
+    embedding_backend.require_tokenizer(RERANKER_NAME)
+    from sentence_transformers import CrossEncoder
+
     with runtime_resources.model_execution():
         if _RERANKER is not None:
             return _RERANKER
         with _RERANKER_LOCK:
             if _RERANKER is not None:
                 return _RERANKER
-            backend = RERANKER_BACKEND
-            if backend not in _RERANKER_BACKENDS:
-                raise ValueError(
-                    f"unknown {RERANKER_BACKEND_ENV}: {backend!r}; "
-                    f"valid: {sorted(_RERANKER_BACKENDS)}"
-                )
-            # The tokenizer guard first, before any import a lean install lacks.
-            embedding_backend.require_tokenizer(RERANKER_NAME)
             runtime_resources.configure_torch()
-            from sentence_transformers import CrossEncoder
-
             device = accel.select_device(override_env="EXOMEM_EMBED_DEVICE")
             log.info("loading reranker %s with %s", RERANKER_NAME, backend)
 
             def load_cross_encoder(**kwargs):
                 if backend == "onnx":
-                    # Do not auto-select CUDA: that would bypass Exomem's
+                    # Do not auto-select CUDA: that would bypass Evermatter's
                     # explicit accelerator/headroom policy. ONNX Runtime has
                     # no provider in the lean MPS profile, so MPS uses CPU.
                     provider = (
@@ -469,6 +494,11 @@ def get_clip_model():
 def get_clip_query_model():
     """Lazy multilingual query tower aligned to the existing image vectors."""
     global _CLIP_QUERY_MODEL
+    resident = _CLIP_QUERY_MODEL
+    if resident is not None:
+        # As in `get_model`, the slot serializes a load, not a lookup.
+        CLIP_GUARD.touch()
+        return resident
     with runtime_resources.model_execution():
         with _CLIP_LOCK:
             if _CLIP_QUERY_MODEL is None:
@@ -527,34 +557,15 @@ def embed_image(path: Path) -> np.ndarray:
 
 def embed_clip_text(query: str) -> np.ndarray:
     """Encode a text query into CLIP space → float32 (512,), L2-normalized."""
-    with CLIP_GUARD.active(), runtime_resources.model_execution():
+    with CLIP_GUARD.active():
         try:
             model = get_clip_query_model()
         except (ImportError, embedding_backend.ModelFilesUnavailable) as error:
             raise ClipUnavailable(f"multilingual image query encoder unavailable: {error}") from error
-        vec = model.encode([query])[0]
+        # The process admission bounds every encode, a search query's included; the lane only orders turns.
+        with runtime_resources.model_admission(), _turn_for(model)():
+            vec = model.encode([query])[0]
     return vec.astype(np.float32, copy=False)
-
-
-def embed_clip_texts(texts: list[str]) -> np.ndarray:
-    """Batch-encode texts into CLIP space → float32 `(N, 512)`, L2-normalized.
-
-    Same shared image+text space as `embed_image`, so a cosine between an image vector
-    and these text vectors is a valid zero-shot match score. Used to embed the fixed
-    image-tag vocabulary once (image_tags). Raises ClipUnavailable when CLIP is missing.
-    """
-    if not texts:
-        return np.zeros((0, CLIP_DIM), dtype=np.float32)
-    if _clip_image_lane_is_onnx():
-        # Tags score against CLIP's original text tower, which only the torch lane serves.
-        raise ClipUnavailable("image tags need the sentence-transformers CLIP text tower")
-    try:
-        model = get_clip_model()
-    except ImportError as e:
-        raise ClipUnavailable(f"sentence-transformers not installed: {e}") from e
-    with CLIP_GUARD.active(), runtime_resources.model_execution():
-        vecs = model.encode(texts, convert_to_numpy=True, normalize_embeddings=True)
-    return vecs.astype(np.float32, copy=False)
 
 
 CLIP_VIDEO_FRAMES = 8  # frame budget for the unknown-duration sequential fallback
@@ -584,32 +595,6 @@ def _max_video_keyframes() -> int:
     return MAX_VIDEO_KEYFRAMES
 
 
-def _hash_bits(arr: np.ndarray) -> int:
-    """Pack a small grayscale array into an average-hash int: bit per pixel vs mean.
-
-    Shared core between the PIL path (`_avg_hash`) and the ndarray path used by the
-    scene-detection metrics pass, so both produce comparable hashes.
-    """
-    flat = np.asarray(arr, dtype=np.float32).ravel()
-    bits = flat >= flat.mean()
-    val = 0
-    for b in bits:
-        val = (val << 1) | int(b)
-    return val
-
-
-def _avg_hash(img, *, size: int = 8) -> int:
-    """64-bit perceptual average-hash: downscale → grayscale → bit per pixel vs mean.
-
-    Keys on luminance *structure*, so it distinguishes textured frames (faces, slides,
-    whiteboards — what real recordings contain) but is blind to two flat frames of
-    differing uniform colour (both hash to all-ones). Dedup is best-effort; a
-    pathologically flat video simply keeps fewer keyframes.
-    """
-    small = img.convert("L").resize((size, size))
-    return _hash_bits(np.asarray(small, dtype=np.float32))
-
-
 def _pool_gray(arr: np.ndarray, *, size: int = 8) -> np.ndarray:
     """Mean-pool a grayscale array down to size×size (hash input for ndarray frames)."""
     a = np.asarray(arr, dtype=np.float32)
@@ -628,10 +613,6 @@ def _gray_hist(arr: np.ndarray, *, bins: int = 32) -> np.ndarray:
     if not total:
         return np.zeros(bins, dtype=np.float32)
     return (h / total).astype(np.float32)
-
-
-def _hamming(a: int, b: int) -> int:
-    return bin(a ^ b).count("1")
 
 
 def _retain_video_candidate(image, max_edge: int | None, hashes: list[int | None] | None):
@@ -1008,7 +989,9 @@ def embed_video_scenes(
     return vectors, pairs
 
 
-def embed_video_frames(path: Path) -> list[tuple[float, np.ndarray]]:
+def embed_video_frames(
+    path: Path, *, keyframes_out: list[tuple[float, object]] | None = None
+) -> list[tuple[float, np.ndarray]]:
     """Encode a video → `[(timestamp_seconds, CLIP vector)]`, one per keyframe.
 
     Multi-vector replacement for `embed_video`'s single mean-pooled vector: scene-aware
@@ -1020,9 +1003,14 @@ def embed_video_frames(path: Path) -> list[tuple[float, np.ndarray]]:
     With `EXOMEM_VIDEO_SCENE_FRAMES` set, keyframes are chosen by visual-change scene
     detection (`embed_video_scenes`) instead of the uniform sampler; unset keeps this
     path byte-identical to the pre-feature behavior.
+
+    `keyframes_out`, when given, receives each embedded keyframe as `(timestamp, PIL image)`, so a caller
+    that also reads the frames (the face step) needs no second decode.
     """
     if scene_frames_enabled():
-        vectors, _ = embed_video_scenes(path)
+        vectors, pairs = embed_video_scenes(path)
+        if keyframes_out is not None:
+            keyframes_out.extend((float(scene.rep_ts), image) for scene, image in pairs)
         return vectors
     try:
         from PIL import Image  # noqa: F401 — frame.to_image() returns a PIL image
@@ -1040,6 +1028,8 @@ def embed_video_frames(path: Path) -> list[tuple[float, np.ndarray]]:
     images = [img for _, img in kept]
     with CLIP_GUARD.active(), runtime_resources.model_execution():
         vecs = model.encode(images, convert_to_numpy=True, normalize_embeddings=True)
+    if keyframes_out is not None:
+        keyframes_out.extend((float(ts), image) for ts, image in kept)
     return [(float(ts), vecs[i].astype(np.float32, copy=False)) for i, (ts, _) in enumerate(kept)]
 
 
@@ -1081,8 +1071,11 @@ def _needs_character_cap(paragraph: str) -> bool:
     limit = MAX_UNSPACED_CHARS_PER_CHUNK
     if len(paragraph) <= limit:
         return False
-    if max(len(word) for word in paragraph.split()) > limit:
+    if max(map(len, paragraph.split()), default=0) > limit:
         return True
+    if not text_scripts.contains_scriptio_continua(paragraph):
+        # With no unspaced character both bounds below are false; skip the per-character scan.
+        return False
     token_chars = 0
     unspaced = 0
     for character in paragraph:
@@ -1182,8 +1175,8 @@ def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> li
     timed get SEMANTIC SEGMENT chunks (each starting with its `[timestamp]`
     marker — what `find` surfaces as `transcript_match_at`), with the sections
     before/after `## Extracted text` still paragraph-chunked in document order.
-    Every other page — and the gate-off world — returns `chunk_text` output
-    unchanged (equality-tested).
+    Timestamped text Sources group lines into turns before applying the ordinary
+    chunk cap. Other pages use the paragraph chunker.
 
     Segmenting a timed transcript ENCODES: the segmenter scores every gap
     between timed lines with embeddings of the windows on either side, so one
@@ -1208,7 +1201,16 @@ def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> li
         ss.semantic_segments_enabled()
         and getattr(page, "media_type", None) in ("audio", "video")
     ):
-        return chunk_text(page.title, page.search_body)
+        from . import transcript_passages
+
+        body = page.search_body
+        if transcript_passages.is_source(getattr(page, "rel_path", "")):
+            groups = transcript_passages.chunks(body)
+            if groups:
+                return [chunk for group in groups for chunk in chunk_text(page.title, group)]
+        # A picture's metadata terms are a paragraph of their own (`picture_terms.PICTURE_TERMS_VERSION`).
+        terms = getattr(page, "metadata_terms", "")
+        return chunk_text(page.title, f"{body}\n\n{terms}" if terms else body)
     body = page.body or ""
     idx = body.find("## Extracted text")
     if idx == -1:
@@ -1276,7 +1278,7 @@ def embed_texts(texts: list[str], *, is_query: bool = False) -> np.ndarray:
 
 
 def _encode_caller() -> str:
-    """The nearest Exomem module above the encoder, as a span name suffix.
+    """The nearest Evermatter module above the encoder, as a span name suffix.
 
     An `embeddings.encode` of 80 s with 837 texts sat in the ledger for days
     with no way to say who asked for it; the caller was the semantic segmenter
@@ -1365,12 +1367,13 @@ def _embed_texts(
     prefix = query_prefix if is_query else passage_prefix
     if prefix:
         texts = [prefix + t for t in texts]
+    execution = _turn_for(model)
     with BGE_GUARD.active():
         vectors = _encode_in_turns(
             model,
             texts,
             admission=runtime_resources.model_admission,
-            execution=runtime_resources.model_execution,
+            execution=execution,
             measurements=measurements,
         )
         _record_producer(model, model_name, vectors)
@@ -1498,6 +1501,49 @@ def _interactive_execution(model, bulk_execution):
             )
         gate = _INTERACTIVE_GATE
     return gate.execution(wait=False)
+
+
+@contextlib.contextmanager
+def query_turn(*, cancel_event: runtime_resources.StopSignal | None = None):
+    """Mark the encodes inside as one search query's; hold nothing.
+
+    Each batch takes its turn inside the encode (`_turn_for`), so the wait is
+    measured as `execution_wait_us` and the turn follows the encoder that
+    actually runs. On an encoder that runs inferences side by side (an ONNX
+    Runtime session) the query waits only for other queries, never for the
+    passage inferences that a capture or a drain runs one turn at a time on the
+    shared slot. Any other encoder takes the shared turn; a previous encoder
+    during a re-embed keeps its own gate. A set `cancel_event` ends the wait
+    with `ModelBusyError`.
+    """
+    global _QUERY_TURN_GATE
+    with _QUERY_TURN_GATE_LOCK:
+        if _QUERY_TURN_GATE is None:
+            _QUERY_TURN_GATE = runtime_resources.ModelAdmissionGate(
+                runtime_resources.resolve_policy().model_admission
+            )
+        gate = _QUERY_TURN_GATE
+    marker = _QUERY_TURN.set(_QueryLane(gate, cancel_event))
+    try:
+        yield
+    finally:
+        _QUERY_TURN.reset(marker)
+
+
+def _turn_for(model):
+    """The execution turn one batch of `model` takes: a search query's lane inside `query_turn` when
+    the model runs inferences side by side, otherwise the shared slot."""
+    lane = _QUERY_TURN.get()
+    if lane is None:
+        return runtime_resources.model_execution
+    turn = lane.gate.execution if getattr(model, "concurrent_encodes", False) else runtime_resources.model_execution
+    return functools.partial(turn, cancel_event=lane.cancel_event)
+
+
+def encode_query(index: Any, query: str, *, cancel_event: runtime_resources.StopSignal | None = None) -> np.ndarray:
+    """One search query's vector, in `index`'s encoder space and in the query's own turn."""
+    with query_turn(cancel_event=cancel_event), recall_space.encoding_for(index):
+        return embed_texts([query], is_query=True)[0]
 
 
 def embed_query_if_loaded(text: str, *, max_tokens: int | None = None) -> np.ndarray | None:
@@ -1758,6 +1804,33 @@ def peek_embedding_index(vault_root: Path) -> EmbeddingIndex | None:
     return index
 
 
+def resident_page_scorer(vault_root: Path) -> PageScorer | None:
+    """A scorer bound to the resident recall matrix that serves now, or None when none serves this read.
+
+    Scoring pages through it costs those pages' rows, not the vault. It never encodes and never loads a matrix on this
+    thread: a one-shot process never loads one, so a cold matrix there reads None, and a service whose matrix is cold
+    starts its one background load and reads None. Its `token` names the matrix it scores against, so a result kept
+    under that token is correct for as long as a later read gets the same token. A vector scored through it must be
+    in the sidecar's space: a caller that encoded one checks the encoder's fingerprint against the sidecar's first.
+    """
+    if os.environ.get("EXOMEM_DISABLE_EMBEDDINGS"):
+        return None
+    from . import readiness
+
+    try:
+        index = peek_embedding_index(vault_root)
+        if index is None or readiness.should_defer("embeddings"):
+            return None
+        if not readiness.runtime_managed() and index.resident_matrix() is None:
+            return None
+        return index.page_scorer()
+    except recall_space.CorpusMatrixCold:
+        return None
+    except Exception:  # noqa: BLE001 - a failed read is a reading that did not run; the caller reports that state
+        log.debug("resident page scorer unavailable", exc_info=True)
+        return None
+
+
 def get_embedding_index(vault_root: Path, *, path: Path | None = None) -> EmbeddingIndex:
     """Return the process-shared `EmbeddingIndex` for this vault.
 
@@ -1934,7 +2007,7 @@ def reconstruct_publication(vault_root: Path, path: Path) -> EmbeddingPublicatio
             if page is None:
                 return None
             identity = index.identity or recall_space.current_identity(recall_space.current_dim())
-            prepared.check_page(page, vector_dim=0 if prepared.source_bytes <= 1024 else identity.dim)
+            prepared.check_page(page, vector_dim=0)  # This chunk pass encodes nothing.
             chunks = _chunks_for_page(vault_root, page, allow_encode=False)
             if chunks is None:
                 return None  # The existing segmenter needs inference: replay instead.
@@ -1996,6 +2069,13 @@ class EmbeddingSyncStatus:
             "code": self.code,
             "eligible_count": self.eligible_count,
         }
+
+
+def _picture_terms_versions(paths: Iterable[str]) -> dict[str, int]:
+    """The picture-terms version that the chunks of each of these picture pages were just cut with."""
+    from . import picture_terms
+
+    return dict.fromkeys(paths, picture_terms.PICTURE_TERMS_VERSION)
 
 
 def upsert_after_write_status(
@@ -2121,11 +2201,16 @@ def backend_unavailable() -> str | None:
     The checks a write makes before it encodes, in the order it makes them, for a caller that has no
     file to write: the store-mode drain.
     """
+    return backend_disabled() or _load_model()
+
+
+def backend_disabled() -> str | None:
+    """Why no vector can ever be encoded in this process (a status code), without loading the model."""
     if os.environ.get("EXOMEM_DISABLE_EMBEDDINGS"):
         return "embeddings_disabled"
     if _IMPORT_FAILED:
         return "embeddings_import_unavailable"
-    return _load_model()
+    return None
 
 
 def _upsert_after_write_status(
@@ -2270,7 +2355,7 @@ def _upsert_after_write_status(
         if preparation is not None:
             identity = getattr(index, "identity", None)
             width = identity.dim if identity else recall_space.current_dim()
-            preparation.check_page(page, vector_dim=0 if preparation.source_bytes <= 1024 else width)
+            preparation.check_page(page, vector_dim=0)  # The first chunk pass encodes nothing.
         try:
             chunks = _chunks_for_page(vault_root, page, allow_encode=False) if preparation is not None else None
             if chunks is None:
@@ -2305,8 +2390,10 @@ def _upsert_after_write_status(
             )
         )
 
-    from . import semantic_index
+    from . import picture_terms, semantic_index
 
+    # The picture pages of this batch: their chunks carry picture terms, so the upsert records the version.
+    pictures = {page.rel_path for _md, page, *_rest in per_file if picture_terms.is_picture(page.frontmatter)}
     published_paths: list[Path] = []
     prepared: list[tuple] = []
     prepared_count = 0
@@ -2332,11 +2419,13 @@ def _upsert_after_write_status(
             try:
                 publish = getattr(index, "upsert_batch", None)
                 if callable(publish):
+                    versions = _picture_terms_versions(item[1][0] for item in current if item[1][0] in pictures)
                     publication_token = publish(
                         [item[1] for item in current],
                         [item[2] for item in current if item[2] is not None],
                         identity=batch_identity,
                         validate=lambda: all(item[3]() for item in current),
+                        **({"picture_terms": versions} if versions else {}),
                     )
                     if preparation is not None and len(current) == 1 and publication_token is not None:
                         _md, replacement, unit, _validator = current[0]
@@ -2510,7 +2599,7 @@ def parent_rows_from_source(
         raise ValueError("the page could not be parsed")
     identity = getattr(index, "identity", None)
     width = identity.dim if identity else recall_space.current_dim()
-    preparation.check_page(page, vector_dim=0 if preparation.source_bytes <= 1024 else width)
+    preparation.check_page(page, vector_dim=0)  # This chunk pass encodes nothing.
     chunks = _chunks_for_page(vault_root, page, allow_encode=False)
     if chunks is None:
         # Timed segmentation encodes while it chunks, so its reservation comes first.
@@ -2918,7 +3007,25 @@ def delete_clip_after_remove(
     Gated by `clip_enabled()` (EXOMEM_DISABLE_CLIP), not EXOMEM_DISABLE_EMBEDDINGS
     -- CLIP deletion never touches the heavy torch/sentence-transformers import,
     only sqlite, so a lean (no `embeddings` extra) install still purges cleanly.
+
+    The removed pictures' faces go in the same step, whether CLIP or faces are on or off: a face row of a
+    removed picture would still match its person. A face store failure keeps the CLIP rows and reports this
+    step degraded: reconcile's CLIP orphan pass, which finds pictures by their CLIP rows, then retries both,
+    and source erasure counts the face store among the owners that must acknowledge.
     """
+    from . import face_groups
+
+    try:
+        face_groups.forget_pages(vault_root, removed_rel_paths)
+    except Exception:  # noqa: BLE001 - reported below; the CLIP rows stay so a later pass retries
+        # When this fires on a face store that cannot be read, it holds back every picture's CLIP cleanup and
+        # erasure until the owner runs faces.delete; `faces.status` answers `unreadable` and names that fix.
+        log.warning("face rows of removed pictures could not be dropped", exc_info=True)
+        return EmbeddingSyncStatus("degraded", "face_delete_failed", len(removed_rel_paths))
+    return _delete_clip_rows(vault_root, removed_rel_paths)
+
+
+def _delete_clip_rows(vault_root: Path, removed_rel_paths: list[str]) -> EmbeddingSyncStatus:
     eligible_count = len(removed_rel_paths)
     if not clip_enabled():
         return EmbeddingSyncStatus("disabled", "clip_disabled", eligible_count)
@@ -2966,18 +3073,34 @@ def index_incremental(
     selection `rebuild_all` uses — so the two agree on WHICH files belong in the index.
     Returns a small stats dict (also the CLI's machine-readable output).
     """
-    from . import access, semantic_index
+    from . import access, picture_terms, semantic_index, transcript_passages
     from . import find as find_module
 
     scope = index_paths.index_scope()
     index = get_embedding_index(vault_root)
-    row_mtimes = index.file_mtimes()
+    row_states = index.incremental_file_states()
     unit_parent_states = index.semantic_unit_parent_states()
 
     pending: list[tuple[str, list[str], float]] = []
+    legacy_batch: list[tuple[str, list[str], float]] = []
+    transcript_paths: set[str] = set()
+    picture_paths: set[str] = set()
     pending_units: list[tuple[semantic_index.SemanticParentIndexState, float]] = []
     seen_on_disk: set[str] = set()
     unit_seen_on_disk: set[str] = set()
+
+    def queue_legacy_batch() -> None:
+        if not legacy_batch:
+            return
+        matching = index.verify_transcript_layout(
+            {path: chunks for path, chunks, _ in legacy_batch}, remember=not dry_run,
+        )
+        for row in legacy_batch:
+            if row[0] not in matching:
+                pending.append(row)
+                transcript_paths.add(row[0])
+        legacy_batch.clear()
+
     scanned = 0
     for md in index_paths.iter_index_markdown(vault_root):
         if not index_paths.is_embeddable_path(md):
@@ -3001,15 +3124,33 @@ def index_incremental(
             continue
         scanned += 1
         seen_on_disk.add(page.rel_path)
-        prior = row_mtimes.get(page.rel_path)
+        prior, verified_layout, terms_version = row_states.get(page.rel_path, (None, False, None))
+        row = (page.rel_path, chunks, page.mtime)
+        timed = transcript_passages.is_source(page.rel_path) and transcript_passages.is_transcript(page.search_body)
+        picture = picture_terms.is_picture(page.frontmatter)
+        if picture:
+            picture_paths.add(page.rel_path)
         if prior is not None and page.mtime <= prior + 1.0:
-            continue  # sidecar already current for this file
-        pending.append((page.rel_path, chunks, page.mtime))
+            # Same-mtime pictures can hold chunks cut before the current picture terms.
+            if picture and terms_version != picture_terms.PICTURE_TERMS_VERSION:
+                pending.append(row)
+                continue
+            # Same-mtime Sources can still have legacy paragraph chunks.
+            if timed and not verified_layout:
+                legacy_batch.append(row)
+                if len(legacy_batch) == 16:
+                    queue_legacy_batch()
+            continue
+        if timed:
+            transcript_paths.add(page.rel_path)
+        pending.append(row)
+
+    queue_legacy_batch()
 
     # Rows for files no longer walked (deleted or newly excluded) → prune, so the
     # incremental index stays a faithful reflection of the scope without a full wipe.
     stale = sorted(
-        {rp for rp in row_mtimes if rp not in seen_on_disk}
+        {rp for rp in row_states if rp not in seen_on_disk}
         | {rp for rp in unit_parent_states if rp not in unit_seen_on_disk}
     )
 
@@ -3052,7 +3193,10 @@ def index_incremental(
             n = len(chs)
             replacements.append((rp, chs, vectors[offset : offset + n], m))
             offset += n
-        index.upsert_batch(replacements, identity=producer)
+        index.upsert_batch(
+            replacements, identity=producer, transcript_layout=transcript_paths,
+            picture_terms=_picture_terms_versions(rp for rp, _chs, _m in group if rp in picture_paths),
+        )
         done_files += len(group)
         stats["chunks_embedded"] += len(flat)
         log_fn(

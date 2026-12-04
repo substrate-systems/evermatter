@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -17,6 +17,7 @@ from . import (
     collection_refs,
     memory_refs,
     query_compat,
+    query_data,
     record_formats,
     record_governance,
     records,
@@ -30,6 +31,9 @@ from .planning_values import PlanningValues, Unavailable
 from .structured_collections import CollectionError, parse_plan_ref
 
 _LIFECYCLES = frozenset({"active", "archived"})
+#: The roles a progress-evidence descriptor may carry; `plan_progress.ROLES` is this tuple.
+EVIDENCE_ROLES = ("progress", "completion")
+_RELATION_REFUSAL = "Planning relationship is not available"
 _EXECUTION_KIND = re.compile(r"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$")
 _AREA_FORBIDDEN = frozenset({"status", "priority", "commitment", "horizon", "area", "parent"})
 #: The fields the narrow `triage` transition may change; plan_memory's triage action fixes them.
@@ -46,8 +50,13 @@ _OPTIONAL = frozenset(
         "execution",
         "tags",
         "motivation",
+        "results",
     }
 )
+#: Planning bounds `results` at 16 as it bounds `motivation`, so one item cannot carry an unbounded link list.
+_MAX_RESULTS = 16
+#: The refusal of a value that only vault Planning values this caller cannot read could define.
+_VALUES_UNAVAILABLE = "PLANNING_VALUES_UNAVAILABLE"
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +81,16 @@ def motivation_is_governed(manifest: collections.CollectionManifest) -> bool:
     return field is not None and field.type == "array"
 
 
+def _is_area(item: Mapping[str, Any]) -> bool:
+    """Whether a Planning item is an area, which may carry no delivery state or hierarchy."""
+    return item.get("kind") == "area"  # nosemgrep: ep-word-literal -- mirrors the commit's area rule; the Planning pack declares no area attribute to branch on (old debt, C4)
+
+
+def triage_eligible(stored: Mapping[str, Any]) -> bool:
+    """Whether a stored Planning item may be triaged: an active deliverable plan, never an area."""
+    return stored.get("lifecycle") == "active" and not _is_area(stored)  # nosemgrep: ep-word-literal -- lifecycle is Planning's fixed set (`_LIFECYCLES`), not a vocabulary
+
+
 def normalize_item(
     item: Mapping[str, Any],
     *,
@@ -93,7 +112,7 @@ def normalize_item(
     values = dict(item)
     if apply_defaults:
         values.setdefault("kind", "work-item")
-        if values["kind"] != "area":
+        if not _is_area(values):
             values.setdefault("status", "candidate")
             values.setdefault("lifecycle", "active")
             values.setdefault("priority", "none")
@@ -105,9 +124,12 @@ def normalize_item(
     _bounded_string(values.get("title"), "title", 512)
     _governed(planning_values, values, stored, "kind")
     _enum(values.get("lifecycle"), _LIFECYCLES, "lifecycle")
-    area = values["kind"] == "area"
+    area = _is_area(values)
     if area and _AREA_FORBIDDEN & values.keys():
-        _invalid("areas cannot carry delivery state or hierarchy")
+        _invalid(
+            "areas cannot carry delivery state or hierarchy: "
+            + ", ".join(sorted(_AREA_FORBIDDEN & values.keys()))
+        )
     # The registry names the governed fields. A deliverable must declare each
     # governed field an area may not carry; any other governed field is optional.
     for name in planning_values.fields():
@@ -131,14 +153,60 @@ def _governed(
         return
     entry = _registered(planning_values, name, value)
     if entry is None:
-        if name == "kind":
-            _invalid("kind must be one of: " + ", ".join(planning_values.values("kind")))
         _invalid(
-            f"{name} is invalid; see schema_memory(operation=inspect, subject=planning-values)"
+            f"{name} must be one of: "
+            + collections.listed_within(planning_values.values(name))
         )
     if entry.status != "active":
         replacement = (entry.replaced_by or "").partition(".")[2]
         _invalid(f"{name} is deprecated" + (f"; use {replacement}" if replacement else ""))
+
+
+def supplied_value_refusal(
+    vault_root: Path,
+    manifest: collections.CollectionManifest,
+    values: Mapping[str, Any],
+    *,
+    adding: bool = False,
+    stored: Mapping[str, Any] | None = None,
+) -> CollectionError | None:
+    """The refusal that a write of `values` gets from the Planning values and the manifest's per-field rules alone.
+
+    It runs the commit's own rules over the values that `values` names: `_governed` for each field that the
+    Planning values govern, in `normalize_item`'s order, then `records.supplied_value_refusal`. Nothing else
+    decides it: not a rule that joins fields, such as the lifecycle rules or what an area may carry, which
+    another field or an earlier write can still change. So where the item is or was an area and the write supplies
+    a field that an area may not carry, nothing is refused here: the commit's area rule decides that write. The
+    Planning values that this caller cannot read leave their field unrefused.
+
+    An add's null is a value that the item is written with, and `_governed` refuses it as the commit does; an
+    update's or a triage's null deletes its field, which the commit judges. `stored` is the item that an update
+    or a triage names, as the vault holds it: `_governed` keeps a value equal to its stored one even once that
+    value is no longer active. Without it, such a value is refused.
+    """
+    supplied = {name: value for name, value in values.items() if value is not None}
+    governed = values if adding else supplied
+    # An update's or a triage's null supplies nothing: it deletes a field, which an area may do.
+    if (_is_area(values) or (stored is not None and _is_area(stored))) and _AREA_FORBIDDEN & governed.keys():
+        return None
+    planning_values = PlanningValues(vault_root)
+    for name in planning_values.fields():
+        if name not in governed:
+            continue
+        refusal = _governed_refusal(planning_values, governed, stored, name)
+        if refusal is not None and refusal.code != _VALUES_UNAVAILABLE:
+            return refusal
+    return records.supplied_value_refusal(manifest, supplied)
+
+
+def _governed_refusal(
+    planning_values: PlanningValues, values: Mapping[str, Any], stored: Mapping[str, Any] | None, name: str
+) -> CollectionError | None:
+    try:
+        _governed(planning_values, values, stored, name)
+    except CollectionError as refusal:
+        return refusal
+    return None
 
 
 def _registered(planning_values: PlanningValues, name: str, value: Any) -> Any:
@@ -146,7 +214,7 @@ def _registered(planning_values: PlanningValues, name: str, value: Any) -> Any:
         return planning_values.find(name, value)
     except Unavailable:
         raise CollectionError(
-            "PLANNING_VALUES_UNAVAILABLE",
+            _VALUES_UNAVAILABLE,
             f"{name} needs vault Planning values that are withheld or invalid",
         ) from None
 
@@ -601,8 +669,10 @@ def query(
             if view is None and lifecycle != "all":
                 assert effective_filters is not None
                 effective_filters.append({"column": "lifecycle", "op": "eq", "value": lifecycle})
+            # The projector that decided the rows' links also decides the hierarchy's, so a node reads as a row does.
+            links = None
             if authorize_path is None:
-                result = record_governance.query_collection(
+                result, links = record_governance.query_collection_and_links(
                     vault_root,
                     manifest,
                     semantic_profile="planning",
@@ -643,7 +713,11 @@ def query(
                 mode=hierarchy_mode,
                 depth=hierarchy_depth,
                 limit=hierarchy_limit,
+                project=links,
             )
+            as_text = result.links_without_page
+            if hierarchy is not None and links is not None and links.link_text is not None:
+                as_text = links.link_text.shown_in((result.rows, result.aggregate, hierarchy))
             source_versions = list(result.source_versions)
             hierarchy_contributors = ()
             if isinstance(hierarchy, Mapping) and isinstance(hierarchy.get("nodes"), list):
@@ -686,6 +760,8 @@ def query(
                     {"path": version.path, "hash": version.hash} for version in source_versions
                 ],
                 "view": result.view,
+                "unresolved_links": list(result.unresolved_links) or None,
+                "links_without_page": record_governance.links_without_page(as_text) if as_text else None,
                 "hierarchy": hierarchy,
                 "agent_history": (
                     records.agent_audit_history(vault_root, manifest, authorize_path=adapter_authorize_path)
@@ -738,6 +814,10 @@ _QUERY_EGRESS_KEYS = frozenset(
         "view",
         "hierarchy",
         "agent_history",
+        # The link fields whose values a query left out unchecked (`RecordQueryResult.unresolved_links`), else null.
+        "unresolved_links",
+        # The saved link values the reply shows as text because they name no page, with a note, else null.
+        "links_without_page",
     }
 )
 _QUERY_DESCRIPTOR_KEYS = frozenset(
@@ -766,6 +846,21 @@ def _valid_query_payload(
     payload: Mapping[str, Any], manifest: collections.CollectionManifest
 ) -> bool:
     if set(payload) != _QUERY_EGRESS_KEYS:
+        return False
+    unresolved = payload["unresolved_links"]
+    if unresolved is not None and (
+        not isinstance(unresolved, list)
+        or not set(unresolved) <= set(record_governance._link_fields(manifest, payload["query"]))
+    ):
+        return False
+    as_text = payload["links_without_page"]
+    if as_text is not None and (
+        not isinstance(as_text, Mapping)
+        or not isinstance(as_text.get("values"), list)
+        or not all(type(text) is str for text in as_text["values"])
+        or type(as_text.get("count")) is not int
+        or as_text["count"] < len(as_text["values"])
+    ):
         return False
     if (
         payload["collection_id"] != manifest.collection_id
@@ -1003,8 +1098,13 @@ def _hierarchy(
     mode: str,
     depth: int,
     limit: int,
+    project: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
-    """The hierarchy around `roots` among the `authorized` rows that the query itself read."""
+    """The hierarchy around `roots` among the `authorized` rows that the query itself read.
+
+    `authorized` holds stored values, so each node passes `project`, the query's link projector, as each row
+    did; without it a node would carry the text of a link to a page the reader may not open.
+    """
     if mode == "none":
         return None
     if mode not in {"ancestors", "descendants"} or not 0 <= depth <= 8 or not 1 <= limit <= 500:
@@ -1061,10 +1161,11 @@ def _hierarchy(
         current_depth += 1
         if truncated:
             break
+    nodes = [rows[key] for key in sorted(seen)]
     return {
         "mode": mode,
         "roots": root_ids,
-        "nodes": [rows[key] for key in sorted(seen)],
+        "nodes": nodes if project is None else query_data.project_rows(project, nodes),
         "edges": edges,
         "max_depth": depth,
         "max_nodes": limit,
@@ -1428,7 +1529,7 @@ def _validate_query_egress(value: Mapping[str, Any]) -> dict[str, Any] | None:
 
 
 #: The inspection keys a collection's shape adds: recipes in items mode, page bounds in summary mode.
-_OPTIONAL_INSPECTION_KEYS = ("presentation", "lifecycle_guards", "capacity", "references", "inbound")
+_OPTIONAL_INSPECTION_KEYS = ("presentation", "lifecycle_guards", "capacity", "references", "links", "inbound")
 
 
 def _validate_inspection_egress(value: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -1465,6 +1566,11 @@ def _validate_inspection_egress(value: Mapping[str, Any]) -> dict[str, Any] | No
         # The same bounded report the Records inspection admits, so one shape reaches egress.
         result["references"] = record_governance.inspection_references(value["references"])
         if result["references"] is None:
+            return None
+    if "links" in value:
+        # A link report entry is scalars only, the shape that bounded reference report admits.
+        result["links"] = record_governance.inspection_references(value["links"])
+        if result["links"] is None:
             return None
     if "inbound" in value:
         result["inbound"] = record_governance.inspection_inbound(value["inbound"])
@@ -1521,7 +1627,7 @@ def update(
     )
     _validate_declared_text(manifest, final)
     _validate_relationships(vault_root, manifest, snapshot.records, plan_id, final)
-    return records.update_record(
+    result = records.update_record(
         vault_root,
         manifest,
         item_key=plan_id,
@@ -1537,6 +1643,7 @@ def update(
         _validate_inputs=_validate_inputs,
         _history_binding=_history_binding,
     )
+    return _with_completion_advisory(result, vault_root, manifest, matches[0].values, final)
 
 
 def triage(
@@ -1569,7 +1676,7 @@ def triage(
         if matches:
             raise CollectionError("AMBIGUOUS_RECORD", "plan identity is ambiguous")
         raise CollectionError("PLAN_NOT_FOUND", "plan was not found")
-    if matches[0].values.get("lifecycle") != "active" or matches[0].values.get("kind") == "area":
+    if not triage_eligible(matches[0].values):
         raise CollectionError("INVALID_PLAN", "triage requires an active deliverable plan")
     if any(value is None and name not in {"area", "parent"} for name, value in transition.items()):
         raise CollectionError("INVALID_PLAN_ARGUMENTS", "triage transition is invalid")
@@ -1591,7 +1698,7 @@ def triage(
     )
     _validate_declared_text(manifest, final)
     _validate_relationships(vault_root, manifest, snapshot.records, plan_id, final)
-    return records.update_record(
+    result = records.update_record(
         vault_root,
         manifest,
         item_key=plan_id,
@@ -1607,6 +1714,7 @@ def triage(
         _validate_inputs=_validate_inputs,
         _history_binding=_history_binding,
     )
+    return _with_completion_advisory(result, vault_root, manifest, matches[0].values, final)
 
 
 def _validate_lifecycle(
@@ -1653,7 +1761,7 @@ def _validate_lifecycle(
 
 
 def _require_same_area_side(before: Mapping[str, Any], after: Mapping[str, Any]) -> None:
-    if (before.get("kind") == "area") != (after.get("kind") == "area"):
+    if _is_area(before) != _is_area(after):
         raise CollectionError("INVALID_PLAN", "plans cannot cross the area boundary")
 
 
@@ -1816,8 +1924,9 @@ def validate_hierarchy(
     for key, values in plans.items():
         kind = values["kind"]
         active = values["lifecycle"] == "active"
-        parent = _relation_target(manifest, values.get("parent"))
-        area = _relation_target(manifest, values.get("area"))
+        own = write is not None and key == write.plan_id
+        parent = _relation_target_or_unknown(manifest, values.get("parent"))
+        area = _relation_target_or_unknown(manifest, values.get("area"))
         if kind == "area":
             if parent is not None or area is not None:
                 _relation_error()
@@ -1829,16 +1938,16 @@ def validate_hierarchy(
                 or target["kind"] != "area"
                 or (active and target["lifecycle"] != "active")
             ):
-                _relation_error()
+                _rule_error(own, f"area takes {'an active' if active else 'an'} item of kind area")
         definition = _kind_definition(write, key, values)
         allowed = None if definition is None else tuple(definition.attributes["parents"])
         required_parent = active and _committed(values) and bool(allowed)
         if allowed == ():
             if parent is not None:
-                _relation_error()
+                _rule_error(own, _parent_rule(kind, allowed, active))
         elif parent is None:
             if required_parent:
-                _relation_error()
+                _rule_error(own, _parent_rule(kind, allowed, active))
         else:
             target = plans.get(parent)
             if (
@@ -1846,7 +1955,9 @@ def validate_hierarchy(
                 or (allowed is not None and target["kind"] not in allowed)
                 or (active and target["lifecycle"] != "active")
             ):
-                _relation_error()
+                if allowed is None:
+                    _relation_error()
+                _rule_error(own, _parent_rule(kind, allowed, active))
             if (
                 area is not None
                 and target.get("area") is not None
@@ -1906,10 +2017,55 @@ def _validate_final_relationships(
 def _validate_declared_text(
     manifest: collections.CollectionManifest, values: Mapping[str, Any]
 ) -> None:
-    """Refuse unrenderable authored text before shared record hashing."""
+    """Refuse what a write cannot store before shared record hashing: unrenderable authored text, and more
+    than the bound of `results` links on a collection that declares `results` as a list."""
     for name, value in values.items():
         if name in manifest.schema.fields:
             _validate_authored_text(value, name)
+    results = manifest.schema.fields.get("results")
+    # A legacy manifest may declare `results` as free text, so only the list form is bounded.
+    if results is not None and results.type == "array":
+        listed = values.get("results")
+        if isinstance(listed, list) and len(listed) > _MAX_RESULTS:
+            _invalid(f"results holds at most {_MAX_RESULTS} links")
+
+
+def completion_advisory(
+    vault_root: Path,
+    manifest: collections.CollectionManifest,
+    before: Mapping[str, Any] | None,
+    after: Mapping[str, Any],
+) -> dict[str, Any]:
+    """The reply addition for an update that moves an item to a done-class status while `results` is empty.
+
+    The update still commits. The advice applies only where the manifest declares `results`, because only
+    there can the caller act on it. The status class comes from the Planning values registry, never from a
+    status key, and a status the registry cannot place in a class gives no advice.
+    """
+    if before is None or before.get("status") == after.get("status") or after.get("results"):
+        return {}
+    if "results" not in manifest.schema.fields:
+        return {}
+    classes = PlanningValues(vault_root)
+    # `done` is one of the three classes the registry's class protocol fixes (`planning_values.CLASSES`).
+    if classes.planning_class(after.get("status")) != "done" or classes.planning_class(before.get("status")) == "done":
+        return {}
+    return {
+        "no_result_linked": "This item is done and has no linked result. "
+        "Set `results` to the record or page that holds its outcome."
+    }
+
+
+def _with_completion_advisory(
+    result: dict[str, Any],
+    vault_root: Path,
+    manifest: collections.CollectionManifest,
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+) -> dict[str, Any]:
+    if result.get("outcome") != "committed":
+        return result
+    return {**result, **completion_advisory(vault_root, manifest, before, after)}
 
 
 def _validate_authored_text(value: Any, name: str) -> None:
@@ -1940,8 +2096,45 @@ def _relation_target(manifest: collections.CollectionManifest, value: Any) -> st
     return parsed[1]
 
 
+def _relation_target_or_unknown(manifest: collections.CollectionManifest, value: Any) -> str | None:
+    """`_relation_target`, with a foreign or malformed reference read as a target no item has.
+
+    The empty string is no item's id, so such a reference refuses like a missing one.
+    """
+    try:
+        return _relation_target(manifest, value)
+    except CollectionError:
+        return ""
+
+
 def _relation_error() -> Never:
-    raise CollectionError("INVALID_PLAN_RELATION", "Planning relationship is not available")
+    raise CollectionError("INVALID_PLAN_RELATION", _RELATION_REFUSAL)
+
+
+def _parent_rule(kind: str, parents: Sequence[str], active: bool) -> str:
+    """The item's own parent rule, from the registry's `parents` for its kind."""
+    if not parents:
+        return f"kind {kind} takes no parent"
+    return f"kind {kind} takes {'an active' if active else 'a'} parent of kind: {', '.join(parents)}"
+
+
+def _rule_error(own: bool, rule: str) -> Never:
+    """Refuse a relationship and, for the item being written, state its own rule.
+
+    The rule names nothing about any target, so a missing, withheld, wrong-kind or inactive
+    target all refuse with one text. A stored item keeps the plain refusal: its rule is not
+    the caller's to fix, and a read must not blame the caller for a stored item.
+    """
+    raise CollectionError("INVALID_PLAN_RELATION", _RELATION_REFUSAL, {"rule": rule} if own else {})
+
+
+def relation_refusal_message(error: CollectionError) -> str:
+    """The public text of an `INVALID_PLAN_RELATION`: the bounded base plus a rule it carries.
+
+    Only `_rule_error` sets a rule, so no other reason reaches the caller.
+    """
+    rule = error.details.get("rule")
+    return f"{_RELATION_REFUSAL}; {rule}" if type(rule) is str else _RELATION_REFUSAL
 
 
 def _validate_optional(values: Mapping[str, Any], *, validate_motivation: bool = True) -> None:
@@ -2009,8 +2202,8 @@ def _validate_evidence(value: Any) -> None:
             _invalid("progress evidence descriptor is invalid")
         if memory_refs.parse_memory_ref(descriptor["collection"]) is None:
             _invalid("progress evidence collection is invalid")
-        if descriptor["role"] not in {"progress", "completion"}:
-            _invalid("progress evidence role is invalid")
+        if descriptor["role"] not in EVIDENCE_ROLES:
+            _invalid(f"progress evidence role must be one of: {', '.join(EVIDENCE_ROLES)}")
         _bounded_string(descriptor["view"], "progress evidence view", 128)
 
 
@@ -2049,7 +2242,7 @@ def _date(value: Any, name: str) -> dt.date:
 
 def _enum(value: Any, allowed: set[str] | frozenset[str], name: str) -> None:
     if type(value) is not str or value not in allowed:
-        _invalid(f"{name} is invalid")
+        _invalid(f"{name} must be one of: {', '.join(sorted(allowed))}")
 
 
 def _bounded_string(value: Any, name: str, maximum: int) -> None:

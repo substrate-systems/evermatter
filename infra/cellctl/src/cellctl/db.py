@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from datetime import datetime
 
 import asyncpg
+from keycustodian.cells import CELL_ID_RE
 
 from .capacity import NodeCapacity
 from .exports import ExportRow
@@ -21,12 +21,6 @@ from .imports import ImportRow
 from .state import CellRow, RolloutRow
 
 logger = logging.getLogger("cellctl")
-
-# D4: checked when a row is read, before cell_id can reach a name, a URL, an
-# object-storage prefix or a shell string. Migration 0056 also enforces this
-# with a CHECK; cellctl does not rely on it (SR-M3). Always used with
-# fullmatch: `$` also matches just before a trailing newline.
-CELL_ID_RE = re.compile(r"[a-z2-7]{16}")
 
 OBSERVED_COLUMNS = (
     "observed_generation",
@@ -47,6 +41,10 @@ OBSERVED_COLUMNS = (
     "last_live_key_destroyed_at",
     "key_retention_sources",
     "keys_expire_at",
+    # Substrate's key-expiry evidence migration: what cellctl's own listings observed after the deletion.
+    "backup_hidden_at",
+    "backup_absent_at",
+    "node_snapshots_cleared_at",
     "custody_observation",
     "relocation_target_storage_class",
     "relocation_old_volume_id",
@@ -75,6 +73,10 @@ OBSERVED_COLUMNS = (
 # migration can still read and retire every cell: each call that reads or writes them says so.
 MEDIA_KEY_COLUMNS = ("media_key_wrapped", "media_key_version")
 MEDIA_KEY_MIGRATION = "0081_exomem_cloud_media_keys"
+# add-cloud-media-store D10 task 4.9, the Substrate media usage migration: the cell's vault and media storage figures,
+# the allowance they are counted against, and when cellctl read them. Written only where the schema has them, and
+# never read: a cellctl whose schema predates the migration must still read and update every cell.
+MEDIA_USAGE_COLUMNS = ("vault_used_bytes", "media_used_bytes", "media_allowance_bytes", "media_usage_observed_at")
 # add-cloud-media-store D9, D12: the custody observation's key for a cell's media store record. Substrate
 # has no column for it, and a new one needs a Substrate migration; the observation is cellctl's to write.
 MEDIA_STORE_RECORD = "media_store"
@@ -94,8 +96,8 @@ CELL_COLUMNS = (
     "created_at",
 )
 
-# The columns cellctl writes. A media key write reaches the server only on a schema that has them.
-WRITABLE_COLUMNS = (*OBSERVED_COLUMNS, *MEDIA_KEY_COLUMNS)
+# The columns cellctl writes. A media key or media usage write reaches the server only on a schema that has them.
+WRITABLE_COLUMNS = (*OBSERVED_COLUMNS, *MEDIA_KEY_COLUMNS, *MEDIA_USAGE_COLUMNS)
 
 NOTIFY_CHANNEL = "exomem_cloud_cells"
 
@@ -145,6 +147,18 @@ async def has_media_key_columns(connection: asyncpg.Connection) -> bool:
     return present == len(MEDIA_KEY_COLUMNS)
 
 
+async def has_media_usage_columns(connection: asyncpg.Connection) -> bool:
+    """Whether all four media usage columns exist and cellctl's role may update them. cellctl reads the whole table,
+    so a column that a migration added before its grant lists in the information schema yet refuses every write;
+    counting it as present would fail each backup pass until the grant lands."""
+    writable = await connection.fetchval(
+        "SELECT count(*) FROM information_schema.columns "
+        "WHERE table_schema = current_schema() AND table_name = 'exomem_cloud_cells' AND column_name = ANY($1::text[]) "
+        "AND has_column_privilege(current_user, format('%I.%I', table_schema, table_name), column_name, 'UPDATE')",
+        list(MEDIA_USAGE_COLUMNS))
+    return writable == len(MEDIA_USAGE_COLUMNS)
+
+
 async def has_deletion_grant_column(connection: asyncpg.Connection) -> bool:
     """Whether Substrate's `deletion_grant` column exists and cellctl may read it (automate-cell-storage-deletion
     D1). The information schema lists only the columns that the session's role holds a privilege on."""
@@ -174,6 +188,12 @@ async def select_all_rows(connection: asyncpg.Connection, *, media_keys: bool = 
             continue
         rows.append(row)
     return rows
+
+
+async def select_row(connection: asyncpg.Connection, cell_id: str) -> CellRow | None:
+    """One cell as the database holds it now, or None; a pass's own snapshot may be older."""
+    record = await connection.fetchrow(f"SELECT {_cell_columns(False)} FROM exomem_cloud_cells WHERE cell_id=$1", cell_id)
+    return None if record is None else _row_from_record(record)
 
 
 async def read_rollout(connection: asyncpg.Connection) -> RolloutRow:
@@ -277,6 +297,17 @@ async def write_observed(
     await connection.execute(
         f"UPDATE exomem_cloud_cells SET {assignments} WHERE cell_id = $1", cell_id, *values
     )
+
+
+async def clear_node_snapshots(connection: asyncpg.Connection, *, cleared_at: datetime, oldest_snapshot: datetime) -> None:
+    """make-cloud-cells-operator-resistant D2: one statement records `cleared_at` on every deleted cell still
+    waiting whose last live key is at or before the oldest node-local snapshot. Like every evidence column
+    written through `write_observed`, it leaves `observed_at` alone."""
+
+    await connection.execute(
+        "UPDATE exomem_cloud_cells SET node_snapshots_cleared_at = $1 "
+        "WHERE desired_state = 'deleted' AND node_snapshots_cleared_at IS NULL AND last_live_key_destroyed_at <= $2",
+        cleared_at, oldest_snapshot)
 
 
 async def write_rollout(

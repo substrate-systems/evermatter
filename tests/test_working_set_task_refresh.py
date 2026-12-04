@@ -297,7 +297,9 @@ def test_generated_mcp_cli_and_rest_share_refresh_semantics(
     expected = commands.op_activate_context(cvault, **arguments)
     mcp = _surface_server(monkeypatch)
     with library_scope():
-        result = asyncio.run(mcp.call_tool("activate_context", arguments, run_middleware=False))
+        result = asyncio.run(mcp.call_tool(
+            "activate_context", {**arguments, "response_detail": "full"}, run_middleware=False
+        ))
     response = TestClient(mcp.http_app()).post(
         "/api/activate_context", json=arguments, headers={"Authorization": "Bearer sekret"},
     )
@@ -307,7 +309,13 @@ def test_generated_mcp_cli_and_rest_share_refresh_semantics(
         "--focus", arguments["conversation"]["focus"], "--max-chars", "2000", "--json",
     ], capsys)
     assert code == 0, output
-    packets = (result.structured_content, response.json()["data"], json.loads(output)["data"])
+    from exomem import recall_summary
+
+    packets = (
+        recall_summary.expand(result.structured_content),
+        response.json()["data"],
+        json.loads(output)["data"],
+    )
     assert expected["abstained"] is False and expected["units"]
     for packet in packets:
         assert {key: packet.get(key) for key in (*PARITY_BLOCKS, "trigger", "intent_resolution", "initiator")} == {

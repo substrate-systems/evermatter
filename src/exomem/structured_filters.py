@@ -12,12 +12,24 @@ import json
 import math
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Final, Literal, Protocol, TypeAlias, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, TypeAlias, cast
 
-from . import semantic_labels, semantic_language_registry, semantic_units, temporal
+from . import (
+    capture_dates,
+    capture_metadata,
+    originals,
+    semantic_labels,
+    semantic_language_registry,
+    semantic_units,
+    temporal,
+)
 from .vocabulary.registry import PUBLIC_INSTANCE
+
+if TYPE_CHECKING:
+    from .note_types import Basis
 
 MAX_PLAN_BYTES = 16 * 1024
 MAX_POINTER_BYTES = 512
@@ -60,6 +72,7 @@ _KNOWN_STRING_FIELDS = frozenset(
         "page.file_type",
         "page.source_kind",
         "page.domain",
+        "page.capture_date_source",
         "unit.category",
         "unit.category_key",
         "unit.kind",
@@ -71,8 +84,12 @@ _KNOWN_STRING_FIELDS = frozenset(
 # Fields compared as real dates rather than strings. Every site that used to
 # name `page.updated` alone consults this set, so a second typed date field is
 # one entry instead of five scattered special cases.
-_KNOWN_DATE_FIELDS = frozenset({"page.updated", "unit.check_by"})
-_KNOWN_SCALAR_FIELDS = _KNOWN_STRING_FIELDS | _KNOWN_DATE_FIELDS
+_KNOWN_DATE_FIELDS = frozenset({"page.updated", "page.capture_date", "unit.check_by"})  # nosemgrep: ep-word-set -- the closed filter fields this module defines, not a customer vocabulary
+# The sidecar's recorded position: real numbers, compared as numbers. These are the filter-field
+# spellings of `capture_metadata.LOCATION_FIELDS`, which is where a caller's access to them is decided.
+# nosemgrep: ep-word-set -- the closed filter fields this module defines, not a customer vocabulary
+_KNOWN_NUMBER_FIELDS = frozenset({"page.capture_lat", "page.capture_lon"})
+_KNOWN_SCALAR_FIELDS = _KNOWN_STRING_FIELDS | _KNOWN_DATE_FIELDS | _KNOWN_NUMBER_FIELDS
 _PAGE_FIELDS = frozenset(
     {
         "page.status",
@@ -82,6 +99,15 @@ _PAGE_FIELDS = frozenset(
         "page.speakers",
         "page.file_type",
         "page.updated",
+        # When and where the original was captured, recorded on a media sidecar. The day is a typed
+        # date; the position is two numbers and is withheld from a caller who may not download the
+        # original (`FilterPlan.position_withheld`).
+        "page.capture_date",
+        "page.capture_lat",
+        "page.capture_lon",
+        # How the capture day was found (a `capture-date-sources` key), so a caller can keep or drop a
+        # fallback day such as the day the source entered the vault.
+        "page.capture_date_source",
         # The two open source-classification axes. First-class rather than only
         # reachable through `page.frontmatter:/...` because they are a primary
         # way to find a source; page predicates are evaluated in memory over the
@@ -116,6 +142,7 @@ ScalarKind = Literal["null", "boolean", "number", "string", "date", "datetime"]
 CategoryResolver = Callable[[str], str]
 KindResolver = Callable[[str], str]
 DimensionResolver = Callable[[str], str]
+PositionGate = Callable[[str | None], bool]
 
 
 class DimensionSource(Protocol):
@@ -241,12 +268,32 @@ class FilterPlan:
     dimensions: DimensionSource | None = dataclasses.field(
         default=None, compare=False, repr=False
     )
+    #: Request-local candidate projections; the original root still decides selected membership.
+    index_dimensions: Mapping[str, FilterNode] = dataclasses.field(
+        default_factory=dict, compare=False, repr=False
+    )
+    #: Set for a caller from whom the release plane may withhold a recorded position: given the
+    #: original a page's position is bound to (None when it names none), says whether this caller
+    #: may not see that position. `evaluate_filter` then reads a withheld page as one with no
+    #: position, and the index narrowing stops leaning on the position columns for a complement.
+    #: Like `dimensions`, it belongs to the caller and not to the plan's identity.
+    position_withheld: PositionGate | None = dataclasses.field(
+        default=None, compare=False, repr=False
+    )
 
     def to_dict(self) -> dict[str, Any]:
         return _node_to_dict(self.root) if self.root is not None else {}
 
-    def with_dimensions(self, source: DimensionSource) -> FilterPlan:
-        return dataclasses.replace(self, dimensions=source)
+    def with_dimensions(
+        self, source: DimensionSource, *, index_expressions: Mapping[str, FilterNode] | None = None,
+    ) -> FilterPlan:
+        return dataclasses.replace(
+            self, dimensions=source,
+            index_dimensions=self.index_dimensions if index_expressions is None else index_expressions,
+        )
+
+    def with_position_gate(self, withheld: PositionGate) -> FilterPlan:
+        return dataclasses.replace(self, position_withheld=withheld)
 
 
 @dataclass(slots=True)
@@ -277,6 +324,31 @@ FOREIGN_ENTRY = _ForeignEntry()
 #: each is a selected meaning, so stored rows can only propose candidates on it.
 #: Closed filter field names that the filter schema declares, not vocabulary.
 ENTRY_AXES: Final = frozenset({"unit.category", "unit.kind"})
+
+
+def requires_one_of(plan: FilterPlan, field: str, allowed: AbstractSet[str]) -> bool:
+    """Whether the plan admits only pages whose `field` is one of `allowed`.
+
+    True when a top-level conjunct is an `$eq` or `$in` predicate on `field` whose values all lie
+    in `allowed`; the other conjuncts only narrow further. A disjunction or negation answers False.
+    """
+    root = plan.root
+    conjuncts = root.children if isinstance(root, AllOf) else () if root is None else (root,)
+    for node in conjuncts:
+        if not isinstance(node, Predicate) or node.field.name != field or not node.operators:
+            continue
+        values: list[object] = []
+        for operator, operand in node.operators:
+            if operator == "$eq" and isinstance(operand, TypedScalar):
+                values.append(operand.value)
+            elif operator == "$in" and isinstance(operand, tuple):
+                values.extend(scalar.value for scalar in operand)
+            else:
+                break
+        else:
+            if values and all(isinstance(value, str) and value in allowed for value in values):
+                return True
+    return False
 
 
 def compile_filter(
@@ -381,12 +453,62 @@ def evaluate_filter(
     """Evaluate one normalized plan against one parent/unit pair."""
     if plan.root is None:
         return True
+    if plan.position_withheld is not None:
+        page = _as_caller_sees(page, plan.position_withheld)
     return (
         _evaluate_node(
             plan.root, page=page, unit=unit, instance=plan.unit_instance, dimensions=plan.dimensions
         )
         is True
     )
+
+
+def _as_caller_sees(page: Mapping[str, Any], withheld: PositionGate) -> Mapping[str, Any]:
+    """`page` as a caller who may not see its position reads it: with no position at all.
+
+    The decision is taken here, per page and before any test runs, so a withheld page answers every
+    predicate exactly as a page that never recorded a position: a range, `$exists` either way, a
+    complement, and the `page.frontmatter:/capture_lat` pointer. Both shapes of page are read: the
+    live view, which holds the frontmatter, and the catalogue's stored view, which holds only the axes.
+    """
+    frontmatter = page.get("frontmatter")
+    if not (capture_metadata.carries_position(page) or capture_metadata.carries_position(frontmatter)):
+        return page
+    if not withheld(page.get("position_original")):
+        return page
+    seen = {
+        key: value
+        for key, value in page.items()
+        if key not in capture_metadata.LOCATION_FIELDS and key != "position_original"
+    }
+    if isinstance(frontmatter, Mapping):
+        seen["frontmatter"] = capture_metadata.without_position(frontmatter)
+    return seen
+
+
+def reads_position(plan: FilterPlan) -> bool:
+    """Whether any predicate of `plan` can read a recorded position: a position axis or a pointer to one."""
+    found = False
+
+    def visit(node: FilterNode | None) -> None:
+        nonlocal found
+        if node is None or found:
+            return
+        if isinstance(node, Predicate):
+            field = node.field
+            found = field.name in INDEX_PAGE_NUMBER_AXES or (
+                field.pointer is not None
+                and bool(field.pointer)
+                and field.pointer[0] in capture_metadata.LOCATION_FIELDS
+            )
+        elif isinstance(node, Not):
+            visit(node.child)
+        else:
+            for child in node.children:
+                visit(child)
+
+    visit(plan.root)
+    return found
 
 
 def named_dimensions(plan: FilterPlan) -> frozenset[str]:
@@ -443,15 +565,12 @@ def requested_groups(
 
 
 def membership_expression(
-    *, kinds: Collection[str], every_kind: bool, keys: Collection[str]
+    *, kinds: Collection[str], every_kind: bool, keys: Collection[str], families: Collection[str] = ()
 ) -> FilterNode | None:
-    """Indexed predicates that hold for exactly the units of a dimension with these members, or
-    None when the index cannot answer one of them.
+    """Candidate predicates for a dimension's kinds and authored governed row keys.
 
-    A member kind becomes `unit.kind $in`, a member key `unit.<key> $exists true`, and the kind
-    wildcard `unit.kind $exists true`, which every unit satisfies. A key with no filter field has
-    no index column; for the rest, `plan_index_eligibility` decides whether the index answers the
-    expression exactly.
+    `unit.row_keys` is an internal projection field, never accepted by the filter grammar.
+    Presence proposes a unit; selected interpretation decides whether its row actually carries a value.
     """
     kind_field = FieldReference("unit.kind", "unit", "$.unit.kind")
     if every_kind:
@@ -464,11 +583,16 @@ def membership_expression(
                 for kind in sorted(kinds)
             )
             children.append(Predicate(kind_field, (("$in", operand),)))
-        for key in sorted(keys):
-            name = f"unit.{key}"
-            if name not in _UNIT_FIELDS:
-                return None
-            children.append(Predicate(FieldReference(name, "unit", f"$.{name}"), (("$exists", True),)))
+        if keys:
+            children.append(Predicate(
+                FieldReference("unit.row_keys", "unit", "$.unit.dimension"),
+                (("$in", tuple(TypedScalar("string", key) for key in sorted(keys))),),
+            ))
+        if families:
+            children.append(Predicate(
+                FieldReference("unit.edge_families", "unit", "$.unit.dimension"),
+                (("$in", tuple(TypedScalar("string", family) for family in sorted(families))),),
+            ))
         if not children:
             return None
         node = children[0] if len(children) == 1 else AnyOf(tuple(children))
@@ -481,8 +605,8 @@ def rewrite_dimensions(plan: FilterPlan, expressions: Mapping[str, FilterNode]) 
     (`membership_expression`) replaced by those expressions.
 
     `$eq` and `$in` become the expression, or the `$or` of several, and `$ne` becomes its `$not`.
-    The rewrite is exact, so it holds anywhere in the plan, under `$or` and `$not` too. A predicate
-    that names a dimension with no expression stays as it is.
+    The SQL renderer preserves unknown selected membership through `$or` and `$not`.
+    A predicate that names a dimension with no expression stays as it is.
     """
 
     def rewrite(node: FilterNode) -> FilterNode:
@@ -531,21 +655,27 @@ class CheckedDimensions:
     nested: tuple[str, ...]
 
 
-def split_checked_dimensions(plan: FilterPlan) -> CheckedDimensions:
+def split_checked_dimensions(
+    plan: FilterPlan, *, only: Collection[str] | None = None,
+) -> CheckedDimensions:
+    """Split only the named dimensions when `only` is supplied; retain the others for selected evaluation."""
     root = plan.root
     if root is None:
         return CheckedDimensions(plan, None, ())
     top = root.children if isinstance(root, AllOf) else (root,)
-    checked = tuple(
-        node for node in top
-        if isinstance(node, Predicate) and node.field.name in _MEMBERSHIP_FIELDS
-    )
+    def checked_predicate(node: FilterNode) -> bool:
+        return (
+            isinstance(node, Predicate) and node.field.name in _MEMBERSHIP_FIELDS
+            and (only is None or bool(named_dimensions(dataclasses.replace(plan, root=node)) & set(only)))
+        )
+
+    checked = tuple(node for node in top if checked_predicate(node))
     rest = tuple(node for node in top if node not in checked)
     nested: list[str] = []
 
     def visit(node: FilterNode) -> None:
         if isinstance(node, Predicate):
-            if node.field.name in _MEMBERSHIP_FIELDS:
+            if checked_predicate(node):
                 nested.append(node.field.path)
         elif isinstance(node, Not):
             visit(node.child)
@@ -850,12 +980,16 @@ def _union_axis(axes: Sequence[frozenset[str] | None]) -> frozenset[str] | None:
 
 #: Page axes stored as one canonicalized scalar column plus a members array.
 INDEX_PAGE_SCALAR_AXES: Final = frozenset(
-    {"page.status", "page.type", "page.file_type", "page.source_kind", "page.domain"}
+    {"page.status", "page.type", "page.file_type", "page.source_kind", "page.domain", "page.capture_date_source"}
 )
 #: Page axes stored only as a members array.
 INDEX_PAGE_LIST_AXES: Final = frozenset({"page.project", "page.tags", "page.speakers"})
 #: The page axis compared as a real date.
-INDEX_PAGE_DATE_AXES: Final = frozenset({"page.updated"})
+INDEX_PAGE_DATE_AXES: Final = frozenset({"page.updated", "page.capture_date"})  # nosemgrep: ep-word-set -- the closed filter fields this module defines, not a customer vocabulary
+#: The page axes compared as numbers: a recorded position, one REAL column each.
+INDEX_PAGE_NUMBER_AXES: Final = _KNOWN_NUMBER_FIELDS
+#: The axes a media sidecar records and the catalogue indexes on their own: the capture day and the position.
+INDEX_CAPTURE_AXES: Final = INDEX_PAGE_NUMBER_AXES | {"page.capture_date"}
 #: Unit axes stored as one scalar column on `semantic_units`.
 INDEX_UNIT_SCALAR_AXES: Final = frozenset(
     {
@@ -903,11 +1037,11 @@ class AxisTest:
 
     axis: str
     op: Literal["eq", "ne", "in", "all", "contains", "exists", "range", "nullish"]
-    values: tuple[str, ...] = ()
+    values: tuple[str | float, ...] = ()
     present: bool = True
-    lower: str | None = None
+    lower: str | float | None = None
     lower_op: str = ">="
-    upper: str | None = None
+    upper: str | float | None = None
     upper_op: str = "<="
 
 
@@ -972,6 +1106,46 @@ class EligibilityPlan:
         return self.expr != ELIGIBILITY_TRUE
 
     @property
+    def requires_row_keys(self) -> bool:
+        """Whether the simplified proposal consumes the authored row-key projection."""
+        return self._requires_axis("unit.row_keys")
+
+    @property
+    def requires_edge_families(self) -> bool:
+        """Whether the proposal consumes the neutral graph resolver inputs."""
+        return self._requires_axis("unit.edge_families")
+
+    def _requires_axis(self, axis: str) -> bool:
+        def visit(expr: EligibilityExpr) -> bool:
+            if isinstance(expr, AxisTest):
+                return expr.axis == axis
+            if isinstance(expr, EligibilityNot):
+                return visit(expr.child)
+            if isinstance(expr, (EligibilityAll, EligibilityAny)):
+                return any(visit(child) for child in expr.children)
+            return False
+
+        return visit(self.expr)
+
+    @property
+    def reads_capture_index(self) -> bool:
+        """Whether an index on a capture axis can drive this plan's scan.
+
+        True when a capture test the index answers (a range, an equality or a membership) can hold
+        for a row without a `$not` having turned it around.
+        """
+
+        def drives(node: EligibilityExpr) -> bool:
+            if isinstance(node, AxisTest):
+                # nosemgrep: ep-word-membership -- AxisTest's closed op literals that an index range scan can answer.
+                return node.axis in INDEX_CAPTURE_AXES and node.op in {"range", "eq", "in"}
+            if isinstance(node, (EligibilityAll, EligibilityAny)):
+                return any(drives(child) for child in node.children)
+            return False
+
+        return drives(self.expr)
+
+    @property
     def refuses(self) -> bool:
         """A complement the columns cannot express, with nothing to fall back on.
 
@@ -1018,7 +1192,11 @@ class _EligibilityIssues:
 def plan_index_eligibility(plan: FilterPlan) -> EligibilityPlan:
     """Classify a compiled plan for index-backed eligibility resolution."""
     issues = _EligibilityIssues()
-    expr, exact, _reasons = _eligibility_expr(plan.root, issues)
+    projected = rewrite_dimensions(plan, plan.index_dimensions)
+    # A caller whose position access is limited gets the position columns as a superset only: a page
+    # the columns place inside a window may be one this caller reads as having no position.
+    hidden = plan.position_withheld is not None
+    expr, exact, _reasons = _eligibility_expr(projected.root, issues, hidden)
     if issues.fields:
         return EligibilityPlan("unsupported", tuple(sorted(set(issues.fields))))
     return EligibilityPlan(
@@ -1037,13 +1215,13 @@ _Reasons = tuple[tuple[str, str], ...]
 
 
 def _eligibility_expr(
-    node: FilterNode | None, issues: _EligibilityIssues
+    node: FilterNode | None, issues: _EligibilityIssues, hidden: bool
 ) -> tuple[EligibilityExpr, bool, _Reasons]:
     """One subtree as a column expression, whether it is exact, and why not."""
     if node is None:
         return ELIGIBILITY_TRUE, True, ()
     if isinstance(node, Predicate):
-        return _eligibility_predicate(node, issues)
+        return _eligibility_predicate(node, issues, hidden)
     if isinstance(node, AllOf):
         children: list[EligibilityExpr] = []
         exact = True
@@ -1051,7 +1229,7 @@ def _eligibility_expr(
         for child in node.children:
             # Recursed unconditionally: an unsupported field anywhere in the
             # tree still has to be evaluated, so it still has to be reported.
-            child_expr, child_exact, child_reasons = _eligibility_expr(child, issues)
+            child_expr, child_exact, child_reasons = _eligibility_expr(child, issues, hidden)
             exact = exact and child_exact
             reasons.extend(child_reasons)
             if child_expr == ELIGIBILITY_FALSE:
@@ -1064,7 +1242,7 @@ def _eligibility_expr(
         exact = True
         or_reasons: list[tuple[str, str]] = []
         for child in node.children:
-            child_expr, child_exact, child_reasons = _eligibility_expr(child, issues)
+            child_expr, child_exact, child_reasons = _eligibility_expr(child, issues, hidden)
             exact = exact and child_exact
             or_reasons.extend(child_reasons)
             if child_expr == ELIGIBILITY_TRUE:
@@ -1072,7 +1250,7 @@ def _eligibility_expr(
             elif child_expr != ELIGIBILITY_FALSE and or_children != [ELIGIBILITY_TRUE]:
                 or_children.append(child_expr)
         return _fold_any(or_children), exact, tuple(or_reasons)
-    child_expr, child_exact, child_reasons = _eligibility_expr(node.child, issues)
+    child_expr, child_exact, child_reasons = _eligibility_expr(node.child, issues, hidden)
     if not child_exact:
         # The complement of a SUPERSET is an under-selection, which would drop
         # pages the evaluator keeps. Widen to "every page" and record the shape:
@@ -1112,9 +1290,13 @@ def _fold_any(children: list[EligibilityExpr]) -> EligibilityExpr:
 
 
 def _eligibility_predicate(
-    predicate: Predicate, issues: _EligibilityIssues
+    predicate: Predicate, issues: _EligibilityIssues, hidden: bool
 ) -> tuple[EligibilityExpr, bool, _Reasons]:
     field = predicate.field.name
+    if field in {"unit.row_keys", "unit.edge_families"}:
+        # Internal schema field: SQL keeps uncertain presence through Boolean complements.
+        values = tuple(str(item.value) for item in predicate.operators[0][1])
+        return AxisTest(field, "in", values), True, ()
     if predicate.field.pointer is not None or field not in INDEX_ANSWERABLE_FIELDS:
         # `page.frontmatter:/<pointer>` is open-ended by construction: there is
         # no column, and no index answer to give.
@@ -1124,10 +1306,10 @@ def _eligibility_predicate(
     exact = True
     reasons: list[tuple[str, str]] = []
     for operator, operand in predicate.operators:
-        test, test_exact = _axis_test(field, operator, operand)
+        test, test_exact = _axis_test(field, operator, operand, hidden=hidden)
         exact = exact and test_exact
         if not test_exact:
-            reasons.append((field, _inexactness_reason(field, operator, operand)))
+            reasons.append((field, _inexactness_reason(field, operator, operand, hidden=hidden)))
         if test is not None:
             tests.append(test)
     if not tests:
@@ -1142,7 +1324,11 @@ def _eligibility_predicate(
 
 
 def _inexactness_reason(
-    field: str, operator: str, operand: TypedScalar | tuple[TypedScalar, ...] | bool
+    field: str,
+    operator: str,
+    operand: TypedScalar | tuple[TypedScalar, ...] | bool,
+    *,
+    hidden: bool = False,
 ) -> str:
     """Why one comparison is only a superset, in the caller's own terms.
 
@@ -1152,6 +1338,8 @@ def _inexactness_reason(
     """
     if isinstance(operand, TypedScalar) and operand.kind == "null":
         return f"a null-valued {field} comparison"
+    if hidden and field in INDEX_PAGE_NUMBER_AXES:
+        return f"a {field} {operator} comparison for a caller who may not see every position"
     if field in INDEX_PAGE_DATE_AXES or field in INDEX_UNIT_DATE_AXES:
         if operator == "$between":
             return f"a {field} $between window, which is settled by kind identity"
@@ -1167,13 +1355,19 @@ def _inexactness_reason(
 
 
 def _axis_test(
-    field: str, operator: str, operand: TypedScalar | tuple[TypedScalar, ...] | bool
+    field: str,
+    operator: str,
+    operand: TypedScalar | tuple[TypedScalar, ...] | bool,
+    *,
+    hidden: bool = False,
 ) -> tuple[EligibilityExpr | None, bool]:
     """One column test for one operator, plus whether it is exact.
 
     ``None`` means the operator contributes no constraint; paired with
     ``exact=False`` that is a widening, which the evaluation then settles.
     """
+    if field in INDEX_PAGE_NUMBER_AXES:
+        return _position_test(field, operator, operand, hidden=hidden)
     if operator == "$exists":
         assert isinstance(operand, bool)
         # The axis is kept even for the unit keys `unit_view` always names, so
@@ -1230,6 +1424,46 @@ def _axis_test(
         return AxisTest(field, "eq" if operator == "$eq" else "ne", (operand.value,)), True
     if is_date and operator in _ORDERED:
         return _date_range_test(field, operator, operand)
+    return None, False
+
+
+def _position_test(
+    field: str,
+    operator: str,
+    operand: TypedScalar | tuple[TypedScalar, ...] | bool,
+    *,
+    hidden: bool,
+) -> tuple[EligibilityExpr | None, bool]:
+    """One test on a recorded position, against its REAL column.
+
+    Every operator that needs a stated position is exact: the column holds a number exactly when the
+    view does. Where the caller may not see every position the same tests only bound the answer, because
+    a page the column places inside the window can be one this caller reads as having no position,
+    so they are supersets and no complement may lean on them. `$exists false` then says nothing:
+    a withheld page has no position whatever its column holds.
+    """
+    if operator == "$exists":
+        assert isinstance(operand, bool)
+        if hidden and not operand:
+            return None, False
+        return AxisTest(field, "exists", present=operand), not hidden
+    exact = not hidden
+    numbers = tuple(
+        float(item.value)
+        for item in (operand if isinstance(operand, tuple) else (operand,))
+        if isinstance(item, TypedScalar) and item.kind == "number" and not isinstance(item.value, bool)
+        and isinstance(item.value, (int, float))
+    )
+    if operator == "$in" and isinstance(operand, tuple):
+        return AxisTest(field, "in", numbers), exact
+    if operator in {"$eq", "$ne"} and len(numbers) == 1:
+        return AxisTest(field, "eq" if operator == "$eq" else "ne", numbers), exact
+    if operator in {"$gt", "$gte"} and len(numbers) == 1:
+        return AxisTest(field, "range", lower=numbers[0], lower_op=">" if operator == "$gt" else ">="), exact
+    if operator in {"$lt", "$lte"} and len(numbers) == 1:
+        return AxisTest(field, "range", upper=numbers[0], upper_op="<" if operator == "$lt" else "<="), exact
+    if operator == "$between" and isinstance(operand, tuple) and len(numbers) == 2:
+        return AxisTest(field, "range", lower=numbers[0], upper=numbers[1]), exact
     return None, False
 
 
@@ -1341,12 +1575,16 @@ def page_matches(
     )
 
 
-def page_view(page: Any) -> dict[str, Any]:
-    """Adapt a find ``ParsedPage`` without changing YAML runtime types."""
+def page_view(page: Any, type_basis: Basis) -> dict[str, Any]:
+    """Adapt a find ``ParsedPage`` without changing YAML runtime types.
+
+    `type_basis` is the caller's note-type basis, built once per request or build.
+    """
     frontmatter = page.frontmatter
+    file_kind = page.file_kind_under(type_basis)
     out: dict[str, Any] = {
         "frontmatter": frontmatter,
-        "file_type": page.file_kind,
+        "file_type": file_kind,
     }
     rel_path = getattr(page, "rel_path", None)
     if rel_path is not None:
@@ -1408,6 +1646,30 @@ def page_view(page: Any) -> dict[str, Any]:
             # "updated after 09:00" is not answerable for a page recorded only
             # to the day.
             out["updated"] = moment.instant or moment.day
+    # When the original was captured, and where. The day is settled like `updated` but never carries a
+    # time, because the field is a date. A position is stated only when `capture_metadata.coordinate`
+    # accepts it, so this view and the catalogue columns derived from it hold the same set.
+    if "capture_date" in frontmatter:
+        captured = temporal.parse(frontmatter["capture_date"])
+        out["capture_date"] = frontmatter["capture_date"] if captured is None else captured.day
+        out["capture_date_source"] = capture_dates.recorded_source(frontmatter.get("capture_date_source"))
+    elif file_kind in capture_metadata.KINDS and page.emitted_parent is None:
+        # A scene frame or a part page gets no fallback day.
+        saved = capture_dates.iso_day(frontmatter.get(capture_metadata.CAPTURE_SAVED_DATE))
+        if saved is not None:
+            out["capture_date"] = date.fromisoformat(saved)
+            out["capture_date_source"] = capture_dates.source_for("saved-name")
+        elif (entered := temporal.parse(frontmatter.get("captured"))) is not None:
+            out["capture_date"] = entered.day
+            out["capture_date_source"] = capture_dates.source_for("captured-field")
+    for position in sorted(capture_metadata.LOCATION_FIELDS):
+        stated = capture_metadata.coordinate(position, frontmatter.get(position))
+        if stated is not None:
+            out[position] = stated
+    if capture_metadata.carries_position(frontmatter):
+        # The original that licenses the position. The release plane decides whether this caller may
+        # download it; the view carries the binding so a stored view can be decided without its page.
+        out["position_original"] = originals.bound_path(frontmatter)
     return out
 
 
@@ -1623,6 +1885,14 @@ def _parse_predicate(
                 f"{operator} cannot order string field {field.name}",
                 "$eq, $ne, $in, or $contains",
                 "Use exact or substring comparison for string fields.",
+            )
+        if field.name in _KNOWN_NUMBER_FIELDS and operator == "$contains":
+            raise _error(
+                "INVALID_FILTER_OPERATOR",
+                operator_path,
+                f"$contains cannot compare the number field {field.name}",
+                "$eq, $ne, $in, or an ordered number comparison",
+                "Use a number, or a range with $gte and $lte.",
             )
         if field.name in _KNOWN_DATE_FIELDS and operator == "$contains":
             raise _error(
@@ -1845,6 +2115,14 @@ def _validate_closed_field_operand(
                 "date/date-time operand (or null for $eq/$ne)",
             )
         return
+    if field.name in _KNOWN_NUMBER_FIELDS:
+        if any(value.kind != "number" for value in scalars):
+            raise _invalid_value(
+                path,
+                f"{field.name} accepts only numbers",
+                "number operand in degrees",
+            )
+        return
     if field.name in _KNOWN_STRING_FIELDS:
         allowed = {"string"}
         if operator in {"$eq", "$ne"}:
@@ -1896,6 +2174,7 @@ def _canonicalize_string(field: str, value: str, *, path: str = "$") -> str:
         "page.status",
         "page.type",
         "page.file_type",
+        "page.capture_date_source",
         "unit.form",
         "unit.verdict",
     }:

@@ -280,7 +280,7 @@ def test_mcp_query_refreshes_the_whole_read_after_an_adopted_view_edit(
         result = bound(action="query", collection=CID, view="recent", include_agent_history=include_history)
     assert reads == 2
     if keeps_changing:
-        assert result["error"]["code"] == "COLLECTION_STORE_BUSY"
+        assert result["error"]["code"] == "QUERY_RELEASE_CHANGED"
     else:
         assert result["rows"][0]["title"] == "Two"
         assert result["total_matched"] == 1
@@ -662,7 +662,7 @@ def test_owned_unproven_projection_is_absent_with_empty_policy(store, kind):
     else:
         receipt = store.append_record(CID, item={"title": "One"}, item_key=KEY, why="capture")
         path = receipt["affected_paths"][0]
-        store.connection.execute("UPDATE items SET view_path=? WHERE item_key=?",
+        store.connection.execute("UPDATE item_rows SET view_path=? WHERE item_key=?",
                                  (path.replace(KEY, "moved"), KEY))
     page = store.root / path
     page.parent.mkdir(parents=True, exist_ok=True)

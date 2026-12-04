@@ -26,9 +26,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from . import capabilities, context_refs, guards, knowledge_packs, lifecycle_statuses
+from . import capabilities, context_refs, guards, knowledge_packs, lifecycle_statuses, note_types
 from . import get_page as get_page_module
-from . import note as note_module
 from . import relation_registry as relation_registry_module
 from . import review_state as review_state_module
 from . import vault as vault_module
@@ -37,7 +36,8 @@ from .entity_types import load_entity_types
 from .kbdir import managed_join
 from .source_coverage import CAPTURE_HEADING
 
-ADOPTION_REVIEW_PREFIX = "exomem://review/adoption/"
+ADOPTION_REVIEW_NAMESPACE = "review/adoption/"
+ADOPTION_REVIEW_PREFIX = f"{context_refs.SCHEME}://{ADOPTION_REVIEW_NAMESPACE}"
 
 PROPOSAL_KINDS = ("compilation", "entity", "relation", "reconciliation", "supersession")
 _APPLIED_RUN_STATUSES = ("applied", "already-applied")
@@ -119,7 +119,7 @@ def _hash_file(root: Path, path: str) -> str | None:
 # ref namespace (byte-for-byte the relation-queue pattern, #198 isolation)
 # --------------------------------------------------------------------------- #
 def is_adoption_ref(value: str) -> bool:
-    return str(value or "").strip().startswith(ADOPTION_REVIEW_PREFIX)
+    return context_refs.parse_ref(str(value or "").strip(), ADOPTION_REVIEW_NAMESPACE) is not None
 
 
 def adoption_review_ref(review_id: str) -> str:
@@ -132,12 +132,12 @@ def adoption_review_ref(review_id: str) -> str:
 
 
 def parse_adoption_review_ref(value: str) -> str:
-    raw = str(value or "").strip()
-    if not raw.startswith(ADOPTION_REVIEW_PREFIX):
+    rest = context_refs.parse_ref(str(value or "").strip(), ADOPTION_REVIEW_NAMESPACE)
+    if rest is None:
         raise ValueError(
             f"INVALID_REVIEW_REFERENCE: expected {ADOPTION_REVIEW_PREFIX}<id>"
         )
-    raw_id = raw[len(ADOPTION_REVIEW_PREFIX) :].lower()
+    raw_id = rest.lower()
     if len(raw_id) != 24 or any(char not in "0123456789abcdef" for char in raw_id):
         raise ValueError(
             f"INVALID_REVIEW_REFERENCE: invalid adoption review reference {value!r}"
@@ -313,18 +313,20 @@ def _validate_content(content: Any, findings: list[dict]) -> None:
         findings.append(_finding("BINARY_BLOB", "content", str(exc)))
 
 
-def _validate_note_type(note_type: Any, project: Any, findings: list[dict]) -> None:
-    if note_type not in note_module.NOTE_TYPES:
+def _validate_note_type(root: Path, note_type: Any, project: Any, findings: list[dict]) -> None:
+    basis = note_types.Basis(root)
+    definition = basis.resolve(note_type).note_type
+    if definition is None or not note_types.compiled(definition):
         findings.append(
             _finding(
                 "INVALID_NOTE_TYPE",
                 "note_type",
-                f"note_type {note_type!r} is not one of {list(note_module.NOTE_TYPES)}",
+                f"note_type {note_type!r} is not one of {list(basis.keys(note_types.compiled))}",
             )
         )
-    elif note_type == "research-note" and not project:
+    elif definition.partition == "project" and not project:
         findings.append(
-            _finding("MISSING_PROJECT", "project", "research-note requires a project key")
+            _finding("MISSING_PROJECT", "project", f"{note_type} requires a project key")
         )
 
 
@@ -379,7 +381,7 @@ def _validate(root: Path, kind: str, payload: dict, run: dict) -> list[dict]:
         return findings
 
     if kind == "compilation":
-        _validate_note_type(payload.get("note_type"), payload.get("project"), findings)
+        _validate_note_type(root, payload.get("note_type"), payload.get("project"), findings)
         if not str(payload.get("title") or "").strip():
             findings.append(_finding("MISSING_TITLE", "title", "title is required"))
         sources = [_clean(s) for s in (payload.get("sources") or [])]
@@ -421,7 +423,7 @@ def _validate(root: Path, kind: str, payload: dict, run: dict) -> list[dict]:
 
     elif kind == "supersession":
         _validate_supersession_target(root, payload.get("old_path"), findings)
-        _validate_note_type(payload.get("note_type"), payload.get("project"), findings)
+        _validate_note_type(root, payload.get("note_type"), payload.get("project"), findings)
         if not str(payload.get("title") or "").strip():
             findings.append(_finding("MISSING_TITLE", "title", "title is required"))
         _validate_content(payload.get("content"), findings)
@@ -449,7 +451,7 @@ def _validate(root: Path, kind: str, payload: dict, run: dict) -> list[dict]:
             _validate_relation_type(root, payload.get("relation_type") or "duplicates", findings)
         elif resolution == "supersede":
             _validate_supersession_target(root, subject, findings)
-            _validate_note_type(payload.get("note_type"), payload.get("project"), findings)
+            _validate_note_type(root, payload.get("note_type"), payload.get("project"), findings)
             _validate_content(payload.get("content"), findings)
 
     return findings
@@ -639,6 +641,7 @@ def _contract_validation(root: Path, kind: str, payload: dict, *, why: str) -> d
     validate call is read-only: draft registration is ephemeral and writes nothing.
     """
     from . import commands as commands_module
+    from .semantic_writes import DUPLICATE_SEMANTIC_ANCHOR
 
     if kind == "compilation":
         op: Any = commands_module.op_remember
@@ -673,9 +676,11 @@ def _contract_validation(root: Path, kind: str, payload: dict, *, why: str) -> d
         # str() carries the code as a prefix) must NOT masquerade as contract
         # blocks. Prefer a structured ``code`` attribute; fall back to the code
         # string appearing in the wrapped message.
+        code = getattr(exc, "code", None)
+        message = str(exc)
         is_contract_block = (
-            getattr(exc, "code", None) == "SEMANTIC_CONTRACT_BLOCKED"
-            or "SEMANTIC_CONTRACT_BLOCKED" in str(exc)
+            code == "SEMANTIC_CONTRACT_BLOCKED" or "SEMANTIC_CONTRACT_BLOCKED" in message
+            or code == DUPLICATE_SEMANTIC_ANCHOR or message.startswith(f"{DUPLICATE_SEMANTIC_ANCHOR}:")
         )
         if is_contract_block:
             invalid_finding = _finding(

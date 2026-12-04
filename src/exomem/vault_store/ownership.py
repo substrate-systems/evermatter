@@ -6,13 +6,14 @@ walk only through ``iter_owned``, so none of them takes another's files for crea
 
 from __future__ import annotations
 
+import functools
 import os
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from .. import reserved_paths, vault
+from .. import collection_profiles, reserved_paths, vault
 from ..collection_store import ownership as collection_ownership
 from ..find_corpus import EntryKind, entry_kind, is_sync_conflict_copy
 from ..kbdir import (
@@ -31,6 +32,8 @@ class Ownership(StrEnum):
     PAGE = "page"
     #: A file whose bytes stay on disk; the store records its path, hash and size.
     BINARY = "binary"
+    #: An owner projection, included only when a migration or import asks for it.
+    RELATIONS = "relations"
     #: Not the store's: a read-only input, or the file of another owner.
     NONE = "none"
 
@@ -109,7 +112,16 @@ def is_markdown(rel: str) -> bool:
     return rel.lower().endswith(".md")
 
 
-def classify(rel: str, managed: Managed | None = None) -> Ownership:
+def is_schema_overlay(rel: str, managed: Managed | None = None) -> bool:
+    """Whether a vault-relative path is a file in the schema overlay folder: rule 6 of ``classify_by_rule``."""
+    below = _split(rel, managed)
+    if below is None:
+        return False
+    parts = below.split("/")
+    return len(parts) > 1 and parts[0] == vault.SCHEMA_OVERLAY_DIRNAME
+
+
+def classify_by_rule(rel: str, managed: Managed | None = None) -> Ownership:
     """Who owns one vault-relative POSIX path. It does no I/O, and the first matching rule wins.
 
     1. A path outside the managed root is a read-only input: NONE.
@@ -136,16 +148,60 @@ def classify(rel: str, managed: Managed | None = None) -> Ownership:
     claimed = _claimed(rel, managed)
     if claimed is not None:
         return claimed
-    if len(parts) > 1 and parts[0] == vault.SCHEMA_OVERLAY_DIRNAME:
+    if is_schema_overlay(rel, managed):
         return Ownership.PAGE
     if is_markdown(rel):
         return Ownership.PAGE
     return Ownership.BINARY
 
 
+#: Paths remembered for the process: above the 50,000-page load target with room for its binaries.
+_OWNERSHIP_MEMO_MAX = 131_072
+
+
+def _ownership_key(managed: Managed | None) -> tuple[Managed, str, int, int]:
+    """The inputs of ``classify_by_rule`` beyond the path: layout, folder name, profiles and registry."""
+    return (
+        _of(managed),
+        managed_root_rel(),
+        id(collection_profiles.PROFILES),
+        id(reserved_paths.internal_state_registry()),
+    )
+
+
+# Pure-function memo, keyed by its whole input. It shares an assumption with the reserved-path LRU
+# (``reserved_paths._classify_logical_text``): the profiles and the registry are replaced as whole
+# objects, never mutated in place, so an object's identity names its value.
+@functools.lru_cache(maxsize=_OWNERSHIP_MEMO_MAX)
+def _classified(rel: str, _managed: Managed, _kb: str, _profiles_id: int, _registry_id: int) -> Ownership:
+    return classify_by_rule(rel, _managed)
+
+
+def classify(rel: str, managed: Managed | None = None) -> Ownership:
+    """``classify_by_rule``, remembered for the process: a path costs the rule once."""
+    return _classified(rel, *_ownership_key(managed))
+
+
+def page_classifier(managed: Managed | None = None) -> Callable[[str], bool]:
+    """Bind the ownership configuration for one synchronous page scan."""
+    key = _ownership_key(managed)
+    return lambda rel: _classified(rel, *key) is Ownership.PAGE
+
+
 def classify_many(rels: Iterable[str], managed: Managed | None = None) -> dict[str, Ownership]:
     """``classify`` for each distinct path of ``rels``, by the same rule: a path costs one classification."""
-    return {rel: classify(rel, managed) for rel in dict.fromkeys(rels)}
+    key = _ownership_key(managed)
+    return {rel: _classified(rel, *key) for rel in dict.fromkeys(rels)}
+
+
+def relation_source(rel: str, managed: Managed | None = None) -> str | None:
+    """Which managed Markdown page owns this reserved artifact, if any."""
+    from . import relationship_files
+
+    source = relationship_files.source_path(rel)
+    if source is not None and classify(source, managed) is Ownership.PAGE:
+        return source
+    return None
 
 
 def owns_folder(rel: str, managed: Managed | None = None) -> bool:
@@ -171,6 +227,7 @@ def iter_owned(
     vault_root: Path,
     *,
     on_skip: Callable[[Skipped], None] | None = None,
+    include_relations: bool = False,
     managed: Managed | None = None,
 ) -> Iterator[OwnedFile]:
     """Yield every regular file that the store owns below the managed root.
@@ -192,6 +249,7 @@ def iter_owned(
         managed_root(Path(vault_root), layout=chosen.layout),
         "" if in_root else managed_root_rel(layout=chosen.layout),
         report,
+        include_relations,
         chosen,
     )
 
@@ -206,7 +264,11 @@ _SKIP_FOR_KIND = {
 
 
 def _walk(
-    directory: Path, rel_dir: str, report: Callable[[Skipped], None], managed: Managed | None
+    directory: Path,
+    rel_dir: str,
+    report: Callable[[Skipped], None],
+    include_relations: bool,
+    managed: Managed | None,
 ) -> Iterator[OwnedFile]:
     try:
         with os.scandir(directory) as scanned:
@@ -218,19 +280,20 @@ def _walk(
         if _is_dot_name(entry.name):
             continue
         rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+        relation_file = include_relations and relation_source(rel, managed) is not None
         try:
             # The directory entry's own stat has no link count on Windows, so the entry is stat'ed here.
             info = os.lstat(entry.path)
         except OSError:
-            if classify(rel, managed) is not Ownership.NONE:
+            if relation_file or classify(rel, managed) is not Ownership.NONE:
                 report(Skipped(rel, SkipReason.UNREADABLE))
             continue
         kind = entry_kind(entry.path, info)
         if kind is EntryKind.DIRECTORY:
             if _split(rel, managed) is not None and _claimed(rel, managed) is not Ownership.NONE:
-                yield from _walk(Path(entry.path), rel, report, managed)
+                yield from _walk(Path(entry.path), rel, report, include_relations, managed)
             continue
-        owner = classify(rel, managed)
+        owner = Ownership.RELATIONS if relation_file else classify(rel, managed)
         if owner is Ownership.NONE:
             continue
         if kind is EntryKind.REGULAR:

@@ -19,7 +19,7 @@ from cellctl import alerts, db, reconcile
 from cellctl.capacity import CapacityObservation, LocalCapacityObservation
 from cellctl.exports import ExportJob
 from cellctl.imports import StagedObjects
-from cellctl.manifests import STORAGE_CLASS, namespace_name
+from cellctl.manifests import STORAGE_CLASS, ResourceSettings, namespace_name
 from cellctl.reconcile import _augment_deletion_observation
 from cellctl.secrets import wrap_secret
 from cellctl.state import CellRow, ClusterObservation, RolloutRow
@@ -69,6 +69,11 @@ class FakeClusterGateway:
         self.events: list[tuple] = []
         # The relayed grants' ConfigMap data; None until cellctl first writes it.
         self.cell_deletions: dict[str, str] | None = None
+        # The creation time of each node-local datastore snapshot record, None for one that shows none; a listing
+        # that is set to fail raises as the real client does on a failed page.
+        self.node_snapshots: list[datetime | None] = []
+        self.node_snapshot_listing_fails = False
+        self.node_snapshot_listings = 0
         # automate-cloud-releases D4: each cell's readiness answer and traffic history.
         self.readiness: dict[str, bytes] = {}
         self.histories: dict[str, bytes] = {}
@@ -174,6 +179,9 @@ class FakeClusterGateway:
     def scrape_pod_metrics(self, namespace: str, selector: str, port: int) -> dict[str, str]:
         return {}
 
+    def list_break_glass_bindings(self, role: str, ttl_label: str) -> list:
+        return []
+
     def read_cell_readiness(self, addresses: dict[str, str]) -> dict[str, bytes]:
         return {cell: body for cell, body in self.readiness.items() if cell in addresses}
 
@@ -206,6 +214,12 @@ class FakeClusterGateway:
 
     def apply_cell_deletions(self, manifest: dict) -> None:
         self.cell_deletions = dict(manifest["data"])
+
+    def list_node_snapshots(self) -> list[datetime | None]:
+        self.node_snapshot_listings += 1
+        if self.node_snapshot_listing_fails:
+            raise OSError("etcdsnapshotfiles list failed")
+        return list(self.node_snapshots)
 
 
 def _secrets_config() -> reconcile.SecretsConfig:
@@ -1458,6 +1472,57 @@ async def test_a_bearer_rotation_reaches_every_healthy_cell_past_a_broken_one(ce
         await connection.close()
 
 
+async def test_import_registration_reapplies_the_selected_serving_cell_only(cell_db: CellDatabase) -> None:
+    from cellctl.manifests import IMPORT_REGISTRATION_LABEL, RENDER_DIGEST_ANNOTATION
+
+    selected, ordinary = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
+    for cell_id in (selected, ordinary):
+        await _seed_cell(cell_db, cell_id, f"tenant-{cell_id[0]}")
+    cluster = FakeClusterGateway()
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    url = "https://exomem-protected-executor.exomem-cloud.svc:8770/internal/v1/import-recipient/register"
+    configuration = dataclasses.replace(_cluster_config(), enforce_pod_templates=True, import_registration_url=url)
+    now = _NOW_DIGEST
+
+    async def reconcile_cells() -> None:
+        await reconcile.reconcile_once(
+            connection, cluster, FakeHetznerVolumeProvider(), _secrets_config(), configuration, now=now
+        )
+
+    def serving(cell_id: str) -> dict:
+        return cluster.applied[(namespace_name(cell_id), "StatefulSet", "cell")]
+
+    try:
+        for _ in range(3):
+            await reconcile_cells()
+            for cell_id in (selected, ordinary):
+                cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id)
+        previous = {cell_id: serving(cell_id)["metadata"]["annotations"][RENDER_DIGEST_ANNOTATION]
+                    for cell_id in (selected, ordinary)}
+        cluster.observations[selected] = _observed_from_applied(cluster, selected, namespace_import_registration=True)
+        now += timedelta(seconds=5)
+        await reconcile_cells()
+
+        assert serving(selected)["metadata"]["annotations"][RENDER_DIGEST_ANNOTATION] != previous[selected]
+        pod = serving(selected)["spec"]["template"]["spec"]
+        registration = next(e["value"] for e in pod["containers"][0]["env"]
+                            if e["name"] == "EXOMEM_CLOUD_IMPORT_REGISTRATION_URL")
+        assert registration == url
+        route = cluster.applied[(namespace_name(selected), "NetworkPolicy", "import-registration")]
+        assert IMPORT_REGISTRATION_LABEL not in cluster.applied[("", "Namespace", namespace_name(selected))]["metadata"]["labels"]
+        assert serving(ordinary)["metadata"]["annotations"][RENDER_DIGEST_ANNOTATION] == previous[ordinary]
+        assert (namespace_name(ordinary), "NetworkPolicy", "import-registration") not in cluster.applied
+
+        cluster.observations[selected] = _observed_from_applied(cluster, selected)
+        now += timedelta(seconds=5)
+        await reconcile_cells()
+        template = serving(selected)["spec"]["template"]
+        assert IMPORT_REGISTRATION_LABEL not in template["metadata"]["labels"]
+        assert route["spec"]["podSelector"]["matchLabels"][IMPORT_REGISTRATION_LABEL] == "true"
+    finally:
+        await connection.close()
+
+
 # --- D4 refusals ---------------------------------------------------------------
 
 from kubernetes.client.rest import ApiException  # noqa: E402
@@ -1668,9 +1733,13 @@ def test_a_refused_row_starts_no_upgrade_but_is_backed_up_unless_its_statefulset
     assert parked not in reconcile._select_backup_candidates(rows, observations, now, config, frozenset({parked}))
 
 
-async def test_a_failed_backups_own_code_is_logged_with_its_cell(cell_db: CellDatabase, caplog) -> None:
-    # D5: the vault check's code is the operator's only clue to why a backup
-    # failed, and cellctl deletes the failed Job a pass later.
+@pytest.mark.parametrize(("code", "snapshot"), [
+    ("BACKUP_SOURCE_NOT_A_VAULT", None),
+    ("BACKUP_PRUNE_FAILED", "a" * 64),
+])
+async def test_a_failed_backup_logs_its_code_and_keeps_any_restore_point(cell_db: CellDatabase, caplog, code, snapshot) -> None:
+    # A failed prune already stored a snapshot. Reconcile records it before deleting the Job
+    # but leaves backup freshness unchanged, so repeated failures still alert.
     cell_id = "aaaaaaaaaaaaaaaa"
     await _seed_cell(cell_db, cell_id, "tenant-a")
     connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
@@ -1684,14 +1753,18 @@ async def test_a_failed_backups_own_code_is_logged_with_its_cell(cell_db: CellDa
         assert (await db.select_all_rows(connection))[0].hold_kind == "backup"
         cluster.observations[cell_id] = _observed_from_applied(
             cluster, cell_id, pod_exists=False, pod_uses_volume=False, pod_ready=False,
-            backup_job_failed=True, backup_job_failure_code="BACKUP_SOURCE_NOT_A_VAULT",
+            backup_job_failed=True, backup_job_failure_code=code, backup_job_snapshot_id=snapshot,
         )
 
         with caplog.at_level(logging.WARNING, logger="cellctl"):
             await _pass(connection, cluster, window + timedelta(minutes=1))
 
-        assert (await db.select_all_rows(connection))[0].last_error_code == "BACKUP_FAILED"
-        assert f"cell {cell_id}'s backup failed: BACKUP_SOURCE_NOT_A_VAULT" in caplog.text
+        finished = (await db.select_all_rows(connection))[0]
+        assert finished.last_error_code == "BACKUP_FAILED"
+        assert finished.last_backup_snapshot == snapshot
+        assert finished.last_backup_at is None
+        assert f"cell {cell_id}'s backup failed: {code}" in caplog.text
+        assert snapshot is None or snapshot not in caplog.text
     finally:
         await connection.close()
 
@@ -2077,6 +2150,51 @@ async def test_a_parked_canary_holds_the_rollout_visibly_and_clears_once_it_unpa
         assert (rollout.error_code, rollout.held_cell_id) == (None, None)
         rows = {row.cell_id: row for row in await db.select_all_rows(connection)}
         assert rows[owner].hold_kind == "upgrade"
+    finally:
+        await connection.close()
+
+
+async def test_an_unqualified_image_leaves_the_canary_serving_until_publication(cell_db: CellDatabase) -> None:
+    cell = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell, "tenant-a")
+
+    class QualificationGateway(FakeClusterGateway):
+        qualified = frozenset({IMAGE_A})
+        reads = 0
+
+        def qualified_cell_images(self) -> frozenset[str]:
+            self.reads += 1
+            return self.qualified
+
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = QualificationGateway()
+    memory = reconcile.LoopMemory()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    config = dataclasses.replace(_cluster_config(), require_qualified_images=True)
+    try:
+        await _converge_all(connection, cluster, [cell], now, memory)
+        await _set_cell_image(cell_db, IMAGE_B)
+        await reconcile.reconcile_once(
+            connection, cluster, FakeHetznerVolumeProvider(), _secrets_config(), config,
+            now=now + timedelta(seconds=5), memory=memory,
+        )
+        assert cluster.reads == 1
+        rollout = await db.read_rollout(connection)
+        assert (rollout.error_code, rollout.held_cell_id) == ("CANARY_IMAGE_UNQUALIFIED", cell)
+        row = await db.select_row(connection, cell)
+        assert row.hold_kind is None and row.observed_image == IMAGE_A and row.ready
+        live = _observed_from_applied(cluster, cell)
+        assert live.statefulset_replicas == 1 and live.statefulset_image == IMAGE_A
+
+        cluster.qualified |= {IMAGE_B}
+        await reconcile.reconcile_once(
+            connection, cluster, FakeHetznerVolumeProvider(), _secrets_config(), config,
+            now=now + timedelta(seconds=10), memory=memory,
+        )
+        assert cluster.reads == 2
+        rollout = await db.read_rollout(connection)
+        assert (rollout.error_code, rollout.held_cell_id) == (None, None)
+        assert (await db.select_row(connection, cell)).hold_kind == "upgrade"
     finally:
         await connection.close()
 
@@ -3044,6 +3162,16 @@ def test_dedicated_selection_changes_only_the_selected_render_digest() -> None:
     assert reconcile._compute_render_digest(row, selected, _secrets_config()) != baseline
 
 
+def test_a_changed_passage_matrix_budget_moves_the_render_digest() -> None:
+    # The digest decides which cells roll; a budget it ignored would never reach a running cell.
+    row = CellRow(cell_id="aaaaaaaaaaaaaaaa", tenant_id=tenant_uuid("a"), storage_gib=10,
+                  rollout_priority=1, desired_state="running", desired_image=None, generation=1)
+    larger = dataclasses.replace(_cluster_config(), resources=ResourceSettings(passage_matrix_budget="1Gi"))
+    assert reconcile._compute_render_digest(row, larger, _secrets_config()) != (
+        reconcile._compute_render_digest(row, _cluster_config(), _secrets_config())
+    )
+
+
 async def test_reserved_node_publishes_zero_general_slots_with_real_attachment_count(cell_db: CellDatabase) -> None:
     cluster = _NodesGateway()
     cluster.allocatable = {"shared": 16, "reserved": 16}
@@ -3193,9 +3321,21 @@ async def test_provider_outage_cannot_preserve_live_content_keys_or_claim_legacy
         await connection.close()
 
 
+def _retention_sources(observed_at: datetime, **observed_hide: object) -> tuple[dict, ...]:
+    """A deployment whose new cells back up to the locked bucket: two provider-enforced windows, and the locked
+    bucket's, which counts from the observed hide."""
+    return tuple({"kind": kind, "source": f"deployed-{kind}", "starts": starts, "retention_seconds": seconds,
+                  "observed_at": observed_at.isoformat(), **({"bucket": "cell_data"} if kind == "object_versions" else {}),
+                  **(observed_hide if starts == "observed_hide" else {})}
+                 for kind, starts, seconds in (("control_database", "last_live_key", 17),
+                                               ("cluster_datastore", "last_live_key", 19),
+                                               ("object_versions", "observed_hide", 23)))
+
+
 @pytest.mark.usefixtures("staging")
 async def test_retention_clock_waits_for_workload_drain_and_records_deployed_source_windows(cell_db):
-    """Secret retirement alone cannot start retention while a workload can still hold the child key."""
+    """Secret retirement alone cannot start retention while a workload can still hold the child key; the sources
+    are retained as deployed, and a locked-bucket cell's date waits for the listing of its backups."""
     import json
 
     cell_id = "aaaaaaaaaaaaaaaa"
@@ -3204,10 +3344,8 @@ async def test_retention_clock_waits_for_workload_drain_and_records_deployed_sou
     app = await asyncpg.connect(cell_db.dsn(role="substrate_app"))
     cluster = FakeClusterGateway()
     now = datetime(2026, 1, 1, tzinfo=UTC)
-    sources = tuple({"kind": kind, "source": f"deployed-{kind}", "retention_seconds": seconds,
-                     "observed_at": now.isoformat()} for kind, seconds in (
-                         ("control_database", 17), ("cluster_datastore", 19), ("object_versions", 23)))
-    config = dataclasses.replace(_cluster_config(), key_retention_sources=sources)
+    sources = _retention_sources(now)
+    config = dataclasses.replace(_cluster_config(), key_retention_sources=sources, key_retention_max_age=3600)
     try:
         await db.write_observed(connection, cell_id, {"custody_observation": json.dumps(
             {"volume": "per-cell-key", "retained_old_volume": None})})
@@ -3223,10 +3361,61 @@ async def test_retention_clock_waits_for_workload_drain_and_records_deployed_sou
                                        _secrets_config(), config, now=drained_at)
         row = (await db.select_all_rows(connection))[0]
         assert row.last_live_key_destroyed_at == drained_at
-        assert row.keys_expire_at == drained_at + timedelta(seconds=23)
+        assert row.keys_expire_at is None
         assert json.loads(row.key_retention_sources) == list(sources)
     finally:
         await app.close()
+        await connection.close()
+
+
+@pytest.mark.usefixtures("staging")
+async def test_a_cell_whose_purge_was_listed_before_its_last_live_key_gets_its_date_at_that_key(cell_db):
+    """Defect: the date at the last live key comes from the sources alone, so a cell whose hide an earlier listing
+    recorded is left unknown until a later listing happens to run."""
+    import json
+
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "hide-first", desired_state="deleted")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    hidden = now - timedelta(days=1)
+    config = dataclasses.replace(_cluster_config(), key_retention_sources=_retention_sources(now),
+                                 key_retention_max_age=3600)
+    try:
+        await db.write_observed(connection, cell_id, {
+            "custody_observation": json.dumps({"volume": "per-cell-key", "retained_volumes": []}),
+            "backup_hidden_at": hidden})
+        await reconcile.reconcile_once(connection, FakeClusterGateway(), FakeHetznerVolumeProvider(),
+                                       _secrets_config(), config, now=now)
+        row = (await db.select_all_rows(connection))[0]
+        assert row.keys_expire_at == now + timedelta(seconds=19)
+    finally:
+        await connection.close()
+
+
+@pytest.mark.usefixtures("staging")
+async def test_a_source_older_than_the_maximum_age_at_the_last_live_key_leaves_the_date_unknown_and_is_marked(cell_db):
+    """Defect: a stale source gives a date anyway, or the deletion record does not say which source was stale."""
+    import json
+
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "stale-source", desired_state="deleted")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    sources = list(_retention_sources(now))
+    sources[0] = {**sources[0], "observed_at": (now - timedelta(seconds=3601)).isoformat()}
+    config = dataclasses.replace(_cluster_config(), key_retention_sources=tuple(sources), key_retention_max_age=3600)
+    try:
+        await db.write_observed(connection, cell_id, {
+            "custody_observation": json.dumps({"volume": "per-cell-key", "retained_volumes": []}),
+            "backup_hidden_at": now - timedelta(days=1)})
+        await reconcile.reconcile_once(connection, FakeClusterGateway(), FakeHetznerVolumeProvider(),
+                                       _secrets_config(), config, now=now)
+        row = (await db.select_all_rows(connection))[0]
+        assert row.last_live_key_destroyed_at == now
+        assert row.keys_expire_at is None
+        assert [source.get("stale") for source in json.loads(row.key_retention_sources)] == [True, None, None]
+    finally:
         await connection.close()
 
 
@@ -3246,22 +3435,6 @@ async def test_key_retirement_does_not_delete_a_conflicting_namespaces_child_sec
         assert (await db.select_all_rows(connection))[0].cell_root_key_wrapped is None
     finally:
         await connection.close()
-
-
-@pytest.mark.parametrize("invalid", [
-    {"observed_at": "unobserved"}, {"observed_at": "2026-01-01T00:00:00"},
-    {"observed_at": "2026-01-02T00:00:00+00:00"}, {"observed_at": None},
-    {"source": " "}, {"source": 7}, {"retention_seconds": True},
-    {"retention_seconds": -1}, {"retention_seconds": 10**30},
-])
-def test_invalid_retention_evidence_never_establishes_finite_expiry(invalid):
-    """Malformed observation, source, window or arithmetic remains unknown instead of claiming destruction."""
-    now = datetime(2026, 1, 1, tzinfo=UTC)
-    sources = [{"kind": kind, "source": "deployed policy", "retention_seconds": 0,
-                "observed_at": now.isoformat()} for kind in (
-                    "control_database", "cluster_datastore", "object_versions")]
-    sources[0].update(invalid)
-    assert reconcile._retention_expiry(sources, now) is None
 
 
 @pytest.mark.usefixtures("staging")
@@ -3312,5 +3485,54 @@ async def test_nonfinite_retention_input_preserves_raw_evidence_and_completes_de
         row = (await db.select_all_rows(connection))[0]
         assert row.observed_state == "deleted" and row.keys_expire_at is None
         assert json.loads(row.key_retention_sources) == [raw]
+    finally:
+        await connection.close()
+
+
+class _PrepareJobFailingGateway(FakeClusterGateway):
+    """The deploy tier's Job policy cannot answer: Kyverno or the registry is down, so the apiserver says 500."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.prepare_attempts = 0
+
+    def run_job(self, manifest: dict) -> None:
+        from cellctl.manifests import JOB_KIND_LABEL, JOB_KIND_PREPARE
+
+        if manifest["metadata"]["labels"].get(JOB_KIND_LABEL) == JOB_KIND_PREPARE:
+            self.prepare_attempts += 1
+            raise ApiException(status=500, reason="the Job image policy webhook is unavailable")
+        super().run_job(manifest)
+
+
+async def test_a_prepare_job_the_apiserver_fails_to_answer_stops_the_pass_creating_more_but_not_the_pass(
+    cell_db: CellDatabase,
+) -> None:
+    # Defect: while the Job image verifier is slow, every create waits the webhook's timeout, so one create per
+    # waiting node, on every pass, would hold the pass for minutes. The first 5xx stops the pass's prepare Jobs.
+    first, second = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
+    await _seed_cell(cell_db, first, "tenant-a")
+    await _seed_cell(cell_db, second, "tenant-b")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = _PrepareJobFailingGateway()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    try:
+        await _converge_all(connection, cluster, [first, second], now - timedelta(minutes=5), reconcile.LoopMemory())
+        owner = await asyncpg.connect(cell_db.dsn(role="substrate_owner"))
+        try:
+            await owner.execute("UPDATE exomem_cloud_cells SET last_backup_at = $1", now)
+        finally:
+            await owner.close()
+        await _set_cell_image(cell_db, IMAGE_B)
+        for cell_id, node in ((first, "agent-1"), (second, "agent-2")):
+            cluster.observations[cell_id] = _observed_from_applied(
+                cluster, cell_id, pv_node=node, statefulset_upgrade_window=f"{now.hour} default"
+            )
+
+        await _pass(connection, cluster, now)
+
+        assert cluster.prepare_attempts == 1
+        rows = {row.cell_id: row for row in await db.select_all_rows(connection)}
+        assert rows[first].hold_kind == "upgrade"  # the pass went on to start the owner's upgrade
     finally:
         await connection.close()

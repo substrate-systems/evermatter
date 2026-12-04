@@ -1,11 +1,15 @@
 """Task discovery reaches evidence and revisions outside an anchor's neighborhood."""
 
+import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 from test_activate_context_maps import _activate, _without_response_id
 from test_activation_log import _rows
 from test_activation_log import activation_log as activation_log  # noqa: F401  (the pytest fixture)
+from test_approved_procedure_serving import _approve
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
 from test_collection_store_writer import manifest_path
 from test_command_path_spans import token as token  # noqa: F401 (the pytest fixture)
@@ -15,8 +19,12 @@ from test_governance_egress import _external, write_rule
 from test_working_set_index import _seed_structure
 from test_working_set_withheld_twins import _withhold
 
-from exomem import call_spans, commands, context_catalogue, freshness, lexstore, working_set_runtime
+from exomem import (
+    call_spans, commands, context_catalogue, find, freshness, lexstore, page_names,
+    request_budget, working_set, working_set_runtime,
+)
 from exomem.governance import principal
+from exomem.vault import WikilinkResolver
 from exomem.writer_lease import invoke_command
 
 
@@ -33,23 +41,38 @@ def test_public_reads_already_carry_methods_in_distinct_domains(vault: Path) -> 
         assert content.strip() in str(result)
 
 
+PROCEDURE_ID = "5d3b7a90-2c4e-4f61-8b0a-9e1d2c3b4a5f"
+
+
+def _approve_procedure(vault: Path, rel: str) -> None:
+    """The owner approves the page as it stands, so activation serves its method units as method items."""
+    _approve(vault, rel, f"exomem://memory/{PROCEDURE_ID}")
+
+
 def test_task_discovery_does_not_require_an_anchor(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A fresh client finds an ordinary note and a reusable method without an anchor."""
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
     monkeypatch.setattr(context_catalogue, "_managed", lambda: True)
     note = _page(vault, "alignment-visit", body="Optical alignment workshop: the calibration appointment remains undecided.\n")
-    method = _page(vault, "reference-comparison", body="- [technique] Inspect optical alignment against the reference target ^alignment\n\nExclude handheld field checks.\n")
+    method = _page(vault, "reference-comparison", f"exomem_id: {PROCEDURE_ID}\n", body="- [technique] Inspect optical alignment against the reference target ^alignment\n\nExclude handheld field checks.\n")
     _built(vault).close()
     lexstore.ensure_fresh(vault)
-    packet = _activate(vault, turn="Inspect the optical alignment before the workshop", max_chars=8000)
+    turn = "Inspect the optical alignment before the workshop"
+    unapproved = _activate(vault, turn=turn, max_chars=8000)["task_context"]
+    # Retrieval finds the method page as a lead. Only the owner's approval makes its unit a method item.
+    assert {note, method} <= {item["source_ref"] for item in unapproved["candidates"]}
+    assert unapproved["methods"]["items"] == []
+    _approve_procedure(vault, method)
+    packet = _activate(vault, turn=turn, max_chars=8000)
     block = packet["task_context"]
     assert block["state"] in ("ready", "partial")
     assert {note, method} <= {item["source_ref"] for item in block["candidates"]}
     projected = next(item for item in block["methods"]["items"] if item["source_ref"] == method)
     assert projected["applicability"] == "read_required"
-    assert projected["read_ref"] == method
+    # An approved method is read by the page's stable ref, never its path.
+    assert projected["read_ref"] == f"exomem://memory/{PROCEDURE_ID}" and projected["approval"] == "approved"
     assert projected["source_version"]
-    assert packet["anchors"] == []
+    assert "anchors" not in packet
     token = working_set_runtime.decode_continuity(packet["continuity"])
     assert token["refs"] == []
     assert {item["source_ref"] for item in token["method_versions"]} == {method}
@@ -62,6 +85,75 @@ def test_task_discovery_does_not_require_an_anchor(vault: Path, monkeypatch: pyt
     assert refreshed["map"].get("unchanged") is True
     assert refreshed["task_context"]["methods"]["reset"] is True
     assert refreshed["task_context"]["methods"]["items"] == []
+
+
+def test_method_fill_wait_keeps_the_earlier_lead_at_the_deadline(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setattr(context_catalogue, "_managed", lambda: True)
+    note = _page(vault, "alignment-visit", body="The optical alignment workshop is still open.\n")
+    _page(
+        vault, "reference-comparison",
+        body="- [technique] Inspect optical alignment against the reference target ^alignment\n",
+    )
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    turn = "Inspect the optical alignment before the workshop"
+    _activate(vault, turn=turn, max_chars=8000)
+    method_budget_seconds = 2.0
+    lock = threading.Lock()
+    lock.acquire()
+    fill = lexstore._bounded_fill
+    search = working_set.search_method_units
+    store = lexstore.get_store(vault)
+    waiter = threading.get_ident()
+    elapsed: list[float] = []
+    waiting_for_fill = False
+    reached_fill = False
+
+    @contextmanager
+    def held_fill(owned, connection):
+        nonlocal reached_fill
+        if waiting_for_fill and threading.get_ident() == waiter:
+            reached_fill = True
+            owned = lock
+        with fill(owned, connection):
+            yield
+
+    def cold_methods(*args, **kwargs):
+        nonlocal waiting_for_fill
+        started = time.monotonic()
+        child = request_budget.current()
+        assert child is not None
+        child.deadline = started + method_budget_seconds
+        with store._term_frequency_cache_lock:
+            store._catalogue_row_states.clear()
+            store._admitted_statistics.clear()
+        owner = threading.Timer(9, lock.release)
+        owner.start()
+        waiting_for_fill = True
+        try:
+            return search(*args, **kwargs)
+        finally:
+            waiting_for_fill = False
+            elapsed.append(time.monotonic() - started)
+            owner.cancel()
+            owner.join()
+
+    monkeypatch.setattr(lexstore, "_bounded_fill", held_fill)
+    monkeypatch.setattr(working_set, "search_method_units", cold_methods)
+    budget = request_budget.RequestBudget(seconds=120)
+    token = request_budget.set_current(budget)
+    try:
+        packet = _activate(vault, turn=turn, max_chars=8000)
+    finally:
+        request_budget.reset_current(token)
+
+    assert reached_fill
+    assert elapsed[0] < method_budget_seconds + request_budget.DELIVERY_RESERVE_SECONDS
+    assert "working_set.task_context_methods" in budget.truncated
+    assert note in {item["source_ref"] for item in packet["task_context"]["candidates"]}
 
 
 def test_a_public_method_edit_invalidates_an_unchanged_unit_across_clients(
@@ -78,6 +170,7 @@ def test_a_public_method_edit_invalidates_an_unchanged_unit_across_clients(
     _seed_live_scopes(vault)
     _built(vault).close()
     lexstore.ensure_fresh(vault)
+    _approve(vault, method, "exomem://memory/8902409d-2ee7-408f-8c39-4283125dc578")
     turn = "What method should I use to compare finishes for a temporary display that will stand in rain?"
     first = _activate(vault, turn=turn, max_chars=8000, client="fixture-a")
     before = next(item for item in first["task_context"]["methods"]["items"] if item["source_ref"] == method)
@@ -260,7 +353,7 @@ def test_current_methods_follow_admitted_unit_currency_before_reuse(vault: Path,
     from exomem import semantic_index
 
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-    path = _page(vault, "alignment-methods", body=(
+    path = _page(vault, "alignment-methods", f"exomem_id: {PROCEDURE_ID}\n", body=(
         "## Procedure\n- id: before\n\nInspect optical alignment with the earlier target.\n"
         "## Procedure\n- id: current\n- relations: supersedes: [[#before]]\n\nInspect optical alignment with the current target.\n"
         "## Procedure\n- id: expired\n- until: 2020-01-01\n\nInspect optical alignment with the expired target.\n"
@@ -268,10 +361,11 @@ def test_current_methods_follow_admitted_unit_currency_before_reuse(vault: Path,
     ))
     _built(vault).close()
     lexstore.ensure_fresh(vault)
+    _approve_procedure(vault, path)
     first = _activate(vault, turn="Inspect optical alignment", max_chars=8000)
     methods = [item for item in first["task_context"]["methods"]["items"] if item["source_ref"] == path]
     assert {item["ref"].rpartition("#")[2] for item in methods} == {"current", "review"}
-    assert all(item["read_ref"] == path and item["applicability"] == "read_required" for item in methods)
+    assert all(item["read_ref"] == f"exomem://memory/{PROCEDURE_ID}" and item["applicability"] == "read_required" for item in methods)
     with principal.request_scope(principal.owner_principal(surface="library")):
         document = semantic_index.selected_parent_index_state(vault, path).document
     expired = next(unit.unit_ref for unit in document.units if unit.anchor == "expired")
@@ -289,7 +383,7 @@ def test_withheld_unit_cannot_retire_an_admitted_method(vault: Path, monkeypatch
     monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
     hidden = _page(vault, "private-reference", body="Restricted inspection reference.\n")
-    path = _page(vault, "alignment-methods", body=(
+    path = _page(vault, "alignment-methods", f"exomem_id: {PROCEDURE_ID}\n", body=(
         "## Procedure\n- id: before\n\nInspect optical alignment with the earlier target.\n"
         "## Procedure\n- id: replacement\n- relations: supersedes: [[#before]]\n\n"
         f"Inspect optical alignment with [[{hidden}]].\n"
@@ -297,6 +391,7 @@ def test_withheld_unit_cannot_retire_an_admitted_method(vault: Path, monkeypatch
     _withhold(vault, hidden, ceiling=0)
     _built(vault).close()
     lexstore.ensure_fresh(vault)
+    _approve_procedure(vault, path)
     owner = _activate(vault, turn="Inspect optical alignment", max_chars=8000)
     guest = _activate(vault, _external(), turn="Inspect optical alignment", max_chars=8000)
     def identities(packet):
@@ -428,16 +523,19 @@ def test_restricted_method_version_covers_visible_exclusions_outside_the_unit(va
     monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
     hidden = _page(vault, "restricted-target", body="Confidential reference material.\n")
-    path = _page(vault, "alignment-method", body="- [technique] Inspect optical alignment ^visible\n\nExclude handheld field checks.\n")
+    path = _page(vault, "alignment-method", f"exomem_id: {PROCEDURE_ID}\n", body="- [technique] Inspect optical alignment ^visible\n\nExclude handheld field checks.\n")
     _withhold(vault, hidden, ceiling=0)
     _built(vault).close()
     lexstore.ensure_fresh(vault)
+    _approve_procedure(vault, path)
     first = _activate(vault, _external(), turn="Inspect optical alignment", max_chars=8000)
     before = next(item for item in first["task_context"]["methods"]["items"] if item["source_ref"] == path)
     (vault / path).write_text((vault / path).read_text().replace("Exclude handheld field checks.", "Exclude workshop and handheld checks."))
     freshness.on_files_changed(vault, [vault / path])
     _built(vault).close()
     lexstore.ensure_fresh(vault)
+    # An edit makes the approval stale, which a restricted reader sees as unapproved, so the owner approves again.
+    _approve_procedure(vault, path)
     unrelated = _activate(vault, _external(), turn="Evaluate seed germination", continuity=first["continuity"], max_chars=8000)
     fresh = _activate(vault, _external(), turn="Inspect optical alignment", max_chars=8000)
     after = next(item for item in fresh["task_context"]["methods"]["items"] if item["source_ref"] == path)
@@ -668,7 +766,9 @@ def test_a_deadline_during_projection_serves_the_leads_already_projected(
         source = project(root, source_ref, *args, **kwargs)
         if not projected:
             projected.append(source_ref)
-            clock[0] += 60.0  # the host was starved for the CPU while this lead was read
+            # The host was starved for the CPU while this lead was read, to half a second before the call's
+            # 50 s deadline: too late to project another lead, in time for the final guard.
+            clock[0] += 49.5
         return source
 
     monkeypatch.setattr(context_task, "project_source", starves_after_the_first_lead)
@@ -702,7 +802,7 @@ def test_a_slow_link_lookup_never_costs_the_leads_their_projection(
     turn = "Inspect the optical alignment before the workshop"
 
     clock = _clock_at(monkeypatch)
-    read_links = working_set._task_links
+    read_links = working_set.read_connections
 
     def leaves_less_than_a_stage(*args, **kwargs):
         links = read_links(*args, **kwargs)
@@ -710,7 +810,7 @@ def test_a_slow_link_lookup_never_costs_the_leads_their_projection(
         clock[0] += request_budget.current().remaining() - request_budget.ACTIVATION_STAGE_RESERVE_SECONDS / 2
         return links
 
-    monkeypatch.setattr(working_set, "_task_links", leaves_less_than_a_stage)
+    monkeypatch.setattr(working_set, "read_connections", leaves_less_than_a_stage)
     packet, _ = _activate_within(vault, 50, turn=turn, max_chars=8000)
     served = {item["source_ref"]: item for item in packet["task_context"]["candidates"]}
     assert leads <= set(served)
@@ -846,6 +946,43 @@ def test_a_deadline_spent_by_the_turn_slice_marks_task_context_partial_and_keeps
     assert task["state"] == "partial"
     assert {"role": "task_context", "reason": "budget"} in task["missing"]
     assert task["candidates"] == []
+
+
+def test_the_final_guard_stops_at_the_call_deadline_and_says_so(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a starved host the guard once rechecked leads long after the call's deadline, so the packet reached
+    no client; it now withholds the task context it cannot recheck in time and names the stage."""
+    from exomem import context_task
+
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
+    for number in range(3):
+        _page(
+            vault,
+            f"alignment-visit-{number}",
+            body="Inspect the optical alignment before the workshop.\n",
+        )
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    turn = "Inspect the optical alignment before the workshop"
+    unhurried, _ = _activate_within(vault, 50, turn=turn, max_chars=8000)
+    assert unhurried["task_context"]["candidates"]
+
+    clock = _clock_at(monkeypatch)
+    guard = context_task.guarded
+
+    def starved_before_the_guard(*args, **kwargs):
+        clock[0] += 60.0  # the host was starved for the CPU between discovery and the final guard
+        return guard(*args, **kwargs)
+
+    monkeypatch.setattr(context_task, "guarded", starved_before_the_guard)
+    packet, budget = _activate_within(vault, 50, turn=turn, max_chars=8000)
+    task = packet["task_context"]
+    assert not packet.get("abstained") and packet["map"]
+    assert task["state"] == "partial" and task["candidates"] == []
+    assert {"role": "task_context", "reason": "budget"} in task["missing"]
+    assert context_task.GUARD_STAGE in budget.truncated
 
 
 def test_a_slow_retrieval_carry_leaves_task_discovery_its_reserve(
@@ -1009,3 +1146,262 @@ def test_the_short_activation_door_still_runs_the_method_search(vault: Path, mon
         request_budget.reset_current(token)
     assert searched
     assert {"role": "task_context", "reason": "budget"} not in packet["task_context"]["missing"]
+
+
+# A collection manifest that declares a capture method serves that page when a turn routes to the collection.
+DEPOT_MANIFEST = "Knowledge Base/Records/Depot Stock/_collection.md"
+DEPOT_TURN = "Where can I query depot stock observations?"
+STOCKTAKE_METHOD = "Knowledge Base/Notes/Insights/stocktake-recording-method.md"
+STOCKTAKE_PAGE = (
+    "---\ntype: insight\nstatus: active\n---\n\n# Stocktake recording method\n\n"
+    "Count each shelf before the shipment arrives, then note the shelf number first.\n"
+)
+
+
+def _declare_capture_method(vault: Path, reference: str) -> None:
+    """Seed the structure, then have the Depot Stock manifest declare `reference` as its capture method."""
+    _seed_structure(vault)
+    manifest = vault / DEPOT_MANIFEST
+    text = manifest.read_text()
+    declared = text.replace("claims:\n", f'capture:\n  method: "{reference}"\nclaims:\n', 1)
+    assert declared != text
+    manifest.write_text(declared)
+
+
+def _methods_of(packet: dict, source_ref: str) -> list[dict]:
+    return [item for item in packet["task_context"]["methods"]["items"] if item["source_ref"] == source_ref]
+
+
+def _routed_to_depot_stock(packet: dict) -> bool:
+    """Whether the turn slice carries the collection lead that the turn routed to."""
+    return DEPOT_MANIFEST in {item["path"] for item in packet["turn_slice"]["items"]}
+
+
+def _resident_resolver(vault: Path) -> None:
+    """Hold the broad resolver as the long-lived server does, so a title reference can resolve on a turn."""
+    find.evict_resolver_caches(vault)
+    find.shared_resolver(vault)
+
+
+def _resolver_builds(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """A record of every full vault build of the broad resolver from now on."""
+    builds: list[bool] = []
+    build = WikilinkResolver._build
+
+    def counted(self, *args, **kwargs):
+        builds.append(True)
+        return build(self, *args, **kwargs)
+
+    monkeypatch.setattr(WikilinkResolver, "_build", counted)
+    return builds
+
+
+def test_a_routed_collection_serves_its_declared_plain_page_as_a_read_required_method(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner's method page reaches the turn that routes to the collection, though the turn never names it."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _declare_capture_method(vault, f'[[{STOCKTAKE_METHOD.removesuffix(".md")}]]')
+    _write(vault, STOCKTAKE_METHOD, STOCKTAKE_PAGE)
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    _resident_resolver(vault)
+    packet = _activate(vault, turn=DEPOT_TURN, max_chars=8000)
+    assert _routed_to_depot_stock(packet)
+    (method,) = _methods_of(packet, STOCKTAKE_METHOD)
+    assert method["applicability"] == "read_required"
+    assert method["read_ref"] == STOCKTAKE_METHOD
+    assert method["source_version"]
+    held = working_set_runtime.decode_continuity(packet["continuity"])["method_versions"]
+    assert [item["source_ref"] for item in held] == [STOCKTAKE_METHOD]
+
+
+def test_a_routed_collection_serves_a_declared_skill_page_as_a_skill(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    skill = "Knowledge Base/Skills/stocktake/SKILL.md"
+    _declare_capture_method(vault, f"[[{skill}]]")
+    _write(
+        vault, skill,
+        "---\nname: stocktake\ndescription: Count each shelf in a fixed order before logging a stock line.\n---\n\n# Stocktake\n\n"
+        + "Count each shelf in a fixed order.\n",
+    )
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    packet = _activate(vault, turn=DEPOT_TURN, max_chars=8000)
+    (method,) = _methods_of(packet, skill)
+    assert method["kind"] == "skill"
+    assert method["name"] == "stocktake"
+    assert method["description"] == "Count each shelf in a fixed order before logging a stock line."
+
+
+def test_a_revised_capture_method_page_resets_the_methods_a_client_holds(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Revising the method delivers the new one at the next activation, and an untouched method keeps the held set."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _declare_capture_method(vault, "[[Stocktake recording method]]")
+    _write(vault, STOCKTAKE_METHOD, STOCKTAKE_PAGE)
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    _resident_resolver(vault)
+    first = _activate(vault, turn=DEPOT_TURN, max_chars=8000, client="fixture-a")
+    (before,) = _methods_of(first, STOCKTAKE_METHOD)
+    unchanged = _activate(vault, turn=DEPOT_TURN, max_chars=8000, continuity=first["continuity"], client="fixture-a")
+    assert unchanged["task_context"]["methods"]["reset"] is False
+
+    page = vault / STOCKTAKE_METHOD
+    page.write_text(page.read_text().replace("shelf number first", "aisle letter first"))
+    freshness.on_files_changed(vault, [page])
+    _resident_resolver(vault)
+    refreshed = _activate(vault, turn=DEPOT_TURN, max_chars=8000, continuity=first["continuity"], client="fixture-a")
+    assert refreshed["task_context"]["methods"]["reset"] is True
+    (after,) = _methods_of(refreshed, STOCKTAKE_METHOD)
+    assert after["source_version"] != before["source_version"]
+    assert after["ref"] == before["ref"]
+
+
+@pytest.mark.parametrize("reference", ["[[Stocktake recording method]]", f"[[{STOCKTAKE_METHOD}]]"], ids=["title", "path"])
+def test_a_withheld_capture_method_page_is_served_to_no_one_who_may_not_read_it(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reference: str
+) -> None:
+    """A withheld method page and a declaration that names no page leave the caller the same packet.
+
+    A title resolves only to a page the caller may see; a path names the page whether or not it may be read,
+    so the path form reaches the page's own release decision.
+    """
+    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    twin = _second_vault(tmp_path)
+    for root in (vault, twin):
+        _declare_capture_method(root, reference)
+    _write(vault, STOCKTAKE_METHOD, STOCKTAKE_PAGE)  # the twin declares the same page and has none
+    _withhold(vault, STOCKTAKE_METHOD, ceiling=0)
+    for root in (vault, twin):
+        _built(root).close()
+        lexstore.ensure_fresh(root)
+        _resident_resolver(root)
+    # The control: the owner, whom the rule does not bind, is served the page this vault holds.
+    assert _methods_of(_activate(vault, turn=DEPOT_TURN, max_chars=8000), STOCKTAKE_METHOD)
+    withheld = _activate(vault, _external(), turn=DEPOT_TURN, max_chars=8000)
+    missing = _activate(twin, _external(), turn=DEPOT_TURN, max_chars=8000)
+    assert _routed_to_depot_stock(withheld)
+    assert _without_response_id(withheld) == _without_response_id(missing)
+    assert "stocktake" not in str(withheld).lower()
+
+
+def test_a_cold_resolver_reports_the_method_it_could_not_resolve_as_a_partial_result(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn that borrows a cold resolver says so, as it says any other lane it could not run."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _declare_capture_method(vault, "[[Stocktake recording method]]")
+    _write(vault, STOCKTAKE_METHOD, STOCKTAKE_PAGE)
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    find.evict_resolver_caches(vault)
+
+    cold = _activate(vault, turn=DEPOT_TURN, max_chars=8000)
+
+    assert cold["task_context"]["state"] == "partial"
+    assert cold["task_context"]["missing"] == [{"role": "task_context", "reason": "lane_failed"}]
+    _resident_resolver(vault)
+    resident = _activate(vault, turn=DEPOT_TURN, max_chars=8000, client="fixture-b")
+    assert resident["task_context"]["state"] == "ready"
+    assert resident["task_context"]["missing"] == []
+
+
+@pytest.mark.parametrize("form", ["title", "page-id"])
+def test_a_declared_method_builds_no_resolver_on_a_cold_turn_and_is_served_once_it_is_resident(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """The broad resolver is a vault-sized build: a turn borrows it, and a cold cache costs that turn the method.
+
+    A short page id reaches the resolver on its own step (a page that holds no id is found by its path hash),
+    so it is a second route to the same build.
+    """
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _write(vault, STOCKTAKE_METHOD, STOCKTAKE_PAGE)
+    reference = "Stocktake recording method" if form == "title" else page_names.read_identity(vault, STOCKTAKE_METHOD).id
+    _declare_capture_method(vault, f"[[{reference}]]")
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    find.evict_resolver_caches(vault)
+    builds = _resolver_builds(monkeypatch)
+
+    cold = _activate(vault, turn=DEPOT_TURN, max_chars=8000)
+
+    assert _routed_to_depot_stock(cold)
+    assert builds == []
+    assert _methods_of(cold, STOCKTAKE_METHOD) == []
+    _resident_resolver(vault)
+    builds.clear()
+    resident = _activate(vault, turn=DEPOT_TURN, max_chars=8000, client="fixture-b")
+    assert builds == []
+    assert _methods_of(resident, STOCKTAKE_METHOD)
+
+
+def test_a_path_declared_method_is_served_on_a_cold_resolver_without_building_it(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A path names its page without any resolver, so a cold cache costs it nothing."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _declare_capture_method(vault, f"[[{STOCKTAKE_METHOD}]]")
+    _write(vault, STOCKTAKE_METHOD, STOCKTAKE_PAGE)
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    find.evict_resolver_caches(vault)
+    builds = _resolver_builds(monkeypatch)
+
+    packet = _activate(vault, turn=DEPOT_TURN, max_chars=8000)
+
+    assert builds == []
+    assert _methods_of(packet, STOCKTAKE_METHOD)
+
+
+def test_a_transient_failure_on_the_declared_method_costs_the_method_and_never_the_turn(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The method is advisory: a source that changes while it is projected must not make the whole task context unavailable."""
+    from exomem import context_task
+
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _declare_capture_method(vault, "[[Stocktake recording method]]")
+    _write(vault, STOCKTAKE_METHOD, STOCKTAKE_PAGE)
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    _resident_resolver(vault)
+    project = context_task.project_source
+
+    def changing(root, source_ref, *args, **kwargs):
+        if source_ref == STOCKTAKE_METHOD:
+            raise ValueError("semantic input changed during preparation")
+        return project(root, source_ref, *args, **kwargs)
+
+    monkeypatch.setattr(context_task, "project_source", changing)
+
+    packet = _activate(vault, turn=DEPOT_TURN, max_chars=8000)
+
+    assert packet["task_context"]["state"] != "unavailable"
+    assert _routed_to_depot_stock(packet)
+    assert _methods_of(packet, STOCKTAKE_METHOD) == []
+
+
+def test_a_declared_method_page_that_the_turn_also_leads_to_is_served_once(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _declare_capture_method(vault, "[[Stocktake recording method]]")
+    _write(
+        vault, STOCKTAKE_METHOD,
+        "---\ntype: insight\nstatus: active\n---\n\n# Stocktake recording method\n\n"
+        "- [technique] Count each shelf before logging depot stock observations ^count\n",
+    )
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    _resident_resolver(vault)
+    packet = _activate(vault, turn=DEPOT_TURN, max_chars=8000)
+    assert STOCKTAKE_METHOD in {item["source_ref"] for item in packet["task_context"]["candidates"]}
+    (method,) = _methods_of(packet, STOCKTAKE_METHOD)
+    assert method["ref"].endswith("#count")

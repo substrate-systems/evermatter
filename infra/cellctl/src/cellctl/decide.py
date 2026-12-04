@@ -13,10 +13,10 @@ that decides which one currently owns the cell.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from .backup_source import MAX_FIGURE, PRUNE_FAILED, SNAPSHOT_ID_RE
 from .backup_window import DEFAULT_BACKUP_WINDOW, within_backup_window
 from .barriers import Barrier
 from .capacity import GIB, pool_takes
@@ -44,13 +44,12 @@ from .state import (
     CellRow,
     ClusterObservation,
     Decision,
+    MediaStorage,
     RolloutRow,
     row_hold_kind,
 )
 from .storage_config import DEFAULT_STORAGE, GROWTH_THRESHOLD_PERCENT, LEGACY_CLASS, StorageConfig
 from .upgrade_window import WindowConfig
-
-_SNAPSHOT_ID_RE = re.compile(r"[0-9a-f]{64}")  # always fullmatch: `$` accepts a trailing newline
 
 
 @dataclass(frozen=True)
@@ -96,6 +95,10 @@ class ReconcileConfig:
     # up hourly. Under an hour, so its newest backup is never more than an
     # hour old plus the time one backup takes (RPO <= 1 h).
     snapshot_backup_interval: timedelta = timedelta(minutes=55)
+    # add-cloud-media-store D10: the oldest storage record that a backup report may carry and still publish its
+    # figures. The cell rewrites it every quarter hour (media_storage_record.REFRESH_SECONDS), and a backup takes at
+    # most backup_deadline, so a record older than this means the cell stopped writing it. Its figures are unknown.
+    media_storage_max_age: timedelta = timedelta(hours=1)
     # D8: the nightly backup window, as [start_hour, end_hour) UTC.
     backup_window: tuple[int, int] = DEFAULT_BACKUP_WINDOW
     # D8: at most this many backup holds run at once across the fleet.
@@ -257,12 +260,13 @@ def decide(
     # D4: the volume a relocation would replace. reconcile.py starts them
     # owner first, then a bounded number at a time.
     lost_volume = relocation_volume(row, observation, storage)
-    if lost_volume is not None and not can_relocate(row):
+    restore_point = backup_restore_point(row, observation)
+    if lost_volume is not None and restore_point is None:
         # Nothing to restore from, and an empty volume must never stand in
         # for the tenant's: the cell stays where it is for the operator.
         decision = Decision(row_updates={"last_error_code": RELOCATION_NO_BACKUP, "ready": False})
     elif lost_volume is not None and start_relocation:
-        decision = _start_relocation(row, observation, now, lost_volume, row.last_backup_snapshot)
+        decision = _start_relocation(row, observation, now, lost_volume, restore_point)
     elif active_hold == "restore" and observation.statefulset_relocation_volume:
         decision = _continue_relocation(row, observation, now, config)
     elif claim_missing(observation) and row.volume_id is not None:
@@ -337,8 +341,11 @@ def decide(
                 "hold_kind": row_hold_kind(active_hold),
                 "hold_started_at": observation.statefulset_hold_started_at,
             }
-    if "last_backup_snapshot" in decision.row_updates:
-        # Every recorded backup also records the use its Job measured, as of the backup.
+    if restore_point is not None and restore_point != row.last_backup_snapshot:
+        # Prune failed after restic stored this point. Keep it even if relocation has to wait for a slot.
+        decision.row_updates.setdefault("last_backup_snapshot", restore_point)
+    if "last_backup_at" in decision.row_updates:
+        # Every successful backup also records the use its Job measured, as of the backup.
         decision.row_updates = {**decision.row_updates, **usage_updates(
             observation.backup_job_used_bytes, observation.backup_job_total_bytes,
             decision.row_updates.get("last_backup_at"))}
@@ -356,6 +363,45 @@ def usage_updates(used: int | None, total: int | None, observed_at: datetime | N
     if used is None or total is None or observed_at is None or not 0 <= used <= total or total == 0:
         return {}
     return {"used_bytes": used, "filesystem_bytes": total, "usage_observed_at": observed_at}
+
+
+def media_usage_updates(
+    *,
+    served: bool,
+    allowance_bytes: object,
+    report: MediaStorage | None,
+    backup_at: datetime | None,
+    now: datetime,
+    max_age: timedelta,
+) -> dict[str, object]:
+    """add-cloud-media-store D10 task 4.9: the four media usage columns for one backup report, written together.
+
+    A cell whose store the edge does not serve writes all four NULL: it has no media store to report. A served cell
+    writes its allowance, the time of its reading and each figure that its record gives. A figure is NULL, which Home
+    shows as unknown and never 0, when the Job reported no readable record, the record was written more than `max_age`
+    from now (the cell stopped writing it), or the cell itself could not read the figure. With no current record the
+    time is the backup's: it states when cellctl found no figure. Otherwise it is the cell's own, never the backup's:
+    the record's write time, or for a media figure the older of that and the owner census behind it, which offload
+    recorded and which a quiet cell may not have renewed for days; a figure that names no census time is NULL. The
+    allowance is NULL when the policy sets none or one that Substrate's column cannot hold. A served cell's write
+    waits for a backup that has a time to state.
+    """
+    if not served:
+        return {"vault_used_bytes": None, "media_used_bytes": None, "media_allowance_bytes": None,
+                "media_usage_observed_at": None}
+    if backup_at is None:
+        return {}
+    allowance = allowance_bytes if type(allowance_bytes) is int and 0 <= allowance_bytes <= MAX_FIGURE else None
+    if report is None or abs(now - report.captured_at) > max_age:
+        return {"vault_used_bytes": None, "media_used_bytes": None, "media_allowance_bytes": allowance,
+                "media_usage_observed_at": backup_at}
+    census = report.media_observed_at if report.media_used_bytes is not None else None
+    return {
+        "vault_used_bytes": report.vault_bytes,
+        "media_used_bytes": None if census is None else report.media_used_bytes,
+        "media_allowance_bytes": allowance,
+        "media_usage_observed_at": report.captured_at if census is None else min(report.captured_at, census),
+    }
 
 
 def nightly_backup_due(
@@ -409,7 +455,7 @@ def _next_backup_backoff(
 
 
 def _valid_snapshot_id(snapshot_id: str | None) -> bool:
-    return snapshot_id is not None and bool(_SNAPSHOT_ID_RE.fullmatch(snapshot_id))
+    return snapshot_id is not None and bool(SNAPSHOT_ID_RE.fullmatch(snapshot_id))
 
 
 def _observe_progress(
@@ -1501,11 +1547,14 @@ def relocation_volume(row: CellRow, observation: ClusterObservation, storage: St
     return None
 
 
-def can_relocate(row: CellRow) -> bool:
-    """A relocation restores the last backup; without a real one there is
-    nothing to restore and the cell stays where it is."""
-
-    return _valid_snapshot_id(row.last_backup_snapshot)
+def backup_restore_point(row: CellRow, observation: ClusterObservation) -> str | None:
+    """Use a failed prune's snapshot from the active backup before a recorded snapshot."""
+    if (observation.statefulset_exists and observation.statefulset_hold_started_at is not None
+            and observation.statefulset_hold_kind in ("backup", SNAPSHOT_BACKUP)
+            and observation.backup_job_failed and observation.backup_job_failure_code == PRUNE_FAILED
+            and _valid_snapshot_id(observation.backup_job_snapshot_id)):
+        return observation.backup_job_snapshot_id
+    return row.last_backup_snapshot if _valid_snapshot_id(row.last_backup_snapshot) else None
 
 
 def _start_relocation(

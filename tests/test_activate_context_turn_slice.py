@@ -71,9 +71,11 @@ def test_the_slice_lists_what_the_turn_reached(vault: Path) -> None:
     assert packet["budget"]["used_chars"] <= packet["budget"]["limit_chars"]
 
 
-def test_an_irrelevant_turn_gets_an_empty_slice_and_the_same_map(vault: Path) -> None:
+def test_an_irrelevant_turn_gets_an_empty_slice_and_the_same_map(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The turn changes the slice alone: not the map, its generation or the continuity token."""
     _structured(vault)
+    # The fixture's collection would list a catalogue and point this turn at it; this test is about the slice's moves.
+    monkeypatch.setenv("EXOMEM_ACTIVATION_SKILLS", "off")
     resolving = _activate(vault, turn=SLED_TURN)
     irrelevant = _activate(vault, turn=IRRELEVANT_TURN)
     blank = _activate(vault, turn="")
@@ -649,9 +651,11 @@ def test_a_budget_too_small_for_one_slice_line_holds_none_of_it_back(vault: Path
     monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
     _cold()
     alone = _activate(vault, turn=SLED_TURN, max_chars=500)
-    assert alone["map"].get("overflow")  # the control: the map has more than it can list, so a smaller budget lists less
+    # The task share is half the budget, so at the smallest size what it leaves cannot
+    # list a map line either; the slice still compiles into exactly what the map gets.
     assert sliced["turn_slice"]["state"] == "skipped" and sliced["turn_slice"]["items"] == []
     assert sliced["map"] == alone["map"]
+    assert sliced["budget"]["used_chars"] <= sliced["budget"]["limit_chars"]
 
 
 @pytest.mark.parametrize("max_chars", [500, 1000, 2000, 4000])

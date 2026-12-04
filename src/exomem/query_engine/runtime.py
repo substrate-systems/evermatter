@@ -7,22 +7,21 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import record_formats
+from .. import record_formats, request_budget
 from .. import structured_collections as collections
-from ..collection_store import connection, derived_rows, governance, typed_storage
+from ..collection_store import connection, derived_rows, governance, reader_gate, typed_storage
 from ..governance import membership
 from ..governance.principal import effective_principal
-from .errors import QueryError
+from .errors import QueryError, RecordVisitLimit
 
-_READERS_GUARD = threading.Lock()
-_READERS: dict[Path, int] = {}
-#: Analytics sessions per store. Each holds one of the store's two readers for up to two
+#: Analytics sessions per store. Each holds a reader slot of the store's gate for up to two
 #: seconds, so at most one runs at a time and an interactive reader always remains.
+_ANALYTICS_GUARD = threading.Lock()
 _ANALYTICS: dict[Path, int] = {}
 MAX_ANALYTICS_SESSIONS = 1
 _ADMISSION_SEAL = object()
@@ -78,7 +77,7 @@ class Deadline:
     of the store request's checkpoint: a query never outlives the request that runs it.
     """
 
-    __slots__ = ("cpu_ms", "wall_ms", "_thread", "_cpu", "_wall")
+    __slots__ = ("cpu_ms", "wall_ms", "records_visits", "records", "_thread", "_cpu", "_wall")
 
     def __init__(self, cpu_ms: int) -> None:
         from .. import request_budget
@@ -88,12 +87,51 @@ class Deadline:
         if checkpoint is not None:
             wall_ms = min(wall_ms, int(checkpoint.remaining() * 1000))
         self.cpu_ms, self.wall_ms = cpu_ms, wall_ms
+        self.records_visits = 0
+        # Whether this bounds a Records read, on whichever route runs it: the Records row-visit allowance then
+        # applies to every row it visits (``records_deadline``).
+        self.records = False
         self._thread = threading.get_ident()
         self._cpu, self._wall = time.thread_time(), time.monotonic()
 
     def elapsed_ms(self) -> float:
         """CPU milliseconds this deadline's thread has spent since it started."""
         return (time.thread_time() - self._cpu) * 1000
+
+    def release_checkpoint(self):
+        """Keep release checks within the same deadline as the query that produced the result."""
+        return _QueryCheckpoint(self, releasing=True)
+
+    def admission_checkpoint(self):
+        """Bound a snapshot read's admission and its coordinator samples to the read's own allowance."""
+        return _QueryCheckpoint(self, releasing=False)
+
+    def queued_checkpoint(self):
+        """The allowance of an ordinary Records read that queues for the store thread.
+
+        The read gets this profile's own allowance, which starts when the store thread takes it; until
+        then the queue bounds its wait as it bounds any unchecked read.
+        """
+        return _QueryCheckpoint(self, releasing=False, queued=True)
+
+    def remaining_record_visits(self, limit: int) -> int:
+        return max(0, limit - self.records_visits)
+
+    def charge_record_visits(self, count: int, limit: int) -> None:
+        if count > self.remaining_record_visits(limit):
+            raise RecordVisitLimit
+        self.records_visits += count
+
+    def limit_release_sql(self, conn: sqlite3.Connection) -> None:
+        """Carry the query's CPU and wall limits into its fresh contributor read."""
+        # A WAL snapshot needs no writer wait. A fixed busy timeout could outlast the query
+        # when a second contributor statement starts near the wall deadline.
+        conn.execute("PRAGMA busy_timeout=0")
+        conn.set_progress_handler(lambda: int(self.expired() is not None), _PROGRESS_PERIOD)
+
+    def wall_until(self) -> float:
+        """The ``time.monotonic`` instant at which the wall-clock bound passes."""
+        return self._wall + self.wall_ms / 1000
 
     def expired(self) -> QueryError | None:
         """The refusal naming the bound that has passed, or None while both hold."""
@@ -104,10 +142,137 @@ class Deadline:
         return None
 
 
-def records_refusal(error: QueryError, deadline: Deadline) -> collections.CollectionError:
-    """The refusal of a Records query that ``error`` stopped, the same on every route it takes."""
-    return collections.CollectionError(error.code, f"the records query stopped: {error.message}",
-                                       {"timeout_ms": deadline.cpu_ms, "wall_ms": deadline.wall_ms})
+class WallDeadline(Deadline):
+    """A `Deadline` that also ends at a wall-clock instant, for a request's optional reads.
+
+    The instant bounds opening a reader and reading from it alike: a read that only waits (for a lock, for the GIL
+    behind a busy thread) is cut as surely as one that spends CPU. `Deadline`'s own CPU budget and backstop still hold.
+    """
+
+    __slots__ = ("_until",)
+
+    def __init__(self, seconds: float, cpu_ms: int) -> None:
+        super().__init__(cpu_ms)
+        self._until = time.monotonic() + max(0.0, seconds)
+
+    def wall_until(self) -> float:
+        return min(super().wall_until(), self._until)
+
+    def expired(self) -> QueryError | None:
+        found = super().expired()
+        if found is not None:
+            return found
+        if time.monotonic() >= self._until:
+            return QueryError("QUERY_TIMEOUT", "the read passed its wall-clock bound")
+        return None
+
+    def seconds_left(self) -> float:
+        """Wall-clock seconds before the instant, for a read that holds no session (a file collection)."""
+        return max(0.0, self._until - time.monotonic())
+
+
+class _QueryCheckpoint(request_budget.ReadCheckpoint):
+    waits_for_store_locks = True
+
+    def __init__(self, query: Deadline, *, releasing: bool, queued: bool = False) -> None:
+        budget = request_budget.RequestBudget(seconds=query.wall_ms / 1000, entry=query._wall)
+        super().__init__(budget, bound_disclosure=releasing or queued, bound_store_reads=True,
+                         wait_for_store_read_slot=releasing,
+                         # A read queued for the store thread never holds it waiting for a slot; one on its own thread may.
+                         wait_for_coordinator_slot=not queued)
+        self._query = query
+        self.queued = queued
+        self.starts_on_take = queued
+        self.disclosure_committed = False
+        self._commit_gate = threading.Lock() if queued else None
+        self._committing_disclosure = False
+        self._disclosure_cancelled = False
+
+    def take(self) -> None:
+        if self.starts_on_take:
+            # On the store thread, so the CPU clock and wall bound are the taken read's own.
+            records = self._query.records
+            self._query = Deadline(self._query.cpu_ms)
+            self._query.records = records
+            self.budget = request_budget.RequestBudget(seconds=self._query.wall_ms / 1000, entry=self._query._wall)
+            self.starts_on_take = False
+
+    def __call__(self) -> None:
+        if self.starts_on_take:
+            return  # The queue bounds the wait before the take.
+        super().__call__()
+        query = (current_deadline() if self.queued else None) or self._query
+        if threading.get_ident() == query._thread and query.elapsed_ms() >= query.cpu_ms:
+            raise request_budget.ReadBudgetExhausted()
+
+    def result_ready(self) -> None:
+        if not self.disclosure_committed:
+            super().result_ready()
+
+    def begin_receipt_append(self, *, releases_result: bool) -> None:
+        if self._commit_gate is None:
+            return super().begin_receipt_append(releases_result=releases_result)
+        with self._commit_gate:
+            self()
+            if self._disclosure_cancelled:
+                raise request_budget.ReadBudgetExhausted()
+            if releases_result:
+                self._committing_disclosure = True
+
+    def completion_requires_wait(self) -> bool:
+        if self._commit_gate is None:
+            return True
+        with self._commit_gate:
+            if not self._committing_disclosure:
+                # The caller is leaving. A worker that has not begun disclosure cannot start it.
+                self._disclosure_cancelled = True
+            return self._committing_disclosure
+
+    def worker_deadline(self) -> Deadline:
+        return self._query
+
+
+def current_queued_checkpoint() -> _QueryCheckpoint | None:
+    """Return the receipt-aware allowance of an ordinary Records fallback."""
+    check = request_budget.current_checkpoint()
+    return check if isinstance(check, _QueryCheckpoint) and check.queued else None
+
+
+def queued_worker_scope():
+    """Bind the queued Records allowance to the store worker's CPU clock."""
+    check = current_queued_checkpoint()
+    return deadline_scope(check.worker_deadline()) if check is not None else nullcontext()
+
+
+def records_deadline() -> Deadline | None:
+    """The current deadline when it bounds a Records read on either route, else None."""
+    found = current_deadline()
+    return found if found is not None and found.records else None
+
+
+def charge_queued_record_visits(count: int) -> None:
+    """Charge a whole read's visits to the Records row-visit allowance, on the route that runs it."""
+    if (deadline := records_deadline()) is not None:
+        deadline.charge_record_visits(count, PROFILES["records"]["max_row_visits"])
+
+
+def records_refusal(error: QueryError, deadline: Deadline, *,
+                    rows_fit: bool | None = None) -> collections.CollectionError:
+    """The refusal of a Records query that ``error`` stopped, the same on every route it takes.
+
+    ``rows_fit`` says whether the collection's stored rows fit one query's row visits (None: unknown).
+    """
+    details = {"timeout_ms": deadline.cpu_ms, "wall_ms": deadline.wall_ms}
+    if isinstance(error, RecordVisitLimit):
+        # A busy store's routes visit every row whatever the filters, and charge release checks the idle
+        # route does not. Only a collection whose rows fit can answer once the store is idle.
+        details["max_row_visits"] = PROFILES["records"]["max_row_visits"]
+        details["remediation"] = (
+            "Retry once the collection store is not busy." if rows_fit
+            else "This collection holds more rows than one Records query may read." if rows_fit is False
+            else "This query needs more row visits than one Records query may make."
+        )
+    return collections.CollectionError(error.code, f"the records query stopped: {error.message}", details)
 
 
 def current_deadline() -> Deadline | None:
@@ -172,7 +337,7 @@ class AdmittedCollection:
     session: ReadSession
     collection_id: str
     fields: tuple[str, ...]
-    visible_count: int
+    visible_count: int | None
     input_key: Callable  # `governance.input_order` of the admitted manifest, over ``items`` columns
     membership_sql: str
     layout: typed_storage.Layout | None
@@ -202,9 +367,11 @@ class LookupAdmission:
 
 
 class ReadSession:
-    def __init__(self, root, conn, limits, cancelled, deadline):
+    def __init__(self, root, conn, limits, cancelled, deadline, *, visit_summary_rows=True):
         self.connection = conn
         self.limits = limits
+        self.queued_records = limits.profile == "records" and current_queued_checkpoint() is not None
+        self._visit_summary_rows = visit_summary_rows
         self._root = root
         self._cancelled = cancelled
         self._project_values = None
@@ -222,11 +389,18 @@ class ReadSession:
         self._estimated_visits = 0
         # Fields the projection can change; `project_with` is the only way to install one.
         self._projected_fields = frozenset()
+        # The `record_governance.LinkText` that `route.run` shares among this session's link projectors,
+        # related rows' included, so the reply lists every value shown as text and the reader is decided once.
+        self.link_text = None
         self._attached = False  # whether the derived-rows file is attached read-only as ``derived``
         self._sources = {}
 
     def __reduce__(self):
         raise TypeError("query sessions are request-local")
+
+    def read_collections(self) -> frozenset:
+        """The collections this session has admitted, for rows or for lookups by key."""
+        return frozenset(self._admitted) | frozenset(self._lookups)
 
     def project_with(self, project_values, *, fields) -> None:
         """Install the projection of ``fields`` that this session's own manifest calls for, before any query runs.
@@ -290,7 +464,8 @@ class ReadSession:
         selection = self._selected_fields(cid, fields)
 
         if layout is None:
-            with self.connection.blobopen("items", "values_json", row_id, readonly=True) as blob:
+            # A blob handle needs the base table; ``items`` is a view, and the admitted row is current.
+            with self.connection.blobopen("item_rows", "values_json", row_id, readonly=True) as blob:
                 return read_selected_tree(blob, selection, max_bytes=max_bytes, check=check)
         check()
         try:
@@ -350,7 +525,9 @@ class ReadSession:
             return result
         operation = self._authorization
         try:
-            with self._manifest(collection_id) as (manifest, _, subjects, uniform):
+            with self._manifest(
+                collection_id, visit_rows=self._visit_summary_rows and not self.queued_records,
+            ) as (manifest, _, subjects, uniform):
                 fields = tuple(manifest.schema.fields)
                 grammar = record_formats.log_grammar_tokens(manifest)
                 if grammar is not None and grammar.note_field is not None and grammar.note_field not in fields:
@@ -359,10 +536,15 @@ class ReadSession:
                 source = self.row_source(collection_id)
                 if source is not derived_rows.STORE and not uniform:
                     raise QueryError("QUERY_UNAVAILABLE", "a derived collection's rows are released whole or not at all")
-                if uniform:
+                if not self._visit_summary_rows or self.queued_records:
+                    if not uniform:
+                        raise QueryError("QUERY_UNAVAILABLE")
+                    # The bounded Records scan charges its batches and computes the total itself.
+                    count, predicate = None, "1"
+                elif uniform:
                     count = self.connection.execute(
                         f"SELECT count(*) FROM (SELECT 1 FROM {source.items} WHERE collection_id=? LIMIT ?)",
-                        (collection_id, self.limits.max_row_visits + 1),
+                        (collection_id, self._visits_remaining() + 1),
                     ).fetchone()[0]
                     predicate = "1"
                 else:
@@ -372,16 +554,15 @@ class ReadSession:
                         self.check()
                         if operation.decision(subject).level >= 6:
                             count += 1
-                            if count + self._estimated_visits > self.limits.max_row_visits:
+                            if count > self._visits_remaining():
                                 raise QueryError("QUERY_COST_LIMIT")
                             admitted.append(subject.row_id)
                             if len(admitted) == _ADMISSION_BATCH:
                                 self._insert_admitted(admitted)
                     self._insert_admitted(admitted)
                     predicate = "EXISTS (SELECT 1 FROM temp.query_admitted AS admitted WHERE admitted.row_id=i.row_id)"
-                self._estimated_visits += count
-                if self._estimated_visits > self.limits.max_row_visits:
-                    raise QueryError("QUERY_COST_LIMIT")
+                if count is not None:
+                    self.charge_visits(count)
                 self.check_temp()
                 layout = source.layout or self.typed_layout(collection_id)
                 result = AdmittedCollection(self, collection_id, fields, count, order, predicate, layout,
@@ -399,16 +580,19 @@ class ReadSession:
             row_ids.clear()
             self.check_temp()
 
-    def admit_lookup(self, collection_id: str) -> LookupAdmission:
+    def admit_lookup(self, collection_id: str, *, visit_rows: bool = True) -> LookupAdmission:
         """Admit a collection for lookups by key, under the decision `admit` makes and without counting its rows.
 
         A lookup pays for itself through `charge_visits`. A collection that does not exist and one the
-        caller may not read raise the same COLLECTION_NOT_FOUND.
+        caller may not read raise the same COLLECTION_NOT_FOUND. ``visit_rows=False`` proves a summary
+        collection uniform only where one decision covers every row, and never streams its rows to prove
+        it: a reader that decides each row it reads then pays for those rows, not for the collection.
+        A lookup admitted either way stays for the session, as a non-uniform one only costs row decisions.
         """
         self.check()
         found = self._lookups.get(collection_id)
         if found is None:
-            with self._manifest(collection_id) as (manifest, basis, _, uniform):
+            with self._manifest(collection_id, visit_rows=visit_rows) as (manifest, basis, _, uniform):
                 plan = self._field_plans[collection_id]
             source = self.row_source(collection_id)
             layout = source.layout or self.typed_layout(collection_id)
@@ -419,9 +603,16 @@ class ReadSession:
     def charge_visits(self, count: int) -> None:
         """Count row visits against this session's bound; the visit that passes the bound is refused."""
         self.check()
-        self._estimated_visits += count
-        if self._estimated_visits > self.limits.max_row_visits:
+        if self.limits.profile == "records":
+            self._deadline.charge_record_visits(count, self.limits.max_row_visits)
+        elif count > self._visits_remaining():
             raise QueryError("QUERY_COST_LIMIT")
+        self._estimated_visits += count
+
+    def _visits_remaining(self) -> int:
+        if self.limits.profile == "records":
+            return self._deadline.remaining_record_visits(self.limits.max_row_visits)
+        return max(0, self.limits.max_row_visits - self._estimated_visits)
 
     def lookup_values(self, collection_id: str, row_id: int, fields) -> dict:
         """The named top-level values of one row of a collection admitted for lookup, under its field plan."""
@@ -441,7 +632,7 @@ class ReadSession:
             raise QueryError("QUERY_UNAVAILABLE") from error
 
     @contextmanager
-    def _manifest(self, collection_id):
+    def _manifest(self, collection_id, *, visit_rows=True):
         operation = self._authorization
         try:
             with closing(governance.iter_subjects(self.connection, collection_id,
@@ -465,7 +656,8 @@ class ReadSession:
                 # An admitted manifest proves uniformity only without any
                 # row-varying policy, grant, exclusion or session context, or
                 # for a summary collection by its one representative decision.
-                uniform = operation.uniform_release() or _summary_released(operation, collection_id)
+                uniform = operation.uniform_release() or _summary_released(operation, collection_id,
+                                                                           visit_rows=visit_rows)
                 yield manifest, subject.basis, subjects, uniform
         except (ValueError, TypeError, StopIteration, collections.CollectionError) as error:
             raise QueryError("COLLECTION_NOT_FOUND") from error
@@ -482,13 +674,16 @@ class ReadSession:
         return reduce(self, query, as_of=as_of)
 
 
-def _summary_released(operation, collection_id: str) -> bool:
+def _summary_released(operation, collection_id: str, *, visit_rows: bool = True) -> bool:
     """Whether every row of a summary collection is released, decided without row subjects.
 
     Past the summary release bound the typed limit is the answer, not a longer
-    admission stream over the same row decisions.
+    admission stream over the same row decisions. ``visit_rows=False`` answers False
+    where only that stream could prove it.
     """
     try:
+        if not visit_rows:
+            return operation.summary_uniform(collection_id)
         release = operation.summary_release(collection_id)
     except collections.CollectionError as error:
         if error.code == governance.RELEASE_LIMIT:
@@ -497,79 +692,172 @@ def _summary_released(operation, collection_id: str) -> bool:
     return release is not None and release.complete
 
 
-@contextmanager
-def read_session(root: Path, store_path: Path, *, limits: QueryLimits | None = None,
-                 cancelled: Callable[[], bool] | None = None,
-                 deadline: Deadline | None = None) -> Iterator[ReadSession]:
-    """Own a fresh connection, snapshot, evaluator and admission until return.
+@dataclass(frozen=True, slots=True)
+class QuerySnapshot:
+    target: Path
+    profile: str
+    connection: sqlite3.Connection
+    attached: bool
 
-    ``deadline`` shares a request's deadline; by default the session starts its own from ``limits``.
+
+def _sqlite_refusal(error: sqlite3.Error) -> QueryError:
+    code = getattr(error, "sqlite_errorcode", 0) & 255
+    if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        return QueryError("QUERY_BUSY")
+    if code in (sqlite3.SQLITE_FULL, sqlite3.SQLITE_TOOBIG, sqlite3.SQLITE_NOMEM):
+        return QueryError("QUERY_COST_LIMIT")
+    return QueryError("QUERY_UNAVAILABLE")
+
+
+@contextmanager
+def query_snapshot(
+    store_path: Path, *, limits: QueryLimits, deadline: Deadline | None = None, wait_for_lock: bool = True,
+    leave_free: int = 0, gate_until: float | None = None,
+) -> Iterator[QuerySnapshot]:
+    """Own one slot of the store's reader gate and a transaction on a read-only main database.
+
+    Inside a store read the reader is charged to that read's slot (`reader_gate.current`), which takes no second
+    one. Any other caller is a short internal reader: it takes a free slot at once or is refused, and
+    ``leave_free`` slots stay free for others (the gate takes the slot only while that many remain after it).
+    It never waits for a slot. While the gate is closed for the WAL copy or an adoption's
+    installation, it waits for the gate to reopen until ``gate_until`` or, without it, its
+    ``deadline``'s wall bound (``ReaderGate.take_reserve``).
     """
-    limits = limits or QueryLimits()
-    deadline = deadline or Deadline(limits.timeout_ms)
     target = Path(store_path).resolve()
     analytics = limits.profile == "analytics"
-    with _READERS_GUARD:
-        if _READERS.get(target, 0) >= 2 or analytics and _ANALYTICS.get(target, 0) >= MAX_ANALYTICS_SESSIONS:
+    held = reader_gate.current()
+    if gate_until is None and deadline is not None:
+        gate_until = deadline.wall_until()
+    slot = held or reader_gate.gate_for(target).take_reserve(leave_free=leave_free, until=gate_until)
+    if slot is None:
+        if gate_until is not None and time.monotonic() >= gate_until:
+            # A reader whose own bound has passed gets no slot: its refusal names that bound.
+            raise (deadline.expired() if deadline is not None else None) or QueryError(
+                "QUERY_TIMEOUT", "the read passed its wall-clock bound before a reader slot")
+        raise QueryError("QUERY_BUSY", "the store's query readers are in use; retry shortly")
+    with _ANALYTICS_GUARD:
+        if analytics and _ANALYTICS.get(target, 0) >= MAX_ANALYTICS_SESSIONS:
+            if held is None:
+                slot.release()
             raise QueryError("QUERY_BUSY", "the store's query readers are in use; retry shortly")
-        _READERS[target] = _READERS.get(target, 0) + 1
         if analytics:
             _ANALYTICS[target] = _ANALYTICS.get(target, 0) + 1
-    conn = session = token = None
     try:
-        conn = connection.open_query_reader(target, busy_timeout_ms=limits.timeout_ms)
-        conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 1024 * 1024)
-        attached = derived_rows.attach(conn, target)
-        session = ReadSession(Path(root), conn, limits, cancelled, deadline)
-        session._attached = attached
+        with ExitStack() as opened:
+            try:
+                conn = opened.enter_context(closing(connection.open_query_reader(
+                    target, busy_timeout_ms=limits.timeout_ms if wait_for_lock and deadline is None else 0,
+                )))
+                if deadline is not None:
+                    deadline.limit_release_sql(conn)
+                conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 1024 * 1024)
+                attached = derived_rows.attach(conn, target)
+                page_size = conn.execute("PRAGMA temp.page_size").fetchone()[0]
+                conn.execute(f"PRAGMA temp.max_page_count={max(1, limits.max_temp_bytes // page_size)}")
+                conn.execute("BEGIN")
+            except sqlite3.Error as error:
+                raise _sqlite_refusal(error) from error
+            except (connection.CollectionStoreError, connection.CollectionStoreUnavailable) as error:
+                raise QueryError("QUERY_UNAVAILABLE") from error
+            yield QuerySnapshot(target, limits.profile, conn, attached)
+    finally:
+        if held is None:
+            slot.release()
+        if analytics:
+            with _ANALYTICS_GUARD:
+                _ANALYTICS[target] -= 1
+                if not _ANALYTICS[target]:
+                    del _ANALYTICS[target]
+
+
+class SharedSnapshot:
+    """One reader slot, snapshot and deadline for the optional reads of one request, opened by the first of them.
+
+    Recall's blocks read the store one after another; each asks `session` for its own admission over this snapshot,
+    so the request holds one slot however many blocks read. The slot is taken only while ``leave_free`` readers stay
+    free for the caller's own queries, and the deadline that bounds opening and reading is shared. A refusal to open
+    is remembered, so a later block reports the same refusal without asking the store again. Close it when the
+    request ends; nothing is opened before the first read, so a request that reads nothing costs nothing.
+
+    Every engine query (`ReadSession.admit_query`) of the request must run inside one `session`: a query's temporary
+    tables are named by its ordinal within its session, and ending a session does not drop them, so a second session
+    that admits a query on the same snapshot would meet the first one's tables.
+    """
+
+    def __init__(self, store_path: Path, *, limits: QueryLimits, deadline: Deadline, leave_free: int = 1) -> None:
+        self._store, self._limits, self.deadline, self._leave_free = Path(store_path), limits, deadline, leave_free
+        self._stack = ExitStack()
+        self._snapshot: QuerySnapshot | None = None
+        self._refusal: QueryError | None = None
+
+    def __enter__(self) -> SharedSnapshot:
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._stack.close()
+
+    def _open(self) -> QuerySnapshot:
+        if self._refusal is not None:
+            raise self._refusal
+        if self._snapshot is None:
+            try:
+                self._snapshot = self._stack.enter_context(query_snapshot(
+                    self._store, limits=self._limits, deadline=self.deadline, leave_free=self._leave_free))
+            except QueryError as error:
+                self._refusal = error
+                raise
+        return self._snapshot
+
+    @contextmanager
+    def session(self, root: Path) -> Iterator[ReadSession]:
+        """A read session over the shared snapshot, bound to the shared deadline."""
+        with read_session(root, self._store, limits=self._limits, deadline=self.deadline,
+                          snapshot=self._open()) as session:
+            yield session
+
+
+@contextmanager
+def read_session(root: Path, store_path: Path, *, limits: QueryLimits | None = None,
+                 cancelled: Callable[[], bool] | None = None, deadline: Deadline | None = None,
+                 snapshot: QuerySnapshot | None = None) -> Iterator[ReadSession]:
+    """Own a query evaluator and admission on a fresh or already open snapshot."""
+    limits = limits or QueryLimits()
+    deadline = deadline or Deadline(limits.timeout_ms)
+    if snapshot is not None and (snapshot.target != Path(store_path).resolve() or snapshot.profile != limits.profile):
+        raise QueryError("QUERY_UNAVAILABLE", "the read snapshot belongs to a different query")
+    reader = (query_snapshot(store_path, limits=limits, gate_until=deadline.wall_until()) if snapshot is None
+              else nullcontext(snapshot))
+    with reader as active:
+        conn = active.connection
+        session = ReadSession(Path(root), conn, limits, cancelled, deadline, visit_summary_rows=snapshot is None)
+        session._attached = active.attached
         token = _CURRENT_SESSION.set(session)
         conn.set_progress_handler(session._progress, _PROGRESS_PERIOD)
-        page_size = conn.execute("PRAGMA temp.page_size").fetchone()[0]
-        conn.execute(f"PRAGMA temp.max_page_count={max(1, limits.max_temp_bytes // page_size)}")
-        conn.execute("BEGIN")
-        session.check()
-        session._authorization = governance.OperationAuthorization(
-            Path(root), conn, mutation=False, cache=_UncachedRelease(conn),
-        )
-        session.check()
-        yield session
-        session.check_temp()
-    except sqlite3.Error as error:
-        if session is not None:
-            session.check()
-        code = getattr(error, "sqlite_errorcode", 0) & 255
-        if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-            raise QueryError("QUERY_BUSY") from error
-        if code in (sqlite3.SQLITE_FULL, sqlite3.SQLITE_TOOBIG, sqlite3.SQLITE_NOMEM):
-            raise QueryError("QUERY_COST_LIMIT") from error
-        raise QueryError("QUERY_UNAVAILABLE") from error
-    except (connection.CollectionStoreError, connection.CollectionStoreUnavailable) as error:
-        raise QueryError("QUERY_UNAVAILABLE") from error
-    finally:
         try:
-            if conn is not None:
-                conn.set_progress_handler(None, 0)
-            if session is not None:
-                session._active = False
-                session._admitted.clear()
-                session._queries.clear()
-                for cursor in session._cursors:
-                    cursor.close()
-                try:
-                    if session._authorization is not None:
-                        session._authorization.close()
-                finally:
-                    conn.close()
-            elif conn is not None:
-                conn.close()
+            session.check()
+            session._authorization = governance.OperationAuthorization(
+                Path(root), conn, mutation=False, cache=_UncachedRelease(conn),
+            )
+            session.check()
+            yield session
+            session.check_temp()
+        except sqlite3.Error as error:
+            session.check()
+            raise _sqlite_refusal(error) from error
+        except (connection.CollectionStoreError, connection.CollectionStoreUnavailable) as error:
+            raise QueryError("QUERY_UNAVAILABLE") from error
         finally:
-            if token is not None:
+            conn.set_progress_handler(None, 0)
+            session._active = False
+            session._admitted.clear()
+            session._queries.clear()
+            for cursor in session._cursors:
+                cursor.close()
+            try:
+                if session._authorization is not None:
+                    session._authorization.close()
+            finally:
                 _CURRENT_SESSION.reset(token)
-            with _READERS_GUARD:
-                _READERS[target] -= 1
-                if not _READERS[target]:
-                    del _READERS[target]
-                if analytics:
-                    _ANALYTICS[target] -= 1
-                    if not _ANALYTICS[target]:
-                        del _ANALYTICS[target]

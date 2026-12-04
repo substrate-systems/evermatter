@@ -67,13 +67,6 @@ def test_a_missing_image_artifact_reports_the_image_lane_unavailable(monkeypatch
     assert embeddings.CLIP_GUARD.inflight() == 0
 
 
-def test_image_tags_stay_unavailable_without_the_torch_text_tower(monkeypatch):
-    monkeypatch.setattr(clip_image, "OnnxClipImageEncoder", lambda: pytest.fail("tags must not load the image tower"))
-
-    with pytest.raises(embeddings.ClipUnavailable, match="text tower"):
-        embeddings.embed_clip_texts(["bicycle"])
-
-
 def test_the_first_image_write_records_its_space_and_writer(vault):
     index = clip_index.ClipIndex(vault, encoder_space=embeddings.clip_encoder_space)
     index.upsert("Knowledge Base/Evidence/a.png", _unit(0), 1.0)

@@ -10,6 +10,13 @@ override_resource {
   values          = { ip_address = "192.0.2.20" }
 }
 
+# A mock provider cannot import; the override stands in for the adopted sign-in widget.
+override_resource {
+  target          = cloudflare_turnstile_widget.signin
+  override_during = plan
+  values          = { sitekey = "mock-sitekey" }
+}
+
 variables {
   shared_control        = jsondecode(file("tests/shared_control.fixture.json"))
   hcloud_token          = "mock-only"
@@ -60,6 +67,47 @@ run "gateway_terminates_tls_on_the_fleet_node" {
     )
     error_message = "The legacy tunnel must retain only control, transfer and its catch-all; Cloud MCP must never enter it."
   }
+}
+
+run "additional_gateway_hostname_resolves_in_its_own_zone" {
+  command = plan
+
+  variables {
+    gateway_hostname             = "mcp.example.com"
+    gateway_additional_hostnames = { "mcp.example.org" = "0123456789abcdef0123456789abcdef" }
+  }
+
+  assert {
+    condition = (
+      length(cloudflare_dns_record.gateway_additional) == 1 &&
+      cloudflare_dns_record.gateway_additional["mcp.example.org"].zone_id == "0123456789abcdef0123456789abcdef" &&
+      cloudflare_dns_record.gateway_additional["mcp.example.org"].type == "A" &&
+      cloudflare_dns_record.gateway_additional["mcp.example.org"].content == "192.0.2.20" &&
+      cloudflare_dns_record.gateway_additional["mcp.example.org"].proxied == false
+    )
+    error_message = "An additional Cloud MCP hostname must resolve directly to the fleet node in its own zone."
+  }
+}
+
+run "rejects_a_zone_name_in_place_of_a_zone_id" {
+  command = plan
+
+  variables {
+    gateway_hostname             = "mcp.example.com"
+    gateway_additional_hostnames = { "mcp.example.org" = "example.org" }
+  }
+
+  expect_failures = [var.gateway_additional_hostnames]
+}
+
+run "rejects_an_additional_hostname_without_the_primary" {
+  command = plan
+
+  variables {
+    gateway_additional_hostnames = { "mcp.example.org" = "0123456789abcdef0123456789abcdef" }
+  }
+
+  expect_failures = [var.gateway_additional_hostnames]
 }
 
 run "firewalls_admit_ssh_only_from_explicit_admin_cidrs" {

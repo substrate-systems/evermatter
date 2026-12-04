@@ -33,7 +33,7 @@ import json
 import logging
 import os
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, TypeVar
@@ -57,6 +57,7 @@ log = logging.getLogger(__name__)
 
 _Item = TypeVar("_Item")
 _Key = TypeVar("_Key")
+_Phase = TypeVar("_Phase")
 
 _LIFECYCLE_REPORT_LIMIT = 256
 
@@ -311,23 +312,25 @@ def _run_lock(vault_root: Path, *, dry_run: bool) -> Iterator[None]:
         lock.release()
 
 
-def _phase_hold(vault_root: Path, operation: str, *, dry_run: bool) -> AbstractContextManager[Any]:
-    """Hold the mutation boundary for one phase's writes: one short hold, re-read inside, per phase.
+def _phase_hold(vault_root: Path, operation: str, phase: Callable[[], _Phase], *, dry_run: bool) -> _Phase:
+    """Run `phase` holding the mutation boundary: one short hold, re-read inside, per phase.
 
     The writer lease runs a reconcile without a whole-run hold, so a phase that writes vault-coupled
     state takes its own hold, which waits out a busy boundary for a bounded time and checks for a stop
-    on each side (`maintenance_jobs.chunk_hold`). Under `EXOMEM_WIDE_MUTATION_BOUNDARY` the lease
-    holds the boundary for the whole run, and the hold re-enters it. A preview writes nothing, and a
-    call from outside the writer lease coordinates its own writes, so neither holds anything here.
+    on each side (`maintenance_jobs.in_hold`). A phase is a function, not a block, because a
+    store-mode vault runs each hold on its store thread while the run itself stays on its own thread.
+    Under `EXOMEM_WIDE_MUTATION_BOUNDARY` the lease holds the boundary for the whole run, and the hold
+    re-enters it. A preview writes nothing, and a call from outside the writer lease coordinates its
+    own writes, so neither holds anything here.
     """
     from . import foreground_priority
     from .writer_lease import active_mutation_request_id
 
     if dry_run or active_mutation_request_id() is None:
-        return nullcontext()
+        return phase()
     # A writer that queued behind the last hold takes its turn before this run takes the next.
     foreground_priority.yield_to_foreground()
-    return maintenance_jobs.chunk_hold(vault_root, operation)
+    return maintenance_jobs.in_hold(vault_root, operation, lambda _boundary: phase())
 
 
 def _phase_holds(
@@ -493,13 +496,43 @@ def _iter_frame_dirs(kb: Path):
                 stack.append(child)
 
 
+def _stored_frame_dirs(vault_root: Path, kb: Path) -> list[Path]:
+    """The `<file>.frames/` folders below `kb` that a store-mode vault holds a frame sidecar page or
+    a recorded frame JPEG in, whether or not the projector has written the page's file yet.
+
+    Empty in file mode. A frame folder is a leaf, so a stored path's parent is the one to test.
+    """
+    from . import scene_frames
+    from .vault import VAULT_SCAN_SKIP_DIRS
+    from .vault_store import mode
+    from .vault_store import read as store_read
+
+    if not mode.store_mode_for_reads(vault_root):
+        return []
+    prefix = f"{kb.relative_to(vault_root).as_posix()}/"
+    with store_read.snapshot(vault_root) as view:
+        folders = view.folders_named(prefix, scene_frames.FRAMES_DIR_SUFFIX)
+    return [
+        vault_root / folder
+        for folder in sorted(folders)
+        if not VAULT_SCAN_SKIP_DIRS.intersection(folder.split("/"))
+    ]
+
+
 def _dangling_frame_dirs(vault_root: Path) -> list[tuple[Path, Path]]:
-    """`[(frame_dir, video_path)]` for every frame dir whose parent video is gone."""
+    """`[(frame_dir, video_path)]` for every frame dir whose parent video is gone.
+
+    The walk of the disk finds a folder that holds a file; a store-mode vault adds the folders that
+    its store holds pages or JPEG records in, which have no file until the projector writes one.
+    """
     from . import scene_frames
 
     kb = kb_root(vault_root)
     out: list[tuple[Path, Path]] = []
-    for frame_dir in _iter_frame_dirs(kb):
+    walked = list(_iter_frame_dirs(kb))
+    seen = set(walked)
+    stored = [path for path in _stored_frame_dirs(vault_root, kb) if path not in seen]
+    for frame_dir in (*walked, *stored):
         video_path = frame_dir.with_name(
             frame_dir.name[: -len(scene_frames.FRAMES_DIR_SUFFIX)]
         )
@@ -714,8 +747,7 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
     if not dry_run:
         from .activation_manifest import ensure_manifest
 
-        with _phase_hold(vault_root, "reconcile_manifest", dry_run=dry_run):
-            ensure_manifest(vault_root)
+        _phase_hold(vault_root, "reconcile_manifest", lambda: ensure_manifest(vault_root), dry_run=dry_run)
     semantic_batch = semantic_writes.evaluate_posthoc_batch(
         vault_root,
         operation="reconcile",
@@ -728,14 +760,11 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
     report.semantic_contract_omitted_counts = semantic["omitted_counts"]
     report.semantic_contract_truncation = semantic["truncation"]
     assert semantic_batch.corpus is not None
-    semantic_states = {
-        path: semantic_index.from_semantic_page_state(state)
-        for path, state in semantic_batch.corpus.pages.items()
-    }
+    corpus_pages = semantic_batch.corpus.pages
     from . import deferred_index, epistemic_graph, index_paths, lexstore
 
     maintenance_jobs.checkpoint("purging")
-    with _phase_hold(vault_root, "reconcile_purging", dry_run=dry_run):
+    def purge() -> tuple[list[str], Any]:
         # A preview reports the census it planned from. A write reads the census again inside this
         # hold, and a planned write applies only the rows that its plan names too: a row that moved
         # since the plan is reported, and the repair stays incomplete, so the cursors stay put.
@@ -797,6 +826,9 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
                 vault_root,
                 suppression_census.continuation if suppression_census.truncation else {},
             )
+        return suppressed_paths, missing_clip_orphans
+
+    suppressed_paths, missing_clip_orphans = _phase_hold(vault_root, "reconcile_purging", purge, dry_run=dry_run)
 
     maintenance_jobs.checkpoint("units")
     from .vault_store import mode as store_mode
@@ -823,6 +855,15 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
         and epistemic_graph.graph_enabled()
         and epistemic_graph.sidecar_path(vault_root).exists()
         and not initial_graph_drift
+    )
+    # An audit needs only occurrence keys. Read the retained source snapshot
+    # again only for the parents whose unit rows actually need repair.
+    semantic_states = (
+        {
+            path: semantic_index.from_semantic_page_state(state, restore_candidates=False)
+            for path, state in corpus_pages.items()
+        }
+        if include_unit_lexical or include_unit_vectors or include_unit_graph else {}
     )
     unit_drift = semantic_index.audit_semantic_unit_sidecars(
         vault_root,
@@ -889,7 +930,10 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
                 index_sync.upsert_after_write(
                     vault_root,
                     [vault_root / path for path in kept],
-                    semantic_states={path: semantic_states[path] for path in kept},
+                    semantic_states={
+                        path: semantic_index.from_semantic_page_state(corpus_pages[path])
+                        for path in kept
+                    },
                 )
                 refreshed.extend(kept)
 
@@ -928,7 +972,7 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
     )
     eligible = _cleanup_eligible(lifecycle_batch)
     if not dry_run and lifecycle_batch.cleanup_safe and eligible:
-        with _phase_hold(vault_root, "reconcile_lifecycle", dry_run=dry_run):
+        def clean_up() -> tuple[list[Any], Any]:
             # The inspection classified each slot against its owner's bytes in the corpus read. A
             # slot whose owner moved since then is left for the next run to classify again. The
             # cleanup checks the rest itself: the owners' identities, the slots and the trash.
@@ -941,6 +985,9 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
                 vault_root,
                 tuple(item for item in eligible if not moved.intersection(item.live_owner_paths)),
             )
+            return raced, cleanup
+
+        raced, cleanup = _phase_hold(vault_root, "reconcile_lifecycle", clean_up, dry_run=dry_run)
         blocked = (
             *cleanup.blocked,
             *(
@@ -966,7 +1013,7 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
 
     # ---- 1. Index counts (recompute from disk; preserve curated text) ----
     maintenance_jobs.checkpoint("indexes")
-    with _phase_hold(vault_root, "reconcile_indexes", dry_run=dry_run):
+    def count_indexes() -> None:
         # Counted inside the hold, so the counts it writes are the vault's as it writes them.
         top_index_path = kb / "index.md"
         top_text = _current_text(vault_root, top_index_path)
@@ -979,6 +1026,8 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
         report.indexes_updated = [_rel(w.path, vault_root) for w in writes]
         if writes and not dry_run:
             batch_atomic_write(writes, vault_root=vault_root)
+
+    _phase_hold(vault_root, "reconcile_indexes", count_indexes, dry_run=dry_run)
 
     # ---- 2. Embeddings (incremental refresh of stale + never-embedded files) ----
     maintenance_jobs.checkpoint("embeddings")
@@ -1069,7 +1118,7 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
         # One hold for the whole phase: lineage isolation, checkpoint recovery and the sweeps move
         # durable graph state, and the drift that decides a repair is read again inside it. The
         # graph build itself runs in its registered flight, which this hold only starts.
-        with _phase_hold(vault_root, "reconcile_graph", dry_run=dry_run):
+        def repair_graph() -> None:
             index = epistemic_graph.EpistemicGraphIndex(vault_root)
             reset_registered = False
             if rebuild_graph:
@@ -1179,6 +1228,8 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
                 report.graph_status = "refreshed" if needs_repair else "current"
             else:
                 report.graph_status = "unavailable"
+
+        _phase_hold(vault_root, "reconcile_graph", repair_graph, dry_run=dry_run)
     if report._graph_reconcile_registered is not None or report._graph_rebuild_handoff is not None:
         # A registered graph flight keeps running after the job ends or stops, so the receipt says
         # the graph is not done yet, whatever `graph_status` read at this instant.
@@ -1207,7 +1258,8 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
     # A planned write also takes the hold when every orphan that its plan names has gone, to report them.
     planned_orphans = census is not None and bool(census.clip_orphans or census.frame_orphans)
     if not dry_run and (clip_orphans or frame_orphans or swept.removed or swept.missing or planned_orphans):
-        with _phase_hold(vault_root, "reconcile_orphans", dry_run=dry_run):
+        def heal_orphans() -> None:
+            nonlocal clip_orphans, frame_orphans, swept
             clip_orphans = [key for key in clip_orphans if not _media_present(vault_root, key)]
             frame_orphans = [
                 (frame_dir, video_path)
@@ -1242,6 +1294,8 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
             if swept.removed or swept.missing:
                 # The sweep reads every part again under this hold before it removes or writes one.
                 swept = extraction_parts.sweep(vault_root, dry_run=False)
+
+        _phase_hold(vault_root, "reconcile_orphans", heal_orphans, dry_run=dry_run)
     report.clip_orphans_removed = len(clip_orphans)
     report.frame_orphans_removed = len(frame_orphans)
     report.part_orphans_removed = len(swept.removed)
@@ -1257,8 +1311,12 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
     reference_drift = memory_refs.drift(vault_root)
     if reference_drift and not dry_run:
         # The rebuild reads every page again under this hold, then replaces the table.
-        with _phase_hold(vault_root, "reconcile_references", dry_run=dry_run):
-            memory_refs.ReferenceIndex(vault_root).rebuild_all()
+        _phase_hold(
+            vault_root,
+            "reconcile_references",
+            lambda: memory_refs.ReferenceIndex(vault_root).rebuild_all(),
+            dry_run=dry_run,
+        )
     report.references_refreshed = len(reference_drift)
     report.references_status = "refreshed" if reference_drift else "current"
 
@@ -1300,12 +1358,16 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
     from . import derived_receipts, index_sync
 
     maintenance_jobs.checkpoint("derived-receipts")
-    with _phase_hold(vault_root, "reconcile_derived-receipts", dry_run=dry_run):
-        report.derived_batch_reconcile = derived_receipts.reconcile_stranded_batches(
+    report.derived_batch_reconcile = _phase_hold(
+        vault_root,
+        "reconcile_derived-receipts",
+        lambda: derived_receipts.reconcile_stranded_batches(
             vault_root,
             converge=index_sync.converge_paths_from_current_bytes,
             dry_run=dry_run,
-        )
+        ),
+        dry_run=dry_run,
+    )
 
     # ---- 4. Remaining drift report ----
     maintenance_jobs.checkpoint("drift")
@@ -1332,9 +1394,11 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
         from . import freshness
         from . import vault as vault_module
 
-        with _phase_hold(vault_root, "reconcile_rebaseline", dry_run=dry_run):
+        def rebaseline() -> None:
             freshness.rebaseline(vault_root)
             vault_module.clear_inbound_index()
+
+        _phase_hold(vault_root, "reconcile_rebaseline", rebaseline, dry_run=dry_run)
         # Outside the hold, as warm-up calls it: it serializes on the lexical publication barrier, where
         # every catalog write commits, and stamps only a stored state equal to the live one, so it needs no
         # boundary, and its wait for that barrier (up to 30 s) no longer blocks writers.
@@ -1347,8 +1411,9 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
     from .governance import receipts
 
     maintenance_jobs.checkpoint("receipts")
-    with _phase_hold(vault_root, "reconcile_receipts", dry_run=dry_run):
-        report.receipt_reconcile = receipts.reconcile(vault_root, dry_run=dry_run)
+    report.receipt_reconcile = _phase_hold(
+        vault_root, "reconcile_receipts", lambda: receipts.reconcile(vault_root, dry_run=dry_run), dry_run=dry_run
+    )
 
     # A job's receipt reads the counts of what this run did; the full report stays the dispatcher's result.
     maintenance_jobs.note(summary=_job_summary(report))

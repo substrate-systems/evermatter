@@ -64,3 +64,19 @@ When the process that mints an original's HTTPS download also serves `/download`
 
 - **WHEN** a person opens a link whose id the server does not hold
 - **THEN** the answer is 404 `DOWNLOAD_LINK_EXPIRED` telling them to ask for a fresh link
+
+### Requirement: A picture search hit says how to show and download it
+
+When a search returns a hit whose media kind `read_media` shows on the serving surface, its result SHALL carry the `next_action` state `media_view`. The move's `tool` and `args` SHALL be the complete call that shows the first such hit, spelled for that surface. Its `say` SHALL name the download call only where the surface offers it. A surface that withholds the kind SHALL get no such move.
+
+#### Scenario: An agent follows a picture hit to the picture
+
+- **WHEN** an agent searches pictures for "harbour sunset" and a stored photo matches
+- **THEN** the result's `next_action` has state `media_view`, and its `say` names the download call that this surface offers
+- **AND** calling its `tool` with its `args` as written returns that photo as image content
+
+#### Scenario: A Cloud cell that withholds image view and downloads
+
+- **WHEN** a search on a Cloud cell without image decoding or downloads returns a picture hit
+- **THEN** the result carries no `media_view` move
+- **AND** a video hit's move names the video call and no download call when the cell offers no downloads

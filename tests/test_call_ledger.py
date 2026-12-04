@@ -749,9 +749,15 @@ def test_nested_recall_stages_reach_the_ledger(
 def test_a_budgeted_row_records_what_the_budget_did(
     ledger_dir: Path, vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands, request_budget
+    from exomem import commands, embeddings, request_budget
 
-    monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, "0.001")
+    # A cold reranker needs its larger reserve: a budget between the two skips it, and the search
+    # still answers.
+    monkeypatch.setattr(embeddings, "_RERANKER", None, raising=False)
+    seconds = (
+        request_budget.RERANK_RESERVE_SECONDS + request_budget.RERANK_COLD_RESERVE_SECONDS
+    ) / 2.0
+    monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, str(seconds))
     request_budget.reset_resolution_cache()
 
     async def leaf(_context):
@@ -759,12 +765,30 @@ def test_a_budgeted_row_records_what_the_budget_did(
 
     _drive("ask_memory", {"query": "metabolism", "rerank": True}, leaf)
 
-    row = _rows(ledger_dir)[-1]
-    assert row["budget"] == {
-        "seconds": 0.001,
-        "remaining_ms": 0,
-        "skipped": ["rerank"],
-    }
+    budget = _rows(ledger_dir)[-1]["budget"]
+    assert budget["seconds"] == round(seconds, 3)
+    assert budget["skipped"] == ["rerank"]
+    assert budget["truncated"] == []
+
+
+def test_a_refused_search_row_names_the_read_the_deadline_stopped(
+    ledger_dir: Path, vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from exomem import commands, find, request_budget
+
+    monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, "0.001")
+    request_budget.reset_resolution_cache()
+
+    async def leaf(_context):
+        return commands.op_ask_memory(vault, query="metabolism", rerank=True, limit=5)
+
+    # A search whose budget is spent before its ranking read stops there and is refused.
+    with pytest.raises(find.SearchDeadlineReached):
+        _drive("ask_memory", {"query": "metabolism", "rerank": True}, leaf)
+
+    budget = _rows(ledger_dir)[-1]["budget"]
+    assert budget["skipped"] == []
+    assert budget["truncated"] == ["bm25"]
 
 
 def test_every_budgeted_row_records_the_budget_even_when_nothing_was_skipped(
@@ -1086,8 +1110,12 @@ def test_activation_wrapper_thread_stores_strict_final_flags(
     async def dispatch(_context):
         return await asyncio.to_thread(wrapper, turn="fixture")
 
+    from exomem import recall_summary
+
     served = _drive("activate_context", {"turn": "fixture"}, dispatch)
-    assert served == packet
+    # The MCP seam serves the compact projection; the ledger row below must still
+    # describe the packet the leaf assembled.
+    assert served == recall_summary.project(packet, "compact")
     row = _rows(ledger_dir)[0]
     assert row["outcome"] == outcome
     assert row["error_code"] is None
@@ -1151,10 +1179,10 @@ def test_real_activation_exhaustion_and_useful_partial_have_distinct_rows(
     turn = "What are the Harbour Cart constraints?"
 
     async def dispatch(_context):
-        return await asyncio.to_thread(wrapper, turn=turn)
+        return await asyncio.to_thread(wrapper, turn=turn, response_detail="full")
 
     useful = _drive("activate_context", {"turn": turn}, dispatch)
-    assert useful["abstained"] is False and useful["budget"]["used_chars"] > 0
+    assert useful["abstained"] is False and useful["diagnostics"]["budget"]["used_chars"] > 0
 
     async def expired_dispatch(context):
         request_budget.current().deadline = time.monotonic() - 1
@@ -1162,7 +1190,7 @@ def test_real_activation_exhaustion_and_useful_partial_have_distinct_rows(
 
     entry = _drive("activate_context", {"turn": turn}, expired_dispatch)
     assert entry["abstained"] is True
-    assert entry["request_budget"]["skipped"] == ["working_set.freshness"]
+    assert entry["diagnostics"]["request_budget"]["skipped"] == ["working_set.freshness"]
     real_compile = working_set.compile_packet
 
     def expired_compile(*args, **kwargs):
@@ -1174,18 +1202,20 @@ def test_real_activation_exhaustion_and_useful_partial_have_distinct_rows(
         patch.setattr(working_set, "compile_packet", expired_compile)
         compiler = _drive("activate_context", {"turn": turn}, dispatch)
     assert compiler["abstained"] is True
-    assert compiler["request_budget"]["skipped"] == ["working_set.semantic"]
+    assert compiler["diagnostics"]["request_budget"]["skipped"] == ["working_set.semantic"]
 
     def partial_leaf(_vault, **_kwargs):
+        from exomem import recall_summary
+
         request_budget.current().note_skipped("working_set.conversation")
-        packet = deepcopy(useful)
+        packet = recall_summary.expand(deepcopy(useful))
         packet["request_budget"] = request_budget.current().as_response_block()
         return packet
 
     partial_command = replace(command, leaf=partial_leaf)
     wrapper = command_surface.bind_vault(partial_leaf, vault, command=partial_command)
     partial = _drive("activate_context", {"turn": turn}, dispatch)
-    assert partial["abstained"] is False and partial["budget"]["used_chars"] > 0
+    assert partial["abstained"] is False and partial["diagnostics"]["budget"]["used_chars"] > 0
     rows = _rows(ledger_dir)
     assert [row["outcome"] for row in rows] == ["ok", "abstained", "abstained", "ok"]
     assert [row["activation_result"]["budget_limited"] for row in rows] == [False, True, True, True]
@@ -1216,8 +1246,9 @@ def test_activation_failure_takes_precedence_over_the_observation(
     wrapper = command_surface.bind_vault(leaf, vault, command=command)
 
     async def dispatch(_context):
-        packet = await asyncio.to_thread(wrapper, turn="fixture")
+        packet = await asyncio.to_thread(wrapper, turn="fixture", response_detail="full")
         if failure == "serialization":
+            # `full` keeps the leaf's whole packet, so an unserializable field still fails here.
             json.dumps(packet)
         return packet
 

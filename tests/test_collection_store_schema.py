@@ -38,7 +38,7 @@ EXPECTED_TABLES = {
     "collection_type_versions",
     "collection_manifests",
     "collections",
-    "items",
+    "item_rows",
     "item_versions",
     "item_sources",
     "version_source_bindings",
@@ -60,14 +60,22 @@ EXPECTED_TABLES = {
     "rollup_members",
     "item_references",
     "item_reference_state",
+    "version_effective",
+    "timeline_points",
+    "field_span_state",
+    "field_spans",
     "store_mode",
     "store_mode_objects",
     "store_pages",
     "store_binaries",
     "store_manifest",
     "store_projection_queue",
+    "store_derivation_queue",
     "store_held",
     "store_audit",
+    "store_unit_ids",
+    "store_relationships",
+    "store_relationship_history",
 }
 APPEND_ONLY = (
     "txns",
@@ -78,6 +86,8 @@ APPEND_ONLY = (
     "collection_type_versions",
     "import_members",
     "store_audit",
+    "version_effective",
+    "timeline_points",
 )
 
 
@@ -174,8 +184,11 @@ def _item(
     view_path: str,
     collection_id: str = COLLECTION_ID,
 ) -> int:
+    # A store older than schema 19 still keeps its rows in the table named ``items``.
+    table = "item_rows" if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='item_rows'").fetchone() else "items"
     cursor = conn.execute(
-        "INSERT INTO items(collection_id, item_key, natural_key, row_version, schema_version,"
+        f"INSERT INTO {table}(collection_id, item_key, natural_key, row_version, schema_version,"
         " values_json, payload_hash, view_path, created_txn, updated_txn)"
         " VALUES (?,?,?,?,?,?,?,?,?,?)",
         (collection_id, item_key, natural_key, 1, 1, "{}", H, view_path, 1, 1),
@@ -224,6 +237,14 @@ def _populated(writer: connection.WriterConnection) -> dict[str, int]:
                 " VALUES (1, 'Knowledge Base/a.md', 'write', 'agent', ?, '2026-11-08T00:00:00Z')",
                 (H,),
             )
+        if schema.schema_version(conn) >= schema.TIMELINE_SCHEMA_VERSION:  # an older store has no timeline facts
+            conn.execute("INSERT INTO version_effective(row_id, row_version, effective_at) VALUES (?, 1, '2026-03-07')",
+                         (row_id,))
+            conn.execute(
+                "INSERT INTO timeline_points(row_id, field_path, txn_id, row_version, placement, effective_at,"
+                " value_json) VALUES (?, 'title', 1, 1, 'past', '2026-03-01', '\"b\"')",
+                (row_id,),
+            )
     return {"row_id": row_id}
 
 
@@ -232,7 +253,7 @@ def _populated(writer: connection.WriterConnection) -> dict[str, int]:
 
 def test_every_store_table_is_strict(store: connection.WriterConnection) -> None:
     rows = store.connection.execute(
-        "SELECT name, strict FROM pragma_table_list WHERE schema='main'"
+        "SELECT name, strict FROM pragma_table_list WHERE schema='main' AND type='table'"
         " AND name NOT LIKE 'sqlite_%'"
     ).fetchall()
     tables = {name: strict for name, strict in rows}
@@ -244,7 +265,7 @@ def test_strict_tables_refuse_a_mistyped_value(store: connection.WriterConnectio
     with pytest.raises(sqlite3.IntegrityError), store.transaction() as conn:
         _seed_collection(conn)
         conn.execute(
-            "INSERT INTO items(collection_id, item_key, row_version, schema_version, values_json,"
+            "INSERT INTO item_rows(collection_id, item_key, row_version, schema_version, values_json,"
             " payload_hash, view_path, created_txn, updated_txn) VALUES (?,?,?,?,?,?,?,?,?)",
             (COLLECTION_ID, "k", "not-a-version", 1, "{}", H, "v.md", 1, 1),
         )
@@ -274,15 +295,15 @@ def test_append_only_tables_abort_update_and_delete(
 def test_item_rows_are_never_deleted(store: connection.WriterConnection) -> None:
     _populated(store)
     with pytest.raises(sqlite3.IntegrityError, match="never deleted"), store.transaction() as tx:
-        tx.execute("DELETE FROM items")
-    assert store.connection.execute("SELECT count(*) FROM items").fetchone()[0] == 1
+        tx.execute("DELETE FROM item_rows")
+    assert store.connection.execute("SELECT count(*) FROM item_rows").fetchone()[0] == 1
 
 
 def test_item_rows_remain_updatable(store: connection.WriterConnection) -> None:
     ids = _populated(store)
     with store.transaction() as tx:
-        tx.execute("UPDATE items SET row_version = 2 WHERE row_id = ?", (ids["row_id"],))
-    assert store.connection.execute("SELECT row_version FROM items").fetchone()[0] == 2
+        tx.execute("UPDATE item_rows SET row_version = 2 WHERE row_id = ?", (ids["row_id"],))
+    assert store.connection.execute("SELECT row_version FROM item_rows").fetchone()[0] == 2
 
 
 # --- P1a.1: keys ---------------------------------------------------------------
@@ -807,7 +828,8 @@ def test_readers_see_committed_rows_and_cannot_write(store: connection.WriterCon
     reader = connection.open_reader(store.path)
     try:
         assert reader.execute("SELECT count(*) FROM items").fetchone()[0] == 1
-        with pytest.raises(sqlite3.OperationalError):
+        # The reader's authorizer refuses a write (`DatabaseError`) before `query_only` does (`OperationalError`).
+        with pytest.raises(sqlite3.DatabaseError):
             reader.execute("INSERT INTO store_meta(key, value) VALUES ('probe', 'x')")
     finally:
         reader.close()
@@ -880,6 +902,31 @@ def test_held_bytes_round_trip_exactly(store: connection.WriterConnection) -> No
         "SELECT code, held_bytes FROM held_candidates WHERE held_id='h1'"
     ).fetchone()
     assert stored == ("VIEW_CONFLICT", raw)
+
+
+def test_a_release_without_the_held_index_opens_and_uses_a_store_that_has_it(tmp_path, monkeypatch) -> None:
+    """Rolling back to a release that never creates the held-candidate index must still open the store, read
+    and write its held candidates, and leave the index in place (design D14)."""
+    path = tmp_path / "state" / "collections.sqlite"
+    index = "SELECT 1 FROM sqlite_master WHERE type='index' AND name='held_candidates_by_collection'"
+    insert = ("INSERT INTO held_candidates(held_id, collection_id, kind, code, held_bytes)"
+              " VALUES (?, ?, 'view-correction', 'VIEW_CONFLICT', ?)")
+    with connection.open_writer(path, lease_check=_allow) as current:
+        assert current.connection.execute(index).fetchone() == (1,)
+        with current.transaction() as tx:
+            _seed_collection(tx)
+            tx.execute(insert, ("h1", COLLECTION_ID, b"first"))
+    with monkeypatch.context() as previous:
+        previous.setattr(schema, "HELD_BY_COLLECTION_INDEX", "SELECT 1")  # the earlier release has no such statement
+        with closing(connection.open_reader(path)) as reader:
+            assert reader.execute("SELECT held_id FROM held_candidates ORDER BY held_id").fetchall() == [("h1",)]
+        with connection.open_writer(path, lease_check=_allow) as earlier:
+            with earlier.transaction() as tx:
+                tx.execute(insert, ("h2", COLLECTION_ID, b"second"))
+            assert earlier.connection.execute(
+                "SELECT held_id FROM held_candidates WHERE collection_id=? ORDER BY held_id", (COLLECTION_ID,),
+            ).fetchall() == [("h1",), ("h2",)]
+            assert earlier.connection.execute(index).fetchone() == (1,)
 
 
 def test_commit_seq_and_store_head_are_unique(store: connection.WriterConnection) -> None:
@@ -1004,8 +1051,8 @@ def test_item_conflicting_inserts_are_refused(
     _populated(store)
     conn = store.connection
     conn.execute(f"PRAGMA recursive_triggers={recursive}")
-    columns = [row[1] for row in conn.execute("PRAGMA table_info('items')")]
-    before = conn.execute("SELECT * FROM items").fetchall()
+    columns = [row[1] for row in conn.execute("PRAGMA table_info('item_rows')")]
+    before = conn.execute("SELECT * FROM item_rows").fetchall()
     values = dict(zip(columns, before[0], strict=True))
     for column, replacement in (
         ("row_id", 2), ("item_key", "k2"), ("view_path", "v/b.md"), ("natural_key", "other")
@@ -1014,12 +1061,12 @@ def test_item_conflicting_inserts_are_refused(
             values[column] = replacement
     values["body"] = "REPLACED"
     prefix = "INSERT" if statement == "UPSERT" else statement
-    sql = f"{prefix} INTO items ({','.join(columns)}) VALUES ({','.join('?' for _ in columns)})"
+    sql = f"{prefix} INTO item_rows ({','.join(columns)}) VALUES ({','.join('?' for _ in columns)})"
     if statement == "UPSERT":
         sql += " ON CONFLICT DO UPDATE SET body=excluded.body"
     with pytest.raises(sqlite3.IntegrityError, match="items"), store.transaction() as tx:
         tx.execute(sql, tuple(values.values()))
-    assert conn.execute("SELECT * FROM items").fetchall() == before
+    assert conn.execute("SELECT * FROM item_rows").fetchall() == before
 
 
 def _two_items(writer: connection.WriterConnection) -> tuple[int, int]:
@@ -1038,16 +1085,16 @@ def test_update_or_replace_cannot_delete_an_item(
 ) -> None:
     first, second = _two_items(store)
     conn = store.connection
-    before = conn.execute("SELECT * FROM items ORDER BY row_id").fetchall()
-    conflicting = conn.execute(f"SELECT {key} FROM items WHERE row_id=?", (second,)).fetchone()[0]
+    before = conn.execute("SELECT * FROM item_rows ORDER BY row_id").fetchall()
+    conflicting = conn.execute(f"SELECT {key} FROM item_rows WHERE row_id=?", (second,)).fetchone()[0]
     # Catch inside the transaction: ABORT must preserve both rows even if
     # the caller commits after handling the refusal.
     with store.transaction() as tx:
         tx.execute(f"PRAGMA recursive_triggers={recursive}")
         with pytest.raises(sqlite3.IntegrityError, match="items"):
-            tx.execute(f"UPDATE OR REPLACE items SET {key}=? WHERE row_id=?", (conflicting, first))
-        assert tx.execute("SELECT * FROM items ORDER BY row_id").fetchall() == before
-    assert conn.execute("SELECT * FROM items ORDER BY row_id").fetchall() == before
+            tx.execute(f"UPDATE OR REPLACE item_rows SET {key}=? WHERE row_id=?", (conflicting, first))
+        assert tx.execute("SELECT * FROM item_rows ORDER BY row_id").fetchall() == before
+    assert conn.execute("SELECT * FROM item_rows ORDER BY row_id").fetchall() == before
 
 
 @pytest.mark.parametrize("key, unused", [
@@ -1060,20 +1107,20 @@ def test_ordinary_item_update_still_allowed(
 ) -> None:
     first, second = _two_items(store)
     conn = store.connection
-    other_before = conn.execute("SELECT * FROM items WHERE row_id=?", (second,)).fetchone()
+    other_before = conn.execute("SELECT * FROM item_rows WHERE row_id=?", (second,)).fetchone()
     with store.transaction() as tx:
         tx.execute(f"PRAGMA recursive_triggers={recursive}")
-        tx.execute("UPDATE items SET row_version=2, body='updated' WHERE row_id=?", (first,))
-        tx.execute(f"UPDATE items SET {key}=? WHERE row_id=?", (unused, first))
+        tx.execute("UPDATE item_rows SET row_version=2, body='updated' WHERE row_id=?", (first,))
+        tx.execute(f"UPDATE item_rows SET {key}=? WHERE row_id=?", (unused, first))
     updated_id = unused if key == "row_id" else first
     assert conn.execute(
-        f"SELECT {key}, row_version, body FROM items WHERE row_id=?", (updated_id,)
+        f"SELECT {key}, row_version, body FROM item_rows WHERE row_id=?", (updated_id,)
     ).fetchone() == (unused, 2, "updated")
-    assert conn.execute("SELECT * FROM items WHERE row_id=?", (second,)).fetchone() == other_before
-    assert conn.execute("SELECT count(*) FROM items").fetchone() == (2,)
+    assert conn.execute("SELECT * FROM item_rows WHERE row_id=?", (second,)).fetchone() == other_before
+    assert conn.execute("SELECT count(*) FROM item_rows").fetchone() == (2,)
 
 
-@pytest.mark.parametrize("table", [*APPEND_ONLY, "items"])
+@pytest.mark.parametrize("table", [*APPEND_ONLY, "item_rows"])
 def test_conflict_key_registry_matches_unique_indexes(
     store: connection.WriterConnection, table: str,
 ) -> None:
@@ -1104,12 +1151,12 @@ def test_ensure_schema_restores_the_update_guard(store: connection.WriterConnect
         assert conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='items_never_replaced_update'"
         ).fetchone() == (1,)
-        before = conn.execute("SELECT * FROM items ORDER BY row_id").fetchall()
+        before = conn.execute("SELECT * FROM item_rows ORDER BY row_id").fetchall()
         with reopened.transaction() as tx:
             tx.execute("PRAGMA recursive_triggers=OFF")
             with pytest.raises(sqlite3.IntegrityError, match="items"):
-                tx.execute("UPDATE OR REPLACE items SET row_id=? WHERE row_id=?", (second, first))
-        assert conn.execute("SELECT * FROM items ORDER BY row_id").fetchall() == before
+                tx.execute("UPDATE OR REPLACE item_rows SET row_id=? WHERE row_id=?", (second, first))
+        assert conn.execute("SELECT * FROM item_rows ORDER BY row_id").fetchall() == before
 
 
 def test_schema_ensure_restores_protection_at_current_version(

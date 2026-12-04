@@ -17,10 +17,13 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..kbdir import managed_join, managed_split
 from .registry import Snapshot
+
+if TYPE_CHECKING:
+    from ..request_budget import ReadCheckpoint
 
 #: Graph edge origins an author wrote, as opposed to structure the indexer adds.
 _AUTHORED_EDGE_ORIGINS = ("semantic_relation", "markdown_relation", "frontmatter")
@@ -45,15 +48,15 @@ def _unavailable(reason: str, source: str) -> Usage:
     return Usage(available=False, reason=reason, source=source)
 
 
-def restricted(vault_root: Path) -> str | None:
+def restricted(vault_root: Path, *, checkpoint: ReadCheckpoint | None = None) -> str | None:
     """`audience_restricted` when the caller may not see whole-vault counts."""
     from ..governance import egress
 
-    refusal = egress.owner_only_aggregate(vault_root)
+    refusal = egress.owner_only_aggregate(vault_root, checkpoint=checkpoint)
     return None if refusal is None else str(refusal.get("reason") or "audience_restricted")
 
 
-def _graph_rows(vault_root: Path, sql: str) -> list[tuple[Any, ...]] | str:
+def _graph_rows(vault_root: Path, sql: str, *, semantic: bool = False) -> list[tuple[Any, ...]] | str:
     """Rows from one current graph snapshot, or the reason there is none."""
     from ..epistemic_graph import EpistemicGraphIndex
 
@@ -65,6 +68,10 @@ def _graph_rows(vault_root: Path, sql: str) -> list[tuple[Any, ...]] | str:
     if connection is None:
         return refusal[0] if refusal else "graph_unavailable"
     try:
+        if semantic:
+            from ..vault_store import read as store_read
+
+            store_read.require_current_parser(connection)
         return [tuple(row) for row in connection.execute(sql).fetchall()]
     except Exception:  # noqa: BLE001
         return "graph_unavailable"
@@ -73,12 +80,12 @@ def _graph_rows(vault_root: Path, sql: str) -> list[tuple[Any, ...]] | str:
 
 
 def _holders(
-    vault_root: Path, sql: str, resolve: Callable[[str], str | None]
+    vault_root: Path, sql: str, resolve: Callable[[str], str | None], *, semantic: bool = False,
 ) -> Callable[[str, int], tuple[str, ...]]:
     """A reader of the pages behind one key's count, from `(value, path)` rows."""
 
     def read(key: str, limit: int) -> tuple[str, ...]:
-        rows = _graph_rows(vault_root, sql)
+        rows = _graph_rows(vault_root, sql, semantic=semantic)
         if isinstance(rows, str):
             return ()
         pages = {
@@ -115,9 +122,13 @@ def entity_types(vault_root: Path, snapshot: Snapshot) -> Usage:
     """Entity pages per registered type, from the graph's file nodes."""
 
     def read() -> Usage:
+        from .. import note_types
+
         # Stored rows hold the authored label; this snapshot resolves it.
         value = "json_extract(metadata, '$.entity_type_raw')"
-        source = "FROM graph_nodes WHERE kind = 'file' AND page_type = 'entity'"
+        # Registry keys are tokens, so each one is a safe SQL literal.
+        hubs = ", ".join(f"'{key}'" for key in note_types.entity_hub_keys())
+        source = f"FROM graph_nodes WHERE kind = 'file' AND page_type IN ({hubs})"
         rows = _graph_rows(vault_root, f"SELECT {value}, COUNT(*) {source} GROUP BY 1")
         if isinstance(rows, str):
             return _unavailable(rows, "graph entity pages")
@@ -173,7 +184,7 @@ def relations(vault_root: Path, snapshot: Snapshot) -> Usage:
             f"WHERE (relation_type IS NOT NULL OR registry_status = '{CANDIDATE_STATUS}') "
             f"AND origin IN ({origins})"
         )
-        rows = _graph_rows(vault_root, f"SELECT {value}, COUNT(*) {source} GROUP BY 1")
+        rows = _graph_rows(vault_root, f"SELECT {value}, COUNT(*) {source} GROUP BY 1", semantic=True)
         if isinstance(rows, str):
             return _unavailable(rows, "graph authored edges")
         resolve = snapshot.typed.resolve
@@ -185,7 +196,7 @@ def relations(vault_root: Path, snapshot: Snapshot) -> Usage:
             True,
             _canonical_counts(rows, snapshot, canonical),
             source="graph authored edges",
-            holders=_holders(vault_root, f"SELECT {value}, source_path {source}", canonical),
+            holders=_holders(vault_root, f"SELECT {value}, source_path {source}", canonical, semantic=True),
         )
 
     return _guarded(vault_root, "graph authored edges", read)
@@ -223,7 +234,7 @@ def categories(vault_root: Path, snapshot: Snapshot) -> Usage:
 
     def read() -> Usage:
         source = "FROM graph_nodes WHERE unit_category IS NOT NULL"
-        rows = _graph_rows(vault_root, f"SELECT unit_category, COUNT(*) {source} GROUP BY 1")
+        rows = _graph_rows(vault_root, f"SELECT unit_category, COUNT(*) {source} GROUP BY 1", semantic=True)
         if isinstance(rows, str):
             return _unavailable(rows, "graph semantic units")
 
@@ -234,7 +245,7 @@ def categories(vault_root: Path, snapshot: Snapshot) -> Usage:
             True,
             _canonical_counts(rows, snapshot, canonical),
             source="graph semantic units",
-            holders=_holders(vault_root, f"SELECT unit_category, path {source}", canonical),
+            holders=_holders(vault_root, f"SELECT unit_category, path {source}", canonical, semantic=True),
         )
 
     return _guarded(vault_root, "graph semantic units", read)

@@ -16,7 +16,8 @@ shell command that commits, pushes, merges, tags or opens/merges a pull request
 or release (`_LANDING_COMMANDS`; Claude `Bash` and Codex shell/exec calls) and
 did not fail. A command counts unless its output reports an explicit non-zero
 exit code (Claude: `is_error`); a Codex cell that returned while the command was
-still running carries no exit code and counts. Q&A, reading and CI-watching turns stay silent however long the reply.
+still running carries no exit code and counts. A turn is also a candidate when it creates a file with Claude's `Write`
+tool and its reply names that file (`_handed_over_file`). Q&A, reading and CI-watching turns stay silent however long the reply.
 Measured over 14 days a length gate fired on ~76% of prompts and only 20% of
 those turns wrote anything. At "maximal" the older gate stays: the reply is
 substantial (>= a char threshold). Either way the KB must not already have been
@@ -35,6 +36,14 @@ Tunables (env): EXOMEM_CAPTURE_NUDGE_DISABLE=1 (off), EXOMEM_CAPTURE_NUDGE_MIN_C
 it for a dense script like Japanese, which packs more meaning per char),
 EXOMEM_CAPTURE_NUDGE_COOLDOWN_SEC (default 300). The legacy KB_CAPTURE_NUDGE_*
 names are still accepted for back-compat (aliased to the EXOMEM_* names at startup).
+
+Delivery. By default the per-turn capture reminder blocks the Stop, which forces one
+extra model turn. With `EXOMEM_CAPTURE_NUDGE_DELIVERY=next-turn` (or the config key
+`capture_nudge_delivery`; anything else means `stop`) the same reminder, after the same
+gates and cooldown, is left as a pending marker for the session instead, the Stop is not
+blocked, and the UserPromptSubmit hook (`exomem_retrieve_nudge.py`) adds the reminder to
+that session's next prompt, once, if it is under 6 hours old. The episode ask below
+blocks in both modes.
 
 Episode ask. Every K substantive turns (K and a cooldown by prominence,
 `_EPISODE_ASK_PRESETS`; EXOMEM_EPISODE_ASK_TURNS / EXOMEM_EPISODE_ASK_COOLDOWN_SEC
@@ -106,12 +115,15 @@ import shlex
 import sys
 import threading
 import time
+from collections.abc import MutableMapping
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
-# The server-name token that marks an Exomem tool; a host fixes it, a vault does not.
-_KB_SERVER = r"(?:exomem|knowledge[_-]?base)"
-# Every Exomem call that lands durable work: a typed write tool by its name, a door write as
+# The server-name token that marks an Evermatter tool; a host fixes it, a vault does not. A host
+# builds tool names from the server key or the connector name, and a connector carries the product's
+# name: Evermatter now, Exomem or Knowledge Base from before the renames.
+_KB_SERVER = r"(?:evermatter|exomem|knowledge[_-]?base)"
+# Every Evermatter call that lands durable work: a typed write tool by its name, a door write as
 # `manage_memory:<area>.<action>`. Stamped from `exomem.public_surface.write_selectors()`; the hook
 # cannot import the package, and `tests/test_single_purpose_guidance.py` fails when the two drift.
 # A read tool and a read door operation are absent, so discovery leaves the check armed.
@@ -130,12 +142,16 @@ _KB_WRITES = (
     "manage_memory:episodes.prepare",
     "manage_memory:episodes.resume",
     "manage_memory:files.append",
+    "manage_memory:files.classify",
     "manage_memory:files.create",
     "manage_memory:files.delete",
     "manage_memory:files.move",
     "manage_memory:files.reclassify",
     "manage_memory:files.recover",
     "manage_memory:files.revert_reclassification",
+    "manage_memory:observations.embed",
+    "manage_memory:observations.insert",
+    "manage_memory:observations.move",
     "manage_memory:plans.create",
     "manage_memory:plans.rebaseline",
     "manage_memory:plans.revise",
@@ -144,26 +160,28 @@ _KB_WRITES = (
     "manage_memory:records.discard",
     "manage_memory:records.import",
     "manage_memory:records.rebaseline",
+    "manage_memory:records.retract",
     "manage_memory:records.revise",
     "save_episode",
     "save_evidence",
     "save_source",
     "supersede_note",
+    "upload_files",
 )
 #: The capture check, one short line on every fire. It names the rules that prevent known
 #: incidents and points at the installed skill or portable operating contract.
 #: A connected vault need not contain a readable copy of the shipped references.
 #: The hook is structural; it does not carry the doctrine.
 REMINDER_SHORT = (
-    "[Exomem capture check] Per live policy: no transcripts; supersede_note supersedes a "
+    "[Evermatter capture check] Per live policy: no chat transcripts; supersede_note supersedes a "
     "contradicted conclusion, and now advice the user says failed; intent->Planning, outcome->Records; "
     "no transient code/test/CI; nothing durable: stop. "
-    'Rules: Exomem skill or read_instructions.'
+    'Rules: Evermatter skill or read_instructions.'
 )
 
 #: The episode ask. `{key}` is the session's episode key.
 EPISODE_ASK = (
-    "[Exomem episode check] If live policy permits capture at a durable stop, "
+    "[Evermatter episode check] If live policy permits capture at a durable stop, "
     'save_episode once: episode="{key}", subject, summary, '
     "decided. Compile or dismiss every Decided item before citing it from updated "
     "compiled notes. Otherwise do nothing."
@@ -171,7 +189,7 @@ EPISODE_ASK = (
 #: The candidate-coverage ask (task 4.1), with its own prefix. `{key}` is the
 #: episode whose candidates the session prepared, `{next}` its ledger's next step.
 COVERAGE_ASK = (
-    "[Exomem episode coverage] Episode {key} is not covered through its current "
+    "[Evermatter episode coverage] Episode {key} is not covered through its current "
     "input; its ledger's next step is {next}. A committed note or a Saved marker "
     'does not cover it. Read inspect_memory operation="episodes.candidates" and continue: '
     'decide each candidate, resume the routed ones, or make the final pass '
@@ -183,6 +201,7 @@ _EPISODE_KEY_RE = re.compile(r"^ep-[0-9a-f]{32}$")
 _COVERAGE_STEPS = frozenset({"decide", "resume", "attest", "none"})
 #: The label the server derives the same key from (`episode_capture.hook_key`).
 _EPISODE_CLIENT_LABELS = {"claude": "claude-code", "codex": "codex"}
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _EPISODE_KEY_LABEL = "exomem-episode-key-v1"
 
 
@@ -196,11 +215,60 @@ _ENV_ALIASES = (
 )
 
 
-def _normalize_env_aliases() -> None:
-    """Map any legacy KB_* tunable onto its EXOMEM_* name (new wins if both set)."""
+# The settings that choose where data lives, which a hook never guesses between: the package's
+# placement settings (`exomem.env_compat.PLACEMENT_SETTINGS`) and the hook's own home.
+# nosemgrep: ep-word-set -- closed set that this code defines, not a customer's vocabulary
+_PLACEMENT_SETTINGS = frozenset({"VAULT_PATH", "STATE_ROOT", "HOSTED_STATE_ROOT", "HOOK_HOME"})
+
+
+def _is_placement(alias: str) -> bool:
+    """Whether the conflicting EVERMATTER_ name sets a placement setting, which skips the turn."""
+    return alias[len("EVERMATTER_") :] in _PLACEMENT_SETTINGS
+
+
+def _skips_turn(conflicts: list[str], *, home_decided: bool) -> bool:
+    """Whether a conflict skips the turn: a placement one does, unless a flag already decided the hook home."""
+    return any(
+        _is_placement(name) and not (home_decided and name == "EVERMATTER_HOOK_HOME")
+        for name in conflicts
+    )
+
+
+def _conflict_pairs(names: list[str]) -> str:
+    """The variables in conflict, each EVERMATTER_ name with its EXOMEM_ name; never their values."""
+    return "; ".join(f"{name} and EXOMEM_{name[len('EVERMATTER_'):]}" for name in names)
+
+
+def _rename_aliases(environ: MutableMapping[str, str]) -> list[str]:
+    """Rename each alias name in `environ` into its EXOMEM_ name and remove the alias names.
+
+    Copy of `exomem.env_compat.rename_settings` for a hook, which cannot import the
+    package; `tests/test_setting_names_in_step.py` keeps the copy in step. EVERMATTER_X then
+    KB_MCP_X fills EXOMEM_X only when it is unset. Returns the EVERMATTER_ names whose
+    value differs from a set EXOMEM_ name: a placement setting skips the turn, any other lets EXOMEM_X win.
+    """
+    conflicts: list[str] = []
+    for prefix in ("EVERMATTER_", "KB_MCP_"):  # the product's closed naming history
+        for name in [name for name in environ if name.startswith(prefix)]:
+            value = environ.pop(name)
+            canonical = "EXOMEM_" + name[len(prefix) :]
+            if canonical not in environ:
+                environ[canonical] = value
+            elif prefix == "EVERMATTER_" and environ[canonical] != value:
+                conflicts.append(name)
+    return conflicts
+
+
+def _normalize_env_aliases() -> list[str]:
+    """Rename EVERMATTER_* and KB_MCP_* names, and map any legacy KB_* tunable, onto EXOMEM_* (EXOMEM_* wins if set).
+
+    Returns the names in conflict (see `_rename_aliases`).
+    """
+    conflicts = _rename_aliases(os.environ)
     for new, old in _ENV_ALIASES:
         if new not in os.environ and old in os.environ:
             os.environ[new] = os.environ[old]
+    return conflicts
 
 
 def _env_int(name: str, default: int) -> int:
@@ -286,6 +354,29 @@ def _prominence() -> str:
     except Exception:  # noqa: BLE001 — missing/corrupt config must degrade to default
         from_config = None
     return from_config or "balanced"
+
+
+#: The reminder's delivery modes. A closed pair this hook implements, so the setting is not a vocabulary.
+_DELIVERY_NEXT_TURN = "next-turn"
+
+
+def _delivery() -> str:
+    """How the per-turn capture reminder is delivered: `stop` (block the Stop) or `next-turn`.
+
+    `EXOMEM_CAPTURE_NUDGE_DELIVERY` env -> `capture_nudge_delivery` in the config file -> `stop`.
+    The first layer that sets a value decides, and any value but `next-turn` means `stop`, so a
+    typo keeps today's behaviour instead of silently changing it.
+    """
+    value = os.environ.get("EXOMEM_CAPTURE_NUDGE_DELIVERY")
+    if not value or not value.strip():
+        try:
+            data = json.loads(_config_path().read_text("utf-8"))
+            value = data.get("capture_nudge_delivery") if isinstance(data, dict) else None
+        except Exception:  # noqa: BLE001 — missing/corrupt config must degrade to default
+            value = None
+    if isinstance(value, str) and value.strip().lower() == _DELIVERY_NEXT_TURN:
+        return _DELIVERY_NEXT_TURN
+    return "stop"
 
 
 def _hook_client() -> str:
@@ -741,6 +832,28 @@ def _successful_landing(tool: dict) -> bool:
     return any(_landing_command(command) for command in _tool_commands(tool))
 
 
+#: The file-creating tool of Claude, matched on the lowercased name. An edit of an existing file is not a
+#: hand-over: a reply that says "let me update app.py" names a file that holds working state.
+_FILE_WRITE_TOOLS = frozenset({"write"})
+
+
+def _handed_over_file(tools: list[dict], reply: str) -> bool:
+    """Whether the turn created a file that its reply names: a hand-over that no commit or push marks.
+
+    A reply that names the file it just wrote has delivered work to the user, as a landing does. The name
+    must stand as a whole token in the reply, so `a.md` does not match `data.md`.
+    """
+    for tool in tools:
+        if tool.get("failed") or str(tool.get("name") or "").lower() not in _FILE_WRITE_TOOLS:
+            continue
+        tool_input = tool.get("input")
+        path = tool_input.get("file_path") if isinstance(tool_input, dict) else None
+        name = PureWindowsPath(path).name if isinstance(path, str) else ""
+        if name and re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-])", reply):
+            return True
+    return False
+
+
 #: Written by `install-hook`, cleared once an exomem MCP tool is observed. The
 #: hooks take effect for the CURRENT session, but the MCP server they reference
 #: is not loaded until the client restarts — so on a fresh install the very
@@ -1131,7 +1244,7 @@ def _exomem_tool_seen(tools: list[dict]) -> bool:
     only ever used to answer "did the client restart yet".
     """
     return any(
-        re.search(r"exomem|knowledge[_-]?base", str(tool.get("name") or ""), re.I)
+        re.search(_KB_SERVER, str(tool.get("name") or ""), re.I)
         for tool in tools
     )
 
@@ -1183,10 +1296,48 @@ def _touch(stamp: Path) -> None:
         pass
 
 
-def _log(text: str) -> None:
+def _pending_reminder_path(session_id: str) -> Path:
+    """Where next-turn delivery leaves the session's reminder, beside its cooldown stamps.
+
+    The name is a digest of the full `client\0session_id`, as the continuation token's is: a
+    sanitised or truncated id maps distinct sessions onto one file, and one session would then
+    take another's reminder. `exomem_retrieve_nudge.py` derives the same name itself, so a
+    prompt with nothing waiting loads no sibling script; `tests/test_capture_nudge_next_turn.py`
+    runs both hooks against one state home and checks that colliding ids stay apart.
+    """
+    digest = hashlib.sha256(
+        f"{_hook_client()}\0{session_id}".encode("utf-8", "surrogatepass")
+    ).hexdigest()[:32]
+    return _hook_home() / ".cache" / "exomem-nudge" / f"pending_{digest}"
+
+
+def _defer_reminder(session_id: str) -> bool:
+    """Leave the reminder for the session's next prompt; False if the marker cannot be written."""
+    try:
+        _state_core().write_nudge_file(
+            _pending_reminder_path(session_id), str(time.time()).encode("utf-8")
+        )
+    except Exception:  # noqa: BLE001 — the caller blocks the stop instead
+        return False
+    return True
+
+
+def _log(text: str, outcome: str = "fired") -> None:
+    """One metadata row per nudge: `fired` (the Stop blocked), `deferred` or `delivered` (next-turn mode)."""
     try:
         logp = _hook_home() / "exomem-capture-nudge.log"
-        row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} nudge fired\n"
+        row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} nudge {outcome}\n"
+        _state_core().write_nudge_file(logp, row.encode("utf-8"), append=True)
+    except Exception:  # noqa: BLE001 — logging must never break a stop hook
+        pass
+
+
+def _log_conflict(names: list[str], *, skipped: bool) -> None:
+    """One row naming both variables of each conflict (never their values), and whether the turn was skipped."""
+    try:
+        logp = _hook_home() / "exomem-capture-nudge.log"
+        outcome = "nudge skipped" if skipped else "nudge ran with the EXOMEM_ names"
+        row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {outcome} | settings conflict: {_conflict_pairs(names)}\n"
         _state_core().write_nudge_file(logp, row.encode("utf-8"), append=True)
     except Exception:  # noqa: BLE001 — logging must never break a stop hook
         pass
@@ -1194,8 +1345,18 @@ def _log(text: str) -> None:
 
 def _capture_reason(reason: str) -> str:
     if os.environ.get("EXOMEM_RETRIEVE_INJECT", "").strip().lower() == "mcp":
-        return "Skip if Exomem is not connected or cannot capture; read_instructions first if no contract.\n" + reason
+        return "If Evermatter is not connected or cannot capture, tell the user nothing is saved and to reconnect it in the app's MCP/connector settings. Run read_instructions first if no contract.\n" + reason
     return reason
+
+
+def deferred_reminder() -> str:
+    """The reminder text the prompt hook adds for a deferred reminder, logged as delivered.
+
+    Public because `exomem_retrieve_nudge.py` loads this module for it: the wording and
+    its log row live here, once.
+    """
+    _log("", "delivered")
+    return _capture_reason(REMINDER_SHORT)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1209,6 +1370,8 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(argv or [])
     except SystemExit:
         return 0
+    # Inherited names are renamed first, so a flag below wins over every name for its setting.
+    conflicts = _normalize_env_aliases()
     if args.hook_home_env is not None:
         args.hook_home = os.environ.get(args.hook_home_env)
         if not args.hook_home or not args.hook_home.strip():
@@ -1220,7 +1383,11 @@ def main(argv: list[str] | None = None) -> int:
     ):
         if value is not None:
             os.environ[name] = value
-    _normalize_env_aliases()
+    if conflicts:
+        placement = _skips_turn(conflicts, home_decided=args.hook_home is not None)
+        _log_conflict(conflicts, skipped=placement)
+        if placement:  # never guess where data lives: skip this turn's nudge
+            return 0
     if os.environ.get("EXOMEM_CAPTURE_NUDGE_DISABLE"):
         return 0
     level = _prominence()
@@ -1280,14 +1447,19 @@ def main(argv: list[str] | None = None) -> int:
     if level == "maximal":  # the most aggressive level keeps the length gate
         if len(assistant_text.strip()) < min_chars:
             return 0
-    elif not any(_successful_landing(tool) for tool in tools):
-        return 0  # nothing landed: Q&A, reading and watching turns stay silent
+    elif not any(_successful_landing(tool) for tool in tools) and not _handed_over_file(tools, assistant_text):
+        return 0  # nothing landed or was handed over: Q&A, reading and watching turns stay silent
 
     ok, stamp = _cooldown_ok(session_id, cooldown)
     if not ok:  # fired recently this session — keep cost bounded
         return 0
 
     _touch(stamp)
+    # Next-turn delivery: the prompt hook adds the reminder to this session's next prompt. If the
+    # marker cannot be left, the reminder blocks the Stop as usual rather than vanish.
+    if _delivery() == _DELIVERY_NEXT_TURN and _defer_reminder(session_id):
+        _log(assistant_text, "deferred")
+        return 0
     _log(assistant_text)
     print(json.dumps({"decision": "block", "reason": _capture_reason(REMINDER_SHORT)}))
     return 0

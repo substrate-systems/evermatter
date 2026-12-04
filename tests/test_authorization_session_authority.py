@@ -398,6 +398,9 @@ def test_purpose_lookup_and_revoke_are_exact_for_same_principal_sessions() -> No
         )
         == "audit"
     )
+    assert authority.session_release_stamp(
+        connection, context=session_a.context, audience="principal:person-1", now=NOW + 4,
+    ) == ("support", (grant_a.grant_id,))
 
     assert (
         authority.revoke_session_grants(
@@ -411,6 +414,12 @@ def test_purpose_lookup_and_revoke_are_exact_for_same_principal_sessions() -> No
     assert connection.execute(
         "SELECT grant_id, status FROM governance_session_grants ORDER BY grant_id"
     ).fetchall() == sorted([(grant_a.grant_id, "revoked"), (grant_b.grant_id, "active")])
+    assert authority.session_release_stamp(
+        connection, context=session_a.context, audience="principal:person-1", now=NOW + 5,
+    ) == ("support", ())
+    assert authority.session_release_stamp(
+        connection, context=session_b.context, audience="principal:person-1", now=NOW + 5,
+    ) == ("audit", (grant_b.grant_id,))
     assert (
         authority.revoke_session_grants(
             connection,
@@ -496,6 +505,47 @@ def test_fabricated_context_and_policy_or_membership_drift_fail_closed_without_b
     assert changed_membership == ()
     assert changed_bytes == ()
     assert changed_policy == ()
+
+
+def test_session_grant_index_matches_only_reviewed_live_membership(monkeypatch) -> None:
+    authority = _authority_module()
+    connection, activation_digest = _connection()
+    session = _open(connection, _custody(activation_digest))
+    path = "Notes/shared.md"
+    fingerprint = "4" * 64
+    scopes = ("scope-a", "scope-b")
+    grant = _mint_and_redeem(
+        authority, connection, session, purpose="support", path=path, fingerprint=fingerprint,
+        reviewed_scope_ids=("scope-a",), current_scope_ids=scopes,
+    )
+    binding = {
+        "context": session.context,
+        "audience": "principal:person-1",
+        "purpose": "support",
+        "policy_fingerprint": POLICY_FINGERPRINT,
+        "now": NOW + 3,
+    }
+    index = authority.read_session_grant_index(connection, **binding)
+    expected = authority.active_session_grants(
+        connection, path=path, fingerprint=fingerprint, scope_ids=scopes, **binding,
+    )
+    assert expected[0] == (grant,)
+    assert index.exact(path, fingerprint, scopes, **binding) == expected
+    assert not index.exact(path, "6" * 64, scopes, **binding)[0]
+    assert not index.exact(path, fingerprint, ("scope-a",), **binding)[0]
+    assert not index.exact(path, fingerprint, scopes, **{**binding, "purpose": "another"})[0]
+    assert not index.exact(path, fingerprint, scopes, **{**binding, "policy_fingerprint": "7" * 64})[0]
+    assert not index.exact(path, fingerprint, scopes, **{**binding, "now": grant.expires_at + 1})[0]
+    monkeypatch.setattr(authority, "_MAX_PROJECTION_CATALOG_ITEMS", 0)
+    assert authority.read_session_grant_index(connection, **binding) is None
+    # Past the bound, a path-restricted index stays complete for its paths and holds nothing else.
+    restricted = authority.read_session_grant_index(connection, paths=[path, "Notes/other.md"], **binding)
+    assert restricted.exact(path, fingerprint, scopes, **binding) == expected
+    assert set(restricted.by_path) == {path}
+    assert authority.read_session_grant_index(connection, paths=["Notes/other.md"], **binding).by_path == {}
+    assert authority.active_session_grants(
+        connection, path=path, fingerprint=fingerprint, scope_ids=scopes, **binding,
+    ) == expected
 
 
 def test_multi_item_token_preserves_each_path_fingerprint_pair() -> None:

@@ -35,6 +35,7 @@ from . import (
     relation_review,
     reserved_paths,
     semantic_writes,
+    sensitivity_classes,
     temporal,
     vocabulary_resolution,
 )
@@ -69,6 +70,7 @@ from .vault import (
     rotate_log_if_needed,
     split_wikilink_target,
 )
+from .vocabulary import registry
 
 log = logging.getLogger(__name__)
 
@@ -511,6 +513,7 @@ def replace(
     hypothesis: str | None = None,
     n: int | None = None,
     concluded: str | None = None,
+    outcome: str | None = None,
     medium: str | None = None,
     recorded: str | None = None,
     published: str | None = None,
@@ -561,6 +564,11 @@ def replace(
     )
     if old_parsed is None:
         raise ReplaceError("UNREADABLE", ["old_path"], "old page is unreadable")
+    held = set(sensitivity_classes.held_keys(root))
+    carried_classes = list(dict.fromkeys(
+        key for key in map(registry.token, sensitivity_classes.classes_of(old_parsed.frontmatter))
+        if key in held
+    ))
     try:
         semantic_writes.refuse_profile_supersession(root, old_parsed.frontmatter.get("type"), note_type)
     except semantic_writes.SemanticWriteError as error:
@@ -638,6 +646,7 @@ def replace(
             hypothesis=hypothesis,
             n=n,
             concluded=concluded,
+            outcome=outcome,
             medium=medium,
             recorded=recorded,
             published=published,
@@ -656,6 +665,11 @@ def replace(
             relation_review_hash=relation_review_hash,
             relation_review_reason=relation_review_reason,
             vocabulary_decision=vocabulary_decision,
+            # A replacement holds the same material, so it keeps every class of the page it supersedes that
+            # the registry holds, a deprecated one included: a revert never strips a label. A class the
+            # registry no longer holds is not carried, and never stops the replacement.
+            sensitivity=carried_classes or None,
+            _carried_sensitivity=carried_classes,
             _return_prepared=True,
             _supersedes_target=old_link_target,
             _preflight_operation="replacement",
@@ -756,10 +770,12 @@ def replace(
         semantic_writes.SemanticWriteError,
     ) as error:
         raise ReplaceError(error.code, list(error.missing), error.reason) from error
+    if prepared.topic_plan is not None:
+        prepared.topic_plan.record_promotions(root)
     return ReplaceResult(
         rel_old_with_ext,
         prepared.destination,
-        [*prepared.warnings, *committed.review_field_warnings()],
+        [*prepared.warnings, *committed.receipt_warnings()],
         memory_refs.ReferenceIndex(root).ref_for_path(rel_old_with_ext),
         memory_refs.memory_ref(prepared.identity),
         committed.as_dict(),

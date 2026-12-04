@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import time
 import uuid
+from collections.abc import Iterator
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import memory_refs, sidecar_store, state_paths
+from . import memory_refs, sidecar_store, state_paths, vault_skills
 from .governance import principal, raw_protection
+
+log = logging.getLogger(__name__)
 
 SIDECAR_NAME = ".served-context.sqlite"
 # Engineering bounds from the served-context-record contract, not vault vocabulary.
@@ -23,7 +27,12 @@ _SCHEMA = """CREATE TABLE IF NOT EXISTS served_context (
     id TEXT PRIMARY KEY, timestamp REAL NOT NULL, principal TEXT NOT NULL,
     view TEXT NOT NULL, session_key TEXT, map_generation TEXT, map_unchanged INTEGER NOT NULL,
     stance_state TEXT, stance_refs TEXT NOT NULL, slice_state TEXT, slice_refs TEXT NOT NULL,
-    next_action_state TEXT, upkeep TEXT NOT NULL, task_context TEXT NOT NULL DEFAULT '{}'
+    next_action_state TEXT, upkeep TEXT NOT NULL, task_context TEXT NOT NULL DEFAULT '{}',
+    positions TEXT NOT NULL DEFAULT '{}', skills_generation TEXT, skills_turn_refs TEXT NOT NULL DEFAULT '[]'
+)"""
+# One row per skills catalogue generation: the references of the skills it offered, kept once however many responses carried it.
+_OFFERS_SCHEMA = """CREATE TABLE IF NOT EXISTS catalogue_offers (
+    generation TEXT PRIMARY KEY, refs TEXT NOT NULL, recorded_at REAL NOT NULL
 )"""
 
 
@@ -42,9 +51,17 @@ def _connect(root: Path) -> sqlite3.Connection:
         # A lost final metadata row on power loss is allowed; the read never waits on a FULL fsync.
         connection.execute("PRAGMA synchronous=NORMAL")
         connection.execute(_SCHEMA)
-        # Existing private rows predate task identities; absence means unrecorded, never an empty task response.
-        if "task_context" not in {row[1] for row in connection.execute("PRAGMA table_info(served_context)")}:
+        connection.execute(_OFFERS_SCHEMA)
+        # Existing private rows predate task identities, positions and the catalogue; absence means unrecorded, never an empty response.
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(served_context)")}
+        if "task_context" not in columns:
             connection.execute("ALTER TABLE served_context ADD COLUMN task_context TEXT NOT NULL DEFAULT '{}'")
+        if "positions" not in columns:
+            connection.execute("ALTER TABLE served_context ADD COLUMN positions TEXT NOT NULL DEFAULT '{}'")
+        if "skills_generation" not in columns:
+            connection.execute("ALTER TABLE served_context ADD COLUMN skills_generation TEXT")
+        if "skills_turn_refs" not in columns:
+            connection.execute("ALTER TABLE served_context ADD COLUMN skills_turn_refs TEXT NOT NULL DEFAULT '[]'")
     except BaseException:
         connection.close()
         raise
@@ -73,6 +90,8 @@ def _existing_session_key(root: Path, session: str | None) -> str | None:
 
 def metadata(packet: dict[str, Any]) -> dict[str, Any]:
     """Only explicit response metadata crosses into the record; no arbitrary fields or prose."""
+    from .working_set_runtime import held_session_generation
+
     map_block = packet.get("map") or {}
     stance = packet.get("stance") or {}
     slice_block = packet.get("turn_slice") or {}
@@ -90,6 +109,8 @@ def metadata(packet: dict[str, Any]) -> dict[str, Any]:
                 identity["queue_item_id"] = parse_upkeep_ref(context_ref)
         identities.append(identity)
     task = packet.get("task_context") or {}
+    positions = packet.get("positions") or {}
+    skills = packet.get("skills") or {}
     def routes(items):
         # Only these response identity fields belong in private metadata, never source or prompt prose.
         return [{key: item[key] for key in ("ref", "source_ref", "source_version", "read_ref") if key in item}
@@ -100,10 +121,13 @@ def metadata(packet: dict[str, Any]) -> dict[str, Any]:
         recorded = routes(items)
         for route, item in zip(recorded, items, strict=True):
             if item.get("links"):
-                route["links"] = [{"relation": link.get("relation"), "target_ref": link.get("target_ref")}
+                route["links"] = [{"relation": link.get("relation"), "target_ref": link.get("target_ref"),
+                                   "tier": link.get("tier")}
                                   for link in item["links"]]
             if item.get("links_omitted"):
                 route["links_omitted"] = item["links_omitted"]
+            if item.get("links_truncated"):
+                route["links_truncated"] = True
         return recorded
 
     return {
@@ -112,6 +136,17 @@ def metadata(packet: dict[str, Any]) -> dict[str, Any]:
             "methods": {"reset": (task.get("methods") or {}).get("reset"),
                         "items": routes((task.get("methods") or {}).get("items", ()))},
         } if task else {},
+        # Unit refs only, never the position text or the page title.
+        "positions": {
+            "state": positions.get("state"), **({"reason": positions["reason"]} if positions.get("reason") else {}),
+            "refs": [item["ref"] for item in positions.get("items", ())],
+            "overflow_refs": list(positions.get("overflow_refs", ())),
+        } if positions else {},
+        # The catalogue's generation as a client holds it, and the skills chosen for this turn in any state. References only.
+        "skills_generation": held_session_generation(skills),
+        "skills_turn_refs": [
+            item["ref"] for item in skills.get("turn_items", ()) if item.get("kind") == vault_skills.KIND_SKILL and item.get("ref")
+        ],
         "map_generation": map_block.get("generation", (packet.get("generation") or {}).get("map_generation")),
         "map_unchanged": map_block.get("unchanged") is True,
         "stance_state": stance.get("state"), "stance_refs": [item["ref"] for item in stance.get("items", ())],
@@ -121,9 +156,31 @@ def metadata(packet: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _recorded_refs(values: dict[str, Any]) -> Iterator[str]:
+    """References that the row saved, using only its named identity fields."""
+    yield from values["stance_refs"]
+    yield from (item["ref"] for item in values["slice_refs"])
+    positions = values["positions"]
+    yield from positions.get("refs", ())
+    yield from positions.get("overflow_refs", ())
+    task = values["task_context"]
+    for item in (*task.get("candidates", ()), *((task.get("methods") or {}).get("items", ()))):
+        for key in ("ref", "source_ref", "read_ref"):
+            if key in item:
+                yield item[key]
+        for link in item.get("links", ()):
+            if isinstance(link.get("target_ref"), str):
+                yield link["target_ref"]
+    for item in values["upkeep"]:
+        for key in ("ref", "context_ref"):
+            if key in item:
+                yield item[key]
+
+
 def append(root: Path, packet: dict[str, Any], *, session: str | None = None, purpose: str | None = None) -> str | None:
     """One best-effort insert, no retries or propagated failures; retention runs elsewhere."""
     try:
+        from . import skills_context
         from .context_views import CallerView
 
         who = principal.effective_principal()
@@ -131,17 +188,38 @@ def append(root: Path, packet: dict[str, Any], *, session: str | None = None, pu
         values = metadata(packet)
         identifier = uuid.uuid4().hex
         session_key = _existing_session_key(root, session)
+        now = time.time()
+        offered = skills_context.offered_refs(root, view, packet["skills"]) if values["skills_generation"] else None
         with closing(_connect(root)) as connection, connection:
+            if offered is not None:
+                try:
+                    # Once per generation: a repeated one costs this probe. A failed insert leaves the row, which the
+                    # readout then counts as unrecorded rather than as offering nothing.
+                    connection.execute(
+                        "INSERT OR IGNORE INTO catalogue_offers (generation, refs, recorded_at) VALUES (?, ?, ?)",
+                        (values["skills_generation"], json.dumps(offered), now),
+                    )
+                except sqlite3.Error:
+                    log.debug("catalogue offers not recorded", exc_info=True)
             connection.execute(
-                "INSERT INTO served_context VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (identifier, time.time(), who.audience_id, view.binding, session_key,
+                # Named columns: a column that a later release added sits wherever its migration put it.
+                "INSERT INTO served_context (id, timestamp, principal, view, session_key, map_generation, map_unchanged,"
+                " stance_state, stance_refs, slice_state, slice_refs, next_action_state, upkeep, task_context, positions,"
+                " skills_generation, skills_turn_refs)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (identifier, now, who.audience_id, view.binding, session_key,
                  values["map_generation"], int(values["map_unchanged"]), values["stance_state"],
                  json.dumps(values["stance_refs"]), values["slice_state"], json.dumps(values["slice_refs"]),
-                 values["next_action_state"], json.dumps(values["upkeep"]), json.dumps(values["task_context"])),
+                 values["next_action_state"], json.dumps(values["upkeep"]), json.dumps(values["task_context"]),
+                 json.dumps(values["positions"]), values["skills_generation"], json.dumps(values["skills_turn_refs"])),
             )
-        return identifier
     except Exception:  # noqa: BLE001 - a private record must never fail a read or expose row fields in logs
         return None
+    from .vault_store import unit_anchors
+
+    unit_anchors.hand_off(root, _recorded_refs(values), who.with_purpose(purpose),
+                         expires_after=SERVED_CONTEXT_RETENTION_DAYS * 86400)
+    return identifier
 
 
 def finalize(root: Path, packet: dict[str, Any], *, session: str | None = None, purpose: str | None = None) -> None:
@@ -166,7 +244,7 @@ def _composition_evidence() -> dict[str, str]:
 
 
 def sweep(root: Path, *, now: float | None = None) -> int:
-    """Only maintenance removes rows, by age and then by the retained-row bound."""
+    """Only maintenance removes rows, by age and then by the retained-row bound; returns the rows it removed."""
     if not sidecar_path(root).is_file():
         return 0
     cutoff = (time.time() if now is None else now) - SERVED_CONTEXT_RETENTION_DAYS * 86400
@@ -178,7 +256,13 @@ def sweep(root: Path, *, now: float | None = None) -> int:
             "(SELECT id FROM served_context ORDER BY timestamp DESC, id DESC LIMIT -1 OFFSET ?)",
             (SERVED_CONTEXT_MAX_ROWS,),
         )
-        return connection.total_changes - before
+        removed = connection.total_changes - before
+        # An offers row lives while a retained row names its generation, so the table stays within the row retention.
+        connection.execute(
+            "DELETE FROM catalogue_offers WHERE generation NOT IN "
+            "(SELECT skills_generation FROM served_context WHERE skills_generation IS NOT NULL)"
+        )
+        return removed
 
 
 def _unknown_usage() -> dict[str, Any]:
@@ -219,26 +303,36 @@ def read(root: Path, *, served_context_id: str | None = None) -> dict[str, Any]:
                 return {"state": "absent", "served_context_id": served_context_id, "expiry": "unknown"}
             record = dict(row)
             record.setdefault("task_context", "{}")
-            for key in ("stance_refs", "slice_refs", "upkeep", "task_context"):  # Closed JSON columns of this table's schema.
+            record.setdefault("positions", "{}")
+            record.setdefault("skills_turn_refs", "[]")
+            # Closed JSON columns of this table's schema.
+            for key in ("stance_refs", "slice_refs", "upkeep", "task_context", "positions", "skills_turn_refs"):  # nosemgrep: ep-word-set -- column names
                 record[key] = json.loads(record[key])
-            if not record["task_context"]:
-                # This audit state distinguishes older unrecorded metadata from an empty task response.
-                record["task_context"] = {"state": "unknown", "reason": "not_recorded"}
+            for key in ("task_context", "positions"):  # nosemgrep: ep-word-set -- column names
+                if not record[key]:
+                    # This audit state distinguishes older unrecorded metadata from an empty response block.
+                    record[key] = {"state": "unknown", "reason": "not_recorded"}
             record["map_unchanged"] = bool(record["map_unchanged"])
             record["session_state"] = "present" if record["session_key"] else "absent"
             task = record["task_context"]
             task_items = [*task.get("candidates", ()), *((task.get("methods") or {}).get("items", ()))]
             refs = [*record["stance_refs"], *(item["ref"] for item in record["slice_refs"]),
-                    *(item["read_ref"] for item in task_items if item.get("read_ref"))]
+                    *(item["read_ref"] for item in task_items if item.get("read_ref")),
+                    *record["positions"].get("refs", ()), *record["skills_turn_refs"]]
             return {"state": "ready", "record": record, "current_resolution": [_current(root, ref) for ref in refs],
                     "served_context_evidence": _composition_evidence(),
                     "meaning": "Composed authorized response metadata; not proof of client receipt or use. Refs retain no historical text.",
                     "usage": _unknown_usage()}
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(served_context)")}
         task_count = (" + COALESCE(json_array_length(task_context, '$.candidates'), 0)"
                       " + COALESCE(json_array_length(task_context, '$.methods.items'), 0)"
-                      if "task_context" in {row[1] for row in connection.execute("PRAGMA table_info(served_context)")} else "")
+                      if "task_context" in columns else "")
+        positions_count = " + COALESCE(json_array_length(positions, '$.refs'), 0)" if "positions" in columns else ""
+        # The offers table holds each generation's refs once, not once per row, so only the turn refs count as occurrences.
+        turn_count = " + COALESCE(json_array_length(skills_turn_refs), 0)" if "skills_turn_refs" in columns else ""
         row = connection.execute(
-            "SELECT COUNT(*), COALESCE(SUM(json_array_length(stance_refs) + json_array_length(slice_refs)" + task_count + "), 0), "
+            "SELECT COUNT(*), COALESCE(SUM(json_array_length(stance_refs) + json_array_length(slice_refs)"
+            + task_count + positions_count + turn_count + "), 0), "
             "MIN(timestamp), MAX(timestamp), COUNT(DISTINCT session_key), SUM(session_key IS NULL) FROM served_context"
         ).fetchone()
         missing = int(row[5] or 0)
@@ -249,4 +343,16 @@ def read(root: Path, *, served_context_id: str | None = None) -> dict[str, Any]:
             "session_total": {"state": "unknown", "reason": f"{missing} retained rows lack usable conversation identity."}
             if missing or not row[0] else {"state": "known", "retained_distinct_keys": row[4]},
             "usage": _unknown_usage(),
+            "method_use": _method_use(root, path),
         }
+
+
+def _method_use(root: Path, path: Path) -> dict[str, Any]:
+    """Use evidence for each served method, joined only now that the owner asks; a failed join says so."""
+    from . import find, method_use
+
+    try:
+        return method_use.report(root, path, resolver_for=lambda: find.shared_resolver(root))
+    except Exception:  # noqa: BLE001 - the evidence is advisory: a failed join leaves the readout and says it failed
+        log.warning("method use evidence unavailable", exc_info=True)
+        return {"state": "unavailable", "reason": "The read or write logs or the retained rows could not be joined."}

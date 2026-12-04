@@ -4,26 +4,42 @@ restore Jobs count as the current hold's."""
 from __future__ import annotations
 
 import json
+import uuid
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
+from urllib.parse import urlsplit
 
 import pytest
+from kubernetes import client as k8s
 from kubernetes.client.rest import ApiException
+from urllib3.response import HTTPResponse
 
+from cellctl import manifests
 from cellctl.export_layout import PACK, PAUSE, UPLOAD, job_name, legacy_job_name
-from cellctl.k8s_client import CELL_LABEL, ClusterClient
+from cellctl.imports import ImportRow, decide_import
+from cellctl.imports import job_name as import_job_name
+from cellctl.k8s_client import (
+    CELL_LABEL,
+    VERIFICATION_SLOT_KEY,
+    VERIFICATION_SLOT_NAME,
+    ClusterClient,
+    VerificationCreateRejected,
+)
 from cellctl.manifests import (
     HOLD_ANNOTATION,
     HOLD_STARTED_ANNOTATION,
     JOB_KIND_LABEL,
     hold_job_name,
 )
+from cellctl.state import CellRow, ClusterObservation
 
 CELL_ID = "aaaaaaaaaaaaaaaa"
 NAMESPACE = f"exo-cell-{CELL_ID}"
 EARLIER_HOLD = "2026-01-01T00:00:00+00:00"
 CURRENT_HOLD = "2026-01-01T00:04:00+00:00"
+VERIFIER_IMAGE = "registry.test/exomem-cell@sha256:" + "a" * 64
 
 
 def test_apply_uses_the_cellctl_field_manager_for_server_side_apply() -> None:
@@ -48,6 +64,33 @@ def test_apply_uses_the_cellctl_field_manager_for_server_side_apply() -> None:
     )
 
 
+def test_a_stale_statefulset_uid_cannot_patch_the_replacement() -> None:
+    live = {"uid": "original-uid", "annotations": {HOLD_ANNOTATION: "backup"}}
+    observed_uid = live["uid"]
+    live = {"uid": "replacement-uid", "annotations": {HOLD_ANNOTATION: "upgrade"}}
+
+    def request(method, url, *, body, headers, **_):
+        assert method == "PATCH" and urlsplit(url).path.endswith(f"/namespaces/{NAMESPACE}/statefulsets/cell")
+        assert headers["Content-Type"] == "application/strategic-merge-patch+json"
+        metadata = json.loads(body)["metadata"]
+        # The API server merges the patch, then rejects a change to the immutable UID.
+        if metadata.get("uid", live["uid"]) != live["uid"]:
+            return HTTPResponse(body=b'{"message":"metadata.uid: field is immutable"}', status=422)
+        live["annotations"].update(metadata["annotations"])
+        return HTTPResponse(body=json.dumps({"metadata": live}).encode(), status=200)
+
+    with k8s.ApiClient(k8s.Configuration(host="https://cluster.invalid")) as transport:
+        transport.rest_client.pool_manager.request = request
+        client = ClusterClient.__new__(ClusterClient)
+        client._apps = k8s.AppsV1Api(transport)
+        receipt_key = manifests.RESTIC_VERIFICATION_ANNOTATION
+        with pytest.raises(ApiException, match="422"):
+            client.patch_statefulset_annotations(NAMESPACE, {receipt_key: "old receipt"}, uid=observed_uid)
+        assert live["annotations"] == {HOLD_ANNOTATION: "upgrade"}
+        client.patch_statefulset_annotations(NAMESPACE, {receipt_key: "new receipt"}, uid=live["uid"])
+        assert live["annotations"] == {HOLD_ANNOTATION: "upgrade", receipt_key: "new receipt"}
+
+
 def _matches(labels: dict[str, str], selector: str | None) -> bool:
     for term in filter(None, (selector or "").split(",")):
         if term.startswith("!"):
@@ -63,10 +106,12 @@ def _matches(labels: dict[str, str], selector: str | None) -> bool:
     return True
 
 
-def _job(*, succeeded: bool = False, failed: bool = False, active: bool = False, created: datetime | None = None):
+def _job(*, succeeded: bool = False, failed: bool = False, active: bool = False, created: datetime | None = None,
+         failed_reason: str | None = None):
+    conditions = [NS(type="Failed", status="True", reason=failed_reason)] if failed_reason else None
     return NS(metadata=NS(creation_timestamp=created),
               status=NS(succeeded=1 if succeeded else None, failed=1 if failed else None,
-                        active=1 if active else None, start_time=None))
+                        active=1 if active else None, start_time=None, conditions=conditions))
 
 
 def _job_pod(job_name: str, *, snapshot_id: str, running_since: datetime | None = None):
@@ -88,16 +133,201 @@ def _named(objects: list, field_selector: str) -> list:
     return [obj for obj in objects if obj.metadata.name == name]
 
 
+def _verification_job(namespace: str, uid: str, *, condition: str):
+    container = k8s.V1Container(
+        name=manifests.JOB_KIND_RESTIC_VERIFY, image=VERIFIER_IMAGE,
+        command=manifests.restic_verification_command(1, 2, 8192, 1_800_000_000),
+        env=[k8s.V1EnvVar(name=name, value="s3:https://fixture.invalid/backups" if name == "RESTIC_REPOSITORY" else "fixture")
+             for name in manifests.RESTIC_VERIFICATION_ENV_NAMES],
+        security_context=k8s.V1SecurityContext(allow_privilege_escalation=False, read_only_root_filesystem=True,
+                                                capabilities=k8s.V1Capabilities(drop=["ALL"])),
+        volume_mounts=[k8s.V1VolumeMount(name=name, mount_path=f"/{name}") for name in ("cache", "tmp")],
+    )
+    pod_spec = k8s.V1PodSpec(
+        containers=[container], active_deadline_seconds=300, automount_service_account_token=False,
+        volumes=[k8s.V1Volume(name=name, empty_dir=k8s.V1EmptyDirVolumeSource()) for name in ("cache", "tmp")],
+    )
+    return NS(
+        metadata=NS(namespace=namespace, name=manifests.restic_verification_job_name(uid), uid=uid,
+                    deletion_timestamp=None, creation_timestamp=CURRENT_HOLD,
+                    owner_references=[NS(api_version="apps/v1", kind="StatefulSet", name="cell", uid="statefulset-id")]),
+        spec=NS(template=NS(spec=pod_spec)),
+        status=NS(conditions=[NS(type=condition, status="True")]),
+    )
+
+
+def _verification_pod(job, *, owner_uid=None, phase="Succeeded", terminating=False, finished=CURRENT_HOLD):
+    labels = {"batch.kubernetes.io/job-name": job.metadata.name}
+    container_id = "containerd://container-id"
+    state = NS(terminated=NS(exit_code=0 if phase == "Succeeded" else 1, container_id=container_id,
+                            started_at=CURRENT_HOLD, finished_at=finished))
+    status = NS(name=manifests.JOB_KIND_RESTIC_VERIFY, state=state, container_id=container_id,
+                image_id="docker-pullable://" + VERIFIER_IMAGE)
+    return NS(
+        metadata=NS(namespace=job.metadata.namespace, uid="pod-" + job.metadata.uid, labels=labels,
+                    creation_timestamp=CURRENT_HOLD,
+                    deletion_timestamp=CURRENT_HOLD if terminating else None,
+                    owner_references=[NS(api_version="batch/v1", kind="Job", controller=True, name=job.metadata.name,
+                                         uid=job.metadata.uid if owner_uid is None else owner_uid)]),
+        spec=deepcopy(job.spec.template.spec),
+        status=NS(phase=phase, start_time=CURRENT_HOLD, container_statuses=[status]),
+    )
+
+
+def _paged(items, continuation=None):
+    return NS(items=items, metadata=NS(_continue=continuation))
+
+
+def test_verification_observes_both_fleet_pages_and_needs_the_exact_job_uid() -> None:
+    current = _verification_job(NAMESPACE, "current", condition="Complete")
+    other_namespace = "exo-cell-bbbbbbbbbbbbbbbb"
+    missing = _verification_job(other_namespace, "missing-pod", condition="Complete")
+    unrelated = _verification_pod(missing, owner_uid="previous-attempt")
+    client = ClusterClient.__new__(ClusterClient)
+    jobs = Mock(side_effect=[_paged([current], "jobs-2"), _paged([missing])])
+    pods = Mock(side_effect=[_paged([unrelated], "pods-2"), _paged([_verification_pod(current)])])
+    client._batch = NS(list_job_for_all_namespaces=jobs)
+    client._core = NS(api_client=k8s.ApiClient(), list_pod_for_all_namespaces=pods)
+
+    observed = client.observe_restic_verifications()
+
+    complete, = observed[NAMESPACE]
+    assert (complete.outcome, complete.uid, complete.statefulset_uid, complete.pod_uid) == (
+        "success", "current", "statefulset-id", "pod-current",
+    )
+    assert complete.finished_at == datetime.fromisoformat(CURRENT_HOLD)
+    unknown, = observed[other_namespace]
+    assert unknown.outcome == "unknown" and not unknown.active
+    selector = f"{JOB_KIND_LABEL}={manifests.JOB_KIND_RESTIC_VERIFY}"
+    for listing, token in ((jobs, "jobs-2"), (pods, "pods-2")):
+        assert [(call.kwargs["label_selector"], call.kwargs["limit"], call.kwargs["_continue"])
+                for call in listing.call_args_list] == [(selector, 64, None), (selector, 64, token)]
+
+
+def test_old_unscheduled_or_terminating_verifier_pods_hold_the_slot_until_terminal() -> None:
+    gone = _verification_job(NAMESPACE, "deleted-job", condition="Complete")
+    pod = _verification_pod(gone, phase="Pending")
+    pod.status.start_time = None
+    pod.metadata.creation_timestamp = datetime.fromisoformat(CURRENT_HOLD) - timedelta(hours=1)
+    client = ClusterClient.__new__(ClusterClient)
+    client._batch = NS(list_job_for_all_namespaces=Mock(return_value=_paged([])))
+    client._core = NS(api_client=k8s.ApiClient(), list_pod_for_all_namespaces=Mock(return_value=_paged([pod])))
+
+    orphan, = client.observe_restic_verifications()[NAMESPACE]
+    assert orphan.name == gone.metadata.name and orphan.uid is None and orphan.active
+    pod.metadata.deletion_timestamp = CURRENT_HOLD
+    terminating, = client.observe_restic_verifications()[NAMESPACE]
+    assert terminating.active
+    pod.status.phase = "Failed"
+    stopped, = client.observe_restic_verifications()[NAMESPACE]
+    assert not stopped.active
+
+
+@pytest.mark.parametrize("changed", ["command", "env", "mount", "finished", "native_digest", "pod_start", "container_start"])
+def test_a_zero_exit_needs_matching_native_image_command_and_pod_lifetime(changed) -> None:
+    job = _verification_job(NAMESPACE, "completed-job", condition="Complete")
+    pod = _verification_pod(job, finished=None if changed == "finished" else CURRENT_HOLD)
+    if changed == "command":
+        pod.spec.containers[0].command = ["true"]
+    if changed == "env":
+        pod.spec.containers[0].env.append(k8s.V1EnvVar(name="PATH", value="/tmp"))
+    if changed == "mount":
+        pod.spec.containers[0].volume_mounts[0].mount_path = "/usr/local/bin"
+    if changed == "native_digest":
+        pod.status.container_statuses[0].image_id = "sha256:" + "b" * 64
+    if changed == "pod_start":
+        pod.metadata.creation_timestamp = datetime.fromisoformat(CURRENT_HOLD) + timedelta(seconds=1)
+    if changed == "container_start":
+        pod.status.container_statuses[0].state.terminated.started_at = EARLIER_HOLD
+    client = ClusterClient.__new__(ClusterClient)
+    client._batch = NS(list_job_for_all_namespaces=Mock(return_value=_paged([job])))
+    client._core = NS(api_client=k8s.ApiClient(), list_pod_for_all_namespaces=Mock(return_value=_paged([pod])))
+
+    result, = client.observe_restic_verifications()[NAMESPACE]
+
+    assert result.outcome == "unknown" and result.pod_uid is None and result.finished_at is None
+
+
+def test_a_partial_verifier_census_cannot_mean_vacancy() -> None:
+    client = ClusterClient.__new__(ClusterClient)
+    jobs = Mock(return_value=_paged([], "another-page"))
+    client._batch = NS(list_job_for_all_namespaces=jobs)
+
+    with pytest.raises(ValueError, match="page budget"):
+        client.observe_restic_verifications()
+
+    assert jobs.call_count == 2
+
+
+def test_verifier_slot_cannot_be_changed_at_a_stale_resource_version() -> None:
+    current = {"metadata": {"resourceVersion": "7"}, "data": {}}
+
+    def request(method, url, *, headers, body=None, **_):
+        assert urlsplit(url).path.endswith(f"/namespaces/exomem-cloud/configmaps/{VERIFICATION_SLOT_NAME}")
+        if method == "PATCH":
+            assert headers["Content-Type"] == "application/json-patch+json"
+            guard, change = json.loads(body)
+            assert guard["path"] == "/metadata/resourceVersion" and guard["op"] == "test"
+            if guard["value"] != current["metadata"]["resourceVersion"]:
+                return HTTPResponse(body=b'{"message":"resource version test failed"}', status=422)
+            assert change["path"] == "/data"
+            current.update(metadata={"resourceVersion": "8"}, data=change["value"])
+        return HTTPResponse(body=json.dumps(current).encode(), status=200)
+
+    with k8s.ApiClient(k8s.Configuration(host="https://cluster.invalid")) as transport:
+        transport.rest_client.pool_manager.request = request
+        client = ClusterClient.__new__(ClusterClient)
+        client._core = k8s.CoreV1Api(transport)
+        assert client.read_restic_verification_slot() == ("7", None)
+        assert client.patch_restic_verification_slot("7", "new reservation") == "8"
+        with pytest.raises(ApiException, match="422"):
+            client.patch_restic_verification_slot("7", None)
+        assert client.read_restic_verification_slot() == ("8", "new reservation")
+        assert current["data"] == {VERIFICATION_SLOT_KEY: "new reservation"}
+
+
+def test_verifier_create_conflict_cannot_adopt_another_job() -> None:
+    client = ClusterClient.__new__(ClusterClient)
+    create = Mock(side_effect=[NS(metadata=NS(uid="server-uid")), ApiException(status=409), ApiException(status=500)])
+    client._batch = NS(create_namespaced_job=create)
+    manifest = {"metadata": {"namespace": NAMESPACE, "name": "verification-job"}}
+
+    assert client.create_restic_verification_job(manifest) == "server-uid"
+    with pytest.raises(VerificationCreateRejected, match="409"):
+        client.create_restic_verification_job(manifest)
+    with pytest.raises(ApiException, match="500"):
+        client.create_restic_verification_job(manifest)
+
+
+def test_verification_foreground_delete_fences_same_name_replacement() -> None:
+    client = ClusterClient.__new__(ClusterClient)
+    delete = Mock(side_effect=ApiException(status=409))
+    client._batch = NS(delete_namespaced_job=delete)
+    name = manifests.restic_verification_job_name("attempt")
+
+    with pytest.raises(ApiException, match="409"):
+        client.delete_restic_verification_job(NAMESPACE, name, uid="previous-uid")
+
+    assert delete.call_args.args == (name, NAMESPACE)
+    assert delete.call_args.kwargs["body"].propagation_policy == "Foreground"
+    assert delete.call_args.kwargs["body"].preconditions.uid == "previous-uid"
+
+
 class _Core:
     """Lists across every namespace, as the API server serves them."""
 
-    def __init__(self, pods: list, *, namespaces: list | None = None, pvcs: list = (), pvs: list = ()) -> None:
+    def __init__(
+        self, pods: list, *, namespaces: list | None = None, pvcs: list = (), pvs: list = (), nodes: list = ()
+    ) -> None:
         self._pods = pods
         self._namespaces = namespaces or [NS(metadata=NS(name=NAMESPACE, labels={CELL_LABEL: CELL_ID}))]
-        self._pvcs, self._pvs = list(pvcs), list(pvs)
+        self._pvcs, self._pvs, self._nodes = list(pvcs), list(pvs), list(nodes)
 
     def list_namespace(self):
         return NS(items=self._namespaces)
+
+    def list_node(self):
+        return NS(items=self._nodes)
 
     def list_persistent_volume_claim_for_all_namespaces(self, field_selector):
         return NS(items=_named(self._pvcs, field_selector))
@@ -184,6 +414,65 @@ def test_a_failed_exports_reason_survives_its_job_without_logging_private_text(c
     assert "private-record" not in caplog.text
 
 
+def _failed_import(import_id: str, *, report: dict | None, reason: str, exit_code: int):
+    """A cluster whose import Job failed in a container that ended as given; no report is a container killed from outside."""
+    name = import_job_name(import_id, "import")
+    pod = _job_pod(name, snapshot_id=json.dumps(report) if report else "")
+    pod.status.phase = "Failed"
+    pod.status.container_statuses[0].state.terminated.exit_code = exit_code
+    pod.status.container_statuses[0].state.terminated.reason = reason
+    return _client(hold_started_at=None, jobs={name: _job(failed=True)}, pods=[pod])
+
+
+@pytest.mark.parametrize(("reason", "exit_code", "code"), [("OOMKilled", 137, "IMPORT_OUT_OF_MEMORY"),
+                                                            ("Error", 143, "IMPORT_KILLED")])
+def test_an_import_killed_without_a_report_ends_with_the_code_for_its_container_reason(
+        reason, exit_code, code, caplog):
+    """Defect: a container killed for memory leaves no message, so the import ended with the same IMPORT_FAILED
+    as an unexpected exception, and the log lost the pod's reason once the controller deleted the Job."""
+    import_id = "00000000-0000-4000-8000-000000000002"
+    client = _failed_import(import_id, report=None, reason=reason, exit_code=exit_code)
+    row = CellRow(CELL_ID, uuid.UUID("00000000-0000-4000-8000-000000000003"), 10, 0, "running", None, 1,
+                  hold_kind="import", hold_started_at=datetime(2026, 1, 1, tzinfo=UTC))
+    item = ImportRow(import_id, CELL_ID, "adopt", 4, 1, "uploaded", datetime(2026, 1, 1, tzinfo=UTC),
+                     recipient="age1" + "a" * 58)
+    observation = ClusterObservation(statefulset_exists=True, statefulset_image="example:cell",
+                                     statefulset_hold_kind="import")
+
+    decision = decide_import(row, item, observation, client.observe_import_jobs(NAMESPACE, import_id),
+                             now=datetime(2026, 1, 1, tzinfo=UTC))
+
+    assert decision.import_updates["error_code"] == code
+    assert f'"reason": "{reason}"' in caplog.text and f'"exit_code": {exit_code}' in caplog.text
+
+
+def test_a_failed_import_logs_its_diagnostic_without_private_text(caplog):
+    """Defect: the import Job's report kept only IMPORT_FAILED, and a log of its report fields could expose a member name."""
+    import_id = "00000000-0000-4000-8000-000000000002"
+    report = {"ok": False, "error": "IMPORT_FAILED", "diagnostic": {
+        "type": "PermissionError", "function": "unwritable_member", "errno": 13,
+        "message": "private-record", "path": "/private-record", "url": "https://private-record"}}
+    client = _failed_import(import_id, report=report, reason="Error", exit_code=1)
+
+    imported = client.observe_import_jobs(NAMESPACE, import_id)["import"]
+
+    assert imported.failed and imported.report["error"] == "IMPORT_FAILED"
+    assert '"type": "PermissionError"' in caplog.text and '"function": "unwritable_member"' in caplog.text
+    assert '"errno": 13' in caplog.text
+    assert "private-record" not in caplog.text
+
+
+def test_a_failed_import_whose_pod_is_gone_logs_the_jobs_own_failure_reason(caplog):
+    """Defect: with its pod gone, a failed import Job logged an empty diagnostic, so nothing named why it ended."""
+    import_id = "00000000-0000-4000-8000-000000000002"
+    name = import_job_name(import_id, "import")
+    client = _client(hold_started_at=None, jobs={name: _job(failed=True, failed_reason="DeadlineExceeded")}, pods=[])
+
+    client.observe_import_jobs(NAMESPACE, import_id)
+
+    assert '"job_reason": "DeadlineExceeded"' in caplog.text
+
+
 @pytest.mark.parametrize("remaining", ["job", "pod"])
 def test_the_pause_still_observes_a_single_job_export_started_before_the_split(remaining):
     """Defect: after the upgrade, the hold ends while the earlier release's export Job or pod still uses the volume."""
@@ -232,18 +521,22 @@ def test_claim_observation_reads_status_capacity_and_filesystem_resize_condition
     assert observed.pvc_resize_pending
 
 
-def test_a_finished_job_from_an_earlier_hold_is_not_this_holds_result() -> None:
+@pytest.mark.parametrize("failed_prune", [False, True])
+def test_a_finished_job_from_an_earlier_hold_is_not_this_holds_result(failed_prune) -> None:
     # The live 3.10 regression: the previous hold's succeeded backup and
     # restore Jobs were still inside their TTL and got read back as the new
     # hold's outcome, so an object-storage outage never showed BACKUP_FAILED.
     earlier_backup = hold_job_name("cell-backup", EARLIER_HOLD)
     jobs = {
-        earlier_backup: _job(succeeded=True),
+        earlier_backup: _job(succeeded=not failed_prune, failed=failed_prune),
         hold_job_name("cell-restore", EARLIER_HOLD): _job(succeeded=True),
     }
-    pods = [_job_pod(earlier_backup, snapshot_id="stale-snapshot")]
+    message = "BACKUP_PRUNE_FAILED " + "a" * 64 if failed_prune else "stale-snapshot"
+    pod = _job_pod(earlier_backup, snapshot_id=message)
+    pod.status.container_statuses[0].state.terminated.exit_code = int(failed_prune)
+    pods = [pod]
     observation = _client(hold_started_at=CURRENT_HOLD, jobs=jobs, pods=pods).observe(CELL_ID, NAMESPACE)
-    assert not observation.backup_job_succeeded
+    assert not observation.backup_job_succeeded and not observation.backup_job_failed
     assert observation.backup_job_snapshot_id is None
     assert not observation.restore_job_succeeded
 
@@ -264,12 +557,21 @@ def test_the_current_holds_job_and_only_its_own_pod_answer() -> None:
 
 
 @pytest.mark.parametrize(
-    ("message", "reported"),
-    # The vault check's own code reaches the operator; any other message a
-    # failed Job leaves (restic's, a shell's) may name vault content, so none does.
-    [("BACKUP_SOURCE_NOT_A_VAULT", "BACKUP_SOURCE_NOT_A_VAULT"), ("open /data/vault/notes/private.md: denied", None)],
+    ("message", "reported", "snapshot"),
+    [
+        ("BACKUP_SOURCE_NOT_A_VAULT", "BACKUP_SOURCE_NOT_A_VAULT", None),
+        ("BACKUP_REPOSITORY_FAILED", "BACKUP_REPOSITORY_FAILED", None),
+        ("BACKUP_FAILED", "BACKUP_FAILED", None),
+        ("BACKUP_SNAPSHOT_ID_FAILED", "BACKUP_SNAPSHOT_ID_FAILED", None),
+        ("CELL_BACKUP_INVALID_ARGUMENT", "CELL_BACKUP_INVALID_ARGUMENT", None),
+        ("BACKUP_PRUNE_FAILED " + "a" * 64, "BACKUP_PRUNE_FAILED", "a" * 64),
+        ("BACKUP_PRUNE_FAILED", None, None),
+        ("BACKUP_PRUNE_FAILED " + "a" * 64 + " note.md", None, None),
+        ("BACKUP_PRUNE_FAILED " + "a" * 64 + "\n", None, None),
+        ("open /data/vault/notes/private.md: denied", None, None),
+    ],
 )
-def test_a_failed_backup_reports_only_its_value_free_code(message: str, reported: str | None) -> None:
+def test_a_failed_backup_reports_only_its_code_and_a_prunes_snapshot(message, reported, snapshot) -> None:
     current_backup = hold_job_name("cell-backup", CURRENT_HOLD)
     pod = _job_pod(current_backup, snapshot_id=message)
     pod.status.container_statuses[0].state.terminated.exit_code = 1
@@ -277,7 +579,21 @@ def test_a_failed_backup_reports_only_its_value_free_code(message: str, reported
     observation = _client(hold_started_at=CURRENT_HOLD, jobs={current_backup: _job(failed=True)},
                           pods=[pod]).observe(CELL_ID, NAMESPACE)
 
-    assert (observation.backup_job_failed, observation.backup_job_failure_code) == (True, reported)
+    assert observation.backup_job_failed and not observation.backup_job_succeeded
+    assert (observation.backup_job_failure_code, observation.backup_job_snapshot_id) == (reported, snapshot)
+
+
+def test_a_failed_restore_uses_job_status_without_listing_its_pods() -> None:
+    name = hold_job_name("cell-restore", CURRENT_HOLD)
+    client = _client(hold_started_at=CURRENT_HOLD, jobs={name: _job(failed=True)}, pods=[])
+    listed = Mock(wraps=client._core.list_namespaced_pod)
+    client._core.list_namespaced_pod = listed
+
+    observation = client.observe(CELL_ID, NAMESPACE)
+
+    assert observation.restore_job_failed and not observation.restore_job_succeeded
+    assert all(call.kwargs.get("label_selector") != f"batch.kubernetes.io/job-name={name}"
+               for call in listed.call_args_list)
 
 
 @pytest.mark.parametrize("census", [
@@ -300,6 +616,34 @@ def test_an_unreadable_media_census_counts_as_no_report_and_the_backup_still_cou
     assert observation.backup_job_media_census is None
     assert (observation.backup_job_snapshot_id, observation.backup_job_used_bytes,
             observation.backup_job_total_bytes) == (snapshot, 900, 1000)
+
+
+@pytest.mark.parametrize("storage", [
+    None,
+    "not json",
+    "[]",
+    '{"captured_at":"2026-01-01T00:04:00","vault_bytes":1,"media_used_bytes":2,"media_observed_at":null}',
+    '{"captured_at":"2026-01-01T00:04:00+00:00","vault_bytes":-1,"media_used_bytes":2,"media_observed_at":null}',
+    '{"captured_at":"2026-01-01T00:04:00+00:00","vault_bytes":true,"media_used_bytes":2,"media_observed_at":null}',
+    '{"captured_at":"2026-01-01T00:04:00+00:00","vault_bytes":1,"media_used_bytes":2}',
+    '{"captured_at":"2026-01-01T00:04:00+00:00","vault_bytes":1,"media_used_bytes":2,"media_observed_at":"2026-01-01T00:00:00"}',
+], ids=["absent", "not JSON", "not an object", "a time with no zone", "a negative figure", "a boolean figure",
+        "no census time key", "a census time with no zone"])
+def test_an_unreadable_storage_record_counts_as_no_report_and_the_census_and_backup_still_count(
+        storage: str | None) -> None:
+    # A line that cellctl cannot read, or none from an image that predates it, must never publish a figure,
+    # and must not cost the backup its snapshot or the turned-off cell its census.
+    current_backup = hold_job_name("cell-backup", CURRENT_HOLD)
+    snapshot = "a" * 64
+    lines = [f"{snapshot} 900 1000", "3 4096 2026-01-01T00:04:00+00:00", *([] if storage is None else [storage])]
+    pod = _job_pod(current_backup, snapshot_id="\n".join(lines))
+
+    observation = _client(hold_started_at=CURRENT_HOLD, jobs={current_backup: _job(succeeded=True)},
+                          pods=[pod]).observe(CELL_ID, NAMESPACE)
+
+    assert observation.backup_job_media_storage is None
+    assert observation.backup_job_media_census is not None and observation.backup_job_media_census.evicted == 3
+    assert (observation.backup_job_snapshot_id, observation.backup_job_used_bytes) == (snapshot, 900)
 
 
 def test_the_current_holds_failed_backup_is_observed() -> None:

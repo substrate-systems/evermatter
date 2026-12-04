@@ -1,10 +1,12 @@
 """Structured consumers read committed rows before Markdown publication."""
 
 import datetime as dt
+import uuid
 from dataclasses import replace
 
 import pytest
 from lifecycle_fixtures import PLANNING_PATH, RECORDS_PATH, planning_manifest, records_manifest
+from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import CID, KEY, OTHER, create, manifest_path, manifest_text
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
@@ -22,12 +24,16 @@ from exomem import (
     audit,
     due_state,
     plan_progress,
+    record_formats,
     record_governance,
+    semantic_writes,
     working_set_index,
     working_set_state,
 )
 from exomem import structured_collections as collections
+from exomem.collection_store import governance
 from exomem.collection_store.preview import preview_store
+from exomem.collection_store.writer import CollectionWriter
 from exomem.governance.principal import owner_principal, request_scope
 
 
@@ -209,6 +215,87 @@ def test_routing_read_cannot_reuse_a_snapshot_for_an_explicit_different_principa
             with pytest.raises(collections.CollectionError, match="COLLECTION_NOT_FOUND"):
                 due_state.routing_targets(store.root, principal=_external())
             assert len(record_governance.inventory_collections(store.root)["collections"]) == 1
+
+
+def _seed_routed_collections(store, items_per_collection, *, summary=False, projected=True):
+    """One routable records collection per entry, holding that many items, with the claims projection saved.
+
+    `summary` makes each a SQLite-storage collection, whose default view is the summary one.
+    """
+    paths = []
+    for number, count in enumerate(items_per_collection):
+        cid = str(uuid.UUID(int=number + 1))
+        paths.append(manifest_path().replace("Work", f"Group{number}"))
+        text = manifest_text().replace(CID, cid).replace(
+            "lifecycle: active\n", f"lifecycle: active\nclaims:\n  terms: [widget{number}, panel]\n"
+        )
+        store.create_collection(paths[-1], sqlite_text(text) if summary else text, why="create", scaffold=False)
+        for item in range(count):
+            store.append_record(cid, item={"title": f"Item {number} {item}"}, item_key=str(uuid.uuid4()),
+                                why="seed")
+    store.reconcile_views()
+    if projected:
+        with preview_store(store.root, store.handle), request_scope(owner_principal()):
+            due_state.save(store.root, {"version": due_state.SCHEMA_VERSION, "categories": {},
+                                        "claims": due_state._recompute_claims(store.root)})
+    return paths
+
+
+def test_a_save_routes_through_the_claims_projection_and_reads_no_collection(store, monkeypatch):
+    """The route a save names comes from the maintained projection.
+
+    Rebuilding the claims under the bound store reread every collection on every save.
+    """
+    paths = _seed_routed_collections(store, [1, 1, 1])
+    reads = []
+    load_adapter = record_formats.load_adapter
+    monkeypatch.setattr(record_formats, "load_adapter",
+                        lambda *args, **kwargs: reads.append(args) or load_adapter(*args, **kwargs))
+    with preview_store(store.root, store.handle), request_scope(owner_principal()):
+        routed = semantic_writes._records_routing_from_terms(store.root, ["widget1", "panel"], {})
+    assert routed["collection"] == paths[1]
+    assert reads == []
+
+
+def test_a_store_vault_without_a_claims_projection_still_gets_its_save_route(store):
+    """The projection is saved by the first claims refresh, not by creating a collection.
+
+    Until then a save falls back to the canonical rebuild, so it names a route and never none.
+    """
+    paths = _seed_routed_collections(store, [1, 1], projected=False)
+    assert due_state._load_shared(store.root) is None
+    with preview_store(store.root, store.handle), request_scope(owner_principal()):
+        routed = semantic_writes._records_routing_from_terms(store.root, ["widget1", "panel"], {})
+    assert routed["collection"] == paths[1]
+
+
+def test_store_routing_decides_a_collections_items_in_one_pass(store, monkeypatch):
+    """The audience check costs the same for a collection of five items as for one of a single item."""
+    _seed_routed_collections(store, [1, 5])
+    resolves = []
+    resolve = CollectionWriter._collection
+    monkeypatch.setattr(CollectionWriter, "_collection",
+                        lambda self, *args, **kwargs: resolves.append(args) or resolve(self, *args, **kwargs))
+    with preview_store(store.root, store.handle), request_scope(owner_principal()):
+        targets = due_state.routing_targets(store.root, projected=True)
+    assert len(targets) == 2
+    # Per collection: one resolve to load its manifest and one to decide its items. Never one per item.
+    assert len(resolves) <= 2 * len(targets)
+
+
+def test_store_routing_decides_a_summary_collections_items_in_one_statement(store, monkeypatch):
+    """Summary is the default view of a SQLite collection: its items are decided from one read of the set."""
+    _seed_routed_collections(store, [1, 5], summary=True)
+    reads = []
+    iter_subjects = governance.iter_subjects
+    monkeypatch.setattr(governance, "iter_subjects",
+                        lambda *args, **kwargs: reads.append(kwargs.get("item_keys")) or iter_subjects(*args, **kwargs))
+    with preview_store(store.root, store.handle), request_scope(owner_principal()):
+        targets = due_state.routing_targets(store.root, projected=True)
+    assert len(targets) == 2
+    assert sorted(len(keys) for keys in reads if keys is not None) == [1, 5]
+    # Two reads a collection at most (its own, then its item set): none for each of the six items.
+    assert len(reads) <= 2 * len(targets)
 
 
 def test_shared_index_cannot_replace_an_active_remote_canonical_snapshot(store):

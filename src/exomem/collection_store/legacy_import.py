@@ -35,6 +35,7 @@ from .connection import checked_sql as checked_sql
 from .legacy import LegacyAuditProof, LegacyAuditSpool
 
 _WHY = "capture legacy state into unpublished staging"
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _ENVELOPE_DOMAIN = b"exomem.collection-legacy-import-envelope:v1\0"
 
 
@@ -533,6 +534,7 @@ class LegacyMaterial:
     originals: tuple
 
     def digest(self, check=lambda: None):
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         digest = hashlib.sha256(b"exomem.legacy-material:v3\0")
 
         def frame(value):
@@ -652,7 +654,7 @@ def assemble(conn, material, check):
     for key, natural, version, values, body, payload, path, governance_json in material.items:
         check()
         try:
-            row_id = conn.execute("INSERT INTO items(collection_id,item_key,natural_key,row_version,schema_version,"
+            row_id = conn.execute("INSERT INTO item_rows(collection_id,item_key,natural_key,row_version,schema_version,"
                 "values_json,body,payload_hash,view_path,created_txn,updated_txn,governance_json) "
                 "VALUES(?,?,?,1,?,?,?,?,?,?,?,?)",
                 (cid, key, natural, version, values, body, payload, path, checkpoint, checkpoint, governance_json)).lastrowid
@@ -1020,6 +1022,7 @@ def import_legacy_collection(
         count += 1
     if count != captured.audit_proof.reachable_count:
         _refuse("d", "captured reachable count differs")
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     checkpoint_transition = _sha(
         b"exomem.collection-legacy-import-checkpoint:v1\0"
         + records._canonical_json(

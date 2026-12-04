@@ -61,6 +61,7 @@ from typing import Any, NamedTuple, NoReturn
 
 from . import (
     activation_conventions,
+    build_record,
     context_roles,
     freshness,
     lifecycle_statuses,
@@ -71,10 +72,12 @@ from . import (
     working_set_conversation,
     working_set_heat,
     working_set_index,
+    working_set_kinship,
     working_set_resolve,
 )
 from .activation_result import DISABLED, UNAVAILABLE
 from .activation_result import INDEX_WARMING as WARMING
+from .governance import principal
 
 log = logging.getLogger(__name__)
 
@@ -269,9 +272,37 @@ CONTINUITY_THREAD_MAX_NS = 7 * 24 * 3600 * 1_000_000_000
 
 READY = "ready"
 
+#: The longest a recall waits for a fresh process's in-memory warm-up (the identity inventory, the
+#: recall seed) before it answers warming. A small vault warms within it; a mature one keeps warming in
+#: the background and the turn abstains as before.
+FIRST_TURN_WARM_WAIT_SECONDS = 10.0
+
+
+def first_turn_warm_wait_seconds() -> float:
+    """How long this recall may wait for the warm-up, all waits together.
+
+    None without a request budget: the boot warm, background passes and the CLI never wait. With one,
+    the cap, at most a quarter of the budget, so a short door budget keeps most of its time, and at
+    most half of what remains, so the recall the wait makes possible still has time to run.
+    """
+    from . import request_budget
+
+    budget = request_budget.current()
+    if budget is None:
+        return 0.0
+    return max(0.0, min(FIRST_TURN_WARM_WAIT_SECONDS, budget.seconds / 4, budget.remaining() / 2))
+
+
+def background_build_state(vault_root: Path) -> dict[str, object]:
+    """The state of the build in a vault's background slot, for a warming diagnostic."""
+    return _BUILD_RECORD.state(Path(vault_root).absolute(), ready=False)
+
+
 _CACHE_LOCK = threading.Lock()
 _PACKET_CACHE: OrderedDict[tuple, tuple[dict[str, Any], tuple[str, str]]] = OrderedDict()
 _BUILDS: dict[Path, threading.Thread] = {}
+#: When the build in a vault's slot started, which job it runs, and how the last ones failed.
+_BUILD_RECORD = build_record.BuildRecord()
 _BUILD_SHUTDOWNS: dict[Path, threading.Event] = {}
 #: One inline-build lock per vault root. The managed path single-flights through
 #: `_BUILDS` and a background thread; the unmanaged path has no thread to join,
@@ -320,6 +351,7 @@ def cache_key(
     heat_digest: str = "",
 
     conventions_turn_hash: str = "",
+    kinship_digest: str = "none",
 
 ) -> tuple:
     """The packet identity.
@@ -363,6 +395,10 @@ def cache_key(
     index generation nor `conventions_hash`, which the continuity token
     carries: a learned cue strands no conversation.
 
+    `kinship_digest` is the identity of the relationship roles the owner's role
+    phrases ("my mother") read (`working_set_kinship.digest`), and `none` for
+    anyone else. An overlay edit changes it and no index, so it joins the key.
+
     """
     return (
         # Currency and weak-state ages change at midnight without a vault write.
@@ -381,6 +417,7 @@ def cache_key(
         str(heat_digest),
 
         str(conventions_turn_hash),
+        str(kinship_digest),
 
     )
 
@@ -1090,8 +1127,12 @@ def ensure_index(
     recall_checkpoint: freshness.RecallFreshnessCheckpoint | None = None,
     visible: Callable[[str], bool] | None = None,
     registry_visible: bool = True,
+    warm_wait: Callable[[], float] | None = None,
 ) -> tuple[str, working_set_index.WorkingSetIndex | None, bool]:
     """Return a usable, current index — or say why there is not one yet.
+
+    `warm_wait` gives the seconds a cold process may wait for its identity inventory before it
+    answers warming. Only the recall turn passes one; it is called only when the inventory is cold.
 
     The third element is `index_stale`: True when the catalogue is behind the
     request's freshness key and this runtime could not bring it forward inside
@@ -1120,15 +1161,21 @@ def ensure_index(
         if not reserved_paths.identity_catalogue_ready(root):
             # A cold private-identity inventory is built by a whole-vault walk
             # under the all-domain identity gate, and every governed read below
-            # needs it. An interactive turn abstains and the walk runs in the
-            # background.
+            # needs it. The walk runs in the background. A caller that passes
+            # `warm_wait` (the recall turn) waits that long for it, since a small
+            # vault warms in seconds; every other caller abstains at once.
             reserved_paths.schedule_identity_catalogue_warm(root)
-            return WARMING, None, False
+            if warm_wait is None or not reserved_paths.await_identity_catalogue_warm(root, warm_wait()):
+                build_record.note_warming(
+                    build_record.WAITING_ON_IDENTITY_INVENTORY, reserved_paths.identity_catalogue_warm_state(root)
+                )
+                return WARMING, None, False
     if not index.readable():
         return UNAVAILABLE, None, False
     if not index.anchors():
         if _managed():
             _schedule_build(root, freshness_stamp=freshness_stamp)
+            build_record.note_warming(build_record.WAITING_ON_ACTIVATION_INDEX, background_build_state(root))
             return WARMING, None, False
         with _inline_lock(root.absolute()):
             # Re-check under the lock: the thread that held it may have built the
@@ -1146,7 +1193,11 @@ def ensure_index(
     registry_changed = (
         index.project_registry_hash() != project_keys.load_project_registry(root).content_hash
     )
-    if registry_changed or (freshness_stamp and index.freshness_stamp() != freshness_stamp):
+    if (
+        registry_changed
+        or (freshness_stamp and index.freshness_stamp() != freshness_stamp)
+        or _store_readable_again(root, index)
+    ):
         built_at = index.freshness_stamp()
         refreshed = refresh_index(index, freshness_stamp=freshness_stamp)
         if not refreshed and visible is not None:
@@ -1161,6 +1212,19 @@ def ensure_index(
     if _managed():
         _schedule_reembed(root, index, freshness_stamp=freshness_stamp)
     return READY, index, False
+
+
+def _store_readable_again(root: Path, index: working_set_index.WorkingSetIndex) -> bool:
+    """Whether the catalogue missed store collections that this process can now read.
+
+    The build that missed them recorded its freshness stamp all the same, so the first request after a writer
+    is admitted builds once more; a host that never gets a writer never rebuilds for it.
+    """
+    if not index.store_unread():
+        return False
+    from .collection_store import runtime as store_runtime
+
+    return store_runtime.writer_admitted(root)
 
 
 #: The registry checkpoint each freshness stamp was derived from, oldest first.
@@ -1298,17 +1362,38 @@ def pin_lexical_checkpoint(
     (`defer_index_refreshes`), because a catalogue that converged mid-request
     would leave later lanes reading a checkpoint that is no longer current.
     The release decision on each hit stays per request, on the live file.
+
+    Inside `request_catalogue_view` the decided checkpoint also binds the
+    request's read view, and a view the request already holds is the
+    catalogue state the decision compares against.
     """
     request = snapshot.recall_checkpoint("kb")
     from . import lexstore
 
     # A store-mode vault's rows are current at the request's snapshot: no published lag to bridge.
-    if visible is None or lexstore.store_rows_serve(vault_root):
+    if lexstore.store_rows_serve(vault_root):
+        return request
+    decided = _decide_lexical_checkpoint(vault_root, snapshot, visible, request)
+    if _retains_lexical_catalogue(vault_root):
+        lexstore.retain_request_view(vault_root, decided)
+    return decided
+
+
+def _decide_lexical_checkpoint(
+    vault_root: Path, snapshot, visible: Callable[[str], bool] | None,
+    request: freshness.RecallFreshnessCheckpoint,
+) -> freshness.RecallFreshnessCheckpoint:
+    """`pin_lexical_checkpoint`'s decision for a vault whose catalogue is file-built."""
+    from . import lexstore
+
+    if visible is None:
         return request
     from .governance import egress
 
     try:
-        published = lexstore.get_store(vault_root).published_recall_checkpoint("kb")
+        published = lexstore.request_view_checkpoint(vault_root)
+        if published is None:
+            published = lexstore.get_store(vault_root).published_recall_checkpoint("kb")
         # The catalogue's own comparison of what a checkpoint serves: corpus and admission policy.
         if published is None or (
             lexstore.checkpoint_state(published) == lexstore.checkpoint_state(request)
@@ -1325,6 +1410,37 @@ def pin_lexical_checkpoint(
     return published
 
 
+def _retains_lexical_catalogue(vault_root: Path) -> bool:
+    """Whether this request's lexical reads retain the file-built catalogue's SQL snapshot.
+
+    A managed reader with event indexes on and the SQL backend does. The `python` backend reads no catalogue,
+    and a store-mode vault's snapshot is the request's selection already.
+    """
+    from . import lexstore
+
+    return (
+        _managed() and freshness.event_indexes_enabled() and lexstore.backend() != "python"
+        and not lexstore.store_rows_serve(vault_root)
+    )
+
+
+@contextmanager
+def request_catalogue_view(vault_root: Path, snapshot) -> Iterator[None]:
+    """Let the request's exact catalogue reads read one snapshot at its lexical checkpoint.
+
+    Another write can publish to the catalogue while the request runs. A read at the request's checkpoint
+    would then find the catalogue past it and answer stale, so a lane would lose what it holds. The view binds
+    only at the request's checkpoint (`lexstore.retain_request_view`); `pin_lexical_checkpoint` binds it at the
+    pinned one when this first bind found another state. A lag the view showed is repaired after it closes.
+    """
+    from . import lexstore
+
+    with lexstore.request_catalog_view(vault_root, lag_dispatch=_defer_lexical_repair):
+        if snapshot is not None and _retains_lexical_catalogue(vault_root):
+            lexstore.retain_request_view(vault_root, snapshot.lexical_checkpoint("kb"))
+        yield
+
+
 @contextmanager
 def lexical_selection_scope(
     vault_root: Path, recall_checkpoint: freshness.RecallFreshnessCheckpoint | None,
@@ -1333,18 +1449,13 @@ def lexical_selection_scope(
     """Retain lexical reads, bridging only changes withheld from the current caller."""
     from . import lexstore
 
-    if (
-        recall_checkpoint is None or not _managed() or not freshness.event_indexes_enabled()
-        or lexstore.backend() == "python"
-        # The store's snapshot is the request's selection: no file-built catalogue to retain.
-        or lexstore.store_rows_serve(vault_root)
-    ):
+    if recall_checkpoint is None or not _retains_lexical_catalogue(vault_root):
         yield recall_checkpoint
         return
     with (
         lexstore.admitted_catalog_scope(vault_root),
         lexstore.catalog_selection_scope(
-            vault_root, lag_dispatch=_defer_lexical_repair,
+            vault_root, lag_dispatch=_defer_lexical_repair, borrow_request_view=True,
         ) as selection,
     ):
         captured = None if selection is None else selection.checkpoints.get("kb")
@@ -1942,18 +2053,28 @@ def _carry_stopped() -> NoReturn:
     raise working_set.BudgetExhausted(working_set.CARRY_STAGE)
 
 
-def _carry_search(*args, **kwargs):
+def _carry_search(*args, timings=None, **kwargs):
     """`lexstore.search_bm25_result` for the carry, which does not start past the deadline.
 
     A query already running is stopped by `_stopping_at_budget`; this also spares the statistics
-    work that precedes it. A turn that is still inside its budget never meets either stop.
+    work that precedes it. A turn that is still inside its budget never meets either stop. The query's
+    own time is the `working_set.carry_query` child span of the carry stage.
     """
-    from . import lexstore, request_budget
+    from . import find_types, lexstore, request_budget
 
     budget = request_budget.current()
     if budget is not None and budget.remaining() <= 0:
         _carry_stopped()
-    return lexstore.search_bm25_result(*args, **kwargs)
+    with find_types.timing_span(timings, "working_set.carry_query"):
+        return lexstore.search_bm25_result(*args, **kwargs)
+
+
+def _carry_admission(timings, *args):
+    """`request_admission` as the `working_set.carry_admission` child span of the carry stage."""
+    from . import find_types
+
+    with find_types.timing_span(timings, "working_set.carry_admission"):
+        return request_admission(*args)
 
 
 @_stopping_at_budget
@@ -1969,6 +2090,7 @@ def carry_named_groups(
     visible: Callable[[str], bool] | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
     query_context=None,
+    timings=None,
 ) -> tuple[tuple[tuple[tuple[str, float], ...], ...], str]:
     """The pages this turn NAMED, one group per phrase that named them.
     Returns `(groups, readiness status)`.
@@ -1992,28 +2114,30 @@ def carry_named_groups(
     its own snapshot whether that admission lets it rank on the catalogue.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
-    from . import find
+    from . import find, find_types
 
     # The resolver's own reading of the turn (`analyze_turn`): pair positions
     # are kept in its token coordinates, so both must read the same text.
     turn = working_set_index.subject_text(turn)
     try:
         # Inside the try: a failed admission abstains like every other carry fault.
-        query_context = request_admission(vault_root, visible, status_basis, query_context)
+        query_context = _carry_admission(timings, vault_root, visible, status_basis, query_context)
         stems = pairable_stems(turn)
         skipped = frozenset(pairable_stems(skip_terms)) if skip_terms else frozenset()
         stems = tuple(stem for stem in stems if stem not in skipped) if skipped else stems
         if len(stems) < working_set.RETRIEVAL_CARRY_MIN_RARE_TERMS:
             return (), "available"
-        rare, corpus_pages, state = rare_turn_terms(
-            vault_root,
-            stems,
-            freshness=freshness,
-            recall_checkpoint=recall_checkpoint,
-            status_basis=status_basis,
-            visible=visible,
-            query_context=query_context,
-        )
+        # The first catalogue read of the carry opens it: any lock wait and the readiness check land here.
+        with find_types.timing_span(timings, "working_set.carry_readiness"):
+            rare, corpus_pages, state = rare_turn_terms(
+                vault_root,
+                stems,
+                freshness=freshness,
+                recall_checkpoint=recall_checkpoint,
+                status_basis=status_basis,
+                visible=visible,
+                query_context=query_context,
+            )
         if state != "available":
             return (), state
         if corpus_pages < working_set.RETRIEVAL_CARRY_MIN_PAGES:
@@ -2050,6 +2174,7 @@ def carry_named_groups(
                 exclude_navigation=True,
                 exclude_raw_material=True,
                 query_context=query_context,
+                timings=timings,
             )
             if not result.readiness.complete:
                 return (), result.readiness.status
@@ -2107,6 +2232,7 @@ def carry_named_groups(
                 contacts=contacts,
                 status_basis=status_basis,
                 query_context=query_context,
+                timings=timings,
             )
         return tuple(groups), "available"
     except lifecycle_statuses.ClassificationUnavailable as error:
@@ -2134,6 +2260,7 @@ def _carry_title_groups(
     contacts: dict[str, set[tuple[int, int]]] | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
     query_context=None,
+    timings=None,
 ) -> list[tuple[tuple[str, float], ...]]:
     """Pages a turn names by TITLE when no two distinctive words name them.
 
@@ -2175,6 +2302,7 @@ def _carry_title_groups(
         exclude_navigation=True,
         exclude_raw_material=True,
         query_context=query_context,
+        timings=timings,
     )
     if not result.readiness.complete or len(result.value or ()) >= fetch:
         # A bounded prefix cannot prove that a namesake was not cut off.
@@ -2321,6 +2449,7 @@ def carry_candidates(
     recall_checkpoint=None,
     visible: Callable[[str], bool] | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
+    timings=None,
 ) -> tuple[tuple[tuple[str, float], ...], str]:
     """Pages this turn NAMED, for a turn that resolved no anchor at all.
     Returns `(hits, readiness status)`.
@@ -2376,6 +2505,7 @@ def carry_candidates(
         recall_checkpoint=recall_checkpoint,
         status_basis=status_basis,
         visible=visible,
+        timings=timings,
     )
     if len(groups) == 1:
         return groups[0], state
@@ -2430,6 +2560,7 @@ def title_listing(
     visible: Callable[[str], bool] | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
     query_context=None,
+    timings=None,
 ) -> TitleListing:
     """Current pages whose TITLE the turn names in ordinary words, in rank
     order, with the ranked rows of the query they were read from.
@@ -2465,7 +2596,7 @@ def title_listing(
     turn = working_set_index.subject_text(turn)
     try:
         # Inside the try: a failed admission lists nothing like every other listing fault.
-        query_context = request_admission(vault_root, visible, status_basis, query_context)
+        query_context = _carry_admission(timings, vault_root, visible, status_basis, query_context)
         from . import bm25 as bm25_module
 
         sentences = _positioned_units(turn)
@@ -2489,6 +2620,7 @@ def title_listing(
             exclude_navigation=True,
             exclude_raw_material=True,
             query_context=query_context,
+            timings=timings,
         )
         if not result.readiness.complete:
             return TitleListing((), (), result.readiness.status)
@@ -2516,6 +2648,26 @@ def title_listing(
     except Exception:  # noqa: BLE001 - a listing is additive; it lists nothing, never raises
         log.debug("activation title listing unavailable", exc_info=True)
         return TitleListing((), (), "unavailable")
+
+
+def prefer_named_task_notes(
+    root: Path, turn: str, candidates: list[dict[str, Any]], routed: set[str], current: set[str],
+) -> None:
+    """Use released titles to move current named notes ahead of incidental leads."""
+    from . import note_types
+
+    sentences = _positioned_units(working_set_index.subject_text(turn))
+    basis = note_types.Basis(root)
+
+    def precedence(item: dict[str, Any]) -> int:
+        if item["source_ref"] in routed:
+            return 0
+        if (item["source_ref"] in current and basis.selects(item.get("carrier"), note_types.compiled)
+                and _names_title(sentences, item.get("title", ""))):
+            return 1
+        return 2
+
+    candidates.sort(key=precedence)
 
 
 def _names_title(
@@ -2658,15 +2810,21 @@ def _schedule_build(
 
     def _warm() -> None:
         try:
-            with foreground_priority.cancellable(stop):
+            # A bulk pass: its walks yield to a request in flight, never under a lock one waits on.
+            with foreground_priority.bulk(stop=stop):
                 if job is None:
                     _warm_index(root, freshness_stamp, stop)
                 else:
                     job()
+            _BUILD_RECORD.succeeded(root, job=label)
         except foreground_priority.BulkCancelled:
-            pass
-        except Exception:  # noqa: BLE001 - the optional stage stays soft-failing
+            _BUILD_RECORD.ended(root)
+        except Exception as error:  # noqa: BLE001 - the optional stage stays soft-failing
+            _BUILD_RECORD.failed(root, error, job=label)
             log.warning("%s background build failed", label, exc_info=True)
+        except BaseException:
+            _BUILD_RECORD.ended(root)
+            raise
         finally:
             with _CACHE_LOCK:
                 _BUILDS.pop(root, None)
@@ -2678,13 +2836,17 @@ def _schedule_build(
         if (stop is not None and stop.is_set()) or root in _BUILDS:
             return
         _BUILDS[root] = thread
+        # Recorded when the slot is taken, so a reader never sees a scheduled build as not started.
+        _BUILD_RECORD.started(root, job=label)
         try:
             thread.start()
-        except Exception:  # noqa: BLE001 - a thread-start failure cannot fail a read
+        except Exception as error:  # noqa: BLE001 - a thread-start failure cannot fail a read
+            _BUILD_RECORD.failed(root, error, job=label)
             _BUILDS.pop(root, None)
             log.warning("%s background build could not start", label, exc_info=True)
 
 
+@principal.invocation_scope()
 def serve(
     vault_root: Path,
     *,
@@ -2928,16 +3090,7 @@ def serve(
         continuity_refs=continuity_refs,
         heat_digest=heat_digest,
         conventions_turn_hash=conventions_registry.turn_hash,
-    )
-    # The band depends on the audience under a governed policy, so one audience's
-    # banded packet is never served to another (`working_set.band_audience_allowed`).
-    cache_identity = (
-        str(root.absolute()),
-        key,
-        lexical_state,
-        index.token(),
-        working_set.band_audience_allowed(root),
-        leads_only,
+        kinship_digest=working_set_kinship.digest(root),
     )
     # A reader other than the owner resolves anchors over its own view
     # (`working_set_resolve.audience_view`), so its packet is neither served
@@ -2949,6 +3102,18 @@ def serve(
         and not with_conversation
         and not index_stale
         and trigger == "user_turn"
+    )
+    # The band depends on audience. Graph quotes depend on unrestricted source access,
+    # which can change while the same owner's anchor index and freshness key stay fixed.
+    quote_access = cacheable and working_set.graph_quote_access(root, purpose=purpose)
+    cache_identity = (
+        str(root.absolute()),
+        key,
+        lexical_state,
+        index.token(),
+        working_set.band_audience_allowed(root),
+        quote_access,
+        leads_only,
     )
     with _CACHE_LOCK:
         cached = _PACKET_CACHE.get(cache_identity) if cacheable else None

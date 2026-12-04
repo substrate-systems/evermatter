@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 
@@ -102,10 +102,29 @@ def uniform_basis(conn, collection_id, dependencies) -> UniformBasis | None:
     """
     row = conn.execute("SELECT basis_id,membership_revision,fields_json FROM query_cursor_state WHERE collection_id=?",
                        (collection_id,)).fetchone()
-    if row is None:
-        return None
-    fields = json.loads(row[2])
+    return _uniform_basis(*row, dependencies) if row is not None else None
+
+
+def uniform_bases(
+    conn, dependencies_by_id: Mapping[str, Iterable[str]], *, check: Callable[[], None],
+) -> dict[str, UniformBasis]:
+    """Read covered bases for collections the caller has proved uniformly admitted."""
+    rows = conn.execute(
+        "SELECT collection_id,basis_id,membership_revision,fields_json FROM query_cursor_state "
+        "WHERE collection_id IN (SELECT value FROM json_each(?))", (json.dumps(list(dependencies_by_id)),),
+    )
+    bases = {}
+    for cid, basis_id, membership_revision, fields_json in rows:
+        check()
+        basis = _uniform_basis(basis_id, membership_revision, fields_json, dependencies_by_id[cid])
+        if basis is not None:
+            bases[cid] = basis
+    return bases
+
+
+def _uniform_basis(basis_id, membership_revision, fields_json, dependencies) -> UniformBasis | None:
+    fields = json.loads(fields_json)
     paths = sorted(set(dependencies) - {"item_key"})
     if any(path not in fields for path in paths):
         return None
-    return UniformBasis(row[0], row[1], tuple((path, fields[path][1]) for path in paths))
+    return UniformBasis(basis_id, membership_revision, tuple((path, fields[path][1]) for path in paths))

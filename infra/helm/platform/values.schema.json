@@ -3,12 +3,19 @@
   "type": "object",
   "required": ["platformJobs", "scheduler", "observability"],
   "$defs": {
-    "mediaEngineName": {"enum": ["documents", "ocr", "speech", "frames"]}
+    "mediaEngineName": {"enum": ["documents", "ocr", "speech", "frames", "previews"]},
+    "ed25519PublicKeyPem": {
+      "type": "string",
+      "$comment": "RFC 8410 Ed25519 SubjectPublicKeyInfo in PEM. RFC 4648 requires zero unused Base64 bits.",
+      "pattern": "^-----BEGIN PUBLIC KEY-----\\nMCowBQYDK2VwAyEA[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=\\n-----END PUBLIC KEY-----\\n?$"
+    },
+    "digestPinnedImage": {"type": "string", "pattern": "^[^\\s]+@sha256:[a-f0-9]{64}$"}
   },
   "allOf": [
     {"if": {"required": ["memoryHealth"], "properties": {"memoryHealth": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"properties": {"cloudGateway": {"properties": {"image": {"$ref": "#/properties/cloudGateway/then/properties/image"}, "databaseEgressCidrs": {"minItems": 1}}}}}},
     {"if": {"required": ["cellctl"], "properties": {"cellctl": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellData"], "properties": {"cellData": {"properties": {"backupBucketName": {"minLength": 1}, "backupBucketId": {"minLength": 1}, "stagingBucketName": {"minLength": 1}, "endpoint": {"minLength": 1}}}}}},
-    {"if": {"required": ["keyCustodian"], "properties": {"keyCustodian": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellData"], "properties": {"cellData": {"properties": {"backupBucketName": {"minLength": 1}, "backupBucketId": {"minLength": 1}}}, "cellctl": {"properties": {"image": {"pattern": "^[^\\s]+@sha256:[a-f0-9]{64}$"}}}}}}
+    {"if": {"required": ["keyCustodian"], "properties": {"keyCustodian": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellData"], "properties": {"cellData": {"properties": {"backupBucketName": {"minLength": 1}, "backupBucketId": {"minLength": 1}}}, "keyCustodian": {"properties": {"image": {"$ref": "#/$defs/digestPinnedImage"}}}}}},
+    {"if": {"required": ["lockExtender"], "properties": {"lockExtender": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellData"], "properties": {"cellData": {"properties": {"backupBucketId": {"minLength": 1}}}, "keyCustodian": {"properties": {"image": {"$ref": "#/$defs/digestPinnedImage"}}}}}}
   ],
   "properties": {
     "runtime": false,
@@ -17,7 +24,7 @@
       "additionalProperties": false,
       "required": ["image"],
       "properties": {
-        "image": {"type": "string", "pattern": "^ghcr\\.io/artexis10/exomem@sha256:[0-9a-f]{64}$"}
+        "image": {"type": "string", "pattern": "^ghcr\\.io/(substrate-systems/evermatter|artexis10/exomem)@sha256:[0-9a-f]{64}$"}
       }
     },
     "scheduler": {
@@ -70,6 +77,19 @@
         "alertDeliverySecretKey": {"type": "string", "minLength": 1}
       }
     },
+    "breakGlass": {
+      "type": "object", "additionalProperties": false,
+      "required": ["group", "role", "ttlLabel", "commonNamePrefix", "maxTtlMinutes", "overdueAfterMinutes", "reaperPeriodSeconds"],
+      "properties": {
+        "group": {"type": "string", "pattern": "^[a-z][a-z0-9:.-]*$"},
+        "role": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
+        "ttlLabel": {"type": "string", "pattern": "^([a-z0-9.-]+/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$"},
+        "commonNamePrefix": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+        "maxTtlMinutes": {"type": "integer", "minimum": 12, "maximum": 55, "description": "The longest TTL admission accepts. 55 leaves the reaper's period and the pods' termination grace inside the certificate's hour. The minimum, 12, is twice the restore tool's longest stretch between two renewals, rounded up: one round of the cell's start wait (300 s of rollout status and a 10 s pause) and a mint that waits up to 30 s for its certificate. The tool (infra/scripts/cloud_restore.sh) renews when half the bound is left, so with a shorter bound a binding can lapse mid-restore, and the reaper then restarts the cell. Each exec gets at least half the bound, up to 15 minutes."},
+        "overdueAfterMinutes": {"type": "integer", "minimum": 3, "maximum": 5, "description": "cellctl's break-glass-overdue alert fires when a binding stays this long past its TTL. A working reaper deletes a lapsed binding within one period, at most 120 s (reaperPeriodSeconds), so the minimum, 3, never fires on a working reaper. The maximum, 5, makes the alert fire by the end of the certificate's hour even at the longest TTL, 55: a stopped reaper leaves every session that the opening started running, and a longer grace would keep that silent past the hour."},
+        "reaperPeriodSeconds": {"type": "integer", "minimum": 5, "maximum": 120}
+      }
+    },
     "operatorDeploy": {
       "type": "object", "additionalProperties": false,
       "required": ["enabled", "group", "sourceRepository", "workflow", "cellFamily", "registryReadSecretName", "workloads"],
@@ -77,9 +97,14 @@
         "enabled": {"type": "boolean"}, "group": {"type": "string", "minLength": 1},
         "sourceRepository": {"type": "string"}, "workflow": {"type": "string", "minLength": 1},
         "cellFamily": {"type": "string", "minLength": 1}, "registryReadSecretName": {"type": "string"},
+        "minimumRelease": {
+          "type": "string",
+          "pattern": "^(?:(?:0|[1-9][0-9]*)[.](?:0|[1-9][0-9]*)[.](?:0|[1-9][0-9]*))?$",
+          "description": "Optional stable semantic version floor for signed cell images, without the v tag prefix."
+        },
         "workloads": {"type": "array", "items": {"type": "object", "additionalProperties": false,
           "required": ["name", "namespace", "family"], "properties": {
-            "name": {"type": "string", "enum": ["cellctl"]}, "namespace": {"type": "string", "minLength": 1},
+            "name": {"type": "string", "enum": ["cellctl", "exomem-break-glass-reaper"]}, "namespace": {"type": "string", "minLength": 1},
             "family": {"type": "string", "minLength": 1}
           }}}
       },
@@ -90,7 +115,7 @@
     "cellctl": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled", "image", "cellImageRepository", "namespace", "replicas", "b2BucketName", "b2BucketId", "b2Endpoint", "initDeadlineMinutes", "upgradeReadyDeadlineMinutes", "upgradeConcurrencyPerNode", "upgradePrepareEnabled", "upgradeWindow", "exportDeadlineMinutes", "exportPauseCopyFloorMiB", "exportConcurrencyPerNode", "exportTtlHours", "databaseDsnSecretName", "databaseDsnSecretKey", "cellTokenKeySecretName", "backupMasterKeySecretName", "cellDataStagingSecretName", "cellDataBackupListSecretName", "hetznerReadTokenSecretName", "databaseEgressCidrs", "cellResources", "resources"],
+      "required": ["enabled", "image", "keyRetentionMaxAge", "cellImageRepositories", "namespace", "replicas", "b2BucketName", "b2BucketId", "b2Endpoint", "initDeadlineMinutes", "upgradeReadyDeadlineMinutes", "upgradeConcurrencyPerNode", "upgradePrepareEnabled", "upgradeWindow", "exportDeadlineMinutes", "exportPauseCopyFloorMiB", "exportConcurrencyPerNode", "exportTtlHours", "databaseDsnSecretName", "databaseDsnSecretKey", "cellTokenKeySecretName", "backupMasterKeySecretName", "cellDataStagingSecretName", "cellDataBackupListSecretName", "hetznerReadTokenSecretName", "databaseEgressCidrs", "cellResources", "resources"],
       "properties": {
         "accessRecord": {
           "type": "object", "additionalProperties": false,
@@ -102,17 +127,28 @@
           "if": {"properties": {"enabled": {"const": true}}},
           "then": {"properties": {"readerSecretName": {"minLength": 1}}}
         },
+        "modelEnvironment": {"type": "object", "additionalProperties": {"type": "string"}},
+        "keyRetentionMaxAge": {"type": "integer", "minimum": 1},
         "keyRetentionSources": {
           "type": "array",
           "items": {
             "type": "object", "additionalProperties": false,
-            "required": ["kind", "source", "retention_seconds", "observed_at"],
+            "required": ["kind", "source", "starts", "retention_seconds", "observed_at"],
             "properties": {
               "kind": {"enum": ["control_database", "cluster_datastore", "object_versions"]},
               "source": {"type": "string", "minLength": 1},
+              "starts": {"enum": ["last_live_key", "observed_hide"]},
+              "bucket": {"enum": ["cell_data"]},
               "retention_seconds": {"type": ["integer", "null"], "minimum": 0},
               "observed_at": {"type": ["string", "null"]}
-            }
+            },
+            "allOf": [
+              {
+                "if": {"properties": {"kind": {"const": "object_versions"}}},
+                "then": {"required": ["bucket"]},
+                "else": {"properties": {"starts": {"const": "last_live_key"}}, "not": {"required": ["bucket"]}}
+              }
+            ]
           }
         },
         "sharedWorker": {
@@ -233,6 +269,10 @@
           "type": "array", "uniqueItems": true,
           "items": {"$ref": "#/$defs/mediaEngineName"}
         },
+        "facesHostedCellIds": {
+          "type": "array", "maxItems": 1024, "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
+        },
         "sourceErasureCellIds": {
           "type": "object",
           "propertyNames": {"minLength": 1},
@@ -243,7 +283,13 @@
         },
         "enabled": {"type": "boolean"},
         "image": {"type": "string"},
-        "cellImageRepository": {"type": "string"},
+        "cellImageRepositories": {
+          "type": "array", "uniqueItems": true,
+          "items": {"type": "object", "additionalProperties": false, "required": ["repository", "builder"], "properties": {
+            "repository": {"type": "string", "pattern": "^[^\\s@]+$"},
+            "builder": {"type": "string", "pattern": "^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$"}
+          }}
+        },
         "namespace": {"const": "exomem-cloud"},
         "replicas": {"type": "integer", "minimum": 1, "maximum": 1},
         "b2BucketName": {"type": "string"},
@@ -251,6 +297,7 @@
         "b2Endpoint": {"type": "string"},
         "initDeadlineMinutes": {"type": "integer", "minimum": 1},
         "cataloguePrewarm": {"type": "boolean", "default": false},
+        "resticVerificationCellIds": {"type": "array", "uniqueItems": true, "maxItems": 1024, "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}, "default": []},
         "catalogueBuildTimeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 7200, "default": 1800},
         "catalogueBuildResources": {
           "type": "object", "additionalProperties": false, "required": ["requests", "limits"],
@@ -311,12 +358,13 @@
         "cellResources": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["cpuRequest", "cpuLimit", "memoryRequest", "memoryLimit"],
+          "required": ["cpuRequest", "cpuLimit", "memoryRequest", "memoryLimit", "passageMatrixBudget"],
           "properties": {
             "cpuRequest": {"type": "string"},
             "cpuLimit": {"type": "string"},
             "memoryRequest": {"type": "string"},
-            "memoryLimit": {"type": "string"}
+            "memoryLimit": {"type": "string"},
+            "passageMatrixBudget": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"}
           }
         },
         "resources": {
@@ -332,7 +380,7 @@
       "if": {"properties": {"enabled": {"const": true}}},
       "then": {"properties": {
         "image": {"pattern": "^[^\\s]+@sha256:[a-f0-9]{64}$"},
-        "cellImageRepository": {"pattern": "^[^\\s@]+$"},
+        "cellImageRepositories": {"minItems": 1},
         "b2BucketName": {"minLength": 1},
         "b2BucketId": {"minLength": 1},
         "b2Endpoint": {"minLength": 1},
@@ -353,12 +401,33 @@
     "keyCustodian": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled", "namespace", "secretName", "nodeSelector", "resources"],
+      "required": ["enabled", "image", "namespace", "secretName", "nodeSelector", "resources"],
       "properties": {
         "enabled": {"type": "boolean"},
+        "image": {"type": "string"},
         "namespace": {"const": "exomem-key-custody"},
         "secretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
         "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
+        "resources": {
+          "type": "object", "additionalProperties": false, "required": ["requests", "limits"],
+          "properties": {"requests": {"type": "object"}, "limits": {"type": "object"}}
+        }
+      }
+    },
+    "lockExtender": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "namespace", "secretName", "retentionDays", "marginDays", "windowHours", "runAt", "parallelism", "parallelListing", "resources"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "namespace": {"const": "exomem-lock-extension"},
+        "secretName": {"type": "string", "maxLength": 253, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
+        "retentionDays": {"type": "integer", "minimum": 1, "maximum": 60},
+        "marginDays": {"type": "integer", "minimum": 1, "maximum": 59},
+        "windowHours": {"type": "integer", "minimum": 1, "maximum": 23},
+        "runAt": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"},
+        "parallelism": {"type": "integer", "minimum": 1, "maximum": 64},
+        "parallelListing": {"type": "boolean"},
         "resources": {
           "type": "object", "additionalProperties": false, "required": ["requests", "limits"],
           "properties": {"requests": {"type": "object"}, "limits": {"type": "object"}}
@@ -370,8 +439,19 @@
       "additionalProperties": false,
       "required": ["grantPublicKeys", "holdCells"],
       "properties": {
-        "grantPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 2, "items": {"type": "string", "pattern": "^-----BEGIN PUBLIC KEY-----\\n[A-Za-z0-9+/=\\n]+-----END PUBLIC KEY-----\\n?$"}},
+        "grantPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 2, "items": {"$ref": "#/$defs/ed25519PublicKeyPem"}},
         "holdCells": {"type": "array", "uniqueItems": true, "maxItems": 1024, "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}}
+      }
+    },
+    "cellOperations": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["grantPublicKeys", "proofPublicKeys", "enforcePodTemplates"],
+      "properties": {
+        "grantPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 2, "items": {"$ref": "#/$defs/ed25519PublicKeyPem"}},
+        "proofPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 2, "items": {"$ref": "#/$defs/ed25519PublicKeyPem"}},
+        "enforcePodTemplates": {"type": "boolean"},
+        "allowProtectedImportRegistration": {"type": "boolean"}
       }
     },
     "artifactBroker": {
@@ -523,7 +603,9 @@
         "image": {"type": "string"},
         "replicas": {"type": "integer", "minimum": 1, "maximum": 2},
         "hostname": {"type": "string"},
+        "additionalHostnames": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"}},
         "publicBaseUrl": {"type": "string"},
+        "siteOrigin": {"type": "string", "pattern": "^(?:https://[a-z0-9](?:[a-z0-9-]{0,62}\\.)+[a-z]{2,63})?$"},
         "mcpPath": {"type": "string", "pattern": "^/[A-Za-z0-9/_-]*$"},
         "cellProtocolVersion": {"type": "string", "pattern": "^[0-9]+$"},
         "controlPlaneKeySecretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
@@ -659,7 +741,8 @@
         "hostname": {"type": "string"},
         "acmeEmail": {"type": "string"},
         "cloudflareApiTokenSecretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
-        "cloudflareApiTokenSecretKey": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"}
+        "cloudflareApiTokenSecretKey": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
+        "gatewayIdleConnTimeout": {"type": "string", "pattern": "^([1-5]s|[1-9][0-9]{2}ms|[1-4][0-9]{3}ms|5000ms)$", "description": "100 ms to 5 s: 0 keeps idle connections forever, and 6 s or more outlives the gateway's own idle close, which brings back the plain 502 on a POST."}
       },
       "if": {"properties": {"enabled": {"const": true}}},
       "then": {"properties": {

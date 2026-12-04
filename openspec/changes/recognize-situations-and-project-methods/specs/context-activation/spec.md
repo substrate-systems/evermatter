@@ -16,6 +16,32 @@ Maps packets SHALL carry a bounded `task_context` section beside the map and tur
 - **AND** it keeps each candidate's offered links as relation and target ref, with the count of omitted links and no title, so a later read can be credited to a link that was offered
 - **AND** earlier records without task metadata remain readable with an explicit unrecorded task state
 
+### Requirement: A method item comes from approval, a declared capture method or the judgment's selection
+
+In every `method_fit` state, `task_context.methods.items` SHALL hold only the judgment's selections (state `ready`), the method units of a page whose approval verdict for the caller is `approved` or `stale`, and the page that a collection manifest declares as its capture method. Retrieval rank SHALL decide only which leads appear. Every other lead, including a skill page that the judgment declined, SHALL stay a candidate unless the turn slice covers it, and project no method item.
+
+#### Scenario: A lead whose methods nobody approved is a candidate only
+- **WHEN** discovery admits a page whose method units the owner never approved, in any `method_fit` state, and the judgment did not select it
+- **THEN** the page is a candidate with its read route, unless the turn slice covers it, and `task_context.methods.items` holds no item for it
+- **AND** a restricted caller receives no candidate, because its task context is unavailable by default
+
+#### Scenario: An approved procedure is a method, and an edit makes it stale for the owner
+- **WHEN** the owner approved a page's exact version and discovery admits the page, in any `method_fit` state
+- **THEN** its method item carries `approval` set to `approved`
+- **AND** after an edit of the page the owner's item carries `stale`, and every other caller's packet carries the page as a candidate only
+
+#### Scenario: Approval selects the method items and never orders the leads
+- **WHEN** two procedures lead a task equally and the owner has approved only one of them
+- **THEN** only the approved procedure is a method item, and both stay candidates in the order they hold when neither is approved
+
+#### Scenario: A declared capture method is a method
+- **WHEN** a turn routes to a collection whose manifest declares a capture method, in any `method_fit` state
+- **THEN** the declared page is a method item, approved or not, as "A routed collection serves its declared capture method" requires
+
+#### Scenario: The judgment's selection is a method
+- **WHEN** `method_fit.state` is `ready` and the judgment selects a skill page or a collection manifest
+- **THEN** it is a method item with `selection: "method_fit"`, whether or not anyone approved it
+
 ### Requirement: Method continuation cannot certify stale behavior
 
 The existing activation token MAY carry optional `method_versions` entries with `ref`, `source_ref` and `source_version`. Combined anchor references and method entries SHALL fit the existing 32-entry ceiling and the token SHALL fit its existing 8,192-character ceiling. Entries SHALL be untrusted read hints, rechecked against the caller's current view, and SHALL NOT establish anchor evidence or authority. Existing thread binding and lifetime rules SHALL remain unchanged. Legacy tokens SHALL mean no carried methods; malformed method entries SHALL NOT invalidate independently valid map continuity.
@@ -73,22 +99,22 @@ Maps activation SHALL discover bounded relevant candidates from admitted notes, 
 #### Scenario: A candidate lists what it links to
 
 - **WHEN** an unrestricted caller's task discovery finds a page that authors typed relations and plain links to other pages
-- **THEN** the candidate lists up to five of its outbound links, each with the relation, the target's canonical ref and the target's title, and no body
-- **AND** links with a typed relation, as the relation registry's declared family marks it, come before plain links, and the graph owner's order stands within each group
+- **THEN** the candidate lists up to five of its connections in either direction, each with the relation, the direction, the target's canonical ref, the target's title and a `why`, and no body
+- **AND** the connections are ranked as "Served connections carry a reason" of `follow-typed-edges-in-recall` requires
 - **AND** a candidate with more links than it lists carries the count of those it omits, and a link to a page the caller may not see is never listed
 - **AND** no linked page becomes a candidate by that link, so the agent decides which link to follow
 - **AND** a page the turn slice already carries returns as a candidate only to list its links, when at least one fits
 
-#### Scenario: Links cost the allowance last
+#### Scenario: A lead keeps its first link
 
 - **WHEN** the packet allowance cannot hold every listed link
-- **THEN** every lead and method that fits without links is served, and links fill only the room that remains, in lead order
+- **THEN** each lead is admitted with its first link when both fit and alone otherwise, no link displaces a method, and the remaining links fill only the room that remains, in lead order
 - **AND** the candidate counts the links it could not list
 
 #### Scenario: The hook shows each lead's links
 
 - **WHEN** the retrieve hook renders a lead that lists links
-- **THEN** it renders one line under the lead with each link's relation, quoted and escaped title, and ref, and the count of omitted links when there is one
+- **THEN** it renders one line under the lead with each link's quoted and escaped title, ref and `why`, and the count of omitted links when there is one
 - **AND** the hook charges link lines after every lead and method line, so a tight cap drops link lines before any lead or method line
 - **AND** a lead that the turn slice already lists renders no second lead line, only its link line named by the slice's ref
 
@@ -188,7 +214,7 @@ Maps, profiles, stance, candidate context and methods SHALL reuse the existing p
 
 ### Requirement: Read-only activation operation
 The product SHALL expose a read-only operation `activate_context` that accepts a raw
-original human turn (`turn`, non-empty text), an optional `max_chars` (default 4000, clamped
+original human turn (`turn`, non-empty text), an optional `max_chars` (default 6000, clamped
 to 500..8000), an optional declared `purpose`, an optional `include_timings`
 flag, and optional `client` and `session` attribution, and returns a working-memory
 packet. It SHALL accept an optional `trigger` with the closed protocol values
@@ -330,3 +356,42 @@ A `maps` packet SHALL carry a `turn_slice` block beside the map, unless `EXOMEM_
 #### Scenario: A forged slice is not served
 - **WHEN** a slice item was not pinned for this caller and packet limit, or the slice was built for a larger packet
 - **THEN** the packet carries an `unavailable` slice and the map is unchanged
+
+### Requirement: Method items carry the approval verdict
+
+An item of `task_context.methods` SHALL carry an `approval` field only when the caller's verdict is `approved` or `stale`, and an item without the field SHALL read `unapproved`. The value SHALL come from the verdict function of the `procedure-approval` capability, for the caller's view. A caller that is not the vault owner SHALL receive `approved` or no field. An `approved` item's prose line, 'Approved procedure: "<title>". Read it, then follow it where it fits.', SHALL replace its method line, and the shared prose counter SHALL charge it in place of that line. The title SHALL come from the approved bytes: the frontmatter title, else the first H1, else the page's ref, and never the file name. An `approved` item's `read_ref` SHALL be the page's stable ref, never its path. Every method line SHALL quote and escape its title, so that no title reads as part of the fixed instruction. The line SHALL carry no step and no page text other than that title. An item that does not fit with its line SHALL follow the existing overflow rules. Approval SHALL NOT order methods or change the judgment's selection. A `method_versions` entry of the continuity token SHALL carry the item's `approval` only when the item carries it, and an entry without the field SHALL read as `unapproved`. Revalidation SHALL compare each carried entry's `approval` with the caller's current verdict. When they differ, revalidation SHALL reset the held methods with the existing generic reset, even when the page bytes are unchanged. When the approvals ledger cannot be read for a method's ref, the item SHALL read `unapproved` and the packet SHALL report the task-context lane as failed.
+
+#### Scenario: An approved method carries one line
+- **WHEN** the owner approved a release procedure and a client activates a matching software task
+- **THEN** the method item carries `approval` set to `approved`
+- **AND** the item's line names the quoted title and says to read the page and follow it where it fits, in place of the method line
+- **AND** the packet carries none of the page's steps
+
+#### Scenario: A revoke with unchanged bytes resets the next activation
+- **WHEN** a client holds an approved method and the owner then revokes it, with the page bytes unchanged
+- **THEN** the client's next activation that carries its continuity token resets the held methods
+- **AND** any method item that the packet still carries for the page carries no `approval` field, and neither does its entry in the new token
+
+#### Scenario: Approval does not rank
+- **WHEN** the method judgment selects a skill and the owner has approved a different page
+- **THEN** the selected skill is served first with `selection: "method_fit"`, whatever the approval
+
+#### Scenario: An older token carries no approval field
+- **WHEN** an activation receives a valid token whose method entries have no `approval`
+- **THEN** each entry reads as `unapproved`
+- **AND** a held method that is now `approved` resets, and a held method that is still `unapproved` does not
+
+#### Scenario: A crowded packet charges the line
+- **WHEN** the approved line and the other task lines together exceed the shared budget
+- **THEN** the packet applies the existing overflow rules and `used_chars` does not exceed `limit_chars`
+
+#### Scenario: A renamed approved page keeps its own title
+- **WHEN** an approved page with no frontmatter title and no H1 moves to a new file name with unchanged bytes
+- **THEN** the method item still reads `approved`
+- **AND** its line names the page's ref and never the new file name
+- **AND** its `read_ref` is the page's ref, which `read_memory` opens
+
+#### Scenario: An unreadable ledger marks the packet incomplete
+- **WHEN** the approval key or the approvals ledger cannot be read while a client activates a task with an approved method
+- **THEN** no method item for the page carries an `approval` field
+- **AND** the packet reports the task-context lane as failed

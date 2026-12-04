@@ -1429,7 +1429,7 @@ def test_the_census_flags_an_answer_that_points_at_a_page_with_no_question(
     assert _check(census, "answers_without_question") == (2, 1)  # CORE
 
 
-@pytest.mark.parametrize("relation", ["supports", "x.backs"])
+@pytest.mark.parametrize("relation", ["supports", "x.backs", "supersedes"])
 def test_the_census_flags_an_epistemic_relation_that_points_at_its_own_page(
     tmp_path: Path, relation: str
 ) -> None:
@@ -1437,6 +1437,14 @@ def test_the_census_flags_an_epistemic_relation_that_points_at_its_own_page(
     census = _census(tmp_path, {"a": (_row(relation, "a"), {})})
 
     assert _check(census, "same_page_epistemic") == (1, 1)  # CORE
+
+
+def test_the_census_counts_no_unit_superseding_a_unit_on_its_page(tmp_path: Path) -> None:
+    """A unit supersession inside one note is how a claim is corrected, not epistemic debt."""
+    page = _unit("Claim", "old") + _unit("Correction", "newer", "supersedes: [[#old]]")
+    census = _census(tmp_path, {"a": (page, {})})
+
+    assert _check(census, "same_page_epistemic") == (0, 0)
 
 
 def test_the_census_counts_a_plain_link_as_no_typed_page(tmp_path: Path) -> None:
@@ -1613,6 +1621,20 @@ def test_the_built_in_traversal_profiles_keep_their_families_and_limits() -> Non
             "use",
         ],
         "brief": ["citation", "derivation", "evidence", "link", "observation"],
+        "recall": [
+            "answer",
+            "citation",
+            "contradiction",
+            "derivation",
+            "duplication",
+            "entity",
+            "evidence",
+            "link",
+            "question",
+            "refinement",
+            "supersession",
+            "support",
+        ],
     }
     for profile in profiles.values():
         assert profile.priority == tuple(sorted(profile.families))  # CORE
@@ -1628,32 +1650,43 @@ def test_the_all_profile_holds_every_core_family() -> None:
 
     assert profile.families == {definition.family for definition in registry.core.values()}  # CORE
     assert profile.families - {"order", "assessment"} == {  # CORE
+        "acquaintance",
         "affiliation",
         "answer",
         "blocking",
         "causality",
         "citation",
+        "collegiality",
+        "compatibility",
         "composition",
         "contradiction",
         "dependency",
         "derivation",
         "duplication",
+        "employment",
         "entity",
         "evidence",
+        "founding",
+        "friendship",
         "implementation",
         "kinship",
         "link",
         "location",
+        "management",
+        "marriage",
         "membership",
         "mention",
         "mitigation",
         "observation",
         "operation",
         "ownership",
+        "partnership",
         "production",
         "question",
+        "recording",
         "refinement",
         "relation",
+        "residence",
         "resolution",
         "specialization",
         "supersession",
@@ -1831,10 +1864,9 @@ def _pins_its_target(root: Path, relation: str) -> bool:
         ("contradicts", True),  # CORE
         ("answers", True),  # CORE
         ("x.backs", True),  # CORE
-        # `relates_to` is not listed: a write that adds it is refused before the guard runs.
-        ("links_to", False),  # CORE
+        # `relates_to`, `links_to` and `x.see_also` are not listed: a write that adds a generic
+        # relation or a plain link is refused before the guard runs.
         ("evidenced_by", False),  # CORE
-        ("x.see_also", False),  # CORE
     ],
 )
 def test_an_episode_correction_pins_the_exact_target_of_a_corrective_relation_only(

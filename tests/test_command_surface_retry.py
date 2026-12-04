@@ -259,7 +259,7 @@ def test_equivalent_nested_and_legacy_calls_share_digest_and_execute_once(
             edits=[{"old_string": "Before", "new_string": "After"}],
         )
 
-    assert nested == legacy
+    assert legacy == {**nested, "replayed": True}
     assert calls == [
         {
             "path": "Knowledge Base/Notes/Insights/example.md",
@@ -715,7 +715,7 @@ def test_identical_pending_retry_waits_outside_mutation_boundary_and_replays(
     assert not first.is_alive()
     assert not retry.is_alive()
     assert errors == []
-    assert results == [{"value": 7}, {"value": 7}]
+    assert sorted(results, key=len) == [{"value": 7}, {"value": 7, "replayed": True}]
     assert calls == 1
 
 
@@ -1042,12 +1042,13 @@ def test_explicit_mcp_keys_are_isolated_by_verified_principal_and_vault(tmp_path
         bound = command_surface.bind_vault(leaf, root, command=command)
         with principal_module.request_scope(principal_module.RequestPrincipal(audience_id=audience, surface="mcp")):
             assert bound(content="Text") == {"content": "Text"}
-            assert bound(content="Text") == {"content": "Text"}
+            assert bound(content="Text") == {"content": "Text", "replayed": True}
     assert len(calls) == 3
 
 
-def test_an_identical_curation_resume_advances_the_run_instead_of_replaying(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("curation_action", ["resume", "relocate"])
+def test_an_identical_continuing_curation_call_advances_the_run_instead_of_replaying(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, curation_action: str
 ) -> None:
     steps = iter(["step-1", "step-2"])
 
@@ -1058,21 +1059,83 @@ def test_an_identical_curation_resume_advances_the_run_instead_of_replaying(
     (tmp_path / "vault" / "Knowledge Base").mkdir(parents=True)
     manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "state"))
     monkeypatch.setattr(writer_lease, "get_manager", lambda: manager)
-    resume = {
+    call = {
         "mode": "curation",
-        "curation_action": "resume",
+        "curation_action": curation_action,
         "run_id": "cur-example",
         "plan_id": "plan-example",
     }
 
     first = writer_lease.invoke_command(
-        command, tmp_path / "vault", implicit_idempotency_scope="session:test", **resume
+        command, tmp_path / "vault", implicit_idempotency_scope="session:test", **call
     )
     second = writer_lease.invoke_command(
-        command, tmp_path / "vault", implicit_idempotency_scope="session:test", **resume
+        command, tmp_path / "vault", implicit_idempotency_scope="session:test", **call
     )
 
     assert (first["committed_step"], second["committed_step"]) == ("step-1", "step-2")
+
+
+def test_a_retry_of_one_call_replays_its_reply_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A paused preparation is a bare leaf reply, and its replay must not pass for a fresh run."""
+    runs = []
+
+    def leaf(vault: Path, **kwargs) -> dict:  # noqa: ANN003, ARG001
+        runs.append(1)
+        return {"phase": "preparing", "next_action": "relocate"}
+
+    command = SimpleNamespace(name="maintain_memory", leaf=leaf, read_only=False, executor="cell")
+    (tmp_path / "vault" / "Knowledge Base").mkdir(parents=True)
+    manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "state"))
+    monkeypatch.setattr(writer_lease, "get_manager", lambda: manager)
+    call = {"mode": "curation", "curation_action": "relocate", "pages": ["a"], "to_project": "b"}
+
+    first, retry = (
+        writer_lease.invoke_command(
+            command,
+            tmp_path / "vault",
+            implicit_idempotency_scope="session:test",
+            mutation_request_id="one-call",
+            **call,
+        )
+        for _ in range(2)
+    )
+
+    assert len(runs) == 1
+    assert "replayed" not in first
+    assert retry == {**first, "replayed": True}
+
+
+def test_a_retry_keeps_the_replayed_field_that_the_reply_defines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The episode resume reply lists its replayed leaves in `replayed`: the marker must not overwrite it."""
+    from exomem import episode_workflow
+
+    command = SimpleNamespace(
+        name="maintain_memory",
+        leaf=lambda vault, **kwargs: episode_workflow._refused("episode-1"),  # noqa: ARG005
+        read_only=False,
+        executor="cell",
+    )
+    (tmp_path / "vault" / "Knowledge Base").mkdir(parents=True)
+    manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "state"))
+    monkeypatch.setattr(writer_lease, "get_manager", lambda: manager)
+
+    first, retry = (
+        writer_lease.invoke_command(
+            command,
+            tmp_path / "vault",
+            implicit_idempotency_scope="session:test",
+            mutation_request_id="one-call",
+        )
+        for _ in range(2)
+    )
+
+    assert first["replayed"] == []
+    assert retry == first
 
 
 def test_maintain_audit_is_read_only_for_common_invocation_boundary() -> None:
@@ -1164,7 +1227,7 @@ def test_remote_export_apply_is_refused_before_manager_dispatch(
     assert raised.value.details == {"status": "terminal", "committed": False}
     assert raised.value.remediation is not None
     # Export is the one write that has no remote form: the text names it and says nothing of the job kinds.
-    assert "exomem collections export" in raised.value.remediation
+    assert "evermatter collections export" in raised.value.remediation
     assert "stop the service" in raised.value.remediation.lower()
     assert "reconcile" not in raised.value.remediation
 
@@ -1311,7 +1374,7 @@ def test_mcp_write_maintenance_returns_terminal_operator_refusal(
     assert "retry" not in result["error"]
     refusal = full["diagnostics"]["error"]
     assert (refusal["status"], refusal["committed"]) == ("terminal", False)
-    assert "exomem collections export" in refusal["remediation"]
+    assert "evermatter collections export" in refusal["remediation"]
 
 
 @pytest.mark.parametrize(
@@ -1491,7 +1554,7 @@ def test_bound_mcp_tool_returns_public_operation_error_as_failure_content(
     full = bound(response_detail="full")
 
     assert result["error"]["code"] == "MUTATION_BUSY"
-    assert result["error"]["message"].endswith("so this was not saved. Retry the same call.")
+    assert result["error"]["message"].endswith("Try again in about 1 seconds. Nothing was saved.")
     assert result["error"]["retry"] == {"tool": "mutate", "after_s": 1}
     assert full["diagnostics"]["error"] == public_error.as_public_dict()
 
@@ -1590,7 +1653,7 @@ def test_typed_mcp_remediations_name_tools_the_client_lists(
     assert len(f"Add a qualifying typed relation. {remediation}".encode()) <= 224
 
 
-def test_the_entity_observation_remediation_names_the_edit_tool_the_client_lists(
+def test_an_entity_page_accepts_a_compact_observation_through_the_public_route(
     vault: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1613,23 +1676,21 @@ def test_the_entity_observation_remediation_names_the_edit_tool_the_client_lists
 
     async def run():
         async with Client(server) as client:
-            listed = {tool.name for tool in await client.list_tools()}
-            refused = await client.call_tool(
-                *public_call("change_observations",
-                {"operation": {"kind": "add", "path": entity, "category": "rule", "content": "Opens at nine."}}),
-                raise_on_error=False,
-            )
-            return listed, refused.structured_content
+            return (
+                await client.call_tool(
+                    *public_call("change_observations",
+                    {"operation": {"kind": "add", "path": entity, "category": "rule", "content": "Opens at nine."}}),
+                    raise_on_error=False,
+                )
+            ).structured_content
 
     try:
-        listed, refused = asyncio.run(run())
+        result = asyncio.run(run())
     finally:
         writer_lease.reset_managers_for_tests()
 
-    text = refused["error"]["message"]
-    assert "edit_note" in listed and "edit_memory" not in listed
-    assert "edit_note(" in text
-    assert "edit_memory" not in text
+    assert result.get("code") is None
+    assert "- [rule] Opens at nine. ^" in (vault / entity).read_text(encoding="utf-8")
 
 
 def test_bound_mcp_tool_does_not_flatten_unexpected_exception(
@@ -1711,7 +1772,10 @@ def test_fastmcp_busy_is_normal_tool_content_but_unexpected_fault_is_native(
         # The agent reads one coded error with its retry; correlation ids stay out of it.
         error = result.structured_content["error"]
         assert error["code"] == "MUTATION_BUSY"
-        assert error["message"] == "Memory was busy with another write, so this was not saved. Retry the same call."
+        assert error["message"] == (
+            "Memory is busy with another change right now. Try again in about 1 seconds. "
+            "Nothing was saved."
+        )
         assert error["retry"] == {"tool": "mutate", "after_s": 1}
         assert "req-fastmcp" not in error["message"]
         assert "receipt-fastmcp" not in error["message"]
@@ -2164,14 +2228,14 @@ def test_store_filter_refusal_after_a_write_leaf_reports_an_unknown_outcome(
     assert written.read_text(encoding="utf-8") == "done"
     assert result["error"]["code"] == code
     if read_only:
-        assert result["error"]["retry"] == {"tool": "probe_write"}
+        assert result["error"]["retry"] == {"tool": "probe_write", "after_s": 5}
         return
     # The write ran, so the message must not claim nothing was saved.
     assert result["error"]["message"].endswith("Whether it was saved is not known.")
     assert "retry" not in result["error"]
     retried = command_surface.bind_vault(leaf, vault, command=command)(value=7)
     assert runs == 1
-    assert retried == {"value": 7}
+    assert retried == {"value": 7, "replayed": True}
 
 
 def test_stale_history_after_a_write_does_not_reexecute_the_leaf(tmp_path, monkeypatch):
@@ -2212,7 +2276,7 @@ def test_stale_history_after_a_write_does_not_reexecute_the_leaf(tmp_path, monke
     assert result["error"]["message"].endswith("Whether it was saved is not known.")
     assert result["diagnostics"]["error"]["committed"] is None
     assert result["diagnostics"]["error"]["post_leaf_refusal"] == "COLLECTION_NOT_FOUND"
-    assert bound(value=7) == {"value": 7}
+    assert bound(value=7) == {"value": 7, "replayed": True}
     assert runs == 1
 
 

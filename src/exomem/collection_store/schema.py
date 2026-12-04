@@ -11,13 +11,15 @@ Contract held here, not in the writers:
   modules' DDL, are not ``STRICT`` and are never created here;
 - ``txns``, ``audit_effects``, ``item_versions``, ``item_sources``,
   ``collection_manifests``, ``collection_type_versions``,
-  ``version_identity`` and ``store_audit`` (schema 15) are append-only: conflicting ``BEFORE INSERT``,
+  ``version_identity``, ``store_audit`` (schema 15), ``version_source_bindings`` (schema 18),
+  ``version_effective`` and ``timeline_points`` (schema 22) are append-only: conflicting ``BEFORE INSERT``,
   ``BEFORE UPDATE`` and ``BEFORE DELETE`` triggers abort the statement;
 - ``version_identity`` is the version spine (schema 5): every JSON or typed
   item version has exactly one identity, and ``item_sources`` references it.
   A JSON payload mints its identity in the same statement; a typed-v1 identity
   requires its typed payload (``typed_storage``);
-- ``items`` rows are never deleted (Records and Planning have no delete);
+- ``item_rows`` rows are never deleted (schema 19): a retracted row keeps its row and its history, and
+  only the ``items`` view, which every current-state read uses, stops showing it;
 - a natural key is unique per collection when complete (a partial unique
   index), and a view path is unique across the store;
 - ``txns.commit_seq`` is the store-wide sequence (A3): unique, contiguous from
@@ -47,9 +49,17 @@ if TYPE_CHECKING:
     from alembic.config import Config
     from sqlalchemy.engine import Connection
 
-SCHEMA_VERSION = 18
+#: The schema that adds timeline facts. Its number lives only here, so a migration that merges first
+#: moves it by one line; the migration module reads it.
+TIMELINE_SCHEMA_VERSION = 22
+SCHEMA_VERSION = TIMELINE_SCHEMA_VERSION
 #: The first schema with the store-mode tables, ``VAULT_STORE_TABLES``.
 VAULT_STORE_SCHEMA_VERSION = 15
+#: The last schema that changed a table that a store-mode page read reads: 16 gave pages their mtime. A store
+#: from this schema on serves its pages before its writer migrates it, so a service starts without the lease.
+#: A migration that changes such a table keeps it readable at the earlier schema, or raises this to its own
+#: version; a store below this then refuses page reads, and so the start, until its writer migrates it.
+VAULT_STORE_READ_SCHEMA_VERSION = 16
 #: The first schema that the vault state manifest guards with an ID. Every release since the
 #: manifest's optional IDs (0.114.0) treats an unknown ID the same way, so an ID for schema 11
 #: would refuse 0.119.0 and 0.120.0, which read it; the launcher's schema check covers 11.
@@ -82,8 +92,9 @@ META_CREATED_AT = "created_at"
 META_MIGRATED_FROM = "migrated_from"
 META_LEASE_EPOCH = "lease_epoch"
 
-#: The store-mode tables (schema 15). They hold pages, projection state and the audit trail of a vault
-#: whose pages the store owns; in file mode they stay empty.
+#: The store-mode tables (schema 15; the derivation queue from schema 20). They hold pages, projection
+#: state, derivation intents and the audit trail of a vault whose pages the store owns; in file mode
+#: they stay empty.
 VAULT_STORE_TABLES = (
     "store_mode",
     "store_mode_objects",
@@ -93,6 +104,10 @@ VAULT_STORE_TABLES = (
     "store_projection_queue",
     "store_held",
     "store_audit",
+    "store_derivation_queue",
+    "store_relationship_history",
+    "store_relationships",
+    "store_unit_ids",
 )
 
 TABLES = (
@@ -101,7 +116,7 @@ TABLES = (
     "collection_type_versions",
     "collection_manifests",
     "collections",
-    "items",
+    "item_rows",
     "item_versions",
     "item_sources",
     "version_source_bindings",
@@ -123,6 +138,10 @@ TABLES = (
     "rollup_members",
     "item_references",
     "item_reference_state",
+    "version_effective",
+    "timeline_points",
+    "field_span_state",
+    "field_spans",
     *VAULT_STORE_TABLES,
 )
 _V1_APPEND_ONLY_TABLES = (
@@ -134,11 +153,11 @@ _V1_APPEND_ONLY_TABLES = (
     "collection_type_versions",
 )
 APPEND_ONLY_TABLES = (*_V1_APPEND_ONLY_TABLES, "version_identity", "import_members", "typed_field_epochs", "typed_value_formats",
-                      "store_audit", "version_source_bindings")
+                      "store_audit", "version_source_bindings", "version_effective", "timeline_points")
 
-#: The declared-reference inverse index (schema 17). It derives from items, so the replica
-#: leaves it empty and warms a rebuilt state instead of trusting a copied one.
-DERIVED_INDEX_TABLES = ("item_references",)
+#: The declared-reference inverse index (schema 17) and the per-field span index (timeline schema). They
+#: derive from items, so the replica leaves them empty and warms a rebuilt state instead of trusting a copied one.
+DERIVED_INDEX_TABLES = ("item_references", "field_spans", "field_span_state")
 
 _TABLES_V1 = (
     """
@@ -318,8 +337,12 @@ _TABLES_V1 = (
 )
 
 
+_ITEM_KEYS = (("row_id",), ("collection_id", "item_key"), ("view_path",), ("collection_id", "natural_key"))
+
 # Every primary/unique key that replacement conflict handling could delete.
 _CONFLICT_KEYS = {
+    # Before schema 19 the row table is named `items`.
+    "items": _ITEM_KEYS,
     "txns": (("txn_id",), ("transition_id",), ("request_id",), ("commit_seq",), ("store_head_hash",)),
     "audit_effects": (("txn_id", "ordinal"),),
     "item_versions": (("row_id", "row_version"),),
@@ -327,13 +350,15 @@ _CONFLICT_KEYS = {
     "version_source_bindings": (("row_id", "row_version", "canonical_ref"),),
     "collection_manifests": (("collection_id", "manifest_version"),),
     "collection_type_versions": (("name", "version"),),
-    "items": (("row_id",), ("collection_id", "item_key"), ("view_path",), ("collection_id", "natural_key")),
+    "item_rows": _ITEM_KEYS,
     "version_identity": (("row_id", "row_version"),),
     "store_audit": (("seq",),),
     "import_members": (("collection_id", "seq"),),
     "typed_field_epochs": (("collection_id", "generation", "field_ordinal"),),
     "typed_value_formats": (("collection_id", "generation", "field_ordinal", "format_id"),
                             ("collection_id", "generation", "field_ordinal", "format_json")),
+    "version_effective": (("row_id", "row_version"),),
+    "timeline_points": (("row_id", "field_path", "txn_id"),),
 }
 
 
@@ -367,25 +392,31 @@ def _append_only_triggers(table: str) -> tuple[str, str, str]:
     )
 
 
+def _item_triggers(table: str) -> tuple[str, ...]:
+    """The row table's protections; its name is ``items`` before schema 19 and ``item_rows`` from it."""
+    return (
+        f"""
+        CREATE TRIGGER IF NOT EXISTS items_never_deleted BEFORE DELETE ON {table}
+        BEGIN SELECT RAISE(ABORT, 'items rows are never deleted'); END
+        """,
+        _conflicting_insert_trigger(
+            table, "items_never_replaced",
+            "items rows cannot be replaced: row_id, item_key, view_path, natural_key conflict",
+        ),
+        f"""
+        CREATE TRIGGER IF NOT EXISTS items_never_replaced_update BEFORE UPDATE ON {table}
+        WHEN EXISTS (
+          SELECT 1 FROM {table}
+          WHERE row_id != OLD.row_id AND ({_conflicting_key_predicate(table)})
+        )
+        BEGIN SELECT RAISE(ABORT,
+          'items rows cannot be replaced: row_id, item_key, view_path, natural_key conflict'); END
+        """,
+    )
+
+
 _TRIGGERS_V1 = (
     *(statement for table in _V1_APPEND_ONLY_TABLES for statement in _append_only_triggers(table)),
-    """
-    CREATE TRIGGER IF NOT EXISTS items_never_deleted BEFORE DELETE ON items
-    BEGIN SELECT RAISE(ABORT, 'items rows are never deleted'); END
-    """,
-    _conflicting_insert_trigger(
-        "items", "items_never_replaced",
-        "items rows cannot be replaced: row_id, item_key, view_path, natural_key conflict",
-    ),
-    f"""
-    CREATE TRIGGER IF NOT EXISTS items_never_replaced_update BEFORE UPDATE ON items
-    WHEN EXISTS (
-      SELECT 1 FROM items
-      WHERE row_id != OLD.row_id AND ({_conflicting_key_predicate("items")})
-    )
-    BEGIN SELECT RAISE(ABORT,
-      'items rows cannot be replaced: row_id, item_key, view_path, natural_key conflict'); END
-    """,
     # The store-wide sequence is contiguous from 1 and follows the recorded head.
     """
     CREATE TRIGGER IF NOT EXISTS txns_commit_seq_contiguous BEFORE INSERT ON txns
@@ -410,7 +441,7 @@ def _utc_now() -> str:
 
 def _migrate_to_1(conn: sqlite3.Connection) -> None:
     """Create the version-1 schema and mint this store's identity."""
-    for statement in (*_TABLES_V1, *_TRIGGERS_V1):
+    for statement in (*_TABLES_V1, *_TRIGGERS_V1, *_item_triggers("items")):
         conn.execute(statement)
     instance_id = str(uuid.uuid4())
     identity = {
@@ -539,52 +570,54 @@ _ITEMS_V5 = """
 _ITEM_COLUMNS_V4 = ("row_id,collection_id,item_key,natural_key,row_version,schema_version,values_json,"
                     "body,payload_hash,view_path,created_txn,updated_txn,governance_json")
 
-_TRIGGERS_V5 = (
-    *_append_only_triggers("version_identity"),
-    # A JSON payload mints its identity; a JSON identity needs its payload.
-    """
-    CREATE TRIGGER IF NOT EXISTS item_versions_mint_identity AFTER INSERT ON item_versions
-    BEGIN
-      INSERT INTO version_identity VALUES (NEW.row_id, NEW.row_version, 'json-v1', NEW.payload_hash,
-        NEW.txn_id, (SELECT schema_version FROM items WHERE row_id = NEW.row_id));
-    END
-    """,
-    """
-    CREATE TRIGGER IF NOT EXISTS version_identity_json_payload BEFORE INSERT ON version_identity
-    WHEN NEW.encoding = 'json-v1' AND NOT EXISTS (
-      SELECT 1 FROM item_versions WHERE row_id = NEW.row_id AND row_version = NEW.row_version)
-    BEGIN SELECT RAISE(ABORT, 'version_identity requires its JSON payload'); END
-    """,
-    """
-    CREATE TRIGGER IF NOT EXISTS version_identity_typed_collection BEFORE INSERT ON version_identity
-    WHEN NEW.encoding = 'typed-v1' AND NOT EXISTS (
-      SELECT 1 FROM items i JOIN collections c ON c.collection_id = i.collection_id
-      WHERE i.row_id = NEW.row_id AND i.encoding = 'typed-v1' AND c.encoding = 'typed-v1')
-    BEGIN SELECT RAISE(ABORT, 'version_identity requires its typed payload in a typed-v1 collection'); END
-    """,
-    """
-    CREATE TRIGGER IF NOT EXISTS item_versions_json_rows_only BEFORE INSERT ON item_versions
-    WHEN EXISTS (SELECT 1 FROM items WHERE row_id = NEW.row_id AND encoding <> 'json-v1')
-    BEGIN SELECT RAISE(ABORT, 'typed-v1 rows take typed versions, not JSON payloads'); END
-    """,
-    # One collection, one encoding authority; typed-v1 has no in-place reverse.
-    """
-    CREATE TRIGGER IF NOT EXISTS items_encoding_matches_collection BEFORE INSERT ON items
-    WHEN EXISTS (SELECT 1 FROM collections WHERE collection_id = NEW.collection_id AND encoding <> NEW.encoding)
-    BEGIN SELECT RAISE(ABORT, 'item encoding must match its collection encoding'); END
-    """,
-    """
-    CREATE TRIGGER IF NOT EXISTS items_encoding_update_matches_collection
-    BEFORE UPDATE OF encoding, collection_id ON items
-    WHEN EXISTS (SELECT 1 FROM collections WHERE collection_id = NEW.collection_id AND encoding <> NEW.encoding)
-    BEGIN SELECT RAISE(ABORT, 'item encoding must match its collection encoding'); END
-    """,
-    """
-    CREATE TRIGGER IF NOT EXISTS collections_encoding_forward_only BEFORE UPDATE OF encoding ON collections
-    WHEN OLD.encoding = 'typed-v1' AND NEW.encoding <> 'typed-v1'
-    BEGIN SELECT RAISE(ABORT, 'collection encoding typed-v1 has no in-place reverse'); END
-    """,
-)
+def _triggers_v5(items: str) -> tuple[str, ...]:
+    """The v5 encoding triggers; ``items`` names the item table (``item_rows`` once schema 19 renames it)."""
+    return (
+        *_append_only_triggers("version_identity"),
+        # A JSON payload mints its identity; a JSON identity needs its payload.
+        f"""
+        CREATE TRIGGER IF NOT EXISTS item_versions_mint_identity AFTER INSERT ON item_versions
+        BEGIN
+          INSERT INTO version_identity VALUES (NEW.row_id, NEW.row_version, 'json-v1', NEW.payload_hash,
+            NEW.txn_id, (SELECT schema_version FROM {items} WHERE row_id = NEW.row_id));
+        END
+        """,
+        """
+        CREATE TRIGGER IF NOT EXISTS version_identity_json_payload BEFORE INSERT ON version_identity
+        WHEN NEW.encoding = 'json-v1' AND NOT EXISTS (
+          SELECT 1 FROM item_versions WHERE row_id = NEW.row_id AND row_version = NEW.row_version)
+        BEGIN SELECT RAISE(ABORT, 'version_identity requires its JSON payload'); END
+        """,
+        f"""
+        CREATE TRIGGER IF NOT EXISTS version_identity_typed_collection BEFORE INSERT ON version_identity
+        WHEN NEW.encoding = 'typed-v1' AND NOT EXISTS (
+          SELECT 1 FROM {items} i JOIN collections c ON c.collection_id = i.collection_id
+          WHERE i.row_id = NEW.row_id AND i.encoding = 'typed-v1' AND c.encoding = 'typed-v1')
+        BEGIN SELECT RAISE(ABORT, 'version_identity requires its typed payload in a typed-v1 collection'); END
+        """,
+        f"""
+        CREATE TRIGGER IF NOT EXISTS item_versions_json_rows_only BEFORE INSERT ON item_versions
+        WHEN EXISTS (SELECT 1 FROM {items} WHERE row_id = NEW.row_id AND encoding <> 'json-v1')
+        BEGIN SELECT RAISE(ABORT, 'typed-v1 rows take typed versions, not JSON payloads'); END
+        """,
+        # One collection, one encoding authority; typed-v1 has no in-place reverse.
+        f"""
+        CREATE TRIGGER IF NOT EXISTS items_encoding_matches_collection BEFORE INSERT ON {items}
+        WHEN EXISTS (SELECT 1 FROM collections WHERE collection_id = NEW.collection_id AND encoding <> NEW.encoding)
+        BEGIN SELECT RAISE(ABORT, 'item encoding must match its collection encoding'); END
+        """,
+        f"""
+        CREATE TRIGGER IF NOT EXISTS items_encoding_update_matches_collection
+        BEFORE UPDATE OF encoding, collection_id ON {items}
+        WHEN EXISTS (SELECT 1 FROM collections WHERE collection_id = NEW.collection_id AND encoding <> NEW.encoding)
+        BEGIN SELECT RAISE(ABORT, 'item encoding must match its collection encoding'); END
+        """,
+        """
+        CREATE TRIGGER IF NOT EXISTS collections_encoding_forward_only BEFORE UPDATE OF encoding ON collections
+        WHEN OLD.encoding = 'typed-v1' AND NEW.encoding <> 'typed-v1'
+        BEGIN SELECT RAISE(ABORT, 'collection encoding typed-v1 has no in-place reverse'); END
+        """,
+    )
 
 
 def _migrate_to_5(conn: sqlite3.Connection) -> None:
@@ -751,7 +784,7 @@ def _migrate_to_9(conn: sqlite3.Connection) -> None:
     the export manifest the member came from. ``rows_digest`` chains each accepted
     row's item key and payload hash in member order (``importer``), and
     ``row_count_after`` is the collection's row count once the member is in.
-    ``importer_version`` is the Exomem release that imported the member and
+    ``importer_version`` is the Evermatter release that imported the member and
     ``zone_rules`` the zone rules' release, NULL when the mapping names no zone. A
     later job with the same mapping skips a member the log records.
     """
@@ -894,54 +927,56 @@ _MAPPINGS_V11 = """CREATE TABLE typed_encoding_mappings_v11(
   PRIMARY KEY(collection_id,generation)
 ) STRICT, WITHOUT ROWID"""
 
-_TRIGGERS_V11 = (
-    *_append_only_triggers("version_identity"),
-    """CREATE TRIGGER IF NOT EXISTS item_versions_mint_identity AFTER INSERT ON item_versions
-    BEGIN INSERT INTO version_identity(row_id,row_version,encoding,payload_hash,txn_id,schema_version,payload_generation)
-      VALUES(NEW.row_id,NEW.row_version,'json-v1',NEW.payload_hash,NEW.txn_id,
-             (SELECT schema_version FROM items WHERE row_id=NEW.row_id),NULL); END""",
-    """CREATE TRIGGER IF NOT EXISTS version_identity_json_payload BEFORE INSERT ON version_identity
-    WHEN NEW.encoding='json-v1' AND NOT EXISTS(
-      SELECT 1 FROM item_versions WHERE row_id=NEW.row_id AND row_version=NEW.row_version)
-    BEGIN SELECT RAISE(ABORT,'version_identity requires its JSON payload'); END""",
-    """CREATE TRIGGER IF NOT EXISTS version_identity_typed_collection BEFORE INSERT ON version_identity
-    WHEN NEW.encoding<>'json-v1' AND NOT EXISTS(
-      SELECT 1 FROM items i JOIN collections c ON c.collection_id=i.collection_id
-      JOIN typed_encoding_mappings m ON m.collection_id=i.collection_id AND m.generation=NEW.payload_generation
-      WHERE i.row_id=NEW.row_id AND i.encoding=NEW.encoding AND c.encoding=NEW.encoding AND m.state='ready'
-      AND ((NEW.encoding='typed-v1' AND json_extract(m.layout_json,'$.version')=1) OR
-           (NEW.encoding='typed-v2' AND json_extract(m.layout_json,'$.version')=2)))
-    BEGIN SELECT RAISE(ABORT,'version_identity requires its typed payload in the ready generation'); END""",
-    """CREATE TRIGGER IF NOT EXISTS item_versions_json_rows_only BEFORE INSERT ON item_versions
-    WHEN EXISTS(SELECT 1 FROM items WHERE row_id=NEW.row_id AND encoding<>'json-v1')
-    BEGIN SELECT RAISE(ABORT,'typed rows take typed versions, not JSON payloads'); END""",
-    """CREATE TRIGGER IF NOT EXISTS items_encoding_matches_collection BEFORE INSERT ON items
-    WHEN EXISTS(SELECT 1 FROM collections WHERE collection_id=NEW.collection_id AND encoding<>NEW.encoding)
-    BEGIN SELECT RAISE(ABORT,'item encoding must match its collection encoding'); END""",
-    """CREATE TRIGGER IF NOT EXISTS items_encoding_update_matches_collection BEFORE UPDATE OF encoding ON items
-    WHEN EXISTS(SELECT 1 FROM collections WHERE collection_id=NEW.collection_id AND encoding<>NEW.encoding)
-    BEGIN SELECT RAISE(ABORT,'item encoding must match its collection encoding'); END""",
-    """CREATE TRIGGER IF NOT EXISTS items_collection_fixed BEFORE UPDATE OF collection_id ON items
-    WHEN NEW.collection_id IS NOT OLD.collection_id
-    BEGIN SELECT RAISE(ABORT,'item collection owns its immutable version bindings'); END""",
-    """CREATE TRIGGER IF NOT EXISTS collections_encoding_forward_only BEFORE UPDATE OF encoding ON collections
-    WHEN (OLD.encoding='typed-v2' AND NEW.encoding<>'typed-v2') OR
-         (OLD.encoding='typed-v1' AND NEW.encoding='json-v1')
-    BEGIN SELECT RAISE(ABORT,'typed collection encoding has no in-place reverse'); END""",
-    """CREATE TRIGGER IF NOT EXISTS typed_encoding_descriptor_fixed BEFORE UPDATE ON typed_encoding_mappings
-    WHEN NEW.collection_id IS NOT OLD.collection_id OR NEW.generation IS NOT OLD.generation OR
-         NEW.layout_json IS NOT OLD.layout_json OR NEW.layout_hash IS NOT OLD.layout_hash
-    BEGIN SELECT RAISE(ABORT,'typed payload descriptor is immutable'); END""",
-    """CREATE TRIGGER IF NOT EXISTS typed_encoding_no_replace BEFORE INSERT ON typed_encoding_mappings
-    WHEN EXISTS(SELECT 1 FROM typed_encoding_mappings WHERE collection_id=NEW.collection_id AND generation=NEW.generation)
-    BEGIN SELECT RAISE(ABORT,'typed payload descriptor is immutable'); END""",
-    """CREATE TRIGGER IF NOT EXISTS typed_encoding_no_delete BEFORE DELETE ON typed_encoding_mappings
-    BEGIN SELECT RAISE(ABORT,'typed payload descriptor is retained'); END""",
-    """CREATE TRIGGER IF NOT EXISTS typed_encoding_state_forward BEFORE UPDATE OF state ON typed_encoding_mappings
-    WHEN NEW.state<>OLD.state AND NOT((OLD.state='building' AND NEW.state IN ('ready','failed')) OR
-                                     (OLD.state='ready' AND NEW.state='retired'))
-    BEGIN SELECT RAISE(ABORT,'typed payload state has no reverse transition'); END""",
-)
+def _triggers_v11(items: str) -> tuple[str, ...]:
+    """The v11 encoding triggers; ``items`` names the item table (``item_rows`` once schema 19 renames it)."""
+    return (
+        *_append_only_triggers("version_identity"),
+        f"""CREATE TRIGGER IF NOT EXISTS item_versions_mint_identity AFTER INSERT ON item_versions
+        BEGIN INSERT INTO version_identity(row_id,row_version,encoding,payload_hash,txn_id,schema_version,payload_generation)
+          VALUES(NEW.row_id,NEW.row_version,'json-v1',NEW.payload_hash,NEW.txn_id,
+                 (SELECT schema_version FROM {items} WHERE row_id=NEW.row_id),NULL); END""",
+        """CREATE TRIGGER IF NOT EXISTS version_identity_json_payload BEFORE INSERT ON version_identity
+        WHEN NEW.encoding='json-v1' AND NOT EXISTS(
+          SELECT 1 FROM item_versions WHERE row_id=NEW.row_id AND row_version=NEW.row_version)
+        BEGIN SELECT RAISE(ABORT,'version_identity requires its JSON payload'); END""",
+        f"""CREATE TRIGGER IF NOT EXISTS version_identity_typed_collection BEFORE INSERT ON version_identity
+        WHEN NEW.encoding<>'json-v1' AND NOT EXISTS(
+          SELECT 1 FROM {items} i JOIN collections c ON c.collection_id=i.collection_id
+          JOIN typed_encoding_mappings m ON m.collection_id=i.collection_id AND m.generation=NEW.payload_generation
+          WHERE i.row_id=NEW.row_id AND i.encoding=NEW.encoding AND c.encoding=NEW.encoding AND m.state='ready'
+          AND ((NEW.encoding='typed-v1' AND json_extract(m.layout_json,'$.version')=1) OR
+               (NEW.encoding='typed-v2' AND json_extract(m.layout_json,'$.version')=2)))
+        BEGIN SELECT RAISE(ABORT,'version_identity requires its typed payload in the ready generation'); END""",
+        f"""CREATE TRIGGER IF NOT EXISTS item_versions_json_rows_only BEFORE INSERT ON item_versions
+        WHEN EXISTS(SELECT 1 FROM {items} WHERE row_id=NEW.row_id AND encoding<>'json-v1')
+        BEGIN SELECT RAISE(ABORT,'typed rows take typed versions, not JSON payloads'); END""",
+        f"""CREATE TRIGGER IF NOT EXISTS items_encoding_matches_collection BEFORE INSERT ON {items}
+        WHEN EXISTS(SELECT 1 FROM collections WHERE collection_id=NEW.collection_id AND encoding<>NEW.encoding)
+        BEGIN SELECT RAISE(ABORT,'item encoding must match its collection encoding'); END""",
+        f"""CREATE TRIGGER IF NOT EXISTS items_encoding_update_matches_collection BEFORE UPDATE OF encoding ON {items}
+        WHEN EXISTS(SELECT 1 FROM collections WHERE collection_id=NEW.collection_id AND encoding<>NEW.encoding)
+        BEGIN SELECT RAISE(ABORT,'item encoding must match its collection encoding'); END""",
+        f"""CREATE TRIGGER IF NOT EXISTS items_collection_fixed BEFORE UPDATE OF collection_id ON {items}
+        WHEN NEW.collection_id IS NOT OLD.collection_id
+        BEGIN SELECT RAISE(ABORT,'item collection owns its immutable version bindings'); END""",
+        """CREATE TRIGGER IF NOT EXISTS collections_encoding_forward_only BEFORE UPDATE OF encoding ON collections
+        WHEN (OLD.encoding='typed-v2' AND NEW.encoding<>'typed-v2') OR
+             (OLD.encoding='typed-v1' AND NEW.encoding='json-v1')
+        BEGIN SELECT RAISE(ABORT,'typed collection encoding has no in-place reverse'); END""",
+        """CREATE TRIGGER IF NOT EXISTS typed_encoding_descriptor_fixed BEFORE UPDATE ON typed_encoding_mappings
+        WHEN NEW.collection_id IS NOT OLD.collection_id OR NEW.generation IS NOT OLD.generation OR
+             NEW.layout_json IS NOT OLD.layout_json OR NEW.layout_hash IS NOT OLD.layout_hash
+        BEGIN SELECT RAISE(ABORT,'typed payload descriptor is immutable'); END""",
+        """CREATE TRIGGER IF NOT EXISTS typed_encoding_no_replace BEFORE INSERT ON typed_encoding_mappings
+        WHEN EXISTS(SELECT 1 FROM typed_encoding_mappings WHERE collection_id=NEW.collection_id AND generation=NEW.generation)
+        BEGIN SELECT RAISE(ABORT,'typed payload descriptor is immutable'); END""",
+        """CREATE TRIGGER IF NOT EXISTS typed_encoding_no_delete BEFORE DELETE ON typed_encoding_mappings
+        BEGIN SELECT RAISE(ABORT,'typed payload descriptor is retained'); END""",
+        """CREATE TRIGGER IF NOT EXISTS typed_encoding_state_forward BEFORE UPDATE OF state ON typed_encoding_mappings
+        WHEN NEW.state<>OLD.state AND NOT((OLD.state='building' AND NEW.state IN ('ready','failed')) OR
+                                         (OLD.state='ready' AND NEW.state='retired'))
+        BEGIN SELECT RAISE(ABORT,'typed payload state has no reverse transition'); END""",
+    )
 
 
 def _migrate_to_14(conn: sqlite3.Connection) -> None:
@@ -1220,6 +1255,204 @@ def _migrate_to_18(conn: sqlite3.Connection) -> None:
 _TRIGGERS_V18 = _append_only_triggers("version_source_bindings")
 
 
+def _migrate_to_19(conn: sqlite3.Connection) -> None:
+    """Make a Records row retractable without losing it: ``items`` becomes the view of current rows.
+
+    The table that held every row is renamed ``item_rows`` and gains ``retracted_txn`` (``NULL`` while
+    the row is current). SQLite carries the rename into every child foreign key, index and trigger
+    body, so the typed, native and projection tables follow without a rewrite. ``items`` becomes a
+    view with the exact column list of schema 18 over the current rows, so every read of current state
+    stays as written, and ``item_rows_current`` keeps a current-row count index-only. The history
+    readers that must see a retracted row read ``item_rows``.
+
+    ``audit_effects`` is rebuilt, because SQLite cannot widen a CHECK in place: its ``effect`` admits
+    ``retract``. The rebuild keeps every column, the dependency completeness columns of schema 18 and
+    the foreign key from ``version_source_bindings``. That key names the table, not its row ids, so it
+    holds across the drop and the rename. ``ensure_schema`` restores its append-only triggers afterwards,
+    as it does for every rebuilt table.
+    """
+    conn.execute("ALTER TABLE items RENAME TO item_rows")
+    current = [row[1] for row in conn.execute("PRAGMA table_info(item_rows)")]
+    conn.execute("ALTER TABLE item_rows ADD COLUMN retracted_txn INTEGER")
+    conn.execute(f"CREATE VIEW items AS SELECT {', '.join(current)} FROM item_rows WHERE retracted_txn IS NULL")
+    conn.execute("CREATE INDEX item_rows_current ON item_rows(collection_id, row_id) WHERE retracted_txn IS NULL")
+    columns = [row[1] for row in conn.execute("PRAGMA table_info(audit_effects)")]
+    conn.execute("""CREATE TABLE audit_effects_v19(
+      txn_id INTEGER NOT NULL REFERENCES txns(txn_id) DEFERRABLE INITIALLY DEFERRED,
+      ordinal INTEGER NOT NULL,
+      row_id INTEGER REFERENCES item_rows(row_id),
+      item_key TEXT,
+      effect TEXT NOT NULL CHECK (effect IN ('insert', 'update', 'held', 'resume', 'retract')),
+      effect_label TEXT,
+      version_before INTEGER,
+      version_after INTEGER,
+      hash_before TEXT,
+      hash_after TEXT,
+      source_ref TEXT,
+      dependency_current_complete INTEGER CHECK(dependency_current_complete IN (0,1)),
+      dependency_prior_complete INTEGER CHECK(dependency_prior_complete IN (0,1)),
+      PRIMARY KEY (txn_id, ordinal)
+    ) STRICT, WITHOUT ROWID""")
+    listed = ", ".join(columns)
+    conn.execute(f"INSERT INTO audit_effects_v19({listed}) SELECT {listed} FROM audit_effects")
+    conn.execute("DROP TABLE audit_effects")
+    conn.execute("ALTER TABLE audit_effects_v19 RENAME TO audit_effects")
+    conn.execute("CREATE INDEX audit_effects_by_row ON audit_effects(row_id, txn_id)")
+
+
+def _migrate_to_20(conn: sqlite3.Connection) -> None:
+    """Add the store-mode derivation queue: one intent per path whose derived rows follow its bytes.
+
+    A governed write commits its pages with one intent per path, and the store thread derives the
+    lexical, identity, inbound and graph rows from the intents after the write's transaction. A
+    store from an earlier schema derived inside each write, so it starts with an empty queue.
+    """
+    # The operation column is a closed set that this schema fixes: derive a stored page (or drop the
+    # rows of a path the store no longer holds), or refresh a file that the store does not own.
+    conn.execute("""CREATE TABLE store_derivation_queue(
+      path TEXT PRIMARY KEY,
+      revision INTEGER NOT NULL,
+      operation TEXT NOT NULL CHECK(operation IN ('derive', 'refresh')),
+      queued_at TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      failed_code TEXT,
+      retry_at TEXT,
+      metered INTEGER NOT NULL DEFAULT 0 CHECK(metered IN (0, 1))
+    ) STRICT""")
+    conn.execute("CREATE INDEX store_derivation_queue_by_revision ON store_derivation_queue(revision)")
+
+
+def _migrate_to_21(conn: sqlite3.Connection) -> None:
+    """Store relationships and unit identities under the collection-store compatibility fence."""
+    conn.execute("ALTER TABLE store_manifest ADD COLUMN canonical_sha256 TEXT")
+    conn.execute(
+        "ALTER TABLE store_derivation_queue ADD COLUMN relationship_move INTEGER NOT NULL DEFAULT 0"
+        " CHECK(relationship_move IN (0,1))"
+    )
+    # The unit can outlive its page as an orphan. Its page path is deliberately not a foreign key.
+    conn.execute("""CREATE TABLE store_unit_ids(
+      id TEXT PRIMARY KEY,
+      parent_path TEXT NOT NULL,
+      parent_ref TEXT,
+      anchor TEXT NOT NULL
+    ) STRICT""")
+    conn.execute("""CREATE UNIQUE INDEX store_unit_ids_by_locator
+      ON store_unit_ids(parent_path, anchor, COALESCE(parent_ref, ''))""")
+    conn.execute("""CREATE TABLE store_relationships(
+      id TEXT PRIMARY KEY,
+      source_unit_id TEXT NOT NULL REFERENCES store_unit_ids(id),
+      relation_type TEXT NOT NULL,
+      target_unit_id TEXT REFERENCES store_unit_ids(id),
+      target_page_path TEXT,
+      target_page_ref TEXT,
+      created_revision INTEGER NOT NULL,
+      retired_revision INTEGER,
+      CHECK((target_unit_id IS NULL) != (target_page_path IS NULL)),
+      CHECK(target_page_path IS NOT NULL OR target_page_ref IS NULL)
+    ) STRICT""")
+    conn.execute("""CREATE INDEX store_relationships_by_source
+      ON store_relationships(source_unit_id, relation_type, id) WHERE retired_revision IS NULL""")
+    conn.execute("""CREATE INDEX store_relationships_by_target_unit
+      ON store_relationships(target_unit_id, relation_type, id) WHERE retired_revision IS NULL""")
+    conn.execute("""CREATE INDEX store_relationships_by_target_page
+      ON store_relationships(target_page_path, relation_type, id) WHERE retired_revision IS NULL""")
+    conn.execute("""CREATE INDEX store_relationships_retired_keys
+      ON store_relationships(source_unit_id, relation_type, target_unit_id, target_page_path,
+                             target_page_ref, retired_revision DESC) WHERE retired_revision IS NOT NULL""")
+    conn.execute("""CREATE UNIQUE INDEX store_relationships_unique_unit
+      ON store_relationships(source_unit_id, relation_type, target_unit_id)
+      WHERE retired_revision IS NULL AND target_unit_id IS NOT NULL""")
+    conn.execute("""CREATE UNIQUE INDEX store_relationships_unique_page_ref
+      ON store_relationships(source_unit_id, relation_type, target_page_ref)
+      WHERE retired_revision IS NULL AND target_page_ref IS NOT NULL""")
+    conn.execute("""CREATE UNIQUE INDEX store_relationships_unique_page_path
+      ON store_relationships(source_unit_id, relation_type, target_page_path)
+      WHERE retired_revision IS NULL AND target_page_path IS NOT NULL AND target_page_ref IS NULL""")
+    # These actions describe lifecycle transitions fixed by the store protocol.
+    conn.execute("""CREATE TABLE store_relationship_history(
+      relationship_id TEXT NOT NULL REFERENCES store_relationships(id),
+      revision INTEGER NOT NULL,
+      action TEXT NOT NULL CHECK(action IN ('add', 'retire', 'supersede')),
+      actor TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      at TEXT NOT NULL,
+      successor_id TEXT REFERENCES store_relationships(id),
+      PRIMARY KEY(relationship_id, revision, action),
+      CHECK((action = 'supersede') = (successor_id IS NOT NULL))
+    ) STRICT, WITHOUT ROWID""")
+
+
+def _add_timeline_facts(conn: sqlite3.Connection) -> None:
+    """Keep the authored timeline facts of Records writes, and the derived per-field span index.
+
+    ``version_effective`` holds the effective time a writer stated for a version; a defaulted time is
+    never stored, so every earlier version reads as taking effect when it was written. ``timeline_points``
+    holds each past point and each correction. ``txns.timeline_version`` marks a transaction whose event
+    material carries these facts, so the hash chain covers them; ``ADD COLUMN`` keeps ``txns`` in place,
+    as migration 18 did. ``field_span_state`` and ``field_spans`` derive from the versions and the facts,
+    so a snapshot copies them empty and a store rebuilds them on demand.
+    """
+    conn.execute("""CREATE TABLE version_effective(
+      row_id INTEGER NOT NULL,
+      row_version INTEGER NOT NULL,
+      effective_at TEXT NOT NULL,
+      PRIMARY KEY(row_id,row_version),
+      FOREIGN KEY(row_id,row_version) REFERENCES version_identity(row_id,row_version)
+    ) STRICT, WITHOUT ROWID""")
+    # Placement is a closed set this schema fixes. A past point holds its value (NULL when the field was absent);
+    # a current correction's value is its version's.
+    conn.execute("""CREATE TABLE timeline_points(
+      row_id INTEGER NOT NULL,
+      field_path TEXT NOT NULL,
+      txn_id INTEGER NOT NULL REFERENCES txns(txn_id) DEFERRABLE INITIALLY DEFERRED,
+      row_version INTEGER NOT NULL,
+      placement TEXT NOT NULL CHECK(placement IN ('current','past')),
+      effective_at TEXT NOT NULL,
+      value_json TEXT CHECK(value_json IS NULL OR (placement='past' AND json_valid(value_json))),
+      corrects_txn INTEGER REFERENCES txns(txn_id),
+      CHECK(placement='past' OR corrects_txn IS NOT NULL),
+      PRIMARY KEY(row_id,field_path,txn_id),
+      FOREIGN KEY(row_id,row_version) REFERENCES version_identity(row_id,row_version)
+    ) STRICT, WITHOUT ROWID""")
+    conn.execute("CREATE INDEX timeline_points_by_txn ON timeline_points(txn_id)")
+    conn.execute("ALTER TABLE txns ADD COLUMN timeline_version INTEGER CHECK(timeline_version IN (1))")
+    conn.execute("""CREATE TABLE field_span_state(
+      field_key INTEGER PRIMARY KEY,
+      collection_id TEXT NOT NULL,
+      field_path TEXT NOT NULL,
+      encoding_hash TEXT NOT NULL,
+      built_through INTEGER NOT NULL,
+      ready INTEGER NOT NULL CHECK(ready IN (0,1)),
+      UNIQUE(collection_id,field_path)
+    ) STRICT""")
+    # Times are UTC microseconds since the Unix epoch; end_at is NULL while a span is current. prior_tag,
+    # prior_key and prior_start_at hold the value and start of the span before for a link field, NULL for a row's
+    # first span and for every other field, so a read that merges a caller's hidden links decides each entry in place.
+    conn.execute("""CREATE TABLE field_spans(
+      field_key INTEGER NOT NULL,
+      value_tag INTEGER NOT NULL,
+      value_key TEXT NOT NULL,
+      start_at INTEGER NOT NULL,
+      start_seq INTEGER NOT NULL,
+      end_at INTEGER,
+      row_id INTEGER NOT NULL,
+      prior_tag INTEGER,
+      prior_key TEXT,
+      prior_start_at INTEGER,
+      PRIMARY KEY(field_key,value_tag,value_key,start_at,start_seq,row_id)
+    ) STRICT, WITHOUT ROWID""")
+    # end_at makes the by-start index cover a window read: a span's overlap is decided without a table seek. The
+    # prior columns let it cover a read that merges a caller's hidden links too.
+    conn.execute("CREATE INDEX field_spans_by_start ON field_spans"
+                 "(field_key,start_at,start_seq,row_id,end_at,prior_tag,prior_key,prior_start_at)")
+    conn.execute("CREATE INDEX field_spans_by_row ON field_spans(row_id,field_key,start_at,start_seq)")
+    for statement in _TRIGGERS_TIMELINE:
+        conn.execute(statement)
+
+
+_TRIGGERS_TIMELINE = (*_append_only_triggers("version_effective"), *_append_only_triggers("timeline_points"))
+
+
 def compatibility_ids(version: int | None = None) -> tuple[str, ...]:
     """The state compatibility ids that a store at ``version`` requires of a release that opens it.
 
@@ -1278,6 +1511,10 @@ def divergence_reason(conn: sqlite3.Connection) -> str | None:
     return None
 
 
+HELD_BY_COLLECTION_INDEX = (
+    "CREATE INDEX IF NOT EXISTS held_candidates_by_collection ON held_candidates(collection_id, held_id)")
+
+
 def ensure_schema(conn: Connection) -> int:
     """Apply packaged revisions in one writer-owned immediate transaction."""
     # Store libraries load with the first store, not with every CLI import.
@@ -1304,13 +1541,19 @@ def ensure_schema(conn: Connection) -> int:
                 if not raw.execute("SELECT 1 FROM alembic_version").fetchone() and current:
                     command.stamp(config, str(current))
                 command.upgrade(config, str(target))
-            encoding_triggers = _TRIGGERS_V11 if target >= 11 else _TRIGGERS_V5 if target >= 5 else ()
-            for statement in (*_TRIGGERS_V1, *encoding_triggers,
+            items = "item_rows" if target >= 19 else "items"
+            encoding_triggers = _triggers_v11(items) if target >= 11 else _triggers_v5(items) if target >= 5 else ()
+            for statement in (*_TRIGGERS_V1, *_item_triggers(items), *encoding_triggers,
                               *(_TRIGGERS_V9 if target >= 9 else ()), *(_TRIGGERS_V10 if target >= 10 else ()),
                               *(_TRIGGERS_V14 if target >= 14 else ()),
                               *(_TRIGGERS_V15 if target >= 15 else ()),
-                              *(_TRIGGERS_V18 if target >= 18 else ())):
+                              *(_TRIGGERS_V18 if target >= 18 else ()),
+                              *(_TRIGGERS_TIMELINE if target >= TIMELINE_SCHEMA_VERSION else ())):
                 raw.execute(statement)
+            # An index, not a revision: it serves one collection's held rows without a table scan, and a
+            # release without it reads and writes the same rows (design D14). It lives with the idempotent
+            # statements, so a writer of any release that opens the store may create it.
+            raw.execute(HELD_BY_COLLECTION_INDEX)
             if target >= 5:
                 from . import typed_storage
 

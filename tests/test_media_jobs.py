@@ -9,8 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import media_jobs
+from exomem import media_engines, media_jobs
 from exomem import vault as vault_module
+from exomem.capture_metadata import CaptureFacts
 from exomem.media_worker_child import _VaultLock
 
 
@@ -53,6 +54,12 @@ def test_old_ledger_read_stays_pure_and_the_next_write_adds_the_missing_columns(
     store = media_jobs.MediaJobStore(vault)
     job_id = store.enqueue(_job(vault))
     with sqlite3.connect(store.path) as connection:
+        connection.execute("DROP INDEX jobs_preview_due")
+        connection.execute("DROP INDEX jobs_preview_receipt_due")
+        connection.execute("DROP INDEX jobs_ordinary_state_id")
+        connection.execute("ALTER TABLE jobs DROP COLUMN preview_finish_error")
+        connection.execute("ALTER TABLE jobs DROP COLUMN preview_receipt_id")
+        connection.execute("ALTER TABLE jobs DROP COLUMN preview_sha256")
         connection.execute("ALTER TABLE jobs DROP COLUMN offload_generation")
         connection.execute("ALTER TABLE jobs DROP COLUMN do_offload")
         connection.execute("ALTER TABLE jobs DROP COLUMN retry_at")
@@ -62,9 +69,80 @@ def test_old_ledger_read_stays_pure_and_the_next_write_adds_the_missing_columns(
     assert pending.id == job_id and not pending.do_offload and pending.offload_generation == 0
     with sqlite3.connect(store.path) as connection:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
-        assert not {"do_offload", "offload_generation", "retry_at"} & columns
+        assert not {"do_offload", "offload_generation", "retry_at", "preview_finish_error", "preview_receipt_id"} & columns
     claimed = retained.claim_next()
     assert claimed.id == job_id and claimed.do_ocr and not claimed.do_offload
+    with sqlite3.connect(store.path) as connection:
+        assert {"preview_finish_error", "preview_receipt_id"} <= {
+            row[1] for row in connection.execute("PRAGMA table_info(jobs)")
+        }
+
+
+def test_a_replaced_preview_claim_cannot_publish_or_acknowledge_its_replacement(vault, monkeypatch):
+    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "previews")
+    monkeypatch.setattr(media_engines, "preview_worker_available", lambda: True)
+    store = media_jobs.MediaJobStore(vault)
+    original = _job(vault)
+    store.enqueue_preview(original.binary_path, original.sidecar_path, "a" * 64)
+    first = store.claim_next()
+    assert first is not None and first.preview_receipt_id
+    store.enqueue_preview(original.binary_path, original.sidecar_path, "b" * 64)
+    second = store.claim_next()
+    assert second is not None and second.id == first.id and second.preview_sha256 == "b" * 64
+    assert second.preview_receipt_id and second.preview_receipt_id != first.preview_receipt_id
+
+    def unexpected_install():
+        pytest.fail("the old preview claim published after the filing changed")
+
+    assert not store.publish_preview(first, unexpected_install)
+    store.retry_preview(first)
+    store.finish_preview(first)
+    installed = []
+
+    def install():
+        installed.append(second.preview_sha256)
+        return True
+
+    assert store.publish_preview(second, install)
+    assert installed == ["b" * 64]
+    store.finish_preview(second)
+    settled = store.get(second.id)
+    assert settled.state == media_jobs.COMPLETED and settled.preview_sha256 == "b" * 64
+
+
+def test_an_old_preview_receipt_does_not_match_a_recreated_ledger(vault, monkeypatch):
+    import base64
+
+    from exomem import media_previews, private_state
+
+    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "previews")
+    monkeypatch.setattr(media_engines, "preview_worker_available", lambda: True)
+    store = media_jobs.MediaJobStore(vault)
+    original = _job(vault)
+    digest = "a" * 64
+    store.enqueue_preview(original.binary_path, original.sidecar_path, digest)
+    first = store.claim_next()
+    assert first is not None and first.preview_receipt_id
+    relative = first.binary_path.relative_to(vault).as_posix()
+    path = media_previews._record_path(private_state.store(vault, media_previews.STORE), relative)
+    path.parent.mkdir()
+    private_state.write_record(
+        path.parent, path.stem,
+        {"version": 1, "path": relative, "sha256": digest, "receipt_id": first.preview_receipt_id,
+         "jpeg": base64.b64encode(b"\xff\xd8preview\xff\xd9").decode("ascii")},
+        temp_suffix=".tmp",
+    )
+    assert media_previews.confirm_install(vault, first)
+
+    store.path.unlink()
+    rebuilt = media_jobs.MediaJobStore(vault)
+    rebuilt.enqueue_preview(original.binary_path, original.sidecar_path, digest)
+    current = rebuilt.claim_next()
+    assert current is not None and current.preview_receipt_id
+    assert (current.id, current.claim_revision) == (first.id, first.claim_revision)
+    assert current.preview_receipt_id != first.preview_receipt_id
+    assert not media_previews.confirm_install(vault, current)
+    assert media_previews.read(vault, relative, digest) == b"\xff\xd8preview\xff\xd9"
 
 
 def test_interrupted_offload_column_upgrade_recovers_the_pending_job(vault: Path) -> None:
@@ -102,6 +180,24 @@ def test_processing_finalization_retirement_and_discard_preserve_the_offload_row
     store.discard(processing)
     assert store.get(offload_id).do_offload
     assert store.claim_next().id == offload_id
+
+
+def test_pending_extraction_keeps_day_precision_and_its_legacy_capture_projection(vault: Path) -> None:
+    store = media_jobs.MediaJobStore(vault)
+    store.enqueue(_job(vault))
+    claimed = store.claim_next()
+    capture = CaptureFacts(date="2024-06-01", date_source="camera-exif", saved_date="2024-06-03", width=640)
+
+    assert store.record_result(
+        claimed, kind="extraction", sidecar_before_hash="a" * 64,
+        binary_identity={"stat": [1, 2, 3, 4, 5], "sha256": "b" * 64},
+        payload={"text": "reading room", "engine": "test", **media_jobs.extraction_capture_fields(capture)},
+    )
+
+    [result] = store.pending_results()
+    assert result.payload["text"] == "reading room"
+    assert result.payload["capture"] == {"pixel_width": 640}
+    assert media_jobs.extraction_capture(result.payload) == capture
 
 
 def test_result_custody_rejects_a_refunded_stale_claim(vault: Path) -> None:
@@ -1845,6 +1941,57 @@ def test_only_a_longer_job_timeout_returns_a_file_that_outran_the_watchdog(
     assert store.claim_next() is not None
 
 
+def test_a_crash_blocked_file_returns_on_a_retry_or_once_under_another_release(vault: Path) -> None:
+    store = media_jobs.MediaJobStore(vault)
+    store.enqueue(_job(vault))
+
+    def crash(release: str) -> str | None:
+        error, context = media_jobs.crash_verdict(signal_name="SIGSEGV", exit_status=None, release=release)
+        claimed = store.claim_next()
+        assert claimed is not None
+        return store.record_crash_stop(claimed, release=release, stop_limit=3, error=error, context=context)
+
+    pending, crashed = media_jobs.PENDING, media_jobs.CHILD_CRASHED
+    assert [crash("1.0.0") for _ in range(3)] == [pending, pending, crashed]
+    # A start of the release that blocked it leaves it; a retry starts its count again.
+    assert store.recover_crash_blocks("1.0.0", stop_limit=3) == 0
+    assert store.retry() == 1
+    assert [crash("1.0.0") for _ in range(3)] == [pending, pending, crashed]
+    # The first start of another release tries a still-deadly file once more, not three times.
+    assert store.recover_crash_blocks("1.0.1", stop_limit=3) == 1
+    assert crash("1.0.1") == crashed
+    assert store.recover_crash_blocks("1.0.1", stop_limit=3) == 0
+    # Crashes under an earlier release do not count toward a block under a later one.
+    assert store.retry() == 1
+    assert [crash("1.0.1") for _ in range(2)] + [crash("1.0.2") for _ in range(3)] == [
+        pending, pending, pending, pending, crashed]
+
+
+def test_a_crash_blocked_reprocess_names_the_request_that_runs_it_again(vault: Path) -> None:
+    # A retry leaves a reprocess row alone, so telling the person to retry it does nothing.
+    store = media_jobs.MediaJobStore(vault)
+    job = _job(vault)
+    store.enqueue(job)
+    first = store.claim_next()
+    assert first is not None
+    store.complete(first)
+    assert store.request_extraction(job, None, None, reprocess=True) is not None
+    error, context = media_jobs.crash_verdict(signal_name="SIGSEGV", exit_status=None, release="1.0.0")
+    for _ in range(3):
+        claimed = store.claim_next()
+        assert claimed is not None and claimed.reprocess
+        store.record_crash_stop(claimed, release="1.0.0", stop_limit=3, error=error, context=context)
+
+    [row] = media_jobs.status(vault)["jobs"]
+    assert (row["state"], row["retryable"]) == (media_jobs.BLOCKED, False)
+    assert row["next_action"] == (
+        "a new Evermatter release retries the file by itself; to try it sooner, reprocess the file again"
+    )
+    assert store.retry() == 0
+    assert store.request_extraction(job, None, None, reprocess=True) is not None
+    assert media_jobs.status(vault)["jobs"][0]["state"] == media_jobs.PENDING
+
+
 def test_a_memory_blocked_return_keeps_the_files_watchdog_count(vault: Path) -> None:
     # The watchdog bounds a file at the stop limit times the timeout. A file that also
     # meets memory pressure must not get a fresh count each time it returns from it.
@@ -1907,7 +2054,7 @@ def test_cloud_job_blocked_on_an_engine_names_no_install(vault: Path, monkeypatc
     store.enqueue(_job(vault))
     claimed = store.claim_next()
     assert claimed is not None
-    store.mark(claimed, media_jobs.BLOCKED, "ExtractionUnavailable: pymupdf not installed")
+    store.mark(claimed, media_jobs.BLOCKED, "ExtractionUnavailable: pypdfium2 not installed")
 
     monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
     [row] = media_jobs.status(vault)["jobs"]
@@ -1930,3 +2077,52 @@ def test_a_tool_caller_sees_the_machines_gpu_facts_on_a_personal_install_but_not
 
     assert personal["gpu_preflight"]["result"] == "failed"
     assert set(cloud).isdisjoint(media_jobs.MACHINE_STATUS_FIELDS)
+
+
+def _failed_offload(store: media_jobs.MediaJobStore, vault: Path, name: str) -> media_jobs.MediaJob:
+    """An offload row that its claim failed, as a store outage leaves it."""
+    processing = _job(vault, name=name, ocr=False)
+    store.enqueue(
+        media_jobs.MediaJob(
+            processing.binary_path, processing.sidecar_path, media_jobs.OFFLOAD_MEDIA_TYPE, do_ocr=False, do_offload=True
+        )
+    )
+    claimed = store.claim_next()
+    assert claimed is not None and claimed.do_offload
+    assert store.mark(claimed, media_jobs.FAILED, "StoreNotServed: no running service serves this vault's store")
+    return claimed
+
+
+def test_a_failed_offload_that_a_scan_arms_again_waits_while_other_stages_run(vault: Path, monkeypatch) -> None:
+    """Catches a failed offload that a scan re-arms with no wait: it is the first claim again at once,
+    so the stages behind it never run while offloads keep failing."""
+    store = media_jobs.MediaJobStore(vault)
+    failed = _failed_offload(store, vault, "failing.bin")
+    store.enqueue(_job(vault, name="waiting.mp4"))
+
+    assert store.rearm_offload(failed)
+    claimed = store.claim_next()
+
+    assert claimed is not None and not claimed.do_offload and claimed.binary_path.name == "waiting.mp4"
+    assert store.claim_next() is None  # the offload waits out its first return time
+    after_the_wait = time.time() + media_jobs.RETRY_FIRST_SECONDS + 1
+    monkeypatch.setattr(media_jobs.time, "time", lambda: after_the_wait)
+    later = store.claim_next()
+    assert later is not None and later.do_offload and later.binary_path.name == "failing.bin"
+
+
+def test_a_failed_offload_with_hundreds_of_attempts_arms_again_behind_a_wait_and_keeps_its_error(
+    vault: Path,
+) -> None:
+    """Catches an upgrade that strands the offloads which already failed hundreds of times on the old code:
+    each stays failed, and nothing arms it again."""
+    store = media_jobs.MediaJobStore(vault)
+    failed = _failed_offload(store, vault, "failing.bin")
+    with sqlite3.connect(store.path) as ledger:
+        ledger.execute("UPDATE jobs SET attempts = 300 WHERE id = ?", (failed.id,))
+
+    assert store.rearm_offload(failed)
+
+    waiting = store.get(failed.id)
+    assert waiting.state == media_jobs.PENDING and "StoreNotServed" in waiting.last_error
+    assert store.claim_next() is None

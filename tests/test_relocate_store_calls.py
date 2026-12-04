@@ -1,0 +1,358 @@
+"""A relocation that runs on the store thread answers before the store stops waiting for it.
+
+A store-mode write runs on the store thread while its caller waits until an acknowledgement
+deadline, then hears that the outcome is unconfirmed (`MUTATION_ACKNOWLEDGEMENT_PENDING`). Each
+case drives the real dispatcher, the real service and its store thread. Pages are invented. The
+relocation's own clock stands in for work that took time, so no case depends on how fast the
+machine runs.
+"""
+
+from __future__ import annotations
+
+import shutil
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from conftest import FIXTURE_VAULT
+from test_collection_store_service import call, service  # noqa: F401
+from test_name_drift import AREA, _page, _pier_batch, _put
+
+from exomem import curation, relocate, request_budget, writer_lease
+from exomem.cli_ops import OpError
+from exomem.collection_store import runtime
+
+#: The acknowledgement window of a call: its request budget less the delivery reserve. It is wide,
+#: so that real work on a loaded machine never ends a call before the clock does.
+WINDOW_SECONDS = 40.0
+
+
+class _Clock:
+    """The relocation's clock: the real one, moved on by `ahead` for work that took that long."""
+
+    def __init__(self) -> None:
+        self.ahead = 0.0
+
+    def monotonic(self) -> float:
+        return time.monotonic() + self.ahead
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(time, name)
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
+    relocation_clock = _Clock()
+    monkeypatch.setattr(relocate, "time", relocation_clock)
+    return relocation_clock
+
+
+@pytest.fixture
+def served(service, monkeypatch: pytest.MonkeyPatch) -> Path:  # noqa: F811
+    """The served vault with its schema and top index, and the store routing that sends a
+    relocation to the store thread as a store-mode vault does."""
+    root = service.root
+    schema = "Knowledge Base/_Schema"
+    shutil.copytree(FIXTURE_VAULT / schema, root / schema, dirs_exist_ok=True)
+    # The top index anchors the name-drift review item.
+    shutil.copy(FIXTURE_VAULT / "Knowledge Base/index.md", root / "Knowledge Base/index.md")
+    routed = runtime.route_with_proof
+
+    def to_the_store_thread(command, vault_root, arguments, *, write=False):
+        if command == "maintain_memory" and write:
+            return runtime.Routed(runtime._server(root))  # noqa: SLF001 -- the service's own store thread
+        return routed(command, vault_root, arguments, write=write)
+
+    monkeypatch.setattr(runtime, "route_with_proof", to_the_store_thread)
+    return root
+
+
+@pytest.fixture
+def pier_pages(served: Path) -> list[str]:
+    """Two pages whose names drift from their titles, in the served vault."""
+    pages = []
+    for number in (1, 2):
+        pages.append(f"{AREA}/pier-note-{number}.md")
+        _put(served, pages[-1], _page(f"Pier note {number}", number=60 + number))
+    return pages
+
+
+def _relocate(
+    root: Path,
+    clock: _Clock,
+    action: str = "relocate",
+    *,
+    window: float = WINDOW_SECONDS,
+    ahead: float = 0.0,
+    **arguments: object,
+) -> dict:
+    """One MCP-shaped call: a request budget that the store thread's caller waits inside, and a
+    relocation clock that starts `ahead` of the real one."""
+    clock.ahead = ahead
+    budget = request_budget.RequestBudget(seconds=request_budget.DELIVERY_RESERVE_SECONDS + window)
+    token = request_budget.set_current(budget)
+    try:
+        return call(root, "maintain_memory", mode="curation", curation_action=action, **arguments)
+    finally:
+        request_budget.reset_current(token)
+
+
+def _spend_until(clock: _Clock, room: float) -> None:
+    """Move the relocation's clock to `room` before the store stops waiting for the call."""
+    deadline = writer_lease.acknowledgement_budget_deadline()
+    clock.ahead += max(0.0, deadline - room - clock.monotonic())
+
+
+def test_a_relocation_that_spent_the_window_answers_preparing_and_the_next_call_goes_on(
+    served, pier_pages, clock, monkeypatch  # noqa: F811
+) -> None:
+    """Failure caught: a relocation whose derivation spent the acknowledgement window ran its first
+    step anyway, because its check for the time left asked only for the delivery reserve, which the
+    store's wait had already spent. The store gave up first, the caller heard that the outcome was
+    unconfirmed, and no `preparing` answer arrived."""
+    monkeypatch.setattr(relocate, "PAUSE_ROOM_SECONDS", 1.0)
+    derive, prepare = relocate._derive, curation._prepare_step  # noqa: SLF001
+    derived = []
+
+    def derive_that_spent_the_window(*arguments, **keywords):
+        if not derived:
+            derived.append(True)
+            _spend_until(clock, 0.5)
+        return derive(*arguments, **keywords)
+
+    def step_that_took_a_share(*arguments, **keywords):
+        clock.ahead += WINDOW_SECONDS * 0.45
+        return prepare(*arguments, **keywords)
+
+    monkeypatch.setattr(relocate, "_derive", derive_that_spent_the_window)
+    monkeypatch.setattr(curation, "_prepare_step", step_that_took_a_share)
+
+    answers = [_relocate(served, clock, pages=pier_pages)]
+    while answers[-1].get("phase") == "preparing" and len(answers) < 8:
+        answers.append(_relocate(served, clock, pages=pier_pages))
+
+    *paused, sealed = answers
+    assert len(paused) >= 2 and all(answer["next_action"] == "relocate" for answer in paused)
+    assert sealed["sealed"] is True and sealed["next_action"] == "apply"
+
+
+@pytest.mark.parametrize(("action", "continues"), [("relocate", True), ("propose", False)])
+def test_a_store_call_that_outruns_its_caller_says_whether_the_same_call_goes_on(
+    served, pier_pages, clock, monkeypatch, action: str, continues: bool  # noqa: F811
+) -> None:
+    """Failure caught: a caller of a store-mode `relocate` whose first step outlasted the store's
+    wait was told to retry only with a replay identity that it cannot present, because the text
+    that names the same call was set only on the in-process route. A call that does not continue
+    keeps the replay-identity advice."""
+    release, finished = threading.Event(), threading.Event()
+    prepare = curation._prepare_step  # noqa: SLF001
+
+    def step_held_past_the_window(*arguments, **keywords):
+        release.wait(30)
+        try:
+            return prepare(*arguments, **keywords)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(curation, "_prepare_step", step_held_past_the_window)
+    plan = {
+        "version": 1,
+        "title": "Rename one page",
+        "steps": [
+            {
+                "step_id": "move-0001",
+                "kind": "move",
+                "args": {"old_path": pier_pages[0], "new_path": f"{AREA}/pier-note-one.md"},
+            }
+        ],
+    }
+    arguments = {"pages": pier_pages} if continues else {"plan": plan}
+
+    try:
+        with pytest.raises(OpError) as pending:
+            # The relocation's clock is far behind, so that its first step starts inside the window.
+            _relocate(served, clock, action, window=1.0, ahead=-1000.0, **arguments)
+    finally:
+        release.set()
+
+    assert pending.value.code == "MUTATION_ACKNOWLEDGEMENT_PENDING"
+    remediation = pending.value.as_public_dict()["remediation"]
+    assert ("same call" in remediation) is continues
+    assert ("original replay identity" in remediation) is not continues
+    assert finished.wait(10), "the store thread did not finish the accepted call"
+
+
+def _seal_as_the_store_stops_waiting(
+    clock: _Clock, monkeypatch: pytest.MonkeyPatch, *, room: float = 0.5
+) -> None:
+    """Make each seal end `room` seconds before the store stops waiting for its call, or after it
+    when `room` is negative."""
+    seal = curation.seal_proposal
+
+    def late_seal(*arguments, **keywords):
+        _spend_until(clock, room)
+        return seal(*arguments, **keywords)
+
+    monkeypatch.setattr(curation, "seal_proposal", late_seal)
+
+
+@pytest.mark.parametrize("room", [0.5, 20.0], ids=["inside-the-pause-room", "well-before-the-deadline"])
+def test_a_store_seal_is_handed_back_to_the_same_call_once(
+    served, clock, monkeypatch, room: float  # noqa: F811
+) -> None:
+    """Failure caught: a seal that the lease could not acknowledge in time was lost with its
+    caller's wait, so the repeat scanned the corpus, prepared every step and sealed again, and
+    could end late again without its answer ever arriving. Whether a call overran is known only
+    after its seal, so every store seal is kept, and a seal that ended well before the deadline is
+    handed back as well. The repeat is handed the seal once, while its run is still proposed, and a
+    later call derives afresh."""
+    ref, scans = _pier_batch(served, monkeypatch, 3)
+    _seal_as_the_store_stops_waiting(clock, monkeypatch, room=room)
+
+    first = _relocate(served, clock, review_ref=ref)
+    repeat = _relocate(served, clock, review_ref=ref)
+    after_the_repeat = len(scans)
+    _relocate(served, clock, review_ref=ref)
+
+    assert first["sealed"] is True
+    assert (repeat["run_id"], repeat["plan_fingerprint"]) == (
+        first["run_id"],
+        first["plan_fingerprint"],
+    )
+    assert after_the_repeat == 1, "the repeat prepared the batch again"
+    assert len(scans) == 2, "a later call was handed the seal that had been given once"
+
+
+def test_a_kept_seal_stays_for_a_repeat_that_ends_late_too(
+    served, clock, monkeypatch  # noqa: F811
+) -> None:
+    """Failure caught: the repeat that was handed a kept seal deleted it before it answered, so a
+    repeat whose own answer was lost at the store's wait left the third identical call with nothing
+    to be handed."""
+    ref, scans = _pier_batch(served, monkeypatch, 3)
+    _seal_as_the_store_stops_waiting(clock, monkeypatch)
+
+    first = _relocate(served, clock, review_ref=ref)
+    late_repeat = _relocate(served, clock, review_ref=ref, ahead=100.0)
+    third = _relocate(served, clock, review_ref=ref)
+
+    assert late_repeat["run_id"] == third["run_id"] == first["run_id"]
+    assert len(scans) == 1, "the third call prepared the batch again"
+
+
+def test_a_kept_seal_is_not_handed_back_once_its_run_was_applied(
+    served, clock, monkeypatch  # noqa: F811
+) -> None:
+    """Failure caught: a kept seal was handed back after a caller that received it had applied the
+    run to completion, so the next identical call answered with the completed run as a proposal and
+    the next batch was never proposed."""
+    ref, scans = _pier_batch(served, monkeypatch, 3)
+    _seal_as_the_store_stops_waiting(clock, monkeypatch, room=-0.5)
+    first = _relocate(served, clock, review_ref=ref)
+    run = {"run_id": first["run_id"], "plan_id": first["plan_id"]}
+
+    applied = _relocate(
+        served,
+        clock,
+        "apply",
+        **run,
+        expected_plan_fingerprint=first["plan_fingerprint"],
+        why="Approved.",
+    )
+    while applied["phase"] == "executing":
+        applied = _relocate(served, clock, "resume", **run)
+    assert applied["phase"] == "completed"
+    with pytest.raises(curation.CurationError) as nothing_left:
+        _relocate(served, clock, review_ref=ref)
+
+    assert nothing_left.value.code == "RELOCATE_REVIEW_ITEM_EMPTY"
+    assert len(scans) == 2, "the call was answered from the kept seal"
+
+
+def _refuse_the_first_derivation(
+    clock: _Clock, monkeypatch: pytest.MonkeyPatch, *, room: float
+) -> None:
+    """Make the first seal refuse `room` seconds before the store stops waiting for its call, or
+    after it when `room` is negative. Later seals go through, as after the cause was fixed."""
+    seal = curation.seal_proposal
+    refused: list[bool] = []
+
+    def refuse_once(*arguments, **keywords):
+        if refused:
+            return seal(*arguments, **keywords)
+        refused.append(True)
+        _spend_until(clock, room)
+        raise curation.CurationError("CURATION_BINDING_STALE", "a page changed while it was prepared")
+
+    monkeypatch.setattr(curation, "seal_proposal", refuse_once)
+
+
+def test_a_refusal_that_ends_after_the_store_stopped_waiting_is_handed_back_once(
+    served, clock, monkeypatch  # noqa: F811
+) -> None:
+    """Failure caught: a refusal that ended after the store stopped waiting was lost with its
+    caller's wait, so each repeat of a derivation that overran and then refused overran and refused
+    again, and no call ever heard the refusal while the text said that what the call finished is
+    kept. The repeat is handed the refusal once, and the call after it derives afresh."""
+    ref, scans = _pier_batch(served, monkeypatch, 3)
+    _refuse_the_first_derivation(clock, monkeypatch, room=-0.5)
+
+    with pytest.raises(curation.CurationError) as first:
+        _relocate(served, clock, review_ref=ref)
+    with pytest.raises(curation.CurationError) as repeat:
+        _relocate(served, clock, review_ref=ref)
+    after_the_repeat = len(scans)
+    fresh = _relocate(served, clock, review_ref=ref)
+
+    assert (repeat.value.code, repeat.value.reason) == (first.value.code, first.value.reason)
+    assert after_the_repeat == 1, "the repeat derived the plan again"
+    assert fresh["sealed"] is True and len(scans) == 2, "the call after it was handed the refusal again"
+
+
+def test_an_empty_review_item_found_after_the_store_stopped_waiting_is_handed_back_once(
+    served, clock, monkeypatch  # noqa: F811
+) -> None:
+    """Failure caught: the refusal of the scan that chooses a review item's batch was dropped with
+    the preparation, so on a vault whose scan outlasts the window each repeat scanned the corpus
+    again and refused late again, while the pending text said that the call's progress is kept."""
+    ref, _scans = _pier_batch(served, monkeypatch, 3)
+    covered = curation._pages_of_review_item  # noqa: SLF001 -- the scan that chooses the batch
+    scanned: list[bool] = []
+
+    def empty_once_the_window_is_spent(*arguments, **keywords):
+        scanned.append(True)
+        if len(scanned) > 1:
+            return covered(*arguments, **keywords)
+        _spend_until(clock, -0.5)
+        return []
+
+    monkeypatch.setattr(curation, "_pages_of_review_item", empty_once_the_window_is_spent)
+
+    with pytest.raises(curation.CurationError) as first:
+        _relocate(served, clock, review_ref=ref)
+    with pytest.raises(curation.CurationError) as repeat:
+        _relocate(served, clock, review_ref=ref)
+    scans_for_the_repeat = len(scanned)
+    fresh = _relocate(served, clock, review_ref=ref)
+
+    assert first.value.code == repeat.value.code == "RELOCATE_REVIEW_ITEM_EMPTY"
+    assert scans_for_the_repeat == 1, "the repeat scanned the corpus again"
+    assert fresh["sealed"] is True and len(scanned) == 2, "the call after it was refused again"
+
+
+def test_a_refusal_that_ends_inside_the_pause_room_is_not_kept(
+    served, clock, monkeypatch  # noqa: F811
+) -> None:
+    """Failure caught: every refusal was kept, so a caller that heard a refusal, fixed its cause and
+    made the same call again was refused again by the kept answer, without the plan being derived
+    from the vault as it now is. Only a refusal that its caller could not hear is kept."""
+    ref, scans = _pier_batch(served, monkeypatch, 3)
+    _refuse_the_first_derivation(clock, monkeypatch, room=0.5)
+
+    with pytest.raises(curation.CurationError):
+        _relocate(served, clock, review_ref=ref)
+    repeat = _relocate(served, clock, review_ref=ref)
+
+    assert repeat["sealed"] is True
+    assert len(scans) == 2, "the repeat was refused by a kept answer"

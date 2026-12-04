@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import dataclasses
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import date
 from functools import cached_property
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol
 
-from . import call_spans, recall_timing, temporal
+from . import call_spans, date_precision, recall_timing, temporal
+
+if TYPE_CHECKING:
+    from .note_types import Basis
 
 
 @dataclass(frozen=True)
@@ -30,13 +34,16 @@ class GraphProvenance:
     direction: str
     seed: str
     relation_label: str | None = None
+    #: The edge's authoring unit has ended: the hit is a former relation, not a current one.
+    history: bool = False
 
-    def as_dict(self) -> dict[str, str | None]:
+    def as_dict(self) -> dict[str, str | bool | None]:
         return {
             "relation_type": self.relation_type,
             "relation_label": self.relation_label,
             "direction": self.direction,
             "seed": self.seed,
+            **({"history": True} if self.history else {}),
         }
 
 
@@ -76,8 +83,10 @@ class ParsedPage:
         t = self.frontmatter.get("type")
         return str(t) if t else None
 
-    @property
-    def scope(self) -> str | None:
+    # A parsed page is shared across callers, and each admits the note-type overlay for itself, so
+    # every role-based reading takes the caller's basis. A graph build or a search request builds it
+    # once; the overlay loads once per basis, never once per page.
+    def scope_under(self, type_basis: Basis) -> str | None:
         """Per-type scope used by the public search result shape."""
         fm = self.frontmatter
         t = self.page_type
@@ -95,9 +104,11 @@ class ParsedPage:
             return str(fm["medium"]) if fm.get("medium") else None
         if t == "experiment":
             return str(fm["domain"]) if fm.get("domain") else None
-        if t == "entity":
+        from . import note_types
+
+        if type_basis.selects(t, note_types.entity_role):
             return str(fm["entity_type"]) if fm.get("entity_type") else None
-        if t == "source":
+        if type_basis.selects(t, note_types.captured_source):
             return str(fm["source_type"]) if fm.get("source_type") else None
         if t in ("research-note", "pattern", "insight", "failure"):
             return _project_or_projects()
@@ -149,6 +160,15 @@ class ParsedPage:
         ef = self.frontmatter.get("evidence_file")
         return str(ef) if ef else None
 
+    def capture_date_source_under(self, type_basis: Basis) -> str | None:
+        """How this media sidecar's capture day was found, as a filter reads it; None for any other page."""
+        if self.media_type is None:
+            return None
+        from . import structured_filters
+
+        source = structured_filters.page_view(self, type_basis).get("capture_date_source")
+        return source if isinstance(source, str) else None
+
     @property
     def parent_media(self) -> str | None:
         pm = self.frontmatter.get("parent_media")
@@ -178,19 +198,19 @@ class ParsedPage:
         except (TypeError, ValueError):
             return None
 
-    @property
-    def is_dataset_card(self) -> bool:
+    def is_dataset_card_under(self, type_basis: Basis) -> bool:
         # The structured-source-preservation spec fixes this card shape: `data_file` on a
         # `dataset-export` source (the older `dataset` type has no source kind).
+        from . import note_types
+
         return self.page_type == "dataset" or (
-            self.page_type == "source"
+            type_basis.selects(self.page_type, note_types.captured_source)
             and self.frontmatter.get("source_type") == "dataset-export"
             and bool(self.frontmatter.get("data_file"))
         )
 
-    @property
-    def file_kind(self) -> str:
-        if self.is_dataset_card:
+    def file_kind_under(self, type_basis: Basis) -> str:
+        if self.is_dataset_card_under(type_basis):
             fmt = self.frontmatter.get("format")
             return str(fmt).lower() if fmt else "dataset"
         if self.media_type:
@@ -246,13 +266,38 @@ class ParsedPage:
     def title_norm(self) -> str:
         return self.title.lower()
 
+    @cached_property
+    def metadata_terms(self) -> str:
+        """A picture's album, folder, capture-day and camera words (`picture_terms.terms`); empty for any other page.
+
+        Every lexical token field and the embedding chunks read them. They are no claim or passage
+        anchor and `search_body` stays without them, but a picture's semantic excerpt may quote its
+        terms chunk: the words come from the picture's own frontmatter, so the quote reveals nothing new.
+        """
+        from . import picture_terms
+
+        return picture_terms.terms(self.frontmatter, self.rel_path)
+
+    @property
+    def picture_label(self) -> str | None:
+        """The label a picture's hit reads as (`picture_terms.label`); None for any other page. Never searched."""
+        from . import picture_terms
+
+        return picture_terms.label(self.frontmatter, self.rel_path)
+
+    @property
+    def lexical_text(self) -> str:
+        """The text every lexical token field reads: the title, the search body and the metadata terms."""
+        text = self.title + " " + self.search_body
+        return f"{text}\n{self.metadata_terms}" if self.metadata_terms else text
+
     @property
     def stem_set(self) -> frozenset[str]:
         from . import bm25
 
         if not self.__dict__.get("_byte_bounded_cache") and "stem_set" in self.__dict__:
             return self.__dict__["stem_set"]
-        words = frozenset(bm25.tokenize(self.title + " " + self.search_body))
+        words = frozenset(bm25.tokenize(self.lexical_text))
         if not self.__dict__.get("_byte_bounded_cache"):
             self.__dict__["stem_set"] = words
         return words
@@ -268,6 +313,47 @@ class ParsedPage:
 def emitted_parent(parent_media: str | None, part_of: str | None) -> str | None:
     """The page a hit on a page is emitted as: a scene frame's video, or a part's Source."""
     return parent_media + ".md" if parent_media else part_of
+
+
+class RankingInputs(Protocol):
+    """What ranking reads of one admitted page generation.
+
+    A `RankingPage` holds all of it. A stored row holds the fields that order a candidate and decodes
+    the page's text on first read, so a pool that is only ordered never pays for it.
+    """
+
+    @property
+    def frontmatter(self) -> Mapping[str, Any]: ...
+    @property
+    def page_type(self) -> str | None: ...
+    @property
+    def updated(self) -> str: ...
+    @property
+    def media_type(self) -> str | None: ...
+    @property
+    def parent_media(self) -> str | None: ...
+    @property
+    def media_file(self) -> str | None: ...
+    @property
+    def frame_ts(self) -> float | None: ...
+    @property
+    def title_norm(self) -> str: ...
+    @property
+    def body_norm(self) -> str: ...
+    @property
+    def stem_set(self) -> frozenset[str]: ...
+    @property
+    def letter_script(self) -> str | None: ...
+    @property
+    def outbound_targets(self) -> tuple[str, ...]: ...
+    @property
+    def title(self) -> str: ...
+    @property
+    def superseded_by(self) -> tuple[str, ...]: ...
+    @property
+    def part_of(self) -> str | None: ...
+    @property
+    def emitted_parent(self) -> str | None: ...
 
 
 @dataclass(frozen=True)
@@ -325,6 +411,13 @@ def _format_timestamp(seconds: float) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
+#: What a page can lend to another page's hit: its text (excerpt, matched passage and part, transcript
+#: time) or its scene frame. Each `Hit` field that can be lent names its role in its field metadata.
+LENT_TEXT = "text"
+LENT_FRAME = "frame"
+LENT_ROLES = frozenset({LENT_TEXT, LENT_FRAME})
+
+
 @dataclass
 class Hit:
     path: str
@@ -332,7 +425,7 @@ class Hit:
     scope: str | None
     title: str
     updated: str
-    excerpt: str
+    excerpt: str = field(metadata={"lent": LENT_TEXT})
     bm25_rank: int | None = None
     vector_rank: int | None = None
     vector_score: float | None = None
@@ -348,15 +441,25 @@ class Hit:
     outside_kb: bool = False
     media_type: str | None = None
     media_file: str | None = None
+    #: A `capture-date-sources` key: how the page's capture day was found, so a caller can tell a stated
+    #: date from the day the source entered the vault. Unset for a page that is no photo or video sidecar.
+    capture_date_source: str | None = None
+    #: A picture hit's display label (`ParsedPage.picture_label`). Shown only: never searched or linked.
+    label: str | None = None
+    #: A note hit's pointers to the pictures its released prose links (`picture_pointers`), each with
+    #: `path`, `label`, `media_type` and `media_file`. Per reader, so never set on a cached candidate.
+    pictures: list[dict[str, str]] | None = None
+    #: True when the result page's pointer budget ran out before this note's linked pictures did.
+    pictures_truncated: bool = False
     clip_frame_ts: float | None = None
-    scene_frame: str | None = None
-    scene_frame_ts: float | None = None
+    scene_frame: str | None = field(default=None, metadata={"lent": LENT_FRAME})
+    scene_frame_ts: float | None = field(default=None, metadata={"lent": LENT_FRAME})
     #: For a Source whose extracted text continues on part pages: the part that matched and the
     #: matched passage (`text`, `part`, `offset` into the whole text, `length`). A dataset value
     #: hit has no parts: its `passage` holds `text` only and `matched_part` stays unset.
-    matched_part: int | None = None
-    passage: dict[str, object] | None = None
-    transcript_ts: float | None = None
+    matched_part: int | None = field(default=None, metadata={"lent": LENT_TEXT})
+    passage: dict[str, object] | None = field(default=None, metadata={"lent": LENT_TEXT})
+    transcript_ts: float | None = field(default=None, metadata={"lent": LENT_TEXT})
     status: str | None = None
     superseded_by: list[str] = field(default_factory=list)
     activation: float | None = None
@@ -375,14 +478,59 @@ class Hit:
     #: Set on a hit that `dataset_values` built from a dataset's values. It is raw content that
     #: only the full release level may release, so egress drops it below that; never serialized.
     dataset_value: bool = False
-    # Selected excerpts and annotations can disclose separate source snapshots.
+    # Selected excerpts and annotations can disclose separate source snapshots. A producer names here
+    # every page it took this hit's content from (`lend`), so the release step decides each of them.
     evidence_sources: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
+    # What each page in `evidence_sources` lent, as sorted role names (plain data, so a copy of the
+    # hit still encodes as JSON). A page with no entry may have lent anything.
+    lent_roles: dict[str, tuple[str, ...]] = field(default_factory=dict, repr=False, compare=False)
     # Release-plane annotation, attached by `governance.egress.annotate_hits`
     # strictly AFTER `find()` returns (design D2). It is per-principal, so it
     # must never be present on a candidate stored in the shared `_FIND_CACHE`
     # — `find()` deep-copies into the cache before annotation ever runs, and
     # `test_find_hot_cache_stays_principal_free` pins that.
     decision: Any = None
+
+    def lend(self, page: ParsedPage, *roles: str) -> None:
+        """Record that `page`, another page than this hit's own, supplied some of this hit's content.
+
+        `roles` name what it supplied (`LENT_TEXT`, `LENT_FRAME`); none names both. The page is
+        pinned to the snapshot the producer read, and the hit also pins its own page, so the cache
+        check that reads `evidence_sources` keeps covering it.
+        """
+        if page.rel_path == self.path:
+            return
+        if self.snapshot_hash:
+            self.evidence_sources.setdefault(self.path, self.snapshot_hash)
+        # A parsed page always carries its hash; an empty pin could only fail closed.
+        self.evidence_sources[page.rel_path] = page.snapshot_hash or ""
+        self.lend_path(page.rel_path, *roles)
+
+    def lend_path(self, path: str, *roles: str) -> None:
+        """Record a page that supplied some of this hit's content without being read: decided by path alone."""
+        if path != self.path:
+            lent = set(self.lent_roles.get(path, ())) | (set(roles) or LENT_ROLES)
+            self.lent_roles[path] = tuple(sorted(lent))
+
+    def borrowed_pages(self) -> dict[str, str | None]:
+        """The pages other than its own that its producer named as supplying its content, each with its pin.
+
+        A page named without being read has no pin. A part of the hit's Source is such a page on
+        every route that takes text from it, and the release step decides it by its own path. A part
+        has the Source's membership, but a session grant is bound to a path, so a caller whose grant
+        names only the Source loses what the part lent.
+        """
+        named = {**dict.fromkeys(self.lent_roles), **self.evidence_sources}
+        named.pop(self.path, None)
+        return {path: self.evidence_sources.get(path) for path in named}
+
+    def drop_borrowed(self, refused: Iterable[str]) -> None:
+        """Clear what the `refused` pages lent to this hit, and keep what the hit has of its own."""
+        roles = frozenset().union(*(self.lent_roles.get(path, LENT_ROLES) for path in refused))
+        for spec in dataclasses.fields(self):
+            if spec.metadata.get("lent") in roles:
+                # `excerpt` is the one lendable field with no default: it clears to empty.
+                setattr(self, spec.name, "" if spec.default is dataclasses.MISSING else spec.default)
 
     def as_dict(self) -> dict:
         out: dict = {
@@ -403,6 +551,14 @@ class Hit:
             out["media_type"] = self.media_type
         if self.media_file:
             out["media_file"] = self.media_file
+        if self.capture_date_source:
+            out["capture_date_source"] = self.capture_date_source
+        if self.label:
+            out["label"] = self.label
+        if self.pictures:
+            out["pictures"] = [dict(pointer) for pointer in self.pictures]
+        if self.pictures_truncated:
+            out["pictures_truncated"] = True
         if self.clip_frame_ts is not None:
             out["clip_match_at"] = _format_timestamp(self.clip_frame_ts)
         if self.scene_frame:
@@ -477,6 +633,14 @@ class Hit:
             out["media_type"] = self.media_type
         if self.media_file:
             out["media_file"] = self.media_file
+        if self.capture_date_source:
+            out["capture_date_source"] = self.capture_date_source
+        if self.label:
+            out["label"] = self.label
+        if self.pictures:
+            out["pictures"] = [dict(pointer) for pointer in self.pictures]
+        if self.pictures_truncated:
+            out["pictures_truncated"] = True
         if self.clip_frame_ts is not None:
             out["clip_match_at"] = _format_timestamp(self.clip_frame_ts)
         if self.scene_frame:
@@ -538,6 +702,9 @@ class SemanticUnitHit:
     check_by: str | None = None
     as_of: str | None = None
     until: str | None = None
+    # The written precision of each date. Absent means the default, which `as_dict` states.
+    as_of_precision: str | None = None
+    until_precision: str | None = None
     # A belief's rows and the statement rows (`semantic_units.UNIT_ROW_KEYS`). Context reads
     # them; no serializer below emits them.
     credence: str | None = None
@@ -556,6 +723,9 @@ class SemanticUnitHit:
     vector_rank: int | None = None
     vector_score: float | None = None
     mixed_units_truncated: int = 0
+    # Set when keyword ranking with `prefer_active` placed this unit after every active unit because
+    # its page is superseded. Private, like `snapshot_hash`: no serializer emits it.
+    demoted: bool = False
     # The requested dimension group that shows this unit in full, and its marks there
     # (`dimension_display.group_hits`). Both stay None outside a request for groups.
     dimension: str | None = None
@@ -595,10 +765,8 @@ class SemanticUnitHit:
             out["verdict"] = self.verdict
         if self.check_by is not None:
             out["check_by"] = self.check_by
-        if self.as_of is not None:
-            out["as_of"] = self.as_of
-        if self.until is not None:
-            out["until"] = self.until
+        # A date always travels with its precision, so a reader never has to guess how much of it is known.
+        out.update(date_precision.stated(self))
         if self.parent_superseded_by:
             out["parent_superseded_by"] = self.parent_superseded_by
         if self.relation_match is not None:

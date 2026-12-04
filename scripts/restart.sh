@@ -12,9 +12,12 @@ LABEL="com.exomem"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 LOG="$REPO_ROOT/logs/exomem.log"
-PROFILE="${EXOMEM_PROFILE:-hybrid}"
 
 . "$SCRIPT_DIR/_service-common.sh"
+
+# The profile may be named under any of its names in the process environment.
+PROFILE="$(exomem_process_setting EXOMEM_PROFILE)"
+PROFILE="${PROFILE:-hybrid}"
 
 # --- Preflight against the venv the service ACTUALLY runs ------------------------
 # This script used to restart blind. Its Windows twin gates on `doctor` first, and
@@ -26,16 +29,45 @@ SERVICE_PY="$(exomem_service_python || true)"
 if [[ -n "$SERVICE_PY" && -x "$SERVICE_PY" ]]; then
     DOCTOR_ARGS=(-m exomem doctor --profile "$PROFILE")
     VAULT="$(exomem_dotenv_value "$REPO_ROOT" EXOMEM_VAULT_PATH)"
-    [[ -z "$VAULT" ]] && VAULT="${EXOMEM_VAULT_PATH:-}"
+    [[ -z "$VAULT" ]] && VAULT="$(exomem_process_setting EXOMEM_VAULT_PATH)"
     [[ -n "$VAULT" ]] && DOCTOR_ARGS+=(--vault "$VAULT")
-    echo "Preflight: exomem doctor --profile $PROFILE..."
+    echo "Preflight: evermatter doctor --profile $PROFILE..."
     if ! "$SERVICE_PY" "${DOCTOR_ARGS[@]}"; then
         echo "Doctor preflight failed for profile '$PROFILE'; service NOT restarted." >&2
-        echo "Fix the findings, or set EXOMEM_PROFILE to the profile this box runs." >&2
+        echo "Fix the findings, or set EVERMATTER_PROFILE to the profile this box runs." >&2
         exit 1
     fi
 else
     echo "Could not resolve the service interpreter from the installed unit; skipping preflight." >&2
+fi
+
+if [[ "$(uname -s)" == Linux ]]; then
+    UNIT_FILE="$(exomem_unit_file)"
+    if exomem_service_is_managed "$UNIT_FILE"; then
+        if [[ -z "$SERVICE_PY" || ! -x "$SERVICE_PY" ]]; then
+            echo "Could not verify the installed launcher. The managed unit was not restarted." >&2
+            exit 1
+        fi
+        RUNTIME_DIR="$(exomem_managed_runtime_dir "$UNIT_FILE" "$SERVICE_PY")"
+        SERVICE_ID="$(exomem_service_id "$UNIT_FILE")"
+        if [[ -z "$RUNTIME_DIR" ]] || ! exomem_lock_managed_operator "$RUNTIME_DIR" MANAGED_OPERATOR_FD; then
+            echo "Could not reserve the managed unit. Retry after the other managed operation finishes." >&2
+            exit 1
+        fi
+        "$SERVICE_PY" -I "$EXOMEM_MANAGED_STOP_TOOL" verify-unit-runtime \
+            "$RUNTIME_DIR" "$SERVICE_ID" "$UNIT_FILE" "$SERVICE_PY"
+        STOP_INTENT="$("$SERVICE_PY" -I "$EXOMEM_MANAGED_STOP_TOOL" status "$RUNTIME_DIR")"
+        TRANSITION_RECEIPT="$(exomem_transition_receipt_path "$SERVICE_ID")"
+        if ! exomem_assert_no_launcher_recovery "$SERVICE_PY" "$RUNTIME_DIR"; then
+            echo "The launcher refresh needs recovery. Run scripts/upgrade.sh --refresh-launcher --resume-stopped-transition before restarting." >&2
+            exit 1
+        fi
+        if [[ "$STOP_INTENT" != null || -e "$RUNTIME_DIR/transition.json" || -L "$RUNTIME_DIR/transition.json" \
+            || -e "$TRANSITION_RECEIPT" || -L "$TRANSITION_RECEIPT" ]]; then
+            echo "A managed transition needs recovery. Check managed status and finish recovery before restarting." >&2
+            exit 1
+        fi
+    fi
 fi
 
 # Archive the app log (instead of truncating it) so the post-restart tail
@@ -58,6 +90,9 @@ case "$(uname -s)" in
         ;;
     Linux)
         systemctl --user restart exomem
+        if [[ -n "${MANAGED_OPERATOR_FD:-}" ]]; then
+            exec {MANAGED_OPERATOR_FD}>&-
+        fi
         echo "Restarted systemd user service 'exomem'."
         ;;
     *)

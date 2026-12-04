@@ -328,13 +328,18 @@ def test_the_owner_keeps_every_identifier(governed: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+# A prose link alone. A specific relation to the same page settles the plain link out of the queue,
+# so a fixture that needs a queue candidate keeps the link without one.
+_PROSE_LINK = "See [[{t}]] for background on the rollout.\n"
+
+
 def _stem_beats_title() -> tuple[dict[str, str], dict[str, str]]:
     """A visible title `gamma` loses to a withheld stem `gamma`."""
     base = {
         **_filler(),
         f"{NOTES}/alpha.md": _page(
             "Alpha",
-            "See [[gamma]] for background on the rollout.\n\n## Relations\n\n- supports [[gamma]]\n",
+            _PROSE_LINK.format(t="gamma"),
             type="insight",
         ),
         f"{NOTES}/g-page.md": _page("gamma", "Gamma rollout background.", type="insight", title="gamma"),
@@ -1441,7 +1446,13 @@ def test_a_withheld_raw_file_reads_as_absent_to_the_pointer_audit_and_repair(
 
     stale = f"{KB}/Sources/Other/secret.json"
     base = {_OPEN_CARD: _page("Open Card", "Raw text.", type="source", data_file=stale)}
-    withheld = {_WITHHELD_BYTES: '{"withheld": true}'}
+    withheld = {
+        _WITHHELD_BYTES: '{"withheld": true}',
+        f"{KB}/Sources/Withheld/hidden-card.md": _page(
+            "Hidden Card", "Raw text.", type="source", data_file=stale,
+        ),
+        f"{KB}/Notes/Withheld/report.pdf": "withheld report bytes",
+    }
     vaults = {
         "B": _materialize(tmp_path / "B" / "vault", dict(base), audience, scope=_WRITE_SCOPE),
         "A": _materialize(
@@ -1456,14 +1467,19 @@ def test_a_withheld_raw_file_reads_as_absent_to_the_pointer_audit_and_repair(
             report = audit_module.audit(vault, categories=["source_pointer_drift"])
         return _text([finding.as_dict() for finding in report.findings])
 
-    def repaired(vault: Path) -> str:
+    def repaired(vault: Path, artifact: str) -> str:
         return _text(_call(
             vault, _writer(audience), "manage_memory_file", operation="reclassify",
-            path=_OPEN_CARD, artifact_path=_WITHHELD_BYTES, reason="the file moved",
+            path=_OPEN_CARD, artifact_path=artifact, reason="the file moved",
         ))
 
     assert audited(vaults["A"]) == audited(vaults["B"]) != "[]"
-    assert repaired(vaults["A"]) == repaired(vaults["B"])
+    for artifact in (
+        _WITHHELD_BYTES,
+        f"{KB}/Sources/Withheld/hidden-card.md",
+        f"{KB}/Notes/Withheld/report.pdf",
+    ):
+        assert repaired(vaults["A"], artifact) == repaired(vaults["B"], artifact), artifact
     assert page_bytes(vaults["A"], _OPEN_CARD) == card_before
 
 
@@ -1897,8 +1913,8 @@ _GUESSED = "quartz-ledger"
 
 
 def _withheld_linkers(target: str) -> dict[str, tuple[str, str]]:
-    """Withheld pages linking `target`: one the move cannot rewrite cleanly
-    because its contract refuses, one in an append-only tree, and one it can."""
+    """Withheld pages linking `target`: one with debt from before the contract (no semantic
+    units), one in an append-only tree, and one that complies."""
     return {
         "non-compliant": (
             f"{INSIGHTS}/Withheld/w.md",
@@ -2037,23 +2053,36 @@ def test_a_restricted_file_delete_counts_the_links_it_may_see(
         assert answers["C"] == answers["B"], detail
 
 
-def test_the_owner_is_still_refused_a_linker_it_cannot_rewrite(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("linker", "rewritten"), [("non-compliant", True), ("sources", False)])
+def test_the_owner_gets_no_skip_for_a_withheld_linker(
+    tmp_path: Path, linker: str, rewritten: bool
+) -> None:
+    """A restricted writer's move leaves a withheld linker as it is and commits. The owner may
+    write a page withheld from others, so it gets no such skip. Its move rewrites a linker that
+    keeps its old debt. A linker in an append-only tree, which the move cannot rewrite, refuses
+    the move. Catches: the restricted writer's skip reaching the owner, and an owner's move
+    refused for a linker's old debt."""
     base = {
         f"{INSIGHTS}/alpha.md": _typed("Alpha", "A.", f"{INSIGHTS}/zeta"),
         f"{INSIGHTS}/zeta.md": _typed("Zeta", "Z.", f"{INSIGHTS}/alpha"),
     }
-    for linker in ("non-compliant", "sources"):
-        hidden, text = _withheld_linkers(f"{INSIGHTS}/zeta")[linker]
-        vault = _materialize(
-            tmp_path / linker / "vault", {**base, hidden: text}, "external",
-            scope="Notes/Insights/Withheld/**, Sources/Withheld/**",
-        )
-        answer = _call(
-            vault, None, "manage_memory_file", operation="move",
-            old_path=f"{INSIGHTS}/zeta.md", new_path=f"{INSIGHTS}/zeta-x.md",
-            update_wikilinks=True,
-        )
-        assert answer.get("__error__"), (linker, answer)
+    hidden, text = _withheld_linkers(f"{INSIGHTS}/zeta")[linker]
+    vault = _materialize(
+        tmp_path / "vault", {**base, hidden: text}, "external",
+        scope="Notes/Insights/Withheld/**, Sources/Withheld/**",
+    )
+
+    answer = _call(
+        vault, None, "manage_memory_file", operation="move",
+        old_path=f"{INSIGHTS}/zeta.md", new_path=f"{INSIGHTS}/zeta-x.md",
+        update_wikilinks=True,
+    )
+
+    if rewritten:
+        assert "__error__" not in answer, answer
+        assert page_bytes(vault, hidden).decode() == text.replace("zeta]]", "zeta-x]]")
+    else:
+        assert answer.get("__error__"), answer
         assert page_bytes(vault, hidden).decode() == text
 
 
@@ -3101,7 +3130,7 @@ def test_a_caller_raw_withholds_from_gets_no_lane_ranks_or_scores(
 def _relation_review_fixture() -> tuple[dict[str, str], dict[str, str]]:
     base = {
         **_filler(),
-        f"{NOTES}/alpha.md": _page("Alpha", _LINKS_TO.format(t="beta"), type="insight"),
+        f"{NOTES}/alpha.md": _page("Alpha", _PROSE_LINK.format(t="beta"), type="insight"),
         f"{NOTES}/beta.md": _page("Beta", "Beta rollout background.", type="insight"),
     }
     withheld = {f"{WITHHELD_DIR}/other-page.md": _page("Hidden Draft", "Withheld body text.")}

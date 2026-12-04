@@ -18,11 +18,12 @@ from pathlib import Path
 from .. import document_containers, find_corpus, vault
 from ..find_types import ParsedPage
 from ..kbdir import managed_root_rel
-from . import bridges, membership, raw_protection
+from . import bridges, membership, raw_protection, trusted_views
 from .policy import Policy
 
 # Bump when normalized subjects or the simple-page proof change; independent of policy revisions.
-FACTS_VERSION = 1
+# Version 2: a fence behind repeated byte-order marks is ambiguous metadata (`frontmatter_valid` False).
+FACTS_VERSION = 2
 
 
 def create_schema(conn: sqlite3.Connection) -> None:
@@ -38,29 +39,59 @@ def create_schema(conn: sqlite3.Connection) -> None:
 
 def simple_page(path: str, raw: bytes, page: ParsedPage | None) -> bool:
     """Whether one page's scopes determine its content floor and release selection."""
+    return scope_parents(path, raw, page) == () and not raw_protection.marked(path)
+
+
+def scope_parents(path: str, raw: bytes, page: ParsedPage | None) -> tuple[str, ...] | None:
+    """The other pages whose bytes this page's scopes and content floors read.
+
+    `()` for none, and the one inheritance parent (`membership.inheritance_edge`) of an extraction
+    part or a scene frame. None when they read anything else: a container binding, a bridge's
+    sources, collection state, or a frontmatter that the normalized parse reads differently. A RAW
+    marking is not judged here: its floor reads the caller's authority, not another page.
+    """
+    return scope_reading(path, raw, page)[0]
+
+
+def scope_reading(path: str, raw: bytes, page: ParsedPage | None) -> tuple[tuple[str, ...] | None, str]:
+    """`scope_parents` with the reason it gave None, named for the census that counts each kind of exception.
+
+    The reason is empty when the parents are known. Each name stands for the one condition below that
+    failed, so the census reads the same conditions the proof applies and keeps no copy of them.
+    """
     from ..collection_store import ownership as collections
     from ..vault_store import ownership
 
     if page is None:
-        return False
+        return None, "not_markdown"
     try:
         frontmatter, _, _ = vault.parse_frontmatter(raw.decode("utf-8"))
     except (UnicodeDecodeError, vault.FrontmatterError):
-        return False
+        return None, "unreadable_frontmatter"
     # Custody reads raw bytes; normalized Markdown must agree before it can prove any claim absent.
     if frontmatter != page.frontmatter:
-        return False
-    return (
-        ownership.classify(path) is ownership.Ownership.PAGE
-        and path.lower().endswith(".md")
-        # These closed custody, extraction and frame fields require the scalar dependency chain.
-        and "container_member" not in frontmatter
-        and "part_of" not in frontmatter and "parent_media" not in frontmatter
-        # Only the parsed bridge grammar proves absence; the byte probe is a positive cache guard.
-        and bridges.parse_bridge_frontmatter(frontmatter) == (None, None)
-        and not raw_protection.marked(path)
-        and not document_containers.in_payload_tree(path) and not collections.relevant(path)
-    )
+        return None, "frontmatter_disagreement"
+    if not (ownership.classify(path) is ownership.Ownership.PAGE and ownership.is_markdown(path)):
+        return None, "outside_page_ownership"
+    # A container claim names its parent through a stored binding, which no path names.
+    if "container_member" in frontmatter:
+        return None, "container_child"
+    # Parse bridge metadata before treating the page as independent of its sources.
+    if bridges.parse_bridge_frontmatter(frontmatter) != (None, None):
+        return None, "bridge"
+    if document_containers.in_payload_tree(path):
+        return None, "payload_tree"
+    if collections.relevant(path):
+        return None, "collection_layer"
+    part, frame = "part_of" in frontmatter, "parent_media" in frontmatter
+    if not (part or frame):
+        return (), ""
+    edge = membership.inheritance_edge(path, part_of=part, parent_media=page.parent_media)
+    # Exactly one of these closed extraction and frame claims, with the edge membership reads for it.
+    # A claim without its edge, or both claims, stays on the scalar dependency chain.
+    if edge is None or part == frame or edge.kind != (membership.PART_EDGE if part else membership.FRAME_EDGE):
+        return None, "inheritance_claim_without_its_edge"
+    return (edge.parent,), ""
 
 
 def replace_row(
@@ -118,6 +149,11 @@ def _subject(raw: str, path: str) -> membership.MarkdownSubject:
     return subject
 
 
+def decode_subject(text: str, path: str) -> membership.MarkdownSubject:
+    """The selector facts that a `page_admission` row holds for `path`; `ValueError` or `TypeError` when malformed."""
+    return _subject(text, path)
+
+
 #: Entries kept for each vault's scope sets. The bound sits above the 50,000-page case, so the load target never evicts.
 _SCOPE_ENTRIES_MAX = 65_536
 #: Summed subject-text bytes kept for each vault (the stored text is ASCII, so characters are bytes). It bounds the text and the page path inside it, not the whole memo: with about 245 B of table and string headers for each entry, one vault holds at most about 80 MiB.
@@ -161,8 +197,13 @@ def _scope_header(root: Path, policy: Policy, memo: dict) -> tuple:
     key = (__name__, "scope header", policy.fingerprint, managed_root_rel())
     kept = memo.get(key)
     if kept is None:
-        kept = memo[key] = (FACTS_VERSION, *membership.subject_inputs(root, policy))
+        kept = memo[key] = scope_header(root, policy)
     return kept
+
+
+def scope_header(root: Path, policy: Policy) -> tuple:
+    """The header of the process map of scope sets, computed anew: a caller that holds no request memo keeps it itself."""
+    return (FACTS_VERSION, *membership.subject_inputs(root, policy))
 
 
 def _remember(root: Path, header: tuple, touched: list[str], fresh: dict[str, tuple]) -> None:
@@ -221,6 +262,30 @@ def _resolve(
         _remember(root, header, touched, fresh)
 
 
+def subject_scopes(root: Path, policy: Policy, header: tuple, path: str, text: str) -> frozenset[str] | None:
+    """The scope set of one stored subject, from the process map under `header` or evaluated and kept on a miss.
+
+    It reads no request memo, so a worker thread of a request takes it as the request's own thread does.
+    None when the subject text is malformed or its membership is unresolved: the caller treats the page as
+    one that no scope set describes.
+    """
+    held = _SCOPE_MEMOS.get(str(root))
+    if held is not None and held.header == header:
+        entry = held.entries.get(text)
+        if entry is not None and entry[0] == path:  # a row that names another page is no hit
+            return entry[1]
+    try:
+        subject = _subject(text, path)
+    except (TypeError, ValueError):
+        return None
+    try:
+        found = membership.evaluate_subject(root, subject, policy)
+    except membership.MembershipUnresolved:
+        found = None  # Unresolved stays unresolved: an empty set would release the page as unscoped.
+    _remember(root, header, [], {text: (path, found)})
+    return found
+
+
 def scopes_many(root: Path, paths: list[str], policy: Policy) -> dict[str, frozenset[str]]:
     """Resolve proven ordinary pages; every omitted path still needs the scalar chain.
 
@@ -234,8 +299,40 @@ def scopes_many(root: Path, paths: list[str], policy: Policy) -> dict[str, froze
     memo = read.request_memo(root)
     if memo is None:
         return {}
+    unique_paths = dict.fromkeys(paths)
+    facts = _facts(root, memo, unique_paths)
+    scopes = memo.setdefault((__name__, "scopes", policy.fingerprint), {})
+    pending = {
+        path: fact for path in unique_paths
+        if (fact := facts.get(path)) is not None and (path, fact[0]) not in scopes
+    }
+    if pending:
+        _resolve(root, policy, memo, facts, scopes, pending)
+    return {
+        path: found for path in unique_paths
+        if (fact := facts.get(path)) is not None
+        and (found := scopes.get((path, fact[0]))) is not None
+    }
+
+
+def proven_simple(root: Path, paths: list[str]) -> dict[str, str]:
+    """The paths whose current facts prove a simple page (`simple_page`), with the hash of the bytes
+    that the facts describe, in the request's pinned snapshot. Empty outside a store request."""
+    from ..vault_store import read
+
+    memo = read.request_memo(root)
+    if memo is None:
+        return {}
+    facts = _facts(root, memo, dict.fromkeys(paths))
+    return {path: fact[0] for path in paths if (fact := facts.get(path)) is not None}
+
+
+def _facts(root: Path, memo: dict, unique_paths: dict[str, None]) -> dict:
+    """The request's facts by path: `(sha256, subject text, size)` for a proven simple page, else None."""
+    from ..vault_store import read
+
     facts = memo.setdefault((__name__, "facts"), {})
-    wanted = [path for path in dict.fromkeys(paths) if path not in facts]
+    wanted = [path for path in unique_paths if path not in facts]
     if wanted:
         pages = read.owned_as_pages(root, wanted)
         with read.snapshot(root) as snapshot:
@@ -246,25 +343,18 @@ def scopes_many(root: Path, paths: list[str], policy: Policy) -> dict[str, froze
                 for start in range(0, len(wanted), read.KEYS_PER_QUERY):
                     chunk = wanted[start:start + read.KEYS_PER_QUERY]
                     facts.update(dict.fromkeys(chunk))
+                    # The governance kernel reads the facts whole, through trusted views (D9).
+                    facts_src = trusted_views.source(conn, "page_admission")
+                    meta_src = trusted_views.source(conn, "store_pages_meta")
                     for path, sha256, version, simple, raw, size in conn.execute(
                         "SELECT f.path, f.sha256, f.facts_version, f.simple, f.subject, p.size "
-                        "FROM page_admission f JOIN store_pages p ON p.path = f.path AND p.sha256 = f.sha256 "
+                        f"FROM {facts_src} f JOIN {meta_src} p "
+                        "ON p.path = f.path AND p.sha256 = f.sha256 "
                         "WHERE f.path IN (SELECT value FROM json_each(?))", (json.dumps(chunk),),
                     ):
                         if version == FACTS_VERSION and simple and pages[path]:
                             facts[path] = (sha256, raw, size)  # decoded only on a miss of the scope-set memo
-    scopes = memo.setdefault((__name__, "scopes", policy.fingerprint), {})
-    pending = {
-        path: fact for path in dict.fromkeys(paths)
-        if (fact := facts.get(path)) is not None and (path, fact[0]) not in scopes
-    }
-    if pending:
-        _resolve(root, policy, memo, facts, scopes, pending)
-    return {
-        path: found for path in dict.fromkeys(paths)
-        if (fact := facts.get(path)) is not None
-        and (found := scopes.get((path, fact[0]))) is not None
-    }
+    return facts
 
 
 def evidence(root: Path, path: str) -> tuple[str, int]:

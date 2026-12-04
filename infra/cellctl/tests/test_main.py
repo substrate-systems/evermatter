@@ -35,6 +35,25 @@ def test_an_ordinary_model_env_loads(monkeypatch) -> None:
     assert main.build_cluster_config().model_env == {"EXOMEM_EMBED_BACKEND": "onnx"}
 
 
+def test_a_shared_worker_cell_takes_the_chart_passage_matrix_budget(monkeypatch) -> None:
+    # The shared-worker resources in the chart carry no budget key, so a cell placed there would
+    # otherwise keep the 512Mi default even when the operator turned the matrix off.
+    _settings_env(monkeypatch, {})
+    monkeypatch.setenv("CELLCTL_CELL_PASSAGE_MATRIX_BUDGET", "0Mi")
+    monkeypatch.setenv(
+        "CELLCTL_SHARED_WORKER",
+        json.dumps({
+            "mode": "selected", "cell_ids": ["aaaaaaaaaaaaaaaa"], "profile": "qualified-test",
+            "topology_key": "topology.kubernetes.io/zone", "topology_value": "test-zone",
+            "occupancy": 2, "reserve_cpu": "0", "reserve_memory": "0",
+            "resources": {"cpu_request": "1", "cpu_limit": "2", "memory_request": "2Gi",
+                          "memory_limit": "3Gi"},
+        }),
+    )
+    resources, _placement = main.build_cluster_config().workload_for_cell("aaaaaaaaaaaaaaaa")
+    assert resources.passage_matrix_budget == "0Mi"
+
+
 @pytest.mark.parametrize(
     "key",
     [
@@ -230,6 +249,21 @@ def test_unusable_retention_configuration_stays_evidence_without_blocking_startu
     assert main.build_cluster_config().key_retention_sources
 
 
+@pytest.mark.parametrize(("raw", "expected"), [("86400", 86400), (None, None), ("0", None), ("-5", None), ("a day", None)])
+def test_the_retention_maximum_age_is_whole_seconds_above_zero_and_a_bad_value_never_blocks_startup(
+    monkeypatch, raw: str | None, expected: int | None,
+) -> None:
+    """Defect: a bad chart value stops cellctl at start, so no cell workflow runs; or a missing or zero age is
+    taken as no limit, and every stale source reads as fresh at a cell's last live key."""
+    _settings_env(monkeypatch, {})
+    if raw is None:
+        monkeypatch.delenv("CELLCTL_KEY_RETENTION_MAX_AGE", raising=False)
+    else:
+        monkeypatch.setenv("CELLCTL_KEY_RETENTION_MAX_AGE", raw)
+
+    assert main.build_cluster_config().key_retention_max_age == expected
+
+
 @pytest.mark.parametrize("name", [
     "CELLCTL_UPGRADE_WINDOW_ENABLED", "CELLCTL_UPGRADE_WINDOW_LOOKBACK_DAYS", "CELLCTL_UPGRADE_WINDOW_MIN_COVERAGE",
     "CELLCTL_UPGRADE_WINDOW_DEFAULT_HOUR_START", "CELLCTL_UPGRADE_WINDOW_DEFAULT_HOUR_END",
@@ -246,6 +280,29 @@ def test_cellctl_refuses_to_start_without_an_upgrade_window_value(monkeypatch, n
 
     with pytest.raises(ValueError, match=name):
         main.build_reconcile_config()
+
+
+def _reconcile_env(monkeypatch) -> None:
+    monkeypatch.setenv("CELLCTL_UPGRADE_READY_DEADLINE_MINUTES", "30")
+    monkeypatch.setenv("CELLCTL_UPGRADE_CONCURRENCY_PER_NODE", "1")
+    monkeypatch.setenv("CELLCTL_UPGRADE_PREPARE_ENABLED", "true")
+
+
+def test_the_export_ttl_reads_its_evermatter_name(monkeypatch) -> None:
+    # A deployment that renamed the setting to the product prefix must not fall back to the 24-hour default.
+    _reconcile_env(monkeypatch)
+    monkeypatch.delenv("EXOMEM_EXPORT_TTL_HOURS", raising=False)
+    monkeypatch.setenv("EVERMATTER_EXPORT_TTL_HOURS", "6")
+
+    assert main.build_reconcile_config().export_ttl == timedelta(hours=6)
+
+
+def test_the_export_ttl_keeps_its_exomem_value_when_both_names_differ(monkeypatch) -> None:
+    _reconcile_env(monkeypatch)
+    monkeypatch.setenv("EXOMEM_EXPORT_TTL_HOURS", "12")
+    monkeypatch.setenv("EVERMATTER_EXPORT_TTL_HOURS", "6")
+
+    assert main.build_reconcile_config().export_ttl == timedelta(hours=12)
 
 
 def test_cellctl_refuses_a_default_range_that_overlaps_the_backup_window(monkeypatch) -> None:

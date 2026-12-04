@@ -229,6 +229,25 @@ def test_unproven_facts_take_the_scalar_chain(stored, writer, monkeypatch, damag
         assert CLAIM in decided
 
 
+def test_facts_stored_by_an_earlier_release_never_release_a_page_behind_repeated_marks(stored, writer):  # noqa: F811
+    """Defect: an earlier release stored empty metadata for a page whose fence sits behind two
+    byte-order marks, and the batched decision kept trusting that row, releasing a tagged page."""
+    restrict_external(stored, 'tags: ["secret"]')
+    marks = "\ufeff\ufeff"
+    write.commit(writer, put(CLAIM, (marks + PAGES[CLAIM].replace("type: insight", "type: insight\ntags: [secret]", 1)).encode()))
+    with writer.handle.transaction() as tx:
+        subject = json.loads(tx.execute("SELECT subject FROM page_admission WHERE path = ?", (CLAIM,)).fetchone()[0])
+        # What release facts version 1 stored: the page read as valid, with no tags.
+        subject.update(frontmatter_valid=True, tags=[])
+        tx.execute(
+            "UPDATE page_admission SET facts_version = 1, simple = 1, subject = ? WHERE path = ?",
+            (json.dumps(subject, sort_keys=True, separators=(",", ":")), CLAIM),
+        )
+    with request_scope(EXTERNAL), read.request_snapshot(stored):
+        keep = egress.edge_view(stored, egress.content_admission(stored, EXTERNAL))
+        assert published_admission.admission_of(keep).decide_many([CLAIM])[CLAIM][0] is False
+
+
 def test_a_request_never_uses_facts_from_a_newer_commit(stored, writer):  # noqa: F811
     """A concurrent retag must neither widen the next request nor mix newer facts into an older snapshot."""
     restrict_external(stored, 'tags: ["secret"]')
@@ -303,7 +322,7 @@ def test_normalized_subject_has_a_versioned_stable_format(tmp_path):
         frontmatter={"exomem_id": "12345678-1234-4abc-8def-123456789abc", "type": "Note",
                      "project": "Coast", "projects": ["Harbour"], "tags": ["Sea"], "classes": ["Internal"]},
     )
-    assert page_admission.FACTS_VERSION == 1
+    assert page_admission.FACTS_VERSION == 2
     assert asdict(membership.markdown_subject(page)) == {
         "path": "Knowledge Base/Notes/Example.md",
         "refs": ("exomem://memory/12345678-1234-4abc-8def-123456789abc",),

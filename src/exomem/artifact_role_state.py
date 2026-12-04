@@ -18,6 +18,7 @@ from typing import Any
 from . import (
     activation,
     find_corpus,
+    foreground_priority,
     lifecycle_statuses,
     note_types,
     relation_registry,
@@ -181,11 +182,16 @@ def describe(root: Path, state: Any, registries: _Registries | None = None) -> d
                     "supersedes": [r.target for r in unit.relations if registry.has_label(r.kind, "replaces")],
                 }
             )
+    owner_basis = note_types.Basis(root, owner_local=True)
     return {
         "path": state.path,
         "identity": state.identity,
         "parent_ref": state.document.parent_ref,
         "type": state.page_type,
+        # The stored bits are the owner's, like `eligible`: whether the type records a bounded
+        # trial, and whether it is a captured source.
+        "trial": owner_basis.selects(state.page_type, note_types.trial),
+        "captured": owner_basis.selects(state.page_type, note_types.captured_source),
         # Serving rechecks eligibility with the caller's bases; the stored bit is the owner's.
         "eligible": activation.structurally_eligible(
             root,
@@ -198,7 +204,7 @@ def describe(root: Path, state: Any, registries: _Registries | None = None) -> d
                 mtime=0.0,
             ),
             selects=note_types.compiled,
-            type_basis=note_types.Basis(root, owner_local=True),
+            type_basis=owner_basis,
         ),
         "status": state.frontmatter.get("status"),
         "n": state.frontmatter.get("n"),
@@ -280,8 +286,7 @@ def _resolved(index: Mapping[str, Any], page: Mapping[str, Any]) -> tuple[dict, 
             dependencies.add(path)
             if ref:
                 exact.append(ref)
-            # Debt (page-type keys): `source` is a note-type key; the note-type `role` states the fact.
-            if index["pages"][path]["type"] == "source":
+            if index["pages"][path]["captured"]:
                 documents.append(path)
         links[unit["ref"]] = tuple(sorted(set(exact)))
         sources[unit["ref"]] = tuple(sorted(set(documents)))
@@ -342,7 +347,7 @@ def _covers(
         not destination["complete"]
         or not _eligible(index, destination)
         or destination["path"] == origin
-        or destination["type"] == "experiment"
+        or destination["trial"]
     ):
         return None
     if candidate["role"] == "research_synthesis" and destination["type"] != "research-note":
@@ -408,6 +413,7 @@ def _origin(index: dict[str, Any], path: str, *, bounded: bool = False) -> dict[
         superseded_refs=frozenset(superseded),
         candidate_limit=None,
         kinds=_PageKinds(page),
+        trial=page["trial"],
     )
     _checkpoint(index)
     rows = []
@@ -477,19 +483,20 @@ def build(root: Path, parsed_pages: list[Any]) -> dict[str, Any]:
         "dependencies": {},
     }
     registries = _PageRegistries(root)
-    for parsed in parsed_pages:
+    # `build` is the audit's alone and holds no lock or connection, so each loop waits for a request per page.
+    for parsed in foreground_priority.yielding_in_bulk(parsed_pages):
         request_budget.checkpoint()
         selected = registries.for_page(parsed.rel_path, parsed.frontmatter)
         state = _state(root, parsed, selected[1])
         page = describe(root, state, selected)
         index["pages"][state.path] = page
         _register(index, page)
-    for path in index["pages"]:
+    for path in foreground_priority.yielding_in_bulk(index["pages"]):
         request_budget.checkpoint()
         _edges(index, path)
-    for path, page in index["pages"].items():
+    for path, page in foreground_priority.yielding_in_bulk(index["pages"].items()):
         request_budget.checkpoint()
-        if page["type"] == "experiment":
+        if page["trial"]:
             try:
                 index["origins"][path] = _origin(index, path)
             except Exception:  # noqa: BLE001 - derived advice never changes authored state
@@ -557,7 +564,7 @@ def delta(
     for origin in touched:
         if (
             origin in index["origins"]
-            or (index["pages"].get(origin) or {}).get("type") == "experiment"
+            or (index["pages"].get(origin) or {}).get("trial")
         ):
             try:
                 row = _origin(index, origin, bounded=True)
@@ -695,6 +702,7 @@ def inspect(
     status_basis = status_basis or lifecycle_statuses.Basis(root)
     coverage = dict.fromkeys(sensor.FAMILIES, "complete")
     order = {"complete": 0, "capped": 1, "unknown": 2}
+    # No yield to requests here: `served` runs this with its read connection open.
     for path in index.get("origins", {}):
         _checkpoint(index)
         rows, states = compose(
@@ -709,7 +717,7 @@ def inspect(
 
 # The support index is keyed separately from the compact due-state JSON. Rewriting
 # a page must not serialize every other page's unit/dependency descriptors.
-STORE_VERSION = 3
+STORE_VERSION = 4
 MAX_SERVED_ORIGINS = 64
 
 

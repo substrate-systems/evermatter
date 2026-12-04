@@ -112,6 +112,7 @@ def multi_edit(
     relation_disposition: str | None = None,
     relation_review_hash: str | None = None,
     relation_review_reason: str | None = None,
+    retire_units: tuple[str, ...] = (),
 ) -> MultiEditResult | MultiEditValidation:
     """Apply a list of surgical {old_string, new_string, replace_all?} pairs.
 
@@ -221,6 +222,7 @@ def multi_edit(
                     relation_review_reason=relation_review_reason,
                     stamp=date_iso,
                     validate_only=True,
+                    retire_units=retire_units,
                 ).as_dict()
         return MultiEditValidation(
             path=editable.rel_path,
@@ -267,6 +269,7 @@ def multi_edit(
         relation_disposition=relation_disposition,
         relation_review_hash=relation_review_hash,
         relation_review_reason=relation_review_reason,
+        retire_units=retire_units,
     )
     return MultiEditResult(
         path=editable.rel_path,

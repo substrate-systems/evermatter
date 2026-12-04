@@ -17,7 +17,7 @@
 # members of those topics, e.g. `work: { folder: Work, category: domain, domain: ops }`.
 # A value must resolve through the domains registry (`_Schema/source-taxonomy.yaml`
 # or a built-in); one that does not joins no topic and is counted as unresolved.
-# Exomem itself declares topics for a key, a folder or a tag as `project`, `folder`
+# Evermatter itself declares topics for a key, a folder or a tag as `project`, `folder`
 # or `tag` carriers in `_Schema/topic-carriers.yaml`; a hand-written `domain` stays a reviewed input and is never rewritten.
 #
 # These are starter examples — rename or replace them with your own.
@@ -31,8 +31,8 @@
 #
 # Shipped unset, so a new page takes the `title` style. A captured Source keeps
 # its dated slug name until you set a style. Set the key, or the environment
-# variable EXOMEM_FILENAME_STYLE, to choose one; the environment wins, and
-# `exomem doctor` shows the style in force and where it came from. Nothing on
+# variable EVERMATTER_FILENAME_STYLE, to choose one; the environment wins, and
+# `evermatter doctor` shows the style in force and where it came from. Nothing on
 # disk is renamed when this changes; it governs new names only, so the two
 # styles can coexist in one vault.
 #

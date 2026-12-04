@@ -13,3 +13,10 @@ class QueryError(RuntimeError):
         # A refusal that ends on its own reports how far it has come (QUERY_REBUILDING).
         self.progress = progress
         super().__init__(f"{code}: {message}")
+
+
+class RecordVisitLimit(QueryError):
+    """The Records request has insufficient row visits for another scan."""
+
+    def __init__(self) -> None:
+        super().__init__("QUERY_COST_LIMIT")

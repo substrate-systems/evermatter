@@ -269,7 +269,9 @@ def test_held_resume_discard_do_not_advance_generation_or_audit(store):
     assert chain.recorded_head(store.connection) == before
 
 
-def test_commit_survives_lost_transport_ledger_and_retry_after_reopen(store):
+def test_commit_survives_lost_transport_ledger_and_retry_after_reopen(store, monkeypatch):
+    # A replay does no page lookup, so the first reply would hold a lookup warning the replay never repeats.
+    monkeypatch.setattr("exomem.collection_store.related_pages.for_write", lambda *a, **kw: None)
     create(store)
     args = dict(item={"title": "One"}, item_key=KEY, why="observe", request_id="lost-ledger")
     receipt = store.append_record(CID, **args)
@@ -302,7 +304,7 @@ def test_one_immediate_transaction_txns_last_and_atomic_rollback(store, monkeypa
     assert sum(sql == "COMMIT" for sql in statements) == 1
     tables = [sql.split()[2].split("(")[0] for sql in statements if sql.startswith("INSERT INTO ")]
     assert tables[-1] == "txns"
-    assert {"items", "item_versions", "audit_effects", "projection_state"} <= set(tables)
+    assert {"item_rows", "item_versions", "audit_effects", "projection_state"} <= set(tables)
     before = chain.recorded_head(store.connection)
 
     def fail(*_args, **_kwargs):

@@ -31,9 +31,14 @@ CHECK_TYPES = {"all_of": "answer_has_all_of", "in_order": "answer_in_order"}
 SCRIPT_CHECK = checks.only_scripted_tools.__name__
 
 
+def marks_path(case: Case) -> Path:
+    """Where the case's marks key lives, whether or not the case has one."""
+    return case.path.parent / "answer-keys" / f"{case.id}.marks.json"
+
+
 def read_marks(case: Case) -> dict:
     """The case's marks key, or a SystemExit that names the file and what to change."""
-    path = case.path.parent / "answer-keys" / f"{case.id}.marks.json"
+    path = marks_path(case)
     try:
         marks = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
@@ -104,7 +109,7 @@ def scenario_for(case: Case, marks: dict, rubric: list[dict]) -> dict:
                 {
                     "as": "context",
                     "tool": "recall_context",
-                    "arguments": {"turn": turn},
+                    "arguments": {"turn": turn, "response_detail": "full"},
                     # Protocol F11 excludes per-call context IDs and continuity tokens from warm-read comparison.
                     "warm": {"seconds": WARM_SECONDS, "ignore": ["served_context_id", "continuity"]},
                 },

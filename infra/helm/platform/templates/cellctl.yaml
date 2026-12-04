@@ -1,5 +1,16 @@
+{{- /* Kubernetes admission checks homogeneous CEL literal values before evaluating the map. */ -}}
+{{- define "exomem.celDynValues" -}}
+{{- $entries := list -}}
+{{- range $key := keys . | sortAlpha -}}
+{{- $entries = append $entries (printf "%s: dyn(%s)" ($key | toJson) (index $ $key | toJson)) -}}
+{{- end -}}
+{{- printf "{%s}" (join ", " $entries) -}}
+{{- end -}}
 {{- if .Values.cellctl.enabled }}
 {{- $workloadName := "cellctl" }}
+{{- $cellPort := 8765 }}
+{{- $cellHealthPort := 8766 }}
+{{- $verificationSlot := "exomem-restic-verification-slot" }}
 {{- /* JSON Schema fixes the supported CPU and memory quantity formats. It cannot compare request and limit fields. */}}
 {{- $build := .Values.cellctl.catalogueBuildResources }}
 {{- $cpuRequest := mul (int64 (trimSuffix "m" $build.requests.cpu)) (ternary 1 1000 (hasSuffix "m" $build.requests.cpu)) }}
@@ -19,6 +30,11 @@ int64 keeps Helm from printing a large JSON number as 1.073741824e+09.
 {{- $storage := include "exomem.cellStorage" . | fromJson }}
 {{- $local := .Values.cellStorage.local.enabled }}
 {{- $relocation := or $local (ne .Values.cloudStorage.perCellClassName "") }}
+{{- /* The snapshot renderer fixes the clone name format for each storage mode. */ -}}
+{{- $cloneClaimPattern := `^cell-clone-[0-9a-f]{10}$` }}
+{{- if and $local $storage.local.reservations }}
+{{- $cloneClaimPattern = `^cell-clone-[a-z2-7]{16}-[0-9a-f]{32}$` }}
+{{- end }}
 {{- $cellClasses := list (printf "'%s'" .Values.cloudStorage.className) (printf "'%s'" .Values.cloudStorage.perCellClassName) }}
 {{- if $local }}
 {{- $cellClasses = append $cellClasses (printf "'%s'" $storage.local.class_name) }}
@@ -34,6 +50,56 @@ int64 keeps Helm from printing a large JSON number as 1.073741824e+09.
 {{- if eq .Values.cellData.stagingBucketName .Values.cellData.backupBucketName }}
 {{- fail "cellData.stagingBucketName must differ from cellData.backupBucketName" }}
 {{- end }}
+{{- /* The schema fixes canonical Ed25519 PEM and permits one trailing newline. Trim before comparing identities. */ -}}
+{{- $proofKeys := .Values.cellOperations.proofPublicKeys }}
+{{- $grantKeys := .Values.cellOperations.grantPublicKeys }}
+{{- $closedWorkload := .Values.cellOperations.enforcePodTemplates }}
+{{- $allowImportRegistration := .Values.cellOperations.allowProtectedImportRegistration }}
+{{- $importExecutorName := "exomem-protected-executor" }}
+{{- $importExecutorPort := 8770 }}
+{{- $importRegistrationUrl := printf "https://%s.%s.svc:%d/internal/v1/import-recipient/register" $importExecutorName .Values.cellctl.namespace $importExecutorPort }}
+{{- if and $allowImportRegistration (not $closedWorkload) }}
+{{- fail "cellOperations.allowProtectedImportRegistration requires closed pod templates" }}
+{{- end }}
+{{- $operationKeys := list }}
+{{- range concat $proofKeys $grantKeys }}
+{{- if has (trim .) $operationKeys }}
+{{- fail "cellOperations proof and grant keys must all be distinct" }}
+{{- end }}
+{{- $operationKeys = append $operationKeys (trim .) }}
+{{- end }}
+{{- if and $closedWorkload (not (and $proofKeys $grantKeys .Values.operatorDeploy.enabled .Values.operatorDeploy.minimumRelease)) }}
+{{- fail "cellOperations.enforcePodTemplates requires proof and grant public keys and an enabled operatorDeploy.minimumRelease" }}
+{{- end }}
+{{- if and $closedWorkload (not (include "exomem.gatewaySigns" .)) }}
+{{- fail "cellOperations.enforcePodTemplates requires gateway proof signing" }}
+{{- end }}
+{{- $servingAnchors := dict }}
+{{- $operationAnchors := dict }}
+{{- $nextProofName := "EXOMEM_CLOUD_PROOF_NEXT_PUBLIC_KEY" }}
+{{- $nextGrantName := "EXOMEM_CLOUD_GRANT_NEXT_PUBLIC_KEY" }}
+{{- /* The command prefixes are the fixed cell process wrapper. */ -}}
+{{- $cellScratchCommand := list "sh" "-c" `ulimit -c 0 && mkdir -p /data/scratch/tmp /data/scratch/cache /data/scratch/export && exec "$@"` "cell-process" }}
+{{- $cellDirectCommand := list "sh" "-c" `ulimit -c 0 && exec "$@"` "cell-process" }}
+{{- $resticVerifyCommand := list "sh" "-c" `ulimit -c 0 && [ "$(date -u +%s)" -lt "$1" ] && shift && exec "$@"` "cell-process" }}
+{{- $containerSecurity := dict "allowPrivilegeEscalation" false "readOnlyRootFilesystem" true "capabilities" (dict "drop" (list "ALL")) }}
+{{- $runtimeIdentity := dict "runAsNonRoot" true "runAsUser" 10001 "runAsGroup" 10001 }}
+{{- $runtimeSecurity := merge (deepCopy $runtimeIdentity) $containerSecurity }}
+{{- $podSecurity := merge (deepCopy $runtimeIdentity) (dict "fsGroup" 10001 "fsGroupChangePolicy" "OnRootMismatch" "seccompProfile" (dict "type" "RuntimeDefault")) }}
+{{- if $closedWorkload }}
+{{- $_ := set $servingAnchors "EXOMEM_CLOUD_PROOF_PUBLIC_KEY" (first $proofKeys) }}
+{{- $_ := set $operationAnchors "EXOMEM_CLOUD_GRANT_PUBLIC_KEY" (first $grantKeys) }}
+{{- $_ := set $operationAnchors "EXOMEM_CLOUD_OBJECT_STORE_ENDPOINT" .Values.cellData.endpoint }}
+{{- $_ := set $operationAnchors "EXOMEM_CLOUD_OBJECT_STORE_BUCKET" .Values.cellData.stagingBucketName }}
+{{- if eq (len $proofKeys) 2 }}
+{{- $_ := set $servingAnchors $nextProofName (last $proofKeys) }}
+{{- end }}
+{{- if eq (len $grantKeys) 2 }}
+{{- $_ := set $operationAnchors $nextGrantName (last $grantKeys) }}
+{{- end }}
+{{- end }}
+{{- $uploadAnchors := merge (dict "EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY" (get $servingAnchors "EXOMEM_CLOUD_PROOF_PUBLIC_KEY")) $servingAnchors }}
+{{- $publicAnchorNames := concat (keys $uploadAnchors $operationAnchors) (list $nextProofName $nextGrantName) | uniq | sortAlpha }}
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -95,6 +161,11 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "events"]
     verbs: ["get", "list"]
+  # make-cloud-cells-operator-resistant D2: which node-local datastore snapshots still exist, to date a deleted
+  # cell's key copies. Read-only, and K3s's own records name no key.
+  - apiGroups: ["k3s.cattle.io"]
+    resources: ["etcdsnapshotfiles"]
+    verbs: ["list"]
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create", "patch", "delete"]
@@ -106,6 +177,11 @@ rules:
   - apiGroups: ["admissionregistration.k8s.io"]
     resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
     verbs: ["get"]
+  # make-cloud-cells-operator-resistant D6 amendment (task 4.8): the overdue-binding check lists
+  # break-glass RoleBindings, read-only, to alert when the reaper has stopped.
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["list"]
   # No statefulsets/scale: cellctl scales by applying replicas (D4).
   - apiGroups: ["apps"]
     resources: ["statefulsets"]
@@ -244,6 +320,41 @@ subjects:
     namespace: {{ .Values.cellctl.namespace }}
 {{- end }}
 ---
+# Helm owns the object, and cellctl owns its reservation data. Omit data from
+# the template so an upgrade or rollback cannot reset an in-flight reservation.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $verificationSlot }}
+  namespace: {{ .Values.cellctl.namespace }}
+  annotations:
+    helm.sh/resource-policy: keep
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $verificationSlot }}
+  namespace: {{ .Values.cellctl.namespace }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: [{{ $verificationSlot | quote }}]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $verificationSlot }}
+  namespace: {{ .Values.cellctl.namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $verificationSlot }}
+subjects:
+  - kind: ServiceAccount
+    name: cellctl
+    namespace: {{ .Values.cellctl.namespace }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -314,6 +425,8 @@ spec:
               value: {{ .Values.cellctl.mediaEngineFleetDefault | toJson | quote }}
             - name: CELLCTL_SOURCE_ERASURE_CELL_IDS
               value: {{ .Values.cellctl.sourceErasureCellIds | toJson | quote }}
+            - name: CELLCTL_FACES_HOSTED_CELL_IDS
+              value: {{ .Values.cellctl.facesHostedCellIds | toJson | quote }}
             - name: CELLCTL_LOG_LEVEL
               value: INFO
             - name: CELLCTL_HEARTBEAT_PATH
@@ -377,10 +490,23 @@ spec:
               value: {{ .Values.cells.backupWindow | quote }}
             - name: CELLCTL_BACKUP_CONCURRENCY
               value: {{ .Values.cells.backupConcurrency | quote }}
+            - name: CELLCTL_RESTIC_VERIFICATION_CELL_IDS
+              value: {{ .Values.cellctl.resticVerificationCellIds | toJson | quote }}
             # Task 2.8: the backup-age alert goes to the platform's existing
             # alert receiver; the Role below lets cellctl read this one Secret.
             - name: CELLCTL_ALERT_DELIVERY_SECRET
               value: {{ printf "%s/%s/%s" .Release.Namespace .Values.observability.alertDeliverySecretName .Values.observability.alertDeliverySecretKey | quote }}
+            # D6 amendment (task 4.8): the overdue-binding check reads the values the reaper reads.
+            - name: CELLCTL_BREAK_GLASS_ROLE
+              value: {{ .Values.breakGlass.role | quote }}
+            - name: CELLCTL_BREAK_GLASS_TTL_LABEL
+              value: {{ .Values.breakGlass.ttlLabel | quote }}
+            - name: CELLCTL_BREAK_GLASS_TTL_PATTERN
+              value: {{ include "exomem.breakGlass.ttlPattern" . | quote }}
+            - name: CELLCTL_BREAK_GLASS_MAX_TTL_SECONDS
+              value: {{ mul (int .Values.breakGlass.maxTtlMinutes) 60 | quote }}
+            - name: CELLCTL_BREAK_GLASS_OVERDUE_SECONDS
+              value: {{ mul (int .Values.breakGlass.overdueAfterMinutes) 60 | quote }}
             # The cell-unavailable, cell-disk-low and cell-recall-lagging alerts'
             # thresholds, from alerts.* in the observability contract (above).
             - name: CELLCTL_PENDING_OPERATION_WARN_SECONDS
@@ -399,6 +525,8 @@ spec:
             # Shared cap and optional local classes (_cell-storage.tpl).
             - name: CELLCTL_KEY_RETENTION_SOURCES
               value: {{ .Values.cellctl.keyRetentionSources | toJson | quote }}
+            - name: CELLCTL_KEY_RETENTION_MAX_AGE
+              value: {{ int64 .Values.cellctl.keyRetentionMaxAge | quote }}
             - name: CELLCTL_CELL_STORAGE
               value: {{ $storage | toJson | quote }}
             {{- if .Values.artifactBroker.enabled }}
@@ -462,15 +590,50 @@ spec:
             {{- end }}
             {{- end }}
             {{- if .Values.cloudGateway.uploadCellIds }}
-            # The gateway's EXOMEM_CLOUD_UPLOAD_CELL_IDS comes from this same list. The
-            # public key is the one Secret entry the broker verifies grants with.
+            # The gateway's EXOMEM_CLOUD_UPLOAD_CELL_IDS comes from this same list.
             - name: CELLCTL_UPLOAD_CELL_IDS
               value: {{ .Values.cloudGateway.uploadCellIds | toJson | quote }}
+            {{- end }}
+            {{- if include "exomem.gatewaySigns" . }}
+            # The gateway signs proofs for every cell whenever it holds the private key, under this same
+            # helper (templates/_gateway-signing.tpl). cellctl then gives every cell the public half as its
+            # proof key, and only the cells in the upload list also get it as their upload key. The Secret
+            # entry is the compatibility path. The chart values pin the proof keys ready for rotation.
             - name: CELLCTL_UPLOAD_PUBLIC_KEY
+              {{- if $proofKeys }}
+              value: {{ first $proofKeys | quote }}
+              {{- else }}
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.artifactBroker.publicKeySecretName }}
                   key: {{ .Values.artifactBroker.publicKeySecretKey }}
+              {{- end }}
+            {{- if eq (len $proofKeys) 2 }}
+            - name: CELLCTL_PROOF_NEXT_PUBLIC_KEY
+              value: {{ last $proofKeys | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if $grantKeys }}
+            - name: CELLCTL_GRANT_PUBLIC_KEY
+              value: {{ first $grantKeys | quote }}
+            {{- if eq (len $grantKeys) 2 }}
+            - name: CELLCTL_GRANT_NEXT_PUBLIC_KEY
+              value: {{ last $grantKeys | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if $closedWorkload }}
+            - name: CELLCTL_ENFORCE_POD_TEMPLATES
+              value: "true"
+            {{- end }}
+            {{- if and .Values.operatorDeploy.enabled .Values.operatorDeploy.minimumRelease }}
+            - name: CELLCTL_REQUIRE_QUALIFIED_IMAGES
+              value: "true"
+            - name: CELLCTL_MINIMUM_QUALIFIED_RELEASE
+              value: {{ .Values.operatorDeploy.minimumRelease | quote }}
+            {{- end }}
+            {{- if $allowImportRegistration }}
+            - name: CELLCTL_IMPORT_REGISTRATION_URL
+              value: {{ $importRegistrationUrl | quote }}
             {{- end }}
             {{- if .Values.cells.jobEgressExcept }}
             - name: CELLCTL_JOB_EGRESS_EXCEPT
@@ -484,6 +647,12 @@ spec:
               value: {{ .Values.cellctl.cellResources.memoryRequest | quote }}
             - name: CELLCTL_CELL_MEMORY_LIMIT
               value: {{ .Values.cellctl.cellResources.memoryLimit | quote }}
+            - name: CELLCTL_CELL_PASSAGE_MATRIX_BUDGET
+              value: {{ .Values.cellctl.cellResources.passageMatrixBudget | quote }}
+            {{- with .Values.cellctl.modelEnvironment }}
+            - name: CELLCTL_CELL_MODEL_ENV
+              value: {{ toJson . | quote }}
+            {{- end }}
             - name: CELLCTL_B2_BUCKET_NAME
               value: {{ .Values.cellctl.b2BucketName | quote }}
             - name: CELLCTL_B2_ENDPOINT
@@ -716,7 +885,11 @@ spec:
         - port: 53
           protocol: TCP
 ---
-{{- $repoPattern := printf "^%s@sha256:[a-f0-9]{64}$" (regexQuoteMeta .Values.cellctl.cellImageRepository) }}
+{{- $repositories := list }}
+{{- range $source := .Values.cellctl.cellImageRepositories }}
+{{- $repositories = append $repositories (regexQuoteMeta $source.repository) }}
+{{- end }}
+{{- $repoPattern := printf "^(?:%s)@sha256:[a-f0-9]{64}$" (join "|" $repositories) }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -760,6 +933,219 @@ spec:
     - name: podLabels
       expression: >-
         has(variables.target.spec.template.metadata.labels) ? variables.target.spec.template.metadata.labels : {}
+    # The controller clears hold annotations before applying a changed cell template.
+    - name: servingAnnotationUpdate
+      expression: >-
+        request.resource.resource == 'statefulsets' && request.operation == 'UPDATE' &&
+          request.?subResource.orValue('') == '' && variables.target.metadata.name == 'cell' &&
+          variables.target.spec == dyn(oldObject).spec &&
+          variables.target.metadata.?labels == dyn(oldObject).metadata.?labels &&
+          variables.target.metadata.?finalizers == dyn(oldObject).metadata.?finalizers &&
+          variables.target.metadata.?ownerReferences == dyn(oldObject).metadata.?ownerReferences
+    - name: checksPodTemplate
+      expression: >-
+        request.operation != 'DELETE' && request.?subResource.orValue('') == '' &&
+          request.resource.resource in ['statefulsets', 'jobs'] && !variables.servingAnnotationUpdate
+    - name: importRegistrationNamespace
+      expression: >-
+        {{ if $allowImportRegistration -}}
+        namespaceObject != null &&
+          namespaceObject.metadata.?labels.orValue({})[?'exomem.io/import-registration'].orValue('') == 'true'
+        {{- else }}false{{ end }}
+    - name: importRegistration
+      expression: >-
+        request.resource.resource == 'statefulsets' && variables.importRegistrationNamespace
+    {{- if $closedWorkload }}
+    {{- if $allowImportRegistration }}
+    - name: validImportProjection
+      expression: >-
+        variables.importRegistration && variables.podSpec.?volumes.orValue([]).exists(v,
+          v.name == 'import-recipient' && has(v.projected) && v.projected.defaultMode == 288 &&
+          v.projected.sources.size() == 2 &&
+          v.projected.sources[0] == {'serviceAccountToken': {
+            'audience': dyn({{ $importRegistrationUrl | toJson }}), 'expirationSeconds': dyn(600), 'path': dyn('token')}} &&
+          v.projected.sources[1] == {'configMap': {
+            'name': dyn('exomem-import-executor-ca'), 'items': dyn([{'key': 'ca.pem', 'path': 'ca.pem'}])}})
+    {{- end }}
+    - name: isExportUpload
+      expression: >-
+        request.resource.resource == 'jobs' &&
+          'exomem.io/cell-job' in variables.podLabels && variables.podLabels['exomem.io/cell-job'] == 'export' &&
+          variables.target.metadata.name.matches('^export-[a-f0-9]{32}-upload$') &&
+          has(variables.podSpec.volumes) && variables.podSpec.volumes.exists(v, v.name == 'data' &&
+            has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName ==
+              'export-staging-' + variables.target.metadata.name.substring(7, 39))
+    - name: workloadAnchors
+      expression: >-
+        request.resource.resource == 'statefulsets'
+          ? (variables.namespaceName.substring(9) in {{ .Values.cloudGateway.uploadCellIds | toJson }}
+              ? {{ $uploadAnchors | toJson }} : {{ $servingAnchors | toJson }})
+          : variables.podSpec.containers[0].name in ['import', 'export']
+          ? {{ $operationAnchors | toJson }}
+          : {}
+    - name: publicAnchorNames
+      expression: >-
+        {{ $publicAnchorNames | toJson }}
+    - name: servingContainer
+      expression: >-
+        variables.podSpec.containers[0]
+    - name: jobCommand
+      expression: >-
+        variables.servingContainer.?command.orValue([])
+    # Job names and UUID arguments come from the import/export operation protocol.
+    - name: transferJob
+      expression: >-
+        request.resource.resource == 'jobs' &&
+        variables.servingContainer.name in ['import', 'export', 'export-pause', 'export-pack']
+    - name: transferOperationId
+      expression: >-
+        string(variables.jobCommand[variables.servingContainer.name == 'import' ? 8 : 7])
+    - name: transferPhase
+      expression: >-
+        string(variables.target.metadata.name).split('-')[2]
+    - name: transferHasGrant
+      expression: >-
+        variables.jobCommand[variables.jobCommand.size() - 1].startsWith('--grant=')
+    - name: transferArgumentCount
+      expression: >-
+        variables.jobCommand.size() - (variables.transferHasGrant ? 1 : 0)
+    - name: exportUploadPrefix
+      expression: >-
+        {{ concat $cellDirectCommand (list "exomem" "cell-export" "--export-id") | toJson }} +
+        [variables.transferOperationId, '--phase', 'upload', '--staging', '/data', '--max-bytes']
+    - name: transferEnvironment
+      expression: >-
+        {'EXOMEM_CLOUD_CELL': '1', 'EXOMEM_CLOUD_CELL_ID': variables.namespaceName.substring(9),
+          'TMPDIR': variables.isExportUpload || variables.transferPhase == 'verify' ? '/tmp' : '/data/scratch/tmp'}
+    - name: transferMediaEnvironment
+      expression: >-
+        variables.servingContainer.name == 'export-pack' && {{ .Values.mediaEdge.enabled }} ?
+          {'EXOMEM_MEDIA_STORE_CONFIG': '/run/exomem/media/store.json',
+           'EXOMEM_MEDIA_EDGE_URL': {{ .Values.mediaEdge.endpoint | toJson }},
+           'EXOMEM_MEDIA_EDGE_CREDENTIAL_FILE': '/run/exomem/media/edge-credential'} :
+        variables.servingContainer.name in ['export-pause', 'export-pack'] ?
+          {'EXOMEM_MEDIA_STORE_CONFIG': '/run/exomem/media/store.json'} : {}
+    - name: workloadMediaFiles
+      expression: >-
+        !variables.servingContainer.env.exists(e, e.name == 'EXOMEM_MEDIA_STORE_CONFIG') ? {} :
+        request.resource.resource == 'statefulsets' &&
+          variables.servingContainer.env.exists(e, e.name == 'EXOMEM_MEDIA_EDGE_CREDENTIAL_FILE') ?
+          {'media-store.json': 'store.json', 'media-age-identity': 'age-identity',
+           'media-edge-credential': 'edge-credential', 'media-name-key': 'name-key'} :
+        variables.servingContainer.env.exists(e, e.name == 'EXOMEM_MEDIA_EDGE_CREDENTIAL_FILE') ?
+          {'media-store.json': 'store.json', 'media-age-identity': 'age-identity', 'media-edge-credential': 'edge-credential'} :
+          {'media-store.json': 'store.json'}
+    - name: validMediaVolumes
+      expression: >-
+        variables.podSpec.volumes.filter(v, v.name == 'media').all(v, has(v.secret) &&
+          v.secret.secretName == 'cell-credentials' && v.secret.defaultMode == 288 && !v.secret.?optional.orValue(false) &&
+          v.secret.items.size() == variables.workloadMediaFiles.size() &&
+          v.secret.items.all(i, i.key in variables.workloadMediaFiles &&
+            i.path == variables.workloadMediaFiles[i.key] && !has(i.mode)))
+    - name: transferVolumeNames
+      expression: >-
+        (variables.transferPhase == 'verify' ? ['tmp'] : ['tmp', 'cache', 'data']) +
+        (variables.transferPhase == 'pause' ? ['staging'] : []) +
+        (variables.workloadMediaFiles.size() > 0 ? ['media'] : [])
+    - name: transferMountPaths
+      expression: >-
+        {'tmp': '/tmp', 'cache': '/cache', 'data': variables.isExportUpload ? '/data/.cell-export/spool' : '/data',
+         'staging': '/staging', 'media': '/run/exomem/media'}
+    - name: exportStagingClaim
+      expression: >-
+        'export-staging-' + variables.transferOperationId.replace('-', '')
+    - name: resticVerificationSlice
+      expression: >-
+        variables.jobCommand[8].split('=')[1].split('/')
+    - name: collectorEnvironment
+      expression: >-
+        variables.servingContainer.name == 'backup' && {{ .Values.mediaEdge.enabled }} &&
+        variables.namespaceName.substring(9) in {{ .Values.mediaEdge.collectCells | toJson }}
+        ? {'EXOMEM_MEDIA_EDGE_URL': {{ .Values.mediaEdge.endpoint | toJson }},
+           'EXOMEM_MEDIA_EDGE_COLLECTOR_CREDENTIAL_FILE': '/run/exomem/media-collector/collector-credential'}
+        : {}
+    - name: backupOrRestore
+      expression: >-
+        request.resource.resource == 'jobs' && variables.servingContainer.name in ['backup', 'restore']
+    - name: cloneRestore
+      expression: >-
+        variables.servingContainer.name == 'restore' && '--from-clone' in variables.jobCommand
+    - name: usesBackupCollector
+      expression: >-
+        variables.servingContainer.?env.orValue([]).exists(e, e.name in variables.collectorEnvironment)
+    - name: recoveryMountPaths
+      expression: >-
+        variables.cloneRestore ? {'data': '/data', 'cache': '/cache', 'tmp': '/tmp', 'snapshot': '/snapshot'} :
+        variables.usesBackupCollector ? {'data': '/data', 'cache': '/cache', 'tmp': '/tmp',
+          'media-collector': '/run/exomem/media-collector'} :
+        {'data': '/data', 'cache': '/cache', 'tmp': '/tmp'}
+    # These are the credential field names consumed by the fixed cell and restic entry points.
+    - name: cellBearerFields
+      expression: >-
+        {'EXOMEM_CLOUD_CELL_TOKEN': 'cell-token', 'EXOMEM_CLOUD_CELL_TOKEN_PREVIOUS': 'cell-token-previous'}
+    - name: legacyObjectFields
+      expression: >-
+        {'AWS_ACCESS_KEY_ID': 'b2-key-id', 'AWS_SECRET_ACCESS_KEY': 'b2-key-secret'}
+    - name: custodiedObjectFields
+      expression: >-
+        {'AWS_ACCESS_KEY_ID': 'keyId', 'AWS_SECRET_ACCESS_KEY': 'applicationKey'}
+    # Limit the runtime's environment names and bind the platform's model overrides as literals.
+    - name: modelEnvironment
+      expression: >-
+        {{ .Values.cellctl.modelEnvironment | toJson }}
+    - name: facesHosted
+      expression: >-
+        variables.namespaceName.substring(9) in {{ .Values.cellctl.facesHostedCellIds | toJson }}
+    - name: facesEnvironment
+      expression: >-
+        variables.facesHosted ? {'EXOMEM_FACES_HOSTED': '1', 'EVERMATTER_DISABLE_CLIP': ''} : {}
+    # The runtime drops all aliases of the CLIP setting on a face-enabled cell. These prefixes match cellctl.setting_alias.
+    - name: modelEnvironmentNames
+      expression: >-
+        variables.modelEnvironment.filter(name, !variables.facesHosted ||
+          !(name in ['EXOMEM_DISABLE_CLIP', 'EVERMATTER_DISABLE_CLIP', 'KB_MCP_DISABLE_CLIP']))
+    - name: servingEnvironment
+      expression: >-
+        ['EXOMEM_CLOUD_CELL', 'EXOMEM_CLOUD_CELL_ID', 'EXOMEM_CLOUD_SERVING_POD_UID',
+         'EXOMEM_CLOUD_HEALTH_PORT', 'EXOMEM_CLOUD_READ_ONLY',
+         'EXOMEM_CLOUD_ARTIFACT_BROKER_URL', 'EXOMEM_CLOUD_MEDIA_SLOT_URL', 'EXOMEM_MEDIA_STORE_CONFIG',
+         'EXOMEM_MEDIA_EDGE_URL', 'EXOMEM_MEDIA_EDGE_CREDENTIAL_FILE', 'EXOMEM_MEDIA_ENGINES',
+         'EXOMEM_VAULT_PATH', 'TMPDIR', 'EXOMEM_LOG_DIR', 'EXOMEM_PASSAGE_MATRIX_BYTES',
+         'EXOMEM_SOURCE_ERASURE_POLICY'{{ if $allowImportRegistration }}, 'EXOMEM_CLOUD_IMPORT_REGISTRATION_URL'{{ end }}] + variables.publicAnchorNames
+    - name: servingPaths
+      expression: >-
+        {'EXOMEM_VAULT_PATH': '/data/vault', 'TMPDIR': '/data/scratch/tmp', 'EXOMEM_LOG_DIR': '/tmp/exomem-logs',
+         'EXOMEM_MEDIA_STORE_CONFIG': '/run/exomem/media/store.json',
+         'EXOMEM_MEDIA_EDGE_CREDENTIAL_FILE': '/run/exomem/media/edge-credential'}
+    - name: cloudCellEnvironment
+      expression: >-
+        {'EXOMEM_CLOUD_CELL': '1', 'EXOMEM_CLOUD_CELL_ID': variables.namespaceName.substring(9)}
+    - name: servingEndpoints
+      expression: >-
+        {'EXOMEM_CLOUD_ARTIFACT_BROKER_URL': {{ ternary .Values.artifactBroker.endpoint "" .Values.artifactBroker.enabled | toJson }},
+         'EXOMEM_CLOUD_MEDIA_SLOT_URL': {{ ternary .Values.mediaSlotLease.endpoint "" .Values.mediaSlotLease.enabled | toJson }},
+         'EXOMEM_MEDIA_EDGE_URL': {{ ternary .Values.mediaEdge.endpoint "" .Values.mediaEdge.enabled | toJson }}
+         {{- if $allowImportRegistration }},
+         'EXOMEM_CLOUD_IMPORT_REGISTRATION_URL': {{ $importRegistrationUrl | toJson }}
+         {{- end }}}
+    # The locked and the older backup store remain during the per-cell migration. Both bind the namespace's cell ID.
+    - name: backupRepositories
+      expression: >-
+        {'cell-object-store-key': {{ printf "s3:%s/%s/cells/" .Values.cellData.endpoint .Values.cellData.backupBucketName | toJson }},
+         'cell-credentials': {{ printf "s3:%s/%s/cells/" .Values.cellctl.b2Endpoint .Values.cellctl.b2BucketName | toJson }}}
+    - name: backupCredentialSecret
+      expression: >-
+        variables.servingContainer.env.filter(e, e.name == 'AWS_ACCESS_KEY_ID')[0].valueFrom.secretKeyRef.name
+    - name: backupAnchors
+      expression: >-
+        {'EXOMEM_CLOUD_BACKUP_ENDPOINT': {{ .Values.cellData.endpoint | toJson }},
+         'EXOMEM_CLOUD_BACKUP_BUCKET': {{ .Values.cellData.backupBucketName | toJson }}}
+    # This is the environment of the fixed restic entry points. Other AWS and process settings are outside it.
+    - name: resticEnvironment
+      expression: >-
+        ['RESTIC_REPOSITORY', 'RESTIC_PASSWORD', 'RESTIC_CACHE_DIR', 'TMPDIR', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'] +
+        (variables.servingContainer.name == 'restic-verify' ? [] : ['EXOMEM_CLOUD_CELL_ID'] + variables.backupAnchors.map(name, name))
+    {{- end }}
     # add-cloud-media-store D8: the media keys of the cell Secret, and the ones each pod
     # template may name. The runtime holds the store keys, the export's pack the two it reads
     # evicted originals with (job-egress gives it no public egress), and a backup the collector
@@ -795,23 +1181,25 @@ spec:
           request.namespace == {{ .Values.cellctl.namespace | quote }}) ||
         variables.namespaceName.matches('{{ include "exomem.cellNamespacePattern" . }}'){{ if and $local $storage.local.reservations }} ||
         {{ include "exomem.familySecretScope" . | nindent 8 }}{{ end }}
-      message: cellctl may write only inside a cell namespace named exo-cell-<16 base32 cell id>, or the deletion grants{{ if .Values.mediaEdge.enabled }} and the media edge active set{{ end }} in its own namespace{{ if and $local $storage.local.reservations }}, or an immutable family capability in the reservation namespace{{ end }}.
-    # automate-cell-storage-deletion D1 and add-cloud-media-store D6: cellctl writes
-    # two ConfigMaps, both in its own namespace. The relayed deletion grants hold the
-    # one key grants.json, with the media edge on or off. The media edge's active
-    # set, only with the edge on, holds the two active-set keys. Each holds no other
-    # key, and neither is ever deleted (rule 6 denies a ConfigMap delete).
+      message: cellctl may write only inside a cell namespace named exo-cell-<16 base32 cell id>, or the deletion grants, the verifier slot{{ if .Values.mediaEdge.enabled }} and the media edge active set{{ end }} in its own namespace{{ if and $local $storage.local.reservations }}, or an immutable family capability in the reservation namespace{{ end }}.
+    # The named ConfigMaps have fixed data keys. Rule 6 denies all ConfigMap deletes.
     - expression: >-
         request.resource.resource != 'configmaps' || request.operation == 'DELETE' ||
         (request.namespace == {{ .Values.cellctl.namespace | quote }} && !has(variables.target.binaryData) &&
           ((variables.target.metadata.name == 'exomem-cell-deletions' &&
-            (!has(variables.target.data) || variables.target.data.all(k, k in ['grants.json'])))
+            (!has(variables.target.data) || variables.target.data.all(k, k in ['grants.json']))) ||
+          (variables.target.metadata.name == {{ $verificationSlot | quote }} && request.operation == 'UPDATE' &&
+            variables.target.metadata.?labels == dyn(oldObject).metadata.?labels &&
+            variables.target.metadata.?annotations == dyn(oldObject).metadata.?annotations &&
+            !has(variables.target.metadata.ownerReferences) && !has(variables.target.metadata.finalizers) &&
+            !has(variables.target.immutable) &&
+            (!has(variables.target.data) || variables.target.data.all(k, k == 'reservation.json')))
           {{- if .Values.mediaEdge.enabled }} ||
           (variables.target.metadata.name == 'exomem-media-edge-active-set' &&
             (!has(variables.target.data) ||
               variables.target.data.all(k, k in ['active-set.json', 'credential-epochs.json'])))
           {{- end }}))
-      message: cellctl may write only the ConfigMap exomem-cell-deletions, with the key grants.json{{ if .Values.mediaEdge.enabled }}, or the ConfigMap exomem-media-edge-active-set, with the keys active-set.json and credential-epochs.json{{ end }}.
+      message: cellctl may write only the ConfigMap exomem-cell-deletions with the key grants.json, the verifier slot with the key reservation.json{{ if .Values.mediaEdge.enabled }}, or the ConfigMap exomem-media-edge-active-set with the keys active-set.json and credential-epochs.json{{ end }}.
     # 2. A namespace cellctl creates or updates must carry the restricted
     # Pod Security labels at the platform's pinned version (v1.35, as every
     # other platform namespace and cellctl's own renderer use), so cellctl can
@@ -826,20 +1214,423 @@ spec:
           variables.labels['pod-security.kubernetes.io/warn'] == 'restricted' &&
           variables.labels['pod-security.kubernetes.io/enforce-version'] == 'v1.35')
       message: cellctl may create or update a namespace only with its exomem.io/cloud-cell label and the restricted Pod Security labels at enforce-version v1.35.
+    # Only the platform may select a namespace for serving registration.
+    - expression: >-
+        request.resource.resource != 'namespaces' || request.operation == 'DELETE' ||
+        (request.operation == 'UPDATE'
+          ? variables.labels[?'exomem.io/import-registration'] ==
+            dyn(oldObject).metadata.?labels.orValue({})[?'exomem.io/import-registration']
+          : !('exomem.io/import-registration' in variables.labels))
+      message: Only the platform may set or remove a namespace's import registration label.
+    # A retained egress policy still selects this label after chart rollback.
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (('exomem.io/import-registration' in variables.podLabels) == variables.importRegistration &&
+          (!variables.importRegistration || variables.podLabels['exomem.io/import-registration'] == 'true'))
+      message: Only the protected serving Pod may carry the import registration egress label.
     # 3. Every container and init container image cellctl runs must be
-    # digest-pinned from the configured cell repository.
+    # digest-pinned from one of the configured cell repositories, each matched
+    # in full.
     - expression: >-
         !(request.resource.resource in ['statefulsets', 'jobs']) || request.operation == 'DELETE' ||
         (variables.target.spec.template.spec.containers.all(c, c.image.matches({{ $repoPattern | quote }})) &&
           (!has(variables.target.spec.template.spec.initContainers) ||
             variables.target.spec.template.spec.initContainers.all(c, c.image.matches({{ $repoPattern | quote }}))))
-      message: cellctl may run only digest-pinned images from the configured cell repository.
+      message: cellctl may run only digest-pinned images from a configured cell repository.
     # 4. Every pod template cellctl runs, in a StatefulSet or a Job, must
     # set automountServiceAccountToken: false.
     - expression: >-
         !(request.resource.resource in ['statefulsets', 'jobs']) || request.operation == 'DELETE' ||
         variables.target.spec.template.spec.automountServiceAccountToken == false
       message: cellctl may run only pod templates with automountServiceAccountToken false.
+    {{- if $closedWorkload }}
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (variables.podSpec.enableServiceLinks == false && variables.podSpec.dnsPolicy == 'ClusterFirst' &&
+          !has(variables.podSpec.dnsConfig) && !has(variables.podSpec.ephemeralContainers) &&
+          variables.podSpec.containers.size() == 1 &&
+          (request.resource.resource == 'statefulsets'
+            ? has(variables.podSpec.initContainers) && variables.podSpec.initContainers.size() == 1
+            : !has(variables.podSpec.initContainers)))
+      message: A cell workload may use only its expected containers, cluster DNS, and no service-link environment.
+    # These role names belong to the controller's manifest contract. The same role drives network policy.
+    # catalogue-build is listed only with prewarm on: its env and volumes are pinned only by the prewarm
+    # rule below, so with prewarm off the role would stay open to forged env and mounts.
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (request.resource.resource == 'statefulsets'
+          ? !('exomem.io/cell-job' in variables.podLabels)
+          : variables.servingContainer.name in ['backup', 'restore', 'restic-verify', 'prepare',
+              {{- if .Values.cellctl.cataloguePrewarm }} 'catalogue-build',{{ end }} 'import', 'export', 'export-pause', 'export-pack'] &&
+            'exomem.io/cell-job' in variables.labels && 'exomem.io/cell-job' in variables.podLabels &&
+            variables.labels['exomem.io/cell-job'] == variables.servingContainer.name &&
+            variables.podLabels['exomem.io/cell-job'] == variables.servingContainer.name)
+      message: A cell Job and its pod must name the same operation as their container.
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (variables.podSpec.containers +
+          (has(variables.podSpec.initContainers) ? variables.podSpec.initContainers : [])).all(c,
+          !has(c.lifecycle) && !has(c.workingDir) && !has(c.envFrom) && !has(c.volumeDevices) &&
+          c.terminationMessagePolicy == 'File' && c.terminationMessagePath == '/dev/termination-log' &&
+          (!has(c.volumeMounts) || c.volumeMounts.all(m, !has(m.subPathExpr) && !has(m.mountPropagation) &&
+            (!has(m.subPath) || (variables.isExportUpload && c.name == 'export' && m.name == 'data' &&
+              m.mountPath == '/data/.cell-export/spool' && m.subPath == '.cell-export/spool')))))
+      message: A cell container may not add process hooks, mount overrides or implicit environment, and may report only from its termination file.
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (variables.podSpec.securityContext == {{ include "exomem.celDynValues" $podSecurity }} &&
+          (variables.podSpec.containers + variables.podSpec.?initContainers.orValue([])).all(c,
+            c.securityContext == (c.name == 'catalogue-build' ? {{ include "exomem.celDynValues" $containerSecurity }} :
+              {{ include "exomem.celDynValues" $runtimeSecurity }})))
+      message: A cell workload must use the runtime identity and security contexts that the platform supplies.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'statefulsets' ||
+        (variables.podSpec.volumes.size() == (variables.workloadMediaFiles.size() > 0 ? 3 : 2) +
+            (variables.importRegistration ? 2 : 0) &&
+          variables.validMediaVolumes &&
+          variables.podSpec.volumes.all(v,
+            v.name == 'data' ? has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName == 'cell-data' &&
+              !v.persistentVolumeClaim.?readOnly.orValue(false) :
+            v.name == 'tmp' ? has(v.emptyDir) && v.emptyDir.medium == 'Memory' && v.emptyDir.sizeLimit == '64Mi' :
+            (v.name == 'media' && variables.workloadMediaFiles.size() > 0)
+            {{- if $allowImportRegistration }} ||
+            (variables.importRegistration &&
+              (v.name == 'import-recipient' ? variables.validImportProjection :
+               v.name == 'import-reply' && has(v.emptyDir) &&
+                 v.emptyDir.?medium.orValue('') == 'Memory' && v.emptyDir.?sizeLimit.orValue('') == '64Ki'))
+            {{- end }}) &&
+          variables.podSpec.initContainers[0].volumeMounts.size() == 2 &&
+          variables.podSpec.initContainers[0].volumeMounts.all(m, m.name in ['data', 'tmp'] &&
+            m.mountPath == '/' + m.name && !m.?readOnly.orValue(false)) &&
+          variables.servingContainer.volumeMounts.size() == variables.podSpec.volumes.size() &&
+          variables.servingContainer.volumeMounts.all(m,
+            (m.name in ['data', 'tmp'] && m.mountPath == '/' + m.name && !m.?readOnly.orValue(false)) ||
+            (m.name == 'media' && variables.workloadMediaFiles.size() > 0 && m.mountPath == '/run/exomem/media' && m.readOnly)
+            {{- if $allowImportRegistration }} ||
+            (variables.importRegistration &&
+              ((m.name == 'import-recipient' && m.mountPath == '/run/exomem/import-recipient' && m.?readOnly.orValue(false)) ||
+               (m.name == 'import-reply' && m.mountPath == '/run/exomem/import-reply' && !m.?readOnly.orValue(false))))
+            {{- end }}))
+      message: A serving cell must mount only its own data, temporary directory and declared media files.
+    {{- if $allowImportRegistration }}
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (variables.importRegistration
+          ? variables.target.metadata.name == 'cell' && variables.target.spec.serviceName == 'cell' &&
+            variables.target.spec.replicas in [0, 1] &&
+            variables.target.spec.?ordinals.?start.orValue(0) == 0 &&
+            variables.podSpec.?serviceAccountName.orValue('') == 'exomem-import-serving' &&
+            variables.servingContainer.env.exists(e, e.name == 'EXOMEM_CLOUD_SERVING_POD_UID') &&
+            variables.servingContainer.env.exists(e, e.name == 'EXOMEM_CLOUD_IMPORT_REGISTRATION_URL') &&
+            variables.validImportProjection
+          : variables.podSpec.?serviceAccountName.orValue('default') in ['', 'default'] &&
+            variables.servingContainer.?env.orValue([]).all(e, e.name != 'EXOMEM_CLOUD_IMPORT_REGISTRATION_URL'))
+      message: Only the canonical protected serving Pod may take the dedicated account and the pinned import registration credential.
+    {{- end }}
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'jobs' || variables.servingContainer.name != 'prepare' ||
+        (!has(variables.servingContainer.env) && !has(variables.servingContainer.volumeMounts))
+      message: An image preparation Job may use no mounts or environment overrides.
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (request.resource.resource == 'statefulsets'
+          ? variables.servingContainer.name == 'exomem' &&
+            has(variables.servingContainer.ports) &&
+            variables.servingContainer.ports.exists(p, p.name == 'http' && p.containerPort == {{ $cellPort }}) &&
+            has(variables.servingContainer.readinessProbe) && has(variables.servingContainer.livenessProbe) &&
+            has(variables.servingContainer.startupProbe) &&
+            [variables.servingContainer.readinessProbe, variables.servingContainer.livenessProbe,
+              variables.servingContainer.startupProbe].all(p, has(p.httpGet) && p.httpGet.port == 'http' &&
+                p.httpGet.scheme == 'HTTP' && p.httpGet.?host.orValue('') == '' && !has(p.httpGet.httpHeaders)) &&
+            variables.servingContainer.readinessProbe.httpGet.path == '/health/ready' &&
+            variables.servingContainer.livenessProbe.httpGet.path == '/health' &&
+            variables.servingContainer.startupProbe.httpGet.path == '/health' &&
+            variables.podSpec.initContainers.all(c, !has(c.readinessProbe) && !has(c.livenessProbe) && !has(c.startupProbe))
+          : !has(variables.servingContainer.readinessProbe) && !has(variables.servingContainer.livenessProbe) &&
+            !has(variables.servingContainer.startupProbe))
+      message: A cell may use only the serving container's fixed HTTP health probes.
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (request.resource.resource == 'statefulsets'
+          ? variables.servingContainer.command == {{ concat $cellScratchCommand (list "exomem" "--transport" "http" "--host" "0.0.0.0" "--port" (toString $cellPort)) | toJson }} &&
+            !has(variables.servingContainer.args) && variables.podSpec.initContainers[0].name == 'cell-init' &&
+            variables.podSpec.initContainers[0].command == {{ concat $cellScratchCommand (list "exomem" "cell-init") | toJson }} &&
+            variables.podSpec.initContainers[0].args == ['--vault', '/data/vault', '--json']
+          : !has(variables.servingContainer.args) &&
+            (variables.servingContainer.name != 'prepare' || variables.servingContainer.command == ['true']) &&
+            (variables.servingContainer.name != 'catalogue-build' ||
+              variables.servingContainer.command == {{ concat $cellDirectCommand (list "python" "-m" "exomem.catalogue_prewarm" "--vault" "/data/vault") | toJson }}))
+      message: A cell may run only the fixed startup, serving, preparation and catalogue commands.
+    # The backup CLI accepts a timestamp and the restore CLI accepts a full SHA-256 snapshot ID.
+    # The admission expressions check their format. The CLI parses and validates their values.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
+        variables.servingContainer.name != 'backup' ||
+        (variables.jobCommand.size() == 10 && variables.jobCommand[7] in ['daily', 'hourly', 'none'] &&
+          variables.jobCommand[9].matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$') &&
+          variables.jobCommand == {{ concat $cellDirectCommand (list "exomem" "cell-backup" "--retention") | toJson }} +
+            [string(variables.jobCommand[7]), '--captured-at', string(variables.jobCommand[9])])
+      message: A backup Job must use the cell-backup command and its declared arguments.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
+        variables.servingContainer.name != 'restore' ||
+        (variables.jobCommand == {{ concat $cellDirectCommand (list "exomem" "cell-restore" "--from-clone") | toJson }} ||
+          (variables.jobCommand.size() == 8 && variables.jobCommand[7].matches('^[0-9a-f]{64}$') &&
+            variables.jobCommand == {{ concat $cellScratchCommand (list "exomem" "cell-restore" "--snapshot") | toJson }} +
+              [string(variables.jobCommand[7])]))
+      message: A restore Job must use the cell-restore command with a snapshot ID or its own clone.
+    # restic 0.19.1 limits a verification slice to 256 parts. The other variable arguments are positive integers.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
+        variables.servingContainer.name != 'restic-verify' ||
+        (variables.jobCommand.size() == 10 && variables.jobCommand[4].matches('^[1-9][0-9]{0,18}$') &&
+          variables.jobCommand[8].matches('^--read-data-subset=[1-9][0-9]{0,2}/[1-9][0-9]{0,2}$') &&
+          variables.jobCommand[9].matches('^--limit-download=[1-9][0-9]{0,18}$') &&
+          int(variables.resticVerificationSlice[0]) <= int(variables.resticVerificationSlice[1]) &&
+          int(variables.resticVerificationSlice[1]) <= 256 &&
+          variables.jobCommand == {{ $resticVerifyCommand | toJson }} +
+            [string(variables.jobCommand[4]), 'restic', 'check', '--no-lock',
+              string(variables.jobCommand[8]), string(variables.jobCommand[9])] &&
+          variables.target.spec.activeDeadlineSeconds > 0 && variables.target.spec.activeDeadlineSeconds <= 300 &&
+          variables.podSpec.activeDeadlineSeconds == variables.target.spec.activeDeadlineSeconds)
+      message: A backup verification Job must use the fixed read-only check within its deadline and slice limits.
+    - expression: >-
+        !variables.checksPodTemplate || !variables.transferJob ||
+        (variables.jobCommand.size() >= 9 &&
+          variables.transferOperationId.matches('^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$') &&
+          variables.target.metadata.name ==
+            (variables.servingContainer.name == 'import' ? 'import-' : 'export-') +
+            variables.transferOperationId.replace('-', '') + '-' + variables.transferPhase)
+      message: An import or export Job must use an operation UUID that matches its name.
+    - expression: >-
+        !variables.checksPodTemplate || !variables.transferJob || variables.servingContainer.name != 'import' ||
+        (variables.jobCommand.size() >= 9 && variables.transferPhase in ['prepare', 'import', 'cleanup', 'discard'] &&
+          ((variables.transferPhase == 'import' &&
+            (variables.transferArgumentCount == 13 ||
+              (variables.transferArgumentCount == 14 && variables.transferHasGrant &&
+               variables.jobCommand[13] == '--require-recipient-grant')) &&
+            variables.jobCommand[10].startsWith('{') && variables.jobCommand[12].startsWith('https://') &&
+            variables.jobCommand == {{ concat $cellScratchCommand (list "exomem" "cell-import" "import" "--import-id") | toJson }} +
+              [variables.transferOperationId, '--request', string(variables.jobCommand[10]), '--url',
+                string(variables.jobCommand[12])] +
+              (variables.transferArgumentCount == 14 ? ['--require-recipient-grant'] : []) +
+              (variables.transferHasGrant ? [string(variables.jobCommand[variables.transferArgumentCount])] : [])) ||
+           (variables.transferPhase != 'import' &&
+            variables.jobCommand == {{ concat $cellScratchCommand (list "exomem" "cell-import") | toJson }} +
+              [variables.transferPhase == 'cleanup' ? 'discard' : variables.transferPhase, '--import-id', variables.transferOperationId] +
+              (variables.transferPhase == 'cleanup' ? ['--keep-adoption'] : []))))
+      message: A cell import Job must use the fixed command for its named phase.
+    # The cell parses request bodies, presigned destinations and signed grants. Here their fixed positions
+    # make them data arguments and keep every other CLI option out of an export's admitted command.
+    - expression: >-
+        !variables.checksPodTemplate || !variables.transferJob || variables.servingContainer.name == 'import' ||
+        (variables.jobCommand.size() >= 9 &&
+          (variables.servingContainer.name == 'export-pause' ? variables.transferPhase == 'pause' &&
+            variables.jobCommand == {{ concat $cellScratchCommand (list "exomem" "cell-export" "--export-id") | toJson }} +
+              [variables.transferOperationId, '--phase', 'pause', '--staging', '/staging', '--max-bytes',
+                string(variables.jobCommand[13])] +
+              (variables.jobCommand.size() == 16 && variables.jobCommand[15] in ['served', 'retained'] ?
+                ['--media-mode', string(variables.jobCommand[15])] : []) &&
+            variables.jobCommand[13].matches('^[1-9][0-9]{0,18}$') :
+           variables.servingContainer.name == 'export-pack' ? variables.transferPhase == 'pack' &&
+            variables.jobCommand.size() == 18 &&
+            [variables.jobCommand[13], variables.jobCommand[15], variables.jobCommand[17]].all(arg, arg.matches('^[1-9][0-9]{0,18}$')) &&
+            variables.jobCommand == {{ concat $cellScratchCommand (list "exomem" "cell-export" "--export-id") | toJson }} +
+              [variables.transferOperationId, '--phase', 'pack', '--staging', '/data', '--part-bytes',
+                string(variables.jobCommand[13]), '--max-parts', string(variables.jobCommand[15]),
+                '--max-bytes', string(variables.jobCommand[17])] :
+           variables.transferPhase == 'verify' ? variables.transferArgumentCount == 19 &&
+             [variables.jobCommand[9], variables.jobCommand[11], variables.jobCommand[14]].all(arg, arg.matches('^[1-9][0-9]{0,18}$')) &&
+             variables.jobCommand[16].matches('^[0-9a-f]{64}$') &&
+             variables.jobCommand[18].size() > 0 && !variables.jobCommand[18].startsWith('-') &&
+             variables.jobCommand == {{ concat $cellDirectCommand (list "exomem" "cell-export" "--export-id") | toJson }} +
+              [variables.transferOperationId, '--part-bytes', string(variables.jobCommand[9]), '--max-bytes',
+                string(variables.jobCommand[11]), '--verify', '--archive-bytes', string(variables.jobCommand[14]),
+                '--archive-sha256', string(variables.jobCommand[16]), '--archive-version-id',
+                string(variables.jobCommand[18])] + (variables.transferHasGrant ? [string(variables.jobCommand[19])] : []) :
+           variables.transferPhase == 'upload' && variables.transferArgumentCount >= 16 && variables.transferArgumentCount % 2 == 0 &&
+             variables.jobCommand[13].matches('^[1-9][0-9]{0,18}$') &&
+             variables.jobCommand.all(i, arg, i < 13 ? arg == variables.exportUploadPrefix[i] :
+               i == 13 || i >= variables.transferArgumentCount ||
+               (i % 2 == 0 ? arg == '--part-url' : arg.startsWith('https://')))))
+      message: A cell export Job must use the fixed command for its named phase.
+    - expression: >-
+        !variables.checksPodTemplate || !variables.transferJob ||
+        (variables.transferEnvironment.all(name, variables.servingContainer.env.exists(e, e.name == name)) &&
+          variables.servingContainer.env.all(e,
+            (e.name in variables.transferEnvironment ? !has(e.valueFrom) && e.value == variables.transferEnvironment[e.name] :
+             e.name in variables.transferMediaEnvironment ? !has(e.valueFrom) && e.value == variables.transferMediaEnvironment[e.name] :
+             e.name == 'EXOMEM_LOG_DIR' ? variables.servingContainer.name != 'import' && variables.transferPhase != 'verify' &&
+               !has(e.valueFrom) && e.value == '/tmp/exomem-logs' :
+             e.name in variables.workloadAnchors ||
+             (variables.transferPhase == 'verify' ? e.name == 'EXOMEM_EXPORT_VERIFY_URL' : e.name == 'EXOMEM_CLOUD_CELL_BACKED_UP'))) &&
+          (variables.transferPhase != 'verify' || variables.servingContainer.env.exists(e, e.name == 'EXOMEM_EXPORT_VERIFY_URL')) &&
+          variables.servingContainer.env.exists(e, e.name == 'EXOMEM_MEDIA_EDGE_URL') ==
+            ('media-edge-credential' in variables.workloadMediaFiles))
+      message: An import or export Job must use only its declared environment and credential fields.
+    - expression: >-
+        !variables.checksPodTemplate || !variables.transferJob ||
+        (variables.validMediaVolumes && variables.servingContainer.volumeMounts.size() == variables.transferVolumeNames.size() &&
+          variables.servingContainer.volumeMounts.all(m, m.name in variables.transferVolumeNames &&
+            m.mountPath == variables.transferMountPaths[m.name] &&
+            m.?readOnly.orValue(false) == (m.name == 'media') &&
+            (!variables.isExportUpload || m.name != 'data' || m.subPath == '.cell-export/spool')) &&
+          variables.podSpec.volumes.size() == variables.transferVolumeNames.size() &&
+          variables.podSpec.volumes.all(v, v.name in variables.transferVolumeNames &&
+            (v.name in ['tmp', 'cache'] ? has(v.emptyDir) && v.emptyDir.medium == 'Memory' && v.emptyDir.sizeLimit == '64Mi' :
+             v.name == 'media' ? true :
+             has(v.persistentVolumeClaim) && !v.persistentVolumeClaim.?readOnly.orValue(false) &&
+               v.persistentVolumeClaim.claimName == (v.name == 'staging' || variables.transferPhase in ['pack', 'upload'] ?
+                 variables.exportStagingClaim : 'cell-data'))))
+      message: An import or export Job must mount only its own volume or staging claim and its declared scratch and media files.
+    # These are the cell's fixed proof and operation anchor environment names. Checking both presence and
+    # exact value prevents a controller from substituting a key, reading one from its Secret, or omitting it.
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (variables.workloadAnchors.all(name, variables.podSpec.containers[0].?env.orValue([]).exists(
+          e, e.name == name && !has(e.valueFrom) && e.value == variables.workloadAnchors[name])) &&
+        variables.podSpec.containers[0].?env.orValue([]).all(e, !(e.name in variables.publicAnchorNames) ||
+          (e.name in variables.workloadAnchors && !has(e.valueFrom) && e.value == variables.workloadAnchors[e.name])) &&
+        (!has(variables.podSpec.initContainers) || variables.podSpec.initContainers.all(c,
+          c.?env.orValue([]).all(e, !(e.name in variables.publicAnchorNames)))))
+      message: A cell workload may use only the operator-pinned keys and object-store anchors for its role.
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (variables.podSpec.containers +
+          (has(variables.podSpec.initContainers) ? variables.podSpec.initContainers : [])).all(c,
+          c.?env.orValue([]).all(e, e.name != 'EXOMEM_CLOUD_CELL_ID' ||
+            (!has(e.valueFrom) && e.value == variables.namespaceName.substring(9))))
+      message: A cell workload's cell ID must match its namespace.
+    - expression: >-
+        !variables.checksPodTemplate ||
+        (variables.podSpec.containers +
+          (has(variables.podSpec.initContainers) ? variables.podSpec.initContainers : [])).all(c,
+          c.?env.orValue([]).all(e,
+            (!has(e.valueFrom) && !(e.name in variables.cellBearerFields || e.name in variables.custodiedObjectFields ||
+              e.name in ['EXOMEM_CLOUD_CELL_BACKED_UP', 'EXOMEM_CLOUD_SERVING_POD_UID',
+                         'RESTIC_PASSWORD', 'EXOMEM_EXPORT_VERIFY_URL'])) ||
+            (e.name == 'EXOMEM_CLOUD_SERVING_POD_UID' && request.resource.resource == 'statefulsets' &&
+              c.name == 'exomem' && e.?valueFrom.?fieldRef.?apiVersion.orValue('') == 'v1' &&
+              e.?valueFrom.?fieldRef.?fieldPath.orValue('') == 'metadata.uid') ||
+            (has(e.valueFrom) && has(e.valueFrom.secretKeyRef) &&
+            ((e.valueFrom.secretKeyRef.name == 'cell-credentials' &&
+              ((request.resource.resource == 'statefulsets' && c.name == 'exomem' &&
+                e.name in variables.cellBearerFields && e.valueFrom.secretKeyRef.key == variables.cellBearerFields[e.name]) ||
+               (e.name == 'EXOMEM_CLOUD_CELL_BACKED_UP' && e.valueFrom.secretKeyRef.key == 'backed-up'))) ||
+             (request.resource.resource == 'jobs' && c.name in ['backup', 'restore', 'restic-verify'] &&
+              ((e.valueFrom.secretKeyRef.name == 'cell-credentials' &&
+                ((e.name == 'RESTIC_PASSWORD' && e.valueFrom.secretKeyRef.key == 'backup-password') ||
+                 (e.name in variables.legacyObjectFields && e.valueFrom.secretKeyRef.key == variables.legacyObjectFields[e.name]))) ||
+               (e.valueFrom.secretKeyRef.name == 'cell-object-store-key' &&
+                e.name in variables.custodiedObjectFields && e.valueFrom.secretKeyRef.key == variables.custodiedObjectFields[e.name]))) ||
+             (request.resource.resource == 'jobs' && c.name == 'export' && e.name == 'EXOMEM_EXPORT_VERIFY_URL' &&
+              variables.target.metadata.name.matches('^export-[a-f0-9]{32}-verify$') &&
+              e.valueFrom.secretKeyRef.name == variables.target.metadata.name + '-get' &&
+              e.valueFrom.secretKeyRef.key == 'get-url')))))
+      message: A cell workload may read only the named Secret fields for its own operation.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'statefulsets' ||
+        (variables.podSpec.containers + variables.podSpec.initContainers).all(c,
+          variables.cloudCellEnvironment.all(name, c.env.exists(e, e.name == name)) &&
+          c.env.all(e, !(e.name in variables.cloudCellEnvironment) ||
+            (!has(e.valueFrom) && e.value == variables.cloudCellEnvironment[e.name]))) &&
+        variables.servingContainer.env.exists(e, e.name == 'EXOMEM_CLOUD_HEALTH_PORT') &&
+        variables.servingContainer.env.all(e, e.name != 'EXOMEM_CLOUD_HEALTH_PORT' ||
+          (!has(e.valueFrom) && e.value == '{{ $cellHealthPort }}'))
+      message: A cell StatefulSet must keep Cloud mode, its bound cell identity and the fixed health port.
+    # The API omits EnvVar.value when the literal is empty.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'statefulsets' ||
+        (variables.servingContainer.env.all(e,
+          e.name in variables.servingEnvironment || e.name in variables.cellBearerFields ||
+          e.name in variables.modelEnvironmentNames || e.name in variables.facesEnvironment) &&
+        variables.modelEnvironmentNames.all(name, variables.servingContainer.env.exists(e,
+          e.name == name && !has(e.valueFrom) && e.?value.orValue('') == variables.modelEnvironment[name])) &&
+        variables.servingContainer.env.all(e, !(e.name in variables.modelEnvironmentNames) ||
+          (!has(e.valueFrom) && e.?value.orValue('') == variables.modelEnvironment[e.name])) &&
+        variables.facesEnvironment.all(name, variables.servingContainer.env.exists(e,
+          e.name == name && !has(e.valueFrom) && e.?value.orValue('') == variables.facesEnvironment[name])) &&
+        variables.servingContainer.env.all(e, !(e.name in variables.facesEnvironment) ||
+          (!has(e.valueFrom) && e.?value.orValue('') == variables.facesEnvironment[e.name])) &&
+        variables.servingContainer.env.all(e,
+          (e.name in variables.servingPaths ? !has(e.valueFrom) && e.?value.orValue('') == variables.servingPaths[e.name] :
+           !(e.name in variables.servingEndpoints) || (!has(e.valueFrom) &&
+             variables.servingEndpoints[e.name] != '' && e.?value.orValue('') == variables.servingEndpoints[e.name]))) &&
+        variables.servingContainer.env.exists(e, e.name == 'EXOMEM_MEDIA_EDGE_URL') ==
+          ('media-edge-credential' in variables.workloadMediaFiles) &&
+        variables.podSpec.initContainers[0].env.all(e,
+          e.name in ['EXOMEM_CLOUD_CELL', 'EXOMEM_CLOUD_CELL_ID', 'TMPDIR', 'EXOMEM_CLOUD_CELL_BACKED_UP'] &&
+          (e.name != 'TMPDIR' || e.?value.orValue('') == variables.servingPaths['TMPDIR'])))
+      message: A cell StatefulSet may use only the serving and init environment and the model settings supplied by the platform.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
+        !(variables.servingContainer.name in ['backup', 'restore', 'restic-verify']) ||
+        (variables.backupCredentialSecret in variables.backupRepositories &&
+          variables.servingContainer.env.all(e,
+            (e.name != 'AWS_SECRET_ACCESS_KEY' || e.valueFrom.secretKeyRef.name == variables.backupCredentialSecret) &&
+            (e.name != 'RESTIC_REPOSITORY' || (!has(e.valueFrom) &&
+              (variables.cloneRestore ? e.?value.orValue('') == '' :
+                e.value == variables.backupRepositories[variables.backupCredentialSecret] + variables.namespaceName.substring(9))))))
+      message: A cell backup, restore or verification must pair its own configured repository with the corresponding credentials.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
+        !(variables.servingContainer.name in ['backup', 'restore']) ||
+        (variables.backupAnchors.all(name, variables.servingContainer.env.exists(e,
+          e.name == name && !has(e.valueFrom) && e.value == variables.backupAnchors[name])) &&
+        variables.servingContainer.env.all(e, !(e.name in variables.backupAnchors) ||
+          (!has(e.valueFrom) && e.value == variables.backupAnchors[e.name])))
+      message: A cell backup or restore must use the operator's locked-store coordinates for its destination check.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
+        !(variables.servingContainer.name in ['backup', 'restore', 'restic-verify']) ||
+        (variables.resticEnvironment.all(name, variables.servingContainer.env.exists(e, e.name == name)) &&
+          variables.servingContainer.env.size() == variables.resticEnvironment.size() +
+            (variables.usesBackupCollector ? variables.collectorEnvironment.size() : 0) &&
+          (!variables.usesBackupCollector || variables.collectorEnvironment.all(name,
+            variables.servingContainer.env.exists(e, e.name == name))) &&
+          variables.servingContainer.env.all(e,
+            (e.name in variables.resticEnvironment || e.name in variables.collectorEnvironment) &&
+            (!(e.name in variables.collectorEnvironment) ||
+              (!has(e.valueFrom) && e.value == variables.collectorEnvironment[e.name])) &&
+            (e.name != 'RESTIC_CACHE_DIR' ||
+              e.value == (variables.servingContainer.name == 'restore' ? '/data/scratch/cache' : '/cache')) &&
+            (e.name != 'TMPDIR' || e.value == (variables.servingContainer.name == 'restore' ? '/data/scratch/tmp' : '/tmp'))))
+      message: A restic Job must use its declared environment and fixed scratch paths.
+    - expression: >-
+        !variables.checksPodTemplate || !variables.backupOrRestore ||
+        (variables.podSpec.volumes.size() == variables.recoveryMountPaths.size() &&
+          variables.servingContainer.volumeMounts.size() == variables.recoveryMountPaths.size() &&
+          variables.servingContainer.volumeMounts.all(m, m.name in variables.recoveryMountPaths &&
+            m.mountPath == variables.recoveryMountPaths[m.name] &&
+            m.?readOnly.orValue(false) == (m.name in ['snapshot', 'media-collector'] ||
+              (m.name == 'data' && variables.servingContainer.name == 'backup'))) &&
+          variables.podSpec.volumes.all(v, v.name in variables.recoveryMountPaths &&
+            (v.name == 'data' ? has(v.persistentVolumeClaim) &&
+              v.persistentVolumeClaim.?readOnly.orValue(false) == (variables.servingContainer.name == 'backup') &&
+              (v.persistentVolumeClaim.claimName == 'cell-data'{{ if $local }} ||
+                (variables.servingContainer.name == 'backup' &&
+                  v.persistentVolumeClaim.claimName.matches({{ $cloneClaimPattern | toJson }})
+                  {{- if $storage.local.reservations }} &&
+                  v.persistentVolumeClaim.claimName.substring(11, 27) == variables.namespaceName.substring(9){{ end }}){{ end }}) :
+            v.name == 'snapshot' ? {{ if $local }}has(v.persistentVolumeClaim) && v.persistentVolumeClaim.readOnly == true &&
+              v.persistentVolumeClaim.claimName.matches({{ $cloneClaimPattern | toJson }})
+              {{- if $storage.local.reservations }} &&
+              v.persistentVolumeClaim.claimName.substring(11, 27) == variables.namespaceName.substring(9){{ end }}{{ else }}false{{ end }} :
+            v.name == 'media-collector' ? has(v.secret) && v.secret.secretName == 'cell-credentials' &&
+              v.secret.defaultMode == 288 && v.secret.optional == true &&
+              v.secret.items.size() == 1 && v.secret.items[0].key == 'media-edge-collector-credential' &&
+              v.secret.items[0].path == 'collector-credential' && !has(v.secret.items[0].mode) :
+              has(v.emptyDir) && v.emptyDir.medium == 'Memory')))
+      message: A backup or restore Job must use its own cell storage and only its declared temporary and credential volumes.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
+        variables.servingContainer.name != 'restic-verify' ||
+        (variables.podSpec.volumes.size() == 2 &&
+          variables.podSpec.volumes.all(v, v.name in ['cache', 'tmp'] && has(v.emptyDir)) &&
+          variables.servingContainer.volumeMounts.size() == 2 &&
+          variables.servingContainer.volumeMounts.all(m, m.name in ['cache', 'tmp'] && m.mountPath == '/' + m.name))
+      message: A backup verification Job may mount only its temporary directories.
+    {{- end }}
     # 4b. ...and none of them may mount a credential through a volume
     # instead, which automountServiceAccountToken does not cover. Volume
     # types are an allowlist (persistentVolumeClaim, emptyDir, secret,
@@ -847,18 +1638,21 @@ spec:
     # volume -- which the restricted Pod Security profile allows -- is
     # denied, and so is any type a later Kubernetes adds. Projected sources
     # are an allowlist too (configMap, secret, downwardAPI), so a
-    # serviceAccountToken, clusterTrustBundle or podCertificate source is
-    # denied.
+    # clusterTrustBundle or podCertificate source is denied.
+    # The protected serving projection is the sole serviceAccountToken exception.
     - expression: >-
         !(request.resource.resource in ['statefulsets', 'jobs']) || request.operation == 'DELETE' ||
-        !has(variables.podSpec.volumes) ||
+        variables.servingAnnotationUpdate || !has(variables.podSpec.volumes) ||
         variables.podSpec.volumes.all(v,
           !has(v.csi) &&
           (has(v.persistentVolumeClaim) || has(v.emptyDir) || has(v.secret) || has(v.configMap) ||
             has(v.downwardAPI) || has(v.projected)) &&
           (!has(v.projected) || !has(v.projected.sources) ||
-            v.projected.sources.all(s, has(s.configMap) || has(s.secret) || has(s.downwardAPI))))
-      message: cellctl may run only pod templates whose volumes are persistentVolumeClaim, emptyDir, secret, configMap, downwardAPI or projected, with no CSI inline volume, and whose projected volume sources are configMap, secret or downwardAPI.
+            v.projected.sources.all(s, has(s.configMap) || has(s.secret) || has(s.downwardAPI))
+            {{- if $allowImportRegistration }} ||
+            (v.name == 'import-recipient' && variables.validImportProjection)
+            {{- end }}))
+      message: cellctl may run only pod templates whose volumes are persistentVolumeClaim, emptyDir, secret, configMap, downwardAPI or projected, with no CSI inline volume, and only the permitted projected volume sources.
     # 4d. ...and they run only in a namespace labelled for its own cell, the
     # label that puts it inside the isolation policy's namespaceSelector. An
     # exo-cell-* namespace someone else made without it never takes a pod.
@@ -1052,7 +1846,7 @@ spec:
         {{- end }}
         {{- if $local }} ||
         (request.resource.resource == 'persistentvolumeclaims' &&
-          variables.target.metadata.name.matches('^cell-clone-{{ if $storage.local.reservations }}[a-z2-7]{16}-[0-9a-f]{32}{{ else }}[0-9a-f]{10}{{ end }}$')) ||
+          variables.target.metadata.name.matches({{ $cloneClaimPattern | toJson }})) ||
         (request.resource.resource == 'volumesnapshots' &&
           variables.target.metadata.name.matches('^cell-snapshot-{{ if $storage.local.reservations }}[a-z2-7]{16}-[0-9a-f]{32}{{ else }}[0-9a-f]{10}{{ end }}$'))
         {{- end }}
@@ -1067,6 +1861,15 @@ spec:
           (!has(variables.target.type) || variables.target.type == 'Opaque')){{ if and $local $storage.local.reservations }} ||
         {{ include "exomem.familySecretScope" . | nindent 8 }}{{ end }}
       message: cellctl may write only Opaque cell credentials or an export verification capability.
+    {{- if $closedWorkload }}
+    - expression: >-
+        request.resource.resource != 'secrets' || request.operation == 'DELETE' ||
+        variables.target.metadata.name != 'cell-credentials' ||
+        [variables.target.?data.orValue({}), variables.target.?stringData.orValue({})].all(fields, fields.all(key,
+          key in ['cell-token', 'cell-token-previous', 'encryption-passphrase', 'backup-password',
+                  'b2-key-id', 'b2-key-secret', 'backed-up', 'media-store.json'] + variables.mediaKeys))
+      message: cellctl may write only the declared fields of the cell credentials Secret.
+    {{- end }}
     # 8. The PVC is the cell's one volume, provisioned fresh on a configured
     # cell class: no data source and no pre-bound volume. An export's staging
     # claim takes the same terms; every cell class deletes its volume on
@@ -1083,7 +1886,7 @@ spec:
               variables.target.spec.storageClassName in [{{ join ", " $cellClasses }}] &&
               !has(variables.target.spec.dataSource) && !has(variables.target.spec.dataSourceRef))
           {{- if $local }} ||
-            (variables.target.metadata.name.matches('^cell-clone-{{ if $storage.local.reservations }}[a-z2-7]{16}-[0-9a-f]{32}{{ else }}[0-9a-f]{10}{{ end }}$') &&
+            (variables.target.metadata.name.matches({{ $cloneClaimPattern | toJson }}) &&
               {{ if $storage.local.reservations }}variables.target.metadata.name.substring(11, 27) == variables.namespaceName.substring(9) &&
               {{ end }}variables.target.spec.storageClassName == '{{ $storage.local.clone_class }}' &&
               has(variables.target.spec.dataSourceRef) && !has(variables.target.spec.dataSourceRef.namespace) &&
@@ -1110,14 +1913,28 @@ spec:
           variables.target.spec.hard['persistentvolumeclaims'] in ['1', '2'{{ if $local }}, '3'{{ end }}] &&
           variables.target.spec.hard['pods'] in ['2', '4'{{ if $local }}, '5'{{ end }}{{ if .Values.cellctl.cataloguePrewarm }}, '{{ if $local }}6{{ else }}5{{ end }}'{{ end }}])
       message: cellctl may write only the ResourceQuota cell-quota, with at most {{ if $local }}three PVCs and {{ if .Values.cellctl.cataloguePrewarm }}six{{ else }}five{{ end }} pods{{ else }}two PVCs and {{ if .Values.cellctl.cataloguePrewarm }}five{{ else }}four{{ end }} pods{{ end }}.
-    # 10. NetworkPolicies are exactly the three cellctl renders (D5, D11),
-    # each pinned to its rendered shape, so a policy can never open egress
-    # or ingress. The cell id in runtime-ingress's selector is the one the
-    # namespace name carries.
+    # 10. Cell policies pin ingress and egress to their rendered peer and port.
+    # Each serving selector carries the same cell ID as the namespace.
     - expression: >-
         request.resource.resource != 'networkpolicies' || request.operation == 'DELETE' ||
-        variables.target.metadata.name in ['default-deny', 'runtime-ingress', 'job-egress']
-      message: cellctl may write only the NetworkPolicies default-deny, runtime-ingress and job-egress.
+        variables.target.metadata.name in ['default-deny', 'runtime-ingress', 'job-egress'{{ if $allowImportRegistration }}, 'import-registration'{{ end }}]
+      message: cellctl may write only the NetworkPolicies defined by the platform.
+    {{- if $allowImportRegistration }}
+    - expression: >-
+        request.resource.resource != 'networkpolicies' || request.operation == 'DELETE' ||
+        variables.target.metadata.name != 'import-registration' ||
+        (variables.importRegistrationNamespace &&
+          variables.np.policyTypes == ['Egress'] &&
+          variables.np.podSelector.matchLabels ==
+            {'app.kubernetes.io/name': 'exomem-cell', 'exomem.io/cell': variables.namespaceName.substring(9),
+             'exomem.io/import-registration': 'true'} &&
+          variables.np.podSelector.?matchExpressions.orValue([]) ==
+            [{'key': 'exomem.io/cell-job', 'operator': 'DoesNotExist'}] &&
+          !has(variables.np.ingress) && size(variables.np.egress) == 2 &&
+          {{ include "exomem.cellctl.egressRule" (dict "index" 0 "namespace" .Values.cellctl.namespace "pod" $importExecutorName "port" $importExecutorPort) }} &&
+          {{ include "exomem.cellctl.dnsEgressRule" (dict "index" 1) }})
+      message: A protected cell's import registration policy may connect only its own serving Pod to the executor and cluster DNS.
+    {{- end }}
     - expression: >-
         request.resource.resource != 'networkpolicies' || request.operation == 'DELETE' ||
         variables.target.metadata.name != 'default-deny' ||
@@ -1183,7 +2000,7 @@ spec:
           !has(variables.np.ingress[0].from[0].podSelector.matchExpressions) &&
           size(variables.np.ingress[0].ports) == 1 &&
           variables.np.ingress[0].ports[0].protocol == 'TCP' &&
-          variables.np.ingress[0].ports[0].port == 8765 &&
+          variables.np.ingress[0].ports[0].port == {{ $cellPort }} &&
           !has(variables.np.ingress[0].ports[0].endPort) &&
           {{- /* The second rule admits cellctl to the cell's health-only port and nothing else.
                The one-rule form stays admitted: it is narrower, and the cellctl a chart
@@ -1240,14 +2057,7 @@ spec:
           variables.np.egress[0].ports[0].protocol == 'TCP' &&
           variables.np.egress[0].ports[0].port == 443 &&
           !has(variables.np.egress[0].ports[0].endPort) &&
-          size(variables.np.egress[1].to) == 1 &&
-          !has(variables.np.egress[1].to[0].ipBlock) &&
-          variables.np.egress[1].to[0].namespaceSelector.matchLabels == {'kubernetes.io/metadata.name': 'kube-system'} &&
-          !has(variables.np.egress[1].to[0].namespaceSelector.matchExpressions) &&
-          variables.np.egress[1].to[0].podSelector.matchLabels == {'k8s-app': 'kube-dns'} &&
-          !has(variables.np.egress[1].to[0].podSelector.matchExpressions) &&
-          size(variables.np.egress[1].ports) == 2 &&
-          variables.np.egress[1].ports.all(p, p.protocol in ['UDP', 'TCP'] && p.port == 53 && !has(p.endPort)))
+          {{ include "exomem.cellctl.dnsEgressRule" (dict "index" 1) }})
       message: cellctl may write job-egress only as egress for every Job but the export pause and pack and the pull-only prepare Job to TCP 443 outside the excepted ranges, plus kube-dns{{ if .Values.mediaEdge.enabled }} and the media edge on TCP 8769{{ end }}.
     {{- if $relocation }}
     # 11. move-cloud-cells-to-local-storage D4: cellctl's one PV write sets a

@@ -67,7 +67,8 @@ def test_open_world_hint_matches_external_download_capability(
     # URL provenance alone is closed-world; temporary artifact handles are fetched.
     ann = _live_annotations(_build_server(monkeypatch, tmp_path))
     open_world = {n for n, a in ann.items() if a and a.get("openWorldHint") is True}
-    assert open_world == {"save_source", "save_evidence"}
+    # upload_files fetches attached file handles for Evidence with a destination, so it is open-world too.
+    assert open_world == {"save_source", "save_evidence", "upload_files"}
 
 
 def test_read_only_hint_matches_the_effect_each_public_tool_declares(

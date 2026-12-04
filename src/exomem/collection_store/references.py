@@ -62,8 +62,7 @@ def _referrers(conn, plan, collection_id: str, reference: Reference, key: str) -
 
     None when no index of the ready projection leads with the reference field.
     """
-    index = next((pair for pair in zip(plan.index_names, plan.indexes, strict=True)
-                  if pair[1].keys[0].field == reference.field), None)
+    index = next((pair for pair in plan.exact_indexes if pair[1].keys[0].field == reference.field), None)
     kinds = {scalar.field: scalar.kind for scalar in plan.scalars if scalar.path == (scalar.field,)}
     if index is None or any(part.field not in kinds for part in index[1].keys):
         return None

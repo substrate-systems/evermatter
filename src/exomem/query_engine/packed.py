@@ -33,28 +33,37 @@ def _signature(name: str) -> str:
             f"ELSE substr(typeof({name}),1,1) END")
 
 
-def rows(conn: sqlite3.Connection, sql: str, parameters: Sequence, width: int) -> list[tuple]:
+def rows(
+    conn: sqlite3.Connection, sql: str, parameters: Sequence, width: int, *, plain_prefix: int = 0,
+    before_replay: Callable[[int], None] | None = None,
+) -> list[tuple]:
     """The rows ``sql`` returns, each exactly as a cursor returns it, in no particular order.
 
-    ``width`` is the number of result columns of ``sql``. SQLITE_TOOBIG reaches the caller, which
-    reads fewer rows per statement.
+    ``width`` is the number of result columns. ``plain_prefix`` counts leading columns whose
+    schema already limits them to text, integers and nulls. SQLITE_TOOBIG reaches the caller.
+    A caller with a visit allowance can charge a completed pass before a signed-zero replay.
     """
     names = [f"c{index}" for index in range(width)]
-    signature = "||".join(_signature(name) for name in names)
-    groups = ",".join("json_array(" + ",".join(map(_cell, names[start:start + _GROUP])) + ")"
+    # A caller can supply a prefix made only of known SQLite text, integers and nulls.
+    signature = "||".join(_signature(name) for name in names[plain_prefix:]) or "''"
+    cells = names[:plain_prefix] + [_cell(name) for name in names[plain_prefix:]]
+    groups = ",".join("json_array(" + ",".join(cells[start:start + _GROUP]) + ")"
                       for start in range(0, width, _GROUP))
     # Internal SQL with bound parameters only.
     packed = (f"WITH s({','.join(names)}) AS ({sql}) "  # noqa: S608
               f"SELECT json_group_array(json_array({signature},{groups})) FROM s")
     (text,) = conn.execute(packed, tuple(parameters)).fetchone()
     decoded = []
-    for kinds, *parts in json.loads(text):
+    encoded = json.loads(text)
+    for kinds, *parts in encoded:
         values = parts[0] if len(parts) == 1 else [value for part in parts for value in part]
         # Most rows hold no REAL or BLOB; three substring tests are cheaper than a walk per cell.
         if "r" in kinds or "b" in kinds or "z" in kinds:
             if "z" in kinds:
+                if before_replay is not None:
+                    before_replay(len(encoded))
                 return conn.execute(sql, tuple(parameters)).fetchall()
-            for index, kind in enumerate(kinds):
+            for index, kind in enumerate(kinds, start=plain_prefix):
                 if kind == "r":
                     values[index] = float(values[index])
                 elif kind == "b":

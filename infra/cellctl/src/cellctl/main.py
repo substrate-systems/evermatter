@@ -7,28 +7,35 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import dataclasses
 import json
 import logging
 import os
 import re
-from datetime import timedelta
+import sys
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
+from keycustodian.storage.b2 import B2Config, B2ObjectStorage
 from kubernetes import client as k8s
 from kubernetes import config as k8s_config
 
 from .alerts import AlertThresholds
 from .backup_window import DEFAULT_BACKUP_WINDOW, parse_backup_window
 from .barriers import load_barriers
+from .break_glass import BreakGlassSettings, run_reaper
 from .capacity import CapacityConfig, SharedWorkerPolicy
 from .decide import ReconcileConfig
 from .k8s_client import ClusterClient
 from .manifests import ResourceSettings, check_model_env
 from .media_edge import MediaEdgeConfig
 from .reconcile import ClusterConfig, SecretsConfig, run_loop
-from .storage.b2 import B2Config, B2ObjectStorage
+from .restic_verification import VerificationConfig
+from .setting_alias import setting
 from .storage.hetzner import HetznerVolumeProvider
-from .storage_config import DEFAULT_STORAGE, LEGACY_CLASS, LocalStorage, StorageConfig
+from .storage_config import StorageConfig, parse_storage_config
 from .upgrade_window import WindowConfig, check_default_range
 
 # cellctl's own cell resources when CELLCTL_CELL_* is unset (the chart always
@@ -112,8 +119,9 @@ def build_reconcile_config() -> ReconcileConfig:
         # C6 names this setting. Substrate reads the same variable to state the time limit, so set both alike.
         ("export_ttl", "EXOMEM_EXPORT_TTL_HOURS", "hours"),
     ):
-        if variable in os.environ:
-            amount = int(os.environ[variable])
+        raw = setting(variable)
+        if raw is not None:
+            amount = int(raw)
             if amount <= 0:
                 raise ValueError(f"{variable} must be positive")
             kwargs[field] = timedelta(**{unit: amount})
@@ -183,27 +191,26 @@ def _retention_sources() -> tuple[object, ...]:
     return tuple(parsed) if isinstance(parsed, list) else (parsed,)
 
 
+def _retention_max_age() -> int | None:
+    """The longest a retention source may have been observed before a cell's last live key, in whole seconds.
+    A value that is missing or not above zero leaves no source fresh, so a deleted cell's date stays unknown;
+    it never stops cellctl, because deleting a cell must not wait on a bad chart value."""
+    raw = os.environ.get("CELLCTL_KEY_RETENTION_MAX_AGE", "")
+    try:
+        seconds = int(raw)
+    except ValueError:
+        seconds = 0
+    if seconds <= 0:
+        logging.getLogger("cellctl").error("cellctl: CELLCTL_KEY_RETENTION_MAX_AGE is not whole seconds above zero; "
+                     "no retention source counts as fresh")
+        return None
+    return seconds
+
+
 def build_storage_config() -> StorageConfig:
     """Read the shared cap and optional local class; accept the earlier nested cap."""
 
-    raw = os.environ.get("CELLCTL_CELL_STORAGE")
-    if not raw:
-        return DEFAULT_STORAGE
-    value = json.loads(raw)
-    # These are the closed keys of the controller's storage configuration schema.
-    if not isinstance(value, dict) or not set(value) <= {"domain", "local", "max_cell_gib", "per_cell_class"}:
-        raise ValueError("cell storage must be a JSON object with optional domain, local and max_cell_gib")
-    local = value.get("local")
-    if local is not None and not isinstance(local, dict):
-        raise ValueError("cell storage local must be an object")
-    local = dict(local) if local is not None else None
-    legacy_cap = local.pop("max_cell_gib", None) if local is not None else None
-    cap = value.get("max_cell_gib", legacy_cap if legacy_cap is not None else DEFAULT_STORAGE.max_cell_gib)
-    if legacy_cap is not None and cap != legacy_cap:
-        raise ValueError("max_cell_gib and local.max_cell_gib must agree")
-    return StorageConfig(domain=value.get("domain", LEGACY_CLASS),
-                         local=LocalStorage(**local) if local is not None else None, max_cell_gib=cap,
-                         per_cell_class=value.get("per_cell_class"))
+    return parse_storage_config(os.environ.get("CELLCTL_CELL_STORAGE"))
 
 
 def build_alert_delivery_secret() -> tuple[str, str, str] | None:
@@ -246,6 +253,22 @@ def build_alert_thresholds() -> AlertThresholds:
         rollout_held_after=timedelta(seconds=_positive_integer_env("CELLCTL_ROLLOUT_HELD_WARN_SECONDS")),
         rollout_stalled_after=timedelta(seconds=_positive_integer_env("CELLCTL_ROLLOUT_STALLED_WARN_SECONDS")),
         canary_wait_after=timedelta(seconds=_positive_integer_env("CELLCTL_CANARY_WAIT_WARN_SECONDS")),
+    )
+
+
+def build_break_glass_settings(*, overdue_check: bool) -> BreakGlassSettings:
+    """The break-glass role, TTL label, the label's format and bounds, which the chart renders from `breakGlass` in values.yaml
+    for the reaper and for cellctl's overdue check alike. A missing value fails the process at startup:
+    with no default in code, the chart is the one place each lives. Only the check reads the grace."""
+
+    return BreakGlassSettings(
+        role=_required_env("CELLCTL_BREAK_GLASS_ROLE"),
+        ttl_label=_required_env("CELLCTL_BREAK_GLASS_TTL_LABEL"),
+        ttl_pattern=re.compile(_required_env("CELLCTL_BREAK_GLASS_TTL_PATTERN")),
+        max_ttl=timedelta(seconds=_positive_integer_env("CELLCTL_BREAK_GLASS_MAX_TTL_SECONDS")),
+        overdue_after=(
+            timedelta(seconds=_positive_integer_env("CELLCTL_BREAK_GLASS_OVERDUE_SECONDS")) if overdue_check else None
+        ),
     )
 
 
@@ -313,6 +336,13 @@ def build_catalogue_prewarm():
     ), _positive_integer_env("CELLCTL_CATALOGUE_BUILD_TIMEOUT_SECONDS"))
 
 
+def build_restic_verification() -> VerificationConfig:
+    cell_ids = json.loads(os.environ.get("CELLCTL_RESTIC_VERIFICATION_CELL_IDS", "[]"))
+    if not isinstance(cell_ids, list):
+        raise ValueError("restic verification cell IDs must be a JSON array")
+    return VerificationConfig(cell_ids=tuple(cell_ids))
+
+
 def build_cluster_config() -> ClusterConfig:
     model_env_raw = os.environ.get("CELLCTL_CELL_MODEL_ENV")
     job_egress_except_raw = os.environ.get("CELLCTL_JOB_EGRESS_EXCEPT")
@@ -346,6 +376,18 @@ def build_cluster_config() -> ClusterConfig:
     erasure_raw = json.loads(os.environ.get("CELLCTL_SOURCE_ERASURE_CELL_IDS", "{}"))
     if not isinstance(erasure_raw, dict) or not all(isinstance(ids, list) for ids in erasure_raw.values()):
         raise ValueError("Source erasure cell IDs must be a JSON object of identity system to cell ID array")
+    faces_raw = json.loads(os.environ.get("CELLCTL_FACES_HOSTED_CELL_IDS", "[]"))
+    if not isinstance(faces_raw, list):
+        raise ValueError("face search cell IDs must be a JSON array of cell IDs")
+    resources = ResourceSettings(
+        cpu_request=os.environ.get("CELLCTL_CELL_CPU_REQUEST", DEFAULT_RESOURCES.cpu_request),
+        cpu_limit=os.environ.get("CELLCTL_CELL_CPU_LIMIT", DEFAULT_RESOURCES.cpu_limit),
+        memory_request=os.environ.get("CELLCTL_CELL_MEMORY_REQUEST", DEFAULT_RESOURCES.memory_request),
+        memory_limit=os.environ.get("CELLCTL_CELL_MEMORY_LIMIT", DEFAULT_RESOURCES.memory_limit),
+        passage_matrix_budget=os.environ.get(
+            "CELLCTL_CELL_PASSAGE_MATRIX_BUDGET", DEFAULT_RESOURCES.passage_matrix_budget
+        ),
+    )
     shared_raw = json.loads(os.environ.get("CELLCTL_SHARED_WORKER", '{"mode":"off"}'))
     if not isinstance(shared_raw, dict):
         raise ValueError("shared worker policy must be a JSON object")
@@ -353,7 +395,12 @@ def build_cluster_config() -> ClusterConfig:
     if shared_raw.get("mode") != "off":
         if not isinstance(shared_raw.get("cell_ids", []), list):
             raise ValueError("shared worker cell IDs must be a JSON array")
-        shared_raw["resources"] = ResourceSettings(**shared_raw["resources"])
+        # The chart's shared-worker resources hold no budget; a shared cell has the same 3Gi limit,
+        # so it takes the cell budget.
+        shared_raw["resources"] = dataclasses.replace(
+            ResourceSettings(**shared_raw["resources"]),
+            passage_matrix_budget=resources.passage_matrix_budget,
+        )
         shared_raw["cell_ids"] = tuple(shared_raw.get("cell_ids", []))
         shared = SharedWorkerPolicy(**shared_raw)
     elif set(shared_raw) != {"mode"}:
@@ -362,19 +409,16 @@ def build_cluster_config() -> ClusterConfig:
     check_model_env(model_env)
     return ClusterConfig(
         catalogue_prewarm=build_catalogue_prewarm(),
+        restic_verification=build_restic_verification(),
         object_storage_bucket=os.environ["CELLCTL_B2_BUCKET_NAME"],
         object_storage_endpoint=os.environ["CELLCTL_B2_ENDPOINT"],
         cell_data_backup_bucket=os.environ["CELLCTL_CELL_DATA_BACKUP_BUCKET_NAME"],
         cell_data_staging_bucket=os.environ["CELLCTL_CELL_DATA_STAGING_BUCKET_NAME"],
         cell_data_endpoint=os.environ["CELLCTL_CELL_DATA_ENDPOINT"],
         key_retention_sources=_retention_sources(),
+        key_retention_max_age=_retention_max_age(),
         access_record_enabled=os.environ.get("CELLCTL_ACCESS_RECORD_ENABLED") == "true",
-        resources=ResourceSettings(
-            cpu_request=os.environ.get("CELLCTL_CELL_CPU_REQUEST", DEFAULT_RESOURCES.cpu_request),
-            cpu_limit=os.environ.get("CELLCTL_CELL_CPU_LIMIT", DEFAULT_RESOURCES.cpu_limit),
-            memory_request=os.environ.get("CELLCTL_CELL_MEMORY_REQUEST", DEFAULT_RESOURCES.memory_request),
-            memory_limit=os.environ.get("CELLCTL_CELL_MEMORY_LIMIT", DEFAULT_RESOURCES.memory_limit),
-        ),
+        resources=resources,
         model_env=model_env,
         dedicated_cell_ids=tuple(dedicated_cell_ids),
         shared_worker=shared,
@@ -387,14 +431,21 @@ def build_cluster_config() -> ClusterConfig:
         media_slot_all_cells=media_slot_all_cells,
         upload_cell_ids=tuple(upload_cell_ids),
         upload_public_key=os.environ.get("CELLCTL_UPLOAD_PUBLIC_KEY", ""),
+        proof_next_public_key=os.environ.get("CELLCTL_PROOF_NEXT_PUBLIC_KEY", ""),
         grant_public_key=os.environ.get("CELLCTL_GRANT_PUBLIC_KEY", ""),
+        grant_next_public_key=os.environ.get("CELLCTL_GRANT_NEXT_PUBLIC_KEY", ""),
+        enforce_pod_templates=os.environ.get("CELLCTL_ENFORCE_POD_TEMPLATES") == "true",
+        require_qualified_images=os.environ.get("CELLCTL_REQUIRE_QUALIFIED_IMAGES") == "true",
+        import_registration_url=os.environ.get("CELLCTL_IMPORT_REGISTRATION_URL", ""),
         media_engine_cell_ids=media_engine_cell_ids,
         media_engine_fleet_default=tuple(media_default_raw),
         source_erasure_cell_ids={system: tuple(ids) for system, ids in erasure_raw.items()},
+        faces_hosted_cell_ids=tuple(faces_raw),
         job_egress_except=tuple(job_egress_except_raw.split(",")) if job_egress_except_raw else (),
         storage=build_storage_config(),
         alert_delivery_secret=build_alert_delivery_secret(),
         alert_thresholds=build_alert_thresholds(),
+        break_glass=build_break_glass_settings(overdue_check=True),
         capacity=CapacityConfig(
             csi_driver=os.environ.get("CELLCTL_CSI_DRIVER", "csi.hetzner.cloud"),
             headroom=int(os.environ.get("CELLCTL_ATTACHMENTS_HEADROOM", "5")),
@@ -481,5 +532,47 @@ def run() -> None:
     asyncio.run(serve())
 
 
+def reap() -> None:
+    """The break-glass reaper (D6 amendment, task 4.8): the chart's small Deployment runs this under its
+    own ServiceAccount. It needs no database and no Secret, only the Kubernetes API, and every pass is
+    safe to repeat."""
+
+    logging.basicConfig(level=os.environ.get("CELLCTL_LOG_LEVEL", "INFO"))
+    logging.getLogger("kubernetes.client.rest").setLevel(logging.WARNING)
+    settings = build_break_glass_settings(overdue_check=False)
+    period = timedelta(seconds=_positive_integer_env("CELLCTL_BREAK_GLASS_REAP_PERIOD_SECONDS"))
+    heartbeat_path = _required_env("CELLCTL_HEARTBEAT_PATH")
+    if os.environ.get("KUBERNETES_SERVICE_HOST"):
+        k8s_config.load_incluster_config()
+    else:
+        k8s_config.load_kube_config()
+
+    def heartbeat() -> None:
+        try:
+            Path(heartbeat_path).touch()
+        except OSError as error:
+            logging.getLogger("cellctl").error("break-glass reaper could not touch %s: %s", heartbeat_path, error)
+
+    run_reaper(
+        ClusterClient(k8s.ApiClient()),
+        settings,
+        period,
+        heartbeat=heartbeat,
+        clock=lambda: datetime.now(UTC),
+        sleep=time.sleep,
+    )
+
+
+def main(argv: list[str]) -> None:
+    """No argument runs the controller. `reap` runs the break-glass reaper, which shares the image."""
+
+    if not argv:
+        run()
+    elif argv == ["reap"]:
+        reap()
+    else:
+        raise SystemExit("usage: python3 -m cellctl.main [reap]")
+
+
 if __name__ == "__main__":
-    run()
+    main(sys.argv[1:])

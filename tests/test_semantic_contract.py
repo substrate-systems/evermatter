@@ -1157,10 +1157,10 @@ def test_stable_candidate_keeps_current_activation_data_and_stem_precedence(
     assert changed.as_dict() == expected.as_dict()
     assert changed.activation_census == expected.activation_census
     current = changed.activation_census.by_path[path]
-    assert current.source_hash == after.source_hash
+    assert current.source_hash == after.baseline_hash
     assert current.status == " Archived "
     assert changed.activation_census.unique_path_for_id(_ID_A) is None
-    assert corpus.activation_census.by_path[path].source_hash == before.source_hash
+    assert corpus.activation_census.by_path[path].source_hash == before.baseline_hash
     assert corpus.activation_census.by_path[path].status == "active"
     assert changed.outbound[path][0].logical_target_path == stem_target.path
     assert changed.outbound[path][0].target_status == "resolved"
@@ -2167,6 +2167,8 @@ def test_grandfathering_is_key_subset_not_error_count_and_posthoc_never_blocks(
 def test_evaluate_is_pure_over_supplied_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from exomem import page_fields
+
     page = _state(
         tmp_path,
         "Knowledge Base/Notes/Insights/page.md",
@@ -2179,6 +2181,7 @@ def test_evaluate_is_pure_over_supplied_state(
 
     monkeypatch.setattr(Path, "read_text", forbidden)
     monkeypatch.setattr(Path, "read_bytes", forbidden)
+    monkeypatch.setattr(page_fields, "identity_fields", forbidden)
     monkeypatch.setattr(semantic_contract.semantic_units, "parse_semantic_units", forbidden)
     monkeypatch.setattr(semantic_contract.relation_registry, "load_registry", forbidden)
 
@@ -2799,8 +2802,9 @@ def test_remediation_offers_a_relation_or_one_call_reviewed_none(tmp_path: Path)
     )
 
     finding = next(f for f in result.findings if f.code == "RELATION_DISPOSITION_STALE")
-    # A page that shares a subject is linked, not declared unrelated: the plain link comes first.
-    assert finding.remediation.index("links_to") < finding.remediation.index("reviewed_none")
+    # A page that shares a subject is linked, not declared unrelated: a typed relation comes first.
+    assert finding.remediation.index("typed relation") < finding.remediation.index("reviewed_none")
+    assert "links_to" not in finding.remediation
     assert 'relation_disposition="reviewed_none"' in finding.remediation
     assert "relation_review_reason" in finding.remediation
     assert "Retriggers" not in finding.remediation

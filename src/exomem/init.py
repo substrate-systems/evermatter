@@ -225,6 +225,11 @@ def _commit_offline(vault_root: Path, operation: str, change_of, then=None) -> N
     admission.store_mode_route(Path(vault_root).resolve(), operation, step)
 
 
+def scaffold_folders() -> tuple[str, ...]:
+    """Every folder of the shipped scaffold, relative to the managed root: the layout a new vault starts with."""
+    return tuple(sorted(path.relative_to(_SCAFFOLD).as_posix() for path in _SCAFFOLD.rglob("*") if path.is_dir()))
+
+
 def _scaffold_plan(
     vault_root: Path, vault_layout: Layout
 ) -> tuple[list[Path], list[tuple[Path, Path]]]:
@@ -646,6 +651,7 @@ def _reclaim_in_store(vault_root: Path, *, apply: bool) -> dict:
             )
         report.update(
             applied=apply,
+            in_store=True,
             removed=removed,
             declined=declined,
             reclaimed_kb=round(reclaimed / 1024, 1),

@@ -8,15 +8,28 @@ import re
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal, cast
+from urllib.parse import unquote
 
-from . import capabilities, cloud_cell, operation_entries, page_ids, relation_registry, source_result_attribution
+from . import (
+    capabilities,
+    cloud_cell,
+    context_refs,
+    document_identity,
+    memory_refs,
+    operation_entries,
+    page_ids,
+    relation_registry,
+    source_result_attribution,
+)
 from . import curation as curation_module
 from .kbdir import managed_join, managed_split
 from .operation_entries import OutcomeVerb
+from .speech_attach_schema import SPEECH_OPERATIONS
 
 log = logging.getLogger(__name__)
 
 ResponseDetail = Literal["compact", "full", "legacy"]
+COMMITTED_FAILURE_CODE = "BATCH_CLEANUP_INCOMPLETE"
 
 
 class _CanonicalRequestReplay(dict[str, Any]):
@@ -47,11 +60,22 @@ _RECORD_RECEIPT_FIELDS = (
     "payload_hash",
     "outcome",
     "audit_correlation",
+    # A Records append or update says when it took effect and where each changed field landed.
+    "timeline",
     "continuity",
     "acknowledged_gap_codes",
     "gap_fingerprint",
     "checkpoint_snapshot_hash",
     "minimum_reader_version",
+    # Only a receipt of an automatic collection creation, or of the append that created its collection,
+    # carries these: the owner reviews what the agent created. `added_fields` is the same review for a write
+    # that added fields to its collection.
+    "automatic",
+    "created_collection",
+    "added_fields",
+    # The write's own recurrence advisory (`due_state.recurrence_advisory`), which
+    # only a committed record mutation can carry.
+    "recurrence",
 )
 _RECORD_RECEIPT_MARKER = "exomem.records-mutation"
 _RECORD_RECEIPT_VERSION = 1
@@ -147,6 +171,13 @@ _MAX_DERIVED_DIAGNOSTICS = 9
 #: Each media operation and the outcome its result reports.
 # nosemgrep: ep-word-set -- the media tool's closed operations, each implemented by the media command.
 MEDIA_OUTCOMES = {"process": "processed", "retry": "retried", "reprocess": "reprocessed"}
+#: The speech-result fields of an attach or rename reply, which the agent reads as built.
+#: `speech_attach.reply` and `speaker_rename` bound each: the lists hold at most `MAX_NAMES` entries.
+_SPEECH_REPLY_FIELDS = (
+    "operation", "outcome", "media_type", "state", "sidecar_path", "extracted_by", "attached_digest",
+    "speakers", "speaker_verification", "names_not_carried", "prior_extraction", "speech_job", "renamed",
+    "next_action",
+)
 #: The media operations whose result reports how many jobs they requeued.
 MEDIA_REQUEUE_OPERATIONS = frozenset({"retry", "reprocess"})
 
@@ -174,6 +205,13 @@ _ENVELOPE_KEYS = (
     "receipt_id",
     "replayed",
 )
+
+def _mark_row_id(compact: dict[str, Any], key: object, version: object) -> None:
+    """Name the row a Records or Planning write committed by the id that its next edit takes."""
+    from . import collection_refs  # deferred: it reads the whole Records stack
+
+    collection_refs.mark_receipt(compact, key, version)
+
 
 #: The wire fields that say how a write went for an operator or a program: outcome flags,
 #: correlation ids, content hashes, receipt audit fields and background-sync state. None is something
@@ -479,7 +517,7 @@ def _adoption_control_projection(leaf: Mapping[str, Any]) -> dict[str, Any]:
     Without them the reply that must stop (`apply_stop`), that has a next page (`next_after`),
     that yielded the boundary to a waiting write (`stop_reason`) or that leaves staged files with
     the person (`finish.residual`) has the shape of ordinary progress. Each field is built by
-    `adoption_run` and is small: `stop_reason` is one token, `apply_stop` has five keys,
+    `adoption_run` and is small: `stop_reason` is one token, `apply_stop` has at most five keys,
     `next_actions` holds at most five entries of three strings, and `residual` counts files by a
     closed set of reasons. The inventory and the plan items are not copied. `residual` stays under
     `finish` because the next actions name it as `finish.residual`.
@@ -928,6 +966,13 @@ def _artifact_receipt_projection(result: Any) -> dict[str, Any]:
             for key in ("path", "page", "ref"):
                 if key in item and string(item[key], limit=2048):
                     row[key] = item[key]
+            if "identity" in item:
+                if (identity := document_identity.reply_block(item["identity"])) is None:
+                    unverified.append("identity")
+                else:
+                    row["identity"] = identity
+            if isinstance(item.get("correctable"), bool):
+                row["correctable"] = item["correctable"]
             container = item.get("document_container")
             if isinstance(container, Mapping):
                 # These scalar fields are the bounded container-inspection receipt protocol.
@@ -956,6 +1001,18 @@ def _artifact_receipt_projection(result: Any) -> dict[str, Any]:
                     unverified.append("transcription")
                 else:
                     row["transcription"] = recorded
+            if "caption" in item:
+                # A caption is recorded, or not, exactly as a transcription is.
+                if (recorded := transcription(item["caption"])) is None:
+                    unverified.append("caption")
+                else:
+                    row["caption"] = recorded
+            if "cite" in item:
+                # The wikilink that text about the kept original carries to cite it.
+                if string(item["cite"], limit=2048):
+                    row["cite"] = item["cite"]
+                else:
+                    unverified.append("cite")
             if "adoption" in item:
                 if (receipt := adoption_receipt(item["adoption"], item)) is None:
                     unverified.append("adoption")
@@ -1060,6 +1117,7 @@ _ROUTING_OPTIONAL_KEYS = frozenset(
         "instruction",
         "question",
         "missing_fields",
+        "method",
     }
 )
 _ROUTING_DISPOSITIONS = frozenset({"file", "ask", "hold", "append_occurrence"})
@@ -1128,6 +1186,7 @@ def _structure_suggestion_projection(leaf: Any) -> dict[str, Any] | None:
 
 
 def _structure_suggestion_kind_projection(value: Mapping[str, Any]) -> dict[str, Any] | None:
+    from .name_drift import KIND as name_drift_kind
     from .note_cohesion import KIND as note_cohesion_kind
     from .ownership_review import KIND as ownership_kind
 
@@ -1138,6 +1197,8 @@ def _structure_suggestion_kind_projection(value: Mapping[str, Any]) -> dict[str,
         return _note_cohesion_projection(value)
     if kind == ownership_kind:
         return _ownership_projection(value)
+    if kind == name_drift_kind:
+        return _rename_projection(value)
     return None
 
 
@@ -1234,6 +1295,35 @@ def _ownership_projection(value: Mapping[str, Any]) -> dict[str, Any] | None:
     }
 
 
+#: Bounds of the rename suggestion's text fields: a file name is at most 255 bytes, and the call
+#: and the outcome sentence each hold one short statement.
+_MAX_RENAME_NAME_CHARS = 255
+_MAX_RENAME_TEXT_CHARS = 800
+
+
+def _rename_projection(value: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The rename a retitling write suggests: the outcome, the names and the spelled call."""
+    from .name_drift import KIND
+
+    fields = {
+        name: value.get(name)
+        for name in ("outcome", "ref", "current_name", "planned_name", "call")
+    }
+    limits = {
+        "outcome": _MAX_RENAME_TEXT_CHARS,
+        "call": _MAX_RENAME_TEXT_CHARS,
+        "ref": _MAX_RENAME_TEXT_CHARS,
+        "current_name": _MAX_RENAME_NAME_CHARS,
+        "planned_name": _MAX_RENAME_NAME_CHARS,
+    }
+    if any(
+        not isinstance(fields[name], str) or not 0 < len(fields[name]) <= limits[name]
+        for name in fields
+    ):
+        return None
+    return {"kind": KIND, **fields}
+
+
 def _records_routing_projection(leaf: Any) -> dict[str, Any] | None:
     """Lift one bounded, validated Records routing advisory from a write leaf."""
     if not isinstance(leaf, Mapping):
@@ -1280,6 +1370,9 @@ def _records_routing_projection(leaf: Any) -> dict[str, Any] | None:
         disposition = _routing_disposition_projection(value, collection)
         if disposition is None:
             continue
+        method = _routing_method_projection(value["method"]) if "method" in value else {}
+        if method is None:
+            continue
         return {
             "collection": collection,
             "title": title,
@@ -1288,8 +1381,27 @@ def _records_routing_projection(leaf: Any) -> dict[str, Any] | None:
             "natural_key": list(natural_key),
             "strength": strength,
             **disposition,
+            **method,
         }
     return None
+
+
+def _routing_method_projection(value: Any) -> dict[str, Any] | None:
+    """The page a routed collection declares as its capture method; None when malformed.
+
+    A path bound limits the ref, which is a memory ref or, for a page that holds no id, a vault path.
+    """
+    if not isinstance(value, Mapping) or set(value) != {"title", "read_ref"}:
+        return None
+    title, read_ref = value["title"], value["read_ref"]
+    if not (
+        isinstance(title, str)
+        and 0 < len(title) <= _MAX_ROUTING_TITLE_CHARS
+        and isinstance(read_ref, str)
+        and 0 < len(read_ref) <= _MAX_ROUTING_COLLECTION_CHARS
+    ):
+        return None
+    return {"method": {"title": title, "read_ref": read_ref}}
 
 
 def _routing_disposition_projection(
@@ -1482,7 +1594,6 @@ def _entity_candidate_projection(leaf: Any) -> dict[str, Any] | None:
 _MAX_UNDECLARED_REFERENTS = 3
 _MAX_UNDECLARED_REFERENT_NAME_CHARS = 64
 _MAX_UNDECLARED_REFERENT_ORIGIN_CHARS = 512
-_UNDECLARED_REFERENT_REVIEW_PREFIX = "exomem://review/write-advisory/"
 _REVIEW_FINGERPRINT_CHARS = 24
 
 
@@ -1505,7 +1616,7 @@ def _undeclared_referent(value: Any) -> dict[str, Any] | None:
         return None
     if (
         not isinstance(review, str)
-        or not review.startswith(_UNDECLARED_REFERENT_REVIEW_PREFIX)
+        or context_refs.parse_ref(review, context_refs.WRITE_ADVISORY_REVIEW) is None
         or len(review) > _MAX_DUE_STATE_REF_CHARS
     ):
         return None
@@ -1552,8 +1663,6 @@ def _undeclared_referents_projection(leaf: Any) -> dict[str, Any] | None:
 _MAX_DUE_STATE_REF_CHARS = 256
 # The advisory protocol fixes this scope; omitted scope means historical global counts.
 DUE_STATE_AFFECTED_PATHS = "affected_paths"
-#: Every reference this substrate puts on the wire is an `exomem://` URI.
-_ADVISORY_REF_SCHEME = "exomem://"
 
 
 #: Wire bounds on the advisory capture-sweep block. This module's own numbers
@@ -1622,7 +1731,7 @@ def _capture_sweep_projection(leaf: Any) -> dict[str, Any] | None:
                 continue
             if not all(
                 isinstance(ref, str)
-                and ref.startswith(_ADVISORY_REF_SCHEME)
+                and context_refs.parse_ref(ref) is not None
                 and len(ref) <= _MAX_DUE_STATE_REF_CHARS
                 for ref in written
             ):
@@ -2073,7 +2182,7 @@ def with_fast_acknowledgement(
     applicable_advisory = advisory_sync != "not_required"
     if applicable_advisory != (
         isinstance(advisory_result_ref, str)
-        and advisory_result_ref.startswith("exomem://write-advisory-result/")
+        and context_refs.parse_ref(advisory_result_ref, context_refs.WRITE_ADVISORY_RESULT) is not None
         and len(advisory_result_ref) <= 256
     ):
         raise ValueError("applicable advisory acknowledgement requires one stable result ref")
@@ -2105,16 +2214,70 @@ def with_fast_acknowledgement(
     return frozen
 
 
-def as_replay(terminal: Any) -> Any:
-    """Mark a stored terminal that answers a retry, so the reply says it is the earlier commit's.
+class LeafWarning(str):
+    """A warning that work run after the terminal adds to the leaf's own, such as the not-exact
+    warning of a governed transition that settles after its request derived its rows."""
+
+    __slots__ = ()
+
+
+def with_leaf_index_observed(
+    terminal: Mapping[str, Any], observations: Sequence[Any], warnings: Sequence[str] = ()
+) -> Mapping[str, Any]:
+    """The terminal whose leaf ``index`` names each component that it deferred as the later
+    ``observations`` (index reports) do over its paths, with ``warnings`` added to the leaf's own.
+
+    A leaf reports its index while it holds its boundary, before the work that its request runs
+    after the terminal; the reply also carries that work's observation (``derived_components``).
+    Each ``deferred`` component of the leaf's report, or of each report under its index (a move's),
+    takes the later observation, so that one reply says one thing.
+    """
+    from . import index_sync
+
+    leaf = terminal.get("leaf_result")
+    if not isinstance(leaf, Mapping):
+        return terminal
+    index = leaf.get("index")
+    current_leaf: dict[str, Any] = dict(leaf)
+    if observations and isinstance(index, Mapping):
+
+        def refreshed(value: Any) -> Any:
+            if isinstance(value, list):
+                return [refreshed(item) for item in value]
+            if isinstance(value, Mapping):
+                return index_sync.with_observed_components(value, observations)
+            return value
+
+        current_leaf["index"] = (
+            refreshed(index)
+            if "components" in index
+            else {key: refreshed(value) for key, value in index.items()}
+        )
+    if warnings:
+        current_leaf["warnings"] = [*(leaf.get("warnings") or ()), *map(str, warnings)]
+    if current_leaf == leaf:
+        return terminal
+    current_leaf = source_result_attribution.carry(leaf, current_leaf)
+    changed = {**terminal, "leaf_result": current_leaf}
+    if warnings:
+        count = terminal.get("warnings_count")
+        known = count if isinstance(count, int) and not isinstance(count, bool) else 0
+        changed["warnings_count"] = known + len(warnings)
+    return source_result_attribution.carry(terminal, changed)
+
+
+def as_replay(stored: Any) -> Any:
+    """Mark a stored reply that answers a retry, so the reply says it is the earlier call's.
 
     `mutated`, `request_id` and `receipt_id` stay those of the commit it replays: the egress
-    filter binds a unit write's parent on `mutated`, so a replay must not change it. Anything that
-    is not a terminal passes through.
+    filter binds a unit write's parent on `mutated`, so a replay must not change it. A leaf reply
+    that no commit wrapped (a paused preparation) carries the same marker. A value that is not a
+    mapping passes through, and so does a reply that defines its own `replayed` field (the
+    episode resume reply lists the leaves it replayed): the marker never overwrites it.
     """
-    if not isinstance(terminal, Mapping) or terminal.get("_terminal") != _TERMINAL_MARKER:
-        return terminal
-    return source_result_attribution.carry(terminal, {**terminal, "replayed": True})
+    if not isinstance(stored, Mapping) or "replayed" in stored:
+        return stored
+    return source_result_attribution.carry(stored, {**stored, "replayed": True})
 
 
 def replayed_terminal(
@@ -2276,11 +2439,49 @@ def _lead(head: str, names: Sequence[str], *, of: int | None = None) -> str:
     return f"{head} {count} files -> {names[0]}{more}"
 
 
-def _partial_batch_summary(verb: OutcomeVerb, rows: Sequence[tuple[str, str]]) -> str | None:
+def unapplied_parts(positions: Sequence[int]) -> dict[str, Any] | None:
+    """The `unapplied` key of a batch reply: how many of its parts (rows or files) it did not apply, and their
+    positions in the request. None when it applied every part."""
+    ordered = sorted(positions)
+    return {"count": len(ordered), "positions": ordered} if ordered else None
+
+
+def unapplied_projection(value: Any) -> dict[str, Any] | None:
+    """A well-formed `unapplied` value that names at least one part, else None."""
+    if not isinstance(value, Mapping):
+        return None
+    count, positions = value.get("count"), value.get("positions")
+    if (
+        type(count) is not int
+        or count < 1
+        or not isinstance(positions, list)
+        or len(positions) != count
+        or not all(type(position) is int and position >= 0 for position in positions)
+    ):
+        return None
+    return {"count": count, "positions": list(positions)}
+
+
+def _unapplied_rows_summary(verb: OutcomeVerb | None, leaf: Any) -> str | None:
+    """The sentence for a bulk upsert that left rows out, so a row that was not saved is never reported as saved."""
+    if verb is None or not isinstance(leaf, Mapping) or leaf.get("operation") != "bulk_upsert":
+        return None
+    unapplied, rows = unapplied_projection(leaf.get("unapplied")), leaf.get("rows")
+    if unapplied is None or not isinstance(rows, list):
+        return None
+    lost, total = unapplied["count"], len(rows)
+    if leaf.get("committed") is True:
+        return f"{verb.capitalize()} {total - lost} of {total} rows; {lost} could not be {verb}"
+    return f"Nothing {verb}; {lost} of {total} rows could not be {verb}"
+
+
+def _partial_batch_summary(
+    verb: OutcomeVerb, rows: Sequence[tuple[str, str]], *, stored_clause: str = ""
+) -> str | None:
     """The sentence for a batch in which some file was not newly stored, else None.
 
     Never says "Saved" unless a file was stored by this call. No codes, ids or reasons: the
-    agent reads those from the `files` rows.
+    agent reads those from the `files` rows. `stored_clause` follows the files this call stored.
     """
     stored = [path for state, path in rows if state == "stored"]
     already = [path for state, path in rows if state == "already_stored"]
@@ -2289,7 +2490,7 @@ def _partial_batch_summary(verb: OutcomeVerb, rows: Sequence[tuple[str, str]]) -
         return None
     lost = f"{failed} {'file' if failed == 1 else 'files'} could not be {verb}"
     if stored:
-        parts = [_lead(verb.capitalize(), stored, of=len(stored) + len(already) + failed)]
+        parts = [_lead(verb.capitalize(), stored, of=len(stored) + len(already) + failed) + stored_clause]
         if failed:
             parts.append(lost)
         if already:
@@ -2300,6 +2501,58 @@ def _partial_batch_summary(verb: OutcomeVerb, rows: Sequence[tuple[str, str]]) -
     if not already:
         return f"Nothing {verb}; {lost}"
     return f"Nothing new {verb}; {len(already)} already {verb}, {lost}"
+
+
+def _identity_findings(artifact_receipt: Mapping[str, Any]) -> list[tuple[Mapping[str, Any], str]]:
+    """Each stored file row whose identity check found a conflict or no DOI, with its finding sentence."""
+    found: list[tuple[Mapping[str, Any], str]] = []
+    for row in artifact_receipt.get("files", ()):
+        block = row.get("identity")
+        if (
+            block is not None
+            and row.get("outcome") in {"stored", "replayed"}
+            and (sentence := document_identity.finding(block)) is not None
+        ):
+            found.append((row, sentence))
+    return found
+
+
+def _correction_next_action(row: Mapping[str, Any], flagged: int) -> str:
+    """The metadata-only correction call that fixes a Source whose url does not match its document."""
+    # No page hash rides the receipt: processing rewrites the page after capture, so the guard a correction
+    # names comes from read_page, which gives the current hash.
+    ref = row.get("ref")
+    if row.get("correctable") is False:
+        return "Compare the opening text with the url, then tell the person which one is wrong."
+    if not ref:
+        return "Compare the opening text with the url, then correct the Source's url or tell the person which one is wrong."
+    more = f" The other {flagged - 1} flagged files carry their own ref." if flagged > 1 else ""
+    identity = row.get("identity")
+    return document_identity.correction_call(str(ref), None, identity if isinstance(identity, Mapping) else None) + more
+
+
+#: The records dispositions that leave a canonical Record to write: filing, a recurrence, or a
+#: question for the user. `hold` defers to review by policy, so it adds nothing to the outcome.
+_UNFILED_DISPOSITIONS = frozenset({"file", "append_occurrence", "ask"})
+
+
+def _unfiled_record_clause(records_routing: Mapping[str, Any] | None) -> str:
+    """'; not filed in <collection>' when this write's own routing says a Record is still owed.
+
+    An agent that wrote only a supporting note told the user the incident was filed; the sentence
+    it repeats now says which canonical home still lacks the Record.
+    """
+    if not records_routing or records_routing.get("disposition") not in _UNFILED_DISPOSITIONS:
+        return ""
+    return f"; not filed in {records_routing['title']}"
+
+
+def _unfiled_record_step(records_routing: Mapping[str, Any] | None) -> str | None:
+    """The disposition's own instruction or question, as the reply's next step."""
+    if not records_routing or records_routing.get("disposition") not in _UNFILED_DISPOSITIONS:
+        return None
+    step = records_routing.get("question") if records_routing["disposition"] == "ask" else records_routing.get("instruction")
+    return step if isinstance(step, str) and step else None
 
 
 def _user_summary(
@@ -2318,7 +2571,8 @@ def _user_summary(
     if result.get("status") == "committed" or reused:
         # A reused batch can still hold a failed file, so its rows speak before the settled sentence does.
         head = f"Already {verb}" if reused else verb.capitalize()
-        if (partial := _partial_batch_summary(verb, batch)) is not None:
+        clauses = _capture_clauses(result, head, verb)
+        if (partial := _partial_batch_summary(verb, batch, stored_clause=clauses)) is not None:
             return partial
     elif result.get("status") == "replayed":
         head = f"Already {verb}"
@@ -2346,7 +2600,22 @@ def _user_summary(
     if verb == "replaced" and len(names) == 2:
         # A replacement stores `paths` as [old, new]. The person now has the new page, so it leads.
         return f"{head} -> {names[1]}, was {names[0]}"
-    return _lead(head, names)
+    return _lead(head, names) + _capture_clauses(result, head, verb)
+
+
+def _capture_clauses(result: Mapping[str, Any], head: str, verb: OutcomeVerb | None) -> str:
+    """What a fresh Source save stored, said after the files it names; a reuse stored nothing, so it says nothing.
+
+    A `content` capture stored supplied text, never an original file. A capture marked `custody_only` keeps the
+    Source with no note expected.
+    """
+    leaf = result.get("leaf_result")
+    if verb != "saved" or head != verb.capitalize() or not isinstance(leaf, Mapping):
+        return ""
+    return (
+        (" (text only; no original file stored)" if leaf.get("text_only") is True else "")
+        + (" (kept for custody only)" if leaf.get("custody_only") is True else "")
+    )
 
 
 def _pointer_repointed(leaf: Any) -> list[Mapping[str, Any]]:
@@ -2362,16 +2631,42 @@ def _pointer_repointed(leaf: Any) -> list[Mapping[str, Any]]:
     ]
 
 
+def _related_pages_projection(leaf: Any) -> list[Any] | None:
+    """The pages that already name the subject of each row a Records write created, as the writer built them.
+
+    An append and a bulk upsert both carry it, and the agent reads those pages before it writes an unknown, so the
+    default reply keeps it. `related_pages.PER_REPLY` bounds the list; the `note` result's `related_pages` is a count.
+    """
+    found = leaf.get("related_pages") if isinstance(leaf, Mapping) else None
+    if isinstance(found, list) and found and all(
+        isinstance(row, Mapping) and isinstance(row.get("item_key"), str) for row in found
+    ):
+        return found
+    return None
+
+
+def _is_adoption_leaf(leaf: Any) -> bool:
+    """Whether the leaf is an Adoption Studio call's reply, which carries its run's id."""
+    return isinstance(leaf, Mapping) and isinstance(leaf.get("run_id"), str) and leaf["run_id"].startswith("adr-")
+
+
 def _stated_outcome(leaf: Any) -> str | None:
-    """The sentence an approval leaf states itself.
+    """The sentence a leaf states itself in place of the generic "Saved" lead.
 
     An approval has no page `path` for `_user_summary` to name, and its outcome (approved, already
     approved, revoked, moved aside) depends on the ledger's state, so the leaf carries the sentence.
+    An import step that stopped before its end (`plan` or `finish` with a continuation) says so, because a
+    reader who stops at "Saved" never calls the step again.
     """
-    if not isinstance(leaf, Mapping) or leaf.get("operation") != "approve_procedure":
+    if not isinstance(leaf, Mapping) or not (leaf.get("operation") == "approve_procedure" or _is_adoption_leaf(leaf)):
         return None
     sentence = leaf.get("outcome")
     return sentence if isinstance(sentence, str) and sentence else None
+
+
+def is_canonical_terminal(result: Any) -> bool:
+    return (isinstance(result, Mapping) and result.get("_terminal") == _TERMINAL_MARKER
+            and result.get("version") == _TERMINAL_VERSION and "leaf_result" in result)
 
 
 def project_terminal(
@@ -2380,12 +2675,7 @@ def project_terminal(
     """Project a canonical terminal, preserving unversioned legacy results."""
     if not isinstance(detail, str) or detail not in _RESPONSE_DETAILS:
         raise ValueError("response_detail must be one of: compact, full, legacy")
-    if (
-        not isinstance(result, Mapping)
-        or result.get("_terminal") != _TERMINAL_MARKER
-        or result.get("version") != _TERMINAL_VERSION
-        or "leaf_result" not in result
-    ):
+    if not is_canonical_terminal(result):
         return result
     raw_leaf = result["leaf_result"]
     capture_sweep = _capture_sweep_projection(raw_leaf)
@@ -2439,15 +2729,34 @@ def project_terminal(
     stated_outcome = _stated_outcome(leaf)
     if user_summary is not None and stated_outcome is not None:
         user_summary = stated_outcome
+    if user_summary is not None and (left_out := _unapplied_rows_summary(outcome_verb, leaf)) is not None:
+        user_summary = left_out
+    records_routing = _records_routing_projection(leaf)
     if user_summary is not None:
         # Named at render time from the deployment, so a replay of the stored terminal reads the
         # same. Two connectors can present one display name; the sentence says which store it was.
-        compact["user_summary"] = f"{user_summary} ({cloud_cell.store_identity()['name']})"
-        # An update that dropped relations says so where the person reads, with the repair.
-        if isinstance(leaf, Mapping) and leaf.get("relations_dropped") and isinstance(
-            leaf.get("outcome"), str
+        compact["user_summary"] = (
+            f"{user_summary}{_unfiled_record_clause(records_routing)} "
+            f"({cloud_cell.store_identity()['name']})"
+        )
+        # An update that dropped relations, a compact observation whose source link went to the
+        # page, or a dated observation reports its effect where the person reads the reply.
+        if (
+            isinstance(leaf, Mapping)
+            and (
+                leaf.get("relations_dropped")
+                or leaf.get("relations_cited")
+                or leaf.get("kind_defaulted")
+                or leaf.get("observation_at_end")
+            )
+            and isinstance(leaf.get("outcome"), str)
         ):
             compact["user_summary"] += f". {leaf['outcome']}"
+    flagged = _identity_findings(artifact_receipt)
+    if flagged and "user_summary" in compact:
+        compact["user_summary"] += f". {flagged[0][1]}"
+        if len(flagged) > 1:
+            compact["user_summary"] += f" (and {len(flagged) - 1} more files have a finding)"
     repointed = _pointer_repointed(leaf)
     if repointed:
         # An append-only page changed only in its links; the person hears it, the agent sees which.
@@ -2488,7 +2797,7 @@ def project_terminal(
         if (
             result["advisory_sync"] != "not_required"
             and isinstance(advisory_ref, str)
-            and advisory_ref.startswith("exomem://write-advisory-result/")
+            and context_refs.parse_ref(advisory_ref, context_refs.WRITE_ADVISORY_RESULT) is not None
             and len(advisory_ref) <= 256
         ):
             compact["advisory_result_ref"] = advisory_ref
@@ -2506,8 +2815,10 @@ def project_terminal(
                 }
             )
         compact.update({key: leaf[key] for key in _RECORD_RECEIPT_FIELDS if key in leaf})
+        _mark_row_id(compact, leaf.get("item_key"), leaf.get("after_item_hash"))
     elif valid_planning_receipt(leaf):
         compact.update({key: leaf[key] for key in _PLAN_RECEIPT_FIELDS if key in leaf})
+        _mark_row_id(compact, leaf.get("plan_id"), leaf.get("after_item_hash"))
     elif isinstance(leaf, Mapping) and leaf.get("operation") == "episode_workflow":
         # The agent resumes by leaf id and must see which leaves ran, which
         # reconciled and which are blocked; every list is bounded by the
@@ -2524,6 +2835,8 @@ def project_terminal(
         compact.update({key: value for key, value in leaf.items() if key != "outcome"})
         if user_summary is None:
             compact["outcome"] = stated_outcome
+    elif isinstance(leaf, Mapping) and leaf.get("operation") in SPEECH_OPERATIONS:
+        compact.update({key: leaf[key] for key in _SPEECH_REPLY_FIELDS if key in leaf})
     elif isinstance(leaf, Mapping) and leaf.get("operation") == "configure_memory":
         # The configuration contract is metadata-only and bounded by the
         # canonical prominence vocabulary. Keep the newly effective contract
@@ -2532,12 +2845,16 @@ def project_terminal(
             "operation", "action", "scope", "stored", "contexts", "context", "levels",
             "revision", "before_hash", "after_hash", "receipt_id", "engagement",
         ) if key in leaf})
-    elif (
-        isinstance(leaf, Mapping)
-        and isinstance(leaf.get("run_id"), str)
-        and str(leaf["run_id"]).startswith("cur-")
-        and isinstance(leaf.get("plan_id"), str)
+    elif isinstance(leaf, Mapping) and (
+        (
+            isinstance(leaf.get("run_id"), str)
+            and str(leaf["run_id"]).startswith("cur-")
+            and isinstance(leaf.get("plan_id"), str)
+        )
+        # A relocation that derives no step seals no run; its summary says why.
+        or leaf.get("action") == "relocate"
     ):
+        # `summary` and `progress` are bounded by their builders (`curation.SUMMARY_SAMPLE`, counts).
         compact.update(
             {
                 key: leaf[key]
@@ -2554,15 +2871,16 @@ def project_terminal(
                     "next_action",
                     "outcome",
                     "recovery",
+                    "sealed",
+                    "steps",
+                    "summary",
+                    "progress",
+                    "stopped",
                 )
                 if key in leaf
             }
         )
-    elif (
-        isinstance(leaf, Mapping)
-        and isinstance(leaf.get("run_id"), str)
-        and str(leaf["run_id"]).startswith("adr-")
-    ):
+    elif _is_adoption_leaf(leaf):
         # An Adoption Studio call: the caller carries on with the run id, the plan id
         # and the continuation cursor, so these must survive the compact view. A `file`
         # reply is built small for this view: its state, summary, stop, person list and
@@ -2586,6 +2904,12 @@ def project_terminal(
             compact["skipped_duplicates"] = apply_result["skipped_duplicates"]
     compact.update(artifact_receipt)
     source_result_attribution.carry(artifact_receipt, compact)
+    if isinstance(leaf, Mapping) and (unapplied := unapplied_projection(leaf.get("unapplied"))) is not None:
+        # A batch that left parts out names them, so neither the agent nor a queued receipt reads it as whole.
+        compact["unapplied"] = unapplied
+        if leaf.get("operation") == "bulk_upsert":
+            # Each row's outcome says why it was left out, and `committed` whether the other rows landed.
+            compact.update({key: leaf[key] for key in ("committed", "rows") if key in leaf})
     if isinstance(leaf, Mapping) and leaf.get("state") == "already_stored":
         # A file handed over alone has no row; its outcome names the earlier copy and what it did not take.
         compact.update(_duplicate_outcome_projection(leaf) or {})
@@ -2606,6 +2930,15 @@ def project_terminal(
             {key: leaf[key] for key in ("duplicate_of", "fields_not_applied", "same_url", "duplicate_check_unavailable")
              if key in leaf}
         )
+    if isinstance(leaf, Mapping) and isinstance(leaf.get("sensitivity"), Mapping):
+        # The classes the page records, from a write or from the earlier copy a repeat found, and what governs who
+        # reads them now; built by `sensitivity_classes.report`.
+        compact["sensitivity"] = leaf["sensitivity"]
+        # The record id a classify wrote: the caller passes it back as `revert_record` to undo the
+        # classification, so it must survive the default detail.
+        record = leaf.get("pointer_write")
+        if isinstance(record, str) and len(record) == 32 and all(c in "0123456789abcdef" for c in record):
+            compact["pointer_write"] = record
     if result.get("state") == "committed":
         compact.update(_commit_metadata_projection(leaf))
     compact.update(media_projection)
@@ -2661,9 +2994,15 @@ def project_terminal(
     structure_suggestion = _structure_suggestion_projection(leaf)
     if structure_suggestion is not None:
         compact["structure_suggestion"] = structure_suggestion
-    records_routing = _records_routing_projection(leaf)
     if records_routing is not None:
         compact["records_routing"] = records_routing
+    related_pages = _related_pages_projection(leaf)
+    if related_pages is not None:
+        compact["related_pages"] = related_pages
+    links_without_page = leaf.get("links_without_page") if isinstance(leaf, Mapping) else None
+    if isinstance(links_without_page, list) and links_without_page and all(isinstance(name, str) for name in links_without_page):
+        # The writer bounds the list; a queued save's read-back leads with it, so the owner knows the value is not yet a link.
+        compact["links_without_page"] = links_without_page
     entity_candidate = _entity_candidate_projection(leaf)
     if entity_candidate is not None:
         compact["entity_candidate"] = entity_candidate
@@ -2734,12 +3073,21 @@ def project_terminal(
         refs = source_result_attribution.recipe(artifact_receipt or _path_projection(leaf)).sources
         if refs:
             source_result_attribution.bind(compact, refs, paths=(("user_summary",),))
+    # A leaf's own next step reaches the agent; the terminal's (guarded writes) already copied
+    # through `_ENVELOPE_KEYS`, and an identity finding's correction step still overrides it.
+    if isinstance(leaf, Mapping) and isinstance(leaf.get("next_action"), str):
+        compact.setdefault("next_action", leaf["next_action"])
+    if flagged:
+        compact["next_action"] = _correction_next_action(flagged[0][0], len(flagged))
+    elif (filing_step := _unfiled_record_step(records_routing)) is not None:
+        compact.setdefault("next_action", filing_step)
     reply, operational = _agent_reply(
         compact,
         result,
         capture_sweep=capture_sweep,
         warnings_listed_per_file=bool(artifact_receipt),
         leaf_owned=leaf_owned,
+        replaces_sweep_ask=bool(flagged),
     )
     if detail == "full":
         derived_diagnostics = result.get("_derived_diagnostics")
@@ -2762,6 +3110,18 @@ def project_terminal(
     return reply
 
 
+def reply_leaf(diagnostics: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The leaf result in a full reply's ``diagnostics``, as ``project_terminal`` places it.
+
+    A reply that acknowledges derived components nests the leaf under ``leaf_result``; any other
+    reply spreads a mapping leaf beside ``operational``.
+    """
+    leaf = diagnostics.get("leaf_result")
+    if "derived_components" in diagnostics and isinstance(leaf, Mapping):
+        return leaf
+    return diagnostics
+
+
 def _agent_reply(
     wide: Mapping[str, Any],
     result: Mapping[str, Any],
@@ -2769,6 +3129,7 @@ def _agent_reply(
     capture_sweep: Mapping[str, Any] | None,
     warnings_listed_per_file: bool,
     leaf_owned: frozenset[str],
+    replaces_sweep_ask: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Split the projected write reply into what the agent reads and what operators read.
 
@@ -2792,9 +3153,12 @@ def _agent_reply(
         # A write's own step (a guarded write waiting for review) is a sentence; the sweep's ask
         # follows it in the same `next_action`, so neither is lost. A step that is one closed
         # protocol value (a curation run's `resume`, `apply`) takes no prose, so the ask sits
-        # beside it. The check is the value's shape, one token, not its meaning.
+        # beside it. The check is the value's shape, one token, not its meaning. An identity
+        # finding's correction is the one step the agent takes first, so it carries no ask.
         own_step = reply.get("next_action")
-        if not isinstance(own_step, str):
+        if replaces_sweep_ask:
+            pass
+        elif not isinstance(own_step, str):
             reply["next_action"] = CAPTURE_SWEEP_NEXT
         elif len(own_step.split()) == 1:
             reply["capture_next"] = CAPTURE_SWEEP_NEXT
@@ -2834,7 +3198,7 @@ def _agent_reply(
     return reply, operational
 
 
-def _commit_metadata_projection(leaf: Any) -> dict[str, str]:
+def _commit_metadata_projection(leaf: Any) -> dict[str, Any]:
     """Preserve exact bounded identities, never page/unit bodies or diagnostics.
 
     Portable receipt recovery intentionally supplies no leaf; it cannot invent
@@ -2870,24 +3234,41 @@ def _commit_metadata_projection(leaf: Any) -> dict[str, str]:
         projection["after_hash"] = creation["after_hash"]
     for key in ("unit_ref", "removed_unit_ref"):
         value = leaf.get(key)
-        if not isinstance(value, str) or len(value) > 128:
-            continue
-        parent, separator, fragment = value.partition("#")
-        if (
-            separator
-            and parent.startswith("exomem://memory/")
-            and _normalized_uuid(parent.removeprefix("exomem://memory/"))
-            and (
-                re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?", fragment)
-                or re.fullmatch(r"unit-[0-9a-f]{64}", fragment)
-            )
-        ):
+        if isinstance(value, str) and _is_unit_receipt_ref(value):
             projection[key] = value
     for key in ("unit_id", "removed_unit_id"):
         # The short id an edit of that unit takes; a format check on a value this server mints.
         if page_ids.is_page_id(leaf.get(key)):
             projection[key] = leaf[key]
+    left = leaf.get("unchanged_referrers")
+    if "unit_ref" in projection and leaf.get("operation") == "move" and isinstance(left, list):
+        # The move bounded this list to admitted pages. Final path egress rechecks them.
+        projection["unchanged_referrers"] = [path for path in left if isinstance(path, str)]
     return projection
+
+
+def _is_unit_receipt_ref(value: str) -> bool:
+    """Accept the canonical unit reference shape before final path egress."""
+    from . import semantic_units, vault
+
+    parent, separator, fragment = value.partition("#")
+    anchor = unquote(fragment)
+    if (
+        not separator or not anchor or len(anchor) > 128 or not anchor.isprintable()
+        or semantic_units._anchored_unit_ref(parent, anchor) != value
+    ):
+        return False
+    if memory_refs.has_ref_prefix(parent):
+        return memory_refs.is_canonical_ref(parent)
+    encoded = context_refs.parse_ref(parent, context_refs.VAULT)
+    if encoded is None:
+        return False
+    path = unquote(encoded)
+    try:
+        vault._safe_guard_target(path)
+    except vault.PathGuardError:
+        return False
+    return path.lower().endswith(".md") and context_refs.stored(parent) == context_refs.stored(context_refs.vault_ref(path))
 
 
 def valid_record_receipt(value: Any) -> bool:
@@ -2916,7 +3297,8 @@ def valid_record_receipt(value: Any) -> bool:
     # so `outcome: discarded` stays impossible for an append or an update.
     if operation == "discard":
         return _valid_discard_receipt(value)
-    if operation not in {"create", "append", "update"} or value.get("outcome") not in {
+    # nosemgrep: ep-word-membership -- The record receipt's operation names are a closed protocol.
+    if operation not in {"create", "append", "update", "retract"} or value.get("outcome") not in {
         "committed",
         "replayed",
     }:
@@ -2970,6 +3352,16 @@ def valid_record_receipt(value: Any) -> bool:
         return (
             _hash(value.get("before_item_hash"))
             and _hash(value.get("after_item_hash"))
+            and _hash(value.get("before_container_hash"))
+            and _hash(value.get("after_container_hash"))
+            and value.get("payload_hash") is None
+        )
+    if operation == "retract":
+        # A retraction leaves no after-version; a retry of its request id replays the stored receipt.
+        return (
+            outcome == "committed"
+            and _hash(value.get("before_item_hash"))
+            and value.get("after_item_hash") is None
             and _hash(value.get("before_container_hash"))
             and _hash(value.get("after_container_hash"))
             and value.get("payload_hash") is None

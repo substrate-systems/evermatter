@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from _public_call import public_call
+from _test_diagnostics import cancel_cpython311_timed_dump
 from test_connector_boundary import SCOPE
 from test_connector_boundary import configured_boundary as configured_boundary
 from test_connector_boundary import public_matter_writer as public_matter_writer
@@ -43,10 +44,14 @@ def _deny_paths(root: Path, *paths: str) -> None:
     )
 
 
+# The withheld vault checks admission for each denied sibling, which can exceed the default timeout.
+@pytest.mark.timeout(360)
 def test_full_restricted_mcp_edit_ignores_denied_lifecycle_overflow(
     configured_boundary, vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Denied lifecycle state must not stop a supported compiled-page edit."""
+    cancel_cpython311_timed_dump()
+
     import asyncio
     import datetime as dt
     import json

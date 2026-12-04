@@ -28,14 +28,17 @@ import sqlite3
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import dreamer_families, dreamer_store, review_state
+from . import context_refs, dreamer_families, dreamer_store, review_state
 
 log = logging.getLogger(__name__)
 
-UPKEEP_PREFIX = "exomem://review/upkeep/"
+UPKEEP_NAMESPACE = f"{review_state.REVIEW_NAMESPACE}upkeep/"
+UPKEEP_PREFIX = f"{context_refs.SCHEME}://{UPKEEP_NAMESPACE}"
 DEFAULT_REVIEW_LIMIT = 10
 MAX_REVIEW_LIMIT = 50
 _REVIEW_STATES = frozenset({"open", "all", "snoozed", "dismissed"})
@@ -51,6 +54,7 @@ FAMILY_ORDER: tuple[str, ...] = (
     dreamer_families.ALIAS_FAMILY,
     dreamer_families.PROFILE_FAMILY,
     dreamer_families.CONVENTION_FAMILY,
+    dreamer_families.DUPLICATE_FAMILY,
 )
 
 #: Closed per-kind labels. UI strings, not matching lists.
@@ -63,6 +67,7 @@ LABELS: dict[str, str] = {
     dreamer_families.FOLD_KIND: "Conversation recaps name this page since it changed",
     dreamer_families.PROFILE_KIND: "A linked page has no summary",
     dreamer_families.CURATION_KIND: "A profile may be out of date",
+    dreamer_families.DUPLICATE_KIND: "A record and a page state the same fact",
 }
 
 _LINK_WHY: dict[str, str] = {
@@ -81,7 +86,7 @@ CONTEXT_EVIDENCE_CHARS = 600
 
 
 def is_upkeep_ref(value: str) -> bool:
-    return str(value or "").strip().startswith(UPKEEP_PREFIX)
+    return context_refs.parse_ref(str(value or "").strip(), UPKEEP_NAMESPACE) is not None
 
 
 def upkeep_ref(cid: str) -> str:
@@ -89,10 +94,10 @@ def upkeep_ref(cid: str) -> str:
 
 
 def parse_upkeep_ref(value: str) -> str:
-    raw = str(value or "").strip()
-    if not raw.startswith(UPKEEP_PREFIX):
+    rest = context_refs.parse_ref(str(value or "").strip(), UPKEEP_NAMESPACE)
+    if rest is None:
         raise ValueError(f"INVALID_REVIEW_REFERENCE: expected {UPKEEP_PREFIX}<id>")
-    cid = raw[len(UPKEEP_PREFIX) :].lower()
+    cid = rest.lower()
     if len(cid) != 24 or any(char not in "0123456789abcdef" for char in cid):
         raise ValueError(f"INVALID_REVIEW_REFERENCE: invalid upkeep reference {value!r}")
     return cid
@@ -175,6 +180,19 @@ def _why(row: dict[str, Any], visible_origins: int) -> str:
         if row.get("reason_code") == "learned_alias_referenced":
             return f'{notes} "{spelling}", a name this page learned that links cannot resolve'
         return f'{notes} "{spelling}", which resolves to no page and matches this page\'s name'
+    if kind == dreamer_families.DUPLICATE_KIND:
+        if "row_value" not in measures:
+            return "a record's field repeats a statement of a page it links"
+        why = (
+            f'the record {measures.get("row_ref") or ""} ("{measures.get("label") or ""}") holds '
+            f'"{measures["row_value"]}" in {measures.get("field") or ""}, '
+            f'and a unit of this page ({measures.get("unit_ref") or ""}) says "{measures.get("unit_text") or ""}"; '
+            f'the proposed relation between the record and that unit is `{measures.get("relation") or ""}`'
+        )
+        if measures.get("rows_complete") is False:
+            # The pass stopped at its bound, so this item is not the page's whole answer.
+            why += f"; only the first {measures.get('rows_compared')} records that cite this page were compared"
+        return why
     if kind == dreamer_families.TAG_KIND:
         return f"tag spellings in use: {measures.get('why') or ''}"
     if kind == dreamer_families.CATEGORY_KIND:
@@ -767,7 +785,17 @@ _monotonic = time.monotonic
 _wall = time.time
 
 _DELIVERY_LOCK = threading.Lock()
-_LAST_SEEN: OrderedDict[tuple[str, ...], float] = OrderedDict()
+
+
+@dataclass
+class _SessionActivity:
+    seen: float
+    opened_from: object | None
+    token: object = field(default_factory=object)
+    notice_sent: bool = False
+
+
+_LAST_SEEN: OrderedDict[tuple[str, ...], _SessionActivity] = OrderedDict()
 _VAULT_LAST: dict[str, float] = {}
 _KEY_DAY: dict[tuple[str, ...], tuple[str, int]] = {}
 _PENDING: list[tuple[str, str, str, float]] = []
@@ -833,16 +861,10 @@ def _caller_hash(key: tuple[str, ...]) -> str:
     return hashlib.sha256("\0".join(key).encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
-def _session_start(key: tuple[str, ...], now: float) -> bool:
-    """Note this activation; True when it opens a session for `key`."""
+def _session_start(activity: _SessionActivity | None, now: float) -> bool:
     from . import capture_sweep
 
-    with _DELIVERY_LOCK:
-        last = _LAST_SEEN.pop(key, None)
-        _LAST_SEEN[key] = now
-        while len(_LAST_SEEN) > LEDGER_CAP:
-            _LAST_SEEN.popitem(last=False)
-    return last is None or now - last >= capture_sweep.QUIET_SECONDS
+    return activity is None or now - activity.seen >= capture_sweep.QUIET_SECONDS
 
 
 def _utc_day(wall: float) -> str:
@@ -850,26 +872,26 @@ def _utc_day(wall: float) -> str:
 
 
 def _caps_allow(key: tuple[str, ...], vault: str, now: float, wall: float) -> bool:
-    with _DELIVERY_LOCK:
-        last = _VAULT_LAST.get(vault)
-        if last is not None and now - last < VAULT_SPACING_SECONDS:
-            return False
-        day, count = _KEY_DAY.get(key, ("", 0))
-        return not (day == _utc_day(wall) and count >= PER_KEY_DAILY_CAP)
+    # The caller holds _DELIVERY_LOCK.
+    last = _VAULT_LAST.get(vault)
+    if last is not None and now - last < VAULT_SPACING_SECONDS:
+        return False
+    day, count = _KEY_DAY.get(key, ("", 0))
+    return not (day == _utc_day(wall) and count >= PER_KEY_DAILY_CAP)
 
 
 def _note_delivery(
     key: tuple[str, ...], vault: str, row: dict[str, Any], now: float, wall: float
 ) -> None:
+    # Keep the limit check and the delivery in the same critical section.
     today = _utc_day(wall)
-    with _DELIVERY_LOCK:
-        _VAULT_LAST[vault] = now
-        day, count = _KEY_DAY.get(key, ("", 0))
-        _KEY_DAY[key] = (today, count + 1 if day == today else 1)
-        if len(_KEY_DAY) > LEDGER_CAP:
-            _KEY_DAY.pop(next(iter(_KEY_DAY)))
-        _PENDING.append((str(row["id"]), str(row["fingerprint"]), _caller_hash(key), wall))
-        del _PENDING[:-PENDING_CAP]
+    _VAULT_LAST[vault] = now
+    day, count = _KEY_DAY.get(key, ("", 0))
+    _KEY_DAY[key] = (today, count + 1 if day == today else 1)
+    if len(_KEY_DAY) > LEDGER_CAP:
+        _KEY_DAY.pop(next(iter(_KEY_DAY)))
+    _PENDING.append((str(row["id"]), str(row["fingerprint"]), _caller_hash(key), wall))
+    del _PENDING[:-PENDING_CAP]
 
 
 def pending_deliveries() -> list[tuple[str, str, str, float]]:
@@ -973,7 +995,10 @@ def _earlier(view: dreamer_store.StoreView, row: dict[str, Any]) -> list[tuple[s
     return sorted(set(seen), key=lambda pair: pair[1])
 
 
-def for_packet(vault_root: Path, packet: dict[str, Any], *, session: str | None = None) -> None:
+def for_packet(
+    vault_root: Path, packet: dict[str, Any], *, session: str | None = None,
+    after_release: list[Callable[[dict[str, Any]], None]] | None = None,
+) -> None:
     """Attach at most one upkeep item to a session-start packet. Never raises.
 
     Live only in the process that runs the worker (the managed service), which
@@ -985,13 +1010,16 @@ def for_packet(vault_root: Path, packet: dict[str, Any], *, session: str | None 
     try:
         if not dreamer.delivering():
             return
-        _attach(Path(vault_root), packet, session=session, dreamer=dreamer)
+        _attach(Path(vault_root), packet, session=session, dreamer=dreamer, after_release=after_release)
     except Exception:  # noqa: BLE001 - upkeep never breaks an activation
         log.debug("upkeep carrier failed (non-fatal)", exc_info=True)
         packet.pop("upkeep", None)
 
 
-def _attach(vault_root: Path, packet: dict[str, Any], *, session: str | None, dreamer) -> None:
+def _attach(
+    vault_root: Path, packet: dict[str, Any], *, session: str | None, dreamer,
+    after_release: list[Callable[[dict[str, Any]], None]] | None,
+) -> None:
     from . import envelope, working_set
     from .governance import egress
 
@@ -1001,27 +1029,73 @@ def _attach(vault_root: Path, packet: dict[str, Any], *, session: str | None, dr
     if key is None:
         return
     now, wall = _monotonic(), _wall()
-    if not _session_start(key, now):
-        return
-    if envelope.active().get("structural_suggestions") == "off":
-        return
-    block: dict[str, Any] = {}
-    failure = dreamer.failure()
-    if failure is not None:
-        block = {"status": "failed", "since": failure.get("since")}
     vault = str(vault_root)
-    if not working_set.budget_exhausted("working_set.upkeep") and _caps_allow(
-        key, vault, now, wall
-    ):
-        chosen = _choose(vault_root, packet, key, wall, egress=egress)
-        if chosen is not None:
-            row, item = chosen
-            block["items"] = [item]
-            budget = packet.setdefault("budget", {})
-            budget["used_chars"] = int(budget.get("used_chars") or 0) + len(item_text(item))
-            _note_delivery(key, vault, row, now, wall)
+    with _DELIVERY_LOCK:
+        previous = _LAST_SEEN.get(key)
+        starts = _session_start(previous, now)
+        opened_from = previous.token if previous is not None else None
+        can_deliver = starts and _caps_allow(key, vault, now, wall)
+    row = None
+    charge = 0
+    block: dict[str, Any] = {}
+    if starts and envelope.active().get("structural_suggestions") != "off":
+        failure = dreamer.failure()
+        if failure is not None:
+            block = {"status": "failed", "since": failure.get("since")}
+        if can_deliver and not working_set.budget_exhausted("working_set.upkeep"):
+            chosen = _choose(vault_root, packet, key, wall, egress=egress)
+            if chosen is not None:
+                row, item = chosen
+                block["items"] = [item]
+                charge = len(item_text(item))
+                budget = packet.setdefault("budget", {})
+                budget["used_chars"] = int(budget.get("used_chars") or 0) + charge
     if block:
         packet["upkeep"] = block
+
+    def finish(released: dict[str, Any]) -> None:
+        _finish_packet(released, key, vault, opened_from, row, charge)
+
+    if after_release is None:
+        finish(packet)
+    else:
+        after_release.append(finish)
+
+
+def _finish_packet(
+    packet: dict[str, Any], key: tuple[str, ...], vault: str, opened_from: object | None,
+    row: dict[str, Any] | None, charge: int,
+) -> None:
+    from . import context_views
+
+    now, wall = _monotonic(), _wall()
+    block = packet.get("upkeep")
+    with _DELIVERY_LOCK:
+        activity = _LAST_SEEN.get(key)
+        if _session_start(activity, now):
+            activity = _SessionActivity(now, activity.token if activity is not None else None)
+            _LAST_SEEN[key] = activity
+        assert activity is not None
+        activity.seen = max(activity.seen, now)
+        _LAST_SEEN.move_to_end(key)
+        while len(_LAST_SEEN) > LEDGER_CAP:
+            _LAST_SEEN.popitem(last=False)
+        # Replies prepared for the same opening may finish in either order.
+        if block and (activity.opened_from is not opened_from or activity.notice_sent):
+            packet.pop("upkeep", None)
+        elif block:
+            if row is not None and block.get("items"):
+                if _caps_allow(key, vault, now, wall):
+                    _note_delivery(key, vault, row, now, wall)
+                    activity.notice_sent = True
+                    return
+                block.pop("items")
+            if block:
+                activity.notice_sent = True
+            else:
+                packet.pop("upkeep", None)
+    if charge:
+        context_views.count_attached(packet, -charge)
 
 
 def _choose(

@@ -4,7 +4,7 @@ import math
 from dataclasses import dataclass
 
 from ..collection_store import native_identity, native_operands
-from . import ordered_seeks, typed_sql
+from . import ir, ordered_seeks, typed_sql
 from .runtime import QueryError
 from .scalars import LINK_TAG, STRING_TAG, ScalarValueError
 
@@ -15,12 +15,13 @@ class _Field:
     tag: str | None
     keys: tuple[str, ...]
     kind: str
+    fold: str | None = None
 
 
 def compile_rows(query, projection, *, as_of, after):
     instant = typed_sql._validate_shape(query, projection, as_of, after)
     params, dependencies = [], dict.fromkeys(field.path for field in query.select.fields)
-    scalars = {scalar.field: scalar for scalar in projection.scalars}
+    scalars = {(scalar.field, scalar.fold): scalar for scalar in projection.scalars}
     residual = False
     identity = projection.layout.identity
     cuts = {}
@@ -30,18 +31,18 @@ def compile_rows(query, projection, *, as_of, after):
             cuts[value] = native_identity.uuid_cuts(value)
         return cuts[value]
 
-    def columns(field):
+    def columns(field, fold=None):
         dependencies[field.path] = None
         if field.source != query.source:
             raise QueryError("QUERY_UNSUPPORTED", "cross-source fields are unavailable")
-        if field.path == "item_key":
+        if field.path == ir.ITEM_KEY_FIELD and fold is None:
             return _Field("0", None, ("p.item_key",), "string")
-        scalar = scalars.get(field.path)
+        scalar = scalars.get((field.path, fold))
         if scalar is None:
             raise QueryError("QUERY_UNSUPPORTED", "a declared scalar projection is required")
-        tag, key = projection.key_columns(field.path)
-        return _Field("p." + projection.rank_column(field.path), "p." + tag,
-                      ("p." + projection.band_column(field.path), "p." + key), scalar.kind)
+        tag, key = projection.key_columns(field.path, fold)
+        return _Field("p." + projection.rank_column(field.path, fold), "p." + tag,
+                      ("p." + projection.band_column(field.path, fold), "p." + key), scalar.kind, fold)
 
     def bind(value):
         params.append(value)
@@ -62,7 +63,7 @@ def compile_rows(query, projection, *, as_of, after):
                     raise QueryError("QUERY_VALUE_INVALID",
                                      "a key range bound must be the exact spelling of an ordered item key") from error
                 raise ScalarValueError("identity literal must be valid UTF-8") from error
-        tag, band, payload = native_operands.scalar_operand(value, field.kind)
+        tag, band, payload = native_operands.scalar_operand(value, field.kind, field.fold)
         if tag < 2:
             raise ScalarValueError("ordinary comparisons require a non-null value")
         return tag, (band, payload)
@@ -93,7 +94,7 @@ def compile_rows(query, projection, *, as_of, after):
             return "(" + (" AND " if node.op == "all" else " OR ").join(parts) + ")" if parts else ("1" if node.op == "all" else "0")
         if node.op == "not":
             return "(NOT " + predicate(node.children[0]) + ")"
-        field = columns(node.field)
+        field = columns(node.field, typed_sql.fold_of(node))
         present = field.rank + "=0"
         payload = field.keys[-1]
         if node.op in ("is_null", "is_missing", "is_not_null"):  # nosemgrep: ep-word-membership -- The query schema fixes these null operators.
@@ -107,8 +108,8 @@ def compile_rows(query, projection, *, as_of, after):
             function = "exomem_typed_identity_text" if field.tag is None else "exomem_typed_text"
             encoded = payload if field.tag is None else f"hex(CAST({payload} AS BLOB))"
             return f"({present} AND {function}({bind(node.op)},{encoded},{bind(node.value)}))"
-        if node.op in ("eq", "ne", "gt", "gte", "lt", "lte"):  # nosemgrep: ep-word-membership -- The query schema fixes these comparison operators.
-            operator = {"eq": "=", "ne": "=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[node.op]
+        if node.op in ("eq", ir.FOLDED_EQ, "ne", "gt", "gte", "lt", "lte"):  # nosemgrep: ep-word-membership -- The query schema fixes these comparison operators.
+            operator = {"eq": "=", ir.FOLDED_EQ: "=", "ne": "=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[node.op]
             expression = comparison(node.value, field, operator)
             if node.op == "ne":
                 expression = "NOT " + expression
@@ -173,8 +174,8 @@ def compile_rows(query, projection, *, as_of, after):
             ranges[field.keys] = low, high
 
         for leaf in typed_sql._leaves(query.where) or ():
-            field = columns(leaf.field)
-            if leaf.op == "eq":
+            field = columns(leaf.field, typed_sql.fold_of(leaf))
+            if leaf.op in ("eq", ir.FOLDED_EQ):  # nosemgrep: ep-word-membership -- The query IR fixes its equality operators.
                 tag, values = key(leaf.value, field, exact=True)
                 if values is None:
                     empty = True

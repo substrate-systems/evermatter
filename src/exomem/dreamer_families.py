@@ -15,20 +15,32 @@ before, so nothing here needs a vault-wide snapshot.
 Families never write the vault, never take the writer lease, never enqueue graph
 debt, never build or repair an index and never load a model. They hold no
 writer handle; the route each proposal carries names an existing governed leaf
-the agent calls under that leaf's own authority.
+the agent calls under that leaf's own authority. The duplicate-fact family also
+reads Records rows, read-only and as the owner, and serves each of them as the
+caller may read it.
 """
 
 from __future__ import annotations
 
+import json
+import logging
 import re
 import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import dreamer_store, episode_capture, find_corpus, lifecycle_statuses, note_types
+from . import (
+    date_precision,
+    dreamer_store,
+    episode_capture,
+    find_corpus,
+    lifecycle_statuses,
+    note_types,
+    temporal,
+)
 from .vocabulary_fold import fold_term
 
 #: Every served item says this, the vocabulary advisory's exact phrase.
@@ -60,7 +72,13 @@ class Deferred(Exception):
 
 #: Closed Deferred.reason protocol: why a page is held, as status reports it.
 DEFERRAL_REASONS = frozenset(
-    {"graph_unavailable", "identity_cache_cold", "identity_unavailable", "status_unavailable"}
+    {
+        "graph_unavailable",
+        "identity_cache_cold",
+        "identity_unavailable",
+        "records_unavailable",
+        "status_unavailable",
+    }
 )
 #: The reasons that hold every page, not just the one that met them.
 VAULT_WIDE_DEFERRALS = frozenset({"graph_unavailable"})
@@ -496,8 +514,8 @@ def _link_route(rel_path: str, enriched: dict[str, Any]) -> dict[str, Any]:
     """The accept call for one link proposal.
 
     A candidate that observes only structure names no relation, so the call needs the agent's
-    choice: `choose` holds the ranked specific relations and the plain link, and the agent
-    puts one of them in `requested_relation`.
+    choice: `choose` holds the ranked specific relations, and the agent puts one of them in
+    `requested_relation`, or dismisses the candidate when the evidence states none.
     """
     args = {
         "operation": "accept-relation",
@@ -506,11 +524,12 @@ def _link_route(rel_path: str, enriched: dict[str, Any]) -> dict[str, Any]:
         "expected_fingerprint": enriched["fingerprint"],
     }
     route: dict[str, Any] = {"tool": "connect_memory", "args": args}
-    if enriched.get("plain_link"):
-        args["requested_relation"] = "<a key from `choose.options`, or `choose.plain_link`>"
+    # `relation_queue.generic_choice` sets `options` on every candidate that needs a choice.
+    if "options" in enriched:
+        args["requested_relation"] = "<a key from `choose.options`>"
         route["choose"] = {
             "options": enriched.get("options") or [],
-            "plain_link": enriched["plain_link"],
+            "when_none_is_stated": enriched.get("when_none_is_stated"),
         }
     return route
 
@@ -621,13 +640,15 @@ _HYDRATION_ROUTE_PAGES = 7
 _HYDRATION_UNITS_PER_PAGE = 8
 
 
-# Debt (page-type keys): `entity` is a note-type key; the note-type `role` states the fact.
-_ENTITY_TARGETS_SQL = (
-    "SELECT d.path, {edge} FROM graph_edges e JOIN graph_nodes d "
-    "ON d.node_key = e.dst_page_key "
-    "WHERE e.source_path = ? AND d.page_type = 'entity' AND d.path <> ? "
-    "ORDER BY d.path"
-)
+def _entity_targets_sql(edge: str, derived: str, type_count: int) -> str:
+    """Entity hubs this page links, whose page type is one of `type_count` bound type keys."""
+    marks = ", ".join("?" for _ in range(type_count))
+    return (
+        f"SELECT d.path, {edge} FROM graph_edges e JOIN graph_nodes d "
+        "ON d.node_key = e.dst_page_key "
+        f"WHERE e.source_path = ? AND d.page_type IN ({marks}) AND d.path <> ? AND NOT {derived} "
+        "ORDER BY d.path"
+    )
 
 #: A graph file node `f` dated after the bound date, as `_date` reads its
 #: dates. In SQL, so a row limit applies to qualifying rows only: a page that
@@ -642,14 +663,15 @@ def _contributors_sql(type_count: int) -> str:
     The graph stores the type key and no role, so each query expands the
     note-type role into keys. Only compiled conclusions count as facts about
     an entity; Sources and Evidence are compile material, not hydration. The
-    `{edge}` placeholder takes the edge columns that the graph view reads.
+    `{edge}` placeholder takes the edge columns that the graph view reads, and `{derived}` the
+    test for an edge derived from Entity names, which no page wrote.
     """
     return (
         "SELECT e.source_path, e.src_key, f.updated_date, f.origin_date, f.exomem_id, "
         "f.title, f.lifecycle_status, {edge} "
         "FROM graph_edges e JOIN graph_nodes f "
         "ON f.node_key = ('file:' || e.source_path) AND f.kind = 'file' "
-        "WHERE e.dst_page_key = ? AND e.source_path <> ? "
+        "WHERE e.dst_page_key = ? AND e.source_path <> ? AND NOT {derived} "
         f"AND {_NEWER_THAN} "
         f"AND f.page_type IN ({','.join('?' for _ in range(type_count))}) "
         "AND NOT EXISTS (SELECT 1 FROM graph_edges b WHERE b.source_path = ? "
@@ -674,6 +696,25 @@ def _date(updated: Any, origin: Any) -> str:
     return str(value)[:10] if value else ""
 
 
+def _stamp(updated: Any, origin: Any) -> str:
+    """A page's date as written, with its time when it has one."""
+    value = updated or origin
+    return str(value) if value else ""
+
+
+def _not_before(value: str, since: str) -> bool:
+    """Whether `value` may be later than `since`: later, or on its day when either lacks a time.
+
+    An unknown order counts as newer: a miss would hide a new preference for good, while a wrong item is visible
+    and its dismissal holds until the evidence changes.
+    """
+    later, bound = temporal.parse(value), temporal.parse(since)
+    return (
+        later is not None and bound is not None
+        and temporal.compare(later, bound) in (temporal.Order.AFTER, temporal.Order.INDETERMINATE)
+    )
+
+
 def _hydration_entities(ctx: Context, rel_path: str) -> list[str]:
     """The entity pages this page is about: itself, and what it links (at most 8)."""
     from . import epistemic_graph
@@ -685,8 +726,12 @@ def _hydration_entities(ctx: Context, rel_path: str) -> list[str]:
         (f"file:{rel_path}",),
     ).fetchone()
     linked: list[str] = []
+    hub_keys = note_types.entity_hub_keys()
     for path, *edge_row in graph.execute(
-        _ENTITY_TARGETS_SQL.format(edge=epistemic_graph.EDGE_COLUMNS), (rel_path, rel_path)
+        _entity_targets_sql(
+            epistemic_graph.EDGE_COLUMNS, epistemic_graph.derived_edge_sql("e"), len(hub_keys),
+        ),
+        (rel_path, *hub_keys, rel_path),
     ):
         # Only a link this page's selected meaning authors names an entity, and a
         # Source citation is not one: its page's registry decides, so Python reads it.
@@ -696,7 +741,7 @@ def _hydration_entities(ctx: Context, rel_path: str) -> list[str]:
         linked.append(str(path))
         if len(linked) >= _HYDRATION_ENTITIES_PER_PAGE:
             break
-    entities = [rel_path] if own is not None and own[0] == "entity" else []
+    entities = [rel_path] if own is not None and note_types.entity_hub(own[0]) else []
     return [*entities, *(path for path in linked if path not in entities)]
 
 
@@ -744,7 +789,7 @@ def _hydration_detect(ctx: Context, entity: str, keep=None) -> dict[str, Any] | 
         "FROM graph_nodes WHERE node_key = ? AND kind = 'file'",
         (f"file:{entity}",),
     ).fetchone()
-    if node is None or node[0] != "entity":
+    if node is None or not note_types.entity_hub(node[0]):
         return None
     if not ctx.live_status(node[1], entity):
         return None
@@ -754,7 +799,9 @@ def _hydration_detect(ctx: Context, entity: str, keep=None) -> dict[str, Any] | 
     view = ctx.graph_view()
     hydration_types = ctx.type_basis.keys(note_types.compiled)
     rows = graph.execute(
-        _contributors_sql(len(hydration_types)).format(edge=epistemic_graph.EDGE_COLUMNS),
+        _contributors_sql(len(hydration_types)).format(
+            edge=epistemic_graph.EDGE_COLUMNS, derived=epistemic_graph.derived_edge_sql("e"),
+        ),
         (
             f"file:{entity}",
             entity,
@@ -961,9 +1008,11 @@ _OTHER_MEMBERS = dreamer_store.EVIDENCE_CAP - 1
 
 def _member_entry(ctx: Context, rel_path: str, role: str, **extra: Any) -> dict[str, Any]:
     """One evidence entry: the page's ref and title through the parse cache."""
+    from . import memory_refs
+
     page = ctx.page(rel_path)
     frontmatter = page.frontmatter if page is not None else {}
-    exomem_id = frontmatter.get("exomem_id") if isinstance(frontmatter, dict) else None
+    exomem_id = memory_refs.read_identity(frontmatter).id
     return {
         "path": rel_path,
         "ref": _memory_or_path_ref(rel_path, exomem_id if isinstance(exomem_id, str) else None),
@@ -1079,12 +1128,16 @@ def _page_refs(ctx: Context, rel_path: str) -> list[tuple[str, str, str]]:
     target resolves depends on who is asking (it resolves by title or stem to
     a page that then carries the same fold key), so every one is a member.
     """
+    from . import epistemic_graph
+
     out: list[tuple[str, str, str]] = []
-    for (raw,) in ctx.graph().execute(
-        "SELECT DISTINCT raw_target FROM graph_dependencies WHERE source_path = ? "
+    for key, raw in ctx.graph().execute(
+        "SELECT lookup_key, raw_target FROM graph_dependencies WHERE source_path = ? "
         "ORDER BY raw_target",
         (rel_path,),
     ):
+        if epistemic_graph.is_name_mention_dependency(str(key), str(raw)):
+            continue
         spelling = str(raw).split("|", 1)[0].split("#", 1)[0].strip()
         spelling = spelling.removesuffix(".md").strip()
         if not spelling or "/" in spelling or any(spelling == seen for _k, seen, _c in out):
@@ -1741,14 +1794,18 @@ _LINKED_SUBJECTS_PER_PAGE = PER_PAGE_TERMS
 _LINKER_ROW_LIMIT = 64
 
 def _live_edge(alias: str) -> str:
-    """An edge its authoring page's selected meaning keeps.
+    """An edge its authoring page wrote and that page's selected meaning keeps.
 
-    The SQL functions are registered by `Context.graph_view`.
+    A name mention is derived from the vault's Entity names, not written. The SQL functions are
+    registered by `Context.graph_view`.
     """
     from . import epistemic_graph
 
     columns = epistemic_graph.edge_columns(alias)
-    return f"exomem_edge_status({columns}) IS NOT NULL"
+    return (
+        f"exomem_edge_status({columns}) IS NOT NULL "
+        f"AND NOT {epistemic_graph.derived_edge_sql(alias)}"
+    )
 
 
 def _authored_link(alias: str) -> str:
@@ -2150,11 +2207,13 @@ _CURATION_PROFILES_SQL = (
     "SELECT path FROM graph_nodes WHERE kind = 'file' AND page_type IN ({marks}) ORDER BY path"
 )
 
-#: Of the candidate evidence pages, those that hold a unit with one of the role labels and were updated after the
-#: profile, with their dates. The labels only propose candidates; the page's own interpretation decides each unit.
+#: Of the candidate evidence pages, those that hold a unit with one of the role labels and were updated on or after
+#: the profile's day, with their dates. The labels only propose candidates; the page's own interpretation decides each unit.
 _CURATION_UNIT_PAGES_SQL = (
     "SELECT f.path, f.updated_date, f.origin_date, f.lifecycle_status FROM graph_nodes f "
-    "WHERE f.node_key IN ({keys}) AND f.kind = 'file' AND {newer} "
+    "WHERE f.node_key IN ({keys}) AND f.kind = 'file' "
+    # From the day before the profile's: `_not_before` then decides each page before any read.
+    "AND substr(COALESCE(NULLIF(f.updated_date, ''), NULLIF(f.origin_date, ''), ''), 1, 10) >= ? "
     "AND EXISTS (SELECT 1 FROM graph_nodes u WHERE u.path = f.path AND u.kind = ? AND {labels})"
 )
 
@@ -2205,8 +2264,8 @@ def _curation_state(ctx: Context, rel_path: str) -> Any | None:
     return semantic_contract.build_page_state(ctx.vault_root, rel_path, source)
 
 
-def _unit_page(ctx: Context, rel_path: str) -> tuple[object, tuple[tuple[str, str, str, str], ...]] | None:
-    """A live page's `topics` and its units as `(ref, category, as_of, until)`, parsed once per tick.
+def _unit_page(ctx: Context, rel_path: str) -> tuple[object, tuple[tuple[str, str, str, str, str], ...]] | None:
+    """A live page's `topics` and its units as `(ref, category, as_of, until, until_precision)`, parsed once per tick.
 
     None when the page cannot be read, is not a live compiled page, or is superseded. Only these fields are
     kept, so a tick that reads many pages holds no parsed documents.
@@ -2220,7 +2279,7 @@ def _unit_page(ctx: Context, rel_path: str) -> tuple[object, tuple[tuple[str, st
             else (
                 state.frontmatter.get("topics"),
                 tuple(
-                    (unit.unit_ref, unit.category, unit.as_of or "", unit.until or "")
+                    (unit.unit_ref, unit.category, unit.as_of or "", unit.until or "", unit.until_precision or "")
                     for unit in state.document.units
                     if unit.unit_ref
                 ),
@@ -2329,27 +2388,33 @@ def _curation_candidates(
 
     evidence = _curation_scope(ctx, subject, scope, taxonomy)
     pages = evidence.linked | (evidence.members or frozenset())
-    candidates = sorted(path for path in pages if path != subject and _visible(keep, path))
+    # A profile page is never evidence, the subject included: its lines are already curated, and a narrower
+    # profile serves beside its ancestors rather than feeding them.
+    profiles = frozenset(_profile_paths(ctx))
+    candidates = sorted(path for path in pages if path != subject and path not in profiles and _visible(keep, path))
     plan = semantic_language_registry.unit_query_plan(ctx.registry(), categories=sorted(categories))
     labels, params = plan.predicate("u.unit_category", "u.unit_kind")
     graph = ctx.graph()
+    # A day early, so a page whose written day is earlier than the profile's only by its UTC offset still reaches `_not_before`.
+    bound = temporal.parse(since)
+    floor = (bound.day - timedelta(days=1)).isoformat() if bound is not None else since[:10]
     # The chunks follow the sorted candidates, so sorting each chunk's rows keeps the whole walk in path order.
     for start in range(0, len(candidates), context_catalogue.SQL_VARIABLE_CHUNK):
         chunk = candidates[start : start + context_catalogue.SQL_VARIABLE_CHUNK]
-        sql = _CURATION_UNIT_PAGES_SQL.format(keys=",".join("?" for _ in chunk), newer=_NEWER_THAN, labels=labels)
+        sql = _CURATION_UNIT_PAGES_SQL.format(keys=",".join("?" for _ in chunk), labels=labels)
         keys = [f"file:{path}" for path in chunk]
-        rows = graph.execute(sql, (*keys, since, epistemic_graph.CANDIDATE_KIND, *params))
+        rows = graph.execute(sql, (*keys, floor, epistemic_graph.CANDIDATE_KIND, *params))
         yield from sorted(
-            (str(path), _date(updated, origin))
+            (str(path), _stamp(updated, origin))
             for path, updated, origin, status in rows
-            if ctx.live_status(status, str(path))
+            if ctx.live_status(status, str(path)) and _not_before(_stamp(updated, origin), since)
         )
 
 
 def _new_units(
     ctx: Context, subject: str, scope: Any, taxonomy: Any, since: str, today: date, keep
 ) -> tuple[dict[str, list[str]], bool]:
-    """Live units of the curation categories dated after `since`, by page, and whether the count is partial.
+    """Live units of the curation categories not known to precede `since`, by page, and whether the count is partial.
 
     A unit with no date of its own takes its page's. Visibility and eligibility decide each page before the
     page limit counts it, so pages the caller may not see or that are not live never use up the limit. The
@@ -2383,8 +2448,9 @@ def _new_units(
                 continue
             refs = sorted(
                 ref
-                for ref, category, as_of, until in units
-                if category in categories and (as_of or page_date)[:10] > since and not _past(until, today)
+                for ref, category, as_of, until, until_precision in units
+                if category in categories and _unit_newer(as_of, page_date, since)
+                and not date_precision.is_history(until, until_precision, today)
             )
             if not refs:
                 continue
@@ -2396,6 +2462,11 @@ def _new_units(
     return memo[subject]
 
 
+def _unit_newer(as_of: str, page_date: str, since: str) -> bool:
+    """A unit's own date decides; a unit with no date of its own takes its page's."""
+    return _not_before(as_of or page_date, since)
+
+
 def _dated_lines(ctx: Context, subject: str, today: date) -> frozenset[tuple[str, str, str]]:
     """The profile's lines past their `until` or `check_by`, parsed once per tick."""
     memo = ctx.shared.setdefault("curation_dated", {})
@@ -2405,7 +2476,7 @@ def _dated_lines(ctx: Context, subject: str, today: date) -> frozenset[tuple[str
         for unit in state.document.units if state is not None else ():
             if not unit.unit_ref:
                 continue
-            if _past(unit.until, today):
+            if date_precision.is_history(unit.until, unit.until_precision, today):
                 lines.add(("expired", unit.unit_ref, str(unit.until)))
             elif _past(unit.check_by, today):
                 lines.add(("review_due", unit.unit_ref, str(unit.check_by)))
@@ -2457,7 +2528,7 @@ def _curation_view(ctx: Context, subject: str, *, keep) -> dict[str, Any] | None
     """The curation proposal on one profile page, as a caller whose predicate is `keep` sees it.
 
     Two kinds of evidence, both structural. A live unit of a `preferences` or `constraints` role category,
-    dated after the profile's own update, on a page the profile links or (for a domain profile) a page of its
+    not known to precede the profile's own update, on a page the profile links or (for a domain profile) a page of its
     domain. And a line of the profile that a typed relation supersedes or opposes, whose `until` has passed or
     whose `check_by` has passed. A global profile reads the pages it links alone, so a new unit elsewhere is
     no evidence about it. A count that stopped at a limit, or a domain whose pages are unknown, is partial.
@@ -2475,9 +2546,15 @@ def _curation_view(ctx: Context, subject: str, *, keep) -> dict[str, Any] | None
     if scope.kind not in (vocabulary_resolution.SCOPE_GLOBAL, vocabulary_resolution.SCOPE_DOMAIN):
         return None
     today = date.fromtimestamp(ctx.now)
-    new, units_partial = _new_units(ctx, subject, scope, taxonomy, _date(node[1], node[2]), today, keep)
+    new, units_partial = _new_units(ctx, subject, scope, taxonomy, _stamp(node[1], node[2]), today, keep)
     stale, counterparts, lines_partial = _stale_lines(ctx, subject, today, keep)
     if not new and not stale:
+        if units_partial and keep is None:
+            # Silence here is a partial read, not an empty one; the log is what shows the design's revisit trigger firing.
+            reason = "the catalogue cannot name its domain's pages" if _curation_scope(
+                ctx, subject, scope, taxonomy
+            ).members is None else f"it used its {_CURATION_READS} reads"
+            logging.getLogger(__name__).info("profile curation for %s found nothing: %s", subject, reason)
         return None
     roles = {**dict.fromkeys(new, "unit"), **counterparts}
     subject_entry = _member_entry(ctx, subject, "subject")
@@ -2561,6 +2638,272 @@ def _curation_subjects(ctx: Context, rel_path: str) -> list[str]:
 CURATION = _subject_family(CURATION_FAMILY, CURATION_KIND, _curation_view, subjects_of=_curation_subjects)
 
 
+# ----------------------------------------------------------------------
+# duplicate facts: `upkeep_duplicate`
+# ----------------------------------------------------------------------
+#
+# A Records row that links a page may state, in a text field, what one unit of that page already says.
+# The proposal is the registry's relation for "states the same thing twice" between the row and the unit.
+# No accept route exists yet: a relation between a row and a unit needs a relationship row, which the
+# design leaves out (D10), so the owner can dismiss or snooze an item and read both values to decide.
+# The family writes no page and no row. The sidecar holds the row's ref, field and unit ref, never a
+# value: `release` reads both values again as the caller, so a row the caller may not read answers as a
+# row that does not exist.
+
+DUPLICATE_FAMILY = "upkeep_duplicate"
+DUPLICATE_KIND = "fact.duplicate"
+
+#: The last store transaction whose rows the worker has queued pages for, as `{"instance": id, "txn": number}`.
+#: The instance id ties the number to the store that counted it.
+_DUPLICATE_TXN_META = "duplicate_txn"
+#: A sidecar meta key per page whose rows the family could not read, `duplicate_owed:<path>`: the page is owed a
+#: comparison, and `refresh_owed_duplicates` makes it once the link indexes are built.
+_DUPLICATE_OWED = "duplicate_owed:"
+#: Until when the owed pages wait, set when the link indexes are built and the rows still cannot be read.
+_DUPLICATE_OWED_UNTIL = "duplicate_owed_until"
+#: Owed pages one tick compares, and seconds the owed pages wait after a read that failed with the indexes built
+#: (no corpus is published, or the reader is busy). Bounds on a tick's work, not a vocabulary.
+_DUPLICATE_OWED_PER_TICK = 8
+_DUPLICATE_OWED_BACKOFF = 300.0
+
+
+def _duplicate_page(ctx: Context, rel_path: str) -> tuple[Any, str] | None:
+    """The parsed page and its memory ref, or None for a page no row can link (it has no identity)."""
+    from . import memory_refs
+
+    page = ctx.page(rel_path)
+    identity = memory_refs.read_identity(page.frontmatter).id if page is not None else None
+    return None if identity is None else (page, memory_refs.memory_ref(identity))
+
+
+def _duplicate_views(ctx: Context, rel_path: str) -> dict[str, dict[str, Any]]:
+    """The page's candidates as `{proposal_key: upsert arguments}` for the current principal, with both values.
+
+    The stored row drops the values (`_duplicate_stored`). Raises `Deferred` when the rows cannot be read now.
+    """
+    from . import duplicate_facts
+
+    identified = _duplicate_page(ctx, rel_path)
+    relation = duplicate_facts.proposed_relation()
+    if identified is None or relation is None:
+        return {}
+    page, ref = identified
+    memo = ctx.shared.setdefault("duplicates", {})
+    if rel_path not in memo:
+        memo[rel_path] = duplicate_facts.candidates(ctx.vault_root, rel_path, ref)
+    found = memo[rel_path]
+    if found is None:
+        raise Deferred("records_unavailable")
+    return {
+        item.key: {
+            "family": DUPLICATE_FAMILY,
+            "kind": DUPLICATE_KIND,
+            "subject_path": rel_path,
+            "subject_ref": ref,
+            "proposal_key": item.key,
+            "evidence": [
+                {"path": rel_path, "ref": ref, "sig": _sig(ctx, rel_path), "role": "subject", "origin": "", "title": page.title}
+            ],
+            "evidence_count": 1,
+            "route": {"tool": "read_memory", "args": {"identifier": rel_path}},
+            "reason_code": "row_value_restated",
+            "signal_version": item.signal,
+            "measures": {
+                "collection": item.collection,
+                "row_id": item.row_id,
+                "row_ref": item.row_ref,
+                "field": item.field,
+                "unit_ref": item.unit_ref,
+                "relation": relation,
+                **item.quotes(),
+                # Whether the pass compared every citing row, so an item never reads as the page's whole answer.
+                "rows_compared": found.rows,
+                "rows_complete": found.complete,
+            },
+        }
+        for item in found.items
+    }
+
+
+#: The measures that name a value. They reach a caller only through `release`, never the sidecar.
+_DUPLICATE_VALUES = ("label", "row_value", "unit_text")
+
+
+def _duplicate_stored(kwargs: dict[str, Any]) -> dict[str, Any]:
+    measures = {name: value for name, value in kwargs["measures"].items() if name not in _DUPLICATE_VALUES}
+    return {**kwargs, "measures": measures}
+
+
+def _duplicate_compare(ctx: Context, rel_path: str) -> bool:
+    """Recompute one page's candidates as the owner, write each, and resolve the ones that no longer hold.
+
+    False, with nothing written, when the page's rows cannot be read now.
+    """
+    from .governance import principal
+
+    try:
+        with principal.owner_local_producer(ctx.vault_root, "duplicate_facts"):
+            views = _duplicate_views(ctx, rel_path)
+    except Deferred as deferred:
+        if deferred.reason != "records_unavailable":
+            raise
+        return False
+    ctx.conn.execute("DELETE FROM meta WHERE key=?", (_DUPLICATE_OWED + rel_path,))
+    stale = _open_for_subject(ctx, DUPLICATE_FAMILY, rel_path)
+    for key, kwargs in views.items():
+        stale.discard(dreamer_store.candidate_id(DUPLICATE_KIND, rel_path, key))
+        ctx.store.upsert_proposal(
+            ctx.conn, producer=PRODUCER, now=ctx.now, parked=ctx.parked, **_duplicate_stored(kwargs)
+        )
+    _resolve_all(ctx, stale)
+    return True
+
+
+def _duplicate_refresh(ctx: Context, rel_path: str) -> None:
+    """Compare one page's rows, or owe the page the comparison when they cannot be read now."""
+    if not _duplicate_compare(ctx, rel_path):
+        # Only this family is behind. Raising would roll back the page's work in every other family and hold the
+        # page, so the page is owed a comparison instead, and the candidates already stored stay as they were.
+        ctx.store.set_meta(ctx.conn, _DUPLICATE_OWED + rel_path, True)
+
+
+def refresh_owed_duplicates(ctx: Context, halt: Callable[[int], str | None]) -> tuple[int, str | None]:
+    """Compare the pages whose rows the family could not read, inside the tick's budget: `(compared, stop)`.
+
+    Only this family has work on an owed page, so the page never goes through the page queue, which would run
+    every family on it again. A tick compares at most `_DUPLICATE_OWED_PER_TICK` pages, and `halt(compared)` ends
+    it when a budget or a foreground request does. While a link index builds, a tick costs one reader statement and
+    no page work. When the indexes are built and a page still cannot be read (no corpus is published, or the reader
+    is busy), the same cause holds for the rest, so the owed pages wait `_DUPLICATE_OWED_BACKOFF` seconds.
+    `stop` is the reason the tick ended before every owed page was compared and the next tick may continue: the
+    halt reason, or "pages" at the bound. It is None when none remains or when the owed pages wait.
+    """
+    from . import duplicate_facts
+
+    store, conn = ctx.store, ctx.conn
+
+    def owed(limit: int) -> list[Any]:
+        return conn.execute(
+            "SELECT key FROM meta WHERE key GLOB ? ORDER BY key LIMIT ?", (_DUPLICATE_OWED + "*", limit)).fetchall()
+
+    if not owed(1):
+        return 0, None
+    until = store.get_meta(conn, _DUPLICATE_OWED_UNTIL)
+    if isinstance(until, (int, float)) and ctx.now < until:
+        return 0, None
+    if not duplicate_facts.indexes_ready(ctx.vault_root):
+        return 0, None
+    compared = 0
+    for (key,) in owed(_DUPLICATE_OWED_PER_TICK):
+        if (stop := halt(compared)) is not None:
+            return compared, stop
+        try:
+            with store.write(conn):
+                read = _duplicate_compare(ctx, str(key).removeprefix(_DUPLICATE_OWED))
+                if not read:
+                    store.set_meta(conn, _DUPLICATE_OWED_UNTIL, ctx.now + _DUPLICATE_OWED_BACKOFF)
+        except Deferred:
+            return compared, None  # a dependency of the page read is unavailable now; the next tick asks again
+        if not read:
+            return compared, None
+        compared += 1
+    return compared, "pages" if owed(1) else None
+
+
+def _duplicate_on_delete(ctx: Context, rel_path: str) -> None:
+    ctx.conn.execute("DELETE FROM meta WHERE key=?", (_DUPLICATE_OWED + rel_path,))
+    _resolve_all(ctx, _open_for_subject(ctx, DUPLICATE_FAMILY, rel_path))
+
+
+def _duplicate_revalidate(ctx: Context, row: dict[str, Any]) -> None:
+    _duplicate_refresh(ctx, str(row.get("subject_path") or ""))
+
+
+def _duplicate_view(ctx: Context, row: dict[str, Any]) -> dict[str, Any] | None:
+    """One stored candidate as the current principal may read it, or None when it no longer holds."""
+    return _duplicate_views(ctx, str(row.get("subject_path") or "")).get(str(row.get("proposal_key") or ""))
+
+
+def _duplicate_propose(ctx: Context, row: dict[str, Any]) -> dict[str, Any] | None:
+    view = _duplicate_view(ctx, row)
+    if view is None:
+        return None
+    view = _duplicate_stored(view)
+    view["fingerprint"] = dreamer_store.proposal_fingerprint(
+        family=view["family"],
+        subject_ref=view["subject_ref"],
+        signal_version=view["signal_version"],
+        evidence=view["evidence"],
+    )
+    return view
+
+
+def _duplicate_release(ctx: Context, row: dict[str, Any], keep) -> dict[str, Any] | None:
+    # A page the caller may not read is answered before any row is read for it.
+    if not _visible(keep, str(row.get("subject_path") or "")):
+        return None
+    return _released(_duplicate_view(ctx, row), row)
+
+
+DUPLICATE = Family(
+    name=DUPLICATE_FAMILY,
+    kinds=(DUPLICATE_KIND,),
+    on_page=_duplicate_refresh,
+    on_delete=_duplicate_on_delete,
+    revalidate=_duplicate_revalidate,
+    propose=_duplicate_propose,
+    release=_duplicate_release,
+)
+
+
+def _queue_changed_rows(ctx: Context) -> None:
+    """Queue the pages that rows changed since the last tick link, and the pages whose candidates rested on those rows.
+
+    A row write is no page change, so the page watcher cannot see it. The store's transaction log can: the
+    worker keeps the last transaction it has queued for and reads the next few. Nothing is queued, and the mark
+    stays, when the store or the graph cannot be read now.
+    """
+    from . import duplicate_facts
+
+    stored = ctx.store.get_meta(ctx.conn, _DUPLICATE_TXN_META)
+    valid = isinstance(stored, dict) and isinstance(stored.get("instance"), str) and type(stored.get("txn")) is int
+    mark = (stored["instance"], stored["txn"]) if valid else None
+    scan = duplicate_facts.changed_rows(ctx.vault_root, mark)
+    if scan is None:
+        return
+    reached, linked = scan
+    queue: set[str] = set()
+    if linked:
+        for subject, measures in ctx.conn.execute(
+            "SELECT subject_path, measures_json FROM candidates WHERE family=? AND state='open'",
+            (DUPLICATE_FAMILY,),
+        ):
+            if json.loads(measures).get("row_id") in linked:
+                queue.add(str(subject))
+        identities = sorted({identity for found in linked.values() for identity in found})
+        if identities:
+            try:
+                queue.update(
+                    str(row[0])
+                    for row in ctx.graph().execute(
+                        "SELECT path FROM graph_nodes WHERE kind='file' "
+                        "AND exomem_id IN (SELECT value FROM json_each(?))",
+                        (json.dumps(identities),),
+                    )
+                )
+            except (sqlite3.Error, Deferred):
+                # The graph is not readable now; the mark stays and the next tick asks again.
+                return
+            finally:
+                ctx.close()
+    if not queue and reached == mark:
+        return  # a write bumps the sidecar's generation, which every reader's memo follows
+    with ctx.store.write(ctx.conn):
+        if queue:
+            ctx.store.pending_add(ctx.conn, sorted(queue))
+        ctx.store.set_meta(ctx.conn, _DUPLICATE_TXN_META, {"instance": reached[0], "txn": reached[1]})
+
+
 def _queue_profiles_daily(ctx: Context) -> None:
     """Queue every profile page once a day: its `until` and `check_by` dates change a line's currency with no write."""
     today = date.fromtimestamp(ctx.now).isoformat()
@@ -2587,11 +2930,13 @@ def tick_start(ctx: Context) -> None:
     report incomplete until that drains. A category row's signal is anchored
     on the registry's content hash, which no page change reports, so its
     pages are queued again when the hash moves. Profile pages are queued
-    again once a day, because a date passing is no write. Writes only on
-    those changes.
+    again once a day, because a date passing is no write. Pages that linked rows
+    changed since the last tick are queued again, because a row write is no page
+    change. Writes only on those changes.
     """
     store, conn = ctx.store, ctx.conn
     _queue_profiles_daily(ctx)
+    _queue_changed_rows(ctx)
     if store.get_meta(conn, CAPACITY_BEHIND_META) and not store.capacity_exceeded(conn):
         with store.write(conn):
             store.pending_add(conn, sorted(store.seen_map(conn)))
@@ -2651,7 +2996,7 @@ def release(
 
 
 #: The families this build implements, in registry order.
-REGISTRY: list[Family] = [LINK, HYDRATION, ALIAS, CONVENTION, FOLD, PROFILE, CURATION]
+REGISTRY: list[Family] = [LINK, HYDRATION, ALIAS, CONVENTION, FOLD, PROFILE, CURATION, DUPLICATE]
 
 
 def family_names() -> tuple[str, ...]:
