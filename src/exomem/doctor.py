@@ -3600,11 +3600,26 @@ def _check_identity_proof_payload(body: object) -> DoctorCheck:
         return _check("probe.identity_proof", "pass", "No promotion is waiting on the private path check.")
     walk = proof.get("walk") if isinstance(proof.get("walk"), Mapping) else {}
     failure = walk.get("last_failure") if isinstance(walk.get("last_failure"), Mapping) else None
+    busy = proof.get("busy") if isinstance(proof.get("busy"), Mapping) else {}
+    busy_seconds = busy.get("seconds")
     waits = (
         "Saves answer warming until it finishes."
         if proof.get("state") == reserved_paths.IDENTITY_PROOF_REBUILDING
         else "Saves land, but Markdown pages, collection views and the collection replica wait for it."
     )
+    if (
+        failure is None
+        and isinstance(busy_seconds, (int, float))
+        and busy_seconds >= reserved_paths.IDENTITY_PROOF_BUSY_FAIL_SECONDS
+    ):
+        return _check(
+            "probe.identity_proof", "fail",
+            f"The promoted worker's private path check has found the private name gate busy for "
+            f"{busy_seconds:.0f} seconds ({busy.get('attempts')} attempts). {waits}",
+            "Another Evermatter process on this machine holds that gate for this vault. "
+            "Let it finish or stop it, then re-run doctor --probe.",
+            details=dict(proof),
+        )
     if failure is None:
         return _check(
             "probe.identity_proof", "warn",

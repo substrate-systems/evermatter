@@ -371,12 +371,28 @@ _ACTIVE_OWNER_AUTHORITY: ContextVar[_OwnerAuthority | None] = ContextVar(
 )
 
 
+@dataclass(slots=True)
+class _IdentityChanges:
+    """The private names one advancing scope changed, which it logs under its token when it ends."""
+
+    token: str
+    names: set[tuple[str, str]] = field(default_factory=set)
+    #: Owners that replaced their whole family, so a replay rereads every name it carries for them.
+    families: set[str] = field(default_factory=set)
+    overflow: bool = False
+
+
+#: More changed names than this, in one scope or since a carried inventory's stamp, mean a walk.
+_IDENTITY_REPLAY_NAME_LIMIT = 4096
+
+
 @dataclass(frozen=True, slots=True)
 class _IdentityScope:
     key: str
     domains: frozenset[str]
     advancing: bool
     exclusive: bool
+    changes: _IdentityChanges | None = field(default=None, compare=False)
 
 
 _ACTIVE_IDENTITY_COORDINATION: ContextVar[tuple[_IdentityScope, ...]] = ContextVar(
@@ -472,10 +488,13 @@ def _identity_coordination_scope(
             # The exclusive scope already holds the generation gate and every domain.
             from .writer_lease import _bump_reserved_identity_generation
 
-            _bump_reserved_identity_generation(active_manager().config.state_dir, vault_root)
-            token = _ACTIVE_IDENTITY_COORDINATION.set((*active, _IdentityScope(key, domains, True, False)))
+            changes = _IdentityChanges(
+                _bump_reserved_identity_generation(active_manager().config.state_dir, vault_root)
+            )
+            token = _ACTIVE_IDENTITY_COORDINATION.set((*active, _IdentityScope(key, domains, True, False, changes)))
             try:
                 yield None
+                _log_identity_changes(vault_root, changes)
             finally:
                 _ACTIVE_IDENTITY_COORDINATION.reset(token)
             return
@@ -493,11 +512,51 @@ def _identity_coordination_scope(
         holder_kind="reserved-state",
         deadline=deadline,
     ) as generation:
-        token = _ACTIVE_IDENTITY_COORDINATION.set((*active, _IdentityScope(key, domains, advancing, exclusive)))
+        changes = _IdentityChanges(generation) if advancing and generation is not None else None
+        token = _ACTIVE_IDENTITY_COORDINATION.set(
+            (*active, _IdentityScope(key, domains, advancing, exclusive, changes))
+        )
         try:
             yield generation
+            # Only a scope that ended normally logs its names; a failed one leaves its advance unexplained.
+            if changes is not None:
+                _log_identity_changes(vault_root, changes)
         finally:
             _ACTIVE_IDENTITY_COORDINATION.reset(token)
+
+
+def _note_identity_changes(
+    vault_root: Path, descriptor_id: str, names: Iterable[str], *, family: bool = False,
+) -> None:
+    """Add published names to the advancing scope that holds their owner's domain."""
+
+    key = _vault_identity_key(vault_root)
+    for scope in reversed(_ACTIVE_IDENTITY_COORDINATION.get()):
+        if scope.key == key and scope.changes is not None and descriptor_id in scope.domains:
+            changes = scope.changes
+            break
+    else:
+        return  # No advance covers this publication, so no promotion has to follow it.
+    if changes.overflow:
+        return
+    if family:
+        changes.families.add(descriptor_id)
+    changes.names.update((descriptor_id, name) for name in names)
+    if len(changes.names) > _IDENTITY_REPLAY_NAME_LIMIT:
+        changes.overflow = True
+        changes.names.clear()
+
+
+def _log_identity_changes(vault_root: Path, changes: _IdentityChanges) -> None:
+    from .writer_lease import _append_reserved_identity_log, active_manager
+
+    record: dict[str, object] = {"done": changes.token}
+    if changes.overflow:
+        record["overflow"] = True
+    else:
+        record["names"] = sorted([descriptor_id, name] for descriptor_id, name in changes.names)
+        record["families"] = sorted(changes.families)
+    _append_reserved_identity_log(active_manager().config.state_dir, vault_root, record)
 
 
 @contextmanager
@@ -4124,9 +4183,10 @@ def revalidate_identity_catalogue_generation(vault_root: Path) -> bool:
     standby that warmed caches and was then promoted -- carries a snapshot the
     outgoing worker may have invalidated.  Publications made in another process
     are invisible here, so the shared generation is the only evidence that the
-    carried inventory still covers the vault.  A mismatch, or an inventory that
-    was never bound to a generation at all, drops it: the next caller rebuilds
-    rather than reusing a snapshot proved under an older token.
+    carried inventory still covers the vault.  A mismatch that the token's change
+    log cannot explain, or an inventory that was never bound to a generation at
+    all, drops it: the next caller rebuilds rather than reusing a snapshot proved
+    under an older token.
 
     This is deliberately a *promotion-time* check, not a per-reuse one, and that
     scoping is unreviewed judgment rather than a derived requirement.  The
@@ -4162,7 +4222,11 @@ def identity_catalogue_refusal(vault_root: Path) -> str | None:
     ``token-unreadable``  the shared token could not be read or parsed.
     ``gate-busy``         the coordination boundary refused admission.
     ``unproved``          the inventory was never bound to a generation.
-    ``generation-moved``  the vault's token advanced under the inventory.
+    ``generation-moved``  the vault's token advanced under the inventory, and the
+                          change log does not name every private name changed since.
+
+    When the change log names them, the carried inventory comes forward over
+    them, stamped with the current token, and carries.
     """
 
     vault_key = _vault_identity_key(vault_root)
@@ -4173,14 +4237,16 @@ def identity_catalogue_refusal(vault_root: Path) -> str | None:
 
     cause: str | None = None
     current: str | None = None
+    replayed: IdentityCatalogue | None = None
     try:
         # Read the token under the exclusive, non-advancing boundary so the
-        # comparison cannot race a bump.  One gate round trip, held across the
-        # read and nothing else, and only at promotion.
+        # comparison cannot race a bump.  One gate round trip, only at promotion.
         with _identity_coordination_scope(
             vault_root, identity_may_change=False
         ) as token:
             current = token
+            if current is not None and cached.generation not in (None, current):
+                replayed = _replay_identity_changes(vault_root, cached, current)
     except (RuntimeError, OSError):
         # A token that cannot be read is not evidence of currency; it is a
         # mismatch.  Raising here would escape into promotion after the writer
@@ -4197,15 +4263,106 @@ def identity_catalogue_refusal(vault_root: Path) -> str | None:
         generation = cached.generation
         if generation is None:
             cause = "unproved"
-        elif current is None or generation != current:
+        elif generation == current:
+            return None
+        elif replayed is None:
             cause = "generation-moved"
         else:
-            return None
+            with _PUBLISHED_IDENTITY_LOCK:
+                if _BASELINE_IDENTITY_CATALOGUES.get(vault_key) is cached:
+                    _BASELINE_IDENTITY_CATALOGUES[vault_key] = replayed
+                    return None
+            cause = "generation-moved"
 
     with _PUBLISHED_IDENTITY_LOCK:
         if _BASELINE_IDENTITY_CATALOGUES.get(vault_key) is cached:
             _drop_identity_catalogue(vault_key)
     return cause
+
+
+def _replay_identity_changes(
+    vault_root: Path, cached: IdentityCatalogue, current: str,
+) -> IdentityCatalogue | None:
+    """Bring a carried inventory forward over the logged name changes since its stamp, or None.
+
+    Each advance links the token it replaced, and each advancing scope that ended normally logs the
+    names it published. An advance without both, such as one by a previous release or by a scope
+    that failed or crashed, breaks the chain. The caller holds the gate and every owner domain, so
+    no name changes while this rereads the logged names.
+    """
+    from .writer_lease import _read_reserved_identity_log, active_manager
+
+    if cached.published_paths is None or cached.generation is None:
+        return None
+    records = _read_reserved_identity_log(active_manager().config.state_dir, vault_root)
+    if records is None:
+        return None
+    links: dict[object, object] = {}
+    done: dict[object, Mapping[str, object]] = {}
+    for record in records:
+        if "done" in record:
+            done[record["done"]] = record
+        elif "to" in record:
+            source = record.get("from")
+            # A source token seen twice, as after a lost token file, makes the chain ambiguous.
+            links[source] = None if source in links else record["to"]
+    names: set[tuple[str, str]] = set()
+    families: set[str] = set()
+    step: object = cached.generation
+    try:
+        for _ in range(len(links)):
+            if step == current:
+                break
+            following = links.get(step)
+            change = done.get(following) if following is not None else None
+            if change is None or change.get("overflow"):
+                return None
+            names.update((str(descriptor_id), str(name)) for descriptor_id, name in change["names"])
+            families.update(str(descriptor_id) for descriptor_id in change["families"])
+            step = following
+    except (KeyError, TypeError, ValueError):
+        return None  # A record of another shape proves nothing.
+    if step != current:
+        return None
+
+    identities = dict(cached.identities)
+    paths = {key: list(entries) for key, entries in cached.published_paths.items()}
+    targets = set(names)
+    for entries in paths.values():
+        targets.update(entry for entry in entries if entry[0] in families)
+    if len(targets) > _IDENTITY_REPLAY_NAME_LIMIT:
+        return None
+    for key, entries in list(paths.items()):
+        kept = [entry for entry in entries if entry not in targets]
+        if len(kept) == len(entries):
+            continue
+        if kept:
+            paths[key] = kept
+        else:
+            del paths[key]
+            identities.pop(key, None)
+    root = Path(os.path.abspath(vault_root))
+    for descriptor_id, logical_name in sorted(targets):
+        classification = classify_logical(logical_name)
+        if classification.disposition is not PathDisposition.RESERVED or classification.descriptor_id != descriptor_id:
+            return None
+        try:
+            observed = _lstat_identity(root / logical_name)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        key = _identity_key(observed)
+        if identities.setdefault(key, descriptor_id) != descriptor_id:
+            return None  # Two owners claim one file; the walk decides.
+        paths.setdefault(key, []).append((descriptor_id, logical_name))
+    log.info("carried identity inventory brought forward over %d private names", len(targets))
+    return IdentityCatalogue(
+        MappingProxyType(identities),
+        MappingProxyType({key: tuple(entries) for key, entries in paths.items()}),
+        cached.vault_root,
+        generation=current,
+    )
 
 
 #: The warming component a write or read names while the private-identity inventory is cold here.
@@ -4266,6 +4423,11 @@ def identity_projection_wait(vault_root: Path) -> float:
 IDENTITY_PROOF_CARRIED = "carried-unproved"
 #: A promoted worker holds no inventory until its walk finishes, so its writes answer warming.
 IDENTITY_PROOF_REBUILDING = "rebuilding"
+#: Doctor fails a proof that has found the identity gate busy this long. An owner's name change holds
+#: the gate for well under a second; only another process's fenced fallback walk holds it for minutes.
+IDENTITY_PROOF_BUSY_FAIL_SECONDS = 300.0
+#: Per vault: busy attempts in a row and when the first began (monotonic), while the gate stays busy.
+_IDENTITY_PROOF_BUSY: dict[str, tuple[int, float]] = {}
 
 
 def identity_proof_state(vault_root: Path) -> dict[str, object] | None:
@@ -4273,16 +4435,22 @@ def identity_proof_state(vault_root: Path) -> dict[str, object] | None:
 
     While a proof is owed, Markdown projection, bulk view publication and replica staging wait. ``walk``
     is the build record: whether the walk runs and how often it failed since its last success.
+    ``busy``, while present, counts the attempts in a row that found the identity gate busy and how
+    long ago the first began.
     """
     vault_key = _vault_identity_key(vault_root)
     with _PUBLISHED_IDENTITY_LOCK:
         if vault_key not in _PROMOTION_IDENTITY_PROOFS:
             return None
         carried = vault_key in _CARRIED_IDENTITY_CATALOGUES
-    return {
+        busy = _IDENTITY_PROOF_BUSY.get(vault_key)
+    state: dict[str, object] = {
         "state": IDENTITY_PROOF_CARRIED if carried else IDENTITY_PROOF_REBUILDING,
         "walk": _IDENTITY_BUILDS.state(vault_key, ready=False),
     }
+    if busy is not None:
+        state["busy"] = {"attempts": busy[0], "seconds": round(time.monotonic() - busy[1], 1)}
+    return state
 
 
 def schedule_identity_catalogue_warm(vault_root: Path, *, defer_projections: bool = False) -> None:
@@ -4344,6 +4512,10 @@ def _schedule_identity_catalogue_warm(vault_root: Path, *, defer_projections: bo
                         continue
                     except OpError as error:
                         if error.code == "MUTATION_BUSY":
+                            # Not a failure, but doctor must see a gate that stays busy.
+                            with _PUBLISHED_IDENTITY_LOCK:
+                                attempts, since = _IDENTITY_PROOF_BUSY.get(vault_key, (0, time.monotonic()))
+                                _IDENTITY_PROOF_BUSY[vault_key] = (attempts + 1, since)
                             foreground_priority.wait_for_retry(_WARM_FLIGHT_POLL_SECONDS)
                             continue
                         if error.code != "MUTATION_LOCK_UNAVAILABLE" and not proof_owed():
@@ -4357,6 +4529,7 @@ def _schedule_identity_catalogue_warm(vault_root: Path, *, defer_projections: bo
                             raise
                         failure = type(error).__name__
                     with _PUBLISHED_IDENTITY_LOCK:
+                        _IDENTITY_PROOF_BUSY.pop(vault_key, None)
                         # Promotion can arm after a standby flight publishes and before it returns.
                         released = vault_key not in _PROMOTION_IDENTITY_PROOFS
                         if released:
@@ -4373,8 +4546,9 @@ def _schedule_identity_catalogue_warm(vault_root: Path, *, defer_projections: bo
         except BaseException as error:  # noqa: BLE001 - a background warm never raises
             log.warning("identity catalogue background warm stopped: %s", type(error).__name__)
         finally:
-            if not released:
-                with _PUBLISHED_IDENTITY_LOCK:
+            with _PUBLISHED_IDENTITY_LOCK:
+                _IDENTITY_PROOF_BUSY.pop(vault_key, None)
+                if not released:
                     _SCHEDULED_IDENTITY_WARMS.discard(vault_key)
 
     try:
@@ -4736,6 +4910,7 @@ def _publish_owner_identity_delta(
         raise RuntimeError("private identity publication lacks coordination")
     for name, identity in put.items():
         _validate_owner_publication(descriptor_id, name, identity)
+    _note_identity_changes(vault_root, descriptor_id, (*put, *remove))
     key = _vault_identity_key(vault_root)
     with _PUBLISHED_IDENTITY_LOCK:
         index = _PUBLISHED_OWNER_IDENTITIES.setdefault(key, _PublicationIndex())
@@ -4760,6 +4935,7 @@ def _publish_owner_identities(
         if key in seen:
             raise RuntimeError("private identity publication is ambiguous")
         seen.add(key)
+    _note_identity_changes(vault_root, descriptor_id, identities, family=True)
     vault_key = _vault_identity_key(vault_root)
     with _PUBLISHED_IDENTITY_LOCK:
         index = _PUBLISHED_OWNER_IDENTITIES.setdefault(vault_key, _PublicationIndex())

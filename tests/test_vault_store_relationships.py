@@ -826,6 +826,36 @@ def test_a_refused_relations_file_keeps_the_identity_inventory_warm(served, writ
     assert not any((served / rel).exists() for rel in relations)
 
 
+def test_a_relations_file_projected_after_a_standby_walk_keeps_the_carried_inventory(served, writer):  # noqa: F811
+    """The outgoing worker projects a relationship after the standby's walk, which advances the token.
+
+    The change log names the new relations files, so the promotion check brings the standby's
+    inventory forward over them instead of discarding it for a new walk.
+    """
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the rules.",
+        puts=(write.PagePut(ALPHA, b"# Alpha\n\n- [rule] Check the tide. ^tide\n"),
+              write.PagePut(BETA, b"# Beta\n\n- [rule] Light the lamp. ^lamp\n")),
+        relationship_change=relationships.Change(
+            actor="owner",
+            identities=(relationships.UnitIdentity("tide-id", ALPHA, "tide"),
+                        relationships.UnitIdentity("lamp-id", BETA, "lamp")),
+            added=(relationships.Relationship("link-id", "tide-id", "supports", "lamp-id"),),
+        ),
+    ))
+    reserved_paths.invalidate_identity_catalogue(served)
+    standby = reserved_paths._baseline_identity_catalogue(served)
+    assert not projector.Projector(served, run=lambda work: work(writer)).run_pass().deferred
+    projected = reserved_paths._lstat_identity(served / relationship_files.path_for(ALPHA))
+    assert standby.descriptor_for(projected) is None
+
+    assert reserved_paths.identity_catalogue_refusal(served) is None
+
+    carried = reserved_paths._baseline_identity_catalogue(served)
+    assert carried.generation != standby.generation
+    assert carried.descriptor_for(projected) == reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID
+
+
 def test_moving_a_target_refreshes_other_pages_relations_files(served, writer):  # noqa: F811
     first = b"# Alpha\n\n- [rule] Check the tide. ^tide\n"
     second = b"# Beta\n\n- [rule] Light the lamp. ^lamp\n"

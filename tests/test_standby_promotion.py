@@ -1327,16 +1327,67 @@ def test_a_failing_promotion_proof_keeps_retrying_and_names_the_wait(monkeypatch
     assert "identity_proof" not in service_standby.readiness_payload(vault_root)
 
 
-def test_promotion_drops_a_carried_inventory_whose_generation_moved(
+def test_a_proof_that_keeps_finding_the_gate_busy_fails_doctor_past_the_bound(
     monkeypatch, tmp_path: Path
 ) -> None:
-    """(b) The outgoing worker published, so the carried inventory is not reusable."""
+    """A busy gate is not a walk failure, so without its own record doctor would only warn, forever."""
+    from exomem import doctor, reserved_paths
+    from exomem.cli_ops import OpError
+
+    vault_root = _promotion_vault(tmp_path, monkeypatch)
+    reserved_paths._baseline_identity_catalogue(vault_root)
+    build = reserved_paths._baseline_identity_catalogue
+    freed = threading.Event()
+
+    def busy_gate(root, **options):
+        if options.get("background") and not freed.is_set():
+            raise OpError("MUTATION_BUSY", "another process holds the identity gate")
+        return build(root, **options)
+
+    monkeypatch.setattr(reserved_paths, "_baseline_identity_catalogue", busy_gate)
+    service_standby.promote(vault_root, migrated=False)
+    proof: dict = {}
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        proof = service_standby.readiness_payload(vault_root).get("identity_proof") or {}
+        if proof.get("busy", {}).get("attempts", 0) >= 2:
+            break
+        time.sleep(0.01)
+    readiness = {"cutover": {"identity_proof": proof}}
+
+    assert "last_failure" not in proof["walk"]
+    assert doctor._check_identity_proof_payload(readiness).status == "warn"
+    monkeypatch.setattr(reserved_paths, "IDENTITY_PROOF_BUSY_FAIL_SECONDS", 0.0)
+    check = doctor._check_identity_proof_payload(readiness)
+    assert check.status == "fail" and "busy" in check.message
+
+    freed.set()
+    while reserved_paths.identity_projection_wait(vault_root) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert reserved_paths.identity_projection_wait(vault_root) == 0
+    assert "identity_proof" not in service_standby.readiness_payload(vault_root)
+
+
+@pytest.mark.parametrize("advance", ["previous-release", "failed-scope"])
+def test_promotion_drops_a_carried_inventory_whose_generation_moved(
+    monkeypatch, tmp_path: Path, advance: str
+) -> None:
+    """(b) The outgoing worker changed a private name that no logged change explains.
+
+    A previous release advances the token without the change log; a scope that failed advanced it
+    and never logged its names.
+    """
     from exomem import reserved_paths, writer_lease
 
     vault_root = _promotion_vault(tmp_path, monkeypatch)
     reserved_paths._baseline_identity_catalogue(vault_root)
-    # The outgoing worker changed a private name in the vault.
-    writer_lease._bump_reserved_identity_generation(writer_lease.active_manager().config.state_dir, vault_root)
+    state_dir = writer_lease.active_manager().config.state_dir
+    if advance == "previous-release":
+        token = writer_lease._reserved_identity_generation_path(state_dir, vault_root)
+        token.parent.mkdir(parents=True, exist_ok=True)
+        token.write_text("f" * 32, encoding="ascii")
+    else:
+        writer_lease._bump_reserved_identity_generation(state_dir, vault_root)
     scheduled: list[tuple[Path, bool]] = []
     monkeypatch.setattr(
         reserved_paths, "schedule_identity_catalogue_warm",
@@ -1377,6 +1428,44 @@ def test_a_references_write_before_promotion_keeps_the_carried_inventory(
 
     assert record["identity_catalogue"] == "carried-until-proved"
     assert reserved_paths._baseline_identity_catalogue(vault_root) is inventory
+    assert proofs == [vault_root]
+
+
+def test_the_outgoing_workers_replica_publication_keeps_the_carried_inventory(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Release publishes the collection replica after the standby's walk, which advances the token.
+
+    The change log names the replica's new files, so promotion brings the carried inventory forward
+    over them instead of holding the first saves for a new walk.
+    """
+    from contextvars import Context
+
+    from exomem import reserved_paths, writer_lease
+    from exomem.collection_store import connection, replica
+
+    vault_root = _promotion_vault(tmp_path, monkeypatch)
+    inventory = reserved_paths._baseline_identity_catalogue(vault_root)
+    with connection.open_writer(connection.store_path(vault_root), lease_check=lambda: True) as writer:
+        published = Context().run(
+            replica.publish_replica, vault_root, writer,
+            authority_check=lambda: True, deadline=time.monotonic() + 10,
+        )
+    assert published.status == "published"
+    state_dir = writer_lease.active_manager().config.state_dir
+    current = writer_lease._read_reserved_identity_generation(state_dir, vault_root)
+    assert current != inventory.generation
+    replica_file = reserved_paths._lstat_identity(replica.replica_path(vault_root))
+    assert inventory.descriptor_for(replica_file) is None
+    proofs: list[Path] = []
+    monkeypatch.setattr(reserved_paths, "prove_carried_identity_catalogue", proofs.append)
+
+    record = service_standby.promote(vault_root, migrated=False)
+
+    assert record["identity_catalogue"] == "carried-until-proved"
+    carried = reserved_paths._baseline_identity_catalogue(vault_root)
+    assert carried.generation == current
+    assert carried.descriptor_for(replica_file) == reserved_paths.REPLICA_DESCRIPTOR_ID
     assert proofs == [vault_root]
 
 
