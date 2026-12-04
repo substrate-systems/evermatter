@@ -10,7 +10,7 @@
 
 - [ ] 2.1 Prove bounded, disclosure-filtered candidate lookup with either arrival order and at the store target. Verify unknown dates and times stay unknown.
 - [ ] 2.2 Admit the frozen instrument for the speech-agreement question. Route capped samples through it and page current readings without model calls.
-- [ ] 2.3 Set the maximum wait for a plausible match before enabling priority. Verify restart and expiry keep unrelated automatic jobs eligible.
+- [ ] 2.3 Add the deployment setting for the maximum wait, off when unset and documented as 24 hours. Verify that disagreement, abstention, rejection, expiry and an explicit request each release the job, and that restart and expiry keep unrelated automatic jobs eligible.
 
 ## 3. Governed confirmation
 

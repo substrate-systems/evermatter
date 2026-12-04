@@ -39,11 +39,25 @@ When matching is enabled, arrival of either input SHALL allow a bounded search f
 - **WHEN** a candidate has a similar duration but the comparison finds different speech
 - **THEN** the system offers no match for that pair
 
+### Requirement: A likely match delays automatic speech for a bounded time
+
+A likely match MAY delay automatic speech work for a recording only when the deployment configures a maximum wait. Only an unfinished comparison or a live proposal SHALL keep the delay. An explicit speech request SHALL NOT wait.
+
 #### Scenario: A proposal expires or cannot be evaluated
 
 - **WHEN** the comparison is unavailable or the configured wait expires
 - **THEN** ordinary media processing can proceed
 - **AND** automatic speech work for unrelated recordings remains eligible
+
+#### Scenario: The comparison reaches no proposal
+
+- **WHEN** the comparison disagrees or abstains, or the owner rejects the proposal
+- **THEN** automatic speech work for that recording becomes eligible at once
+
+#### Scenario: An explicit speech request arrives during the wait
+
+- **WHEN** a caller explicitly requests speech extraction for a held recording
+- **THEN** the extraction does not wait for the match
 
 ### Requirement: Confirmation uses the supplied transcript with current authority
 
@@ -85,6 +99,11 @@ The recording MAY use the supplied text when confirmation attests whole-recordin
 
 - **WHEN** reconciliation confirms that the bound revision or text is gone
 - **THEN** ordinary automatic speech work becomes eligible again
+
+#### Scenario: Confirmation comes after the wait ends
+
+- **WHEN** the owner confirms a match after the configured wait ended and automatic speech extraction published
+- **THEN** the relationship appears and the automatic transcript remains current
 
 #### Scenario: The recording already has a transcript
 
