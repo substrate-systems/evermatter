@@ -23,7 +23,11 @@ from __future__ import annotations
 
 import secrets
 import sqlite3
-from typing import Protocol
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Protocol
+
+if TYPE_CHECKING:
+    from ..governance.admitted_view import PageCut
 
 #: The columns that identify and describe a stored page; no view exposes the body.
 META_COLUMNS = "path, revision, sha256, size, mtime_ns, frontmatter_json"
@@ -79,6 +83,9 @@ _DERIVED = {
     ),
 }
 PUBLIC_VIEWS = frozenset((*_PUBLIC, *_DERIVED))
+#: The floors a page cut is read at (D9): `find` admission and its ranking lanes take the named pages, and a reader
+#: that serves text or ranks passages takes the released ones.
+CUT_FLOORS = frozenset(("named_pages", "released_pages"))
 #: The trusted views, by the name a reader asks for: what each reads whole, for governance kernel reads, background
 #: builders and the byte chokepoint, which no request's visibility cuts. A view joins when a reader that no governed
 #: view can serve needs it; each costs a statement at every connection open. `store_pages_meta` keeps the covering
@@ -166,6 +173,7 @@ class Admitted(Protocol):
     def overrides(self) -> str: ...
     def stale_level(self, path: str, subject: str) -> int: ...
     def recall_excluded(self, path: str) -> bool: ...
+    def cut(self, floor: str, read: Callable[[], frozenset[str]]) -> PageCut: ...
 
 
 class Slot:
@@ -297,6 +305,27 @@ def decides_by_page(conn: sqlite3.Connection) -> bool:
     if admission_rows_behind(conn):
         return False
     return ready(conn).governed_slot.admitted.fill() != DISCLOSURE_MIN  # type: ignore[attr-defined]
+
+
+def page_cut(conn: sqlite3.Connection, floor: str) -> PageCut | None:
+    """The request's page cut at `floor` for `conn`'s bound caller, or None when a sidecar reader keeps its own filter.
+
+    One statement over the floor's view reads it, once for each request and floor (`AdmittedView.cut`). An unfiltered
+    caller takes no cut, and nor does a view that `decides_by_page` refuses: while admission rows are behind, or when
+    the view withholds every page at once, the reader filters as it did before the cut.
+    """
+    from ..governance.egress import LEVEL_FULL
+
+    if floor not in CUT_FLOORS:
+        raise ValueError(f"no page cut is read at {floor!r}")
+    if not decides_by_page(conn):
+        return None
+    admitted = conn.governed_slot.admitted  # type: ignore[attr-defined] - `decides_by_page` built it
+    if admitted.fill() == LEVEL_FULL:
+        return None
+    return admitted.cut(
+        floor, lambda: frozenset(path for (path,) in conn.execute(f"SELECT path FROM {floor}"))  # noqa: S608
+    )
 
 
 def ready(conn: sqlite3.Connection) -> sqlite3.Connection:

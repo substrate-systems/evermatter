@@ -28,7 +28,7 @@ from ..kbdir import managed_root_rel
 from . import governed_views, mode, ownership
 
 if TYPE_CHECKING:
-    from ..governance.admitted_view import AdmittedView
+    from ..governance.admitted_view import AdmittedView, PageCut
     from ..governance.principal import RequestPrincipal
 
 NOT_ACTIVE = "VAULT_STORE_NOT_ACTIVE"
@@ -1578,6 +1578,46 @@ def held_lookup(vault_root: Path, rels: Iterable[str]) -> Callable[[str], bool |
 def in_request(vault_root: Path) -> bool:
     """Whether this thread reads inside a request snapshot of this vault, which binds the request's caller."""
     return request_memo(vault_root) is not None
+
+
+def page_cut(vault_root: Path, floor: str) -> PageCut | None:
+    """The current caller's page cut at `floor` for this request (D9), or None when its reader keeps its own filter.
+
+    None outside a request snapshot of this vault, while the store's admission rows are behind, for an unfiltered
+    caller, and for a view that withholds every page at once (`governed_views.page_cut`). The caller is the one bound
+    now, so a purpose that the request declared after it began decides the cut. A worker thread of the request reads
+    the same cut, at the request's revision.
+    """
+    from ..governance.principal import effective_principal
+
+    root = Path(vault_root)
+    scope = _REQUEST.get()
+    if scope is None or scope.root != root:
+        return None
+    with snapshot(root) as view:
+        # Building the view reads the admission rows, so their state is checked first.
+        if governed_views.admission_rows_behind(view.connection):
+            return None
+        with view.governed(principal=effective_principal()) as conn:
+            return governed_views.page_cut(conn, floor)
+
+
+def cut_admitted(
+    vault_root: Path, cut: PageCut, paths: Iterable[str], check: Callable[[str], bool],
+) -> set[str]:
+    """The paths of `paths` that `cut` admits, and those that the store holds no page at and `check` admits.
+
+    The cut alone decides a page that the store owns. A path that it does not own (a file outside the store, an
+    artifact) keeps its reader's own check (D9). Ownership is read only for the paths outside the cut.
+    """
+    wanted = set(paths)
+    admitted = wanted & cut.paths
+    rest = wanted - admitted
+    if rest:
+        with snapshot(vault_root) as view:
+            owned = view.held_pages(rest)
+        admitted.update(path for path in rest - owned if check(path))
+    return admitted
 
 
 def request_memo(vault_root: Path) -> dict | None:

@@ -65,6 +65,7 @@ from .find_types import (
 )
 from .governance import policy as governance_policy
 from .kbdir import managed_root, managed_split, managed_splitter
+from .published_admission import AdmittedPredicate
 
 if TYPE_CHECKING:
     from .vault import WikilinkResolver
@@ -769,10 +770,13 @@ class FreshnessSnapshot:
 
         Decided once per request and scope. The lanes, the lexical corpus
         statistics, the unit lanes and the outside-KB reserve all read this one
-        set. The set is kept across requests only through the catalogue's
-        published verdicts, and only for a predicate that offers an `Admission`
-        (`published_admission`): it decides the pages whose row changed, and one
-        that reads a live authorization session offers none.
+        set. For the caller's own admission (`caller_admission`) in a store
+        request, the named pages of the caller's view decide each page that the
+        store owns (`_named_cut`). Otherwise the set is kept across requests
+        only through the catalogue's published verdicts, and only for a
+        predicate that offers an `Admission` (`published_admission`): it decides
+        the pages whose row changed, and one that reads a live authorization
+        session offers none.
         """
         key = (scope, admit_path)
         admitted = self._admitted.get(key)
@@ -791,7 +795,11 @@ class FreshnessSnapshot:
             path for path in self.recall_paths(scope)
             if scope == "vault" or split(path) is not None
         }
-        paths = self._published_admitted_paths(scope, admit_path, candidates)
+        named = self._named_cut(admit_path)
+        paths = (
+            named(candidates) if named is not None
+            else self._published_admitted_paths(scope, admit_path, candidates)
+        )
         if paths is None:
             paths = {path for path in candidates if admit_path(path)}
         if not paths:
@@ -843,10 +851,30 @@ class FreshnessSnapshot:
             }
         # Parent authority does not depend on existence: an ordinary orphan stays
         # visible, while a missing protected parent cannot authorize its child.
+        admits_parent = admit_path if named is None else named({
+            parent for path in paths if (parent := parents.get(path)) is not None
+        }).__contains__
         return {
             path for path in paths if path in parents
-            and ((parent := parents[path]) is None or admit_path(parent))
+            and ((parent := parents[path]) is None or admits_parent(parent))
         }
+
+    def _named_cut(self, admit_path: Callable[[str], bool]) -> Callable[[Iterable[str]], set[str]] | None:
+        """How the caller's named pages decide a set of paths, or None to decide by `admit_path`.
+
+        Only the caller's own admission (`CallerAdmission`) takes the cut, and only in a store request that
+        gives one (`vault_store.read.page_cut`): a restricted `find` then ranks and counts as if the pages
+        withheld from its caller were absent (OpenSpec join-page-visibility-in-the-store, D8). A path that
+        the store does not own keeps `admit_path`.
+        """
+        if not isinstance(admit_path, CallerAdmission):
+            return None
+        from .vault_store import read as store_read
+
+        cut = store_read.page_cut(self._root, "named_pages")
+        if cut is None:
+            return None
+        return partial(store_read.cut_admitted, self._root, cut, check=admit_path)
 
     def _published_admitted_paths(
         self, scope: str, admit_path: Callable[[str], bool], candidates: set[str],
@@ -1635,6 +1663,17 @@ def _with_catalog_scope(function):
     return scoped
 
 
+class CallerAdmission(AdmittedPredicate):
+    """`caller_admission`'s predicate: the current caller's content floors, marked as the caller's own.
+
+    As a predicate it decides each path as the content floors do. `FreshnessSnapshot.admitted_paths`
+    recognizes it, and in a store request admits the pages that the store owns from the caller's named
+    pages instead (`FreshnessSnapshot._named_cut`).
+    """
+
+    __slots__ = ()
+
+
 def caller_admission(vault_root: Path) -> Callable[[str], bool] | None:
     """The content floors of the current caller, or None when it may see every page.
 
@@ -1647,7 +1686,7 @@ def caller_admission(vault_root: Path) -> Callable[[str], bool] | None:
     who = effective_principal()
     if egress.unrestricted_content_access(vault_root, who):
         return None
-    return egress.content_admission(vault_root, who)
+    return CallerAdmission(egress.content_admission(vault_root, who).admission)
 
 
 def settle_partial_coverage(partial_coverage: list[str], released: list[Any], *, limit: int) -> None:

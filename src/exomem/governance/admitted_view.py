@@ -22,8 +22,11 @@ answering row and no named exception: it is absent, at level 0.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -34,6 +37,23 @@ from .principal import RequestPrincipal, effective_principal
 if TYPE_CHECKING:
     import sqlite3
 
+
+@dataclass(frozen=True, slots=True)
+class PageCut:
+    """The stored pages that one floor of a request's view admits, and a digest of their paths (D9).
+
+    A sidecar reader, which no governed view reaches, takes the cut in place of a decision for each page that the
+    store owns. The digest names the set's content and never the caller, so two callers with one cut share what a
+    reader keeps for it.
+    """
+
+    paths: frozenset[str]
+    digest: str
+
+    @classmethod
+    def of(cls, paths: frozenset[str]) -> PageCut:
+        digest = hashlib.blake2b("\0".join(sorted(paths)).encode("utf-8", "surrogatepass"), digest_size=16)
+        return cls(paths, digest.hexdigest())
 
 
 class AdmittedViewUnbuilt(RuntimeError):
@@ -62,6 +82,8 @@ class AdmittedView:
         self._indexable = None
         self._excluded: dict[str, bool] = {}
         self._lookups: dict = {}
+        #: The page cut of each floor read so far, kept until the request ends (`cut`).
+        self._cuts: dict[str, PageCut] = {}
         #: The caller the view was built for; None for the system view, which answers alike for every caller.
         self._who: RequestPrincipal | None = None
 
@@ -143,6 +165,7 @@ class AdmittedView:
             self._stale_levels = {}
             self._excluded = {}
             self._lookups = {}
+            self._cuts = {}
             self._indexable = None
 
     def require_built(self) -> None:
@@ -206,3 +229,15 @@ class AdmittedView:
         if excluded is None:
             excluded = self._excluded[path] = not self._indexable(path)
         return excluded
+
+    def cut(self, floor: str, read: Callable[[], frozenset[str]]) -> PageCut:
+        """The page cut at `floor` for this request, read once by `read` and kept until the view closes.
+
+        A worker of the request reads at the request's revision, so the first reader's cut answers for every thread.
+        """
+        self.require_built()
+        with self._lock:
+            cut = self._cuts.get(floor)
+            if cut is None:
+                cut = self._cuts[floor] = PageCut.of(read())
+            return cut
