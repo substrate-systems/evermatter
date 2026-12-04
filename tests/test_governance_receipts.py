@@ -2190,9 +2190,9 @@ def test_lifecycle_replacement_preserves_the_file_changed_during_staging(vault, 
     edited = None
 
     @contextmanager
-    def edit_after_staging(vault_root):
+    def edit_after_staging(vault_root, unchanged):
         nonlocal edited
-        with name_change(vault_root):
+        with name_change(vault_root, unchanged):
             temporary = next((path for path in root.iterdir() if path != marker), None)
             if edited is None and temporary is not None:
                 edited = marker if changed == "destination" else temporary
@@ -2223,14 +2223,14 @@ def test_lifecycle_removal_preserves_an_in_place_marker_update(vault, monkeypatc
     name_change = lifecycle._lifecycle_name_change
 
     @contextmanager
-    def update_before_admission(vault_root):
+    def update_before_admission(vault_root, unchanged):
         with (
             held_fs.acquire(vault).require() as filesystem,
             filesystem.parent(root.relative_to(vault).as_posix()).require() as parent,
             filesystem.file(parent, marker.name, access="write").require() as current,
         ):
             filesystem.write(current, newer).require()
-        with name_change(vault_root):
+        with name_change(vault_root, unchanged):
             yield
 
     monkeypatch.setattr(lifecycle, "_lifecycle_name_change", update_before_admission)
@@ -2253,8 +2253,8 @@ def test_lifecycle_removal_preserves_markers_when_an_ancestor_is_exchanged(vault
     name_change = lifecycle._lifecycle_name_change
 
     @contextmanager
-    def exchange_ancestor_after_open(vault_root):
-        with name_change(vault_root):
+    def exchange_ancestor_after_open(vault_root, unchanged):
+        with name_change(vault_root, unchanged):
             root.parent.rename(displaced)
             root.mkdir(parents=True)
             marker.write_bytes(replacement)
@@ -2278,8 +2278,8 @@ def test_lifecycle_directory_creation_refuses_a_redirected_ancestor(vault, tmp_p
     name_change = lifecycle._lifecycle_name_change
 
     @contextmanager
-    def redirect_missing_directory_parent(vault_root):
-        with name_change(vault_root):
+    def redirect_missing_directory_parent(vault_root, unchanged):
+        with name_change(vault_root, unchanged):
             tombstones.rmdir()
             tombstones.symlink_to(outside, target_is_directory=True)
             yield

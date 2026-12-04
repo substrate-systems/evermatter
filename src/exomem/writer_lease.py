@@ -5573,7 +5573,7 @@ _REPLAY_STOP_POLL_SECONDS = 0.25
 
 
 def _wait_out_write_warmup(
-    *, refuse_cause: str | None, deadline: float
+    *, refuse_cause: str | None, deadline: float, identity_root: Path | None = None,
 ) -> tuple[str | None, str | None, float]:
     """The component still warming when the wait ends, why it was not waited out, and seconds waited.
 
@@ -5585,15 +5585,21 @@ def _wait_out_write_warmup(
     it would run it twice, and so does an attempt on a collection store's thread,
     which never parks. `refuse_cause` names either case. The cause is None when
     nothing was warming, and the seconds are 0 unless this write actually parked.
+    With `identity_root`, a cold private-identity inventory there also holds the write,
+    because the write's reply reads through it.
     """
-    from . import readiness
+    from . import readiness, reserved_paths
 
     def still_warming() -> str | None:
         # Readiness components, a closed set that readiness.COMPONENTS fixes.
-        return next(
+        component = next(
             (c for c in ("graph_handoff", "semantic_corpus") if readiness.should_defer(c)),
             None,
         )
+        if (component is None and identity_root is not None
+                and reserved_paths.identity_inventory_warming(identity_root)):
+            component = reserved_paths.IDENTITY_WARMING_COMPONENT
+        return component
 
     warming = still_warming()
     if warming is None:
@@ -5617,7 +5623,10 @@ def _wait_out_write_warmup(
                 break
             # Polled, not one long wait: a warm that finishes without marking
             # this component also ends the gate (should_defer turns false).
-            readiness.wait(warming, min(remaining, _WARMUP_POLL_SECONDS))
+            if warming == reserved_paths.IDENTITY_WARMING_COMPONENT:
+                reserved_paths.await_identity_catalogue_warm(identity_root, min(remaining, _WARMUP_POLL_SECONDS))
+            else:
+                readiness.wait(warming, min(remaining, _WARMUP_POLL_SECONDS))
             warming = still_warming()
     finally:
         if counted:
@@ -6914,10 +6923,15 @@ class LeaseManager:
         # after the replay check (a durable terminal replays without paying for
         # it) and before any boundary is taken, so a write that meets it cold
         # does not hold every other writer stopped while it walks.
-        if receipt_vault_root is not None and vocabulary_replay_terminal is None and not capture_attempt_control:
+        identity_root = (
+            receipt_vault_root
+            if receipt_vault_root is not None and vocabulary_replay_terminal is None and not capture_attempt_control
+            else None
+        )
+        if identity_root is not None:
             from . import reserved_paths
 
-            reserved_paths.warm_identity_catalogue_before_boundary(receipt_vault_root)
+            reserved_paths.warm_identity_catalogue_before_boundary(identity_root)
         if kwargs.get("vocabulary_ref") is not None or kwargs.get("vocabulary_fingerprint") is not None:
             # These fields only correlate an explicit canonical writer call
             # with an already reviewed choice.  They never carry a receipt,
@@ -6996,6 +7010,7 @@ class LeaseManager:
                 "unkeyed" if key is None else "store_thread" if store_attempt is not None else None
             ),
             deadline=wait_deadline,
+            identity_root=identity_root,
         )
         warm_waited_ms = round(warm_waited * 1000)
         if warm_waited_ms > 0:
@@ -7040,11 +7055,15 @@ class LeaseManager:
                 targets=[str(mutation_subject)],
                 boundary_timing=(None, None),
             )
+            from . import reserved_paths
+
             warming_refusal = OpError(
                 "MUTATION_WARMING",
                 (
                     "graph handoff warm-up is still in progress"
                     if warming == "graph_handoff"
+                    else reserved_paths.IDENTITY_WARMING_MESSAGE
+                    if warming == reserved_paths.IDENTITY_WARMING_COMPONENT
                     else "semantic corpus warm-up is still in progress"
                 ),
                 "Retry the same mutation after warm-up completes.",

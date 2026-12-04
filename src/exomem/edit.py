@@ -621,7 +621,7 @@ def load_editable(
             )
         snapshot = reserved_paths.read_generic_bytes(vault_root, rel_path)
     except OpError as error:
-        if error.code == "MUTATION_WARMING" and error.details.get("warming_component") == "reserved_identity":
+        if error.code == "MUTATION_WARMING" and error.details.get("warming_component") == reserved_paths.IDENTITY_WARMING_COMPONENT:
             # The edit has only read its inputs. Intake can retain the original request safely.
             error.details.update(status="retryable", committed=False)
         raise

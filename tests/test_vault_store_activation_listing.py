@@ -111,7 +111,7 @@ def test_activation_packet_keeps_stored_evidence_without_waiting_for_a_file_cand
     reserved_paths.schedule_identity_catalogue_warm(stored, defer_projections=True)
     try:
         assert started.wait(10)
-        with pytest.raises(OpError, match="MUTATION_WARMING"):
+        with pytest.raises(OpError, match="MUTATION_WARMING"), reserved_paths.without_identity_catalogue_wait():
             egress.content_permits(stored, file_path, who)
 
         units = [

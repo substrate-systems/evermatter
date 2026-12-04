@@ -141,6 +141,9 @@ class _Publisher:
         self.foreign = False
         self.retry = None
         self.signature = None
+        # The pause after a failed tick and the failure it last logged; both clear once nothing is pending.
+        self.pause = None
+        self.failure = None
         threading.Thread(target=self.run, name="exomem-collection-replica", daemon=True).start()
 
     def note_commit(self):
@@ -175,14 +178,28 @@ class _Publisher:
                 return
             try:
                 self.tick()
-            except Exception:  # noqa: BLE001 - transient errors leave the replica work pending
-                logger.warning("collection store replica publication remains pending", exc_info=True)
+            except Exception as error:  # noqa: BLE001 - transient errors leave the replica work pending
+                failure = (type(error), getattr(error, "code", None))
                 with self.condition:
                     if not self.foreign:
                         self.retry = time.monotonic() + PUBLISH_INTERVAL_SECONDS
+                    # A lasting failure, a foreign replica's included, backs off to the publish interval.
+                    self.pause = WATCH_SECONDS if self.pause is None else min(
+                        PUBLISH_INTERVAL_SECONDS, self.pause * 2)
+                    pause, repeated, self.failure = self.pause, self.failure == failure, failure
+                if repeated:
+                    logger.debug("collection store replica publication remains pending", exc_info=True)
+                else:
+                    logger.warning("collection store replica publication remains pending", exc_info=True)
                 # Commit notifications must not bypass the delay after a failed observation.
-                if manager._stop.wait(_BUSY_RETRY_SECONDS):
+                if manager._stop.wait(pause):
                     return
+                continue
+            with self.condition:
+                if self.dirty is None and not self.foreign:
+                    if self.failure is not None:
+                        logger.info("collection store replica publication is no longer pending")
+                    self.pause = self.failure = None
 
     def tick(self):
         runtime, manager = self.runtime, self.runtime.manager

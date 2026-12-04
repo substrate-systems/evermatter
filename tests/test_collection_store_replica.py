@@ -1077,7 +1077,7 @@ with connection.open_writer(connection.store_path(root), lease_check=lambda: Tru
 
 
 @pytest.mark.parametrize("boundary", ["intent", "allocation", "identity", "ready"])
-def test_hard_death_before_ready_retires_the_intent_and_keeps_only_a_workspace_with_bytes(store, boundary):
+def test_hard_death_before_ready_retires_the_intent_and_its_proven_stage(store, boundary):
     root, writer = store
     writer.close()
     _crash_staging(root, boundary)
@@ -1096,9 +1096,48 @@ def test_hard_death_before_ready_retires_the_intent_and_keeps_only_a_workspace_w
         # Admission completes on this outcome: it carries no reason and leaves no intent.
         assert result.status == "retry_pending" and result.reason is None
         assert schema.META_PENDING_REPLICA_PUBLICATION not in _metadata(reopened)
-        # Only a workspace with bytes lacks the proof that removal needs; an empty one goes.
-        assert workspace.exists() == (boundary == "ready")
+        # A new process proves the stage by the intent token that its content copied.
+        assert not workspace.exists()
         assert _publish(root, reopened).status == "published"
+
+
+@pytest.mark.parametrize("recovery", ["restart", "adopt-local"])
+def test_a_store_copy_at_the_stage_name_that_is_not_the_intents_stage_stays(store, recovery):
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    target = replica.replica_path(root)
+    _commit(writer)
+    writer.close()
+    _crash_staging(root, "ready")
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as reopened:
+        raw = _metadata(reopened)[schema.META_PENDING_REPLICA_PUBLICATION]
+        pending = json.loads(raw)
+        stage = target.parent / pending["workspace_leaf"] / pending["stage_leaf"]
+        # The published replica is the same store and instance, but an earlier intent made it.
+        stage.write_bytes(target.read_bytes())
+        if recovery == "restart":
+            assert _recover(root, reopened).status == "published"
+        else:
+            result = replica.discard_abandoned_publication(
+                root, reopened, raw, predecessor=hashlib.sha256(target.read_bytes()).hexdigest(),
+                authority_check=lambda: True, deadline=time.monotonic() + 10,
+            )
+            assert "workspace was kept" in result
+        assert stage.read_bytes() == target.read_bytes()
+
+
+def test_adopt_local_removes_an_abandoned_stage_that_its_content_proves(store):
+    root, writer = store
+    writer.close()
+    _crash_staging(root, "ready")
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as reopened:
+        raw = _metadata(reopened)[schema.META_PENDING_REPLICA_PUBLICATION]
+        workspace = replica.replica_path(root).parent / json.loads(raw)["workspace_leaf"]
+        assert workspace.is_dir()
+        assert replica.discard_abandoned_publication(
+            root, reopened, raw, predecessor=None, authority_check=lambda: True, deadline=time.monotonic() + 10,
+        ) is None
+        assert not workspace.exists()
 
 
 @pytest.mark.parametrize("unexpected", ["unrecorded", "identity"])
@@ -1121,7 +1160,7 @@ def test_recovery_leaves_an_unproved_directory_and_its_contents_untouched(store,
 
 
 @pytest.mark.parametrize("boundary", ["ready", "legacy-journal"])
-def test_staging_rollback_keeps_the_published_predecessor_and_stage_family(store, caplog, boundary):
+def test_staging_rollback_keeps_the_published_predecessor_and_only_an_unproved_stage(store, caplog, boundary):
     root, writer = store
     assert _publish(root, writer).status == "published"
     target = replica.replica_path(root)
@@ -1146,8 +1185,13 @@ def test_staging_rollback_keeps_the_published_predecessor_and_stage_family(store
         result = _publish(root, reopened)
         assert result.status == "published" and (result.commit_seq, result.head_hash) == expected
         notices = [record.message for record in caplog.records if record.name == replica.__name__]
-        assert {path.name: path.read_bytes() for path in workspace.iterdir()} == original_workspace
-        assert len(notices) == 1 and str(workspace) not in notices[0]
+        if boundary == "ready":
+            # The stage's content proves it, so recovery removes it with its workspace.
+            assert not workspace.exists() and notices == []
+        else:
+            # An older version's rollback journal leaves the stage unproved.
+            assert {path.name: path.read_bytes() for path in workspace.iterdir()} == original_workspace
+            assert len(notices) == 1 and str(workspace) not in notices[0]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Windows pins the stage against substitution during SQLite validation")

@@ -796,6 +796,36 @@ def test_a_relationship_hub_has_bounded_reads_and_a_complete_portable_file(serve
     assert rows(served, "SELECT COUNT(*) FROM store_relationship_history WHERE action='retire'") == [(len(edge_ids),)]
 
 
+def test_a_refused_relations_file_keeps_the_identity_inventory_warm(served, writer, monkeypatch):  # noqa: F811
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the rule.",
+        puts=(write.PagePut(ALPHA, b"# Alpha\n\n- [rule] Check the tide. ^tide\n"),
+              write.PagePut(BETA, b"# Beta\n\n- [rule] Light the lamp. ^lamp\n")),
+        relationship_change=relationships.Change(
+            actor="owner",
+            identities=(relationships.UnitIdentity("tide-id", ALPHA, "tide"),
+                        relationships.UnitIdentity("lamp-id", BETA, "lamp")),
+            added=(relationships.Relationship("link-id", "tide-id", "supports", "lamp-id"),),
+        ),
+    ))
+    relations = {relationship_files.path_for(ALPHA), relationship_files.path_for(BETA)}
+    publish = projector._publish
+
+    def locked(filesystem, rel, *args, **kwargs):
+        if rel in relations:
+            raise PermissionError("another program holds the relations file")
+        return publish(filesystem, rel, *args, **kwargs)
+
+    monkeypatch.setattr(projector, "_publish", locked)
+    projection = projector.Projector(served, run=lambda work: work(writer))
+    for _ in range(3):
+        reserved_paths._baseline_identity_catalogue(served, background=True)
+        assert projection.run_pass().deferred
+        # The refusal changed no name, so the inventory stays warm and the next pass walks nothing.
+        assert reserved_paths.identity_catalogue_ready(served)
+    assert not any((served / rel).exists() for rel in relations)
+
+
 def test_moving_a_target_refreshes_other_pages_relations_files(served, writer):  # noqa: F811
     first = b"# Alpha\n\n- [rule] Check the tide. ^tide\n"
     second = b"# Beta\n\n- [rule] Light the lamp. ^lamp\n"

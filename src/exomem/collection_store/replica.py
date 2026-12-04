@@ -136,37 +136,47 @@ def published_evidence(metadata):
     return (_json(_head(metadata)), metadata[_DIGEST], metadata.get(_EPOCH), metadata.get(_INTENT))
 
 
-def _read_copied_intent(filesystem, witness, *, digest, head, epoch, deadline=None, progress=None):
-    """Read metadata from a private copy of the authenticated retained descriptor."""
-    check = progress if progress is not None else lambda: None
+def _private_copy_metadata(filesystem, file, version, *, digest=None, deadline=None, check):
+    """The ``store_meta`` of a private copy of the held ``file``, which must stay at ``version``.
+
+    SQLite opens only the private copy, never a vault name. With ``digest``, the copy must hash to it.
+    """
     check()
     with reserved_paths.private_copy_directory() as private:
         with held_fs.acquire(private).require() as private_fs:
             with private_fs.parent(".").require() as parent:
-                if witness.file.version() != witness.version:
-                    raise _Retry("installed copy changed before private copy")
+                if file.version() != version:
+                    raise _Retry("held copy changed before private copy")
                 filesystem.copy(
-                    witness.file, parent, connection.STORE_FILENAME,
-                    max_bytes=witness.version.size, deadline=deadline,
+                    file, parent, connection.STORE_FILENAME, max_bytes=version.size, deadline=deadline,
                 ).require()
                 check()
-                if witness.file.version() != witness.version:
-                    raise _Retry("installed copy changed during private copy")
+                if file.version() != version:
+                    raise _Retry("held copy changed during private copy")
                 with private_fs.file(parent, connection.STORE_FILENAME).require() as copied:
-                    version = copied.version()
-                    if (version.size != witness.version.size
-                            or snapshot._file_sha256(copied.descriptor, check) != digest
-                            or copied.version() != version):
-                        raise _Retry("private copy differs from the published replica")
+                    copied_version = copied.version()
+                    if (copied_version.size != version.size
+                            or (digest is not None and snapshot._file_sha256(copied.descriptor, check) != digest)
+                            or copied.version() != copied_version):
+                        raise _Retry("private copy differs from the held file")
                     reader, _ = connection._open_read_only(private / connection.STORE_FILENAME, 50)
                     try:
                         metadata = legacy_originals.metadata(reader)
                     finally:
                         reader.close()
                     with private_fs.file(parent, connection.STORE_FILENAME).require() as current:
-                        if current.version() != version or copied.version() != version:
+                        if current.version() != copied_version or copied.version() != copied_version:
                             raise _Retry("private copy changed while reading metadata")
     check()
+    return metadata
+
+
+def _read_copied_intent(filesystem, witness, *, digest, head, epoch, deadline=None, progress=None):
+    """Read metadata from a private copy of the authenticated retained descriptor."""
+    metadata = _private_copy_metadata(
+        filesystem, witness.file, witness.version, digest=digest, deadline=deadline,
+        check=progress if progress is not None else lambda: None,
+    )
     try:
         copied_head = _head(metadata)
     except (KeyError, ValueError, TypeError) as error:
@@ -673,9 +683,10 @@ class _Publisher:
     def retire_staging_workspace(self, pending):
         """Remove an interrupted stage's workspace when nothing unproven is left; return whether it stays.
 
-        This process first retires a stage that it still holds open. An empty directory holds no
-        bytes, so its removal needs no allocation proof. Anything else at the name stays for the
-        owner, so that it never stalls the intent's retirement.
+        This process first retires a stage that it still holds open; any process retires a stage
+        that its content proves. An empty directory holds no bytes, so its removal needs no
+        allocation proof. Anything else at the name stays for the owner, so that it never stalls
+        the intent's retirement.
         """
         self.check()
         relative = self.relative / pending["workspace_leaf"]
@@ -688,7 +699,8 @@ class _Publisher:
             ):
                 return True
             self.check()
-            if snapshot.retire_held_stage(self.root, self.filesystem, workspace, pending["stage_leaf"], self.check):
+            if (snapshot.retire_held_stage(self.root, self.filesystem, workspace, pending["stage_leaf"], self.check)
+                    or self.retire_proven_stage(workspace, pending)):
                 reserved_paths._replace_published_owner_path(
                     self.root, _DESCRIPTOR, relative / pending["stage_leaf"], None
                 )
@@ -704,6 +716,44 @@ class _Publisher:
         self.record(pending["workspace_leaf"], None)
         self.flush(after_name_change=True)
         return False
+
+    def retire_proven_stage(self, workspace, intent):
+        """Unlink ``intent``'s stage when its content proves that it is the intent's own copy; return whether it did.
+
+        The stage copies the live store's metadata after the intent commits, so it holds the intent's
+        token and the store's identities. A new process proves custody by that content, read from a
+        private copy of the held file, never by inode. A companion file, other bytes, or a stage that
+        does not open as a store stays for the owner.
+        """
+        leaf = intent["stage_leaf"]
+        found = self.filesystem.file(workspace, leaf, access="mutate")
+        if found.error is not None:
+            return False
+        with found.require() as file:
+            identity, version = file.identity, file.version()
+            if identity.link_count != 1:
+                return False
+            metadata = None
+            with self.outside():
+                # Reading many bytes releases the writer, as hashing does.
+                try:
+                    metadata = _private_copy_metadata(
+                        self.filesystem, file, version, deadline=self.deadline, check=self._progress,
+                    )
+                except (sqlite3.DatabaseError, connection.CollectionStoreError, held_fs.HeldFsError, OSError):
+                    pass
+            try:
+                copied = json.loads(metadata.get(_PENDING) or "null") if metadata is not None else None
+            except ValueError:
+                return False
+            if not (isinstance(copied, dict) and copied.get("token") == intent["token"]
+                    and metadata.get(schema.META_STORE_ID) == intent.get("store_id")
+                    and metadata.get(schema.META_INSTANCE_ID) == intent.get("instance_id")):
+                return False
+        # Windows finishes a deletion when the last handle closes, so the proving handle is closed first.
+        # The name must still hold that unchanged file, whose version carries its change time, with no
+        # SQLite companion beside it.
+        return snapshot._unlink_proven_stage(self.filesystem, workspace, leaf, identity, version, self.check)
 
     def unlink_workspace_file(self, leaf, file, version):
         self.check()
@@ -756,8 +806,8 @@ class _Publisher:
 
     def resolve(self, pending, *, finish_staging=None, artifact=None):
         if pending["phase"] == "staging":
-            # Stage bytes have no durable content witness. Inode reuse can fool a
-            # new process, and older versions may leave a SQLite rollback journal.
+            # The stage has no recorded digest. Inode reuse can fool a new process, so
+            # only its content proves it, and an older version's rollback journal keeps it.
             self.settle_installed()
             retained = self.retire_staging_workspace(pending)
             self.bookkeeping({_PENDING: None})
@@ -940,9 +990,12 @@ class _Publisher:
             return "the abandoned workspace has a different identity; it was kept"
         aside = f".exomem-collection-replica-aside-{intent['token']}"
         names = set(self.filesystem.iter_names(self.workspace))
-        if intent.get("phase") == "staging" and names:
-            return "the abandoned stage has no verified content; its workspace was kept"
         stage = f"{snapshot._PREFIX}{intent['token']}.sqlite"
+        if intent.get("phase") == "staging" and names:
+            if names != {stage} or not self.retire_proven_stage(self.workspace, {**intent, "stage_leaf": stage}):
+                return "the abandoned stage has no verified content; its workspace was kept"
+            self.record(stage, None, parent=self.workspace)
+            names = set()
         if names - {stage, aside}:
             return "the abandoned workspace holds unknown entries; it was kept"
         with ExitStack() as owners:
@@ -1070,6 +1123,9 @@ class _Publisher:
                     with installed:
                         digest = self.digest(installed, advance_identity=False)
                         if digest not in installed_digests(expected, pending):
+                            if digest == _metadata(self.writer).get(schema.META_ADOPTED_FOREIGN_REPLICA):
+                                # Owner adopt-local previewed these bytes; settlement keeps them once the gate is free.
+                                return None
                             reason = "unexpected replica target"
                             self.bookkeeping({schema.META_REPLICA_DIVERGENCE: _json({
                                 "reason": reason, "source_leaf": self.leaf_relative(leaf).as_posix(),

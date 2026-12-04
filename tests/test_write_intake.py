@@ -881,6 +881,33 @@ def test_a_file_edit_waits_for_the_managed_identity_catalogue(vault, managers, d
     assert old not in updated and updated.count(new) == 1
 
 
+@pytest.mark.parametrize("promotion", [False, True], ids=["managed", "promotion"])
+def test_a_save_during_the_managed_identity_warm_is_queued_before_it_writes(
+    vault, managers, drainer, monkeypatch, promotion,
+):
+    from exomem import readiness, reserved_paths
+
+    remember = _command("remember")
+    arguments = _remember_kwargs(vault, 41)
+    reserved_paths.invalidate_identity_catalogue(vault)
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    monkeypatch.setattr(reserved_paths, "schedule_identity_catalogue_warm", lambda *_args, **_kwargs: None)
+    if promotion:
+        monkeypatch.setitem(
+            reserved_paths._PROMOTION_IDENTITY_PROOFS, reserved_paths._vault_identity_key(vault), object(),
+        )
+
+    # The reply's disclosure check needs the inventory, so a save admitted cold could not acknowledge its write.
+    receipt = _send(remember, vault, arguments)
+    assert (receipt["state"], receipt["committed"]) == ("queued", False)
+    assert receipt["queued_write"]["status"] == "accepted"
+    assert not _pages_titled(vault, "Queued save 41")
+
+    reserved_paths._baseline_identity_catalogue(vault, background=True)
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+    assert len(_pages_titled(vault, "Queued save 41")) == 1
+
+
 def test_a_queued_edit_whose_page_changed_fails_visibly_with_its_arguments(
     vault: Path, managers, drainer
 ) -> None:
@@ -6011,8 +6038,16 @@ def test_a_resend_of_a_known_save_is_answered_from_the_index_when_its_row_cannot
     (receipt,) = _hold_and_queue(holder, vault, lambda: _send(remember, vault, kwargs, principal=administrator))
     ref = receipt["queued_write"]["ref"]
     _wait_for_state(vault, ref, "applied")
+    # The drainer commits the row first and notes the terminal in its index just after.
+    intake_id = ref.removeprefix(write_intake.REF_PREFIX)
+    with write_intake._store(vault, mode="read") as database:
+        (origin,) = database.execute("SELECT origin FROM intake WHERE id = ?", (intake_id,)).fetchone()
+    deadline = time.monotonic() + _LAND_SECONDS
+    while drainer.retained_origin(origin) != (intake_id, "applied"):
+        assert time.monotonic() < deadline, drainer.retained_origin(origin)
+        time.sleep(0.05)
 
-    def unreadable(_self, _intake_id):
+    def unreadable(_self, _now, _observed_open):
         raise OSError("intake store unreadable")
 
     monkeypatch.setattr(write_intake.Admission, "_stored_answer", unreadable)

@@ -2257,7 +2257,7 @@ def _candidate_file_proof(
         with reserved_paths.without_identity_catalogue_wait():
             yield unavailable
     except OpError as error:
-        if error.code != "MUTATION_WARMING" or error.details.get("warming_component") != "reserved_identity":
+        if error.code != "MUTATION_WARMING" or error.details.get("warming_component") != reserved_paths.IDENTITY_WARMING_COMPONENT:
             raise
         unavailable()
 

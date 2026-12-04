@@ -657,7 +657,7 @@ class Projector:
                     _flush_through_root(filesystem, folder)
                     return disk
 
-                self._change_relation_identity(rel, None, adopt, changing=False)
+                self._change_relation_identity(filesystem, rel, None, adopt, changing=False)
             else:
                 _flush_through_root(filesystem, _split(rel)[0])
             return rel, disk
@@ -682,7 +682,7 @@ class Projector:
             )
         else:
             installed = self._change_relation_identity(
-                rel, disk,
+                filesystem, rel, disk,
                 lambda check, remember: _publish(
                     filesystem, rel, artifact.data, disk, check,
                     sha256=artifact.sha256, after_install=remember,
@@ -692,7 +692,7 @@ class Projector:
         return rel, installed
 
     def _change_relation_identity(
-        self, rel: str, previous: OnDisk | None,
+        self, filesystem: held_fs.HeldFilesystem, rel: str, previous: OnDisk | None,
         effect: Callable[[Callable[[], None], Callable[[held_fs.StableIdentity], None]], OnDisk | None],
         *, changing: bool = True,
     ) -> OnDisk | None:
@@ -706,22 +706,23 @@ class Projector:
                 remove={} if previous is None else {rel: previous.identity},
             )
 
+        def unchanged() -> bool:
+            folder, leaf = _split(rel)
+            with _parent(filesystem, folder).require() as parent:
+                return reserved_paths._name_holds(
+                    filesystem, parent, leaf, None if previous is None else previous.identity,
+                )
+
         def guarded(check: Callable[[], None]) -> OnDisk | None:
             with (
                 reserved_paths._subsystem_authority_scope("vault_store.relationships"),
-                reserved_paths._identity_coordination_scope(
-                    self._root, descriptor_ids=(descriptor,), identity_may_change=changing,
-                    deadline=time.monotonic(),
+                reserved_paths._owner_name_change(
+                    self._root, descriptor, unchanged, identity_may_change=changing, deadline=time.monotonic(),
                 ),
             ):
-                try:
-                    installed = effect(check, remember)
-                    if installed is None:
-                        remember(None)
-                except BaseException:
-                    # A failed publication may already have installed the new name.
-                    reserved_paths.invalidate_identity_catalogue(self._root)
-                    raise
+                installed = effect(check, remember)
+                if installed is None:
+                    remember(None)
                 return installed
 
         return self._with_authority(guarded)
@@ -774,7 +775,7 @@ class Projector:
                 if relation_files is not None:
                     self._with_authority(lambda check: relation_files.remove(filesystem, facts.path, disk, check))
                 else:
-                    self._change_relation_identity(facts.path, disk, lambda check, _remember: _unlink(
+                    self._change_relation_identity(filesystem, facts.path, disk, lambda check, _remember: _unlink(
                         filesystem, facts.path, disk, check,
                     ))
             else:

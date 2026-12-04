@@ -878,6 +878,40 @@ def test_directory_create_reports_cold_identity_as_retryable(tmp_path: Path, mon
     assert (vault_root / path).is_dir()
 
 
+def test_a_managed_caller_without_a_request_budget_follows_the_warm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # A REST route or a reconcile has no request budget and holds no boundary: it waits as a follower did.
+    vault_root = _vault(tmp_path)
+    _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    walking, release = threading.Event(), threading.Event()
+    original_from_vault = reserved_paths.IdentityCatalogue.from_vault.__func__
+
+    def parked_from_vault(cls, root, **options):
+        walking.set()
+        assert release.wait(20)
+        return original_from_vault(cls, root, **options)
+
+    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(parked_from_vault))
+    served, refused = [], []
+
+    def call() -> None:
+        try:
+            served.append(reserved_paths._baseline_identity_catalogue(vault_root))
+        except OpError as error:
+            refused.append(error.code)
+
+    caller = threading.Thread(target=call)
+    caller.start()
+    try:
+        assert walking.wait(20)
+        caller.join(0.5)
+        assert caller.is_alive() and refused == []
+    finally:
+        release.set()
+        caller.join(20)
+    assert refused == [] and served[0].generation is not None
+
+
 def test_promotion_keeps_publication_paused_when_a_programming_error_stops_the_warm(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

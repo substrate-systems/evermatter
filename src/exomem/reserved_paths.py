@@ -495,6 +495,52 @@ def _identity_coordination_scope(
             _ACTIVE_IDENTITY_COORDINATION.reset(token)
 
 
+@contextmanager
+def _owner_name_change(
+    vault_root: Path,
+    descriptor_id: str,
+    unchanged: Callable[[], bool],
+    *,
+    identity_may_change: bool = True,
+    deadline: float | None = None,
+) -> Iterator[str | None]:
+    """Hold one owner's identity domain across a private name change and its registration.
+
+    A failure inside drops the warm inventory, which would miss a name that the effect changed
+    but did not register, unless ``unchanged`` shows under the held domain that every name the
+    effect could change still holds what the owner registered. A refused effect thus keeps the
+    inventory, and a lasting refusal does not send every retry through a whole-vault walk.
+    """
+    with _identity_coordination_scope(
+        vault_root, descriptor_ids=(descriptor_id,), identity_may_change=identity_may_change,
+        deadline=deadline,
+    ) as generation:
+        try:
+            yield generation
+        except BaseException:
+            kept = not identity_may_change
+            try:
+                kept = kept or unchanged()
+            except Exception:  # noqa: BLE001 - a name that cannot be observed counts as changed
+                kept = False
+            finally:
+                if not kept:
+                    invalidate_identity_catalogue(vault_root)
+            raise
+
+
+def _name_holds(
+    filesystem: held_fs.HeldFilesystem, parent: held_fs.HeldDirectory, leaf: str,
+    identity: held_fs.StableIdentity | None,
+) -> bool:
+    """Whether ``leaf`` holds the file ``identity`` names, or no entry when ``identity`` is None."""
+    found = filesystem.file(parent, leaf, access="identity")
+    if not found.ok and found.error is not None and found.error.code == "MISSING":
+        return identity is None
+    with found.require() as held:
+        return identity is not None and held_fs._same_file_identity(held.identity, identity)
+
+
 def owner_authorized(descriptor_id: str) -> bool:
     """Whether the current dispatcher scope owns exactly this descriptor."""
 
@@ -4132,13 +4178,39 @@ def identity_catalogue_refusal(vault_root: Path) -> str | None:
     return cause
 
 
-def warm_identity_catalogue_before_boundary(vault_root: Path) -> None:
-    """Start a managed warm or build an offline catalogue before mutation."""
+#: The warming component a write or read names while the private-identity inventory is cold here.
+IDENTITY_WARMING_COMPONENT = "reserved_identity"
+IDENTITY_WARMING_MESSAGE = "the private path catalogue is still warming"
+
+
+def _builds_in_background_only(vault_key: str) -> bool:
+    """A managed or promoting process builds the inventory on its warm thread only, never inline."""
     from . import readiness
 
+    with _PUBLISHED_IDENTITY_LOCK:
+        promotion_pending = vault_key in _PROMOTION_IDENTITY_PROOFS
+    return promotion_pending or readiness.runtime_managed()
+
+
+def identity_inventory_warming(vault_root: Path) -> bool:
+    """Whether a generic read inside a mutation boundary would answer MUTATION_WARMING here.
+
+    A write admits only once this is False. Admitted earlier, it would change the vault and then
+    meet the refusal in its own reply, which cannot say whether the change landed. A caller that
+    already holds a boundary or identity coordination is inside an admitted write.
+    """
+    if (identity_catalogue_ready(vault_root) or foreground_priority._holds_a_boundary()
+            or _identity_coordination_active(vault_root)):
+        return False
+    return _builds_in_background_only(_vault_identity_key(vault_root))
+
+
+def warm_identity_catalogue_before_boundary(vault_root: Path) -> None:
+    """Start a managed warm or build an offline catalogue before mutation."""
     if identity_catalogue_ready(vault_root) or _identity_coordination_active(vault_root):
         return
-    if readiness.runtime_managed():
+    if _builds_in_background_only(_vault_identity_key(vault_root)):
+        # The write's admission gate waits for this warm under the write's own wait rules.
         schedule_identity_catalogue_warm(vault_root)
         return
     try:
@@ -4288,25 +4360,22 @@ def _baseline_identity_catalogue(vault_root: Path, *, background: bool = False) 
     vault_key = _vault_identity_key(vault_root)
     with _PUBLISHED_IDENTITY_LOCK:
         cached = _BASELINE_IDENTITY_CATALOGUES.get(vault_key)
-        promotion_pending = vault_key in _PROMOTION_IDENTITY_PROOFS
     if cached is not None:
         return cached
 
-    from . import readiness
-
-    if not background and (promotion_pending or readiness.runtime_managed()):
+    if not background and _builds_in_background_only(vault_key):
         schedule_identity_catalogue_warm(vault_root)
-        # A caller holding either boundary would delay the background build by waiting.
+        # A caller holding either boundary would delay the background build by waiting. One with no
+        # request budget, such as a REST route or a reconcile, waits up to the follower ceiling.
         if (not _SKIP_IDENTITY_CATALOGUE_WAIT.get() and not foreground_priority._holds_a_boundary()
-                and not _identity_coordination_active(vault_root)
-                and request_budget.current() is not None):
+                and not _identity_coordination_active(vault_root)):
             if await_identity_catalogue_warm(vault_root, _flight_wait_seconds()):
                 cached = _warm_baseline_identity_catalogue(vault_root)
         if cached is None:
             raise OpError(
-                "MUTATION_WARMING", "the private path catalogue is still warming",
+                "MUTATION_WARMING", IDENTITY_WARMING_MESSAGE,
                 "Retry the same request after the path check finishes.",
-                details={"warming_component": "reserved_identity"},
+                details={"warming_component": IDENTITY_WARMING_COMPONENT},
             )
         return cached
 

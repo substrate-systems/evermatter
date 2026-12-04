@@ -1514,22 +1514,19 @@ def _receipt_name_creation(vault_root: Path, path: Path, check: request_budget.R
         path.lstat()
     except FileNotFoundError:
         deadline = None if check is None else check.budget.deadline
+        # An instance creates its events and governance directories too; a refusal leaves each absent one absent.
+        absent = [name for name in (path.parent.parent, path.parent, path) if not os.path.lexists(name)]
         with reserved_paths._owner_authority_scope("govern_memory"), ExitStack() as coordination:
             try:
-                coordination.enter_context(reserved_paths._identity_coordination_scope(
-                    vault_root, descriptor_ids=("governance-tree",), deadline=deadline,
+                coordination.enter_context(reserved_paths._owner_name_change(
+                    vault_root, "governance-tree", lambda: not any(map(os.path.lexists, absent)), deadline=deadline,
                 ))
             except OpError as error:
                 store._stop_contended_read(error, deadline)
                 raise
             if check is not None:
                 check()
-            try:
-                yield True
-            except BaseException:
-                # The name may exist even when the held open or registration failed.
-                reserved_paths.invalidate_identity_catalogue(vault_root)
-                raise
+            yield True
     else:
         yield False
 

@@ -145,18 +145,17 @@ def _recovery_root(vault_root: Path) -> Path:
 
 
 @contextmanager
-def _lifecycle_name_change(vault_root: Path) -> Iterator[None]:
+def _lifecycle_name_change(vault_root: Path, unchanged: Callable[[], bool]) -> Iterator[None]:
     # POSIX validates a name before its relative syscall. The domain serializes cooperating writers across that gap.
     with (
         reserved_paths._owner_authority_scope("govern_memory"),
-        reserved_paths._identity_coordination_scope(vault_root, descriptor_ids=(_GOVERNANCE_TREE,)),
+        reserved_paths._owner_name_change(vault_root, _GOVERNANCE_TREE, unchanged),
     ):
-        try:
-            yield
-        except BaseException:
-            # A failed effect can leave a private name that the warm catalogue has never seen.
-            reserved_paths.invalidate_identity_catalogue(vault_root)
-            raise
+        yield
+
+
+def _name_absent(path: Path) -> bool:
+    return not os.path.lexists(path)
 
 
 def _validated_operational_directory(
@@ -184,7 +183,8 @@ def _validated_operational_directory(
                 # The first component is the managed root. Only its governance tree is private.
                 name = Path(*relative.parts[: index + 1]).as_posix()
                 with held_fs.acquire(root).require() as filesystem:
-                    with _lifecycle_name_change(vault_root) if index > 0 else nullcontext():
+                    unchanged = partial(_name_absent, current)
+                    with _lifecycle_name_change(vault_root, unchanged) if index > 0 else nullcontext():
                         created = filesystem.parent(name, create=True, exclusive=True)
                         if not created.ok and created.error.code == "DESTINATION_EXISTS":
                             created = filesystem.parent(name)
@@ -581,7 +581,9 @@ def _unlink_lifecycle_name(
     with ExitStack() as removal:
         held = removal.enter_context(marker.require())
         version = held.version() if staged is None else staged[1]
-        with _lifecycle_name_change(vault_root):
+        with _lifecycle_name_change(
+            vault_root, partial(reserved_paths._name_holds, filesystem, parent, name, version.identity),
+        ):
             reserved_paths._require_owner_parent(filesystem, route, parent)
             with filesystem.file(parent, name, access="identity").require() as named:
                 if named.version() != version or held.version() != version:
@@ -616,7 +618,9 @@ def _write_durable_json(vault_root: Path, path: Path, payload: Mapping[str, Any]
                 with current.require() as existing:
                     destination = existing.version()
             with ExitStack() as stage:
-                with _lifecycle_name_change(vault_root):
+                with _lifecycle_name_change(
+                    vault_root, partial(reserved_paths._name_holds, filesystem, parent, temporary, None),
+                ):
                     require_parent()
                     writable = stage.enter_context(filesystem.file(
                         parent, temporary, access="write", create=True, exclusive=True,
@@ -627,8 +631,14 @@ def _write_durable_json(vault_root: Path, path: Path, payload: Mapping[str, Any]
                     )
                 filesystem.write(writable, encoded).require()
                 version = writable.version()
+
+                def installing_unchanged() -> bool:
+                    return (reserved_paths._name_holds(filesystem, parent, temporary, version.identity)
+                            and reserved_paths._name_holds(
+                                filesystem, parent, name, None if destination is None else destination.identity))
+
                 try:
-                    with _lifecycle_name_change(vault_root):
+                    with _lifecycle_name_change(vault_root, installing_unchanged):
                         if destination is None:
                             # The vault can support no-replace rename without supporting hard links.
                             with filesystem.file(parent, temporary, access="mutate").require() as staged:

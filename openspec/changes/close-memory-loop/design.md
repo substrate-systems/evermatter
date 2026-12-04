@@ -1880,18 +1880,24 @@ identity. SQLite fills the disposable file under the existing exclusive custody
 contract. It keeps rollback in memory while filling and restores standalone
 journaling before it validates through the same connection. The publisher
 checks the held file version through validation, hashing, and flush. After an
-interruption before the stage reaches the ready phase, only the published
-predecessor has a durable content witness. Verify that predecessor before
-retiring the staging intent. Remove an empty workspace. Keep any other
-workspace, including an older SQLite journal or a substituted leaf, for
-inspection. The local service log names a kept workspace for the owner. Until
-the ready phase records the stage's digest, the copy retires its own stage when
-it ends, while it still holds the exact allocation and can take the name-change
-gate. When the gate is busy, the process keeps that allocation open, and its
-next staging recovery retires the stage under the gate. A new process never
-removes a stage by identity alone. Adopt-local removes an empty interrupted
-workspace and retains any other. The ready phase keeps its existing
-content-based v2 recovery.
+interruption before the stage reaches the ready phase, verify the published
+predecessor before retiring the staging intent. The stage copies the live
+store's metadata after the intent commits, so its content carries the intent
+token with the store and instance identity. A new process reads that metadata
+from a private copy of the held stage, outside the writer boundary. It removes
+the stage only when all three match, no SQLite companion exists, and the name
+still holds the same unchanged file. It then removes the empty workspace. Keep
+any other workspace, including an older SQLite journal, a substituted leaf, or a
+stage that does not open, for inspection: it can hold the owner's bytes. The
+staging intent still retires, so the next copy uses a new workspace. The local
+service log names a kept workspace for the owner. Until the ready phase records
+the stage's digest, the copy retires its own stage when it ends, while it still
+holds the exact allocation and can take the name-change gate. When the gate is
+busy, the process keeps that allocation open, and its next staging recovery
+retires the stage under the gate. A new process never removes a stage by
+identity alone. Adopt-local applies the same content proof to an interrupted
+stage and retains any other workspace content. The ready phase keeps its
+existing content-based v2 recovery.
 The orderly drain retains
 its existing exclusion. An external sidecar keeps its domain lock and held
 placement checks. It leaves the KB generation untouched. An identity-changing

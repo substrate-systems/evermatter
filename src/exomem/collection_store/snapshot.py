@@ -14,6 +14,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from .. import held_fs, reserved_paths
@@ -298,7 +299,7 @@ class SnapshotArtifact:
 
 
 def _unlink_proven_stage(filesystem, parent, leaf, identity, version, recheck) -> bool:
-    """Unlink ``leaf`` only while it names this process's unchanged allocation; return whether it did."""
+    """Unlink ``leaf`` only while it names the proven file, unchanged since ``version``; return whether it did."""
     result = filesystem.file(parent, leaf, access="mutate")
     if result.error is not None:
         return False
@@ -555,26 +556,22 @@ def _staged_copy(
 
             try:
                 check()
-                coordination = (nullcontext() if route is None else reserved_paths._identity_coordination_scope(
-                    root, descriptor_ids=(descriptor_id,), deadline=deadline,
+                coordination = (nullcontext() if route is None else reserved_paths._owner_name_change(
+                    root, descriptor_id, partial(reserved_paths._name_holds, filesystem, parent, path.name, None),
+                    deadline=deadline,
                 ))
                 with reserved_paths._subsystem_authority_scope("collection_store.replica"), coordination:
                     if route is not None:
                         require_workspace()
-                    try:
-                        # Keep the original allocation open across SQLite's separate writer.
-                        owned_file = filesystem.file(
-                            parent, path.name, create=True, exclusive=True
-                        ).require()
-                        identity = owned_file.identity
-                        if route is not None:
-                            reserved_paths._publish_owner_identity_delta(
-                                root, descriptor_id, put={route.logical_relative.as_posix(): identity}, remove={},
-                            )
-                    except BaseException:
-                        if route is not None:
-                            reserved_paths.invalidate_identity_catalogue(root)
-                        raise
+                    # Keep the original allocation open across SQLite's separate writer.
+                    owned_file = filesystem.file(
+                        parent, path.name, create=True, exclusive=True
+                    ).require()
+                    identity = owned_file.identity
+                    if route is not None:
+                        reserved_paths._publish_owner_identity_delta(
+                            root, descriptor_id, put={route.logical_relative.as_posix(): identity}, remove={},
+                        )
                 for suffix in _COMPANIONS:
                     existing = filesystem.file(parent, path.name + suffix)
                     if existing.ok:

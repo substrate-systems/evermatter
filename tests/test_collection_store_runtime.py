@@ -1,5 +1,6 @@
 """Cached preview operations and real replica handoff share one lifetime."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -93,9 +94,11 @@ def runtime(tmp_path):
         pass
     runtime = CollectionStoreRuntime(root, manager, authority_check=lambda: True)
     yield runtime
-    if runtime._handle is not None:
-        runtime._handle.close()
+    # A publication that a test left due may still borrow the cached writer. Stop the publisher,
+    # then retire the writer through the runtime, which waits for that borrow to end.
     manager._stop.set()
+    if runtime._handle is not None and not runtime.retire_idle_handle(drain_seconds=5):
+        runtime._handle.close()
 
 
 def _create(runtime):
@@ -143,6 +146,52 @@ def test_foreign_replica_fences_writes_during_catalogue_warm(runtime, monkeypatc
             writer.append_record(CID, item={"title": "Refused"}, item_key=KEY, why="capture")
     assert [file.read_bytes() for file in path.parent.glob(".foreign-*")] == [foreign]
     assert failed is (metadata_fault is not None)
+
+
+def test_a_foreign_replica_that_keeps_failing_backs_off_and_logs_once(monkeypatch, caplog):
+    publishers = []
+
+    def refused(self):
+        publishers.append(threading.get_ident())
+        raise connection.CollectionStoreError("COLLECTION_STORE_FLUSH_PENDING", "the gate is held")
+
+    class Stop:
+        """The manager's stop event, which records each pause and ends the loop after eight."""
+
+        def __init__(self):
+            self.pauses, self.done = [], threading.Event()
+
+        def is_set(self):
+            return self.done.is_set()
+
+        def wait(self, seconds):
+            self.pauses.append(seconds)
+            if len(self.pauses) == 8:
+                self.done.set()
+            return self.done.is_set()
+
+    class Manager:
+        _stop = Stop()
+        _store_closed = False
+
+    class Runtime:
+        manager = Manager()
+
+    monkeypatch.setattr(store_runtime._Publisher, "tick", refused)
+    with caplog.at_level("DEBUG", logger=store_runtime.logger.name):
+        publisher = store_runtime._Publisher(Runtime())
+        with publisher.condition:
+            publisher.foreign = True
+            publisher.condition.notify()
+        assert Manager._stop.done.wait(30), "the publisher did not retry eight times"
+
+    # Without the backoff the foreign replica retried and logged a traceback every 50 ms.
+    first = store_runtime.WATCH_SECONDS
+    assert Manager._stop.pauses == [
+        min(store_runtime.PUBLISH_INTERVAL_SECONDS, first * 2 ** attempt) for attempt in range(8)
+    ]
+    ours = [record.levelname for record in caplog.records if record.thread == publishers[0]]
+    assert ours == ["WARNING"] + ["DEBUG"] * 7
 
 
 @pytest.mark.parametrize("topology", ["hard-link", "symlink"])
@@ -235,6 +284,50 @@ def test_replica_verification_fences_foreign_bytes_while_the_inventory_holds_the
 
     assert path.read_bytes() == foreign
     assert not list(path.parent.glob(".foreign-*"))
+
+
+def test_an_adopted_replica_waits_out_the_inventory_gate_and_then_settles(runtime, monkeypatch):
+    _create(runtime)
+    manager = runtime.manager
+    token = manager._fencing_token
+    assert manager._publish_collection_store(token, deadline=time.monotonic() + 10) is not None
+    path = replica.replica_path(runtime.root)
+    adopted = path.read_bytes() + b"\0"
+    path.write_bytes(adopted)
+    # The metadata owner adopt-local records for a replica this store did not publish.
+    with (
+        manager._store_publication_window(token, patience=1),
+        runtime._publication_writer(token, borrow_cached=True) as writer,
+    ):
+        publisher = replica._Publisher(runtime.root, writer, lambda: True, time.monotonic() + 10, None)
+        with publisher.bound():
+            publisher.bookkeeping({
+                schema.META_LAST_PUBLISHED_REPLICA_SHA256: None,
+                schema.META_PUBLISHED_REPLICA_HEAD: None,
+                schema.META_PUBLISHED_REPLICA_EPOCH: None,
+                schema.META_ADOPTED_FOREIGN_REPLICA: hashlib.sha256(adopted).hexdigest(),
+            })
+    pause = [float("inf")]
+    monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: pause[0])
+    monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
+    monkeypatch.setattr(store_runtime, "WATCH_SECONDS", 0)
+    monkeypatch.setattr("exomem.writer_lease.active_manager", lambda: manager)
+    monkeypatch.setattr(manager, "_mutation_timeout_seconds", 20.0)
+    runtime.record_admission(token)
+
+    with ThreadPoolExecutor(max_workers=1) as publisher:
+        with manager.reserved_identity_guard(
+            runtime.root, domains={replica._DESCRIPTOR}, exclusive=True, allow_domain_reads=True,
+        ):
+            publisher.submit(runtime._publisher.tick).result(timeout=5)
+        assert path.read_bytes() == adopted
+        pause[0] = 0
+        publisher.submit(runtime._publisher.tick).result(timeout=5)
+
+    assert [file.read_bytes() for file in path.parent.glob(".foreign-*")] == [adopted]
+    assert runtime.replica_matches(takeover.replica_watch_signature(runtime.root))
+    with preview_store(runtime.root, runtime) as writer:
+        writer.append_record(CID, item={"title": "Kept"}, item_key=KEY, why="capture")
 
 
 def test_replica_verification_hashes_restored_published_bytes_once_while_the_inventory_holds_the_gate(
