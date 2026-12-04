@@ -21,8 +21,8 @@ class Released:
     """The SQL that cuts a graph statement to the rows its caller is released, for one governed connection.
 
     Each predicate names the column that it tests, so a reader appends it to the WHERE of a statement
-    before the statement's LIMIT. `edges` and `nodes` are the connection's trusted sources: they read
-    the stored rows whole, and the predicates cut them, so a column that no governed view exposes (an
+    before the statement's LIMIT. `edges`, `nodes` and `links` are the connection's trusted sources: they
+    read the stored rows whole, and the predicates cut them, so a column that no governed view exposes (an
     edge's relation, a node's page type) is still served. A statement that needs more columns than
     `nodes` holds reads the bare table and appends `node`, which keys the row to the released set.
     """
@@ -30,6 +30,7 @@ class Released:
     edges: str
     nodes: str
     pages: str
+    links: str
 
     @classmethod
     def of(cls, conn: sqlite3.Connection) -> Released:
@@ -42,6 +43,7 @@ class Released:
             edges=trusted_views.source(ready, "graph_edges"),
             nodes=trusted_views.source(ready, "graph_nodes"),
             pages=trusted_views.source(ready, "store_pages_meta"),
+            links=trusted_views.source(ready, "graph_dependencies"),
         )
 
     def node(self, key: str) -> str:
@@ -51,6 +53,14 @@ class Released:
             f"SELECT 1 FROM {self.nodes} AS kn JOIN {self.pages} AS sp ON sp.path = kn.path "
             f"WHERE kn.node_key = {key}))"
         )
+
+    def author(self, alias: str) -> str:
+        """SQL: the row `alias` (an edge or a link) is authored by a released page, or by none that the store owns.
+
+        It leaves the row's ends alone, for a reader that counts an edge to a withheld page as an unresolved
+        target, the same as an edge to a page that does not exist.
+        """
+        return self.node(f"'file:' || {alias}.source_path")
 
     def edge(self, alias: str) -> str:
         """SQL: the row `alias` of the edges is released: its author and both ends are, or are no store page's.
@@ -72,18 +82,22 @@ class Released:
 def governed_reads(vault_root: Path, *, purpose: str | None = None) -> Iterator[bool]:
     """Bind the caller's governed store views for a graph read, and yield whether the read is governed.
 
-    A read is governed when the vault is in store mode and the caller is restricted: its graph reads
+    A read is governed when the vault is in store mode, the caller is restricted and no writer is bound: its graph reads
     then cut each statement with `Released`, and the owner's read and a file-mode vault's are left as
     they were. The binding is the one that `commands.op_graph_context` made for a unit reference, now
     made once for every graph reader that serves a restricted store caller.
     """
+    from .collection_store.preview import bound_writer
     from .governance import egress
     from .governance.principal import effective_principal
     from .vault_store import read as store_read
     from .vault_store.mode import store_mode_for_reads
 
     root = Path(vault_root)
-    governed = store_mode_for_reads(root) and egress.caller_restricted(root, purpose=purpose)
+    # A bound writer decides each page through its own operation. The admitted view withholds every page from a
+    # caller whose operation it cannot name (`egress.release_basis`), so such a read keeps the route it always had.
+    governed = (store_mode_for_reads(root) and egress.caller_restricted(root, purpose=purpose)
+                and bound_writer(root) is None)
     with ExitStack() as scope:
         if governed:
             scope.enter_context(store_read.request_snapshot(root))

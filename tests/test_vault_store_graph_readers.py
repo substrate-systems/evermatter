@@ -59,6 +59,7 @@ from exomem import (
     lexstore,
     memory_refs,
     recover_from_trash,
+    request_budget,
     semantic_index,
     semantic_units,
     warmup,
@@ -1135,6 +1136,218 @@ def test_connections_of_a_restricted_store_caller_read_the_released_edges(vault)
         hub: [visible],
     }
     assert any("FROM released_edges" in sql for sql in calls)
+
+
+@contextlib.contextmanager
+def traced_sql(vault):  # noqa: F811
+    """The SQL that a restricted caller's read runs on its request's snapshot, in order."""
+    calls = []
+    with request_scope(EXTERNAL), read.request_snapshot(vault), read.snapshot(vault) as snapshot:
+        snapshot.connection.set_trace_callback(calls.append)
+        try:
+            yield calls
+        finally:
+            snapshot.connection.set_trace_callback(None)
+
+
+@pytest.mark.timeout(500)
+def test_relation_participants_of_a_restricted_store_caller_read_the_released_edges(vault):  # noqa: F811
+    """The relation filter's candidate edges are cut in the statement: the withheld page that supports
+    the claim is no participant, and the read took its rows from the released edges."""
+    write_pages(vault)
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+
+    with traced_sql(vault) as calls:
+        hits = find.find(vault, query="", relation_of=CLAIM, mode="keyword", graph=False)
+
+    assert EVIDENCE in {hit.path for hit in hits}
+    assert SECRET not in {hit.path for hit in hits}
+    assert any("FROM released_edges" in sql for sql in calls)
+
+
+@pytest.mark.timeout(500)
+def test_dimension_edges_of_a_restricted_store_caller_read_the_released_edges(vault):  # noqa: F811
+    """A unit dimension's membership comes from the stored edges that the caller is released, so a
+    withheld page's edges neither give a unit a family nor spend the read."""
+    write_pages(vault, {**PAGES, **UNIT_PAGES})
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+
+    with traced_sql(vault) as calls:
+        answer = dimension_read(vault, "argument")
+
+    assert answer["hits"]
+    assert any("FROM released_edges" in sql for sql in calls)
+
+
+@pytest.mark.timeout(500)
+def test_the_relation_census_of_a_restricted_store_caller_reads_the_released_rows(vault):  # noqa: F811
+    """The census of a caller that only some pages are withheld from (no governance policy, so the
+    census is served to it) reads its pages and edge authors from the released nodes, not the whole vault."""
+    from exomem import relation_census
+
+    write_pages(vault)
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+
+    with traced_sql(vault) as calls:
+        census = relation_census.census(vault)
+
+    assert census["metrics"]["authored_edges"] > 0
+    assert any("FROM released_nodes" in sql for sql in calls)
+
+
+@pytest.mark.timeout(500)
+def test_each_graph_caller_that_serves_a_restricted_store_caller_reads_the_released_edges(vault):  # noqa: F811
+    """Defect: a caller that reaches the graph through its own call, not a tool's entry, reads the whole
+    edge table and leaves the withheld page's edges to Python. Each one binds the caller's views itself."""
+    from exomem import context_pack, memory_context, referent_runtime, review_context
+
+    write_pages(vault)
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    anchor = SimpleNamespace(status="resolved", path=CLAIM, neighbourhood=())
+    callers = {
+        "context_pack": lambda: context_pack._graph_enrichment(vault, [SimpleNamespace(rel_path=CLAIM)]),
+        "review_context": lambda: review_context._graph_section(
+            vault, path=CLAIM, ref_resolver=review_context._ReferenceResolver(vault), max_nodes=10, max_edges=10,
+        ),
+        "memory_context": lambda: memory_context.assemble_context(vault, path=CLAIM),
+        "working_set": lambda: working_set._neighbourhood_paths(
+            vault, [anchor], visible=egress.restricted_release_filter(vault),
+        ),
+        "find": lambda: find.find(vault, query="lighthouse lantern", limit=15, graph=True),
+        "referent_runtime": lambda: referent_runtime._edge_facts(
+            vault, anchors=[CLAIM], entity_paths=frozenset({EVIDENCE}), graph=True, anchor_cap=5,
+            keep=egress.edge_view(vault, find.caller_admission(vault)),
+            resolver=find.recall_resolver_snapshot(vault),
+        ),
+    }
+
+    reading_the_table = []
+    for name, call in callers.items():
+        with traced_sql(vault) as calls:
+            call()
+        if not any("FROM released_edges" in sql for sql in calls):
+            reading_the_table.append(name)
+
+    assert reading_the_table == []
+
+
+ENTITY = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+
+
+def mention_pages(hidden):
+    """A library Entity, one visible note that names it, and `hidden` withheld notes that sort ahead of it."""
+    return {
+        ENTITY: (
+            "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n"
+        ),
+        "Knowledge Base/Notes/Visible use.md": (
+            "---\ntitle: Visible use\ntype: insight\n---\n\nFlint Registry logged the change.\n"
+        ),
+        **{
+            f"Knowledge Base/Notes/Hidden/Use {number:02d}.md": (
+                f"---\ntitle: Hidden use {number}\ntype: insight\ntags: [secret]\n---\n\n"
+                "Flint Registry logged the change.\n"
+            )
+            for number in range(hidden)
+        },
+    }
+
+
+def commit_mentions(writer, stored, *, hidden):  # noqa: F811
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "mentions", puts=tuple(
+        write.PagePut(rel, text.encode()) for rel, text in mention_pages(hidden).items()
+    )))
+    project(writer, stored)
+
+
+@pytest.mark.timeout(500)
+def test_derived_mentions_of_a_restricted_caller_spend_their_page_on_released_rows(stored, writer):  # noqa: F811
+    """A page of derived mentions counts released rows only: twelve withheld mentions that sort ahead of
+    the visible one cost the read no seek past them, so one statement serves a page of one."""
+    commit_mentions(writer, stored, hidden=12)
+    restrict_external(stored, 'tags: ["secret"]')
+
+    with traced_sql(stored) as calls:
+        mentions = commands.op_list_inbound_links(stored, target=ENTITY, limit=1)["derived_mentions"]
+
+    assert [row["path"] for row in mentions["mentions"]] == ["Knowledge Base/Notes/Visible use.md"]
+    pages = [sql for sql in calls if sql.startswith("SELECT source_path, json_extract(metadata, '$.line') FROM")]
+    assert len(pages) == 1 and "FROM released_edges" in pages[0]
+
+
+@pytest.mark.timeout(500)
+def test_each_released_graph_statement_finds_its_rows_through_an_index(vault):  # noqa: F811
+    """A cut that no index serves would make a restricted caller's read scan the whole edge table: the
+    answers stay right, so only the plan shows it. The census reads the whole vault by design and is left out."""
+    from test_vault_store_readers import full_reads
+
+    from exomem.graph_released import governed_reads
+
+    write_pages(vault, {**PAGES, **UNIT_PAGES, **mention_pages(3)})
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+
+    with traced_sql(vault) as calls:
+        find.find(vault, query="", relation_of=CLAIM, mode="keyword", graph=False)
+        dimension_read(vault, "argument")
+        commands.op_list_inbound_links(vault, target=ENTITY, limit=1)
+        statements = sorted({
+            sql for sql in calls
+            if sql.lstrip().upper().startswith(("SELECT", "WITH")) and "FROM released_" in sql
+        })
+        # A trusted view's name is random for each connection, so the plan is read on the one that ran the
+        # statements: the request's snapshot, which `governed_reads` joins and binds as the readers did.
+        with governed_reads(vault) as governed:
+            assert governed
+            bound = read.lend(vault)
+            try:
+                scans = {
+                    sql: found for sql in statements
+                    if (found := {t for t in full_reads(bound, sql) if t.startswith("graph_")})
+                }
+            finally:
+                bound.close()
+
+    assert len(statements) >= 4
+    assert scans == {}
+
+
+@pytest.mark.timeout(500)
+def test_a_deadline_that_cuts_a_restricted_read_refuses_and_serves_no_page_of_it(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    """D10: the deadline stops the derived mentions' seek, and a restricted caller is refused with the retry
+    and the narrowing instead of a page of what the seek reached; the owner's reply is unchanged."""
+    commit_mentions(writer, stored, hidden=12)
+    restrict_external(stored, 'tags: ["secret"]')
+    budget = request_budget.RequestBudget(seconds=30)
+    allowed = epistemic_graph.GraphView.allowed
+
+    def spend_budget(view, path):
+        verdict = allowed(view, path)
+        budget.deadline = 0
+        return verdict
+
+    monkeypatch.setattr(epistemic_graph.GraphView, "allowed", spend_budget)
+
+    with request_budget.checking(request_budget.ReadCheckpoint(budget)), request_scope(EXTERNAL):
+        with pytest.raises(OpError) as refused:
+            commands.op_list_inbound_links(stored, target=ENTITY, limit=1)
+    assert refused.value.code == "GRAPH_READ_DEADLINE_REACHED"
+    assert "Retry once" in refused.value.remediation
+    assert all(word in refused.value.remediation for word in ("limit", "depth", "max_nodes"))
+
+    owner_budget = request_budget.RequestBudget(seconds=30)
+    with request_budget.checking(request_budget.ReadCheckpoint(owner_budget)), library_scope():
+        assert "derived_mentions" in commands.op_list_inbound_links(stored, target=ENTITY, limit=1)
 
 
 @pytest.mark.timeout(500)
@@ -3017,6 +3230,8 @@ def test_a_store_hub_find_gives_every_caller_the_hits_that_reading_the_whole_cat
 
     def check(caller, withheld):
         scope.write_text(scope.read_text().split("tags:")[0] + f"tags: {json.dumps(sorted(withheld))}\n")
+        # A scene frame is absent from the graph's released rows until the scope-set pass reaches it (design D4).
+        timed_scope_pass(stored, writer)
         readable = {rel for rel, tag in tags.items() if caller == "owner" or tag not in withheld}
         # A window below the pool, the whole pool, and two words that the lanes combine differently.
         for query, limit in (("harbour", 5), ("harbour", 100), ("harbour keeper", 100)):

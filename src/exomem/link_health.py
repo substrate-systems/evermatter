@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import epistemic_graph, relation_registry, request_budget, vault
+from .graph_released import Released
 from .kbdir import managed_join, managed_splitter
 
 #: What the census counts, returned in the section so a reader of the numbers sees the unit.
@@ -158,23 +159,25 @@ def measure(
     *,
     author_ok: Callable[[str], bool],
     detail: str,
+    released: Released | None = None,
 ) -> dict[str, Any]:
     """The `links` section for the census view of one snapshot.
 
     `pages` maps a path to the census's page facts (`path`, `page_type`, `tags`, `admitted`); a page counts
-    when the view admits it. `author_ok` says whether the view admits a page that authors an edge.
+    when the view admits it. `author_ok` says whether the view admits a page that authors an edge. With
+    `released`, the statements read only the rows that a restricted store caller is released.
     """
     under = managed_splitter()
     population = sorted(
         path for path, page in pages.items() if page.admitted and under(path) is not None
     )
-    matches = _name_maps(connection, pages)
+    matches = _name_maps(connection, pages, released)
     roles = _role_labels(vault_root, pages, population)
     anchors = _anchor_labels(vault_root, pages, population)
 
     admitted = {path for path, page in pages.items() if page.admitted}
     tally = _Tally()
-    for source, edge_rows, dependency_rows in _by_source(connection, author_ok):
+    for source, edge_rows, dependency_rows in _by_source(connection, author_ok, released):
         request_budget.checkpoint()
         tally.add_source(vault_root, source, edge_rows, dependency_rows, admitted, matches)
     states, reasons = tally.states, tally.unresolved_reasons
@@ -211,13 +214,17 @@ def measure(
 # ---------------------------------------------------------------------------
 
 
-def _name_maps(connection: sqlite3.Connection, pages: Mapping[str, Any]) -> _Matches:
+def _name_maps(
+    connection: sqlite3.Connection, pages: Mapping[str, Any], released: Released | None,
+) -> _Matches:
     """The selector's tables over the pages the view admits, so a withheld page never explains a link."""
     by_path: dict[str, list[vault.WikilinkCandidate]] = {}
     stems: dict[str, list[vault.WikilinkCandidate]] = {}
     titles: dict[str, list[vault.WikilinkCandidate]] = {}
+    nodes = "graph_nodes" if released is None else released.nodes
+    cut = "" if released is None else f" AND {released.node('n.node_key')}"
     for path, title in connection.execute(
-        "SELECT path, title FROM graph_nodes WHERE kind = 'file'"
+        f"SELECT n.path, n.title FROM {nodes} AS n WHERE n.kind = 'file'{cut}"
     ):
         if path not in pages or not pages[path].admitted:
             continue
@@ -231,23 +238,30 @@ def _name_maps(connection: sqlite3.Connection, pages: Mapping[str, Any]) -> _Mat
 
 
 def _by_source(
-    connection: sqlite3.Connection, author_ok: Callable[[str], bool]
+    connection: sqlite3.Connection, author_ok: Callable[[str], bool], released: Released | None = None,
 ) -> Iterator[tuple[str, list[tuple[Any, ...]], list[tuple[Any, ...]]]]:
     """Each page that authors an edge or names a target, with its edge rows and dependency rows.
 
     Both reads stream in source order (an index serves each), so one page's rows are in memory at a time.
+    With `released`, an author that the caller is not released has no rows here. An edge to such a page
+    stays, so that its target counts as unresolved, the same as a target that does not exist.
     """
+    edge_table = "graph_edges" if released is None else released.edges
+    link_table = "graph_dependencies" if released is None else released.links
+    edge_cut = "" if released is None else f" AND {released.author('e')}"
+    link_cut = "" if released is None else f" WHERE {released.author('d')}"
     edges = itertools.groupby(
         connection.execute(
-            "SELECT source_path, dst_page_key, origin, raw_target FROM graph_edges "
-            "WHERE origin NOT IN (?, ?) ORDER BY source_path",
+            "SELECT e.source_path, e.dst_page_key, e.origin, e.raw_target "
+            f"FROM {edge_table} AS e WHERE e.origin NOT IN (?, ?){edge_cut} ORDER BY e.source_path",
             relation_registry.STRUCTURAL_ORIGINS,
         ),
         key=operator.itemgetter(0),
     )
     dependencies = itertools.groupby(
         connection.execute(
-            "SELECT source_path, lookup_key, raw_target FROM graph_dependencies ORDER BY source_path"
+            "SELECT d.source_path, d.lookup_key, d.raw_target "
+            f"FROM {link_table} AS d{link_cut} ORDER BY d.source_path"
         ),
         key=operator.itemgetter(0),
     )

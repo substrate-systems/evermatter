@@ -58,6 +58,7 @@ from . import (
     request_budget,
 )
 from .collection_store.ownership import reader
+from .graph_released import Released, governed_reads
 from .kbdir import managed_join, managed_relative, managed_splitter
 
 CENSUS_VERSION = 1
@@ -991,7 +992,7 @@ class _Row(NamedTuple):
 # candidate row counts with the relation its authoring page selects.
 _ROWS_SQL = (
     "SELECT e.resolver_source_kind, e.resolver_target_kind, {columns} "
-    "FROM graph_edges AS e WHERE e.origin NOT IN (?, ?)"
+    "FROM {edges} AS e WHERE e.origin NOT IN (?, ?){cut}"
 )
 
 # Typed edges between two admitted pages, authored on an eligible page: the
@@ -1002,11 +1003,11 @@ _POPULATION_SQL = (
     "exomem_edge_relation({columns}) AS relation_type, "
     "exomem_edge_status({columns}) AS registry_status, "
     "exomem_edge_behaves({columns}, 'plain_link') AS plain_link "
-    "FROM graph_edges AS e "
+    "FROM {edges} AS e "
     "WHERE e.origin NOT IN ('semantic_unit', 'semantic_block', 'wikilink', ?) "
-    "AND exomem_census_eligible(e.source_path)) AS e {{join}}"
-    "JOIN graph_nodes AS s ON s.node_key = e.src_key "
-    "JOIN graph_nodes AS d ON d.node_key = e.dst_key "
+    "AND exomem_census_eligible(e.source_path){cut}) AS e {{join}}"
+    "JOIN {nodes} AS s ON s.node_key = e.src_key "
+    "JOIN {nodes} AS d ON d.node_key = e.dst_key "
     "WHERE e.registry_status != 'unregistered' AND e.relation_type IS NOT NULL "
     "AND e.plain_link = 0 AND s.path != d.path "
     "AND exomem_census_admitted(s.path) AND exomem_census_admitted(d.path)"
@@ -1016,11 +1017,22 @@ _POPULATION_SQL = (
 class _Reader:
     """One open snapshot: pages in memory, edge rows streamed."""
 
-    def __init__(self, vault_root: Path, connection: sqlite3.Connection, keep: Keep) -> None:
+    def __init__(
+        self, vault_root: Path, connection: sqlite3.Connection, keep: Keep, *, governed: bool = False,
+    ) -> None:
         from .epistemic_graph import CANDIDATE_STATUS, EDGE_COLUMNS, NODE_SELECT, GraphView
 
         self.connection = connection
         self._keep = keep
+        # A restricted store caller reads the rows that its authors and nodes release, in the statement
+        # itself. An edge to a page it is not released stays: it counts as an unresolved target, the same
+        # as an edge to a page that does not exist, so the cut names the author and leaves the ends to `admitted`.
+        self.released = Released.of(connection) if governed else None
+        released = self.released
+        self._edges = "graph_edges" if released is None else released.edges
+        self._nodes = "graph_nodes" if released is None else released.nodes
+        self._author_cut = "" if released is None else f" AND {released.author('e')}"
+        self._node_cut = "" if released is None else f" AND {released.node('graph_nodes.node_key')}"
         self._verdicts: dict[str, bool] = {}
         from .vault_store import read as store_read
 
@@ -1032,7 +1044,7 @@ class _Reader:
             connection.execute(
                 "SELECT path, page_type, lifecycle_status, tags_json, origin_date, "
                 "access_tier, json_extract(metadata, '$.entity_type_raw'), "
-                "json_extract(metadata, '$.scope') FROM graph_nodes WHERE kind = 'file'"
+                f"json_extract(metadata, '$.scope') FROM graph_nodes WHERE kind = 'file'{self._node_cut}"
             )
         ):
             self.pages[path] = _Page(
@@ -1079,7 +1091,7 @@ class _Reader:
             return (page.path, "file", None) if page is not None and page.admitted else None
         if key not in self._units:
             row = self.connection.execute(
-                f"{self._node_select} WHERE node_key = ?", (key,)
+                f"{self._node_select} WHERE node_key = ?{self._node_cut}", (key,)
             ).fetchone()
             node = self.view.node_row(row) if row is not None else None
             self._units[key] = (
@@ -1106,7 +1118,8 @@ class _Reader:
     def rows(self) -> Iterator[_Row]:
         """Every non-structural edge authored on an admitted page, streamed."""
         for stored_source_kind, target_kind, *row in self.connection.execute(
-            _ROWS_SQL.format(columns=self._columns), _STRUCTURAL_ORIGINS
+            _ROWS_SQL.format(columns=self._columns, edges=self._edges, cut=self._author_cut),
+            _STRUCTURAL_ORIGINS,
         ):
             edge = self.view.edge_row(row) if self.author_ok(str(row[10])) else None
             if edge is None:
@@ -1151,7 +1164,9 @@ class _Reader:
         self.connection.create_function(
             "exomem_census_admitted", 1, self.admitted, deterministic=True
         )
-        population = _POPULATION_SQL.format(columns=self._columns)
+        population = _POPULATION_SQL.format(
+            columns=self._columns, edges=self._edges, nodes=self._nodes, cut=self._author_cut,
+        )
         definitions = {**registry.core, **registry.extensions}
         directed = sorted(
             key for key, item in definitions.items() if item.direction == "directed"
@@ -1205,10 +1220,10 @@ class _Reader:
         field, relation = declared_sources_binding()
         found: set[str] = set()
         for source_path, dst_path in self.connection.execute(
-            "SELECT e.source_path, d.path FROM graph_edges AS e "
-            "JOIN graph_nodes AS d ON d.node_key = e.dst_key "
-            "WHERE e.relation_type = ? AND e.origin = 'frontmatter' "
-            "AND e.source_anchor = ?",
+            f"SELECT e.source_path, d.path FROM {self._edges} AS e "
+            f"JOIN {self._nodes} AS d ON d.node_key = e.dst_key "
+            f"WHERE e.relation_type = ? AND e.origin = 'frontmatter' "
+            f"AND e.source_anchor = ?{self._author_cut}",
             (relation, field),
         ):
             if self.admitted(source_path) and self.admitted(dst_path):
@@ -1221,12 +1236,12 @@ class _Reader:
         # candidate and read per page, so the served `replaces` behaviour decides.
         replacing = sorted(relation_registry.core_registry().keys_with("replaces"))
         for src_path, dst_path, source_path in self.connection.execute(
-            "SELECT s.path, d.path, e.source_path FROM graph_edges AS e "
-            "JOIN graph_nodes AS s ON s.node_key = e.src_key "
-            "JOIN graph_nodes AS d ON d.node_key = e.dst_key "
+            f"SELECT s.path, d.path, e.source_path FROM {self._edges} AS e "
+            f"JOIN {self._nodes} AS s ON s.node_key = e.src_key "
+            f"JOIN {self._nodes} AS d ON d.node_key = e.dst_key "
             "WHERE e.origin != 'wikilink' "
             f"AND (e.relation_type IN ({','.join('?' * len(replacing))}) OR e.registry_status = ?) "
-            f"AND exomem_edge_behaves({self._columns}, 'replaces') = 1",
+            f"AND exomem_edge_behaves({self._columns}, 'replaces') = 1{self._author_cut}",
             (*replacing, self._candidate),
         ):
             if (
@@ -1243,14 +1258,16 @@ class _Reader:
 def _reader(vault_root: Path, keep: Keep) -> Iterator[_Reader | None]:
     from .epistemic_graph import EpistemicGraphIndex
 
-    connection = EpistemicGraphIndex(vault_root)._open_read_snapshot()
-    if connection is None:
-        yield None
-        return
-    try:
-        yield _Reader(vault_root, connection, keep)
-    finally:
-        connection.close()
+    # The binding is made first, so the snapshot's connection that the reader opens carries it.
+    with governed_reads(vault_root) as governed:
+        connection = EpistemicGraphIndex(vault_root)._open_read_snapshot()
+        if connection is None:
+            yield None
+            return
+        try:
+            yield _Reader(vault_root, connection, keep, governed=governed)
+        finally:
+            connection.close()
 
 
 # ---------------------------------------------------------------------------
@@ -1513,6 +1530,7 @@ def _census_payload(
                     reader.pages,
                     author_ok=reader.author_ok,
                     detail=detail,
+                    released=reader.released,
                 )
             }
             if links

@@ -6958,6 +6958,7 @@ def op_list_inbound_links(
     # elsewhere, so only this answer could disclose which of the two exists.
     governed = not egress_module.gate_state(Path(vault_root))[0].empty
     from . import entity_recurrence
+    from .graph_released import governed_reads
 
     entity_prefix = entity_recurrence.entities_prefix()
     match_target = payload["target"]
@@ -6991,9 +6992,12 @@ def op_list_inbound_links(
         row["origin"] = "wikilink"
     admitted = [] if refused else [page for page in pages if visible is None or visible(page)]
     if len(admitted) == 1 and admitted[0].startswith(entity_prefix):
-        payload["derived_mentions"] = epistemic_graph_module.EpistemicGraphIndex(
-            vault_root,
-        ).inbound_name_mentions(admitted[0], after=continuation or "", limit=limit, reader=visible)
+        with governed_reads(vault_root) as released_only:
+            payload["derived_mentions"] = epistemic_graph_module.EpistemicGraphIndex(
+                vault_root,
+            ).inbound_name_mentions(
+                admitted[0], after=continuation or "", limit=limit, reader=visible, governed=released_only,
+            )
     if restricted:
         # The echoed `target` is the normalised form, which can be strictly
         # more specific than the input (a bare basename resolves to a full

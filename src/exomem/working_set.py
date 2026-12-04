@@ -59,6 +59,7 @@ from . import (
     working_set_resolve,
     working_set_state,
 )
+from .cli_ops import OpError
 from .governance import policy as governance_policy
 from .kbdir import managed_split
 from .runtime_resources import SEMANTIC_PREPARATION_BYTES as TASK_CORPUS_MAX_BYTES
@@ -1308,6 +1309,7 @@ def run_lanes(
     if neighbourhood is None:
         neighbourhood = _neighbourhood_paths(
             root, anchors, reached=reached, material_scopes=material_scopes, visible=visible,
+            purpose=purpose,
         )
     indexable = _store_indexable(root)
 
@@ -2399,13 +2401,26 @@ def _store_indexable(vault_root: Path) -> Callable[[str], bool] | None:
 def _neighbourhood_paths(
     vault_root: Path, anchors: Sequence[Any], *, reached: dict[str, set[str]] | None = None,
     material_scopes: dict[str, frozenset[str]] | None = None,
-    visible: Callable[[str], bool] | None = None,
+    visible: Callable[[str], bool] | None = None, purpose: str | None = None,
 ) -> frozenset[str]:
     """Anchor paths plus their typed neighbours, at the depth each status allows.
 
     A page the reader cannot see is never a hop: otherwise the reach through it would show it exists.
+    A restricted store caller's expansions read the rows it is released, under one binding for every anchor.
     """
+    from .graph_released import governed_reads
+
     paths: set[str] = set()
+    with governed_reads(vault_root, purpose=purpose) as governed:
+        _expand_anchors(vault_root, anchors, paths, reached, material_scopes, visible, governed)
+    return frozenset(paths)
+
+
+def _expand_anchors(
+    vault_root: Path, anchors: Sequence[Any], paths: set[str], reached: dict[str, set[str]] | None,
+    material_scopes: dict[str, frozenset[str]] | None, visible: Callable[[str], bool] | None,
+    governed: bool,
+) -> None:
     for anchor in anchors:
         depth = graph_depth_for(getattr(anchor, "status", "unresolved"))
         if depth <= 0:
@@ -2416,17 +2431,17 @@ def _neighbourhood_paths(
         if depth >= 2:
             if budget_exhausted("working_set.graph"):
                 raise BudgetExhausted("working_set.graph")
-            mine.update(_graph_neighbours(vault_root, path, depth=depth, keep=visible))
+            mine.update(_graph_neighbours(vault_root, path, depth=depth, keep=visible, governed=governed))
         paths.update(mine)
         if material_scopes is not None:
             material_scopes[working_set_state._anchor_ref(anchor)] = frozenset(mine)
         if reached is not None:
             reached.setdefault(working_set_state._anchor_ref(anchor), set()).update(mine)
-    return frozenset(paths)
 
 
 def _graph_neighbours(
     vault_root: Path, path: str, *, depth: int, keep: Callable[[str], bool] | None = None,
+    governed: bool = False,
 ) -> frozenset[str]:
     if not path or not path.endswith(".md"):
         return frozenset()
@@ -2443,7 +2458,15 @@ def _graph_neighbours(
             keep=keep,
             # Activation consumes nodes, never unavailable-graph diagnostics.
             include_lag=False,
+            governed=governed,
+            refuse_deadline=governed,
         )
+    except OpError as error:
+        if error.code != epistemic_graph.GRAPH_DEADLINE_CODE:
+            log.debug("activation graph expansion failed for %s", path, exc_info=True)
+            return frozenset()
+        # A restricted caller gets no packet built from a graph read its deadline cut: the stage gives way.
+        raise BudgetExhausted("working_set.graph") from error
     except Exception:  # noqa: BLE001 - the graph lane is optional by contract
         log.debug("activation graph expansion failed for %s", path, exc_info=True)
         return frozenset()

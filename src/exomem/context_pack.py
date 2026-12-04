@@ -1358,6 +1358,7 @@ def _graph_enrichment(
     if not packed_pages:
         return {"available": False, "reason": "no packed pages", "nodes": [], "edges": []}
     from .governance import egress
+    from .graph_released import governed_reads
 
     # The neighbourhood's own release decision: a page the caller may not see
     # is never a node, an edge endpoint or a hop (`graph_context`'s `keep`).
@@ -1365,15 +1366,32 @@ def _graph_enrichment(
     nodes: dict[str, dict] = {}
     edges: dict[str, dict] = {}
     unavailable: list[str] = []
-    for page in packed_pages:
-        ctx = epistemic_graph.graph_context(vault_root, path=page.rel_path, depth=1, keep=visible)
-        if not ctx.get("available"):
-            unavailable.append(str(ctx.get("reason") or "graph unavailable"))
-            continue
-        for node in ctx.get("nodes", []):
-            nodes.setdefault(node["node_key"], node)
-        for edge in ctx.get("edges", []):
-            edges.setdefault(edge["edge_key"], edge)
+    # One binding serves every page's read, so a restricted caller opens one snapshot for the section.
+    with governed_reads(vault_root, purpose=purpose) as governed:
+        for page in packed_pages:
+            try:
+                ctx = epistemic_graph.graph_context(
+                    vault_root, path=page.rel_path, depth=1, keep=visible,
+                    governed=governed, refuse_deadline=governed,
+                )
+            except OpError as error:
+                if error.code != epistemic_graph.GRAPH_DEADLINE_CODE:
+                    raise
+                # A restricted caller is served no part of a graph read that its deadline cut (D10).
+                return {
+                    "available": False,
+                    "reason": f"{error.message} {error.remediation}",
+                    "nodes": [],
+                    "edges": [],
+                    "truncation": [],
+                }
+            if not ctx.get("available"):
+                unavailable.append(str(ctx.get("reason") or "graph unavailable"))
+                continue
+            for node in ctx.get("nodes", []):
+                nodes.setdefault(node["node_key"], node)
+            for edge in ctx.get("edges", []):
+                edges.setdefault(edge["edge_key"], edge)
     if not nodes and unavailable:
         return {
             "available": False,

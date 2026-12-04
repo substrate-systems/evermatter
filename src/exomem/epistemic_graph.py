@@ -10658,9 +10658,13 @@ class EpistemicGraphIndex:
 
     def inbound_name_mentions(
         self, path: str, *, after: str, limit: int,
-        reader: Callable[[str], bool] | None,
+        reader: Callable[[str], bool] | None, governed: bool = False,
     ) -> dict[str, Any]:
         """Page the admitted sources of derived mentions to an Entity.
+
+        `governed` is for a restricted store caller (`graph_released.governed_reads`): the statement then
+        reads only the mentions that caller is released, and a read that the request budget cuts refuses
+        (`graph_deadline_error`) instead of serving the part of the page that it reached.
 
         The status is ``pending`` while a name walk for one of the Entity's names, or one that its
         own change started, still runs, and ``incomplete`` once such a walk has failed on a page:
@@ -10679,7 +10683,9 @@ class EpistemicGraphIndex:
         size = limit + 1
         mentions: list[dict[str, Any]] = []
         try:
-            view = GraphView(self.vault_root, conn, keep=reader)
+            view = GraphView(self.vault_root, conn, keep=reader, governed=governed)
+            edge_cut = "" if view.released is None else f" AND {view.released.edge('e')}"
+            edges = "graph_edges" if view.released is None else view.released.edges
             pinned = store_read.request_memo(self.vault_root) is not None
             if pinned:
                 view.admit([path])
@@ -10701,8 +10707,8 @@ class EpistemicGraphIndex:
                     previous = last[target]
                     seek = after if previous is None else previous[0]
                     return {target: conn.execute(
-                        "SELECT source_path, json_extract(metadata, '$.line') FROM graph_edges "
-                        "WHERE dst_page_key = ? AND origin = ? AND source_path > ? "
+                        f"SELECT source_path, json_extract(metadata, '$.line') FROM {edges} AS e "
+                        f"WHERE dst_page_key = ? AND origin = ? AND source_path > ?{edge_cut} "
                         "ORDER BY source_path LIMIT ?",
                         (target, origin, seek, size),
                     ).fetchall()}
@@ -10728,6 +10734,8 @@ class EpistemicGraphIndex:
                     raise request_budget.ReadBudgetExhausted()
             return _name_mentions_page(status, mentions)
         except request_budget.ReadBudgetExhausted:
+            if governed:
+                raise graph_deadline_error() from None
             # Resume after the last admitted row; a withheld path never becomes a cursor.
             if status not in _NAME_MENTIONS_OUTCOMES:
                 status = "partial"
@@ -11048,8 +11056,9 @@ class EpistemicGraphIndex:
         `governed` is for a restricted store caller (`graph_released.governed_reads`): every statement
         then takes only the rows that caller is released, so a withheld page's rows spend none of the
         derived seek's page. A caller that has not bound the caller's views gets an error, never an
-        unfiltered read. Only a reader that serves each neighbour to its caller sets it; the
-        callers named above keep the keyed read.
+        unfiltered read. Every reader that serves a restricted store caller sets it. A deadline that
+        stops a governed read refuses it (`graph_deadline_error`): what the stop left out could depend
+        on rows that the caller is not released, so no part of it is served.
         """
         from .vault_store import read as store_read
 
@@ -11165,6 +11174,10 @@ class EpistemicGraphIndex:
                         ),
                         seed_of, want=want, size=size,
                     )
+                    if released is not None and stopped:
+                        # A restricted caller is served no part of a read that its deadline cut: what the
+                        # cut leaves out could depend on rows it was not released (D10).
+                        raise graph_deadline_error()
                     for seek_key, found_rows in found.items():
                         batches[direction].extend(found_rows)
                         if truncated is not None and (
@@ -11287,6 +11300,7 @@ class EpistemicGraphIndex:
         keep: Callable[[str], bool] | None = None,
         resolver: Callable[[], vault_module.WikilinkResolver] | None = None,
         reader: Callable[[str], bool] | None = None,
+        governed: bool = False,
     ) -> RelationFilterResult:
         """Pages participating in a typed edge whose canonical `relation_type` or
         `parent_relation` is in `keys` (extension parent roll-up).
@@ -11329,6 +11343,9 @@ class EpistemicGraphIndex:
         opens). Without such a resolver the read is temporarily unavailable.
         In store mode the rows and the request's resolver read one store
         snapshot, so there is no lag to bridge (`_store_reader_resolver`).
+
+        `governed` is for a restricted store caller (`graph_released.governed_reads`): the candidate
+        edges are then the ones that caller is released, taken in the statement itself.
         """
         from .vault_store import mode as store_mode
 
@@ -11411,7 +11428,7 @@ class EpistemicGraphIndex:
                 self.vault_root, conn, keep=keep, admitted=allowed_paths, resolver=link_resolver,
                 # A link whose candidates are all withheld still reaches a
                 # withheld page, and `_add` drops that edge.
-                reads_placeholders=False,
+                reads_placeholders=False, governed=governed,
             )
             meaning = _relation_meaning(view, anchor=anchor_rel, registry_scope=registry_scope)
             if meaning is None:
@@ -11425,9 +11442,11 @@ class EpistemicGraphIndex:
             if not plan.exact_keys and anchor_rel is None:
                 return RelationFilterResult(status="available")
             candidates = (
-                _relation_candidates(conn, view, plan, registry, slim=True, written=True)
+                _relation_candidates(
+                    conn, view, plan, registry, slim=True, written=True, released=view.released,
+                )
                 if plan.exact_keys
-                else _anchor_candidates(conn, anchor_rel)
+                else _anchor_candidates(conn, anchor_rel, view.released)
             )
             # Without a re-derived page, the stored rows already are the reader's view.
             rederived = view.changed_sources() if keep is not None else set()
@@ -11713,6 +11732,7 @@ class EpistemicGraphIndex:
         resolver: Callable[[], vault_module.WikilinkResolver] | None = None,
         reader: Callable[[str], bool] | None = None,
         check: Callable[[], None] | None = None,
+        governed: bool = False,
     ) -> UnitEdgeResult:
         """Every typed edge of `keys`, with each end at the grain the graph holds it, in one read.
 
@@ -11743,6 +11763,9 @@ class EpistemicGraphIndex:
         joins the request's own). Its rows are current at its revision, so there is no lag to
         bridge, and the request's resolver is the one at that revision: a resolver of another
         revision is another `find.recall_resolver_snapshot` identity.
+
+        `governed` is for a restricted store caller (`graph_released.governed_reads`): the candidate
+        edges are then the ones that caller is released, taken in the statement itself.
         """
         from .vault_store import mode as store_mode
         from .vault_store import read as store_read
@@ -11750,7 +11773,9 @@ class EpistemicGraphIndex:
         if not store_mode.store_mode_for_reads(self.vault_root):
             return self._unit_edges(keys, pages, keep, resolver, reader, stored=False, check=check)
         with store_read.request_snapshot(self.vault_root, holder="epistemic_graph"):
-            return self._unit_edges(keys, pages, keep, resolver, reader, stored=True, check=check)
+            return self._unit_edges(
+                keys, pages, keep, resolver, reader, stored=True, check=check, governed=governed,
+            )
 
     def _unit_edges(
         self,
@@ -11762,6 +11787,7 @@ class EpistemicGraphIndex:
         *,
         stored: bool,
         check: Callable[[], None] | None = None,
+        governed: bool = False,
     ) -> UnitEdgeResult:
         from .collection_store.connection import checked_sql
 
@@ -11839,6 +11865,7 @@ class EpistemicGraphIndex:
                     resolver=link_resolver,
                     reads_placeholders=False,
                     check=check,
+                    governed=governed,
                 )
                 meaning = _relation_meaning(view, anchor=None, registry_scope=None)
                 if meaning is None:
@@ -11851,7 +11878,9 @@ class EpistemicGraphIndex:
                 )
                 if not plan.exact_keys:
                     return UnitEdgeResult(status="available")
-                candidates = _relation_candidates(conn, view, plan, registry, pages=pages)
+                candidates = _relation_candidates(
+                    conn, view, plan, registry, pages=pages, released=view.released,
+                )
                 rederived: set[str] = set()
                 if keep is not None:
                     if pages is None:
@@ -13168,9 +13197,13 @@ def family_proposal(
 def stored_family_edges(
     vault_root: Path, conn: sqlite3.Connection, pages: Collection[str], lookups: Any, *,
     keep: Callable[[str], bool] | None = None, behaviours: Collection[str] = (),
-    view: GraphView | None = None,
+    view: GraphView | None = None, governed: bool = False,
 ) -> Iterator[UnitEdge]:
-    """Selected edges of an explicit candidate batch, from neutral stored inputs alone."""
+    """Selected edges of an explicit candidate batch, from neutral stored inputs alone.
+
+    `governed` is for a restricted store caller (`graph_released.governed_reads`): the graph rows are
+    then the ones that caller is released. A `view` that the caller passes carries its own choice.
+    """
     from . import lexstore
     from .governance import egress
     from .vault_store import read as store_read
@@ -13191,8 +13224,15 @@ def stored_family_edges(
     if not pages:
         return
     view = view or GraphView(
-        vault_root, conn, keep=egress.edge_view(vault_root, keep), reads_placeholders=False
+        vault_root, conn, keep=egress.edge_view(vault_root, keep), reads_placeholders=False,
+        governed=governed,
     )
+    released = view.released
+    edges = "graph_edges" if released is None else released.edges
+    nodes = "graph_nodes" if released is None else released.nodes
+    links = "graph_dependencies" if released is None else released.links
+    link_cut = "" if released is None else f" AND {released.author('d')}"
+    edge_cut = "" if released is None else f" AND {released.edge('e')}"
     registry = lookups.relations
     relation, bound = _family_relation_predicate(
         registry, lookups.by_family, view.interpretations, behaviours
@@ -13207,20 +13247,21 @@ def stored_family_edges(
     plain_links = registry.family_of(
         registry.link_key
     ) in lookups.by_family or not registry.behaviours_of(registry.link_key).isdisjoint(behaviours)
+    # The author of a link is cut here; the edge it holds is read by that author, so it needs no cut of its own.
     incoming = conn.execute(
-        "SELECT DISTINCT d.source_path FROM graph_dependencies d "
-        "WHERE d.lookup_key IN (SELECT value FROM json_each(?)) "
-        "AND ((d.body_link = 1 AND ?) OR EXISTS(SELECT 1 FROM graph_edges e "
+        f"SELECT DISTINCT d.source_path FROM {links} d "
+        f"WHERE d.lookup_key IN (SELECT value FROM json_each(?)){link_cut} "
+        f"AND ((d.body_link = 1 AND ?) OR EXISTS(SELECT 1 FROM {edges} e "
         "WHERE e.source_path = d.source_path "
         "AND e.raw_target = d.raw_target "
         f"AND {relation}))",
         (json.dumps(dependency_keys), int(plain_links), *bound),
     ).fetchall()
     near = conn.execute(
-        "SELECT e.source_path FROM graph_nodes n JOIN graph_edges e ON e.src_key = n.node_key "
-        f"WHERE n.path IN (SELECT value FROM json_each(?)) AND {relation} UNION "
-        "SELECT e.source_path FROM graph_edges e WHERE e.dst_page_key IN "
-        f"(SELECT 'file:' || value FROM json_each(?)) AND {relation}",
+        f"SELECT e.source_path FROM {nodes} n JOIN {edges} e ON e.src_key = n.node_key "
+        f"WHERE n.path IN (SELECT value FROM json_each(?)) AND {relation}{edge_cut} UNION "
+        f"SELECT e.source_path FROM {edges} e WHERE e.dst_page_key IN "
+        f"(SELECT 'file:' || value FROM json_each(?)) AND {relation}{edge_cut}",
         (json.dumps(sorted(pages)), *bound, json.dumps(sorted(pages)), *bound),
     ).fetchall()
     authors = {str(path) for (path,) in (*incoming, *near)} | set(pages)
@@ -13228,12 +13269,13 @@ def stored_family_edges(
     view.prefetch(authors)
     authors = {path for path in authors if view.allowed(path)}
     rows = [_edge_row_to_dict(row) for row in conn.execute(
-        f"SELECT {EDGE_COLUMNS} FROM graph_edges e "
-        f"WHERE e.source_path IN (SELECT value FROM json_each(?)) AND {relation}",
+        f"SELECT {EDGE_COLUMNS} FROM {edges} e "
+        f"WHERE e.source_path IN (SELECT value FROM json_each(?)) AND {relation}{edge_cut}",
         (json.dumps(sorted(authors)), *bound),
     )]
+    # The authors were admitted above, so their links are read by key.
     body_targets = conn.execute(
-        "SELECT DISTINCT source_path, raw_target FROM graph_dependencies "
+        f"SELECT DISTINCT source_path, raw_target FROM {links} "
         "WHERE source_path IN (SELECT value FROM json_each(?)) AND body_link = 1",
         (json.dumps(sorted(authors)),),
     ).fetchall() if plain_links else []
@@ -13262,9 +13304,10 @@ def stored_family_edges(
     target_pages = set(authors) | {value.candidate.path for value in resolutions.values()
                                   if value.status == "resolved"}
     endpoint_keys = {str(row[end]) for row in rows for end in ("src_key", "dst_key")}
+    node_cut = "" if released is None else f" AND {released.node('graph_nodes.node_key')}"
     node_rows = conn.execute(
-        f"{NODE_SELECT} WHERE node_key IN (SELECT value FROM json_each(?)) "
-        "OR path IN (SELECT value FROM json_each(?))",
+        f"{NODE_SELECT} WHERE (node_key IN (SELECT value FROM json_each(?)) "
+        f"OR path IN (SELECT value FROM json_each(?))){node_cut}",
         (json.dumps(sorted(endpoint_keys)), json.dumps(sorted(target_pages))),
     ).fetchall()
     paths = {str(row[2]) for row in node_rows}
@@ -13368,21 +13411,28 @@ def _relation_candidates(
     pages: Collection[str] | None = None,
     slim: bool = False,
     written: bool = False,
+    released: Released | None = None,
 ) -> list[_RelationCandidate]:
     """Stored edges that could match `plan` under some authoring page's own meaning.
 
     Core rows match by indexed relation columns; candidate rows by indexed raw
     label. `_matched_rows` interprets each one before it is ranked. `pages`, when
     given, keeps only the edges with an end on one of those pages. `written` keeps
-    only the edges a page wrote, never one derived from an Entity's name.
+    only the edges a page wrote, never one derived from an Entity's name. With `released` an
+    edge is a candidate only when its caller is released it.
     """
     columns = _RELATION_MATCH_COLUMNS if slim else EDGE_COLUMNS
+    edges = "graph_edges" if released is None else released.edges
+    nodes = "graph_nodes" if released is None else released.nodes
+    rowid = "rowid" if released is None else "edge_rowid"
     select = (
-        f"SELECT s.path, d.path, e.rowid, {columns} FROM graph_edges e "
-        "JOIN graph_nodes s ON s.node_key = e.src_key "
-        "JOIN graph_nodes d ON d.node_key = e.dst_key "
+        f"SELECT s.path, d.path, e.{rowid}, {columns} FROM {edges} e "
+        f"JOIN {nodes} s ON s.node_key = e.src_key "
+        f"JOIN {nodes} d ON d.node_key = e.dst_key "
     )
     narrow = f" AND NOT {derived_edge_sql('e')}" if written else ""
+    if released is not None:
+        narrow += f" AND {released.edge('e')}"
     narrow_params: list[str] = []
     if pages is not None:
         if not pages:
@@ -13414,36 +13464,44 @@ def _relation_candidates(
         )
         params.extend((CANDIDATE_STATUS, *labels, *narrow_params))
     raw_rows = conn.execute(" UNION ".join(branches), params).fetchall() if branches else []
-    return _stored_candidates(raw_rows, conn=conn if slim else None)
+    return _stored_candidates(raw_rows, conn=conn if slim else None, released=released)
 
 
 def _anchor_candidates(
-    conn: sqlite3.Connection, anchor_rel: str | None
+    conn: sqlite3.Connection, anchor_rel: str | None, released: Released | None = None,
 ) -> list[_RelationCandidate]:
     """Every typed edge touching the anchor that a page wrote, never an unfiltered edge scan.
 
     A derived mention is not a relation (find reads only written edges), and a hub Entity's
-    mention fan-in grows with the vault, so the read leaves those rows out.
+    mention fan-in grows with the vault, so the read leaves those rows out. With `released` the
+    anchor's nodes and the edges are the ones its caller is released.
     """
+    edges = "graph_edges" if released is None else released.edges
+    nodes = "graph_nodes" if released is None else released.nodes
+    rowid = "rowid" if released is None else "edge_rowid"
+    anchor_cut = "" if released is None else f" AND {released.node('n.node_key')}"
+    edge_cut = "" if released is None else f" AND {released.edge('e')}"
     anchor_node_keys = [
         row[0]
-        for row in conn.execute("SELECT node_key FROM graph_nodes WHERE path = ?", (anchor_rel,))
+        for row in conn.execute(
+            f"SELECT n.node_key FROM {nodes} AS n WHERE n.path = ?{anchor_cut}", (anchor_rel,),
+        )
     ]
     if not anchor_node_keys:
         return []
     marks = ",".join("?" for _ in anchor_node_keys)
     select = (
-        f"SELECT s.path, d.path, e.rowid, {_RELATION_MATCH_COLUMNS} FROM graph_edges e "
-        "JOIN graph_nodes s ON s.node_key = e.src_key "
-        "JOIN graph_nodes d ON d.node_key = e.dst_key "
+        f"SELECT s.path, d.path, e.{rowid}, {_RELATION_MATCH_COLUMNS} FROM {edges} e "
+        f"JOIN {nodes} s ON s.node_key = e.src_key "
+        f"JOIN {nodes} d ON d.node_key = e.dst_key "
         "WHERE (e.relation_type IS NOT NULL OR e.registry_status = ?) "
-        f"AND NOT {derived_edge_sql('e')} "
+        f"AND NOT {derived_edge_sql('e')}{edge_cut} "
     )
     raw_rows = conn.execute(
         f"{select}AND e.src_key IN ({marks}) UNION {select}AND e.dst_key IN ({marks})",
         (CANDIDATE_STATUS, *anchor_node_keys, CANDIDATE_STATUS, *anchor_node_keys),
     ).fetchall()
-    return _stored_candidates(raw_rows, conn=conn)
+    return _stored_candidates(raw_rows, conn=conn, released=released)
 
 
 # Only schema columns needed to match a core row; candidate rows still need the full edge.
@@ -13452,16 +13510,20 @@ _RELATION_MATCH_COLUMNS = "e.source_path, e.relation_type, e.parent_relation, e.
 
 def _stored_candidates(
     raw_rows: list[tuple[Any, ...]], *, conn: sqlite3.Connection | None = None,
+    released: Released | None = None,
 ) -> list[_RelationCandidate]:
     full = {}
     if conn is not None:
         candidate_ids = [row[2] for row in raw_rows if row[-1] == CANDIDATE_STATUS]
         if candidate_ids:
+            # The ids come from rows that the caller's cut already took, so this keyed read needs none.
+            edges = "graph_edges" if released is None else released.edges
+            rowid = "rowid" if released is None else "edge_rowid"
             full = {
-                rowid: _edge_row_to_dict(edge_row)
-                for rowid, *edge_row in conn.execute(
-                    f"SELECT e.rowid, {EDGE_COLUMNS} FROM graph_edges e "
-                    "WHERE e.rowid IN (SELECT value FROM json_each(?))",
+                key: _edge_row_to_dict(edge_row)
+                for key, *edge_row in conn.execute(
+                    f"SELECT e.{rowid}, {EDGE_COLUMNS} FROM {edges} e "
+                    f"WHERE e.{rowid} IN (SELECT value FROM json_each(?))",
                     (json.dumps(candidate_ids),),
                 )
             }
@@ -13556,11 +13618,15 @@ def _matched_rows(
     return [row for _priority, _position, row in matched]
 
 
+#: The code of the refusal that a deadline cut gives a restricted caller's graph read.
+GRAPH_DEADLINE_CODE = "GRAPH_READ_DEADLINE_REACHED"
+
+
 def graph_deadline_error() -> OpError:
     return OpError(
-        "GRAPH_READ_DEADLINE_REACHED",
+        GRAPH_DEADLINE_CODE,
         "The graph read exceeded its deadline.",
-        "Retry once. If it reaches the deadline again, lower max_nodes.",
+        "Retry once. If it reaches the deadline again, narrow the read with a lower limit, depth or max_nodes.",
     )
 
 
