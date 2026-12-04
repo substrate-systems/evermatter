@@ -1082,6 +1082,13 @@ def save(
     )
     _mark_committed()
     after = registry._build(spec, rendered)
+    from .. import mutation_terminal, vocabulary_topics
+
+    receipt = receipt_lines(spec, snapshot, after.entries, tuple(touched), history["version"], removal)
+    offer = vocabulary_topics.tie_offer(spec, added, mutation_terminal._VOCABULARY_RECEIPT_CHARS)
+    # A receipt past the terminal's line count would drop whole, so the offer yields first.
+    if offer is not None and len(receipt) < mutation_terminal._VOCABULARY_RECEIPT_LINES:
+        receipt.append(offer)
     return {
         "subject": spec.name,
         "valid": True,
@@ -1091,9 +1098,7 @@ def save(
         "why": why.strip(),
         "changed_keys": list(touched),
         **({"removal": removal} if removal else {}),
-        "vocabulary_receipt": receipt_lines(
-            spec, snapshot, after.entries, tuple(touched), history["version"], removal
-        ),
+        "vocabulary_receipt": receipt,
         "saved": {
             "path": spec.overlay(root).relative_to(root).as_posix(),
             "content_hash": after.content_hash,

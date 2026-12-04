@@ -22,7 +22,7 @@ every other read does, so a tie to an overlay key is left out with no finding.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cached_property
@@ -359,6 +359,33 @@ class _Elsewhere:
                 ):
                     return other
         return None
+
+
+def tie_offer(spec: registry.RegistrySpec, added: Sequence[str], bound: int) -> str | None:
+    """The receipt line that names the call tying a save's new keys to a domain, within `bound` characters.
+
+    An agent that promotes a term rarely ties it unprompted, and the save's receipt is the one
+    place every promotion reads. The domain registry and this registry hold no tieable terms.
+    """
+    from . import capabilities, source_taxonomy
+
+    if not added or spec.name == NAME or spec.name == source_taxonomy.DOMAIN_SPEC.name:
+        return None
+    scope = {} if spec.instance_id == registry.PUBLIC_INSTANCE else {"registry_scope": spec.instance_id}
+    key = added[0] if len(added) == 1 else "<key>"
+    inspect = capabilities.active_call_text("schema_memory", {"subject": NAME, "operation": "inspect", **scope})
+    save = capabilities.active_call_text("schema_memory", {
+        "subject": NAME, "operation": "save", "expected_hash": "<hash>", "why": "<reason>",
+        "proposal": {"upsert": {"<tie-name>": {
+            "description": "<why it belongs>",
+            "attributes": {"registry": spec.name, "key": key, "topics": ["<domain-key>"]},
+        }}},
+        **scope,
+    })
+    lead = f"{NAME}: tie a new key that belongs to one domain, so agents working there reuse it"
+    full = f"{lead}: read the hash with {inspect}, then {save}. Leave a term used across domains untied."
+    short = f"{lead}; {inspect} shows the entry format."
+    return next((line for line in (full, short) if len(line) <= bound), None)
 
 
 def registers(
