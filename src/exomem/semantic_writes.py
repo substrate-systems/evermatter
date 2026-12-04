@@ -3100,6 +3100,7 @@ def _records_routing_from_terms(
     facets: Mapping[str, Sequence[str]] | None = None,
     *,
     require_visible_claims: bool = False,
+    release_proof: bool = False,
 ) -> dict[str, Any] | None:
     """Route authored terms through visible projected claims, naming the collection's capture method.
 
@@ -3107,9 +3108,10 @@ def _records_routing_from_terms(
     """
     from . import capture_method, collection_claims, due_state
 
+    evidence: dict[str, Any] | None = {} if release_proof else None
     try:
         targets = due_state.routing_targets(
-            vault_root, projected=True, require_visible_claims=require_visible_claims
+            vault_root, projected=True, require_visible_claims=require_visible_claims, evidence=evidence,
         )
         routed = collection_claims.route(terms, targets, facets=facets)
     except Exception:  # noqa: BLE001 -- routing advice never breaks a commit
@@ -3119,6 +3121,8 @@ def _records_routing_from_terms(
         return None
     if routed is None:
         return None
+    if evidence is not None:
+        routed["_release_proof"] = _routing_proof(evidence[str(routed["collection"])])
     try:
         declared = next(
             (target.capture_method for target in targets if target.collection == routed["collection"]), None
@@ -3140,13 +3144,62 @@ def _records_routing_from_terms(
 
 @call_spans.timed("post_commit.records_routing")
 def _records_routing(
-    vault_root: Path, state: Any, *, require_visible_claims: bool = False,
+    vault_root: Path, state: Any, *, require_visible_claims: bool = False, release_proof: bool = False,
 ) -> dict[str, Any] | None:
     """Collect only the written compiled page's declared routing vocabulary."""
     return _records_routing_from_terms(
         vault_root, _records_routing_terms(state), _records_routing_facets(state),
-        require_visible_claims=require_visible_claims,
+        require_visible_claims=require_visible_claims, release_proof=release_proof,
     )
+
+
+def _routing_proof(evidence: tuple[str, Any]) -> str:
+    kind, basis = evidence
+    # Rows arrive in adapter order, which can differ between a rebuild and its deltas.
+    if kind == "rows":
+        manifest_hash, complete, native, items = basis
+        ordered = sorted(items, key=lambda row: (row["path"], row.get("key") or ""))
+        basis = (manifest_hash, complete, native, ordered)
+    encoded = json.dumps(basis, sort_keys=True, separators=(",", ":"))
+    return f"{kind}:{hashlib.sha256(encoded.encode()).hexdigest()}"
+
+
+def release_records_routing(vault_root: Path, routing: Mapping[str, Any]) -> bool:
+    """Prove this advice's chosen collection and supporting rows before rendering any of it."""
+    from . import capture_method, due_state
+    from .query_engine.runtime import PROFILES
+
+    collection = routing.get("collection")
+    proof = routing.get("_release_proof")
+    if not isinstance(collection, str) or not isinstance(proof, str):
+        return False
+    try:
+        if proof.startswith("point:"):
+            point = due_state.records_routing_release_point(vault_root, collection)
+            if point is None or _routing_proof(("point", point)) != proof:
+                return False
+        else:
+            evidence: dict[str, Any] = {}
+            with request_budget.bound_to(PROFILES["records"]["timeout_ms"] / 1000) as budget:
+                check = request_budget.ReadCheckpoint(budget, parent=request_budget.current_checkpoint())
+                with request_budget.checking(check):
+                    due_state.routing_targets(
+                        vault_root, projected=True, collection=collection, evidence=evidence,
+                    )
+                    if collection not in evidence or _routing_proof(evidence[collection]) != proof:
+                        return False
+                    check()
+        method = routing.get("method")
+        if method is None:
+            return True
+        reference = method.get("read_ref") if isinstance(method, Mapping) else None
+        current = capture_method.resolve(
+            vault_root, reference, readable=due_state.routing_visibility(vault_root),
+        ) if isinstance(reference, str) else None
+        return current is not None and method == {"title": current.title, "read_ref": current.ref}
+    except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 -- advice is optional
+        log.debug("collection routing proof unavailable", exc_info=True)
+        return False
 
 
 @call_spans.timed("post_commit.records_delivery")
@@ -3509,7 +3562,7 @@ class _PageAdvice:
         from . import capture_sweep
 
         root, state, corpus = self.vault_root, self.state, self.corpus
-        routing = _records_routing(root, state, require_visible_claims=True)
+        routing = _records_routing(root, state, require_visible_claims=True, release_proof=True)
         with call_spans.span("post_commit.capture_sweep"):
             sweep = capture_sweep.advisory(root, self._ledger, page_state=state, corpus=corpus)
         candidate = _entity_candidate_block(root, state, corpus, previous_state=self.previous)
@@ -3583,7 +3636,7 @@ class TermsRoutingAdvice:
     def inside(self) -> dict[str, Any]:
         with call_spans.span("post_commit.records_routing"):
             routing = _records_routing_from_terms(
-                self.vault_root, self.terms, self.facets, require_visible_claims=True,
+                self.vault_root, self.terms, self.facets, require_visible_claims=True, release_proof=True,
             )
         return {
             "_routing": routing,
@@ -3710,7 +3763,7 @@ def commit_existing(
     suggestion = _structure_suggestion(
         vault_root, preflight.after, previous=preflight.before
     )
-    routing = _records_routing(vault_root, preflight.after)
+    routing = _records_routing(vault_root, preflight.after, release_proof=True)
     _observation_delta(vault_root, preflight.after, routing)
     delivered_routing = _records_routing_for_delivery(
         vault_root, routing, state=preflight.after, created=False
@@ -6364,7 +6417,7 @@ def _creation_post_commit(
     # A successor asks the ownership question too: a supersede is a write that can carry
     # a wrong project forward.
     suggestion = _structure_suggestion(vault_root, preflight.semantic_state, created=True)
-    routing = _records_routing(vault_root, preflight.semantic_state)
+    routing = _records_routing(vault_root, preflight.semantic_state, release_proof=True)
     _observation_delta(vault_root, preflight.semantic_state, routing)
     delivered_routing = _records_routing_for_delivery(
         vault_root, routing, state=preflight.semantic_state

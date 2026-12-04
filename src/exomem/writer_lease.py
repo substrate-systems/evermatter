@@ -73,6 +73,7 @@ from .mutation_terminal import (
     _CanonicalRequestReplay,
     as_replay,
     committed_terminal,
+    has_records_routing,
     is_canonical_terminal,
     is_reused_capture,
     needs_review_terminal,
@@ -4979,18 +4980,8 @@ class IdempotencyStore:
             )
 
     def _with_replay_advice_state(self, stored: Any, result: Any) -> Any:
-        """Recover the reason for advice that a committed save never attached.
-
-        With the switch off the process never withholds a reply, so it reads no record and returns
-        ``result`` as it is.
-        """
-        from .collection_store import runtime
-
-        if not (
-            runtime.worker_writes_enabled()
-            and is_canonical_terminal(stored)
-            and stored.get("state") == "committed"
-        ):
+        """Recover an earlier save's advice state, including after a worker rollback."""
+        if not (is_canonical_terminal(stored) and stored.get("state") == "committed"):
             return result
         reason = stored.get("_worker_advice_unavailable")
         if not isinstance(reason, str):
@@ -8175,12 +8166,15 @@ class LeaseManager:
         # The stored outcome, before the mover's view drops what its caller may not see.
         stored_result = result
         result = caller_view(result)
+        from . import semantic_writes
         from .command_surface import outcome_verb_of
         from .governance import scrubber as governance_scrubber
 
         def present(terminal: Any) -> Any:
             projected = project_terminal(
-                terminal, response_detail, outcome_verb=outcome_verb_of(command, kwargs)
+                terminal, response_detail, outcome_verb=outcome_verb_of(command, kwargs),
+                routing_release=partial(semantic_writes.release_records_routing, receipt_vault_root)
+                if receipt_vault_root is not None else None,
             )
             return governance_scrubber._trusted_issuance_projection(
                 command.name,
@@ -8204,8 +8198,12 @@ class LeaseManager:
             deferred = _DeferredAdvice(
                 advice, stored_result, present, caller_view, key, digest
             )
+        # A stored route needs the reply's fresh authorization. Keep all other projections where
+        # the leaf's request-local bindings and seals are still live.
+        routed = deferred is None and has_records_routing(result)
+        public = present(result) if deferred is None and not routed else None
         return _WorkerTerminal(
-            None if deferred is not None else present(result),
+            partial(present, result) if routed else lambda: public,
             committed,
             result.get("advisory_result_ref") if committed else None,
             canonical_request if isinstance(canonical_request, str) else request_id,
@@ -9927,7 +9925,7 @@ class _DeferredAdvice:
 
 @dataclass(frozen=True)
 class _WorkerTerminal:
-    public: Any
+    present: Callable[[], Any]
     committed: bool
     advisory_ref: str | None
     canonical_request_id: str
@@ -10224,8 +10222,9 @@ def _worker_write_reply(
     #: The stored outcome with this save's advice in it, once the worker has built it.
     advised = None
     if deferred is None:
-        result = terminal.public if isinstance(terminal, _WorkerTerminal) else terminal
-        reply = partial(postfilter, command_name, result, vault_root, request_kwargs=kwargs)
+        def reply():
+            result = terminal.present() if isinstance(terminal, _WorkerTerminal) else terminal
+            return postfilter(command_name, result, vault_root, request_kwargs=kwargs)
     else:
         advice = write_advice.Run(deferred.collector, deferred.stored)
         advise(advice)

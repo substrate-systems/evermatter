@@ -597,7 +597,7 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
 ):
     from test_collection_store_s1_gate import _until
 
-    from exomem import request_budget, semantic_contract
+    from exomem import due_state, request_budget, semantic_contract
     from exomem.collection_store.preview import bound_writer
     from exomem.governance import egress
 
@@ -637,6 +637,10 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
     monkeypatch.setattr(egress, "postfilter", filter_reply)
     with store_thread(stored):
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        if replay_cut:
+            server = runtime._SERVERS[stored.resolve()]
+            with request_scope(owner_principal(surface="mcp")):
+                server.call(lambda: due_state.reconcile(stored))
         if release_route == "open_timeout":
             server = runtime._SERVERS[stored.resolve()]
 
@@ -819,7 +823,7 @@ def test_a_served_save_queues_its_filter_when_the_writer_cannot_lend_a_snapshot(
     from test_collection_store_s1_gate import _until
     from test_collection_store_service import held_handoff
 
-    from exomem import call_spans, semantic_contract
+    from exomem import call_spans, due_state, semantic_contract
     from exomem.collection_store.preview import bound_writer
     from exomem.governance import egress
 
@@ -844,6 +848,8 @@ def test_a_served_save_queues_its_filter_when_the_writer_cannot_lend_a_snapshot(
     with store_thread(stored):
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
         server = runtime._SERVERS[stored.resolve()]
+        with request_scope(owner_principal(surface="mcp")):
+            server.call(lambda: due_state.reconcile(stored))
         manager = server.manager
         # The save's advice opens its own snapshot before the reply's (`write_advice`).
         released = "read_write_advice" if door == "advice" else "read_write_terminal"
@@ -1179,6 +1185,60 @@ def test_store_thread_advice_and_replay_follow_the_callers_records_scope(
     else:
         assert saved["records_routing"]["collection"] == work
         assert replay["records_routing"] == saved["records_routing"]
+
+
+def test_write_reply_and_replay_withhold_records_advice_after_revocation(stored, tmp_path, monkeypatch):
+    from granted_writer import grant_writer
+
+    from exomem.governance import policy
+    from exomem.vocabulary import instances
+
+    worker_writes(monkeypatch)
+    govern(stored, "Knowledge Base/Records/Work/**")
+    rule = stored / "Knowledge Base/_Governance/rules/lifecycle.yaml"
+    hidden = rule.read_text().replace("ceiling: 4", "ceiling: 0")
+    rule.write_text(hidden.replace("ceiling: 0", "ceiling: 6"))
+    principal = grant_writer(
+        stored, tmp_path, monkeypatch, writable_paths=["Notes/**"],
+        capture_paths=["Knowledge Base/Notes"], config_dir=tmp_path.parent,
+    )("external")
+    monkeypatch.setattr(instances, "configuration", lambda _root: None)
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "remember")
+    arguments = {**QUOKKA, "status": "active", "response_detail": "full",
+                 "content": QUOKKA["content"].replace("[[Alpha]]", "[[Beta]]"),
+                 "idempotency_principal_scope": "external"}
+
+    with store_thread(stored):
+        work = claimed_work(stored)
+        server = runtime._SERVERS[stored.resolve()]
+        read_terminal = server.read_write_terminal
+
+        def revoke_before_release(project):
+            rule.write_text(hidden)
+            policy._CACHE.clear()
+            return read_terminal(project)
+
+        first = {**arguments, "slug": "quokka-first", "idempotency_key": "quokka-first"}
+        with request_scope(principal):
+            saved = writer_lease.invoke_command(command, stored, **first)
+            assert saved["records_routing"]["collection"] == work
+            title = saved["records_routing"]["title"]
+            second = {**arguments, "slug": "quokka-second", "idempotency_key": "quokka-second",
+                      "content": f"## Observations\n\n- [finding] The census extends [[{saved['path']}]].\n"}
+            with monkeypatch.context() as revoked:
+                revoked.setattr(server, "read_write_terminal", revoke_before_release)
+                released = writer_lease.invoke_command(command, stored, **second)
+            replay = writer_lease.invoke_command(command, stored, **first)
+            worker_writes(monkeypatch, False)
+            inline_replay = writer_lease.invoke_command(command, stored, **first)
+
+    assert released["path"].endswith("/quokka-second.md")
+    assert replay["replayed"] is True and replay["path"] == saved["path"]
+    assert inline_replay["replayed"] is True and inline_replay["path"] == saved["path"]
+    for reply in (released, replay, inline_replay):
+        assert "records_routing" not in reply
+        assert work not in json.dumps(reply)
+        assert f"not filed in {title}" not in reply["user_summary"]
 
 
 def test_a_worker_evidence_save_routes_after_the_commit_in_the_writers_snapshot(
@@ -1812,6 +1872,7 @@ def test_a_worker_save_reserves_its_carrier_notice_while_the_store_thread_is_bus
     from test_collection_store_s1_gate import _until
 
     from exomem import (
+        due_state,
         semantic_contract,
         topic_carrier_considerations,
         vocabulary_notifications,
@@ -1846,6 +1907,8 @@ def test_a_worker_save_reserves_its_carrier_notice_while_the_store_thread_is_bus
     with store_thread(stored):
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
         server = runtime._SERVERS[stored.resolve()]
+        with request_scope(owner_principal(surface="mcp")):
+            server.call(lambda: due_state.reconcile(stored))
         advise = server.read_write_advice
 
         def busy_store(advice):
@@ -1890,7 +1953,10 @@ def test_a_replay_with_the_worker_switch_off_never_reads_the_withheld_record(sto
     assert unreadable == replay
 
 
-def test_a_cut_save_replays_the_withheld_reason_when_advice_never_attached(stored, monkeypatch):
+@pytest.mark.parametrize("replay_with_worker", [True, False], ids=["worker", "rollback"])
+def test_a_cut_save_replays_the_withheld_reason_when_advice_never_attached(
+    stored, monkeypatch, replay_with_worker,
+):
     """The recorded reason survives a cut reply and an interrupted advice attachment."""
     from test_collection_store_s1_gate import _until
 
@@ -1913,6 +1979,7 @@ def test_a_cut_save_replays_the_withheld_reason_when_advice_never_attached(store
         assert result["committed"] is True
         assert result["withheld"]["reason"] == "snapshot_open_timeout"
 
+        worker_writes(monkeypatch, replay_with_worker)
         replay = call(stored, "remember", **keyed)
 
     assert replay["replayed"] is True

@@ -1534,6 +1534,8 @@ def routing_targets(
     purpose: str | None = None,
     projected: bool = False,
     require_visible_claims: bool = False,
+    collection: str | None = None,
+    evidence: dict[str, Any] | None = None,
 ) -> list[Any]:
     """Recompose routing targets after filtering every supporting item.
 
@@ -1549,11 +1551,19 @@ def routing_targets(
     root = Path(vault_root)
     bound = bound_writer(root) is not None
     state = None if bound and not projected else payload or _load_shared(root)
-    if bound and not isinstance((state or {}).get("claims"), Mapping):
+    if collection is None and bound and not isinstance((state or {}).get("claims"), Mapping):
         state = {"claims": _recompute_claims(root)}
     rows = (state or {}).get("claims")
     if not isinstance(rows, Mapping):
         return []
+    if collection is not None:
+        from .query_engine.runtime import PROFILES
+
+        row = rows.get(collection)
+        items = row.get("items") if isinstance(row, Mapping) else None
+        if not isinstance(items, list) or len(items) > PROFILES["records"]["max_row_visits"]:
+            return []
+        rows = {collection: row}
     try:
         keep = routing_visibility(root, authorize_path=authorize_path, principal=principal, purpose=purpose)
     except Exception:  # noqa: BLE001 -- disclosure failure costs the advisory
@@ -1585,7 +1595,7 @@ def routing_targets(
                 if ownership.relevant(path):
                     named.append(path)
     with published_admission.deciding(named):
-        return _routing_targets(root, rows, manifests, keep)
+        return _routing_targets(root, rows, manifests, keep, evidence=evidence)
 
 
 def _routing_items(row: Mapping[str, Any]) -> Iterable[Mapping]:
@@ -1600,7 +1610,8 @@ def _routing_items(row: Mapping[str, Any]) -> Iterable[Mapping]:
 
 
 def _routing_targets(
-    root: Path, rows: Mapping[str, Any], manifests: Mapping[str, Any], keep: Any
+    root: Path, rows: Mapping[str, Any], manifests: Mapping[str, Any], keep: Any,
+    *, evidence: dict[str, Any] | None = None,
 ) -> list[Any]:
     from . import collection_claims, record_governance, request_budget
 
@@ -1623,6 +1634,9 @@ def _routing_targets(
         if not isinstance(stored_items, list):
             continue
         if writer is not None:
+            if evidence is not None and not writer._operation.holds_every_field(manifest):
+                # The maintained claims rows carry full values, so a field projection cannot use them.
+                continue
             items = list(_routing_items(row))
             allowed = writer._allowed_item_keys(
                 manifest.collection_id, [str(item.get("key") or "") for item in items]
@@ -1637,6 +1651,13 @@ def _routing_targets(
         )
         if not record_governance.is_routing_target(manifest, claims):
             continue
+        if evidence is not None:
+            current = writer._collection_row(manifest) if writer is not None else None
+            native = _routing_collection_point(current) if current is not None else None
+            uniform = writer is not None and writer._operation.permits_records_snapshot()
+            evidence[manifest_path] = ("point", native) if uniform else (
+                "rows", (manifest.manifest_version.hash, row.get("complete"), native, visible)
+            )
         natural_values = set()
         for item in visible:
             request_budget.checkpoint()
@@ -1662,6 +1683,21 @@ def _routing_targets(
             )
         )
     return targets
+
+
+def _routing_collection_point(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    return tuple(row[key] for key in ("collection_id", "manifest_version", "generation", "audit_head"))
+
+
+def records_routing_release_point(vault_root: Path, collection: str) -> tuple[Any, ...] | None:
+    """The selected native collection's current version under unrestricted release."""
+    writer = selected_writer(vault_root, collection)
+    if writer is None:
+        return None
+    with writer.read_snapshot():
+        if writer._operation.permits_records_snapshot():
+            return _routing_collection_point(writer._collection_row(collection))
+    return None
 
 
 @canonical_read

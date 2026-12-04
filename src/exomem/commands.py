@@ -5924,7 +5924,7 @@ def op_preserve(
         return payload
     with call_spans_module.span("post_commit.records_routing"):
         routing = semantic_writes._records_routing_from_terms(
-            vault_root, routing_terms, routing_facets
+            vault_root, routing_terms, routing_facets, release_proof=True,
         )
     semantic_writes.terms_observation_delta(vault_root, routing=routing, **observation)
     delivered_routing = semantic_writes._records_routing_for_delivery(

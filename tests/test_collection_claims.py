@@ -771,7 +771,9 @@ def test_evidence_preserve_routes_sidecar_title_tags_and_description_after_write
     seen: list[str] = []
     seen_facets: list[object] = []
 
-    def route(_root: Path, terms: list[str], facets: object = None) -> dict[str, object]:
+    def route(
+        _root: Path, terms: list[str], facets: object = None, *, release_proof: bool = False,
+    ) -> dict[str, object]:
         seen.extend(terms)
         seen_facets.append(facets)
         return {

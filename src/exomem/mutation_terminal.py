@@ -6,7 +6,7 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal, cast
 from urllib.parse import unquote
 
@@ -1324,11 +1324,24 @@ def _rename_projection(value: Mapping[str, Any]) -> dict[str, Any] | None:
     return {"kind": KIND, **fields}
 
 
+# The mutation schemas carry routing here, or alongside the leaf's own fields.
+_ROUTING_CONTAINERS = ("creation", "semantic", "source")
+
+
+def has_records_routing(terminal: Any) -> bool:
+    if not is_canonical_terminal(terminal) or not isinstance(leaf := terminal["leaf_result"], Mapping):
+        return False
+    return "records_routing" in leaf or any(
+        isinstance(part := leaf.get(key), Mapping) and "records_routing" in part
+        for key in _ROUTING_CONTAINERS
+    )
+
+
 def _records_routing_projection(leaf: Any) -> dict[str, Any] | None:
     """Lift one bounded, validated Records routing advisory from a write leaf."""
     if not isinstance(leaf, Mapping):
         return None
-    for container_key in ("creation", "semantic", "source", None):
+    for container_key in (*_ROUTING_CONTAINERS, None):
         container = leaf if container_key is None else leaf.get(container_key)
         if not isinstance(container, Mapping):
             continue
@@ -1384,6 +1397,30 @@ def _records_routing_projection(leaf: Any) -> dict[str, Any] | None:
             **method,
         }
     return None
+
+
+def _admitted_records_routing(leaf: Any, release: Callable[[Mapping[str, Any]], bool] | None) -> Any:
+    """Filter the route before it can also name its collection in a summary or next step."""
+    if not isinstance(leaf, Mapping):
+        return leaf
+
+    def checked(container: Mapping[str, Any]) -> Mapping[str, Any]:
+        route = container.get("records_routing")
+        if not isinstance(route, Mapping):
+            return container
+        value = dict(container)
+        if release is not None and not release(route):
+            value.pop("records_routing")
+        else:
+            value["records_routing"] = {key: part for key, part in route.items() if key != "_release_proof"}
+        return source_result_attribution.carry(container, value)
+
+    value = checked(leaf)
+    nested = {
+        key: checked(part) for key in _ROUTING_CONTAINERS
+        if isinstance(part := value.get(key), Mapping) and "records_routing" in part
+    }
+    return source_result_attribution.carry(value, {**value, **nested}) if nested else value
 
 
 def _routing_method_projection(value: Any) -> dict[str, Any] | None:
@@ -2679,14 +2716,15 @@ def is_canonical_terminal(result: Any) -> bool:
 
 
 def project_terminal(
-    result: Any, detail: ResponseDetail = "compact", *, outcome_verb: OutcomeVerb | None = None
+    result: Any, detail: ResponseDetail = "compact", *, outcome_verb: OutcomeVerb | None = None,
+    routing_release: Callable[[Mapping[str, Any]], bool] | None = None,
 ) -> Any:
     """Project a canonical terminal, preserving unversioned legacy results."""
     if not isinstance(detail, str) or detail not in _RESPONSE_DETAILS:
         raise ValueError("response_detail must be one of: compact, full, legacy")
     if not is_canonical_terminal(result):
         return result
-    raw_leaf = result["leaf_result"]
+    raw_leaf = _admitted_records_routing(result["leaf_result"], routing_release)
     if "_worker_advice_unavailable" in result:
         from . import write_advice
 
