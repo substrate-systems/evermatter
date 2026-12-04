@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from threading import get_ident
+from threading import Lock, get_ident
 from typing import TYPE_CHECKING, Any
 
 from . import write_intake_pins
@@ -39,6 +40,17 @@ _BUSY_RETRY_MS = 1000
 
 #: One ending of a redeem: the row's state, error code, stored refusal and stored outcome.
 _Ending = tuple[str, str | None, Mapping[str, Any] | None, Mapping[str, Any] | None]
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingSettlement:
+    state: str
+
+
+# Only a completed dispatch whose receipt update failed leaves a retry here. Its
+# row still holds its place under the kept limit. The prior reply may have lost release authority.
+_PENDING_SETTLEMENTS: dict[tuple[Path, str, str], _PendingSettlement] = {}
+_PENDING_SETTLEMENTS_LOCK = Lock()
 
 
 @dataclass(slots=True)
@@ -117,6 +129,19 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     # The row records the claim that its merged call takes, so a sweep can tell whose claim it is.
     claim = writer_lease.explicit_claim_key(Path(vault_root), key, principal_scope)
     taken = _take(vault_root, intake_id, claim, principal)
+    if isinstance(taken, _PendingSettlement):
+        identity = (Path(vault_root).resolve(), intake_id, claim)
+        with _PENDING_SETTLEMENTS_LOCK:
+            if claim is None or _PENDING_SETTLEMENTS.get(identity) is not taken:
+                raise writer_lease._PostCommitOutcomeUncertain()  # noqa: SLF001 - another retry took the settlement
+            del _PENDING_SETTLEMENTS[identity]
+        if taken.state == write_intake.APPLIED:
+            reply = _applied(write_intake.ref_for(intake_id), None, claim)
+            _finish_write(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, reply))
+            return reply
+        unknown = write_intake._unproved_replay_effect("redeemed save")  # noqa: SLF001 - the same receipt refusal
+        _finish_write(vault_root, intake_id, claim, _unknown(unknown))
+        raise unknown
     if not isinstance(taken, _Taken):
         return taken
     held = None
@@ -216,9 +241,11 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     if running.effect is writer_lease.WriteEffect.PARTIAL:
         incomplete = write_intake._incomplete_save(leaf, result)  # noqa: SLF001 - share the intake's partial receipt
         if incomplete is not None:
-            _end(vault_root, intake_id, claim, (write_intake.FAILED, write_intake.INCOMPLETE_SAVE, incomplete, None))
-            return {**result, "redeemed": {"ref": ref, "state": write_intake.FAILED},
-                    **({"saved_before": taken.saved} if taken.saved else {})}
+            result = {**result, "redeemed": {"ref": ref, "state": write_intake.FAILED},
+                      **({"saved_before": taken.saved} if taken.saved else {})}
+            ending = (write_intake.FAILED, write_intake.INCOMPLETE_SAVE, incomplete, None)
+            _finish_write(vault_root, intake_id, claim, ending)
+            return result
     if running.effect is not writer_lease.WriteEffect.COMPLETE:
         unknown = write_intake._unproved_replay_effect("redeemed save")  # noqa: SLF001 - the same receipt refusal
         _end(vault_root, intake_id, claim, _unknown(unknown))
@@ -232,7 +259,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         }
     # The drainer's own bound on a stored outcome.
     outcome = write_intake._bounded_outcome(result)  # noqa: SLF001
-    _end(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, outcome))
+    _finish_write(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, outcome))
     return result
 
 
@@ -299,7 +326,7 @@ def owns(conn: Any, intake_id: str, caller: Access) -> bool:
 
 def _take(
     vault_root: Path, intake_id: str, claim: str | None, principal: Any
-) -> _Taken | dict[str, Any]:
+) -> _Taken | _PendingSettlement | dict[str, Any]:
     """Move the row to `redeeming` under one conditional update, or answer without a dispatch."""
     from . import write_intake, write_intake_access, write_intake_kept, writer_lease
 
@@ -319,7 +346,7 @@ def _take(
                          if titled else "NULL")
                 row = conn.execute(
                     "SELECT state, command, arguments, argument_form, surface, attempt_count, "
-                    "redeem_key, redeem_fill, outcome, kept_custody, target_collection, "
+                    "redeem_key, redeem_fill, outcome, kept_custody, owner_attempt, target_collection, "
                     "target_item, resolved_target, "
                     f"scope, file_states, resolved_guard, {title} AS title, "
                     f"{unresolved} AS unresolved "
@@ -329,10 +356,21 @@ def _take(
             if row is None or not row["kept_custody"]:
                 raise write_intake.reference_unavailable(started_at)
             ref = write_intake.ref_for(intake_id)
+            prior_claim = row["redeem_key"]
+            if row["state"] == write_intake_kept.REDEEMING:
+                if claim is not None and prior_claim == claim and row["owner_attempt"] == owner:
+                    identity = (Path(vault_root).resolve(), intake_id, claim)
+                    with _PENDING_SETTLEMENTS_LOCK:
+                        pending = _PENDING_SETTLEMENTS.get(identity)
+                    if pending is not None:
+                        return pending
+                raise _busy("Not sent: this kept save is being sent already.")
+            if prior_claim is not None:
+                identity = (Path(vault_root).resolve(), intake_id, prior_claim)
+                with _PENDING_SETTLEMENTS_LOCK:
+                    _PENDING_SETTLEMENTS.pop(identity, None)
             if row["state"] == write_intake.APPLIED:
                 return _applied(ref, row, claim)
-            if row["state"] == write_intake_kept.REDEEMING:
-                raise _busy("Not sent: this kept save is being sent already.")
             if row["unresolved"]:
                 help_text = (
                     "Check whether the save is there. The owner settles this entry in review; "
@@ -376,12 +414,12 @@ def _take(
         raise write_intake.reference_unavailable(started_at) from None
 
 
-def _applied(ref: str, row: Mapping[str, Any], claim: str | None) -> dict[str, Any]:
+def _applied(ref: str, row: Mapping[str, Any] | None, claim: str | None) -> dict[str, Any]:
     """A redeem of an applied row: its own first outcome, else a reply that writes nothing."""
     from . import write_intake
 
-    outcome = json.loads(row["outcome"]) if row["outcome"] else None
-    if row["redeem_key"] is not None and row["redeem_key"] == claim and outcome:
+    if row is not None and claim is not None and row["redeem_key"] == claim and row["outcome"]:
+        outcome = json.loads(row["outcome"])
         if isinstance(outcome, Mapping) and "redeemed" in outcome:
             return outcome  # the reply of the redeem that applied it; a sweep leaves none
     return {
@@ -484,6 +522,22 @@ def _unknown(error: Exception) -> _Ending:
         {**stored, "committed": None},
         {"outcome_unknown": True},
     )
+
+
+def _finish_write(
+    vault_root: Path, intake_id: str, claim: str | None, ending: _Ending,
+) -> None:
+    """Keep enough evidence to retry a failed receipt write after the dispatch has finished."""
+    from . import writer_lease
+
+    try:
+        _end(vault_root, intake_id, claim, ending)
+    except (OSError, sqlite3.Error, OpError) as error:
+        if claim is not None:
+            identity = (Path(vault_root).resolve(), intake_id, claim)
+            with _PENDING_SETTLEMENTS_LOCK:
+                _PENDING_SETTLEMENTS[identity] = _PendingSettlement(ending[0])
+        raise writer_lease._PostCommitOutcomeUncertain() from error  # noqa: SLF001
 
 
 def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending) -> None:

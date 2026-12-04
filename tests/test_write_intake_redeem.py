@@ -12,6 +12,8 @@ import sqlite3
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from textwrap import dedent
 
@@ -303,6 +305,66 @@ def test_a_kept_record_redeemed_with_its_fix_is_saved_once_and_closes_its_entry(
     assert _rows(vault) == [("applied", 1, 0)]
 
 
+def test_a_redeem_retries_a_failed_receipt_update_without_dispatching_the_save_again(
+    vault: Path, monkeypatch,
+) -> None:
+    mcp, ref = _kept_record(vault, monkeypatch)
+    at_receipt, release = threading.Event(), threading.Event()
+    end = write_intake_redeem._end
+    store = write_intake._write
+    invoke = writer_lease.invoke_command
+    sends = []
+
+    @contextmanager
+    def reject_final_update(*args, **kwargs):
+        with store(*args, **kwargs) as conn:
+            conn.set_authorizer(
+                lambda action, table, column, *_: sqlite3.SQLITE_DENY
+                if (action, table, column) == (sqlite3.SQLITE_UPDATE, "intake", "finished_at")
+                else sqlite3.SQLITE_OK
+            )
+            yield conn
+
+    def fail_once(root, intake_id, claim, ending):
+        if ending[0] == write_intake.APPLIED and not at_receipt.is_set():
+            assert ending[3]["id"]
+            at_receipt.set()
+            assert release.wait(10)
+            with monkeypatch.context() as fault:
+                fault.setattr(write_intake, "_write", reject_final_update)
+                return end(root, intake_id, claim, ending)
+        return end(root, intake_id, claim, ending)
+
+    def record_send(command, *args, **kwargs):
+        if command.name == "record_memory":
+            sends.append(command.name)
+        return invoke(command, *args, **kwargs)
+
+    def redeem():
+        return _mcp_call(mcp, "manage_memory", _redeem(ref, {"options": None}))
+
+    monkeypatch.setattr(write_intake_redeem, "_end", fail_once)
+    monkeypatch.setattr(writer_lease, "invoke_command", record_send)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(redeem)
+        try:
+            assert at_receipt.wait(10)
+            assert len(_ledger_entries(vault)) == 1
+            assert redeem()["error"]["code"] == "MUTATION_BUSY"
+        finally:
+            release.set()
+        assert first.result(timeout=10)["error"]["code"] == "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN"
+
+    assert _rows(vault) == [("redeeming", 1, 1)]
+    recovered = redeem()
+
+    assert recovered["redeemed"] == {"ref": ref, "state": "applied"}
+    assert "id" not in recovered and "path" not in recovered
+    assert redeem() == recovered
+    assert _rows(vault) == [("applied", 1, 0)]
+    assert sends == ["record_memory"] and len(_ledger_entries(vault)) == 1
+
+
 def test_a_redeemed_save_gives_its_place_under_the_kept_row_cap_to_the_next_refusal(
     vault: Path, monkeypatch
 ) -> None:
@@ -403,7 +465,7 @@ _REDEEM_THEN_DIE = dedent(
     import sys
     from pathlib import Path
 
-    from exomem import commands, graph_sync, write_intake_redeem, writer_lease
+    from exomem import client_artifacts, commands, evidence_reuse, graph_sync, write_intake_redeem, writer_lease
     from exomem.governance.principal import local_owner_principal, request_scope
 
     root, cut, ref, overrides = Path(sys.argv[1]), sys.argv[2], sys.argv[3], json.loads(sys.argv[4])
@@ -411,11 +473,19 @@ _REDEEM_THEN_DIE = dedent(
     def die(*_args, **_kwargs):
         os._exit(70)
 
+    if cut == "partial_receipt_written":
+        reuse = evidence_reuse.reuse
+        def refuse_second_file(*args, **kwargs):
+            if kwargs["filename"] == "card-1.png":
+                raise client_artifacts.SafeFetchError("INVALID_FILE", "the second file was refused")
+            return reuse(*args, **kwargs)
+        evidence_reuse.reuse = refuse_second_file
+
     if cut == "before_claim":
         write_intake_redeem._merged_call = die
     elif cut == "terminal_persisted":
         writer_lease.IdempotencyStore._after_terminal_persisted = die
-    elif cut == "commit_receipt_written":
+    elif cut in ("commit_receipt_written", "partial_receipt_written"):
         write_receipt = graph_sync.write_graph_commit_receipt
         def die_after_the_receipt(vault_root, receipt):
             write_receipt(vault_root, receipt)
@@ -500,7 +570,8 @@ def _redeem_and_die(vault: Path, cut: str, ref: str, overrides: dict | None = No
         [sys.executable, "-c", _REDEEM_THEN_DIE, str(vault), cut, ref,
          json.dumps({"note_type": None} if overrides is None else overrides)],
         capture_output=True, text=True, check=False, timeout=120,
-        env={**os.environ, "PYTHONPATH": str(Path.cwd() / "src")},
+        env={**os.environ, "PYTHONPATH": str(Path.cwd() / "src"),
+             "EXOMEM_WRITER_LEASE_STATE_DIR": str(writer_lease.get_manager().config.state_dir)},
     )
     assert stopped.returncode == 70, stopped.stdout + stopped.stderr
 

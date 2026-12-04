@@ -22,7 +22,7 @@ from test_write_intake import (
 )
 from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
-from test_write_intake_redeem import _redeem
+from test_write_intake_redeem import _redeem, _redeem_and_die
 from test_write_no_loss import _command, _mcp, _mcp_call
 
 from exomem import (
@@ -275,7 +275,8 @@ def test_a_plain_retry_of_a_refused_file_save_lands_and_closes_its_kept_row(
 
 
 @pytest.mark.usefixtures("ready_intake")
-def test_a_partial_redeem_keeps_the_original_input_and_pins(vault: Path, managers, monkeypatch) -> None:
+@pytest.mark.parametrize("crash", [False, True], ids=["live", "signed-receipt-only"])
+def test_a_partial_redeem_keeps_the_original_input_and_pins(vault: Path, managers, monkeypatch, crash: bool) -> None:
     _writer, holder = managers
     monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
     with _local_session("session-a"):
@@ -299,16 +300,22 @@ def test_a_partial_redeem_keeps_the_original_input_and_pins(vault: Path, manager
             raise client_artifacts.SafeFetchError("INVALID_FILE", "the second file was refused")
         return reuse(*args, **kwargs)
 
-    monkeypatch.setattr(evidence_reuse, "reuse", refuse_second_file)
-    result = _send(_command("triage_memory"), vault, {"ref": ref, "action": "redeem-save"}, principal=_OWNER)
+    if crash:
+        _redeem_and_die(vault, "partial_receipt_written", ref, {})
+        assert write_intake_sweep.sweep(vault) == 1
+        assert write_intake.read(vault, ref)["queued_write"]["committed"] is None
+        assert any(path.read_bytes() == _PHOTO + b"\x00" for path in vault.rglob("*.png"))
+    else:
+        monkeypatch.setattr(evidence_reuse, "reuse", refuse_second_file)
+        result = _send(_command("triage_memory"), vault, {"ref": ref, "action": "redeem-save"}, principal=_OWNER)
+        assert result["unapplied"] == {"count": 1, "positions": [1]}
+        assert result["redeemed"] == {"ref": ref, "state": "failed"}
+        stored = result["files"][0]["stored_path"]
+        assert (vault / stored).read_bytes() == _PHOTO + b"\x00"
 
-    assert result["unapplied"] == {"count": 1, "positions": [1]}
-    assert result["redeemed"] == {"ref": ref, "state": "failed"}
     after = _kept_row(vault, ref)
     assert after["state"] == "failed"
     assert after["arguments"] == before["arguments"] and _pinned_files(vault) == pinned
-    stored = result["files"][0]["stored_path"]
-    assert (vault / stored).read_bytes() == _PHOTO + b"\x00"
 
 
 @pytest.mark.usefixtures("ready_intake")
