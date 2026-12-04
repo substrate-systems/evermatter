@@ -2388,6 +2388,7 @@ def reconcile(
     # unfiltered count under the same name, which gave the field two meanings
     # and let an anti-vacuity gate read a pre-dismissal number as evidence that
     # a later batch had something to say. One writer, one meaning.
+    overtaken = False
     with _LOCK:
         if missing_only and (published := _load_shared(vault_root)) is not None:
             return published
@@ -2397,15 +2398,21 @@ def reconcile(
             if _cold_store_revision(vault_root) == revision:
                 if recovery:
                     payload[_OBSERVATION_AUDIT_POINT] = revision[0]
-            elif missing_only or repair_basis is not None:
-                # A write that found the projection missing could not apply its delta.
+            elif repair_basis is not None:
+                # A repair rebuilds from one basis; a basis that moved must not publish.
                 return {}
             else:
                 previous = _load_shared(vault_root) or existing or {}
                 payload.update((key, previous[key]) for key in _OBSERVATION_RECOVERY_KEYS if key in previous)
+                # A write that found the projection missing could not apply its delta, and commits
+                # that keep landing would discard every missing-only build. Publish it, and reflect
+                # the commits that overtook it in one ordinary reconcile.
+                overtaken = missing_only
         payload["emission"] = _ledger_section(vault_root, existing)
         save(vault_root, payload)
     _remember_unpersisted(vault_root, payload)
+    if overtaken:
+        _schedule_catch_up(vault_root, today=today, now=now)
     return payload
 
 
@@ -2742,6 +2749,22 @@ def _schedule_reconcile(
         )
 
 
+def _schedule_catch_up(vault_root: Path, *, today: dt.date | None, now: dt.datetime | None) -> None:
+    """Start the one ordinary reconcile that follows a missing-projection build that commits overtook.
+
+    It is not `missing_only`, so no later commit discards it. It never runs inside the build that
+    schedules it, whose own run has ended by then.
+    """
+
+    def catch_up() -> None:
+        try:
+            reconcile(vault_root, today=today, now=now)
+        except Exception:  # noqa: BLE001 -- advisory; a later reconcile reflects the same commits
+            log.warning("due-state catch-up reconcile failed for %s", vault_root, exc_info=True)
+
+    _in_background(Path(vault_root), "due-state-catch-up", catch_up, inline=False)
+
+
 @_owner_local
 def _rotate_ownership(vault_root: Path, *, today: dt.date, deltas: bool = True) -> None:
     """Run today's ownership rotation once, and open the items it asked about.
@@ -2782,13 +2805,14 @@ def _schedule_ownership_rotation(vault_root: Path, *, today: dt.date) -> None:
     _in_background(root, "ownership-rotation", lambda: _rotate_ownership(root, today=today))
 
 
-def _in_background(root: Path, job: str, work: Callable[[], None]) -> None:
+def _in_background(root: Path, job: str, work: Callable[[], None], *, inline: bool = True) -> None:
     """Run owner-local advisory `work` without delaying the caller, one worker per job and vault.
 
     A job already running for this vault is not started twice: the running one reads the state
-    that the caller's change left. `work` reports its own faults.
+    that the caller's change left. `work` reports its own faults. `inline=False` starts the
+    worker even where the suite asks for inline work, as `_schedule_reconcile` does for a cold read.
     """
-    if _sync_due_state_warm():
+    if inline and _sync_due_state_warm():
         # The suite asks for background work inline (see `_schedule_reconcile`).
         work()
         return
