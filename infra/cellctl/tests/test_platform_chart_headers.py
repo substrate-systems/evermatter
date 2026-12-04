@@ -14,6 +14,7 @@ thing, or its rate limiting would silently key on nothing useful.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import re
@@ -1646,6 +1647,61 @@ def test_closed_workloads_drop_every_clip_alias_that_cellctl_drops() -> None:
     # CEL has no parser here; the filter holds only quoted setting names, so literal counting is exact.
     assert all(f"'{name}'" in variable["expression"] for name in expected), variable["expression"]
     assert variable["expression"].count("_DISABLE_CLIP'") == len(expected), variable["expression"]
+
+
+# The cell Job roles that closed pod templates admit whatever the values are: the controller's manifest contract.
+ALWAYS_ADMITTED_JOB_ROLES = {
+    "backup", "restore", "restic-verify", "prepare", "import", "export", "export-pause", "export-pack",
+}
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+@pytest.mark.parametrize("prewarm", [True, False])
+def test_closed_workloads_admit_a_job_role_only_with_the_rules_that_pin_its_environment_and_volumes(
+    prewarm: bool,
+) -> None:
+    """The failure: a role joins the role rule with no rule that pins its environment and mounts, so a compromised
+    controller could run that Job with a forged variable or a Secret beside the writable vault."""
+    documents = _helm_template(
+        *ARTIFACT_BROKER_ARGS, "--set", "cloudGateway.artifactTransportEnabled=true",
+        "--set", "cellOperations.enforcePodTemplates=true",
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+        "--set-string", "operatorDeploy.minimumRelease=1.2.3",
+        "--set-json", f"cellOperations.proofPublicKeys={json.dumps([_public_key_pem()])}",
+        "--set-json", f"cellOperations.grantPublicKeys={json.dumps([_public_key_pem()])}",
+        "--set", f"cellctl.cataloguePrewarm={str(prewarm).lower()}",
+    )
+    spec = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")["spec"]
+    variables = {variable["name"]: variable["expression"] for variable in spec["variables"]}
+    # No CEL parser is available here. The role rule is the one that compares the Job label with the container
+    # name, and its role list is a closed literal of plain names.
+    (role_rule,) = [rule["expression"] for rule in spec["validations"]
+                    if "variables.labels['exomem.io/cell-job'] == variables.servingContainer.name" in rule["expression"]]
+    admitted = set(re.search(r"variables\.servingContainer\.name in \[([^\]]*)\]", role_rule)[1].replace("'", "").split(", "))
+    assert admitted == ALWAYS_ADMITTED_JOB_ROLES | ({"catalogue-build"} if prewarm else set())
+
+    roles = ALWAYS_ADMITTED_JOB_ROLES | {"catalogue-build"}
+
+    @functools.cache
+    def named_by_variable(name: str) -> frozenset[str]:
+        return named(variables[name])
+
+    def named(expression: str) -> frozenset[str]:
+        """The roles that an expression names, directly or through a variable it reads."""
+        found = {role for role in roles if f"'{role}'" in expression}
+        for name in re.findall(r"variables\.(\w+)", expression):
+            if name in variables:
+                found |= named_by_variable(name)
+        return frozenset(found)
+
+    pin_rules = [(named(rule["expression"]), rule["expression"]) for rule in spec["validations"]
+                 if rule["expression"] != role_rule]
+    for role in sorted(roles):
+        pins_environment = any(role in found and re.search(r"\.\??env\b", rule) for found, rule in pin_rules)
+        pins_volumes = any(role in found and re.search(r"volumeMounts|\.volumes\b", rule) for found, rule in pin_rules)
+        assert (pins_environment and pins_volumes) == (role in admitted), (role, pins_environment, pins_volumes)
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
