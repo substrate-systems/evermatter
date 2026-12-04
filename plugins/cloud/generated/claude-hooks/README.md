@@ -10,7 +10,7 @@ Pick up projects in another conversation or across supported AI assistants conne
 
 ## Getting started
 
-In Claude, upload this file as a plugin, open the plugin's Connectors tab, connect Evermatter and sign in to your Evermatter account. If you installed Evermatter from the Claude directory, added it as a connector or use the local Evermatter plugin, remove that first, so Claude does not hold two connections or run each hook twice. Then chat normally. When something is worth keeping, ask Evermatter to remember it; in a new chat, ask about what you saved or where you left off.
+In Claude Code, run `/plugin marketplace add substrate-systems/evermatter-plugins`, then `/plugin install evermatter@evermatter`, then sign in through `/mcp`. In Claude and Cowork, upload this file as a plugin, open the plugin's Connectors tab, connect Evermatter and sign in to your Evermatter account. If you installed Evermatter from the Claude directory, added it as a connector or use the local Evermatter plugin, remove that first, so Claude does not hold two connections or run each hook twice. Then chat normally. When something is worth keeping, ask Evermatter to remember it; in a new chat, ask about what you saved or where you left off.
 
 For example:
 

@@ -289,6 +289,13 @@ def build_packages(
             + (f"{identity_override['lead']}\n\n" if identity_override.get("lead") else "")
             + f"{definition['description']}\n\n"
             "## Getting started\n\n"
+            # An unlisted edition installs in Claude Code from its own marketplace, so that
+            # route leads, before the upload steps for Claude and Cowork.
+            + (
+                f"In Claude Code, {claude_code_install}, then sign in through `/mcp`. "
+                if hooked and not listed and not packaged
+                else ""
+            )
             + (
                 f"{identity_override['getting_started']} "
                 if identity_override.get("getting_started")
