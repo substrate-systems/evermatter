@@ -110,12 +110,22 @@ def for_note(vault_root: Path, note: str, body: str, *, purpose: str | None = No
     from .governance import egress, principal
 
     root = Path(vault_root)
-    links, cut = _released_links(root, body, note, READ_BUDGET)
+
+    def whole() -> bool:
+        with principal.declared_purpose_scope(purpose):
+            return note in egress.full_release_among(root, [note], require_unstripped=True)
+
+    try:
+        links, cut = _released_links(root, body, note, READ_BUDGET)
+    except Exception:
+        # The caller tells a failure as "could not be checked"; a reader without the whole note learns nothing of its links.
+        if whole():
+            raise
+        return Pointed([], False, None, 0)
     if not links and not cut:
         return Pointed([], False, None, 0)  # nothing is linked, so no release decision is owed
-    with principal.declared_purpose_scope(purpose):
-        if note not in egress.full_release_among(root, [note], require_unstripped=True):
-            return Pointed([], False, None, 0)
+    if not whole():
+        return Pointed([], False, None, 0)
     pointed = Pointed([], False, None, 0)
     if links:
         visible = egress.reader_view(root, purpose=purpose)
@@ -125,8 +135,8 @@ def for_note(vault_root: Path, note: str, body: str, *, purpose: str | None = No
         else:
             resolved = _resolved(root, note, links, resolver=resolver, visible=visible)
             pointed = _released(root, [resolved], purpose=purpose, budget=READ_BUDGET, diagnose=True)[0]
-    # Every cause that holds is told: a resolver that is not ready and a note past the link budget both leave the list short.
-    reasons = [reason for reason in (pointed.unchecked, TOO_MANY_LINKS if cut else None) if reason]
+    # Every cause that holds is told, the lasting one first: a note past the link budget stays short on every read.
+    reasons = [reason for reason in (TOO_MANY_LINKS if cut else None, pointed.unchecked) if reason]
     return pointed._replace(unchecked="; ".join(reasons) or None)
 
 
@@ -135,8 +145,8 @@ def _released(
 ) -> list[Pointed]:
     """The pointers each group of resolved pages keeps, one budget shared in order, and what is in doubt.
 
-    Pages come from the page cache's memory where it holds them, and one catalogue lookup serves the rest;
-    a held row needs no read, and the release check re-reads a governed page against its pin. `diagnose` is
+    The page cache's memory and one catalogue lookup tell which linked pages are pictures; each picture that
+    spends a slot is then read stat-checked, and the release check re-reads a governed page against its pin. `diagnose` is
     for the surface that tells its reader what is in doubt: it also looks up the pages that ambiguous links
     name and checks each page the catalogue lacks, and a surface that does not asks for none of that.
     """
@@ -163,7 +173,9 @@ def _released(
                 break
             if not _candidate(path, held, file_types):
                 continue
-            picture = held.get(path) or find_corpus.CACHE.get(root / path, root)
+            # The stat-checked read, never the memory copy: a page edited outside Evermatter is read as it is now,
+            # so its pin matches its bytes and the release check below can pass. At most one read per slot.
+            picture = find_corpus.CACHE.get(root / path, root)
             if picture is None or not picture_terms.is_picture(picture.frontmatter) or not picture.media_file:
                 continue
             # A refused picture spends its slot too: the slot bounds the decisions, not the pointers kept.
@@ -197,8 +209,8 @@ def _in_doubt(root: Path, group: Resolved, held: dict[str, Any], file_types: dic
         path not in held and path not in file_types and lexstore.owes_custody_row(root, path) for path in _named(group)
     )
     ambiguous = sum(1 for names in group.ambiguous if any(_candidate(name, held, file_types) for name in names))
-    # A catalogue that is switched off never gains a row, so time does not cure it and the read advises no retry.
-    cause = NOT_READY if lexstore.duplicate_index_configured() else FAILED
+    # Only a configuration change brings back a switched-off catalogue, so then the read advises no retry.
+    cause = NOT_READY if lexstore.page_catalogue_kept() else FAILED
     return (cause if unknown else None), ambiguous
 
 

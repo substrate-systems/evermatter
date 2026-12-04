@@ -6444,7 +6444,7 @@ def page_file_types(vault_root: Path, rel_paths: Iterable[str]) -> dict[str, str
     leaves the enrichment out.
     """
     wanted = list(dict.fromkeys(str(rel) for rel in rel_paths))
-    if not wanted or not _custody_catalogue_live(vault_root):
+    if not wanted or not _page_catalogue_answers(vault_root):
         return {}
     return get_store(vault_root).page_file_types(wanted)
 
@@ -6457,7 +6457,7 @@ def paths_of_file_type(vault_root: Path, file_type: str, *, after: str = "", lim
     None (absent, unusable, unreadable or mid-rebuild) is not "no such pages": a caller that must
     see every page waits for a catalogue that can answer.
     """
-    if not _custody_catalogue_live(vault_root):
+    if not _page_catalogue_answers(vault_root):
         return None
     return get_store(vault_root).paths_of_file_type(file_type, after=after, limit=limit)
 
@@ -6472,6 +6472,18 @@ def page_eligibility_rows(
     if not _custody_catalogue_live(vault_root):
         return dict.fromkeys(wanted, None)
     return get_store(vault_root).page_eligibility_rows(wanted)
+
+
+def page_catalogue_kept() -> bool:
+    """Whether the configuration keeps the page catalogue at all. False is final: only a configuration change
+    brings the catalogue back, so a caller that found no row advises no retry."""
+    return _catalog_usable()
+
+
+def _page_catalogue_answers(vault_root: Path) -> bool:
+    """Whether a page catalogue exists to answer a page lookup: the store's own rows in store mode, the sidecar
+    file otherwise. Store mode never rebuilds the sidecar, so its absence there says nothing about the rows."""
+    return store_rows_serve(vault_root) or _custody_catalogue_live(vault_root)
 
 
 def _custody_catalogue_live(vault_root: Path) -> bool:
