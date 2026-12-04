@@ -281,7 +281,7 @@ def _stored_index_folders(
         slice_dir.relative_to(root).as_posix() for _, _, slice_dir in slices
     )
     with read.snapshot(root) as view:
-        by_prefix = {path + "/": (directory, name) for path, (directory, name, _) in zip(area_paths, slices)}
+        by_prefix = {path + "/": (directory, name) for path, (directory, name, _) in zip(area_paths, slices, strict=True)}
         for prefix, parent, count in view.index_folder_counts(area_paths):
             directory, name = by_prefix[prefix]
             relative = parent[len(prefix):].removesuffix("/")
