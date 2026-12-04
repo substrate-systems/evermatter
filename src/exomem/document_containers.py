@@ -510,6 +510,11 @@ def _remembered_unclaimed_bytes(root: Path, path: str, content_sha256: str) -> b
     return True
 
 
+def claim_page_path(path: str) -> str:
+    """The Markdown page that can carry the custody claim for this path."""
+    return path if path.lower().endswith(".md") else path + ".md"
+
+
 def parent_binding_for_path(root: Path, path: str, *, content: bytes | None = None, artifact_copy: reserved_paths.GenericFileCopy | None = None) -> originals.BinaryBinding | None:
     """Resolve direct pages, binary originals and extraction parts through one binding validator."""
     if not isinstance(path, str):
@@ -525,7 +530,7 @@ def parent_binding_for_path(root: Path, path: str, *, content: bytes | None = No
     if (
         content is None
         and not _OVERLAY.get()
-        and not vault_store_read.serves(root, path if path.lower().endswith(".md") else path + ".md")
+        and not vault_store_read.serves(root, claim_page_path(path))
         and _remembered_unclaimed(root, path)
     ):
         return None
@@ -540,7 +545,7 @@ def parent_binding_for_path(root: Path, path: str, *, content: bytes | None = No
     if supplied_digest is not None and _remembered_unclaimed_bytes(root, path, supplied_digest):
         return None
     spelling = path
-    page_path = path if path.lower().endswith(".md") else path + ".md"
+    page_path = claim_page_path(path)
     staged = _OVERLAY.get().get(page_path)
     raw = content if page_path == path and content is not None else (staged.encode("utf-8") if isinstance(staged, str) else None)
     path = PurePosixPath(path.replace("\\", "/")).as_posix()
@@ -549,7 +554,7 @@ def parent_binding_for_path(root: Path, path: str, *, content: bytes | None = No
         parent, leaf = reserved_paths._leaf_spelling(path)
         path = PurePosixPath(parent, leaf).as_posix()
         classified = reserved_paths.classify_logical(path)
-    page_path = path if path.lower().endswith(".md") else path + ".md"
+    page_path = claim_page_path(path)
     staged = _OVERLAY.get().get(page_path)
     if raw is None:
         raw = content if page_path == path and content is not None else (staged.encode("utf-8") if isinstance(staged, str) else None)
@@ -650,10 +655,7 @@ def _stored_unclaimed(root: Path, path: str, digest: str | None, content: bytes 
             previous is None or previous[0] is not scope or count >= 2 * max(1, previous[1])
         )
         if prefetch:
-            requested.update(
-                rel if rel.lower().endswith(".md") else rel + ".md"
-                for rel in scope.pending()
-            )
+            requested.update(claim_page_path(rel) for rel in scope.pending())
         requested.difference_update(known)
         with read.snapshot(root) as view:
             rows = view.page_metas(requested)

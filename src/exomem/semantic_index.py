@@ -663,8 +663,11 @@ class Interpretations:
     by `public_dependency`; it never keeps a private instance's.
     """
 
-    def __init__(self, vault_root: Path) -> None:
+    def __init__(
+        self, vault_root: Path, *, prepare_scope: Callable[[str | None], None] | None = None,
+    ) -> None:
         self.root = Path(vault_root)
+        self._prepare_scope = prepare_scope
         try:
             self._configuration = instances.configuration(self.root)
         except (ValueError, OSError) as error:
@@ -707,6 +710,8 @@ class Interpretations:
         scope = None if scope == instances.PUBLIC_INSTANCE else scope
         if scope not in self._snapshots:
             try:
+                if self._prepare_scope is not None:
+                    self._prepare_scope(scope)
                 self._snapshots[scope] = {
                     "binding": self.selection.binding_revision(INTERPRETATION_SUBJECTS[-1], scope),
                     "snapshots": {

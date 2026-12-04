@@ -310,9 +310,9 @@ class CallerView:
         visible = egress.restricted_release_filter(root, principal=principal, purpose=declared)
         binding = _digest(json.dumps([who.audience_id, who.authorization_session_id, declared]))
         # The project registry is a vault file like any other: a restricted caller reads it only at full release.
-        projects_admitted = visible is None or egress.release_level_for_path_only(
-            root, project_keys.registry_relpath(), principal=principal, purpose=declared
-        ) >= egress.LEVEL_FULL
+        projects_admitted = project_keys.registry_admitted(
+            root, unrestricted=visible is None, principal=principal, purpose=declared,
+        )
         return cls(
             visible, declared, binding, _registry_admitted(root, principal, purpose, source_taxonomy.DOMAIN_SPEC),
             projects_admitted, _registry_admitted(root, principal, purpose, topic_carriers.SPEC),

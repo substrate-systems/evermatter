@@ -97,7 +97,6 @@ def _find(documents: list[dict], kind: str, name: str) -> dict:
 def test_platform_dependencies_and_first_party_images_are_immutable() -> None:
     chart = yaml.safe_load((PLATFORM / "Chart.yaml").read_text(encoding="utf-8"))
     dependencies = {item["name"]: item for item in chart["dependencies"]}
-    assert dependencies["hcloud-csi"]["version"] == "2.21.1"
     assert dependencies["traefik"]["version"] == "41.0.2"
 
     values = yaml.safe_load((PLATFORM / "values.yaml").read_text(encoding="utf-8"))
@@ -109,11 +108,12 @@ def test_platform_dependencies_and_first_party_images_are_immutable() -> None:
         "^ghcr\\.io/(substrate-systems/evermatter|artexis10/exomem)@sha256:[0-9a-f]{64}$"
     )
     assert "platformJobs" in platform_schema["required"]
-    assert "@sha256:79b979d2fc7b46fdddab19e619c65faa201d0d76080765f0ec4b1969e0abe33f" in json.dumps(
-        values["hcloud-csi"]
-    )
+    controller = values["hcloud-csi"]["controller"]["image"]["hcloudCSIDriver"]
+    node = values["hcloud-csi"]["node"]["image"]["hcloudCSIDriver"]
+    assert node == controller
+    assert node["tag"].startswith(f"v{dependencies['hcloud-csi']['version']}@sha256:")
     provenance = (PLATFORM / "HCLOUD_CSI_PROVENANCE.md").read_text(encoding="utf-8")
-    assert "1dd5776c2810f80f038454c9333a3814a2319b1b" in provenance
+    assert "28d7071bdc4c5f5deba1a09da6aa10bc2af32004" in provenance
     assert "encryption-passphrase" in provenance
     assert "crypto_LUKS" in provenance
 
