@@ -584,7 +584,8 @@ CLI_REQUIRED=0
 if [[ "$CLI_SYNC" == "always" ]] || { [[ "$CLI_SYNC" == "auto" ]] && exomem_uv_tool_name >/dev/null; }; then
     CLI_REQUIRED=1
 fi
-exomem_write_owned_managed_manifest "$UNIT_FILE" "$VENV_PYTHON" "$SERVED" "$PROFILE" "http://127.0.0.1:$PORT"
+exomem_write_owned_managed_manifest \
+    "$UNIT_FILE" "$VENV_PYTHON" "$SERVED" "$PROFILE" "http://127.0.0.1:$PORT" "$VAULT"
 exomem_sync_uv_cli "$CLI_SYNC" "$SERVED"
 if [[ "$CLI_SYNC" != "never" ]]; then
     exomem_verify_visible_clis "$SERVED" "$VENV_PYTHON" "$CLI_REQUIRED"

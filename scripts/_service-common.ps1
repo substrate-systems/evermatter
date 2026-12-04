@@ -797,7 +797,8 @@ function Write-ExomemManagedManifest {
     param(
         [string]$ServiceVersion,
         [string]$ServiceProfile,
-        [string]$ServiceTarget
+        [string]$ServiceTarget,
+        [string]$VaultRoot = ""
     )
 
     $path = Get-ExomemManagedManifestPath
@@ -811,6 +812,8 @@ function Write-ExomemManagedManifest {
         cli_profile = "lean"
         cli_route = "direct"
     }
+    # Local CLI commands read the service's vault from here when the shell does not name one.
+    if ($VaultRoot) { $payload.vault_root = $VaultRoot }
     $temporary = "$path.$PID.tmp"
     $payload | ConvertTo-Json | Set-Content -Path $temporary -Encoding utf8
     Move-Item -LiteralPath $temporary -Destination $path -Force

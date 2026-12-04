@@ -1080,7 +1080,7 @@ def test_preserve_artifacts_keeps_append_only_collision_as_one_failed_outcome(
 
 
 def test_preserve_artifacts_marks_commit_before_media_reconciliation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     from exomem import client_artifacts, media_processing
 
@@ -1130,6 +1130,8 @@ def test_preserve_artifacts_marks_commit_before_media_reconciliation(
     assert result["files"][0]["warnings"] == [
         "media reconciliation failed; evidence remains recoverable"
     ]
+    # The cause reaches the service log: on 2026-11-22 a warning without it left the failure undiagnosable.
+    assert any(r.exc_info and "worker unavailable" in str(r.exc_info[1]) for r in caplog.records)
 
 
 class _NullBoundaryManager:

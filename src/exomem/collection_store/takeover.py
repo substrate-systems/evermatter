@@ -26,6 +26,9 @@ from .. import held_fs
 from . import authority, chain, connection, legacy_originals, replica, schema, snapshot
 
 RECHECK_SECONDS = 10.0
+# How long settlement waits for checkout borrowers and the release pins of reads beside a pending
+# takeover before it stays pending; one shipped Records deadline, the longest a new pin waits.
+SETTLE_DRAIN_SECONDS = 1.0
 ATTENTION_SECONDS = 15 * 60.0
 REMEDY = ("wait for vault sync to deliver Knowledge Base/_Collections/collections.sqlite, or "
           "continue from this host's copy with adopt-local: maintain_memory(mode=\"collections-store-adopt-local\") "
