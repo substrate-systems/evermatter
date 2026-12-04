@@ -322,16 +322,11 @@ class Access:
 
 def access(principal: Any) -> Access:
     """The receipt read's own login checks, for a call that acts on one kept row."""
-    from . import write_intake, write_intake_access
+    from . import write_intake
 
     started_at = time.perf_counter()
+    # One issuer check: an invalid login reads as a missing row, an unconfirmed one as retryable.
     write_intake._check_login(principal, write=True, exact=True)  # noqa: SLF001
-    if (
-        principal is not None
-        and write_intake_access.needs_authoritative_release(principal)
-        and not write_intake_access.can_release(principal, exact=True)
-    ):
-        raise write_intake.reference_unavailable(started_at)
     return Access(
         started_at,
         write_intake._read_scope(principal),  # noqa: SLF001
