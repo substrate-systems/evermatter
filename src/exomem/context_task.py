@@ -752,8 +752,6 @@ def _selected_method(
                 # The follow text rides with the body it governs, so it is served with the contract and cut with it.
                 try:
                     item["skill"] = skill_block.live(root, carrier["path"], str(source.public.get("body") or ""), caller=caller)
-                    # The files are listed as a read of the page lists them, so the agent can open what the body names.
-                    item["skill"].update(skill_block.files_fields(root, carrier["path"]))
                 except TaskDeadline:
                     raise
                 except Exception:  # noqa: BLE001 - a block that cannot be built costs the block, never the method it rides with

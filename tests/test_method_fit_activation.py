@@ -93,20 +93,6 @@ def test_a_selected_skill_is_served_first_with_its_whole_contract(vault: Path, m
     assert SKILL not in [item["source_ref"] for item in packet["task_context"]["candidates"]]
 
 
-def test_a_selected_skill_lists_its_folder_files_as_a_read_of_its_page_does(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The contract names a checklist the agent can only open when the selected method says where it is."""
-    _write(vault, "Knowledge Base/Skills/kiln-firing/references/cones.md", "# Cones\n\n- cone 06\n")
-    _seed(vault)
-    _judge(monkeypatch, {"methods": ["kiln-firing"]})
-
-    (method,) = _selected(_activate(vault, turn=TURN, max_chars=6000))
-
-    assert method["skill"]["files"] == [{
-        "path": "references/cones.md", "ref": "Knowledge Base/Skills/kiln-firing/references/cones.md",
-        "size": len("# Cones\n\n- cone 06\n"),
-    }]
-
-
 def test_a_skill_block_that_cannot_be_built_costs_the_block_and_not_the_selected_method(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
