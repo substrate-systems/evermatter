@@ -54,14 +54,16 @@ One comparison adds all its matches together, and neither step adds to a page th
 
 A match that nobody confirmed must be visible and have one undo.
 
-**Visible.** Two fields on the recording's page show it, and both use the transcript's memory id, which a move keeps:
+**Visible.** Three more fields on the recording's page show it:
 
-- `transcripts_matched` maps each transcript that a comparison linked to the time of the match. A link that a person added has no entry, and removing a link removes its entry.
-- `text_from` names the transcript that supplied the text. It describes the published text, as the engine's name does, so every later publication of other text clears it.
+- `transcripts_matched` lists the links that the comparison added, and `transcripts_matched_at` holds its time. One time is exact, because a page receives links from at most one comparison. A link that a person added is only in `transcripts`.
+- `text_from` links to the transcript that supplied the text. It describes the published text, as the engine's name does, so every later publication of other text clears it.
+
+Both link fields are pointers like `transcripts`, so a move rewrites all three together.
 
 **One undo.** Removing the link to the transcript in `text_from` queues the existing job that transcribes a recording again. That job keeps the old text until the new text is published, and D3 already makes it skip both steps. The edit that removes the link queues the job when it commits. Media reconciliation makes the same check for an edit made in the file itself.
 
-The undo applies when no entry of the list resolves to the transcript in `text_from`, whether or not that transcript still exists. An entry that resolves to no page counts as held, so a moved, deleted or unreadable transcript never starts it. It queues nothing while the recording has an extraction job in any state, so a recording that fails is not tried again and again.
+The undo applies when `transcripts` holds no entry for the target of `text_from`. Two links are the same when they resolve to the same page, or when they are written the same. So a moved or deleted transcript never starts the undo, because both fields still agree, and unlinking a transcript before deleting it does. The undo queues nothing while the recording has an extraction job in any state, so a recording that fails is not tried again and again.
 
 ### D5. When the transcript's text is used
 
@@ -80,7 +82,7 @@ Reading the transcript as a reference on each access was the alternative. Every 
 
 The worker uses or links a transcript only when both pages have the same set of governance scopes, the same access tier and the same raw-protection mark. The parent checks this again at commit. Equality is exact, while "every reader of one may read the other" cannot be computed from the policy's selectors and exclusions. When one differs, the recording is transcribed and no link is added.
 
-The fields `transcripts`, `transcripts_matched` and `text_from` join the reference fields that disclosure removes for a reader who may not see the target. So a transcript that is restricted later is no longer named. Text that the recording already holds stays, as with any text that was copied between pages.
+The link fields `transcripts`, `transcripts_matched` and `text_from` join the reference fields that disclosure removes for a reader who may not see the target. So a transcript that is restricted later is no longer named. Text that the recording already holds stays, as with any text that was copied between pages.
 
 ### D7. Failure
 
