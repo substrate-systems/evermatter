@@ -3468,9 +3468,11 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
     while rederive.settle(stored, writer) == rederive.ADVANCED:
         pass
     first_pass = timed_scope_pass(stored, writer)
-    with read.snapshot(stored) as snapshot:
-        report["rows"] = {table: snapshot.connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+    # The drill counts whole tables, which the store guard denies on a request's reader.
+    with closing(connection.open_reader(connection.store_path(stored), governed=False)) as whole:
+        report["rows"] = {table: whole.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                           for table in ("store_pages", "semantic_units", "graph_nodes", "graph_edges")}
+    with read.snapshot(stored) as snapshot:
         if snapshot.connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'page_scope_set'").fetchone():
             report["scope_sets"] = {
                 **scope_sets.census(snapshot.connection, stored, scope_sets.current_basis(stored).epoch),
