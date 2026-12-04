@@ -73,6 +73,27 @@ def test_two_live_skills_with_one_name_are_one_finding_and_a_switched_off_twin_i
     assert found.meta["count"] == 2
 
 
+def test_a_skill_named_outside_the_agent_skills_format_is_reported_and_the_catalogue_still_lists_it(skills_vault):
+    _skill_page(skills_vault, CHECK, "Plan A Trip")
+    _skill_page(skills_vault, MEETING, "plan-a-trip")
+    _refresh(skills_vault)
+
+    (found,) = _of(skills_vault, skill_findings.INVALID_NAME)
+
+    assert (found.path, found.meta["name"]) == (CHECK, "Plan A Trip")
+    assert "Plan A Trip" in _names(_activate(skills_vault)["skills"])
+
+
+@pytest.mark.parametrize("name", ["a", "plan-a-trip", "v2-plan", "x" * 64])
+def test_a_name_in_the_format_is_no_finding(name):
+    assert vault_skills.name_fits_format(name)
+
+
+@pytest.mark.parametrize("name", ["", "Plan", "plan a trip", "-plan", "plan-", "plan--trip", "plan_trip", "plän", "x" * 65])
+def test_a_name_outside_the_format_is_a_finding(name):
+    assert not vault_skills.name_fits_format(name)
+
+
 def test_a_skill_page_without_its_fields_is_reported_and_a_captured_one_in_sources_is_not(skills_vault):
     found = _of(skills_vault, skill_findings.MISSING_FIELDS)
 

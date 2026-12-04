@@ -46,7 +46,7 @@
 #   budgets:
 #     stance_max_chars: 2400                       # global stance lines, 0..8000
 #     skills_max_chars: 5000                       # skills catalogue, 0..8000
-#     skill_summary_max_chars: 300                 # one skill's summary, 40..1000
+#     skill_summary_max_chars: 300                 # one collection's summary, 40..1000
 #     skills_turn_max_chars: 800                   # an overflowing catalogue's turn items, 0..8000
 #     domain_profile_max_chars: 1200               # one domain's profile lines, 0..8000
 #     profiles_max_chars: 2400                     # all profiles served in one response, 0..8000
@@ -135,9 +135,9 @@ resolution:
 
 # Response budgets: how many characters a block may spend. `stance_max_chars` caps the
 # global stance lines every maps response carries (0..8000). `skills_max_chars` caps the
-# skills catalogue sent once per conversation (0..8000), and `skill_summary_max_chars` the
-# summary of each skill in it (40..1000). When the catalogue overflows, `skills_turn_max_chars`
-# caps the unlisted items of the turn's domains, named beside it on each turn (0..8000; 0 turns them off).
+# skills catalogue sent once per conversation (0..8000); each skill in it carries its whole description, and
+# `skill_summary_max_chars` cuts the first-sentence summary of each collection in it (40..1000).
+# When the catalogue overflows, `skills_turn_max_chars` caps the unlisted items of the turn's domains, named beside it on each turn (0..8000; 0 turns them off).
 # `skills_names_max_chars` caps the names of the items the catalogue had no room to list, sent with it so the
 # agent sees every skill and collection it may choose from (0..8000; 0 turns them off). When the deployment configures a method-fit placement,
 # a bounded model may select at most `method_fit_max_items` skills or Records collections for a
@@ -158,7 +158,7 @@ resolution:
 # without an index on the order field (0..2000). Override any of them with `budgets: {stance_max_chars: 2400}`.
 budgets:
   stance_max_chars: 1600
-  skills_max_chars: 3500
+  skills_max_chars: 8000
   skill_summary_max_chars: 200
   skills_turn_max_chars: 800
   skills_names_max_chars: 2400

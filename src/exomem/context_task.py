@@ -632,8 +632,7 @@ def _method_items(
         if skill is not None and reference == skill_ref(source):
             # A skill page is one method as a whole: it carries its full description and no unit attribution.
             method.update(
-                kind=SKILL_KIND, name=skill.name, read_ref=skill_ref(source),
-                description=" ".join(egress.without_wikilinks(skill.description).split()),
+                kind=SKILL_KIND, name=skill.name, read_ref=skill_ref(source), description=_released_description(skill),
             )
             if selection:
                 method["selection"] = selection
@@ -643,6 +642,11 @@ def _method_items(
             method["attribution"] = source.title
         items.append(method)
     return items
+
+
+def _released_description(skill: vault_skills.Skill) -> str:
+    """A released skill's description as it is served: wiki links removed whole, whitespace collapsed to single spaces."""
+    return " ".join(egress.without_wikilinks(skill.description).split())
 
 
 def _skill_description(source: SourceProjection) -> str:
@@ -907,9 +911,10 @@ def compile_context(
             if source.title:
                 item["title"] = source.title
             if skill := source.skill:
-                # The catalogue arrives once per conversation, so a skill lead says what it is on every turn. Its
-                # description stays in the catalogue: a lead must stay cheap.
-                item["kind"], item["name"] = SKILL_KIND, skill.name
+                # The catalogue is out of view after a compaction and for a skill it left unlisted, so a skill lead
+                # says what it is and what it is for on every turn. The description is the caller's released one and
+                # is charged to the turn allowance with the lead; the lead's projection already holds it, so no read is added.
+                item["kind"], item["name"], item["description"] = SKILL_KIND, skill.name, _released_description(skill)
             if source.carrier:
                 item["carrier"] = source.carrier
             identity = item["ref"], item["source_version"]

@@ -38,6 +38,8 @@ class DirectoryEntry:
     size_bytes: int | None
     updated: str | None  # ISO date if available
     frontmatter_type: str | None = None  # for .md files only
+    #: The file's modification time in seconds, for a caller that keys a cache on it; not part of the wire shape.
+    mtime: float | None = None
 
     def as_dict(self) -> dict:
         return {
@@ -356,4 +358,5 @@ def _entry_for_held(
         size_bytes=entry.size_bytes,
         updated=updated,
         frontmatter_type=fm_type,
+        mtime=entry.mtime,
     )

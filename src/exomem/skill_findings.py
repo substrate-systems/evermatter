@@ -1,4 +1,4 @@
-"""Owner findings about vault skills: a broken link, a shared name and a page that is no skill; and the skills the status filter hides.
+"""Owner findings about vault skills: a broken link, a shared name, a name outside the Agent Skills format and a page that is no skill; and the skills the status filter hides.
 
 An audit reads the catalogue's rows of `SKILL.md` pages in one native filter that opens no page (it scans the
 catalogue's rows once, so that read grows with the catalogue), and opens only the live skills' pages, to read their
@@ -27,6 +27,7 @@ PER_KIND = 50
 BROKEN_LINK = "broken_link"
 DUPLICATE_NAME = "duplicate_name"
 MISSING_FIELDS = "missing_fields"
+INVALID_NAME = "invalid_name"
 OMITTED = "omitted"
 NOT_CHECKED = "not_checked"
 
@@ -64,6 +65,7 @@ def check(vault_root: Path) -> tuple[list[AuditFinding], str, dict[str, Any] | N
     kinds = {
         MISSING_FIELDS: _missing_fields(path for path, name, _class in rows if not name),
         DUPLICATE_NAME: _duplicate_names(live),
+        INVALID_NAME: _invalid_names(live),
         BROKEN_LINK: _broken_links(root, live, {path: lifecycle_class for path, _name, lifecycle_class in skills}),
     }
     findings: list[AuditFinding] = []
@@ -112,6 +114,30 @@ def _duplicate_names(live: list[tuple[str, str]]) -> list[AuditFinding]:
         )
         for name, paths in sorted(by_name.items())
         if len(paths) > 1
+    ]
+
+
+def _invalid_names(live: list[tuple[str, str]]) -> list[AuditFinding]:
+    """One finding per live skill whose name a client that lists skills would refuse; the skill stays in every other route.
+
+    What it prevents: an owner who sees a skill in recall and never in the client's skill list. It only reports, so a
+    wrong finding costs the owner one look at a name.
+    """
+    return [
+        AuditFinding(
+            category=CATEGORY, severity="warn", path=path,
+            detail=(
+                f"The skill name {name[:_TARGET_CHARS]!r} is outside the Agent Skills format, so a client that lists skills "
+                "does not show it. Recall and read_page still offer it."
+            ),
+            proposed_fix=(
+                f"Name it with 1 to {vault_skills.NAME_MAX_CHARS} lowercase letters, digits and single hyphens, "
+                "such as plan-a-trip."
+            ),
+            meta={"class": INVALID_NAME, "name": name[:_TARGET_CHARS]},
+        )
+        for path, name in live
+        if not vault_skills.name_fits_format(name)
     ]
 
 

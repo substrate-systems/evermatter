@@ -23,7 +23,7 @@ KIND_SKILL = "skill"
 KIND_COLLECTION = "collection"
 
 # The published Agent Skills format limits a description to 1,024 characters; the catalogue keeps that much of it,
-# so the vault's summary bound (`budgets.skill_summary_max_chars`, at most 1,000) never meets the stored text first.
+# and a skill's catalogue summary is that whole description.
 DESCRIPTION_MAX_CHARS = 1024
 # A client lists tens of native skills; these bounds keep a hostile or broken request cheap.
 NATIVE_SKILLS_MAX = 200
@@ -77,6 +77,22 @@ def recognise(rel_path: str, frontmatter: Mapping[str, Any] | None) -> Skill | N
     return Skill(name, description) if name and description else None
 
 
+#: The published Agent Skills limit on a skill's name, which a client that lists skills over MCP enforces.
+NAME_MAX_CHARS = 64
+
+
+def name_fits_format(name: str) -> bool:
+    """Whether `name` meets the Agent Skills name format a client enforces when it lists a skill.
+
+    The format is 1 to 64 characters of lowercase ASCII letters and digits, in parts that single hyphens join: no
+    leading, trailing or doubled hyphen. It is a published format, so this checks shape and never meaning. A name
+    outside it is still a skill for the catalogue and `read_page`; only a client that lists skills refuses it.
+    """
+    if not 0 < len(name) <= NAME_MAX_CHARS:
+        return False
+    return all(part and part.isascii() and part.isalnum() and part == part.lower() for part in name.split("-"))
+
+
 def names_skill_file(target: str) -> bool:
     """Whether a path or link target ends in the Agent Skills file name, with or without `.md`.
 
@@ -123,10 +139,16 @@ def bounded_native_names(names: object) -> frozenset[str]:
 
 
 def task_lead_label(item: Mapping[str, Any]) -> str:
-    """Label a task lead for packet budgeting and the standalone hook."""
+    """Label a task lead for packet budgeting and the standalone hook.
+
+    A skill lead names the skill and, when the lead carries it, the description that says when it fits.
+    """
     if item.get("kind") == KIND_SKILL:
-        # Quote the authored name so it cannot introduce a new instruction line.
+        # Quote the authored name and description so neither can introduce a new instruction line.
         name = json.dumps(str(item.get("name", "")), ensure_ascii=False)
+        description = " ".join(str(item.get("description") or "").split())
+        if description:
+            return f"{KIND_SKILL} {name} (described as {json.dumps(description, ensure_ascii=False)})"
         return f"{KIND_SKILL} {name}"
     return item.get("title", "")
 

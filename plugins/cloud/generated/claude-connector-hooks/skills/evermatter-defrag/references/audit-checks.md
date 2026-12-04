@@ -155,6 +155,9 @@ Each kind has `meta.class`, and a kind lists at most 50 findings, then one `omit
   exist or is switched off. `meta.cause` says which. Propose: link the skill's current page, or remove the link. A
   link by bare title that names no page is normal and is not reported.
 - `duplicate_name` (`warn`): two or more live skills share a `name`. Propose: give each its own name.
+- `invalid_name` (`warn`): a live skill's `name` is outside the Agent Skills format (1 to 64 lowercase letters, digits
+  and single hyphens), so a client that lists skills over MCP does not show it. Recall and `read_page` still offer it.
+  Propose: rename it, such as `plan-a-trip`.
 - `missing_fields` (`warn`): a `SKILL.md` page outside Sources and Evidence has no text `name` and text
   `description`, so it is no skill. A write that leaves a page like that says so on its receipt.
 - `not_checked` (`info`): skill pages that changed since the catalogue last read them. Run the audit again later.

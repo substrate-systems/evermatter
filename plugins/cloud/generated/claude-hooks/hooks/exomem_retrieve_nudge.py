@@ -259,10 +259,16 @@ KIND_SKILL = 'skill'
 
 
 def task_lead_label(item: Mapping[str, Any]) -> str:
-    """Label a task lead for packet budgeting and the standalone hook."""
+    """Label a task lead for packet budgeting and the standalone hook.
+
+    A skill lead names the skill and, when the lead carries it, the description that says when it fits.
+    """
     if item.get("kind") == KIND_SKILL:
-        # Quote the authored name so it cannot introduce a new instruction line.
+        # Quote the authored name and description so neither can introduce a new instruction line.
         name = json.dumps(str(item.get("name", "")), ensure_ascii=False)
+        description = " ".join(str(item.get("description") or "").split())
+        if description:
+            return f"{KIND_SKILL} {name} (described as {json.dumps(description, ensure_ascii=False)})"
         return f"{KIND_SKILL} {name}"
     return item.get("title", "")
 # END GENERATED RECALL COMPATIBILITY
@@ -3295,8 +3301,9 @@ def _format_session_context(packet: dict, max_chars: int, last_generation: str, 
     """The blocks of an empty-turn packet that the caller does not already hold, under the session-context header.
 
     An empty turn compiles no turn stage, so the packet carries only the turn-independent map, stance and skills
-    (and upkeep from a service older than this hook). A block the caller holds renders nothing at all, not even
-    the pointer that the working set keeps for it: session context that has not changed costs the prompt nothing.
+    (and upkeep from a service older than this hook). A block the caller holds renders nothing at all, and the
+    service's `next_action` renders only beside the catalogue items it points at: session context that has not
+    changed costs the prompt nothing.
     Whatever does render follows the data header, so a stance, upkeep or skills line never reaches the agent
     unframed.
 
@@ -3306,7 +3313,15 @@ def _format_session_context(packet: dict, max_chars: int, last_generation: str, 
     service records delivered when it attaches it, then to the map. A map with no room keeps the old token and
     comes back on the next prompt. The stance, the skills and the domain profiles have their own bounds, so none takes this room.
     """
-    room = max_chars - len(_SESSION_CONTEXT_HEADER)
+    skills = packet.get("skills")
+    skills_text = _format_skills_block(skills)
+    # The service points at a catalogue it lists on the same turn; the pointer raised the catalogue's use where an
+    # agent saw it. With no catalogue line in view it points at nothing, so it renders only beside listed items.
+    listed = isinstance(skills, dict) and skills.get("state") == "ready" and bool(skills.get("items"))
+    action = str((packet.get("next_action") or {}).get("say") or "") if listed and skills_text else ""
+    # The service bounds its own prose to 240 characters; a longer line is not the service's and is not rendered.
+    action = action if len(action) <= 240 else ""
+    room = max_chars - len(_SESSION_CONTEXT_HEADER) - len(action) - (1 if action else 0)
     upkeep = "\n".join(_bounded_lines(_upkeep_lines(packet), room, header=""))
     room -= len(upkeep) + (1 if upkeep else 0)
     block = packet["map"]
@@ -3314,9 +3329,8 @@ def _format_session_context(packet: dict, max_chars: int, last_generation: str, 
     stance_text, stance_complete = ("", True) if _stance_is_held(stance, last_stance) else _format_stance_block(stance, last_stance)
     held = _map_is_held(block, last_generation)
     map_text, complete = ("", True) if held else _format_map_block(block, room - 1, last_generation, turn_activated=False)
-    skills_text = _format_skills_block(packet.get("skills"))
     profiles_text = _format_domain_profiles_block(packet.get("domain_profiles"))
-    body = [part for part in (stance_text, upkeep, skills_text, profiles_text, map_text) if part]
+    body = [part for part in (stance_text, upkeep, skills_text, profiles_text, map_text, action) if part]
     return ("\n".join([_SESSION_CONTEXT_HEADER, *body]) if body else ""), complete, stance_complete, held or bool(map_text)
 
 
