@@ -183,7 +183,7 @@ Name mentions keep vault-wide ambiguity. The entity-mention change accepted that
 
 ### D8. Ranking keeps admitted statistics
 
-A restricted `find` takes its admission from `named_pages`. The BM25 statistics stay with `_admitted_corpus_statistics` (`src/exomem/lexstore.py:12898`), keyed by the admitted relation's content and the generation, never by the caller.
+A restricted `find` takes its admission from `named_pages`, and its ranking statistics come from the same set. For a filtering caller, the passage lane of `ask_memory` and `search` ranks its lexical matches over statistics drawn from the page cut (D9), as the page and unit lanes rank over admitted statistics: it runs no FTS5 `bm25()` and reads no document count of the whole embedding sidecar. The BM25 statistics stay with `_admitted_corpus_statistics` (`src/exomem/lexstore.py:12898`), keyed by the admitted relation's content and the generation, never by the caller.
 
 FTS5 `bm25()` never ranks a filtering caller. It uses whole-corpus statistics, which would open a document-frequency channel that today's code closes.
 
@@ -246,7 +246,7 @@ A mapped table becomes protected with the batch that converts its readers. `page
 - `graph_meta` names no page.
 - Records tables (`items`, `item_versions`, `projection_state`, `held_candidates`, `collection_manifests` and the rest, each named in the registry) keep their rows on the collection governance layer (Non-Goals).
 
-**Sidecar files this change does not guard.** Each of these is a separate SQLite file, and each keeps today's reader-side filter:
+**Sidecar files this change does not guard.** Each of these is a separate SQLite file that no authorizer guards. From batch 5 the readers of the embedding sidecar and the working-set index take the page cut (below); the others keep today's reader-side filter:
 
 - the embedding sidecar (`.embeddings.sqlite`: `chunks`, `semantic_unit_vectors`, `store_page_vectors`);
 - the working-set index (`.working-set.sqlite`: `anchors`, `anchor_links`, `page_names`) and the heat store (`.working-set-heat.sqlite`);
@@ -254,7 +254,7 @@ A mapped table becomes protected with the batch that converts its readers. `page
 - claims, the dreamer store, the sensed model, entity evidence and intake titles;
 - the deferred-index queues.
 
-A later batch that converts a reader of a sidecar file adds that file to the schema-walk check, with its own registry entries, inner views and binding. How a sidecar connection gets page levels is a design decision for that batch, because ATTACH is denied by the static rules. This change does not settle it. Batch 5 does that for the files that its readers use. `page_names` keeps vault-wide name ambiguity on purpose (Deliberate differences), and the guard decides each path that it returns.
+**How a sidecar reader gets page levels.** A sidecar reader takes the request's page cut. The admitted view reads the cut once for each request and floor, with one statement over `released_pages` or `named_pages`. The cut is a set of paths and its digest, and the request's end drops it. A reader that serves text or ranks passages or anchors takes `released_pages`; `find` admission and its ranking lanes take `named_pages` (D8). An unfiltered caller takes no cut. The embedding index and the working-set index apply the cut inside their own read methods, before any top-k, count or ranking statistic. A path that the store does not own keeps its reader's release check. While admission rows are behind, or the caller's view withholds every page at once, the reader keeps its current filter. The cut and the vector stamp check read the same request snapshot. A sidecar connection gets no inner views, no binding and no authorizer, because its readers rank in numpy and in process caches. A registry for each sidecar file classifies each of its tables as `cut at <floor>` or `excluded: <reason>`, and the schema walk fails on a table with no entry. With no authorizer, the canary run, not the schema walk, catches a new sidecar reader that skips the cut. The overlap advisory (`corpus_aware.search_many`) names pages in a write's reply, so the advisory that `add` and `note` run in the request takes the `released_pages` cut before its top-n. The deferred write-advisory result runs in a server-owned drain with no request, so it has no cut; it decides each path when the result is read. That its withheld candidates can still take top-n slots is old debt. ATTACH stays denied. `page_names` keeps vault-wide name ambiguity on purpose (Deliberate differences), and the guard decides each path that it returns.
 
 **The `StoreSnapshot` methods split by use** (`vault_store/read.py`, class `StoreSnapshot`):
 
@@ -400,7 +400,7 @@ Failure modes:
 **It does not claim**
 
 - That the authorizer stops deliberate bypass, or covers the FTS tables, the byte chokepoint or Python caches (the resident resolver, catalogue rows and the working-set index).
-- That the sidecar files of D9 are guarded. Each keeps today's reader-side filter until a later batch adds it.
+- That an authorizer guards the sidecar files of D9. From batch 5 the readers of the embedding sidecar and the working-set index take the page cut; the other sidecar files keep today's reader-side filter.
 - That a new reader needs no test at all. The canary run covers it. The equality check needs an argument generator.
 - That this change closes tasks 3.2 or 3.6, or improves latency.
 - That D13's memo is deleted. It becomes the engine of the stale route.
@@ -416,7 +416,7 @@ Failure modes:
 2. **Admitted view, binding, governed page views, the authorizer in CI record mode, and the equality and canary checks.** It also gives a governed or trusted source to every read of the batch-2 tables that the registered-read run reaches, and to the reads beyond it that review found. Before production denies a family, task 4.3 audits every read of its tables in the code. The page listings that serve a caller keep their per-path filter until task 6.4. Risk: disclosure. Revert: git revert.
 3. **D7, equivalence proof first.** Risk: stored data. Revert: git revert. If the equivalence fails, batch 4 keeps homonym-group re-resolution.
 4. **Every reader of the graph and inbound families,** then production deny for those families, then the deletions. The readers are `neighbors_for`, `graph_context`, relation participants, `read_connections`, `relation_census`, `topic_brief`, `unit_embeds`, `unit_moves`, `epistemic_dimensions`, `dreamer_families`, the viewer map, `list_inbound_links` and the move-or-delete inbound check. Risk: disclosure. Revert: git revert.
-5. **Admission for `find`, `ask_memory`, the working set and activation (D8).** It also adds each sidecar file that its readers use to the schema-walk check, with that file's inner views and binding (D9). Risk: recall behaviour. Revert: git revert. It depends only on batch 2.
+5. **Admission for `find`, `ask_memory`, the working set and activation (D8).** It also adds each sidecar file that its readers use to the schema-walk check, with that file's registry, and gives its readers the page cut (D9). Risk: recall behaviour. Revert: git revert. It depends only on batch 2.
 
 ## Working with the sensitivity change
 

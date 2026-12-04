@@ -346,15 +346,30 @@ CI SHALL run the authorizer in record mode and fail on a protected read outside 
 - **THEN** SQLite refuses the statement with an error
 - **AND** no row reaches the reader
 
-### Requirement: A schema-walk registry classifies every table of a guarded file
+### Requirement: A schema-walk registry classifies every table of the store file
 
-The guard SHALL cover the vault store database file and each file that a later batch adds, and no sidecar file before then. One registry in code SHALL map each table to governed or trusted views, or exclude it with a reason. A CI schema-walk check SHALL list the tables with `PRAGMA table_list`, let an FTS5 shadow table follow its virtual table, fail on any table with no entry, and decide nothing by column names.
+The guard SHALL cover the vault store database file and no sidecar file. One registry in code SHALL map each table of the store file to governed or trusted views, or exclude it with a reason. A CI schema-walk check SHALL list the tables with `PRAGMA table_list`, let an FTS5 shadow table follow its virtual table, fail on any table with no entry, and decide nothing by column names.
 
 #### Scenario: CI fails on a table with no registry entry
 
 - **WHEN** a migrated store holds a table that the registry does not list, whatever its columns
 - **THEN** the schema-walk check fails and names the table
 - **AND** a table in a sidecar file that no batch has added is not walked
+
+### Requirement: A sidecar reader takes the page cut
+
+A sidecar file that a batch adds SHALL get its own registry and the same schema-walk check. Its registry SHALL classify each table as cut at a floor or excluded with a reason. A filtering caller's reader of that file SHALL apply the request's page cut instead of an authorizer.
+
+#### Scenario: A sidecar reader cuts withheld pages before it ranks
+
+- **WHEN** a filtering caller's semantic, passage or activation read reaches the embedding sidecar or the working-set index
+- **THEN** the reader applies the request's page cut before any top-k, count or ranking statistic
+- **AND** the passage lexical lane ranks over statistics from the cut, with no FTS5 `bm25()` and no document count of the whole sidecar
+
+#### Scenario: A new sidecar table needs a registry entry
+
+- **WHEN** a sidecar file that a batch added holds a table that its registry does not list
+- **THEN** the schema-walk check fails and names the table
 
 ### Requirement: StoreSnapshot methods read by their use
 
