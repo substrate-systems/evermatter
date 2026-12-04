@@ -150,7 +150,7 @@ the script models first (Debian: `tesseract-ocr-script-latn`, `-arab`, `-cyrl`,
 `ocr.always_langs` check names the models that read and any that are missing.
 Installed models that the list leaves out stop reading pictures. Vertical
 models never join the pass. Scanned PDF pages keep routing by script, which now finds the installed script models. Each
-picture takes longer to read in the background, because every listed model reads it.
+picture takes longer to read in the background, because every listed model reads it; video scene frames are read as pictures, so a video pays this once per frame.
 Cloud cells ignore the setting. Pictures read before you set it keep their text
 until you reprocess them.
 

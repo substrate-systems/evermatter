@@ -38,8 +38,8 @@ log = logging.getLogger(__name__)
 DEFAULT_LANGS_ENV = "EXOMEM_OCR_DEFAULT_LANGS"
 # A personal install may name models (`eng+Latin+Arabic`) that read every image together, once,
 # in place of script detection: one combined pass reads mixed-script and photographed pages that
-# detection misroutes (`multilingual-recall`, "A personal install can read every image with one
-# configured model list"). Unset, routing by script is unchanged; Cloud never sets it.
+# detection misroutes (`multilingual-recall`, "A personal install can read every picture with one
+# configured model list"). Unset, routing by script is unchanged; Cloud ignores it.
 ALWAYS_LANGS_ENV = "EXOMEM_OCR_ALWAYS_LANGS"
 INVENTORY_ENV = "EXOMEM_OCR_INVENTORY"
 WORD_FLOOR_ENV = "EXOMEM_OCR_WORD_CONFIDENCE_FLOOR"
@@ -406,14 +406,20 @@ def _read(cmd: str, image: Path, lang: str | None, psm: str, workdir: Path) -> O
 
 @dataclass(frozen=True)
 class AlwaysRead:
-    """The configured always-read list, resolved against the installed models."""
+    """Whether the configured always-read list applies, resolved against the installed models.
 
-    #: Installed, horizontal models that read every image together, by their `-l` names.
-    reading: tuple[str, ...]
+    The one decision both `read_image` and the doctor read, so the doctor never reports a pass
+    that OCR is not running.
+    """
+
+    #: Why the list does not apply (`unset`, `cloud`, `no-inventory`, `none-readable`); None when it does.
+    ignored: str | None
+    #: Installed, horizontal models that read every picture together, by their `-l` names.
+    reading: tuple[str, ...] = ()
     #: Listed names that match no installed model.
-    missing: tuple[str, ...]
-    #: Installed models the list leaves out: they read nothing while the list is set.
-    unlisted: tuple[str, ...]
+    missing: tuple[str, ...] = ()
+    #: Installed models the list leaves out, which then read no picture; empty when it does not apply.
+    unlisted: tuple[str, ...] = ()
 
 
 def always_read(models: tuple[Model, ...] | None) -> AlwaysRead:
@@ -421,22 +427,26 @@ def always_read(models: tuple[Model, ...] | None) -> AlwaysRead:
 
     A listed name matches a model by its `-l` name or its base name, since distribution packages
     install script models as `script/<Name>`. Vertical models are left out: one combined pass reads
-    in automatic layout, which misreads vertical columns. Without an inventory nothing can be
-    checked, and on a Cloud cell the list is ignored, so no model reads and routing by script stays.
+    in automatic layout, which misreads vertical columns. The list does not apply when it is unset,
+    on a Cloud cell, without an inventory to check it against, or when none of its models can read;
+    routing by script then stays.
     """
     from .cloud_cell import cloud_mode_enabled
 
     named = [name.strip() for name in (os.environ.get(ALWAYS_LANGS_ENV) or "").split("+") if name.strip()]
-    if not named or models is None or cloud_mode_enabled():
-        return AlwaysRead((), (), ())
+    if not named:
+        return AlwaysRead("unset")
+    if cloud_mode_enabled():
+        return AlwaysRead("cloud")
+    if models is None:
+        return AlwaysRead("no-inventory")
     matched = {n: next((m for m in models if n in (m.name, m.base)), None) for n in named}
-    reading = tuple(m.name for m in matched.values() if m is not None and not m.vertical)
+    reading = tuple(dict.fromkeys(m.name for m in matched.values() if m is not None and not m.vertical))
+    missing = tuple(n for n, m in matched.items() if m is None)
+    if not reading:
+        return AlwaysRead("none-readable", missing=missing)
     listed = {m.name for m in matched.values() if m is not None}
-    return AlwaysRead(
-        reading=tuple(dict.fromkeys(reading)),
-        missing=tuple(n for n, m in matched.items() if m is None),
-        unlisted=tuple(m.name for m in models if m.name not in listed),
-    )
+    return AlwaysRead(None, reading, missing, tuple(m.name for m in models if m.name not in listed))
 
 
 def read_image(cmd: str, image: Path, *, combined: bool = True) -> OcrReading:
@@ -447,7 +457,7 @@ def read_image(cmd: str, image: Path, *, combined: bool = True) -> OcrReading:
     always-read list replaces detection with one combined pass over its installed models.
     """
     models = installed_models(cmd)
-    always = always_read(models).reading if combined else ()
+    always = always_read(models).reading if combined else ()  # empty unless the list applies
     if always:
         plans: list[tuple[str | None, str]] = [("+".join(always), _PSM_AUTO)]
     elif models is None:

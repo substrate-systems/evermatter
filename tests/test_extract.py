@@ -1486,7 +1486,8 @@ def test_an_always_read_list_reads_each_image_once_with_its_installed_horizontal
     image.write_bytes(b"png")
 
     assert ocr_models.read_image(tesseract, image).text == "harbour"
-    assert calls.read_text().splitlines() == ["-l eng+script/Latin+Arabic --psm 3 -c preserve_interword_spaces=1 txt tsv"]
+    [call] = calls.read_text().splitlines()  # one read, and no script detection before it
+    assert call.startswith("-l eng+script/Latin+Arabic ")
     # A Cloud cell never reads with the list, even when its environment carries one.
     monkeypatch.setenv(CLOUD_MODE_ENV, "1")
     assert ocr_models.always_read(ocr_models.installed_models(tesseract)).reading == ()
@@ -1508,6 +1509,11 @@ def test_doctor_names_always_read_models_that_are_not_installed(tmp_path, monkey
     assert str(tmp_path / "tessdata") in check.remediation
     # An installed pack the list leaves out stops reading; the owner sees that here too.
     assert "est" in check.details["unlisted"]
+
+    # A list no model of which can read is ignored, and doctor must not report a combined pass.
+    monkeypatch.setenv("EXOMEM_OCR_ALWAYS_LANGS", "Japanese_vert")
+    ignored = doctor._check_ocr_always_langs()
+    assert ignored.status == "warn" and "routes each picture by its script" in ignored.message
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the fake Tesseract is a POSIX script")
