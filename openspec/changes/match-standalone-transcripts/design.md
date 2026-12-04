@@ -28,7 +28,12 @@ This compares wording, so a translation does not match. A read text that is reco
 
 The samples' triples are the query, as quoted phrases. Single words find the right page much less often among long transcripts. The index returns at most eight pages, and only these are read and scored.
 
-Before speech recognition, the candidates are `subtitles` pages that no recording links to, because only those can supply text. A vault without such a page takes no sample. After text is published, the candidates are Sources with extracted text of any other kind, so a transcript kept as a document or a text file also links. Audio and video pages, prior extractions and part pages are never candidates, so two recordings of one talk do not become each other's transcripts. No registry entry or code names a kind of transcript.
+Before speech recognition, the candidates are `subtitles` pages that no recording links to, because only those can supply text. A vault without such a page takes no sample. After text is published, the candidates depend on which side was published:
+
+- For a recording's text, they are all other Sources with text, including `subtitles` pages, documents and pasted notes. Audio and video pages, prior extractions and part pages are excluded, so two recordings of one talk do not become each other's transcripts.
+- For any other Source's text, they are the audio and video pages with text.
+
+No registry entry or code names a kind of transcript.
 
 ### D3. Where the comparison runs
 
