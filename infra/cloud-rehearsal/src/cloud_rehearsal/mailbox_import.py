@@ -5,8 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import mailbox
+import random
+import struct
 import subprocess
 import time
+import zlib
 from email.message import EmailMessage
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -45,7 +48,14 @@ if TYPE_CHECKING:
     from .scenarios import Context
 
 MESSAGES = 1000
-MESSAGE_BODY = "An invented mailbox message for the cell volume rehearsal.\n" * 1152
+#: Mail is mostly short text, and a few attachments hold most of its bytes. Message text decides how long the
+#: cell indexes, so a fixture of long text would measure the index queue and not the mailbox.
+WORDS = ("harbour", "ledger", "orchard", "signal", "timber", "window", "copper", "meadow", "engine", "letter",
+         "valley", "kitchen", "compass", "ribbon", "station", "garden", "lantern", "bridge", "market", "winter")
+WORDS_PER_MESSAGE = (40, 400)
+#: The importer gives a photo a Source and an original of its own, so each one takes space twice, as in real mail.
+PHOTO_EVERY = 5
+PHOTO_SIDE = 288  # about 250 kB, because noise does not compress
 FILING_TIMEOUT = 1800
 INDEX_OBSERVATION_SECONDS = 75 * 60
 
@@ -101,9 +111,21 @@ async def observe_index(ctx: Context, *, deadline: float | None) -> dict:
             "last_counts": last_counts, "observations": observations}
 
 
+def noise_png(source: random.Random) -> bytes:
+    """A valid photo of invented noise."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    rows = b"".join(b"\0" + source.randbytes(PHOTO_SIDE * 3) for _ in range(PHOTO_SIDE))
+    header = struct.pack(">IIBBBBB", PHOTO_SIDE, PHOTO_SIDE, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows, 0))
+            + chunk(b"IEND", b""))
+
+
 def write_mailbox(path: Path, count: int) -> dict[str, int | str]:
     """Write one deterministic fixture without holding the archive in memory."""
     box = mailbox.mbox(path)
+    photos = 0
     try:
         for number in range(1, count + 1):
             message = EmailMessage()
@@ -113,14 +135,21 @@ def write_mailbox(path: Path, count: int) -> dict[str, int | str]:
             message["Date"] = "Thu, 01 Jan 2026 00:00:00 +0000"
             message["Message-ID"] = f"<rehearsal-{number}@example.invalid>"
             message["Subject"] = f"Volume rehearsal message {number}"
-            message.set_content(f"Message {number}\n\n{MESSAGE_BODY}")
+            invented = random.Random(number)
+            text = " ".join(invented.choices(WORDS, k=invented.randint(*WORDS_PER_MESSAGE)))
+            message.set_content(f"Message {number}\n\n{text}\n")
+            if number % PHOTO_EVERY == 0:
+                photos += 1
+                message.add_attachment(noise_png(invented), maintype="image", subtype="png",
+                                       filename=f"invented-{number}.png")
+                message.set_boundary(f"invented-boundary-{number}")  # a random one would change the fixture's hash
             box.add(message)
         box.flush()
     finally:
         box.close()
     with path.open("rb") as handle:
         return {"bytes": path.stat().st_size, "sha256": hashlib.file_digest(handle, "sha256").hexdigest(),
-                "messages": count}
+                "messages": count, "photos": photos}
 
 
 async def run_mailbox_import(ctx: Context, plan: HomeImportPlan, volume_gib: int) -> None:
@@ -163,10 +192,11 @@ async def run_mailbox_import(ctx: Context, plan: HomeImportPlan, volume_gib: int
                 break
             await asyncio.sleep(POLL_SECONDS)
         progress = (out.get("filing_view") or {}).get("progress") or {}
-        expected = {"filed": MESSAGES + 1, "failed": 0, "remaining": 0, "skipped_duplicates": 0, "left_out": 0}
+        items = MESSAGES + out["fixture"]["photos"]
+        expected = {"filed": items + 1, "failed": 0, "remaining": 0, "skipped_duplicates": 0, "left_out": 0}
         if ((out.get("filing_view") or {}).get("state") != "done"
                 or any(progress.get(key) != value for key, value in expected.items())):
-            problems.append(f"the cell did not file the mailbox and all {MESSAGES} messages: {progress}")
+            problems.append(f"the cell did not file the mailbox and all {items} messages and photos: {progress}")
         else:
             sampler.rows.append(await asyncio.to_thread(sampler.read))
             sampler.label = "indexing"
