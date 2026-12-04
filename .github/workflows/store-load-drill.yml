@@ -10,8 +10,8 @@
 #
 # The second job is the Records contention drill: a Records collection at 5,000 and 100,000 rows read by eight
 # clients, one of them restricted, while a synthetic maintenance job holds the store thread and saves arrive at
-# the vault rate. It reports each measurement and asserts none, so a dispatch on main records the "before" of
-# every bar of openspec/changes/serve-records-reads-from-the-last-commit and a later dispatch the "after".
+# the vault rate. It reports each measurement and asserts none. Its first dispatch on main records the "before"
+# of the later stages of openspec/changes/serve-records-reads-from-the-last-commit, and a later dispatch the "after".
 name: Store load drill
 
 on:
