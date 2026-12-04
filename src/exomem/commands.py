@@ -5923,15 +5923,21 @@ def op_preserve(
         )
         return payload
     with call_spans_module.span("post_commit.records_routing"):
-        routing = semantic_writes._records_routing_from_terms(
-            vault_root, routing_terms, routing_facets, release_proof=True,
+        routing, unverified = semantic_writes._routing_outcome(
+            lambda: semantic_writes._records_routing_from_terms(
+                vault_root, routing_terms, routing_facets, require_visible_claims=True, release_proof=True,
+            )
         )
-    semantic_writes.terms_observation_delta(vault_root, routing=routing, **observation)
+    semantic_writes.terms_observation_delta(
+        vault_root, routing=routing, routing_available=not unverified, **observation,
+    )
     delivered_routing = semantic_writes._records_routing_for_delivery(
         vault_root, routing
     )
     if delivered_routing is not None:
         payload["records_routing"] = delivered_routing
+    if unverified:
+        payload[write_advice.ROUTING_UNVERIFIED_KEY] = True
     return payload
 
 

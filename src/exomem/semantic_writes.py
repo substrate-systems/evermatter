@@ -1067,6 +1067,8 @@ class CreationCommit:
     # never affects the commit.
     structure_suggestion: dict[str, Any] | None = None
     records_routing: dict[str, Any] | None = None
+    #: A routing fault left the route unknown, so the reply says so (`_routing_outcome`).
+    routing_unverified: bool = False
     # Advisory only, and a DIFFERENT kind of advisory: `structure_suggestion` is
     # a question about the page just written, while this is a bounded count of what
     # the whole vault currently owes. It rides the same post-commit seam because
@@ -1120,6 +1122,8 @@ class CreationCommit:
             value["structure_suggestion"] = self.structure_suggestion
         if self.records_routing is not None:
             value["records_routing"] = self.records_routing
+        if self.routing_unverified:
+            value[write_advice.ROUTING_UNVERIFIED_KEY] = True
         if self.due_state is not None:
             value["due_state"] = self.due_state
         if self.capture_sweep is not None:
@@ -1238,6 +1242,8 @@ class ExistingCommit:
     # never affects the commit.
     structure_suggestion: dict[str, Any] | None = None
     records_routing: dict[str, Any] | None = None
+    #: A routing fault left the route unknown, so the reply says so (`_routing_outcome`).
+    routing_unverified: bool = False
     # Advisory only, and a DIFFERENT kind of advisory: `structure_suggestion` is
     # a question about the page just written, while this is a bounded count of what
     # the whole vault currently owes. It rides the same post-commit seam because
@@ -1285,6 +1291,8 @@ class ExistingCommit:
             value["structure_suggestion"] = self.structure_suggestion
         if self.records_routing is not None:
             value["records_routing"] = self.records_routing
+        if self.routing_unverified:
+            value[write_advice.ROUTING_UNVERIFIED_KEY] = True
         if self.due_state is not None:
             value["due_state"] = self.due_state
         if self.capture_sweep is not None:
@@ -3153,6 +3161,20 @@ def _records_routing(
     )
 
 
+def _routing_outcome(route: Callable[[], dict[str, Any] | None]) -> tuple[dict[str, Any] | None, bool]:
+    """A save's route and whether a fault left it unknown: a fault costs the routing advice, not the commit.
+
+    `route` computes with `require_visible_claims=True`, which raises where it would otherwise skip a
+    collection it cannot read. The reply marks an unknown route `records_routing_unverified`, and the
+    observation delta treats it as unknown, not as unrouted.
+    """
+    try:
+        return route(), False
+    except Exception as error:  # noqa: BLE001 -- a routing fault costs the routing advice, not the page's other blocks
+        log.warning("records routing advice failed (%s)", type(error).__name__)
+        return None, True
+
+
 def _routing_proof(evidence: tuple[str, Any]) -> str:
     kind, basis = evidence
     if kind == "point":
@@ -3587,17 +3609,14 @@ class _PageAdvice:
         from . import capture_sweep
 
         root, state, corpus = self.vault_root, self.state, self.corpus
-        try:
-            routing = _records_routing(root, state, require_visible_claims=True, release_proof=True)
-            routing_unverified: dict[str, bool] = {}
-        except Exception as error:  # noqa: BLE001 -- a routing fault costs the routing advice, not the page's other blocks
-            log.warning("records routing advice failed (%s)", type(error).__name__)
-            routing, routing_unverified = None, {write_advice.ROUTING_UNVERIFIED_KEY: True}
+        routing, unverified = _routing_outcome(
+            lambda: _records_routing(root, state, require_visible_claims=True, release_proof=True)
+        )
         with call_spans.span("post_commit.capture_sweep"):
             sweep = capture_sweep.advisory(root, self._ledger, page_state=state, corpus=corpus)
         candidate = _entity_candidate_block(root, state, corpus, previous_state=self.previous)
         return {
-            **routing_unverified,
+            **({write_advice.ROUTING_UNVERIFIED_KEY: True} if unverified else {}),
             "_routing": routing,
             "structure_suggestion": _structure_suggestion(
                 root, state, created=self.created, previous=self.previous
@@ -3666,10 +3685,11 @@ class TermsRoutingAdvice:
 
     def inside(self) -> dict[str, Any]:
         with call_spans.span("post_commit.records_routing"):
-            routing = _records_routing_from_terms(
+            routing, unverified = _routing_outcome(lambda: _records_routing_from_terms(
                 self.vault_root, self.terms, self.facets, require_visible_claims=True, release_proof=True,
-            )
+            ))
         return {
+            **({write_advice.ROUTING_UNVERIFIED_KEY: True} if unverified else {}),
             "_routing": routing,
             "records_routing": _records_routing_for_delivery(self.vault_root, routing),
         }
@@ -3678,7 +3698,8 @@ class TermsRoutingAdvice:
         terms_observation_delta(
             self.vault_root, path=self.path, ref=self.ref, terms=self.terms,
             routing=inside.get("_routing") if inside is not None else None,
-            aliases=self.aliases, facets=self.facets, routing_available=inside is not None,
+            aliases=self.aliases, facets=self.facets,
+            routing_available=inside is not None and not inside.get(write_advice.ROUTING_UNVERIFIED_KEY),
             source_version=self.source_version,
             pending=self._pending,
         )
@@ -3794,8 +3815,10 @@ def commit_existing(
     suggestion = _structure_suggestion(
         vault_root, preflight.after, previous=preflight.before
     )
-    routing = _records_routing(vault_root, preflight.after, release_proof=True)
-    _observation_delta(vault_root, preflight.after, routing)
+    routing, unverified = _routing_outcome(
+        lambda: _records_routing(vault_root, preflight.after, require_visible_claims=True, release_proof=True)
+    )
+    _observation_delta(vault_root, preflight.after, routing, routing_available=not unverified)
     delivered_routing = _records_routing_for_delivery(
         vault_root, routing, state=preflight.after, created=False
     )
@@ -3824,6 +3847,7 @@ def commit_existing(
         not_a_skill=_leaves_no_skill(preflight.after),
         structure_suggestion=suggestion,
         records_routing=delivered_routing,
+        routing_unverified=unverified,
         due_state=due,
         capture_sweep=sweep,
         entity_candidate=candidate,
@@ -6448,8 +6472,10 @@ def _creation_post_commit(
     # A successor asks the ownership question too: a supersede is a write that can carry
     # a wrong project forward.
     suggestion = _structure_suggestion(vault_root, preflight.semantic_state, created=True)
-    routing = _records_routing(vault_root, preflight.semantic_state, release_proof=True)
-    _observation_delta(vault_root, preflight.semantic_state, routing)
+    routing, unverified = _routing_outcome(lambda: _records_routing(
+        vault_root, preflight.semantic_state, require_visible_claims=True, release_proof=True,
+    ))
+    _observation_delta(vault_root, preflight.semantic_state, routing, routing_available=not unverified)
     delivered_routing = _records_routing_for_delivery(
         vault_root, routing, state=preflight.semantic_state
     )
@@ -6478,6 +6504,7 @@ def _creation_post_commit(
         not_a_skill=_leaves_no_skill(preflight.semantic_state),
         structure_suggestion=suggestion,
         records_routing=delivered_routing,
+        routing_unverified=unverified,
         due_state=due,
         capture_sweep=sweep,
         entity_candidate=candidate,

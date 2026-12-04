@@ -1411,21 +1411,27 @@ def _admitted_records_routing(
     def checked(container: Mapping[str, Any]) -> Mapping[str, Any]:
         nonlocal unavailable
         route = container.get("records_routing")
-        if not isinstance(route, Mapping):
+        faulted = write_advice.ROUTING_UNVERIFIED_KEY in container
+        if not isinstance(route, Mapping) and not faulted:
             return container
         value = dict(container)
-        admitted = release(route) if release is not None else True
-        if admitted is not True:
-            value.pop("records_routing")
-            unavailable = unavailable or admitted is None
-        else:
-            value["records_routing"] = {key: part for key, part in route.items() if key != "_release_proof"}
+        if value.pop(write_advice.ROUTING_UNVERIFIED_KEY, False):
+            # An inline save's route could not be computed (`semantic_writes._routing_outcome`).
+            unavailable = True
+        if isinstance(route, Mapping):
+            admitted = release(route) if release is not None else True
+            if admitted is not True:
+                value.pop("records_routing")
+                unavailable = unavailable or admitted is None
+            else:
+                value["records_routing"] = {key: part for key, part in route.items() if key != "_release_proof"}
         return source_result_attribution.carry(container, value)
 
     value = checked(leaf)
     nested = {
         key: checked(part) for key in _ROUTING_CONTAINERS
-        if isinstance(part := value.get(key), Mapping) and "records_routing" in part
+        if isinstance(part := value.get(key), Mapping)
+        and ("records_routing" in part or write_advice.ROUTING_UNVERIFIED_KEY in part)
     }
     value = source_result_attribution.carry(value, {**value, **nested}) if nested else value
     return value, unavailable

@@ -1385,6 +1385,51 @@ def test_a_routing_fault_costs_a_save_only_its_routing_advice(stored, monkeypatc
     assert replay["undeclared_referents"] == reply["undeclared_referents"]
 
 
+INLINE_SAVES = {
+    "creation": ("remember", lambda: {
+        **QUOKKA, "status": "active",
+        "content": "## Observations\n\n- [finding] The quokka population grew near [[Zebra Finch Colony]].\n",
+    }),
+    "edit": ("edit_memory", lambda: {
+        "path": ALPHA, "why": "name the evening tide",
+        "operation": {"kind": "replace_string", "old_string": "logs the tide", "new_string": "logs the evening tide"},
+    }),
+    "evidence": ("preserve_evidence", lambda: {
+        "scope": "fauna", "category": "counts", "filename": "census.txt",
+        "content": "Quokkas counted: 41.\n", "description": "Quokka census tally",
+    }),
+}
+
+
+@pytest.mark.parametrize("save", INLINE_SAVES)
+def test_an_inline_save_marks_its_reply_when_a_routing_fault_costs_its_route(stored, monkeypatch, save):
+    """Defect: a save that routes inline (the worker switch off) failed open to no route without a
+    word, so the reply read as a page that no collection claims."""
+    from exomem import structured_collections
+
+    worker_writes(monkeypatch, False)
+    tool, build = INLINE_SAVES[save]
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == tool)
+    with store_thread(stored):
+        work = claimed_work(stored)
+        load_manifest = structured_collections.load_manifest
+
+        def unreadable_work(root, path, *rest, **keywords):
+            if Path(path).as_posix().endswith(work):
+                raise OSError("the collection's manifest could not be read")
+            return load_manifest(root, path, *rest, **keywords)
+
+        with monkeypatch.context() as faulty, request_scope(owner_principal(surface="mcp")):
+            faulty.setattr(structured_collections, "load_manifest", unreadable_work)
+            reply = writer_lease.invoke_command(command, stored, **build(), idempotency_key="inline-routing-fault")
+        replay = call(stored, tool, **build(), idempotency_key="inline-routing-fault")
+
+    unverified = {"state": "unavailable", "reason": "records_routing_unverified"}
+    assert reply["sync"] == unverified
+    assert "records_routing" not in reply
+    assert replay["replayed"] is True and replay["sync"] == unverified
+
+
 def test_a_worker_evidence_save_routes_after_the_commit_in_the_writers_snapshot(
     stored, monkeypatch
 ):
