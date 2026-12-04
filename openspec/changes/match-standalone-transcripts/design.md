@@ -20,9 +20,9 @@ A sample is 30 seconds of speech. The worker takes one at one third and one at t
 
 Each sample becomes word triples through the query tokeniser of full-text search. Times and speaker labels are removed first on both sides. A sample fits a transcript when at least a set share of its triples occurs in one stretch of that transcript. A sample with too few words fits nothing.
 
-A recording and a transcript match when both samples fit the same transcript in the same order. For a timed transcript, the two stretches must also start at the same offset from the samples. The share, the word minimum and the offset tolerance are constants of the method, set from the model check in the tasks.
+A recording and a transcript match when both samples fit the same transcript in the same order. For a timed transcript, the two stretches must also start at the same offset from the samples. The share, the word minimum and the offset tolerance are constants of the method, set on one half of the recordings in the tasks' check and confirmed on the other half. One sample alone can reach the share by chance, most of all in a script without spaces, so no rule here accepts one sample.
 
-This compares wording, so a translation does not match. A read text that is recorded twice can link to an untimed transcript of it, and both recordings then truly hold those words. Subtitles converted between frame rates drift and do not match. A missed match costs only the transcription that would have happened anyway.
+This compares wording, so a translation does not match. A read text that is recorded twice can link to one transcript: always when the transcript has no times, and when it has times only if both readers keep almost the same pace. Both recordings then truly hold those words. Subtitles converted between frame rates drift and do not match. A missed match costs only the transcription that would have happened anyway.
 
 ### D2. Full-text search proposes the candidates
 

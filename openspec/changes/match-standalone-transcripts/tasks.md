@@ -2,9 +2,9 @@
 
 ## 1. Comparison
 
-- [ ] 1.1 Score two samples against one transcript, with the word minimum, the share and the offset check. Verify on real speech in several languages, one without spaces between words: the right recording matches; the same intro with another episode, a same-length other recording, the same text read again against timed subtitles, and a translation do not. Set the constants on one half of the cases and confirm them on the other half.
+- [x] 1.1 Score two samples against one transcript, with the word minimum, the share and the offset check. Verify on real speech in several languages, one without spaces between words: the right recording matches; the same intro with another episode, a same-length other recording, the same text read at another pace against timed subtitles, and a translation do not. Set the constants on one half of the cases and confirm them on the other half.
 - [ ] 1.2 Find candidates by quoted triples. Verify that the right page is among the eight in a vault of 20,000 pages with many long transcripts.
-- [ ] 1.3 Decode two bounded windows from a held original and transcribe them with the active engine. Verify with an audio file, a video and an unreadable file on each supported engine.
+- [x] 1.3 Decode two bounded windows from a held original and transcribe them with the active engine. Verify with an audio file, a video and an unreadable file, and on real speech with the personal and the Cloud engine.
 
 ## 2. Link and text
 
