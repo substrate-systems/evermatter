@@ -939,9 +939,9 @@ exomem_managed_manifest_path() {
 
 exomem_write_managed_manifest() {
     local python="$1" service_version="$2" service_profile="$3" service_target="$4"
-    local path
+    local vault_root="${5:-}" path
     path="$(exomem_managed_manifest_path)"
-    "$python" - "$path" "$service_version" "$service_profile" "$service_target" <<'PY'
+    "$python" - "$path" "$service_version" "$service_profile" "$service_target" "$vault_root" <<'PY'
 import json
 import os
 import sys
@@ -957,6 +957,9 @@ payload = {
     "cli_profile": "lean",
     "cli_route": "direct",
 }
+# Local CLI commands read the service's vault from here when the shell does not name one.
+if sys.argv[5]:
+    payload["vault_root"] = sys.argv[5]
 temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
 temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 os.chmod(temporary, 0o600)
@@ -970,7 +973,7 @@ PY
 # second service on this machine leaves it where it points.
 exomem_write_owned_managed_manifest() {
     local unit="$1" python="$2" service_version="$3" service_profile="$4" service_target="$5"
-    local path current=""
+    local vault_root="${6:-}" path current=""
     path="$(exomem_managed_manifest_path)"
     if ! exomem_unit_is_default "$unit" && [[ -f "$path" ]]; then
         # An unreadable manifest is the default service's to repair, not ours to claim.
@@ -980,7 +983,12 @@ exomem_write_owned_managed_manifest() {
             return 0
         fi
     fi
-    exomem_write_managed_manifest "$python" "$service_version" "$service_profile" "$service_target"
+    # The unit's own environment names the vault the service serves. The field is optional.
+    [[ -n "$vault_root" ]] \
+        || vault_root="$(exomem_unit_env_value "$unit" EXOMEM_VAULT_PATH "$python")" \
+        || vault_root=""
+    exomem_write_managed_manifest \
+        "$python" "$service_version" "$service_profile" "$service_target" "$vault_root"
 }
 
 # Verify each PATH-visible console script, not just the first shim.  A stale

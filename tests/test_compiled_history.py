@@ -41,6 +41,7 @@ from exomem import (
     vocabulary_auxiliaries,
     working_set_runtime,
 )
+from exomem.governance import trusted_views
 from exomem.governance.principal import library_scope, owner_principal, request_scope
 from exomem.vault_store import read as store_read
 
@@ -399,10 +400,12 @@ def test_stored_history_pages_use_bounded_body_reads(migration_vault) -> None:  
                 )["revision_history"]
             finally:
                 view.connection.set_trace_callback(None)
+            # A restricted read names the connection's trusted view over the pages, not the bare table.
+            pages = trusted_views.source(view.connection, "store_pages")
         assert page["revisions"] == [revision]
         assert page["truncated"] is (index < len(expected) - 1)
         assert page["continuation"] == (revision["version"] if page["truncated"] else None)
-        reads = [sql for sql in statements if "FROM store_pages" in sql and prefix in sql]
+        reads = [sql for sql in statements if f"FROM {pages}" in sql and prefix in sql]
         assert 1 <= len(reads) <= 2, reads
         assert all("body" in sql and "LIMIT" in sql and "ORDER BY" in sql for sql in reads), reads
         cursor = page["continuation"]

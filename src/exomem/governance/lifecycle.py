@@ -232,8 +232,8 @@ def _whitespace() -> str:
     return "".join(char for char in map(chr, range(0x10000)) if char.isspace())
 
 
-def unnormalized_paths(conn: sqlite3.Connection) -> Iterator[str]:
-    """The stored paths that `_normalize_rel` might change, a superset of them, read in one statement.
+def unnormalized_paths(conn: sqlite3.Connection, pages: str = "store_pages") -> Iterator[str]:
+    """The stored paths that `_normalize_rel` might change, a superset of them, read from `pages` in one statement.
 
     A stored path that `_normalize_rel` leaves alone is its own tombstone key, which SQL can join; each path this
     yields needs `is_tombstoned_in`. The terms mirror `_normalize_rel` (percent escapes, backslashes, whitespace and
@@ -241,7 +241,7 @@ def unnormalized_paths(conn: sqlite3.Connection) -> Iterator[str]:
     no empty part, so the middle terms only keep the statement safe on its own.
     """
     for (path,) in conn.execute(
-        "SELECT path FROM store_pages WHERE instr(path, '%') > 0 OR instr(path, char(92)) > 0 "
+        f"SELECT path FROM {pages} WHERE instr(path, '%') > 0 OR instr(path, char(92)) > 0 "  # noqa: S608 - a trusted source name
         "OR path GLOB '/*' OR path GLOB '*/' OR path <> trim(path, ?1)",
         (_whitespace(),),
     ):

@@ -80,7 +80,7 @@ skill channel. Generate archives with:
 
 ```bash
 evermatter package-skills
-evermatter package-skills --vault "/path/to/vault"
+evermatter package-skills --vault "/path/to/vault" --out "/path/to/output"
 ```
 
 Pair the client with the remote connector as described in

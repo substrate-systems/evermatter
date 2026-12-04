@@ -51,9 +51,22 @@ def _canonical_vault_path(vault_root: Path, raw_path: object) -> str:
     return candidate.as_posix()
 
 
+def _absent_for_caller(decision: egress.Decision | None, *, store_mode: bool) -> bool:
+    """Store mode treats withheld paths as missing. File mode retains its default-deny inspection rule."""
+    if decision is None:
+        return store_mode
+    return (
+        decision.level <= policy_module.DISCLOSURE_MIN
+        and decision.release_reason is None
+        and (store_mode or bool(decision.default_deny_scope_ids))
+    )
+
+
 def inspect_operation(
     vault_root: Path, operation: str, **kwargs: Any
 ) -> dict[str, Any]:
+    from ..vault_store.mode import store_mode_for_reads
+
     pol = policy_module.load(vault_root)
     if pol.empty:
         return {"enabled": False, "rules": [], "scopes": [], "grants": []}
@@ -110,16 +123,10 @@ def inspect_operation(
     if operation == "explain":
         rel_path = _canonical_vault_path(vault_root, kwargs.get("path"))
         decision = projected(rel_path)
-        if (
-            not owner
-            and decision is not None
-            and decision.level <= policy_module.DISCLOSURE_MIN
-            and decision.default_deny_scope_ids
-            and decision.release_reason is None
-        ):
+        if not owner and _absent_for_caller(decision, store_mode=store_mode_for_reads(vault_root)):
             # Match the exact refusal for a path that does not exist. Returning
-            # a successful default-denial explanation here would disclose that
-            # the caller named an existing item even though it is withheld.
+            # a successful explanation of a withheld path here would disclose
+            # that the caller named an existing item.
             raise InspectionError(
                 "INVALID_INSPECTION_PATH", "path must be canonical"
             )
@@ -188,16 +195,11 @@ def inspect_operation(
         raise InspectionError("INVALID_INSPECTION", "paths must be a list of strings")
     canonical_paths = [_canonical_vault_path(vault_root, path) for path in raw_paths]
     decisions = [projected(path) for path in canonical_paths]
-    if not owner and any(
-        decision is not None
-        and decision.level <= policy_module.DISCLOSURE_MIN
-        and decision.default_deny_scope_ids
-        and decision.release_reason is None
-        for decision in decisions
-    ):
-        # Keep the batch surface on the same success-vs-error boundary as
-        # `explain`; otherwise a valid default-denied path remains an oracle.
-        raise InspectionError("INVALID_INSPECTION_PATH", "path must be canonical")
+    if not owner:
+        store_mode = store_mode_for_reads(vault_root)
+        if any(_absent_for_caller(decision, store_mode=store_mode) for decision in decisions):
+            # Keep the batch surface on the same success-vs-error boundary as `explain`.
+            raise InspectionError("INVALID_INSPECTION_PATH", "path must be canonical")
     withheld = sum(
         decision is None or decision.level < policy_module.DISCLOSURE_MAX
         for decision in decisions

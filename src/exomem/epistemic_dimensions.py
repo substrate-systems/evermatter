@@ -182,9 +182,9 @@ def read_edges(
     (`dimension_display.edge_behaviours`). Membership keeps only the edges of its families.
 
     `pages` is the candidate set's pages: the read keeps the edges with an end on one of them.
-    Without it the read covers the vault, for a caller whose candidate set is every unit. The
-    shipped keys of each family find a vault extension's edges too, because an extension rolls
-    up to its parent's key.
+    Without it the read covers the vault, for a caller whose candidate set is every unit. Both
+    routes select keys with `epistemic_graph.family_relation_keys`, so a vault relation that
+    declares a behaviour its parent lacks is read too.
 
     An edge counts only when the caller may see both of its pages (`egress.edge_view`), so
     membership reads as if every page withheld from the caller were absent. `admission` is the
@@ -233,11 +233,7 @@ def read_edges(
         finally:
             conn.close()
 
-    keys = sorted(
-        key
-        for key, entry in lookups.relations.core.items()
-        if entry.family in lookups.by_family or not entry.behaviours.isdisjoint(behaviours)
-    )
+    keys = epistemic_graph.family_relation_keys(lookups.relations, lookups.by_family, behaviours)
     keep = egress.edge_view(vault_root, admission)
     # Optional file reads share a cold proof instead of spending their request's guard reserve.
     result = epistemic_graph.EpistemicGraphIndex(

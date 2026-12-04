@@ -151,7 +151,8 @@ source's subject or an experiment's folder, and it files no topic.
 
 1. Call `inspect_memory(operation="schema.history", arguments={"subject": ...})` to get the kept versions and the current `content_hash`.
 2. Select the intended version. Call `manage_memory(operation="schema.restore", arguments={"subject": ..., "version": ..., "expected_hash": ..., "why": ...})`.
-3. Read the restore result and the removed keys, and report what changed and any usage that is now unregistered.
+3. If the restore previews a heading takeover, show the owner the impact. With their agreement, repeat the call with the `review_token` as `review`.
+4. Read the restore result and removed keys. Report what changed and any usage that became unregistered.
 
 Restore uses the current registry hash, not the historical hash of the chosen version. It adds a history entry
 and never rewrites pages. Pages or edges that use a removed key keep their bytes and can stay unregistered.

@@ -57,8 +57,11 @@ _ACTIVE_RELEASE_LOGINS: dict[tuple[tuple[str, ...], bool], _IssuerReleaseSlot] =
 _ACTIVE_ADMISSION_LOGINS: dict[tuple[tuple[str, ...], bool], _IssuerReleaseSlot] = {}
 _REFERENCE_TASKS: set[asyncio.Task[Any]] = set()
 # Covers the usual exact lookup: two snapshots, three issuer reads, the reply and the host check.
-# A slower lookup refuses retryably until it can read a row, and as missing after that.
+# A slower lookup refuses retryably until it can read a row.
 _REFERENCE_RESPONSE_SECONDS = 0.95
+# A lookup that has read its row by the cutoff runs on: its later stages carry their own allowances.
+# A worker that stalls past this extra time refuses as missing.
+_REFERENCE_LATE_SECONDS = 2.0
 _REFERENCE_SLOT_POLL_SECONDS = 0.01
 
 
@@ -104,7 +107,8 @@ class _ReferenceIssuerReservation:
         self.slot = slot
         self._lock = threading.Lock()
         self._checking = self._closed = False
-        # Set before the lookup can read a row. A later failure must refuse identically.
+        # Set before the lookup can read a row. From then on a refusal reads the same for foreign and
+        # missing references, and an outcome still unknown at the late deadline refuses retryably.
         self.rows_read = False
 
     def acquire(self, *, timeout: float) -> bool:
@@ -186,7 +190,7 @@ def _release_login(principal: RequestPrincipal) -> tuple[str, ...] | None:
 
 
 class StatusUnavailable(Exception):
-    """The service could not check the login or the store before any receipt row was read."""
+    """The service could not check the login or the store in time, so the outcome is unknown."""
 
 
 def release_state(principal: RequestPrincipal, *, exact: bool = False) -> auth_sessions.OriginLogin:
@@ -258,7 +262,7 @@ def reserve_receipt_reader(principal: RequestPrincipal) -> _ReferenceIssuerReser
 
 
 def note_rows_read() -> None:
-    """Mark the current exact lookup as past its last refusal that may differ from a missing receipt."""
+    """Mark the current exact lookup as reading rows: its refusals must now read alike for every reference."""
     if (reservation := _REFERENCE_ISSUER.get()) is not None:
         reservation.rows_read = True
 
@@ -277,8 +281,10 @@ async def bounded_reference_response(
 ) -> Any:
     """Release a prepared exact receipt, or hold all refusals to the same cutoff.
 
-    Return None to refuse the receipt as missing. Raise `StatusUnavailable` at the cutoff when the
-    login or the store could not be checked before the lookup could read a row.
+    Return None to refuse the receipt as missing. Raise `StatusUnavailable` when the login or the
+    store could not be checked in time, at the cutoff when the lookup had not read a row by then.
+    A lookup that read its row by the cutoff releases its receipt when it finishes, within the late
+    allowance.
     """
     from .governance.projection_timing import surface_refusal_floor
 
@@ -296,13 +302,15 @@ async def bounded_reference_response(
         await asyncio.sleep(min(_REFERENCE_SLOT_POLL_SECONDS, deadline - loop.time()))
     if acquired:
         reservation = _ReferenceIssuerReservation(slot)
+        # The cutoff cancels a lookup that has not read its row. The late allowance bounds the rest.
+        scope = anyio.CancelScope(deadline=deadline + _REFERENCE_LATE_SECONDS)
 
         async def prepare_before_cutoff():
             binding = _REFERENCE_ISSUER.set(reservation)
             try:
                 # Absorb the ordinary padding request. The common cutoff floors these replies.
                 async with surface_refusal_floor(wait=False):
-                    with anyio.CancelScope(deadline=deadline):
+                    with scope:
                         return await prepare()
                 return None
             finally:
@@ -327,15 +335,28 @@ async def bounded_reference_response(
                 done.exception()
 
         task.add_done_callback(finish)
-        done, _ = await asyncio.wait({task}, timeout=max(0, deadline - loop.time()))
-        if done and not task.cancelled() and loop.time() < deadline:
+        try:
+            done, _ = await asyncio.wait({task}, timeout=max(0, deadline - loop.time()))
+            if not done and reservation.rows_read:
+                # Only the sender's own receipt can come back from here. A refusal past the cutoff
+                # leaves when its work ends: foreign and missing references differ in that work only
+                # by a row parse and at most two alias reads.
+                done, _ = await asyncio.wait({task}, timeout=max(0, scope.deadline - loop.time()))
+        except BaseException:
+            scope.cancel()
+            raise
+        if done and not task.cancelled():
             error = task.exception()
             if error is None and (response := task.result()) is not None:
                 reservation.close()
                 return response
-            unchecked = isinstance(error, StatusUnavailable)
+            # A lookup that the late deadline cancelled ends without an answer: unknown, not missing.
+            unchecked = isinstance(error, StatusUnavailable) or scope.cancelled_caught
         else:
-            unchecked = not reservation.rows_read
+            # No answer by the cutoff, or by the late deadline after a row read: the outcome is
+            # unknown, never a missing receipt. Every reference kind reaches here the same way.
+            scope.cancel()
+            unchecked = True
     await asyncio.sleep(max(0, deadline - loop.time()))
     if unchecked:
         raise StatusUnavailable

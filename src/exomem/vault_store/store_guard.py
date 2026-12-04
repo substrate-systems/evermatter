@@ -57,7 +57,8 @@ REGISTRY: dict[str, Mapped | Excluded] = {
     # Batch 2: the page views and the scope-set proof that their inner views read.
     **_mapped("named_pages, released_pages and full_pages", "store_pages", protected=True),
     **_mapped("the inner views of the page views", "page_admission", protected=True),
-    **_mapped("named_pages", "identities", "prior_paths", protected=True),
+    **_mapped("trusted views; a caller's identity resolution filters its owners in egress", "identities", "prior_paths",
+              protected=True),
     **_mapped("the inner views of the page views", "page_scope_set", "scope_set", "scope_set_queue", protected=True),
     # Batch 4: units, edges, the graph and the inbound index.
     **_mapped(

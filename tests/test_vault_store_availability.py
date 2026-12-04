@@ -356,7 +356,8 @@ def test_every_dispatched_subcommand_declares_what_it_touches_in_the_vault():
     assert set(cli._COMMANDS) == declared
     assert cli._CLI_ONLY_SUBCOMMANDS <= set(cli._COMMANDS)
     assert all(isinstance(entry.access, cli_fence.VaultAccess) for entry in cli_fence.ACCESS.values())
-    assert all(entry.remedy for entry in cli_fence.ACCESS.values() if entry.access is cli_fence.VaultAccess.PAGES)
+    refusing = (cli_fence.VaultAccess.PAGES, cli_fence.VaultAccess.RETIRED)
+    assert all(entry.remedy for entry in cli_fence.ACCESS.values() if entry.access in refusing)
 
 
 def _entry_arguments(name, vault, scratch):
@@ -409,7 +410,8 @@ CODE_ONLY_ROUTES = frozenset({"cell-import", "cell-export", "cell-init"})
 
 
 @pytest.mark.parametrize("name", [
-    name for name, declared in cli_fence.ACCESS.items() if declared.access is cli_fence.VaultAccess.PAGES
+    name for name, declared in cli_fence.ACCESS.items()
+    if declared.access in (cli_fence.VaultAccess.PAGES, cli_fence.VaultAccess.RETIRED)
 ])
 def test_a_subcommand_that_touches_pages_refuses_a_store_mode_vault_even_where_the_service_serves_it(
         store_mode_vault, monkeypatch, tmp_path, capsys, name):
@@ -438,7 +440,8 @@ def test_a_subcommand_that_touches_pages_refuses_a_store_mode_vault_even_where_t
 
 def test_a_subcommand_that_touches_pages_refuses_a_vault_with_a_corrupt_manifest_in_one_line(
         store_mode_vault, tmp_path, capsys):
-    """Defect: an unreadable manifest crashes a PAGES command with a traceback instead of a refusal."""
+    """Defect: an unreadable manifest crashes a command that serves or refuses pages with a traceback instead of
+    a refusal, or passes for file mode, where a store-mode command would then change a file that the store owns."""
     _corrupt_manifest(store_mode_vault)
 
     status = cli._dispatch_main(["reclaim-schema", "--vault", str(store_mode_vault)])

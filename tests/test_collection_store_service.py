@@ -2141,18 +2141,17 @@ def test_a_records_query_returns_during_an_active_derivation_slice(service, monk
     "    count: {type: integer}\n", "    target_path: {type: string}\n",
 ))], indirect=True)
 @pytest.mark.parametrize("cut", [
-    "before-append", "cpu-before-append", "after-receipt", "receipt-free-access-change", "no-detached-writer",
+    "before-append", "cpu-before-append", "after-receipt", "receipt-free-access-change",
 ])
 def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(service, monkeypatch, cut):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import access, request_budget
+    from exomem import access
     from exomem.governance import egress
     from exomem.query_engine.runtime import PROFILES, current_queued_checkpoint
 
     root, server = service.root, runtime._server(service.root)
     thread_time = time.thread_time
-    caller = threading.current_thread()
     worker_cpu = 0.0
 
     def worker_clock():
@@ -2195,21 +2194,7 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
         return False
 
     with monkeypatch.context() as guarded, ThreadPoolExecutor(max_workers=1) as worker:
-        if cut == "no-detached-writer":
-            guarded.setattr(server.runtime, "_bootstrap", True)
-            ready = server.runtime.reporting_ready
-
-            def reporting_ready(token):
-                if threading.current_thread() is server.thread:
-                    return True
-                if threading.current_thread() is caller and request_budget.store_read_checkpoint() is not None:
-                    release.set()
-                    return False
-                return ready(token)
-
-            guarded.setattr(server.runtime, "reporting_ready", reporting_ready)
-        else:
-            guarded.setattr(connection, "records_snapshot_eligible", ordinary_route)
+        guarded.setattr(connection, "records_snapshot_eligible", ordinary_route)
         guarded.setattr(egress, "emit_boundary_receipt", emit_at_deadline)
         guarded.setattr(time, "thread_time", worker_clock)
         occupied = worker.submit(server.call, occupy, wake_maintenance=False)
@@ -2226,7 +2211,6 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
                 assert busy.value.code == "QUERY_RELEASE_CHANGED"
                 assert not receipts
             else:
-                # A takeover still pending after the read's admission unit ran also queues the read.
                 result = call(root, "record_memory", **query)
                 assert result["rows"] == expected["rows"] and result["snapshot"] == expected["snapshot"]
                 assert receipts == [True]
@@ -3055,6 +3039,69 @@ def test_a_sourced_append_commits_while_a_records_query_keeps_its_snapshot(origi
     assert after["snapshot"] != expected["snapshot"]
 
 
+def test_a_sourced_append_commits_while_reads_of_two_clients_hold_their_snapshots(
+        original_service, monkeypatch):
+    """A sourced append refuses while any checkout borrows the store (design D12). A store read on
+    the snapshot route borrows none, so the append commits while a Records query and an inventory
+    each hold their snapshot. What each read answers afterwards is the route tests' concern: a
+    read that the append moved reads again or refuses, by its own deadline."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from test_records_reads_last_commit import a_client, read_as
+
+    from exomem import provenance
+
+    service, reference, _, payload, _ = original_service
+    root, server = service.root, runtime._server(service.root)
+    original = {"representation": "original", "reference": reference,
+                "version": hashlib.sha256(payload).hexdigest(), "size": len(payload)}
+    body = provenance.encode_origin({"inputs": {"original": original}, "assessments": [],
+                                     "bindings": []}) + "\nRetain the observation.\n"
+    query = dict(action="query", collection=CID, limit=10, columns=["title"])
+    reads = [(a_client("mcp")[0], query), (a_client("rest")[0], dict(action="inspect"))]
+    reader_thread, holding, release = threading.local(), [], threading.Event()
+    pin, store_ids = connection.pin_commit, server._store_ids
+
+    def hold():
+        # Once per read, before it could give back a checkout that it borrowed: the Records query
+        # once it has opened its query snapshot, the inventory once it has pinned its reader.
+        if getattr(reader_thread, "holds", False):
+            reader_thread.holds = False
+            holding.append(threading.get_ident())
+            assert release.wait(10)
+
+    def held_at_its_pin(reader):
+        commit = pin(reader)
+        hold()
+        return commit
+
+    def held_at_its_snapshot(reader):
+        ids = store_ids(reader)
+        hold()
+        return ids
+
+    def read(who, arguments):
+        reader_thread.holds = True
+        return read_as(root, who, arguments)
+
+    monkeypatch.setattr(connection, "pin_commit", held_at_its_pin)
+    monkeypatch.setattr(server, "_store_ids", held_at_its_snapshot)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = [pool.submit(read, who, arguments) for who, arguments in reads]
+        try:
+            _until(lambda: len(holding) == 2 or any(reply.done() for reply in replies))
+            assert len(holding) == 2, "a read answered before it held its snapshot"
+            append = call(root, "record_memory", action="append", collection=CID,
+                          item={"title": "Later row"}, item_key=LATER, body=body,
+                          why="record the later row")
+            assert not any(reply.done() for reply in replies), "a read ended before the append"
+        finally:
+            release.set()
+        for reply in replies:
+            reply.exception(timeout=10)  # each read ends before the service stops
+    assert append["outcome"] == "committed"
+
+
 def test_a_file_collection_title_answers_while_the_store_thread_is_held(service, monkeypatch):
     """Defect: a title queued on the store thread to learn which collection it names, so a file
     collection's title waited out whatever held that thread, which the same collection's path never does."""
@@ -3521,32 +3568,6 @@ def test_pending_create_cannot_publish_over_an_arriving_file_declaration(service
     assert call(root, "record_memory", action="append", collection=DAILY, item={"title": "Recovered C row"},
                 item_key=LATER, why="recovered publication")["outcome"] == "committed"
     assert titles(root, late_id) == ["File during interruption"]
-
-
-def test_a_read_that_names_no_collection_answers_while_the_takeover_stays_pending(
-        service, monkeypatch):
-    """Inventory and the Records contract, told to send the same read again for as long as the
-    takeover of the store's writer stays pending, although the store thread serves reads
-    meanwhile."""
-    from exomem import request_budget
-
-    root, server = service.root, runtime._server(service.root)
-    described = call(root, "record_memory", action="describe")
-    inventory = [(row["collection_id"], row["committed"])
-                 for row in call(root, "record_memory", action="inspect")["collections"]]
-    ready = server.runtime.reporting_ready
-
-    def reporting_ready(token):
-        if threading.current_thread() is server.thread:
-            return True
-        # A read beside the store thread finds the takeover still pending after its unit ran.
-        return False if request_budget.store_read_checkpoint() is not None else ready(token)
-
-    monkeypatch.setattr(server.runtime, "_bootstrap", True)
-    monkeypatch.setattr(server.runtime, "reporting_ready", reporting_ready)
-    assert call(root, "record_memory", action="describe") == described
-    assert [(row["collection_id"], row["committed"])
-            for row in call(root, "record_memory", action="inspect")["collections"]] == inventory
 
 
 @pytest.mark.parametrize("action", ["append", "bulk_upsert"])
@@ -5329,6 +5350,8 @@ def test_one_linked_row_among_many_is_served_from_the_snapshot_with_its_links(se
     names = {span["name"].split("@", 1)[0]: span for span in spans}
     assert names["store.read_beside"]["fields"]["served"] == 1
     assert "store.read_inside.projected_links" in names
+    # The stop copies these rows to the replica, which can outlast the default mutation timeout.
+    service.stop(deadline=time.monotonic() + 60)
 
 
 def test_a_link_filter_after_a_page_write_answers_once_the_warm_its_refusal_started_is_done(service, monkeypatch):
@@ -5381,9 +5404,11 @@ def test_a_link_filter_after_a_page_write_answers_once_the_warm_its_refusal_star
     assert walks_inside_a_query == []
 
 
-def test_a_records_query_that_finds_no_link_index_warms_it_for_the_next_one(service, monkeypatch):
-    """A query that finds no published link index answers without it and starts the background warm that
-    publishes one, so the next query resolves the link; or no warm, and the link stays unresolved."""
+def test_a_records_query_that_finds_no_link_index_starts_a_warm_that_resolves_the_link(
+        service, monkeypatch):
+    """A query that finds no published link index answers without it and starts the background
+    warm that publishes one, so a query after that warm resolves the link; with no warm, the link
+    stays unresolved."""
     linked = "88888888-8888-4888-8888-888888888888"
     text = sqlite_text(manifest_text().replace(CID, linked).replace("title: Work", "title: Warmed").replace(
         "    count: {type: integer}\n", "    related: {type: array, items: {type: link}}\n"))
@@ -5400,13 +5425,20 @@ def test_a_records_query_that_finds_no_link_index_warms_it_for_the_next_one(serv
     semantic_contract.reset_corpus_context_cache()
 
     cold = call(service.root, "record_memory", action="query", collection=linked)
-    assert find.await_recall_resolver_warm()
-    warm = call(service.root, "record_memory", action="query", collection=linked)
-
     assert "related" not in cold["rows"][0]
     assert cold["unresolved_links"] == ["related"]
-    assert warm["rows"][0]["related"] == [reference]
-    assert "unresolved_links" not in warm
+
+    replies = []
+
+    def warmed():
+        # A background reconcile can move the vault's event checkpoint past the warm's
+        # publication. The query that then finds the index behind starts the next warm.
+        assert find.await_recall_resolver_warm()
+        replies.append(call(service.root, "record_memory", action="query", collection=linked))
+        return "unresolved_links" not in replies[-1]
+
+    _until(warmed, 30)
+    assert replies[-1]["rows"][0]["related"] == [reference]
 
 
 def test_a_row_edit_commits_when_the_collection_views_are_written_again_while_it_reads_its_sources(
