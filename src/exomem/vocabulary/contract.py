@@ -930,6 +930,11 @@ def receipt(
     }
 
 
+def warnings_of(notices: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
+    """A save's notices as the `warnings` its compact response carries, so they reach the agent at default detail."""
+    return {"warnings": [f"{item['code']}: {item['detail']}" for item in notices]} if notices else {}
+
+
 def first_use_lines(added: Mapping[str, Sequence[str]], version: str) -> list[str]:
     """One line per key a write registered on first use, with its revert route.
 
@@ -1112,8 +1117,7 @@ def save(
         "subject": spec.name,
         "valid": True,
         "findings": notices,
-        # The compact response carries `warnings`, so a notice reaches the agent at default detail.
-        **({"warnings": [f"{item['code']}: {item['detail']}" for item in notices]} if notices else {}),
+        **warnings_of(notices),
         "why": why.strip(),
         "changed_keys": list(touched),
         **({"removal": removal} if removal else {}),

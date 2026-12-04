@@ -146,6 +146,18 @@ The receipt lines SHALL be unchanged.
 - **WHEN** an agent saves `x.calms` and deprecates `x.soothes` in favour of `x.calms` in one save
 - **THEN** the response carries no tie step
 
+### Requirement: A relation save states the direction it inherited
+
+When a `save` or `save-relations` call registers a new relation whose proposal sets no `direction`, the call SHALL commit and its response SHALL carry a warning.
+The warning SHALL name the key, the direction the saved entry carries, and its parent.
+The warning SHALL say to set `direction: directed` when one side acts on the other, and that a saved relation keeps its direction, so the owner reverts the save first.
+A new relation that inherits `directed` SHALL carry no such warning.
+
+#### Scenario: A relation under the generic parent warns
+
+- **WHEN** an agent saves the new relation `x.prescribes` with the parent `relates_to` and no `direction`
+- **THEN** the save commits and the response carries a warning that names `x.prescribes`, `symmetric` and `relates_to`, and says to set `direction: directed` if one side acts on the other
+
 ### Requirement: A tie follows its entry
 
 A tie to a key that its registry no longer holds SHALL produce a finding and SHALL be ignored.

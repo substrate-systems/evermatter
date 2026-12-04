@@ -14870,15 +14870,22 @@ def op_schema_memory(
                 set(proposal.get("upsert") or {})
                 | set(proposal.get("deprecate") or {})
             )
+            after = load_vocabulary(relation_registry_module.SPEC, vault_root)
+            upserts = proposal.get("upsert") or {}
+            notices = relation_registry_module.inherited_direction_findings(
+                before.entries, after.entries,
+                [key for key, row in upserts.items() if not (isinstance(row, dict) and row.get("direction"))],
+            )
             return {
                 "subject": "relations",
                 "valid": True,
                 "why": why.strip(),
                 "changed_keys": changed_keys,
+                **vocabulary_contract.warnings_of(notices),
                 **vocabulary_contract.receipt(
                     relation_registry_module.SPEC,
                     before,
-                    load_vocabulary(relation_registry_module.SPEC, vault_root).entries,
+                    after.entries,
                     tuple(changed_keys),
                     saved["history"]["version"],
                 ),

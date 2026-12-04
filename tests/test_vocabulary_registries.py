@@ -18,7 +18,7 @@ import yaml
 from _public_call import public_call
 from test_collection_store_writer import store as store
 
-from exomem import commands, entity_types, graph_sync, registry_history
+from exomem import commands, entity_types, graph_sync, registry_history, relation_registry
 
 _VENUE = {
     "label": "Venue",
@@ -1366,3 +1366,57 @@ def test_restore_refuses_corrupt_canonical_status_history_and_preserves_valid_by
     )
     assert restored["valid"] is True
     assert overlay.read_bytes() == original
+
+
+_PRESCRIBES = {"parent": "relates_to", "description": "Orders a treatment for"}
+
+
+def _relation_save(call, operation: str, key: str, row: dict, why: str = "a relation the clinical notes use") -> dict:
+    """A new relation saved through the served tool, by the generic save or `save-relations`."""
+    current = call("schema_memory", {"subject": "relations", "operation": "inspect"})
+    return call("schema_memory", {
+        "subject": "relations", "operation": operation, "proposal": {"upsert": {key: row}},
+        "expected_hash": current["content_hash"], "why": why,
+    })
+
+
+@pytest.mark.parametrize("operation", ["save", "save-relations"])
+def test_a_new_relation_without_a_direction_warns_what_it_inherited_and_still_commits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str,
+) -> None:
+    """A relation saved under the generic parent silently became symmetric, so its agent never said which side acts."""
+    vault, call = _served(tmp_path, monkeypatch)
+
+    saved = _relation_save(call, operation, "x.prescribes", _PRESCRIBES)
+
+    [warning] = saved["warnings"]
+    assert warning.startswith("RELATION_DIRECTION_INHERITED: x.prescribes is symmetric, inherited from relates_to;")
+    assert "direction: directed" in warning
+    assert "x.prescribes" in relation_registry.load_registry(vault).extensions
+
+
+@pytest.mark.parametrize(
+    ("operation", "row"),
+    [("save", {"parent": "relates_to", "description": "Sits beside", "attributes": {"direction": "symmetric"}}),
+     ("save-relations", {"parent": "relates_to", "description": "Sits beside", "direction": "symmetric"})],
+)
+def test_a_new_relation_that_states_its_direction_saves_without_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str, row: dict,
+) -> None:
+    """The two routes read the proposal's direction from different shapes, so each needs its own check."""
+    _vault, call = _served(tmp_path, monkeypatch)
+
+    saved = _relation_save(call, operation, "x.neighbours", row)
+
+    assert "warnings" not in saved
+
+
+def test_a_new_relation_under_a_directed_parent_saves_without_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An inherited `directed` is what the warning recommends, so a warning would ask for nothing."""
+    _vault, call = _served(tmp_path, monkeypatch)
+
+    saved = _relation_save(call, "save-relations", "x.endorses", {"parent": "supports", "description": "Backs"})
+
+    assert "warnings" not in saved
