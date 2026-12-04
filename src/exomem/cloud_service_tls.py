@@ -8,6 +8,7 @@ use the new certificate and no process restarts.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import ssl
@@ -63,13 +64,31 @@ async def reload_when_rewritten(
         await asyncio.sleep(interval)
 
 
-def server(app: Callable, context: ssl.SSLContext | None, *, port: int, concurrency: int) -> uvicorn.Server:
-    """A direct listener: no forwarded headers, no server banner, bounded concurrency and keep-alive.
+def server(app: Callable, context: ssl.SSLContext, *, port: int, concurrency: int) -> uvicorn.Server:
+    """A direct TLS listener: no forwarded headers, no server banner, bounded concurrency and keep-alive.
 
-    `context` is served as it is, so the caller can reload it in place. Without one the listener is plain.
+    `context` is served as it is, so the caller can reload it in place.
     """
-    return uvicorn.Server(uvicorn.Config(
+    return uvicorn.Server(_config(app, port=port, concurrency=concurrency, context=context))
+
+
+class _ReadinessServer(uvicorn.Server):
+    # The TLS listener owns the process signals; this one stops when the caller asks it to.
+    @contextlib.contextmanager
+    def capture_signals(self):  # type: ignore[override]
+        yield
+
+
+def readiness_server(app: Callable, *, port: int) -> uvicorn.Server:
+    """A plain listener for a probe that cannot present a client certificate. It carries no secret."""
+    return _ReadinessServer(_config(app, port=port, concurrency=8, lifespan="off"))
+
+
+def _config(
+    app: Callable, *, port: int, concurrency: int, context: ssl.SSLContext | None = None, lifespan: str = "auto",
+) -> uvicorn.Config:
+    return uvicorn.Config(
         app, host="0.0.0.0", port=port, ws="none", proxy_headers=False, server_header=False,
         limit_concurrency=concurrency, timeout_keep_alive=_KEEP_ALIVE_SECONDS, access_log=False, log_config=None,
-        ssl_context_factory=(lambda _config, _default: context) if context is not None else None,
-    ))
+        lifespan=lifespan, ssl_context_factory=(lambda _config, _default: context) if context is not None else None,
+    )

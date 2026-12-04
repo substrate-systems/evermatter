@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from exomem import cloud_executor_service as service
 from exomem.cloud_restore_executor import PermissionRefused, PermissionUnavailable
 from exomem.cloud_restore_permission import RESTORE_PERMISSION_PATH
+from exomem.cloud_service_config import ServiceConfigError
 from prometheus_client import CollectorRegistry
 
 KEY = (
@@ -62,7 +63,7 @@ def test_the_service_refuses_to_start_on_a_setting_that_would_move_a_trust_ancho
         "unset database": {service.DATABASE_DSN_ENV: ""},
     }[name]
 
-    with pytest.raises(service.ExecutorConfigError):
+    with pytest.raises(ServiceConfigError):
         service.ExecutorConfig.from_env(_env(**changes))
 
 

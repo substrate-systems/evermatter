@@ -53,6 +53,7 @@ from .cloud_restore_worker import (
     WORKER_MOUNT_READ_ONLY,
     worker_names,
 )
+from .cloud_service_config import ServiceConfigError, port, setting
 from .cloud_service_tls import reload_when_rewritten, server, server_context
 from .cloud_storage_binding import BoundMount
 from .cloud_worker_identity import TOKEN_MAX_BYTES
@@ -91,17 +92,6 @@ _NAMESPACE_PREFIX_SHAPE = re.compile(r"(?=.{1,47}$)[a-z0-9][-a-z0-9]*-")
 logger = logging.getLogger(__name__)
 
 
-class ExecutorConfigError(ValueError):
-    """A setting is missing or malformed. The message names the setting, never its value."""
-
-
-def _setting(env: Mapping[str, str], name: str) -> str:
-    value = env.get(name, "")
-    if not value:
-        raise ExecutorConfigError(f"{name} is not set")
-    return value
-
-
 def _https_origin(value: str, name: str) -> str:
     parts = urlsplit(value)
     try:
@@ -110,7 +100,7 @@ def _https_origin(value: str, name: str) -> str:
     except ValueError:
         valid = False
     if not valid:
-        raise ExecutorConfigError(f"{name} must be an https origin without a path")
+        raise ServiceConfigError(f"{name} must be an https origin without a path")
     return f"https://{parts.netloc}"
 
 
@@ -118,7 +108,7 @@ def _grant_key(value: str, name: str) -> str:
     try:
         cloud_origin.load_public_key(value, name, cloud_grant.GRANT_KEY_INVALID)
     except cloud_cell.CloudConfigError:
-        raise ExecutorConfigError(f"{name} must be an Ed25519 public key") from None
+        raise ServiceConfigError(f"{name} must be an Ed25519 public key") from None
     return value
 
 
@@ -141,34 +131,31 @@ class ExecutorConfig:
     def from_env(cls, env: Mapping[str, str]) -> ExecutorConfig:
         # The secret keeps its bytes: trimming it would hide a mismatch with Substrate's copy.
         if not _SECRET_SHAPE.fullmatch(env.get(SECRET_ENV, "")):
-            raise ExecutorConfigError(f"{SECRET_ENV} must be 32 or more printable ASCII characters without whitespace")
-        namespace_prefix = _setting(env, NAMESPACE_PREFIX_ENV)
-        observer_namespace = _setting(env, OBSERVER_NAMESPACE_ENV)
-        port = _setting(env, OBSERVER_PORT_ENV)
+            raise ServiceConfigError(f"{SECRET_ENV} must be 32 or more printable ASCII characters without whitespace")
+        namespace_prefix = setting(env, NAMESPACE_PREFIX_ENV)
+        observer_namespace = setting(env, OBSERVER_NAMESPACE_ENV)
         if not _NAMESPACE_PREFIX_SHAPE.fullmatch(namespace_prefix):
-            raise ExecutorConfigError(f"{NAMESPACE_PREFIX_ENV} is not a cell namespace prefix")
+            raise ServiceConfigError(f"{NAMESPACE_PREFIX_ENV} is not a cell namespace prefix")
         if not _NAMESPACE_SHAPE.fullmatch(observer_namespace):
-            raise ExecutorConfigError(f"{OBSERVER_NAMESPACE_ENV} is not a namespace name")
-        if not (port.isascii() and port.isdecimal() and 0 < int(port) < 65536):
-            raise ExecutorConfigError(f"{OBSERVER_PORT_ENV} is not a port")
+            raise ServiceConfigError(f"{OBSERVER_NAMESPACE_ENV} is not a namespace name")
         host, kube_port = env.get("KUBERNETES_SERVICE_HOST", ""), env.get("KUBERNETES_SERVICE_PORT", "")
         if not host or not (kube_port.isascii() and kube_port.isdecimal()):
-            raise ExecutorConfigError("the Pod has no in-cluster Kubernetes address")
+            raise ServiceConfigError("the Pod has no in-cluster Kubernetes address")
         grant_next = env.get(cloud_grant.GRANT_NEXT_PUBLIC_KEY_ENV, "").strip()
         return cls(
-            url=_https_origin(_setting(env, URL_ENV), URL_ENV),
-            database_dsn=_setting(env, DATABASE_DSN_ENV),
-            substrate_origin=_https_origin(_setting(env, SUBSTRATE_ORIGIN_ENV), SUBSTRATE_ORIGIN_ENV),
+            url=_https_origin(setting(env, URL_ENV), URL_ENV),
+            database_dsn=setting(env, DATABASE_DSN_ENV),
+            substrate_origin=_https_origin(setting(env, SUBSTRATE_ORIGIN_ENV), SUBSTRATE_ORIGIN_ENV),
             secret=env[SECRET_ENV],
             grant_public_key=_grant_key(
-                _setting(env, cloud_grant.GRANT_PUBLIC_KEY_ENV).strip(), cloud_grant.GRANT_PUBLIC_KEY_ENV,
+                setting(env, cloud_grant.GRANT_PUBLIC_KEY_ENV).strip(), cloud_grant.GRANT_PUBLIC_KEY_ENV,
             ),
             grant_next_public_key=_grant_key(grant_next, cloud_grant.GRANT_NEXT_PUBLIC_KEY_ENV) if grant_next else "",
             namespace_prefix=namespace_prefix,
             observer_namespace=observer_namespace,
-            observer_port=int(port),
-            tls_dir=Path(_setting(env, TLS_DIR_ENV)),
-            observer_client_dir=Path(_setting(env, OBSERVER_CLIENT_DIR_ENV)),
+            observer_port=port(env, OBSERVER_PORT_ENV),
+            tls_dir=Path(setting(env, TLS_DIR_ENV)),
+            observer_client_dir=Path(setting(env, OBSERVER_CLIENT_DIR_ENV)),
             kubernetes_origin=f"https://{f'[{host}]' if ':' in host else host}:{kube_port}",
         )
 
@@ -363,7 +350,7 @@ def main() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     try:
         config = ExecutorConfig.from_env(os.environ)
-    except ExecutorConfigError as error:
+    except ServiceConfigError as error:
         sys.exit(f"protected executor: {error}")
     asyncio.run(serve(config))
 
