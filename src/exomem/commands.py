@@ -9251,9 +9251,9 @@ def _with_picture_pointers(vault_root: Path, result: dict, *, frontmatter_only: 
 
     The pointers are the ones a search hit on this note carries (`picture_pointers`): label, media type, file.
     `pictures_truncated` says the budget cut them, `pictures_unchecked` says why they could not all be told, and
-    `pictures_ambiguous` counts the links that name several picture pages, so a short list is never taken for the
-    whole one. A reply of another kind, a frontmatter-only read, a picture's own page and a page below full
-    release carry none. The pointers never fail the read.
+    `pictures_ambiguous` counts the links that name several pages the reader may see, at least one a picture, so a
+    short list is never taken for the whole one. A reply of another kind, a frontmatter-only read, a picture's own
+    page and a page below full release carry none. The pointers never fail the read.
     """
     body, frontmatter, path = result.get("body"), result.get("frontmatter"), result.get("path")
     if (
