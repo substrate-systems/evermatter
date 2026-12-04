@@ -596,3 +596,31 @@ def test_a_comparison_whose_worker_stopped_runs_again(vault, speech):
 
     run_worker(vault)
     assert page(vault, recording)[0]["transcripts"] == [link(notes)]
+
+
+# --- The link on the page (D4) ----------------------------------------------------------
+
+
+def test_the_link_reads_as_one_relation_from_both_pages_and_the_page_tells_a_match_from_a_persons_link(vault, speech):
+    from exomem import epistemic_graph, set_frontmatter_field
+
+    recording, subtitles, second = supplied_recording(vault, speech, second_version=True)
+    unlink(vault, recording, [link(subtitles)])
+    recording_rel, subtitles_rel = Path(recording.sidecar_path).as_posix(), Path(subtitles.sidecar_path).as_posix()
+    set_frontmatter_field.set_pointer_field(
+        vault, path=recording_rel, field="transcripts", value=[link(subtitles), link(second)],
+        why="a person links the other version again", expected_hash=None,
+    )
+    run_worker(vault)
+
+    graph = epistemic_graph.EpistemicGraphIndex(vault)
+    seen_from_transcript = {(n.other_rel, n.relation_type, n.direction) for n in graph.neighbors_for([subtitles_rel])}
+    seen_from_recording = {(n.other_rel, n.relation_type, n.direction) for n in graph.neighbors_for([recording_rel])}
+    assert (recording_rel, "transcript_of", "outbound") in seen_from_transcript
+    assert (subtitles_rel, "transcript_of", "inbound") in seen_from_recording
+
+    fields, _body = page(vault, recording)
+    assert fields["transcripts"] == [link(subtitles), link(second)]
+    assert fields["transcripts_matched"] == [link(subtitles)]  # the person's link is in `transcripts` alone
+    assert fields["transcripts_matched_at"] and fields["text_from"] == link(subtitles)
+    assert (vault / subtitles.sidecar_path).read_text(encoding="utf-8").count("transcripts") == 0  # the transcript's page never changes

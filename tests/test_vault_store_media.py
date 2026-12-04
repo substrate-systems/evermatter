@@ -838,3 +838,71 @@ def test_a_commit_on_the_stores_own_thread_never_hops_to_its_own_queue(stored, m
     monkeypatch.setitem(runtime._SERVERS, stored.resolve(), server)
 
     assert not store_media.off_store_thread(stored)
+
+
+@pytest.mark.parametrize("recording_first", [True, False], ids=["recording-first", "subtitles-first"])
+def test_a_recording_and_its_subtitles_link_in_store_mode_and_the_link_comes_undone(
+    stored, store_thread, monkeypatch, recording_first
+):
+    """Store mode commits a page only on its store thread: the supplied text and its link arrive in one
+    commit there, the link that a later transcript adds too, and removing the link transcribes the recording."""
+    import test_transcript_links as matching
+
+    from exomem import set_frontmatter_field, transcript_links
+
+    talk = matching.invented_talk(1)
+    transcribed: list[str] = []
+
+    def transcribe_whole(path, **kwargs):
+        transcribed.append(os.path.basename(path))
+        text = matching.semantic_segments.render_timed_lines(
+            [(at * matching.CUE_SECONDS, at * matching.CUE_SECONDS + matching.CUE_SECONDS, line, None) for at, line in enumerate(talk)]
+        )
+        return extract.ExtractResult(text=text, media_type=kwargs.get("media_type"), engine="scripted-engine")
+
+    real_extract = extract.extract_text
+    monkeypatch.setattr(extract, "extract_text", lambda path, **kw: transcribe_whole(path, **kw) if kw.get("media_type") in {"audio", "video"} else real_extract(path, **kw))
+    monkeypatch.setattr(extract, "get_transcriber", lambda: matching.ScriptedEngine(talk, []))
+    filing = importer.Importer(stored, run=store_thread.run)
+    recording, subtitles = f"{NOTES}/talk.wav", f"{NOTES}/talk.srt"
+
+    def file(rel, data):
+        (stored / rel).write_bytes(data)
+        filing.import_paths([rel])
+
+    def run_worker():
+        ledger = media_jobs.MediaJobStore(stored)
+        for _ in range(6):
+            assert media_worker.run_child(stored, parent_pid=os.getpid(), idle_seconds=0.05) == 0
+            worker = media_worker.MediaWorker(stored, execution_mode="process")
+            worker._drain_parent_results()
+            worker._start_handoff()
+            if worker._handoff_thread is not None:
+                worker._handoff_thread.join(60)
+            if not ledger.pending_result_count() and not [job for job in ledger.pending_jobs() if job.state == "pending"]:
+                return
+
+    def fields():
+        return preserve.parse_frontmatter(stored_sidecar(stored, recording).decode("utf-8"))[0]
+
+    first, then = ((recording, matching.wav()), (subtitles, matching.srt(talk).encode()))
+    if not recording_first:
+        first, then = then, first
+    file(*first)
+    run_worker()
+    file(*then)
+    run_worker()
+
+    link = transcript_links.link_to(sidecar_of(subtitles))
+    assert fields()["transcripts"] == [link]
+    if recording_first:
+        assert transcribed == ["talk.wav"] and "text_from" not in fields()
+        return
+    assert transcribed == [] and fields()["text_from"] == link
+
+    store_thread.run(lambda _writer: set_frontmatter_field.set_pointer_field(
+        stored, path=sidecar_of(recording), field="transcripts", value=[], why="not this talk", expected_hash=None,
+    ))
+    run_worker()
+    assert transcribed == ["talk.wav"]
+    assert fields()["transcripts"] == [] and "text_from" not in fields()
