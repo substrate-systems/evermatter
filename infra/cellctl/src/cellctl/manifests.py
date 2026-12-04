@@ -974,8 +974,6 @@ def _runtime_env(spec: CellManifestSpec) -> list[dict]:
     env = [
         {"name": "EXOMEM_CLOUD_CELL", "value": "1"},
         {"name": "EXOMEM_CLOUD_CELL_ID", "value": spec.cell_id},
-        {"name": "EXOMEM_CLOUD_SERVING_POD_UID",
-         "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.uid"}}},
         {
             "name": "EXOMEM_CLOUD_CELL_TOKEN",
             "valueFrom": {"secretKeyRef": {"name": spec.secret_name, "key": "cell-token"}},
