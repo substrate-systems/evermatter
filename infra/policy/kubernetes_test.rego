@@ -179,3 +179,10 @@ test_an_unprivileged_container_on_another_image_in_the_named_daemonset_is_denied
   two := topolvm_node({"spec": {"template": {"spec": {"initContainers": [sidecar]}}}})
   "DaemonSet/exomem-platform-topolvm-node runs a container on an image other than the pinned TopoLVM image" in deny with input as two
 }
+
+test_missing_chart_data_is_named_not_reported_as_an_override if {
+  doc := hcloud_node([{"name": "hcloud-csi-driver", "image": pinned}])
+  messages := deny with input as doc with data.dependencies as []
+  "DaemonSet/exomem-platform-hcloud-csi-node needs the chart data: pass --data infra/helm/platform/Chart.yaml --data infra/helm/platform/values.yaml to conftest" in messages
+  not "DaemonSet/exomem-platform-hcloud-csi-node must use the release's CSI driver image; remove any hcloud-csi.node image override" in messages
+}

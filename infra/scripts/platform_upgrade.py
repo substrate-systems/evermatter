@@ -218,13 +218,13 @@ def check_csi_manifest(runner: Runner, manifest: str, checkout: Path) -> None:
 def verify_csi_node_rollout(runner: Runner) -> None:
     kubectl = ["kubectl", "--namespace", PLATFORM_NAMESPACE]
     run(runner, "verify", [*kubectl, "rollout", "status", CSI_NODE, "--timeout", VERIFY_TIMEOUT])
-    rollout = run(runner, "verify", [
-        *kubectl, "get", CSI_NODE,
-        "-o", 'jsonpath={.status.desiredNumberScheduled}{" "}{.status.updatedNumberScheduled}{" "}{.status.numberReady}',
-    ]).stdout.split()
-    if len(rollout) != 3 or not all(count.isdecimal() for count in rollout):
-        raise Stop("verify", "CSI node rollout status is incomplete; read the DaemonSet status again")
-    desired, updated, ready = map(int, rollout)
+    try:
+        status = json.loads(run(runner, "verify", [*kubectl, "get", CSI_NODE, "-o", "json"]).stdout)["status"]
+        # The API omits a count that is zero, so a missing count reads as zero.
+        desired, updated, ready = (int(status.get(field, 0)) for field in
+                                   ("desiredNumberScheduled", "updatedNumberScheduled", "numberReady"))
+    except (ValueError, KeyError, TypeError) as error:
+        raise Stop("verify", "CSI node rollout status is incomplete; read the DaemonSet status again") from error
     if desired == 0:
         raise Stop("verify", "CSI node driver has no scheduled pods; check its node selector and affinity")
     if updated != desired or ready != desired:

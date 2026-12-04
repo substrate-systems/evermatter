@@ -161,9 +161,25 @@ uses_approved_hcloud_csi_image(component) if {
   container.image == approved_hcloud_csi_image(component)
 }
 
+# The CSI rules compare the render with the chart's own Chart.yaml and values.yaml. Without them every
+# CSI check fails with a misleading message, so name the missing input instead.
+hcloud_csi_policy_data if {
+  approved_hcloud_csi_chart
+  data["hcloud-csi"].node.image.hcloudCSIDriver.name
+  data["hcloud-csi"].controller.image.hcloudCSIDriver.name
+}
+
 deny contains message if {
   some component, kind in hcloud_csi_workloads
   hcloud_csi_workload(component)
+  not hcloud_csi_policy_data
+  message := sprintf("%s/%s needs the chart data: pass --data infra/helm/platform/Chart.yaml --data infra/helm/platform/values.yaml to conftest", [kind, input.metadata.name])
+}
+
+deny contains message if {
+  some component, kind in hcloud_csi_workloads
+  hcloud_csi_workload(component)
+  hcloud_csi_policy_data
   not uses_approved_hcloud_csi_image(component)
   message := sprintf("%s/%s must use the release's CSI driver image; remove any hcloud-csi.%s image override", [kind, input.metadata.name, component])
 }

@@ -48,7 +48,9 @@ hcloud-csi:
         name: docker.io/hetznercloud/hcloud-csi-driver
         tag: v2.24.2@sha256:c231060c9d24d485c8ac25eeb3dd445994ce1abb7417c5a49b88301931a9fe29
         pullPolicy: IfNotPresent
-      # The chart's own sidecar tags, pinned by digest.
+      # Sidecars stay on the 2.21.1 chart's set, pinned by digest: the real-volume
+      # check qualified the 2.24.2 driver with exactly these. Moving to a newer
+      # chart's own sidecars needs its own real-volume check (HCLOUD_CSI_PROVENANCE.md).
       csiAttacher:
         tag: v4.11.0@sha256:b74b05b39501565022883fc128002b4cb857a7bb6c858606bcb3fdedba0b0b80
       csiResizer:
