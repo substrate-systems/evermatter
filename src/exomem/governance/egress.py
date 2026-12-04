@@ -6180,6 +6180,16 @@ _FRONTMATTER_PROVENANCE_FIELDS = (
 )
 
 
+def _frontmatter_reference_fields() -> tuple[str, ...]:
+    """The frontmatter fields whose values name other pages: the fixed provenance fields, and every field
+    that the shipped `page-fields` pack says carries page links. The shipped pack alone decides, so a vault
+    overlay that retires such a field never makes a link to a withheld page readable."""
+    from .. import page_fields
+
+    linked = page_fields.fields_carrying(None, page_fields.CARRIES_PAGE_LINK)
+    return _FRONTMATTER_PROVENANCE_FIELDS + tuple(name for name in linked if name not in _FRONTMATTER_PROVENANCE_FIELDS)
+
+
 def _iter_path_strings(value: Any) -> Iterable[str]:
     if isinstance(value, str):
         if value.endswith(".md"):
@@ -6698,7 +6708,7 @@ def _annotate_page(
     frontmatter = page.get("frontmatter")
     if isinstance(frontmatter, Mapping):
         targets: set[str] = set()
-        for name in _FRONTMATTER_PROVENANCE_FIELDS:
+        for name in _frontmatter_reference_fields():
             value = frontmatter.get(name)
             referenced.update(_iter_path_strings(value))
             # These fields are reference containers by definition, exactly
@@ -6825,7 +6835,7 @@ def _strip_page_provenance(
     frontmatter = page.get("frontmatter")
     if isinstance(frontmatter, Mapping):
         clean_fm = dict(frontmatter)
-        for name in _FRONTMATTER_PROVENANCE_FIELDS:
+        for name in _frontmatter_reference_fields():
             value = clean_fm.get(name)
             if isinstance(value, list):
                 kept = [v for v in value if not names(v, withheld_paths)]
