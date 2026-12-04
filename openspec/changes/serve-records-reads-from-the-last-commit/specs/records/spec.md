@@ -63,7 +63,7 @@ A read-only invocation routed to a vault's collection store, such as a Records, 
 
 - **WHEN** reads run beside the writer of a pending takeover and the vault replica arrives
 - **THEN** settlement waits up to 1 s for the borrows and release steps of those reads to end, and holds new ones until then
-- **AND** an adoption then waits, within what is left of that 1 s, for the snapshots open on the store file, and holds new snapshots at the reader gate until its installation ends
+- **AND** an adoption then waits, within what is left of that 1 s, for the reads that hold a slot of the reader gate, and holds new snapshots at the gate until its installation ends
 - **AND** when they end within that 1 s, the next write settles the takeover and commits
 - **AND** a read waits for the settlement, the installation included, only within its own deadline, then answers `COLLECTION_STORE_BUSY` that names the settlement, or the missing writer once its units ran, never `QUERY_TIMEOUT`
 - **AND** a read never waits for it while it holds the vault's receipt lock
@@ -152,7 +152,12 @@ A store read SHALL read one commit through each reader that its body opens besid
 
 ### Requirement: A Store Read Refuses With Its Own Codes
 
-A snapshot read SHALL answer `COLLECTION_STORE_BUSY` only for a lease move, a held lease lock, no writer after its units, or a takeover's settlement, past its deadline; one that an interim exit queues answers as the queue does. A release, rules or collection that kept changing answer `QUERY_RELEASE_CHANGED`; no free reader, a locked release read or its connection's save past the deadline `QUERY_BUSY`; a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each names the next step.
+A snapshot read SHALL answer `COLLECTION_STORE_BUSY` only for a collection create still publishing, no writer when it never queues, or past its deadline a lease move, a held lease lock, no writer after its units or a takeover's settlement. A release, rules or collection that kept changing answer `QUERY_RELEASE_CHANGED`; no free reader, a locked release read or its connection's save past the deadline `QUERY_BUSY`; a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each names the next step.
+
+#### Scenario: An interim exit queues a read
+
+- **WHEN** an interim exit sends a snapshot read to the queue route
+- **THEN** the read answers as the queue route does, with the queue's refusals
 
 #### Scenario: A fresh snapshot cannot be served
 
@@ -180,7 +185,7 @@ A snapshot read SHALL answer `COLLECTION_STORE_BUSY` only for a lease move, a he
 
 ### Requirement: Snapshot Reads Pass One Bounded Reader Gate
 
-A store read SHALL hold one slot of one gate per store, and every reader it opens SHALL reuse it. The resource policy SHALL set the slots and an internal-reader reserve. A store read MUST NOT take the reserve, nor one client over half the slots. It SHALL wait for a free slot within its acceptance deadline, then answer `QUERY_BUSY`. It SHALL give back its slot between tries and end them within its read lifetime. The gate SHALL close only for the WAL copy or an adoption's installation.
+A store read SHALL hold one slot of its store's gate for all the readers it opens. It MUST NOT take the internal-reader reserve, nor one client over half the slots, both set by the resource policy. It SHALL wait for a free slot within its acceptance deadline, then answer `QUERY_BUSY`, or `COLLECTION_STORE_BUSY` at a gate that an adoption closed. It SHALL free its slot between tries and end them within its read lifetime. The gate SHALL close only for the WAL copy or an adoption's installation.
 
 #### Scenario: One client fans out
 

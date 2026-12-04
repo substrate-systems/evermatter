@@ -1530,6 +1530,25 @@ def test_a_records_query_that_a_settlement_drain_outlasts_answers_busy_at_its_de
     assert answered_in < 4.0, "the query waited out the whole drain"
 
 
+def test_import_status_that_a_settlement_drain_outlasts_answers_busy_at_its_acceptance_deadline(
+        service, monkeypatch):
+    """Defect: import status, which borrows the store's checkout, took a new borrow while a
+    takeover's settlement waited for the writer's borrowers to end. Steady polling then kept the
+    writer borrowed past the drain, and the takeover could not settle."""
+    root, server = service.root, runtime._server(service.root)
+    continuation = finished_import(root)
+    monkeypatch.setattr(service.manager, "_mutation_timeout_seconds", 0.5)
+    with settling(server, 3.0):
+        started = time.monotonic()
+        with pytest.raises(OpError) as refused:
+            imported(root, mode="status", continuation=continuation)
+        answered_in = time.monotonic() - started
+
+    assert refused.value.code == "COLLECTION_STORE_BUSY"
+    assert "settling a writer takeover" in refused.value.message, refused.value.message
+    assert answered_in < 3.0, "import status waited out the whole drain"
+
+
 def leave_no_writer(server, cause):
     """Leave the store with no writer to read beside, from another thread."""
     manager = server.manager
