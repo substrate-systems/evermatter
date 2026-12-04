@@ -719,8 +719,9 @@ def query_snapshot(
     Inside a store read the reader is charged to that read's slot (`reader_gate.current`), which takes no second
     one. Any other caller is a short internal reader: it takes a free slot at once or is refused, and
     ``leave_free`` slots stay free for others (the gate takes the slot only while that many remain after it).
-    It never waits for a slot. While the store thread has the gate closed for its WAL copy, it waits for the gate
-    to reopen until ``gate_until`` or, without it, its ``deadline``'s wall bound (``ReaderGate.take_reserve``).
+    It never waits for a slot. While the gate is closed for the WAL copy or an adoption's
+    installation, it waits for the gate to reopen until ``gate_until`` or, without it, its
+    ``deadline``'s wall bound (``ReaderGate.take_reserve``).
     """
     target = Path(store_path).resolve()
     analytics = limits.profile == "analytics"

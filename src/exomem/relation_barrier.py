@@ -35,6 +35,7 @@ from . import (
     relation_options,
     relation_registry,
     semantic_contract,
+    vocabulary_topics,
 )
 
 CODE = "GENERIC_RELATION_REFUSED"
@@ -405,6 +406,7 @@ def evaluate(
             group.setdefault(key, fact)
         elif weak != "skip" and _weak(registry, fact) and not _accepted(fact, accepted):
             weak_edges.setdefault(key, fact)
+    ties = vocabulary_topics.PageTieSelection(corpus.vault_root, relation_registry.SPEC.name)
     for refused, code in (
         (generic, CODE),
         (entity_links, ENTITY_CODE),
@@ -414,7 +416,7 @@ def evaluate(
             fact = next(iter(refused.values()))
             return Verdict(
                 Refusal(
-                    _menu(page, corpus, prior_corpus, registry, fact),
+                    _menu(page, corpus, prior_corpus, registry, fact, ties),
                     fact.raw_relation,
                     fact.raw_target,
                     len(refused),
@@ -430,7 +432,7 @@ def evaluate(
         WeakEdge(
             fact.raw_relation,
             fact.raw_target,
-            _menu(page, corpus, prior_corpus, registry, fact),
+            _menu(page, corpus, prior_corpus, registry, fact, ties),
             _between_entities(page, corpus, fact),
         )
         for fact in list(weak_edges.values())[:MAX_LISTED_EDGES]
@@ -505,10 +507,14 @@ def _menu(
     prior_corpus: semantic_contract.SemanticCorpusContext,
     registry: relation_registry.RelationRegistry,
     fact: semantic_contract.RelationFact,
+    ties: vocabulary_topics.PageTieSelection,
 ) -> list[dict[str, Any]]:
-    """The ranked specific relations for the edge, from its pages and what the vault already authors."""
-    types = semantic_contract.entity_type_registry(corpus.vault_root)
+    """Rank specific relations by endpoints, subject domain ties and authored use."""
     subject_state, target_state = semantic_contract.fact_endpoints(page, corpus, fact)
+    basis = subject_state or page
+    with ties.menu_read(basis.path, basis.frontmatter, entity_types_needed=True):
+        types = semantic_contract.entity_type_registry(corpus.vault_root)
+        tied = ties.keys(subject_state.path, subject_state.frontmatter) if subject_state is not None else frozenset()
     subject_kind = semantic_contract.endpoint_page_kind(subject_state, types)
     target_kind = semantic_contract.endpoint_page_kind(target_state, types)
     # Only a resolved target is the writer's to see, so an unresolved one stays out of the ranking.
@@ -527,4 +533,5 @@ def _menu(
         types,
         accepts=lambda key: semantic_contract.fits_scope(registry, key, page, fact),
         usage=usage,
+        tied=tied,
     )

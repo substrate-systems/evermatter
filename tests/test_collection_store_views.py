@@ -904,3 +904,33 @@ def test_an_imported_log_at_eof_keeps_no_final_newline_through_append_and_export
     passes(store, 0.0, 2.0)
     assert store.connection.execute("SELECT COUNT(*) FROM txns WHERE operation='view_frame_edit'").fetchone() == (0,)
     assert b"Deadlift | grey | 23" in source.read_bytes() and not source.read_bytes().endswith(b"\n")
+
+
+def test_a_manifest_view_follows_its_text_and_its_stamp_on_every_call():
+    """Defect: a kept manifest render answers for another text or another stamp, so the store's current-render
+    check compares a view's bytes with the render of another manifest version, store instance or store.
+
+    Renders are kept between calls. Each call, first or repeated, returns its own text's properties and exactly
+    its own stamp, in the order given.
+    """
+    from test_collection_store_writer import manifest_text
+
+    from exomem import vault
+    from exomem.collection_store import views
+
+    text = manifest_text()
+    stamp = {"s": "11111111-1111-4111-8111-111111111111", "i": "22222222-2222-4222-8222-222222222222", "v": 1,
+             "h": "0123456789ab"}
+    renders = [
+        (text, stamp),
+        (text.replace("title: Work\n", "title: Work log\n"), stamp),
+        (text, {**stamp, "v": 2}),
+        (text, {**stamp, "i": "33333333-3333-4333-8333-333333333333"}),
+        # A view file carries its stamp's keys in the order it was written; edit-back renders it in that order.
+        (text, dict(reversed(stamp.items()))),
+    ]
+    for _repeat in range(2):
+        for manifest, view_stamp in renders:
+            properties, _body, _ = vault.parse_frontmatter(views.manifest_view(manifest, view_stamp), strict=True)
+            assert list(properties.pop("exomem_view").items()) == list(view_stamp.items())
+            assert properties == vault.parse_frontmatter(manifest, strict=True)[0]

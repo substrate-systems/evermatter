@@ -2557,6 +2557,7 @@ def op_bootstrap(
         **{key: compact_payload[key] for key in first if key in compact_payload},
         **compact_payload,
     }
+    bootstrap_core_module.fit_vocabulary_descriptions(compact_payload)
     if profile != "compact":
         core_payload = None
     else:
@@ -8590,6 +8591,25 @@ def _op_activate_context_body(
         except Exception:  # noqa: BLE001 - an unreadable map never grants disclosure
             log.warning("activation map unavailable; abstaining", exc_info=True)
             return _abstain(activation_result_module.UNAVAILABLE)
+        if "domain_profiles" in packet:
+            from . import domain_registers
+
+            # Compiled from the profiles block that egress released, so a register follows only a served profile. Its
+            # own bound neither reduces `max_chars` nor counts in `used_chars`.
+            with find_types.timing_span(timings, "working_set.registers"):
+                if working_set_module.budget_exhausted("working_set.registers"):
+                    # The request cannot afford the registry reads: the registers are unknown, not absent.
+                    packet["domain_registers"] = domain_registers.unavailable()
+                else:
+                    try:
+                        with principal_module.declared_purpose_scope(purpose):
+                            packet["domain_registers"] = domain_registers.compile_block(
+                                vault_root, packet["domain_profiles"],
+                                known_generations=(held_map or {}).get("register_generations"),
+                            )
+                    except Exception:  # noqa: BLE001 - optional registers must leave the map and the profiles available
+                        log.warning("domain registers unavailable", exc_info=True)
+                        packet["domain_registers"] = domain_registers.unavailable()
         _withhold_vault_generation(vault_root, packet)
         packet["generation"]["continuity_thread"] = "absent"
         packet["generation"]["conversation"] = slice_conversation
@@ -8613,6 +8633,9 @@ def _op_activate_context_body(
                 stance_generation=working_set_runtime_module.held_session_generation(packet.get("stance")),
                 profile_generations=working_set_runtime_module.held_profile_generations(
                     packet.get("domain_profiles"), (held_map or {}).get("profile_generations"),
+                ),
+                register_generations=working_set_runtime_module.held_register_generations(
+                    packet.get("domain_registers"), (held_map or {}).get("register_generations"),
                 ),
             )
             packet["task_context"] = context_task.pin(
@@ -9204,6 +9227,10 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
         result = _with_cited_by(vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")))
         # Before the links are shown by title: the block reads the stored path-form links of a skill's steps.
         result = _with_skill_block(vault_root, result, purpose=options.get("purpose"))
+        # Before the links are shown by title, as the block above: the links are read from the stored body.
+        result = _with_picture_pointers(
+            vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")), purpose=options.get("purpose"),
+        )
     frontmatter = result.get("frontmatter")
     if (
         isinstance(frontmatter, Mapping)
@@ -9240,6 +9267,40 @@ def _with_skill_block(vault_root: Path, result: dict, *, purpose: str | None) ->
         log.debug("skill block: page read block unavailable", exc_info=True)
         return result
     return result if block is None else {**result, "skill": block}
+
+
+def _with_picture_pointers(vault_root: Path, result: dict, *, frontmatter_only: bool, purpose: str | None) -> dict:
+    """`result` with `pictures`, the pointers to the pictures its body links, when it is a note read released in full.
+
+    The pointers are the ones a search hit on this note carries (`picture_pointers`): label, media type, file.
+    `pictures_truncated` says the budget cut them, `pictures_unchecked` says why they could not all be told, and
+    `pictures_ambiguous` counts the links that name several pages the reader may see, at least one a picture, so a
+    short list is never taken for the whole one. A reply of another kind, a frontmatter-only read, a picture's own
+    page and a page below full release carry none. The pointers never fail the read.
+    """
+    body, frontmatter, path = result.get("body"), result.get("frontmatter"), result.get("path")
+    if (
+        frontmatter_only
+        or not isinstance(body, str)
+        or not isinstance(path, str)
+        or not isinstance(frontmatter, Mapping)
+        or frontmatter.get("media_type") is not None
+        or "content_hash" not in result
+        or result.get("release_level", egress_module.LEVEL_FULL) != egress_module.LEVEL_FULL
+    ):
+        return result
+    try:
+        pointed = picture_pointers_module.for_note(vault_root, path, body, purpose=purpose)
+    except Exception:  # noqa: BLE001 - optional enrichment soft-fails; the read says its pictures are unknown
+        log.warning("picture pointers unavailable on a page read", exc_info=True)
+        return {**result, "pictures_unchecked": picture_pointers_module.FAILED}
+    added = {
+        **({"pictures": pointed.pictures} if pointed.pictures else {}),
+        **({"pictures_truncated": True} if pointed.truncated else {}),
+        **({"pictures_ambiguous": pointed.ambiguous} if pointed.ambiguous else {}),
+        **({"pictures_unchecked": pointed.unchecked} if pointed.unchecked else {}),
+    }
+    return {**result, **added} if added else result
 
 
 #: Citations a page read lists before it offers `more`; a page cited by many rows stays a small read.
@@ -15048,11 +15109,23 @@ def _registry_schema_operation(
     """One registry contract for every vocabulary subject."""
     from .vocabulary import contract, registry_spec
 
+    # A registry whose adapter has an inspect view lists the entries of one domain: `context.domain`.
+    filters_domain = operation == "inspect" and hasattr(registry_spec(subject).adapter, "inspect_view")
+    context = unexpected.get("context") if filters_domain else None
+    if context is not None:
+        if not isinstance(context, Mapping) or any(
+            value is not None for name, value in context.items() if name != "domain"
+        ):
+            raise ValueError(
+                f"INVALID_SCHEMA_ARGUMENT: {subject} inspect takes context.domain only, "
+                'e.g. {"domain": "<domain key>"}'
+            )
+        unexpected = {name: value for name, value in unexpected.items() if name != "context"}
     # The writer binds this correlation pair before the save leaf; inspect and propose never accept it.
     supplied = sorted(name for name, value in unexpected.items() if value is not None
                       and not (operation == "save" and name in ("vocabulary_ref", "vocabulary_fingerprint")))
     allowed = {
-        "inspect": {"limit", "continuation"},
+        "inspect": {"limit", "continuation", *(("context",) if filters_domain else ())},
         "propose": {"proposal"},
         "save": {"proposal", "expected_hash", "why", "review"},
         "history": set(),
@@ -15084,7 +15157,10 @@ def _registry_schema_operation(
     except instances.RegistryError as error:
         return contract.selection_refusal(subject, error)
     if operation == "inspect":
-        return contract.inspect(vault_root, spec, limit=limit, continuation=continuation)
+        return contract.inspect(
+            vault_root, spec, limit=limit, continuation=continuation,
+            domain=None if context is None else context.get("domain"),
+        )
     if operation == "history":
         return contract.history(vault_root, spec)
     if operation == "restore":

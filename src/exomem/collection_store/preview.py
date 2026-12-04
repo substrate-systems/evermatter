@@ -462,7 +462,7 @@ def _request(server, decisions, work):
     The decisions read the store's last commit beside the store thread (``StoreServer.read_beside``),
     so a write or view pass that holds the thread does not make them wait out the mutation timeout.
     The snapshot writer refuses every write, and the work reads no import progress. Where this
-    process holds no admitted writer, the request queues on the store thread as before.
+    process holds no admitted writer, an empty admission unit on the store thread opens one first.
     """
     from ..cli_ops import OpError
 

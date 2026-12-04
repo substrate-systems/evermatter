@@ -307,6 +307,9 @@ Each review step stops the command before anything changes. `EXOMEM_UPGRADE_DIR`
 directory outside the repository; the command keeps the tag's checkout, the render and the
 dry run there. A render holds the private values, so keep it out of tickets and chat.
 Helm and kubectl must reach the cluster API from the machine that runs the command.
+Install the Conftest version in `infra/tool-versions.env` on that machine.
+The command checks the rendered CSI workloads with the release's policy before it changes the cluster.
+It waits for the CSI node DaemonSet to roll out before it records success.
 
 With `EXOMEM_CELLCTL_DSN` set, the command runs the tag's schema check locally against that DSN.
 Without it, the command streams the tag's cellctl package, and the key custodian package that it imports, into the running cellctl pod's writable `/tmp`.
