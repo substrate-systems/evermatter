@@ -1768,11 +1768,16 @@ def _current_routing_items(writer, manifest, projected) -> list[dict[str, Any]]:
             if operation.decision(subject).level >= LEVEL_FULL
         }
     visits[0].charge_record_visits(len(admitted), visits[1])
-    request_budget.checkpoint()
-    return [
-        {"path": admitted[key], "key": key, "values": _claim_values(manifest, values)}
-        for key, values in typed_storage.keyed_values(writer.connection, cid, admitted)
-    ]
+    keys = list(admitted)
+    current = []
+    for offset in range(0, len(keys), 32):
+        request_budget.checkpoint()
+        if visits[0].expired() is not None:
+            raise request_budget.ReadBudgetExhausted()
+        # Retain only claim fields before fetching the next bounded batch of admitted rows.
+        for key, values in typed_storage.keyed_values(writer.connection, cid, keys[offset:offset + 32]):
+            current.append({"path": admitted[key], "key": key, "values": _claim_values(manifest, values)})
+    return current
 
 
 def _routing_collection_point(row: Mapping[str, Any]) -> tuple[Any, ...]:

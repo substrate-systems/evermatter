@@ -3155,13 +3155,19 @@ def _records_routing(
 
 def _routing_proof(evidence: tuple[str, Any]) -> str:
     kind, basis = evidence
+    digest = hashlib.sha256()
+    encode = json.JSONEncoder(sort_keys=True, separators=(",", ":")).encode
     # Rows arrive in adapter order, which can differ between a rebuild and its deltas.
     if kind != "point":
         manifest_hash, complete, native, items = basis
-        ordered = sorted(items, key=lambda row: (row["path"], row.get("key") or ""))
-        basis = (manifest_hash, complete, native, ordered)
-    encoded = json.dumps(basis, sort_keys=True, separators=(",", ":"))
-    return f"{kind}:{hashlib.sha256(encoded.encode()).hexdigest()}"
+        digest.update(encode((manifest_hash, complete, native)).encode())
+        for item in sorted(items, key=lambda row: (row["path"], row.get("key") or "")):
+            request_budget.checkpoint()
+            digest.update(b"\n")
+            digest.update(encode(item).encode())
+    else:
+        digest.update(encode(basis).encode())
+    return f"{kind}:{digest.hexdigest()}"
 
 
 def release_records_routing(vault_root: Path, routing: Mapping[str, Any]) -> bool | None:
