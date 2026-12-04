@@ -28,14 +28,14 @@ This compares wording, so a translation does not match. A read text that is reco
 
 The samples' triples are the query, as quoted phrases. Single words find the right page much less often among long transcripts. The index returns at most eight pages, and only these are read and scored.
 
-Before speech recognition, the candidates are `subtitles` pages that no recording links to, because only those can supply text. A vault without such a page takes no sample. After text is published, the candidates are Sources of any kind with text, so a transcript kept as a document or a plain note also links. No registry entry or code names a kind of transcript.
+Before speech recognition, the candidates are `subtitles` pages that no recording links to, because only those can supply text. A vault without such a page takes no sample. After text is published, the candidates are Sources with extracted text of any other kind, so a transcript kept as a document or a text file also links. Audio and video pages, prior extractions and part pages are never candidates, so two recordings of one talk do not become each other's transcripts. No registry entry or code names a kind of transcript.
 
 ### D3. Where the comparison runs
 
-1. **Before a recording is transcribed.** The worker has claimed an automatic speech job, and neither finished text nor speech progress exists. It compares, then either records the transcript's text as the result or transcribes in the same claim. No job waits for a person, so no hold or deadline exists.
-2. **After text is published.** When an extraction publishes text for a recording or a Source, the same commit queues one comparison stage in the media ledger, with that ledger's bounded retries. It compares stretches of the published text and can only add a link. Text that `subtitles` supplied to a recording, and a write that only adds a link, queue nothing.
+1. **Before a recording is transcribed.** The worker has claimed an automatic speech job, and neither finished text nor speech progress exists. It compares, then either records the transcript's text as the result or transcribes in the same claim. A match that cannot supply text adds nothing here, because step 2 adds its link. No job waits for a person, so no hold or deadline exists.
+2. **After text is published.** One comparison stage in the media ledger follows, with that ledger's bounded retries. The ledger queues it in the transaction that ends a published extraction result. The two publishers that bypass that transaction, attached speech and adopted text, queue it after their page commit; a crash between the two loses only that comparison. It compares stretches of the published text and can only add a link. Text that `subtitles` supplied to a recording, and a write that only adds a link, queue nothing. A pasted note has no extraction, so it queues nothing and links only to a recording that is transcribed after it.
 
-When both files arrive together, the worker does not claim speech while a `subtitles` job or its unpublished result is outstanding. It passes the existing filter for media types to the claim, and other work continues.
+The worker does not claim speech while a `subtitles` job is claimable or running, or while a `subtitles` result younger than five minutes waits to be published. It passes the existing filter for media types to the claim, and other work continues. A blocked, failed or older row does not count, so subtitles cannot stop speech for good. One filing call queues its subtitles before its recordings. When the files arrive in separate uploads and speech recognition has already started, the recording keeps its own text and step 2 adds the link.
 
 A recording shorter than four minutes skips step 1, because the samples would cost a large share of its transcription. Step 2 still links it. A request to transcribe again skips both steps. A first plain request to process is the same as the automatic job, because nothing is transcribed again.
 
@@ -43,9 +43,9 @@ A recording shorter than four minutes skips step 1, because the samples would co
 
 The core relation `transcript_of` points from the transcript to the recording. The recording's page holds it in the field `transcripts`, which the relation registry projects in reverse, as it does for `superseded_by`. The page-field registry marks the field as a pointer, so a person's agent can edit it on a Source page. The transcript's page does not change.
 
-In step 1, the link travels in the extraction result with the transcript's content hash. The parent checks both again and commits the text and the link in one write.
+In step 1, the link travels in the extraction result with the supplied text and the transcript's content hash. The parent checks the transcript again and commits the text and the link in one write. When that check fails, the parent returns the job, and the recording is transcribed or compared again.
 
-A present but empty `transcripts` list is a person's decision that the recording has no transcript. Neither step adds a link to such a page.
+One comparison adds all its matches together, and neither step adds to a page that already has the field. So a person removes a link by editing the list, also when that leaves it empty, and the link does not return. Deleting the whole field lets the next comparison decide again.
 
 ### D5. When the transcript's text is used
 
@@ -54,7 +54,7 @@ The recording takes the text only when all of these hold:
 - The transcript is timed, and the offset is at most a few seconds.
 - Its first cue and its last cue start near the two ends of the recording.
 - No gap between cues is longer than a set bound. A longer gap may hide speech, which only speech recognition can rule out.
-- Nothing asks for speaker labels or separate microphones for this recording, by its page or by the deployment.
+- Nothing asks for speaker labels or separate microphones for this recording, by its job, its page or the deployment.
 
 In every other case the recording gets the link and is transcribed. The page names `subtitles` as what supplied its text.
 
@@ -62,7 +62,7 @@ Reading the transcript as a reference on each access was the alternative. Every 
 
 ### D6. Disclosure
 
-The worker uses or links a transcript only when both pages resolve to the same set of governance scopes and the same access tier. The parent checks this again at commit. Comparing two sets is exact, while "every reader of one may read the other" cannot be computed from the policy's selectors and exclusions. When the sets differ, the recording is transcribed and no link is added.
+The worker uses or links a transcript only when both pages have the same set of governance scopes, the same access tier and the same raw-protection mark. The parent checks this again at commit. Equality is exact, while "every reader of one may read the other" cannot be computed from the policy's selectors and exclusions. When one differs, the recording is transcribed and no link is added.
 
 The field `transcripts` joins the reference fields that disclosure removes for a reader who may not see the target. So a transcript that is restricted later is no longer named. Text that the recording already holds stays, as with any text that was copied between pages.
 

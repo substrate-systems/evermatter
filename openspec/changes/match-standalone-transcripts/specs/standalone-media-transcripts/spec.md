@@ -6,7 +6,7 @@ Link a recording to a transcript that arrived as its own file, and use that tran
 
 ### Requirement: Matching wording links a recording and its transcript
 
-The system SHALL compare the speech of a recording with the transcripts in its vault, whichever arrives first. It SHALL link the two only when two separate parts of the recording fit the same transcript in the same order. For a timed transcript, both parts SHALL also fit at the same time offset. The comparison SHALL read a bounded number of candidates and SHALL NOT delay a request.
+The system SHALL compare the speech of a recording with the transcripts that its vault holds as files, whichever arrives first. It SHALL link the two only when two separate parts of the recording fit the same transcript in the same order. For a timed transcript, both parts SHALL also fit at the same time offset. The comparison SHALL read a bounded number of candidates and SHALL NOT delay a request.
 
 #### Scenario: The transcript arrives first
 
@@ -45,7 +45,7 @@ The system SHALL publish a matching transcript's text as the recording's text wh
 
 #### Scenario: Both files arrive together
 
-- **WHEN** a recording and its subtitles are filed at the same time, in either order
+- **WHEN** one request files a recording and its subtitles, in either order
 - **THEN** the recording uses the subtitles' text
 
 ### Requirement: A person's choice about a recording stands
@@ -54,13 +54,13 @@ The system SHALL NOT compare a recording when a person asks to transcribe it aga
 
 #### Scenario: A person replaces supplied text
 
-- **WHEN** a person removes a recording's link and asks to transcribe it again
+- **WHEN** a person removes a link from a recording's list and asks to transcribe it again
 - **THEN** the recording gets its own transcription and no link returns
 
 #### Scenario: The transcript is read again after its link was removed
 
-- **WHEN** a person removed a recording's link and the transcript's text is published again
-- **THEN** the recording has no link
+- **WHEN** a person removed one of a recording's two links and that transcript's text is published again
+- **THEN** the recording keeps only the other link
 
 ### Requirement: Matching does not widen who can read a transcript
 
