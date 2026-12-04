@@ -8,7 +8,8 @@ import binascii
 import hashlib
 import json
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import anyio
@@ -49,6 +50,26 @@ class ImportRegistrationTarget:
     cell_id: str
     storage_binding_id: str
     worker: BoundWorker
+    node_uid: str
+
+
+class RegistrationUnavailable(Exception):
+    """A trusted registration dependency is temporarily unavailable."""
+
+
+@contextmanager
+def _reserve_for_key(in_flight: dict[str, int], key: str, limit: int) -> Iterator[None]:
+    held = in_flight.get(key, 0)
+    if held >= limit:
+        raise anyio.WouldBlock
+    in_flight[key] = held + 1
+    try:
+        yield
+    finally:
+        if in_flight[key] == 1:
+            del in_flight[key]
+        else:
+            in_flight[key] -= 1
 
 
 def registration_request(key: Ed25519PrivateKey, *, pod_uid: str, token: bytes) -> dict[str, str]:
@@ -115,11 +136,14 @@ async def _registration_body(request: Request) -> tuple[dict, str]:
         if len(content) + len(chunk) > _REGISTRATION_REQUEST_BYTES:
             raise WorkerNotAuthenticated
         content.extend(chunk)
-    body = json.loads(content)
-    if not isinstance(body, dict) or not isinstance(proof := body.get("proof"), str):
-        raise WorkerNotAuthenticated
-    # This claimed Pod only selects a candidate. TokenReview and the signed proof identify it.
-    selector = jwt.decode(proof, options={"verify_signature": False}).get("pod_uid")
+    try:
+        body = json.loads(content)
+        if not isinstance(body, dict) or not isinstance(proof := body.get("proof"), str):
+            raise WorkerNotAuthenticated
+        # This claimed Pod only selects a candidate. TokenReview and the signed proof identify it.
+        selector = jwt.decode(proof, options={"verify_signature": False}).get("pod_uid")
+    except (jwt.PyJWTError, ValueError, RecursionError):
+        raise WorkerNotAuthenticated from None
     pod_uid = cloud_cell.canonical_app_id(selector)
     if pod_uid is None:
         raise WorkerNotAuthenticated
@@ -136,41 +160,56 @@ def protected_import_registration_route(
     concurrency: int,
 ) -> Route:
     """Expose the private executor's one serving registration operation."""
+    if type(concurrency) is not int or concurrency < 2:
+        raise ValueError("registration needs capacity for more than one node")
     capacity = anyio.CapacityLimiter(concurrency)
+    peer_limit = concurrency // 2
+    in_flight_by_peer: dict[str, int] = {}
+    in_flight_by_node: dict[str, int] = {}
     headers = {"Cache-Control": "no-store"}
 
     def unavailable() -> JSONResponse:
         return JSONResponse({"code": "IMPORT_REGISTRATION_NOT_READY"}, status_code=503, headers=headers)
 
+    def refused() -> JSONResponse:
+        return JSONResponse({"code": "IMPORT_REGISTRATION_REFUSED"}, status_code=401, headers=headers)
+
+    async def verify_and_store(request: Request, token: str, deadline: float) -> JSONResponse:
+        body, pod_uid = await _registration_body(request)
+        target = await target_for_pod(pod_uid)
+        if target is None or target.worker.pod_uid != pod_uid or not target.node_uid:
+            return unavailable()
+        verified = await verify_registration_request(
+            api=api, token=token, body=body, expected=target.worker, audience=audience, deadline=deadline,
+        )
+        with _reserve_for_key(in_flight_by_node, target.node_uid, peer_limit):
+            if not await mount_is_current(target):
+                return unavailable()
+            receipt = await store_key(target, verified)
+            return JSONResponse(receipt, headers=headers) if receipt is not None else unavailable()
+
     async def register(request: Request) -> JSONResponse:
         values = request.headers.getlist("authorization")
         if len(values) != 1 or not values[0].startswith("Bearer ") or len(values[0]) > TOKEN_MAX_BYTES + 7:
-            return JSONResponse({"code": "IMPORT_REGISTRATION_REFUSED"}, status_code=401, headers=headers)
+            return refused()
+        if request.client is None:
+            return unavailable()
+        # Run this route on a direct private listener with forwarded headers disabled.
         try:
-            capacity.acquire_nowait()
+            with _reserve_for_key(in_flight_by_peer, request.client.host, peer_limit):
+                capacity.acquire_nowait()
+                try:
+                    deadline = asyncio.get_running_loop().time() + _REGISTRATION_TIMEOUT
+                    async with asyncio.timeout_at(deadline):
+                        return await verify_and_store(request, values[0][7:], deadline)
+                finally:
+                    capacity.release()
         except anyio.WouldBlock:
             return JSONResponse({"code": "IMPORT_REGISTRATION_BUSY"}, status_code=429,
                                 headers={**headers, "Retry-After": "1"})
-        try:
-            deadline = asyncio.get_running_loop().time() + _REGISTRATION_TIMEOUT
-            async with asyncio.timeout_at(deadline):
-                body, pod_uid = await _registration_body(request)
-                target = await target_for_pod(pod_uid)
-                if target is None or target.worker.pod_uid != pod_uid:
-                    return unavailable()
-                verified = await verify_registration_request(
-                    api=api, token=values[0][7:], body=body, expected=target.worker, audience=audience,
-                    deadline=deadline,
-                )
-                if not await mount_is_current(target):
-                    return unavailable()
-                receipt = await store_key(target, verified)
-                return JSONResponse(receipt, headers=headers) if receipt is not None else unavailable()
-        except (WorkerNotAuthenticated, jwt.PyJWTError, ValueError, RecursionError):
-            return JSONResponse({"code": "IMPORT_REGISTRATION_REFUSED"}, status_code=401, headers=headers)
-        except (TimeoutError, WorkerReviewUnavailable):
+        except WorkerNotAuthenticated:
+            return refused()
+        except (TimeoutError, WorkerReviewUnavailable, RegistrationUnavailable):
             return unavailable()
-        finally:
-            capacity.release()
 
     return Route(REGISTRATION_PATH, register, methods=["POST"])
