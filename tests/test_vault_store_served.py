@@ -1817,12 +1817,21 @@ def test_a_recovered_observation_routes_for_each_reader(stored, tmp_path, monkey
         assert coverage(visible, restricted) == before
 
         # A Record row and its raw item view can have different admission.
+        # The public reply names the row's key, not its view, so read the view from the store.
+        def view_path(key):
+            writer = bound_writer(stored)
+            with writer.read_snapshot():
+                return writer.connection.execute(
+                    "SELECT view_path FROM items WHERE collection_id=? AND item_key=?", (CID, key)
+                ).fetchone()[0]
+
         hidden_views = set()
         for number in range(5):
             receipt = call(stored, "record_memory", action="append", collection=visible,
                            item={"title": f"Withheld view {number}"}, why="record an earlier event")
             assert receipt["outcome"] == "committed"
-            hidden_views.add(receipt["affected_paths"][0])
+            hidden_views.add(server.call(lambda key=receipt["item_key"]: view_path(key)))
+        assert len(hidden_views) == 5
         permits_raw = raw_protection.permits
 
         def permits_view(root, path, who, **kwargs):
