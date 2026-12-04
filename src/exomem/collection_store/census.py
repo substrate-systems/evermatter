@@ -119,19 +119,15 @@ class Census:
             "SELECT path FROM temp.settling WHERE detached=0 AND due<=? ORDER BY due,path LIMIT ?",
             (now, limit)).fetchall()
 
-    def wait(self, now, *, defer_candidates=False):
+    def wait(self, now):
         if self.phase not in ("idle", "candidates"):
             return 0.0
         candidate_due = None
         if self.phase == "candidates":
-            if defer_candidates:
-                if self.after is not None:
-                    return 0.0  # The known-view observation still has a page to read.
-            else:
-                candidate = self.db.execute("SELECT due FROM temp.candidates WHERE handled=0 ORDER BY due,path LIMIT 1").fetchone()
-                if candidate is None:
-                    return 0.0
-                candidate_due = candidate[0]
+            candidate = self.db.execute("SELECT due FROM temp.candidates WHERE handled=0 ORDER BY due,path LIMIT 1").fetchone()
+            if candidate is None:
+                return 0.0
+            candidate_due = candidate[0]
         due = self.db.execute("SELECT due FROM temp.settling WHERE detached=0 ORDER BY due,path LIMIT 1").fetchone()
         due = None if due is None else due[0]
         return max(0.0, min(self.next_full, float("inf") if due is None else due,
@@ -218,7 +214,7 @@ class Census:
                         self.fail(cid, path, getattr(error, "code", "IO_ERROR"))
                 self.db.execute("UPDATE temp.outmoves SET done=1 WHERE old_path=?", (old,))
             if not rows:
-                self.phase, self.after = "candidates", ""
+                self.phase = "candidates"
         elif self.phase == "candidates":
             rows = self.db.execute(
                 "SELECT c.path,c.cid,c.item_key,c.stamp,c.digest,c.stat,c.version,c.old_path FROM temp.candidates c "
@@ -227,14 +223,12 @@ class Census:
                 complete = self.db.execute("SELECT complete FROM temp.roots WHERE cid=?", (row[1],)).fetchone()
                 if complete != (1,) or candidate(row, now):
                     self.db.execute("UPDATE temp.candidates SET handled=1 WHERE path=?", (row[0],))
+            if not self.db.execute("SELECT 1 FROM temp.candidates WHERE handled=0 LIMIT 1").fetchone():
+                self.phase, self.after = "observe", ""
         elif self.phase == "observe":
             return  # EditBack pages the current canonical paths after possible moves.
         elif self.phase == "finish":
             self.finish(limit)
-        if self.phase == "candidates" and not self.db.execute(
-            "SELECT 1 FROM temp.candidates WHERE handled=0 LIMIT 1",
-        ).fetchone():
-            self.phase, self.after = "observe", ""
 
     def _catalog(self, writer, limit):
         rows = self.db.execute(
@@ -414,15 +408,12 @@ class Census:
         if self.restart:
             self.next_full = 0.0
 
-    def observation_paths(self, limit, *, restart_at=None):
-        """Page known views without finishing the census while detached writes are paused."""
+    def observation_paths(self, limit):
         rows = self.db.execute(
             "SELECT path FROM main.projection_state WHERE kind IN (SELECT value FROM json_each(?)) "
-            "AND path>? ORDER BY path LIMIT ?", (json.dumps(edit_back.OBSERVED_KINDS), self.after or "", limit)).fetchall()
+            "AND path>? ORDER BY path LIMIT ?", (json.dumps(edit_back.OBSERVED_KINDS), self.after, limit)).fetchall()
         if rows:
             self.after = rows[-1][0]
-        elif restart_at is not None:
-            self.after, self.next_full = None, restart_at
         else:
             self.phase = "finish"
             self._finish_after = 0

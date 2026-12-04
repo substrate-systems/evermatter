@@ -92,13 +92,12 @@ _IDENTITY_FLAGS = (
 )
 
 
-def _names(descriptor: int, keep_file: Callable[[str], bool] | None = None) -> Iterator[str]:
+def _names(descriptor: int) -> Iterator[str]:
     scan_descriptor = _dup(descriptor)
     try:
         with _scandir(scan_descriptor) as children:
             for child in children:
-                if keep_file is None or child.is_dir(follow_symlinks=False) or keep_file(child.name):
-                    yield child.name
+                yield child.name
     finally:
         _close(scan_descriptor)
 
@@ -873,12 +872,10 @@ class PosixHeldFilesystem(HeldFilesystem):
         except OSError as error:
             return HeldResult(error=_error(error))
 
-    def iter_names(
-        self, parent: HeldDirectory, *, keep_file: Callable[[str], bool] | None = None,
-    ) -> Iterator[str]:
+    def iter_names(self, parent: HeldDirectory) -> Iterator[str]:
         try:
             checked = self._check_directory(parent)
-            yield from _names(checked.descriptor, keep_file)
+            yield from _names(checked.descriptor)
         except OSError as error:
             raise _error(error) from error
 

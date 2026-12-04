@@ -141,9 +141,6 @@ class _Publisher:
         self.foreign = False
         self.retry = None
         self.signature = None
-        # The pause after a failed tick and the failure it last logged; both clear once nothing is pending.
-        self.pause = None
-        self.failure = None
         threading.Thread(target=self.run, name="exomem-collection-replica", daemon=True).start()
 
     def note_commit(self):
@@ -178,28 +175,10 @@ class _Publisher:
                 return
             try:
                 self.tick()
-            except Exception as error:  # noqa: BLE001 - transient errors leave the replica work pending
-                failure = (type(error), getattr(error, "code", None))
+            except Exception:  # noqa: BLE001 - a failed publication retries after one interval
+                logger.warning("collection store replica publication remains pending", exc_info=True)
                 with self.condition:
-                    if not self.foreign:
-                        self.retry = time.monotonic() + PUBLISH_INTERVAL_SECONDS
-                    # A lasting failure, a foreign replica's included, backs off to the publish interval.
-                    self.pause = WATCH_SECONDS if self.pause is None else min(
-                        PUBLISH_INTERVAL_SECONDS, self.pause * 2)
-                    pause, repeated, self.failure = self.pause, self.failure == failure, failure
-                if repeated:
-                    logger.debug("collection store replica publication remains pending", exc_info=True)
-                else:
-                    logger.warning("collection store replica publication remains pending", exc_info=True)
-                # Commit notifications must not bypass the delay after a failed observation.
-                if manager._stop.wait(pause):
-                    return
-                continue
-            with self.condition:
-                if self.dirty is None and not self.foreign:
-                    if self.failure is not None:
-                        logger.info("collection store replica publication is no longer pending")
-                    self.pause = self.failure = None
+                    self.published, self.foreign = time.monotonic(), False
 
     def tick(self):
         runtime, manager = self.runtime, self.runtime.manager
@@ -208,7 +187,7 @@ class _Publisher:
         # neither has anything to publish.
         if token is None or not runtime.reporting_ready(token):
             with self.condition:
-                self.dirty, self.foreign, self.retry = None, False, None
+                self.dirty, self.foreign = None, False
             return
         self.watch()
         now = time.monotonic()
@@ -220,23 +199,17 @@ class _Publisher:
         # A diverged store waits for the owner; the store is read only when something is due.
         if runtime._meta(schema.META_REPLICA_DIVERGENCE) != [None]:
             with self.condition:
-                self.dirty, self.foreign, self.retry = None, False, None
+                self.dirty, self.foreign = None, False
             return
         if not foreign and runtime.replica_current():
             with self.condition:
                 if self.dirty == dirty:
                     self.dirty = None
             return
-        from .. import metrics, reserved_paths
-
-        wait = reserved_paths.identity_projection_wait(runtime.root)
-        if wait and not foreign:
-            with self.condition:
-                self.retry = now + min(wait, WATCH_SECONDS)
-            return
+        from .. import metrics
 
         try:
-            head = manager._publish_collection_store(token, deadline=now + 30, stage_new=not wait)
+            head = manager._publish_collection_store(token, deadline=now + 30)
         except connection.CollectionStoreError:
             metrics.inc_counter("exomem_store_publication_refused_total")
             raise
@@ -244,27 +217,21 @@ class _Publisher:
             metrics.inc_counter("exomem_store_publication_refused_total")
         with self.condition:
             if head is None:
-                self.retry = time.monotonic() + (min(wait, WATCH_SECONDS) if wait else _BUSY_RETRY_SECONDS)
-                return
-            if wait:
-                # The watch was rechecked without staging the pending local commits.
-                self.foreign, self.retry = False, None
+                self.retry = time.monotonic() + _BUSY_RETRY_SECONDS
                 return
             self.published, self.foreign, self.retry = now, False, None
             self.dirty = None if self.dirty == dirty else (now, self.dirty[1])
 
     def watch(self):
-        from .takeover import replica_watch_signature
+        from .takeover import replica_signature
 
-        signature = replica_watch_signature(self.runtime.root)
+        signature = replica_signature(self.runtime.root)
         if signature == self.signature:
             return
-        matches = self.runtime.replica_matches(signature)
         self.signature = signature
-        if not matches:
+        if not self.runtime.replica_matches():
             with self.condition:
                 self.foreign = True
-                self.retry = None
 
 
 def reader_pool(root, path):
@@ -550,28 +517,20 @@ class CollectionStoreRuntime:
             json.loads(published)["commit_seq"], json.loads(published)["head_hash"]
         ) == (head.commit_seq, head.head_hash)
 
-    def replica_matches(self, signature):
-        """Whether the observed replica is safe and holds this instance's published bytes.
+    def replica_matches(self):
+        """Whether the vault replica holds exactly the bytes this instance last published.
 
-        A ready publication intent may also account for the installed bytes.
+        An unresolved publication intent owns its target, so it never reads as foreign.
         """
-        from ..vault_portability import PortabilityError, _open_regular_source_native
-
-        if signature is not None:
-            _, regular, links = signature
-            if not regular or links != 1:
-                return False
         digest, pending = self._meta(schema.META_LAST_PUBLISHED_REPLICA_SHA256,
                                      schema.META_PENDING_REPLICA_PUBLICATION)
+        if pending is not None:
+            return True
         try:
-            allowed = replica.installed_digests(digest, json.loads(pending) if pending is not None else None)
-            descriptor, _ = _open_regular_source_native(replica.replica_path(self.root))
-            with os.fdopen(descriptor, "rb") as file:
-                return hashlib.file_digest(file, "sha256").hexdigest() in allowed
+            with open(replica.replica_path(self.root), "rb") as file:
+                return hashlib.file_digest(file, "sha256").hexdigest() == digest
         except FileNotFoundError:
             return digest is None
-        except (KeyError, TypeError, ValueError, PortabilityError):
-            return False
 
     def releases_without_head(self, token):
         """Whether an unadmitted producer token can hand the lease back without a head.
@@ -950,13 +909,13 @@ class CollectionStoreRuntime:
                                     schema_guard=lambda version: self._record_schema(token, version, progress=True)) as writer:
             yield writer
 
-    def publish(self, token, *, deadline, stage_new=True):
+    def publish(self, token, *, deadline):
         """Coalesced publication (A9): verify outside exclusion and revalidate before effects.
 
         Each boundary step is brief and taken at an idle instant. Each resumed step first
         renews the lease with the coordinator, so a host that lost it while copying
-        abandons the swap. Returns the published head (possibly older than the live one),
-        or None when the store is busy or a verification-only attempt needs a retry.
+        abandons the swap. Returns the published head (possibly older than the live
+        one), or None when the store was busy before anything was recorded.
         """
         from ..cli_ops import OpError
         from ..writer_lease import CollectionStoreHead
@@ -980,14 +939,11 @@ class CollectionStoreRuntime:
             result = replica.publish_replica_concurrently(
                 self.root, step=step, deadline=deadline, patience=manager._mutation_timeout_seconds,
                 cancelled=lambda: manager._fencing_token != token or manager._store_closed,
-                stage_new=stage_new,
             )
         except connection.CollectionStoreError as error:
             if error.code == "COLLECTION_STORE_BUSY":
                 return None
             raise
-        if not stage_new and result.status == "retry_pending":
-            return None
         if result.status != "published":
             raise connection.CollectionStoreError(
                 "COLLECTION_STORE_FLUSH_PENDING", result.reason or result.status
@@ -4260,7 +4216,6 @@ class StoreServer:
             raise
 
     def _views_work(self):
-        from .. import reserved_paths
         from ..governance import principal
         from . import capability, chain, edit_back
         from .preview import preview_store
@@ -4296,7 +4251,6 @@ class StoreServer:
         if views and wait <= 0:
             try:
                 with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
-                    defer_physical = bool(reserved_paths.identity_projection_wait(self.root))
                     owned = self._edit_back.notify(writer, paths)
                     self._edit_back.hints(writer, [change for change in changes
                                                   if change[0] not in owned or change[1] is not None or change[2]], dirty)
@@ -4310,8 +4264,7 @@ class StoreServer:
                         return result
 
                     started = time.monotonic()
-                    wait = self._edit_back.run(writer, now=started, mutate=mutate, limit=VIEW_BATCH_PATHS,
-                                               defer_physical=defer_physical)
+                    wait = self._edit_back.run(writer, now=started, mutate=mutate, limit=VIEW_BATCH_PATHS)
                     self._edit_handle = self.runtime._handle
                     self._sweep_seen.update(self._sweep_pending)  # a leased pass has now run on what woke it
                     self._sweep_pending = {}
@@ -4326,7 +4279,7 @@ class StoreServer:
                     while (wait <= 0 and not starved and not self._aside() and not self._stopping()
                            and time.monotonic() - started < VIEW_SLICE_SECONDS):
                         wait = self._edit_back.run(writer, now=time.monotonic(), mutate=mutate,
-                                                   limit=VIEW_BATCH_PATHS, defer_physical=defer_physical)
+                                                   limit=VIEW_BATCH_PATHS)
             # An edit that cannot be classified now is read again later. A wait that ended for a
             # request (`_maintaining`) is no failure: the hints go back with no retry delay.
             except (Exception, mutation_lock.WaitEnded) as error:  # noqa: BLE001
@@ -4347,9 +4300,6 @@ class StoreServer:
             if views and self._view_retry_at <= time.monotonic() \
                     and any(not checked for checked in self._view_changes.values()):
                 wait = 0.0
-        if projection_wait := reserved_paths.identity_projection_wait(self.root):
-            self._views_owed |= owed
-            return min(wait, projection_wait, IMPORT_IDLE_SECONDS)
         try:
             from . import history
 
