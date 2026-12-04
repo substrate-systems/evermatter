@@ -100,7 +100,7 @@ def verify_permission(
     """Verify the signature, time window and exact worker before using its payload."""
     key = cloud_origin.load_public_key(public_key, cloud_grant.GRANT_PUBLIC_KEY_ENV, cloud_grant.GRANT_KEY_INVALID)
     claims = cloud_origin.signed_claims(
-        signed, key=key, cell_id=cell_id, audience=cloud_grant.GRANT_AUDIENCE,
+        signed, keys=[key], cell_id=cell_id, audience=cloud_grant.GRANT_AUDIENCE,
         fields=_RESTORE_FIELDS, lifetime=RESTORE_JOB_SECONDS,
     )
     if claims is None or claims["exp"] <= time.time():
