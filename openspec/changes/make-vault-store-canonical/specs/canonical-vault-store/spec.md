@@ -614,7 +614,7 @@ The case-collision check SHALL ignore paths a move or deletion in the same commi
 - **AND** the first page keeps its name
 
 ### Requirement: Store mode becomes the default behind named gates
-Once the owner's vault has switched, the restricted-caller read budgets pass, store paths fold case, the outcome evaluation shows no loss and every command that refuses on a store-mode vault is served or retired, a release SHALL make store mode the default. From that release, `exomem init` SHALL create a new vault in store mode on each platform where `store-mode migrate` admits store mode.
+Once the owner's vault has switched, the restricted-caller read budgets pass, store paths fold case, the outcome evaluation shows no loss and every command that a self-hosted store-mode vault can meet and that refuses on one is served or retired, a release SHALL make store mode the default. From that release, `exomem init` SHALL create a new vault in store mode on each platform where `store-mode migrate` admits store mode.
 
 #### Scenario: Windows keeps file mode until its acceptance passes
 - **WHEN** `exomem init` runs on native Windows before Windows acceptance passes
