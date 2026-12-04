@@ -443,7 +443,7 @@ def _menu(vault: Path, frontmatter: str, relation: str = "relates_to", folder: s
 
 @pytest.mark.parametrize("frontmatter", ["topics: [dentistry]\n", "project: smile-ops\n"], ids=["topics", "project"])
 def test_a_relation_tied_to_a_parent_domain_leads_the_menu_on_a_dentistry_page(world: Path, frontmatter: str) -> None:
-    """The specific tie wins within its tier. A tied fallback still ranks last."""
+    """A tie read only from the page's own domain would leave `x.treats` first: the tie names the parent `health`."""
     _menu_world(world)
 
     assert _menu(world, frontmatter)[:2] == ["x.prescribes", "x.treats"]

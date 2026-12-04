@@ -12,7 +12,7 @@ Admissible relations use this order:
 2. a relation whose own endpoints name both pages by type comes first, then one whose
    endpoints admit them through `entity:*` or that inherits its parent's, then one with none;
 3. a relation tied to the subject page's domains or their ancestors comes first
-   (`vocabulary_topics.page_ties`); a tie never removes a relation from the menu;
+   (`vocabulary_topics.PageTieSelection.keys`); a tie never removes a relation from the menu;
 4. a relation the vault already authors between pages of the same note types comes first,
    most used first (`pair_usage`; a surface without a corpus passes no usage);
 5. an extension (the vault's own vocabulary) comes before a core relation;
@@ -54,7 +54,7 @@ def ranked_options(
     use it) never fits a declared endpoint, so a relation with endpoints is left out.
     `accepts` lets a caller drop a relation its scope does not allow for the page; `usage`
     counts, by key, how often the vault authors each relation between pages like these.
-    `tied` holds the keys tied to the subject page's domains (`vocabulary_topics.page_ties`).
+    `tied` holds the keys tied to the subject page's domains (`vocabulary_topics.PageTieSelection.keys`).
     An option carries `write` when the page must spell the relation another way, because a
     saved alias of the vault takes the bare key.
     """

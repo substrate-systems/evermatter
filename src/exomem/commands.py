@@ -8597,15 +8597,19 @@ def _op_activate_context_body(
             # Compiled from the profiles block that egress released, so a register follows only a served profile. Its
             # own bound neither reduces `max_chars` nor counts in `used_chars`.
             with find_types.timing_span(timings, "working_set.registers"):
-                try:
-                    with principal_module.declared_purpose_scope(purpose):
-                        packet["domain_registers"] = domain_registers.compile_block(
-                            vault_root, packet["domain_profiles"],
-                            known_generations=(held_map or {}).get("register_generations"),
-                        )
-                except Exception:  # noqa: BLE001 - optional registers must leave the map and the profiles available
-                    log.warning("domain registers unavailable", exc_info=True)
+                if working_set_module.budget_exhausted("working_set.registers"):
+                    # The request cannot afford the registry reads: the registers are unknown, not absent.
                     packet["domain_registers"] = domain_registers.unavailable()
+                else:
+                    try:
+                        with principal_module.declared_purpose_scope(purpose):
+                            packet["domain_registers"] = domain_registers.compile_block(
+                                vault_root, packet["domain_profiles"],
+                                known_generations=(held_map or {}).get("register_generations"),
+                            )
+                    except Exception:  # noqa: BLE001 - optional registers must leave the map and the profiles available
+                        log.warning("domain registers unavailable", exc_info=True)
+                        packet["domain_registers"] = domain_registers.unavailable()
         _withhold_vault_generation(vault_root, packet)
         packet["generation"]["continuity_thread"] = "absent"
         packet["generation"]["conversation"] = slice_conversation

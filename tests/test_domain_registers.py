@@ -220,3 +220,18 @@ def test_the_hook_renders_each_register_whole_beside_a_working_set_that_fills_it
     assert len(expected) == 2 and all("organization" in line and "x.prescribes" in line for line in expected)
     assert [line for line in on_lines if not line.startswith("- register")] == off_text.splitlines()
     assert on_complete == off_complete
+
+
+def test_an_unreadable_entry_elsewhere_in_a_tied_registry_keeps_the_register(registers_vault) -> None:
+    """A register that treated any entry finding as a failed read would turn `unavailable` and drop every tie."""
+    _save_ties(registers_vault, HEALTH_TIES)
+    _write(
+        registers_vault, f"{KB}/_Schema/relation-registry.yaml",
+        "schema_version: 1\nextensions:\n  x.prescribes: {parent: relates_to, description: Orders a treatment for}\n"
+        "  x.typo: {parent: no_such_parent, description: A relation with a missing parent}\n",
+    )
+    _refresh(registers_vault)
+
+    dentistry = _registers(_activate(registers_vault, DENTAL_TURN))["dentistry"]
+
+    assert (dentistry["state"], dentistry["keys"]) == ("ready", HEALTH_KEYS)

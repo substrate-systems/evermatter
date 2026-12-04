@@ -83,7 +83,7 @@ def _tied(entry: registry.Entry) -> tuple[str, str]:
     if not isinstance(name, str) or name == NAME or name not in registry_specs():
         raise registry.RegistryError(
             f"INVALID_TIE_REGISTRY: {entry.key} registry must name a vocabulary registry other "
-            f"than {NAME}"
+            f"than {NAME}, one of: {', '.join(sorted(set(registry_specs()) - {NAME}))}"
         )
     if not isinstance(key, str) or not key or key != key.strip() or len(key) > MAX_KEY_CHARS:
         raise registry.RegistryError(
@@ -198,7 +198,6 @@ class _View:
     ties: tuple[_Resolved, ...]
     findings: tuple[dict[str, str], ...]
     by_domain: Mapping[str, tuple[_Resolved, ...]]
-    available: bool = True
 
     def domain(self, value: str) -> str | None:
         from . import vocabulary_resolution
@@ -220,8 +219,35 @@ class _View:
 
 
 def _usable_snapshot(snapshot: registry.Snapshot | None) -> bool:
-    """An admitted parse failure is unavailable. A withheld overlay still uses the pack."""
+    """A tie table whose admitted overlay failed to parse is unavailable. A withheld overlay still uses the pack."""
     return snapshot is None or all(item.get("severity") != "error" for item in snapshot.findings)
+
+
+def _unread_entries(name: str, snapshot: registry.Snapshot | None) -> list[dict[str, str]]:
+    """A finding for a domain or tied registry that holds entries it could not read.
+
+    Such a registry still serves every entry it read, so the ties to those stay in use; a tie
+    to an unread entry is ignored, and this finding says where to look.
+    """
+    errors = [] if snapshot is None else [item for item in snapshot.findings if item.get("severity") == "error"]
+    if not errors:
+        return []
+    first = errors[0]
+    return [{
+        "code": "TIED_REGISTRY_FINDINGS", "path": "entries", "severity": "warning",
+        "detail": f"{name} has {len(errors)} entr{'y' if len(errors) == 1 else 'ies'} it could not read "
+                  f"(first: {first.get('code')} at {first.get('path')}), so ties to those are ignored; "
+                  f"inspect {name} to fix them",
+    }]
+
+
+def _unavailable(snapshot: registry.Snapshot) -> registry.RegistryError:
+    """The error that names why the tie table itself cannot be read."""
+    first = next(item for item in snapshot.findings if item.get("severity") == "error")
+    return registry.RegistryError(
+        f"REGISTRY_UNAVAILABLE: {NAME} could not be read ({first.get('code')}: {first.get('detail')}); "
+        f"fix that overlay entry or restore an earlier version"
+    )
 
 
 def _view(
@@ -234,7 +260,7 @@ def _view(
     scope = None if snapshot.instance_id == registry.PUBLIC_INSTANCE else snapshot.instance_id
     admitted_domains = _admitted(root, source_taxonomy.DOMAIN_SPEC, scope)
     taxonomy = (admitted_domains or registry.load(source_taxonomy.DOMAIN_SPEC, None)).typed
-    available = _usable_snapshot(admitted_domains)
+    findings: list[dict[str, str]] = _unread_entries(source_taxonomy.DOMAIN_SPEC.name, admitted_domains)
     grouped: dict[str, list[tuple[registry.Entry, frozenset[str]]]] = {}
     for entry in snapshot.entries.values():
         name = str(entry.attributes["registry"])
@@ -247,10 +273,9 @@ def _view(
         grouped.setdefault(name, []).append((entry, frozenset(topics.resolved)))
     specs = registry_specs()
     ties: list[_Resolved] = []
-    findings: list[dict[str, str]] = []
     for name, entries in grouped.items():
         held = _admitted(root, specs[name], scope)
-        available = available and _usable_snapshot(held)
+        findings.extend(_unread_entries(name, held))
         # A caller who cannot admit the overlay reads the shipped pack, as every other read does.
         tied = (held or registry.load(specs[name], None)).entries
         for entry, topics in entries:
@@ -262,7 +287,7 @@ def _view(
                 findings.append(_finding(
                     "TIE_KEY_MISSING", entry,
                     f"{name} holds no active {entry.attributes['key']!r}, so the tie is ignored; "
-                    f"tie its replacement or remove {entry.key}",
+                    f"tie an active {name} key instead or remove {entry.key}",
                 ))
             # Otherwise the key is an overlay key this caller cannot admit: the tie is omitted.
     by_domain: dict[str, list[_Resolved]] = {}
@@ -271,7 +296,7 @@ def _view(
             for domain in tie.named:
                 by_domain.setdefault(domain, []).append(tie)
     return _View(taxonomy, tuple(ties), tuple(findings),
-                 {key: tuple(value) for key, value in by_domain.items()}, available)
+                 {key: tuple(value) for key, value in by_domain.items()})
 
 
 class _Elsewhere:
@@ -350,9 +375,8 @@ def registers(
         snapshot = _admitted(root, SPEC, scope)
         if snapshot is None:
             return {domain: Register(domain) for domain in wanted}
-        view = _view(root, snapshot, registries=registries)
-        if _usable_snapshot(snapshot) and view.available:
-            return _registers(view, wanted)
+        if _usable_snapshot(snapshot):
+            return _registers(_view(root, snapshot, registries=registries), wanted)
     except registry.RegistryError:
         pass  # An admitted dependency failed. Keep any generation the caller previously held.
     return {domain: Register(domain, available=False) for domain in wanted}
@@ -547,7 +571,7 @@ class PageTieSelection:
         except registry.RegistryError:
             return frozenset()
         view = self._select_view(scope)
-        if view is None or not view.available:
+        if view is None:
             return frozenset()
         missing = [domain for domain in domains if (scope, domain) not in self._registers]
         for domain, register in _registers(view, missing).items():
@@ -559,7 +583,8 @@ class PageTieSelection:
             try:
                 snapshot = _admitted(self._root, SPEC, scope)
                 self._views[scope] = (
-                    _view(self._root, snapshot, registries=(self._registry_name,)) if snapshot is not None else None
+                    _view(self._root, snapshot, registries=(self._registry_name,))
+                    if snapshot is not None and _usable_snapshot(snapshot) else None
                 )
             except registry.RegistryError:
                 self._views[scope] = None  # The base relation menu remains available without ties.
@@ -642,9 +667,9 @@ class _Adapter(registry.FixedPackAdapter):
 
         A tie to an overlay key whose registry the caller cannot read is left out with no finding.
         """
+        if not _usable_snapshot(snapshot):
+            raise _unavailable(snapshot)
         view = _view(Path(vault_root), snapshot)
-        if not _usable_snapshot(snapshot) or not view.available:
-            raise registry.RegistryError("REGISTRY_UNAVAILABLE: a vocabulary register could not be read; retry")
         if domain is None:
             return [tie.entry for tie in view.ties], {}, list(view.findings)
         canonical = view.domain(domain)
