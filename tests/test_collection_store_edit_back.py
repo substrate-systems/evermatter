@@ -869,6 +869,72 @@ def test_a_watcher_notification_never_opens_an_unserved_store(tmp_path, monkeypa
     assert root.resolve() not in runtime._SERVERS and not root.exists()
 
 
+@pytest.mark.parametrize("with_detached", [False, True], ids=["watcher-hint", "census-with-detached-candidate"])
+def test_foreign_view_fences_writes_while_pending_views_wait_for_catalogue_warm(served, monkeypatch, with_detached):
+    from test_collection_store_s1_gate import refused
+
+    from exomem import reserved_paths, vault
+    from exomem.collection_store import census, runtime, views
+
+    root = served.root
+    relative, path = published_view(root, "Watched", count=1)
+    server = runtime._server(root)
+    manager = server.manager
+    frontmatter, body, _ = vault.parse_frontmatter(path.read_text(), strict=True)
+    frontmatter["exomem_view"]["i"] = "00000000-0000-4000-8000-000000000001"
+    foreign = ("---\n" + vault.serialize_frontmatter(frontmatter) + "\n---\n" + body).encode()
+    detached = path.with_name("Detached.md")
+    detached_bytes = b"# Detached candidate\n"
+    parked = threading.Event()
+    step = census.Census.step
+
+    def detached_waits(state):
+        return state is not None and state.phase == "candidates" and state.db.execute(
+            "SELECT handled FROM temp.candidates WHERE path=?", (detached.relative_to(root).as_posix(),),
+        ).fetchone() == (0,)
+
+    def observe_candidate(state, *args, **kwargs):
+        step(state, *args, **kwargs)
+        if detached_waits(state):
+            parked.set()
+
+    with monkeypatch.context() as paused:
+        paused.setattr(reserved_paths, "identity_projection_wait", lambda _root: float("inf"))
+        pending = owner(root, "record_memory", action="append", collection=CID, item={"title": "Queued"},
+                        why="capture", response_detail="full")["diagnostics"]["operational"]["affected_paths"][0]
+        if with_detached:
+            paused.setattr(census.Census, "step", observe_candidate)
+            detached.write_bytes(detached_bytes)
+            runtime.notify_view_change(root, detached.parent, directory=True)
+            assert parked.wait(timeout=10), "the census did not discover the detached file"
+        with manager.reserved_identity_guard(
+            root, domains={views._DESCRIPTOR}, exclusive=True, allow_domain_reads=True,
+        ):
+            path.write_bytes(foreign)
+            if not with_detached:
+                runtime.notify_view_change(root, relative)
+
+            until(lambda: store_rows(
+                root, "SELECT held_bytes FROM held_candidates WHERE code='VIEW_FOREIGN'",
+            ) == [(foreign,)])
+            ((held,),) = store_rows(root, "SELECT view_path FROM held_candidates WHERE code='VIEW_FOREIGN'")
+            refused(lambda: owner(root, "record_memory", action="append", collection=CID,
+                                  item={"title": "Refused"}, why="capture"), "COLLECTION_STORE_DIVERGED")
+            for queued in (pending, held):
+                assert store_rows(root, "SELECT state FROM projection_state WHERE path=?", (queued,)) == [("pending",)]
+                assert not (root / queued).exists()
+            assert path.read_bytes() == foreign
+            if with_detached:
+                assert server.call(lambda: detached_waits(server.runtime._handle.view_census), wake_maintenance=False)
+                assert detached.read_bytes() == detached_bytes
+
+    until(lambda: (root / held).exists())
+    if with_detached:
+        until(lambda: store_rows(
+            root, "SELECT held_bytes FROM held_candidates WHERE code='VIEW_UNBOUND'",
+        ) == [(detached_bytes,)])
+
+
 def test_view_notification_overflow_keeps_bounded_move_hints_and_requests_a_census(service):
     """Defect: a sync burst grows retained event metadata or loses its overflow recovery signal."""
     from exomem.collection_store import runtime

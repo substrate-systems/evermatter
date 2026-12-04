@@ -2232,6 +2232,36 @@ def _current_unrestricted_source_access(
         return unrestricted_source_access(vault_root, purpose=purpose, principal=principal)
 
 
+_PROMOTION_UNAVAILABLE_PATHS = object()
+
+
+@contextmanager
+def _candidate_file_proof(
+    vault_root: Path, path: str, on_unavailable: Callable[[], None] | None = None,
+) -> Iterator[Callable[[], None] | None]:
+    """Keep a temporary file refusal local to one candidate in a pinned promotion read."""
+    from ..cli_ops import OpError
+    from ..vault_store import read as store_read
+
+    memo = store_read.request_memo(vault_root)
+    if memo is None or reserved_paths.identity_projection_wait(vault_root) <= 0:
+        yield on_unavailable
+        return
+
+    def unavailable() -> None:
+        memo.setdefault(_PROMOTION_UNAVAILABLE_PATHS, set()).add(path)
+        if on_unavailable is not None:
+            on_unavailable()
+
+    try:
+        with reserved_paths.without_identity_catalogue_wait():
+            yield unavailable
+    except OpError as error:
+        if error.code != "MUTATION_WARMING" or error.details.get("warming_component") != reserved_paths.IDENTITY_WARMING_COMPONENT:
+            raise
+        unavailable()
+
+
 def _independent_content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                                  snapshot: bytes | None = None, derived: bool = False, artifact_copy: reserved_paths.GenericFileCopy | None = None) -> bool:
     """Independent content floors cannot be widened by owner status or grants."""
@@ -2263,21 +2293,23 @@ def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                     artifact_copy: reserved_paths.GenericFileCopy | None = None,
                     on_unavailable: Callable[[], None] | None = None) -> bool:
     """Apply current container dependencies and independent content floors to a real path."""
-    if snapshot is None and artifact_copy is None and not derived:
-        held = _held_fast_evidence(vault_root, path)
-        if held is not None:
-            from .. import document_containers
+    with _candidate_file_proof(vault_root, path, on_unavailable) as unavailable:
+        if snapshot is None and artifact_copy is None and not derived:
+            held = _held_fast_evidence(vault_root, path)
+            if held is not None:
+                from .. import document_containers
 
-            # Held scopes replay against the live ceiling so a connector change still narrows the row,
-            # and a container member's current parents meet every content floor first.
-            parents = document_containers.parent_paths(held.parent) or ()
-            return (all(content_permits(vault_root, parent, who, on_unavailable=on_unavailable)
-                        for parent in parents)
-                    and connector_boundary.permits_scope_sets(vault_root, path, who, tuple(held.scopes))
-                    and raw_protection.permits(vault_root, path, who))
-    return (_container_parents_permit(vault_root, path, who, snapshot=snapshot, artifact_copy=artifact_copy,
-                                      on_unavailable=on_unavailable)
-            and _independent_content_permits(vault_root, path, who, snapshot=snapshot, derived=derived, artifact_copy=artifact_copy))
+                # Held scopes replay against the live ceiling so a connector change still narrows the row,
+                # and a container member's current parents meet every content floor first.
+                parents = document_containers.parent_paths(held.parent) or ()
+                return (all(content_permits(vault_root, parent, who, on_unavailable=unavailable)
+                            for parent in parents)
+                        and connector_boundary.permits_scope_sets(vault_root, path, who, tuple(held.scopes))
+                        and raw_protection.permits(vault_root, path, who))
+        return (_container_parents_permit(vault_root, path, who, snapshot=snapshot, artifact_copy=artifact_copy,
+                                          on_unavailable=unavailable)
+                and _independent_content_permits(vault_root, path, who, snapshot=snapshot, derived=derived, artifact_copy=artifact_copy))
+    return False
 
 
 def content_permits_filter(
@@ -2298,21 +2330,25 @@ def content_permits_filter(
     scope = state_paths.request_memo_scope()
     containers: dict[str, bool] = {}
 
-    def containers_permit(path: str) -> bool:
+    def containers_permit(path: str, unavailable: Callable[[], None] | None) -> bool:
         if read_page is not None:
             return _container_parents_permit(vault_root, path, who, snapshot=read_page(path),
-                                             on_unavailable=on_unavailable)
+                                             on_unavailable=unavailable)
         if scope is None or state_paths.request_memo_scope() is not scope:
-            return _container_parents_permit(vault_root, path, who, on_unavailable=on_unavailable)
+            return _container_parents_permit(vault_root, path, who, on_unavailable=unavailable)
         verdict = containers.get(path)
         if verdict is None:
-            verdict = _container_parents_permit(vault_root, path, who, on_unavailable=on_unavailable)
+            verdict = _container_parents_permit(vault_root, path, who, on_unavailable=unavailable)
             if verdict:
                 containers[path] = True
         return verdict
 
-    return lambda path: (containers_permit(path)
-                         and boundary(path) and raw_protection.permits(vault_root, path, who))
+    def permits(path: str) -> bool:
+        with _candidate_file_proof(vault_root, path, on_unavailable) as unavailable:
+            return containers_permit(path, unavailable) and boundary(path) and raw_protection.permits(vault_root, path, who)
+        return False
+
+    return permits
 
 
 def _page_local_path(vault_root: Path, rel_path: str, *, withheld: bool) -> bool:
@@ -2339,6 +2375,9 @@ def _page_local_path(vault_root: Path, rel_path: str, *, withheld: bool) -> bool
     if withheld:
         from ..vault_store import read
 
+        memo = read.request_memo(vault_root)
+        if memo is not None and rel_path in memo.get(_PROMOTION_UNAVAILABLE_PATHS, ()):
+            return False
         try:
             if read.owned_meta(vault_root, rel_path) is None:
                 with open(Path(vault_root) / rel_path, "rb"):
@@ -2646,7 +2685,21 @@ def _stored_admission_many(
     return answers
 
 
+def _withhold_warming_path(decide_path):
+    @functools.wraps(decide_path)
+    def guarded(vault_root: Path, rel_path: str, **kwargs):
+        on_unavailable = kwargs.get("on_unavailable")
+        with _candidate_file_proof(vault_root, rel_path, on_unavailable) as unavailable:
+            if unavailable is not on_unavailable:
+                kwargs["on_unavailable"] = unavailable
+            return decide_path(vault_root, rel_path, **kwargs)
+        return None
+
+    return guarded
+
+
 @canonical_read(projection=True, unavailable=lambda: Decision(DISCLOSURE_MIN), batch=_DECIDE_PATH_BATCH)
+@_withhold_warming_path
 def _decide_path(
     vault_root: Path,
     rel_path: str,
