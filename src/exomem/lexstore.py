@@ -6639,6 +6639,49 @@ def paths_of_file_type(vault_root: Path, file_type: str, *, after: str = "", lim
     return get_store(vault_root).paths_of_file_type(file_type, after=after, limit=limit)
 
 
+def phrase_candidates(
+    vault_root: Path,
+    phrases: Sequence[Sequence[str]],
+    *,
+    file_types: Collection[str] = (),
+    other_than: Collection[str] = (),
+    among: Collection[str] | None = None,
+    sources_only: bool = False,
+    excluded_status: str | None = None,
+    limit: int,
+) -> list[str] | None:
+    """The pages whose text holds the most of `phrases`, best first, at most `limit` of them; None while the catalogue cannot say.
+
+    Each phrase is a run of query-side stems (`bm25.tokenize(query=True)`) that must occur in that order. A hit on a
+    part page or a frame page counts for the page it belongs to. `file_types` keeps the pages of those file types and
+    `other_than` drops those; `among` keeps only the named paths, `sources_only` keeps the pages that declare a source
+    type (Sources, whatever their kind), and `excluded_status` drops the pages with that status.
+    """
+    if not phrases or limit <= 0 or not _page_catalogue_answers(vault_root):
+        return None
+    return get_store(vault_root).phrase_candidates(
+        phrases, file_types=file_types, other_than=other_than, among=among,
+        sources_only=sources_only, excluded_status=excluded_status, limit=limit,
+    )
+
+
+def pages_of_types(vault_root: Path, file_types: Collection[str], *, after: str = "", limit: int) -> list[str] | None:
+    """Up to `limit` catalogued paths of `file_types` after `after`, in path order; None while the catalogue cannot say.
+
+    The caller pages by keyset, so no one read grows with the library.
+    """
+    if not file_types or not _page_catalogue_answers(vault_root):
+        return None
+    return get_store(vault_root).pages_of_types(file_types, after=after, limit=limit)
+
+
+def frontmatter_holding(vault_root: Path, field: str, *, file_types: Collection[str]) -> list[tuple[str, dict]] | None:
+    """(path, frontmatter) of each catalogued page of `file_types` whose frontmatter holds `field`; None while the catalogue cannot say."""
+    if not file_types or not _page_catalogue_answers(vault_root):
+        return None
+    return get_store(vault_root).frontmatter_holding(field, file_types=file_types)
+
+
 def page_eligibility_rows(
     vault_root: Path, rel_paths: Iterable[str]
 ) -> dict[str, tuple[str | None, ...] | None]:
@@ -14432,6 +14475,109 @@ class LexicalStore:
         except sqlite3.Error as error:
             self._note_query_failure(error, "lexical file-type listing declined (%s)")
             return None
+
+    def phrase_candidates(
+        self,
+        phrases: Sequence[Sequence[str]],
+        *,
+        file_types: Collection[str],
+        other_than: Collection[str],
+        among: Collection[str] | None,
+        sources_only: bool,
+        excluded_status: str | None,
+        limit: int,
+    ) -> list[str] | None:
+        """See the module's `phrase_candidates`; None when this catalogue cannot answer."""
+        if self._sidecar_unreadable():
+            return None
+        # Stems are runs of letters, numbers and marks, so no FTS5 syntax can hide in one; quoting makes each phrase exact.
+        match = " OR ".join('"' + " ".join(phrase) + '"' for phrase in dict.fromkeys(tuple(p) for p in phrases) if phrase)
+        if not match:
+            return []
+        where: list[str] = ["fts MATCH ?"]
+        params: list[object] = [match]
+        if file_types:
+            where.append(f"owner.file_type IN ({', '.join('?' for _ in file_types)})")
+            params.extend(sorted(file_types))
+        if other_than:
+            where.append(f"COALESCE(owner.file_type, '') NOT IN ({', '.join('?' for _ in other_than)})")
+            params.extend(sorted(other_than))
+        if among is not None:
+            where.append("owner.path IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps(sorted(among), ensure_ascii=False))
+        if sources_only:
+            where.append("owner.source_kind IS NOT NULL")
+        if excluded_status is not None:
+            where.append("COALESCE(owner.status, '') != ?")
+            params.append(excluded_status)
+        params.append(int(limit))
+        try:
+            with self._query_connection() as conn:
+                if not self._schema_is_current(conn):
+                    return None
+                return [
+                    str(path)
+                    for (path,) in conn.execute(
+                        # A part page or a frame page carries its owner in `emitted_parent_path`; the owner is the candidate.
+                        f"SELECT owner.path FROM {_FTS_PAGES} "  # noqa: S608 - fixed clauses and placeholders only
+                        "JOIN pages owner ON owner.path = COALESCE(p.emitted_parent_path, p.path) "
+                        f"WHERE {' AND '.join(where)} GROUP BY owner.path ORDER BY MIN(fts.rank) LIMIT ?",
+                        params,
+                    )
+                ]
+        except sqlite3.Error as error:
+            self._note_query_failure(error, "lexical phrase search declined (%s)")
+            return None
+
+    def pages_of_types(self, file_types: Collection[str], *, after: str, limit: int) -> list[str] | None:
+        """See the module's `pages_of_types`; None when this catalogue cannot answer."""
+        if self._sidecar_unreadable():
+            return None
+        try:
+            with self._query_connection() as conn:
+                if not self._schema_is_current(conn):
+                    return None
+                return [
+                    str(path)
+                    for (path,) in conn.execute(
+                        f"SELECT path FROM pages WHERE path > ? AND file_type IN ({', '.join('?' for _ in file_types)}) "  # noqa: S608
+                        "ORDER BY path LIMIT ?",
+                        (after, *sorted(file_types), int(limit)),
+                    )
+                ]
+        except sqlite3.Error as error:
+            self._note_query_failure(error, "lexical file-type listing declined (%s)")
+            return None
+
+    def frontmatter_holding(self, field: str, *, file_types: Collection[str]) -> list[tuple[str, dict]] | None:
+        """See the module's `frontmatter_holding`; None when this catalogue cannot answer."""
+        from . import vault
+
+        if self._sidecar_unreadable():
+            return None
+        found: list[tuple[str, dict]] = []
+        try:
+            with self._query_connection() as conn:
+                if not self._schema_is_current(conn):
+                    return None
+                rows = conn.execute(
+                    "SELECT path, json_extract(ranking_json, '$.frontmatter_yaml') FROM pages "  # noqa: S608 - placeholders only
+                    f"WHERE file_type IN ({', '.join('?' for _ in file_types)}) "
+                    # Only a prefilter, so YAML is parsed for the few pages that may hold the field; the parse decides.
+                    "AND instr(json_extract(ranking_json, '$.frontmatter_yaml'), ?) > 0",
+                    (*sorted(file_types), f"{field}:"),
+                ).fetchall()
+        except sqlite3.Error as error:
+            self._note_query_failure(error, "lexical frontmatter read declined (%s)")
+            return None
+        for path, frontmatter_yaml in rows:
+            try:
+                frontmatter = vault.yaml_safe_load(frontmatter_yaml or "")
+            except Exception:  # noqa: BLE001 - a stored row that does not parse holds no field this read can name
+                continue
+            if isinstance(frontmatter, dict) and field in frontmatter:
+                found.append((str(path), frontmatter))
+        return found
 
     def page_eligibility_rows(
         self, rel_paths: list[str]

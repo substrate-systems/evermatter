@@ -92,8 +92,10 @@ class _Stretch(NamedTuple):
 # --- Sampling ------------------------------------------------------------------------
 
 
-def sample_recording(path: Path, *, transcriber=None) -> RecordingSamples | None:
-    """Two samples of the recording at `path`, or None when it is too short or cannot be read.
+def sample_recording(
+    path: Path, *, transcriber=None, shortest: float = MIN_RECORDING_SECONDS
+) -> RecordingSamples | None:
+    """Two samples of the recording at `path`, or None when it is shorter than `shortest` seconds or cannot be read.
 
     A failed decode, or an engine that fails on a window, ends the comparison with None, so
     the recording is transcribed as if no transcript existed. A busy engine or a memory stop
@@ -102,7 +104,7 @@ def sample_recording(path: Path, *, transcriber=None) -> RecordingSamples | None
     from . import asr_runtime, runtime_resources
 
     try:
-        windows = _read_windows(path)
+        windows = _read_windows(path, max(shortest, MIN_RECORDING_SECONDS))
     except _unreadable_errors():
         return None
     if windows is None:
@@ -140,6 +142,36 @@ def _sample_of(window_start: float, segments) -> Sample:
     return Sample(tuple(words), tuple(times))
 
 
+def samples_of_text(text: str, duration: float | None = None) -> RecordingSamples | None:
+    """The two samples of a recording whose published text is `text`, read from its timed lines.
+
+    A recording's own text stands in for its speech once it is published, so a transcript that arrives
+    later is compared without decoding the recording again. Each sample is the words of the cues that
+    start inside the window, each word timed within its cue. None when the text has no timed lines or is
+    too short for two windows. `duration` defaults to where the last cue starts.
+    """
+    cues = semantic_segments.parse_timed_lines(text)
+    if not cues:
+        return None
+    duration = duration if duration is not None else cues[-1].ts
+    if duration < MIN_RECORDING_SECONDS:
+        return None
+    samples = []
+    for position in SAMPLE_POSITIONS:
+        start = duration * position
+        words: list[str] = []
+        times: list[float] = []
+        for at, cue in enumerate(cues):
+            if not start <= cue.ts < start + SAMPLE_SECONDS:
+                continue
+            end = cues[at + 1].ts if at + 1 < len(cues) else cue.ts
+            heard = bm25.tokenize(cue.text, query=True)
+            words += heard
+            times += [cue.ts + (end - cue.ts) * step / len(heard) for step in range(len(heard))]
+        samples.append(Sample(tuple(words), tuple(times)))
+    return RecordingSamples(samples[0], samples[1], duration)
+
+
 def _sample_rate() -> int:
     return media_models.model_spec("speech")["sample_rate"]
 
@@ -152,7 +184,7 @@ def _unreadable_errors() -> tuple[type[BaseException], ...]:
     return (av.error.FFmpegError, OSError, ValueError)
 
 
-def _read_windows(path: Path) -> tuple[float, list[tuple[float, object]]] | None:
+def _read_windows(path: Path, shortest: float) -> tuple[float, list[tuple[float, object]]] | None:
     """(duration, [(window start, mono float32 samples)]) from the middle of the original, or None.
 
     Each window is found by seeking and decoding only that stretch, so the cost does not grow
@@ -167,7 +199,7 @@ def _read_windows(path: Path) -> tuple[float, list[tuple[float, object]]] | None
             return None
         stream = container.streams.audio[0]
         duration = _duration_seconds(container, stream)
-        if duration is None or duration < MIN_RECORDING_SECONDS:
+        if duration is None or duration < shortest:
             return None
         windows = []
         for position in SAMPLE_POSITIONS:
