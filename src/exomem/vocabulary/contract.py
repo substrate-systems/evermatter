@@ -918,7 +918,7 @@ def receipt(
     """
     from .. import vocabulary_topics
 
-    # A rename's new key keeps the old key's ties through its replacement chain, so it is not offered.
+    # A rename's new key keeps the old key's ties, or its lack of them, so it is not offered.
     renamed = {entry.replaced_by for key in touched if (entry := after_entries.get(key)) is not None
                and entry.status == "deprecated" and entry.replaced_by}
     added = [key for key in registry.added_keys(before.entries, after_entries)

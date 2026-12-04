@@ -119,6 +119,42 @@ def test_a_promotion_names_the_tie_as_its_next_step_and_a_tie_save_does_not(worl
     assert "next_action" not in renamed, renamed
 
 
+def test_a_relation_registered_by_an_infer_save_carries_the_receipt_and_the_tie_step(world: Path) -> None:
+    """The infer route committed a new relation with no receipt, so its agent was never offered the tie."""
+    current = relation_registry.load_registry(world)
+    extensions = {
+        "x.prescribes": {"parent": "relates_to", "description": "Orders a treatment for"},
+        "x.soothes": {"parent": "relates_to", "description": "Eases a symptom."},
+    }
+
+    with library_scope():
+        saved = commands.op_schema_memory(
+            world, operation="infer", subject="relations", save=True, expected_hash=current.extension_hash,
+            proposal={"schema_version": 1, "extensions": extensions}, why="A relation the health notes use.",
+        )
+
+    assert [line.split(" (")[0] for line in saved["vocabulary_receipt"]] == ["relations: registered x.soothes"]
+    assert "'key': 'x.soothes'" in saved["next_action"]
+    assert "x.prescribes" not in saved["next_action"]
+
+
+def test_a_kind_registered_by_a_categories_infer_save_carries_the_receipt_and_the_tie_step(world: Path) -> None:
+    """The categories route registers keys in the kinds registry, which the save's own registry does not hold."""
+    created = semantic_language_registry.save_registry(world, {"schema_version": 1, "categories": {}, "kinds": {}})
+    arguments = {
+        "operation": "infer", "subject": "categories", "save": True, "expected_hash": created["content_hash"],
+        "proposal": {"schema_version": 1, "categories": {}, "kinds": {"protocol": {"description": "A fixed procedure"}}},
+        "why": "A kind the clinical notes use.",
+    }
+
+    with library_scope():
+        preview = commands.op_schema_memory(world, **arguments)
+        saved = commands.op_schema_memory(world, **arguments, review=preview["review_token"])
+
+    assert [line.split(" (")[0] for line in saved["vocabulary_receipt"]] == ["kinds: registered protocol"]
+    assert "'registry': 'kinds'" in saved["next_action"] and "'key': 'protocol'" in saved["next_action"]
+
+
 def test_a_child_domain_lists_its_parents_ties_marked_inherited(world: Path) -> None:
     """A register that read only the domain's own ties would leave `dentistry` empty."""
     _save_tie(world, "prescribes-health", _tie("relations", "x.prescribes", ["health"]))

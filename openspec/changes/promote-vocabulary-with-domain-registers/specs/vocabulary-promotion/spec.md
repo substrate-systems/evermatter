@@ -127,8 +127,8 @@ A topic that names no registered domain SHALL produce a finding and SHALL NOT re
 
 ### Requirement: A promotion names the tie step
 
-When a `save`, `save-relations` or `save-entity-types` call registers a key in a registry other than `vocabulary-topics` and the domain registry, its response SHALL carry `next_action` naming the `vocabulary-topics` save that ties the key to a domain, with the key filled in.
-A key that replaces a key deprecated in the same save SHALL NOT be offered, because the replaced key's ties already reach it.
+When a `save`, `save-relations`, `save-entity-types` or `infer` save of `relations` or `categories` registers a key in a registry other than `vocabulary-topics` and the domain registry, its response SHALL carry `next_action` naming the `vocabulary-topics` save that ties the key to a domain, with the key filled in.
+A key that replaces a key deprecated in the same save SHALL NOT be offered, because the new key keeps the old key's ties, or its lack of them.
 The receipt lines SHALL be unchanged.
 
 #### Scenario: A promoted relation names its tie
