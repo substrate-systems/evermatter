@@ -244,12 +244,8 @@ def _wait_for_admission_policy(
                     check=False,
                 )
                 response = f"returncode={result.returncode}\n{result.stdout}{result.stderr}"
-                # Match Kubernetes' policy and binding identifiers and the rendered message.
-                denial = (
-                    f"ValidatingAdmissionPolicy '{name}' with binding '{name}' denied request: "
-                    + policy["spec"]["validations"][0]["message"]
-                )
-                if result.returncode != 0 and denial in result.stderr:
+                denied = _denied_by(name, policy["spec"]["validations"][0]["message"], binding=name)
+                if denied(result):
                     return
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -1160,11 +1156,17 @@ def _admission_of_a_live_policy(
     return _settled(admission, _admitted)
 
 
-def _denied_by(policy: str, message: str) -> Callable[[subprocess.CompletedProcess[str]], bool]:
-    """A Kyverno denial names its policy and the message of the validation that failed, in that form."""
+def _denied_by(
+    policy: str, message: str, *, binding: str | None = None,
+) -> Callable[[subprocess.CompletedProcess[str]], bool]:
+    """Match the policy and the failing rule in the admission response."""
+    if binding is None:
+        denial = f"Policy {policy} failed: {message}"
+    else:
+        denial = f"ValidatingAdmissionPolicy '{policy}' with binding '{binding}' denied request: {message}"
 
     def denied(result: subprocess.CompletedProcess[str]) -> bool:
-        return result.returncode != 0 and f"Policy {policy} failed: {message}" in result.stderr
+        return result.returncode != 0 and denial in result.stderr
 
     return denied
 
@@ -1560,7 +1562,10 @@ def test_image_admission_runtime_checks_the_signed_cell_release_floor(
         for workload in (cellctl_cell.statefulset, cellctl_cell.prepare_job):
             admitted = _admission_of_a_live_policy(
                 lambda render=workload: _cellctl_applies(deploy_tier, render(PREVIOUS_CLOUD_IMAGE), dry_run=True),
-                _denied_by("exomem-qualified-cell-image", "The workload needs an image qualified by the current cell release floor."),
+                _denied_by(
+                    "exomem-qualified-cell-image", "The workload needs an image qualified by the current cell release floor.",
+                    binding="exomem-qualified-cell-image",
+                ),
                 lambda render=workload: _cellctl_applies(deploy_tier, render(RELEASE_CLOUD_IMAGE), dry_run=True),
             )
             assert admitted.returncode == 0, _errors(admitted)
