@@ -125,8 +125,17 @@ def test_upgraded_resend_reads_no_more_with_superseded_history(vault: Path, monk
         captured = kept.capture(vault, command, sent)
         stored = kept.keep(vault, captured.attempted({"code": "UNKNOWN_NOTE_TYPE"}), bound=2)
     assert stored.intake_id is not None
+    insert_history = (
+        "INSERT INTO intake (id, command, principal, scope, state, accepted_at, updated_at, "
+        "next_attempt_at, target_collection, target_item, argument_digest, superseded_at, kept_custody, error_code) "
+        "SELECT ?, command, principal, scope, ?, accepted_at, updated_at, next_attempt_at, "
+        "target_collection, target_item, ?, ?, kept_custody, ? FROM intake WHERE id = ?"
+    )
+    unknown = (write_intake.FAILED, None, None, kept.OUTCOME_UNKNOWN, stored.intake_id)
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         conn.execute("UPDATE intake SET superseded_at = 1")
+        # Both samples seek into a nonempty target index and miss the eligible range.
+        conn.execute(insert_history, ("unknown-0", *unknown))
         conn.execute("DROP INDEX intake_kept_attempt")
         conn.execute("CREATE INDEX intake_kept_attempt ON intake(scope, command, argument_digest) "
                      "WHERE argument_digest IS NOT NULL")
@@ -158,13 +167,9 @@ def test_upgraded_resend_reads_no_more_with_superseded_history(vault: Path, monk
         with sqlite3.connect(write_intake.store_path(vault)) as conn:
             digest = conn.execute("SELECT argument_digest FROM intake WHERE id = ?", (stored.intake_id,)).fetchone()[0]
             conn.executemany(
-                "INSERT INTO intake (id, command, principal, scope, state, accepted_at, updated_at, "
-                "next_attempt_at, target_collection, target_item, argument_digest, superseded_at, kept_custody, error_code) "
-                "SELECT ?, command, principal, scope, ?, accepted_at, updated_at, next_attempt_at, "
-                "target_collection, target_item, ?, ?, kept_custody, ? FROM intake WHERE id = ?",
+                insert_history,
                 [(f"superseded-{n}", kept.KEPT, digest, 1, None, stored.intake_id) for n in range(1000)]
-                + [(f"unknown-{n}", write_intake.FAILED, None, None, kept.OUTCOME_UNKNOWN, stored.intake_id)
-                   for n in range(1000)],
+                + [(f"unknown-{n}", *unknown) for n in range(1, 1000)],
             )
         steps = 0
         kept._settle_resend(vault, command, sent, None)
