@@ -277,7 +277,7 @@ These are descriptive single-host results, without confidence intervals. The blo
 
 The main risk is a provider that reports PRF as enabled and returns no output or a different output, not missing support. A passkey wrap therefore needs an enrolment round trip that unlocks twice, a key-check value, `userVerification: required`, and a per-credential salt. It never replaces a working wrap and is never the only one. The recovery code remains mandatory.
 
-**Raw-block attachment (2026-12-02).** The disposable provider test reproduced a stale mapper after physical detach with the previous driver. The official chart and driver release with the upstream fix reopened the same inner LUKS2 volume after physical reattach. The outer infrastructure key exposed only inner-layer ciphertext. The same release passed standard-mode filesystem create, mount and remount. The tenant lock requires the platform to adopt and verify that pinned CSI release. Task 5.1 also tests a reattach with an inner mapping still in use. A busy prior mapping must prevent publication until it closes. [Upstream CSI release](https://github.com/hetznercloud/csi-driver/releases/tag/v2.24.2) · [Busy mapper handling](https://github.com/hetznercloud/csi-driver/pull/1364)
+**Raw-block attachment (2026-12-02).** The disposable provider test reproduced a stale mapper after physical detach with the previous driver. The official chart and driver release with the upstream fix reopened the same inner LUKS2 volume after physical reattach. The outer infrastructure key exposed only inner-layer ciphertext. The same release passed standard-mode filesystem create, mount and remount. The tenant lock requires the platform to pin and verify hcloud-csi chart and driver v2.24.2; the earlier 2.21.1 pin that D1 describes is not enough. Task 5.1 also tests a reattach with an inner mapping still in use. A busy prior mapping must prevent publication until it closes. [Upstream CSI release](https://github.com/hetznercloud/csi-driver/releases/tag/v2.24.2) · [Busy mapper handling](https://github.com/hetznercloud/csi-driver/pull/1364)
 
 #### Node-local unlock boundary
 
@@ -324,7 +324,7 @@ A grant that expires, loses its agent or crosses an unplanned placement change e
 - backups, indexing and media jobs do not run, and report `locked`, not `failed`;
 - content-free health, resource and lifecycle status keep working;
 - a restore or relocation waits for the tenant's unlock;
-- a lost recovery code and a lost passkey mean lost data, and the product says so before the tenant enables the lock.
+- losing every enrolled unlock method loses access (with passkeys off, losing the recovery code is enough), and the product says so before the tenant enables the lock.
 
 **Sleep.** A tenant-locked cell never sleeps. Sleep drops the in-memory key, and the sleep contract promises automatic wakes, backups of sleeping cells and upgrades while asleep, none of which a locked cell can honour. Whichever change becomes canonical first, `add-cloud-cell-sleep` treats tenant-locked cells as set never to sleep (task 5.4). Each tenant-locked cell therefore holds its idle memory permanently, and capacity counts it as awake.
 

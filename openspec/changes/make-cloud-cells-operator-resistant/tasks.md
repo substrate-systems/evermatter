@@ -73,9 +73,10 @@ These tasks stay open until their named live evidence exists.
 
 ## 5. Tenant lock
 
-- [ ] 5.1 Qualify the selected node-local unlock agent, with an inner LUKS2 layer and recovery code first, and its NRI publication plugin. Pin NRI and the disabled checkpoint API in the node role. Run every case in D3's "Proof before product code" list and record each first-read result. Use the pinned CSI release in D3. Run the capacity and latency checks in D3 and record them. On disposable K3s, hold the old mount while restarting a container or replacing its pod. Interrupt the agent and controller and include an already-running content job. Show a canary reads before the crash and after fresh unlock, and no content reader can read it between those points. Keep the cell pod restricted. Record the WebAuthn PRF support matrix with dates and sources. Qualify real-device passkey use before rollout.
+- [ ] 5.1 Qualify the selected node-local unlock agent, with an inner LUKS2 layer and recovery code first, and its NRI publication plugin. Pin NRI and the disabled checkpoint API in the node role. Run every case in D3's "Proof before product code" list and record each first-read result. Use hcloud-csi chart and driver v2.24.2, which D3 requires. Run the capacity and latency checks in D3 and record them. On disposable K3s, hold the old mount while restarting a container or replacing its pod. Interrupt the agent and controller and include an already-running content job. Show a canary reads before the crash and after fresh unlock, and no content reader can read it between those points. Keep the cell pod restricted. Record the WebAuthn PRF support matrix with dates and sources. Qualify real-device passkey use before rollout.
 - [ ] 5.2 Implement the cellctl, gateway and runtime halves:
   - storage of the tenant's wraps;
+  - before any cell is locked, the platform chart pins hcloud-csi v2.24.2 and has passed its real-volume create, mount and remount check;
   - the chosen key channel: the production unlock agent and its NRI publication plugin;
   - unlock and handover bound to cell, operation, one-use attempt and expiry;
   - conversion with new keys and `lock_complete_at`;
