@@ -201,7 +201,8 @@ uv run --frozen python scripts/cloud-plugin.py readiness --evidence <private-evi
 ### Public metadata and branding
 
 `plugins/cloud/definition.json` owns the public copy, starter prompts and provider release notes.
-The producer maps `short_description` to OpenAI's subtitle and `description` to both providers' long descriptions.
+The producer maps `short_description` to OpenAI's subtitle and `description` to OpenAI's long description and to each edition's README.
+A Claude manifest's `description` is the edition's `lead`, where it has one, followed by `claude_summary`, because Claude listings take a shorter description.
 Connector preparation exports `claude_tagline` for the portal where that field is available.
 The Claude plugin manifest has no invented tagline field.
 
