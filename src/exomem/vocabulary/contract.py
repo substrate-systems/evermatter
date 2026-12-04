@@ -89,7 +89,7 @@ def admission_refusal(
     who = effective_principal()
     return _admission_refusal(
         vault_root, spec,
-        release_level=lambda path: egress._release_level_for_path_only_snapshot(
+        release_level=lambda path: egress.release_level_for_path_only(
             vault_root, path, principal=who, policy=policy, tombstones=tombstones,
             _registry_projection=spec.cross_registry,
             **_overlay_fingerprint(vault_root, path, who),
@@ -309,7 +309,7 @@ def capture_admission(root: Path, spec: RegistrySpec, before: bytes | None) -> R
     purpose = egress._declared_purpose(root, who, None)
     refusal = _admission_refusal(
         root, spec,
-        release_level=lambda path: egress._release_level_for_path_only_snapshot(
+        release_level=lambda path: egress.release_level_for_path_only(
             root, path, principal=who, purpose=purpose, policy=compiled,
             **_overlay_fingerprint(root, path, who),
         ),

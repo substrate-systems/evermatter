@@ -8477,6 +8477,10 @@ def unit_seed_parent_filter(
     return keep
 
 
+#: The default of `content_fingerprint`: hash the file as it is now.
+_CURRENT_PATH_FINGERPRINT = object()
+
+
 def release_level_for_path_only(
     vault_root: Path,
     rel_path: str,
@@ -8486,6 +8490,7 @@ def release_level_for_path_only(
     receipt_decision: str | None = None,
     policy: Any | None = None,
     tombstones: frozenset[str] | None = None,
+    content_fingerprint: str | None | object = _CURRENT_PATH_FINGERPRINT,
     _registry_projection: bool = False,
 ) -> int:
     """Decide an opaque candidate without parsing its bytes.
@@ -8514,7 +8519,7 @@ def release_level_for_path_only(
     return _release_level_for_path_only_snapshot(
         vault_root, rel_path, principal=principal, purpose=purpose,
         receipt_decision=receipt_decision, policy=policy, tombstones=tombstones,
-        _registry_projection=_registry_projection,
+        content_fingerprint=content_fingerprint, _registry_projection=_registry_projection,
     )
 
 
@@ -8581,8 +8586,6 @@ def _unplaced(
             outcome="withheld", purpose=purpose,
         )
     return DISCLOSURE_MIN
-
-_CURRENT_PATH_FINGERPRINT = object()
 
 
 def _path_only_stands_alone(kwargs: Mapping[str, Any]) -> bool:
