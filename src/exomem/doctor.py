@@ -2916,6 +2916,55 @@ def _check_tesseract(*, required: bool = True) -> DoctorCheck:
     )
 
 
+def _check_ocr_always_langs() -> DoctorCheck | None:
+    """When an always-read OCR model list is configured, say which of its models read every picture.
+
+    A listed model that is not installed is skipped at read time, and installed models the list
+    leaves out stop reading, so OCR still works but reads differently than configured; this check
+    is where that becomes visible. Unset, there is nothing to report.
+    """
+    from . import cloud_cell, extract, ocr_models
+
+    variable = ocr_models.ALWAYS_LANGS_ENV
+    if not (os.environ.get(variable) or "").strip():
+        return None
+    if cloud_cell.cloud_mode_enabled():
+        return _check("ocr.always_langs", "warn", f"{variable} is set on a Cloud cell, which ignores it.",
+                      f"Remove {variable} from the cell's environment.")
+    cmd = extract.resolve_tesseract_cmd()
+    try:
+        models = ocr_models.installed_models(cmd) if cmd else None
+        tessdata = ocr_models.tessdata_dir(cmd) if models is not None else None
+    except (ocr_models.OcrUnavailable, ocr_models.OcrFailed, OSError, subprocess.SubprocessError) as error:
+        return _check("ocr.always_langs", "warn", f"{variable} is set, but Tesseract could not list its models: {error}.",
+                      "Fix the Tesseract install (see tool.tesseract), then rerun doctor.")
+    if cmd is None:
+        return _check("ocr.always_langs", "warn", f"{variable} is set, but no Tesseract was found, so pictures get no OCR.",
+                      "Install Tesseract (see tool.tesseract), then rerun doctor.")
+    if models is None:
+        return _check(
+            "ocr.always_langs",
+            "warn",
+            f"{variable} is set, but this Tesseract does not name its tessdata directory, so the list is ignored.",
+            "Install Tesseract 5, which names it, then rerun doctor.",
+        )
+    always = ocr_models.always_read(models)
+    unlisted = f" Installed but not listed, so they read nothing: {', '.join(always.unlisted)}." if always.unlisted else ""
+    if not always.missing:
+        return _check("ocr.always_langs", "pass", f"OCR reads every picture with {'+'.join(always.reading)}.{unlisted}",
+                      details={"reading": list(always.reading), "unlisted": list(always.unlisted)})
+    reads = f" It reads with {'+'.join(always.reading)}." if always.reading else " It routes by script instead."
+    return _check(
+        "ocr.always_langs",
+        "warn",
+        f"OCR skips {', '.join(always.missing)} from {variable}: not installed.{reads}{unlisted}",
+        f"Install them: the distribution's Tesseract script or language packages, or "
+        f"{', '.join(f'{name}.traineddata' for name in always.missing)} from tessdata_fast in {tessdata}. "
+        f"Or remove them from {variable}.",
+        details={"reading": list(always.reading), "missing": list(always.missing), "unlisted": list(always.unlisted)},
+    )
+
+
 def _check_remote_env() -> list[DoctorCheck]:
     required = {
         "EXOMEM_BASE_URL": "Set the public HTTPS base URL, e.g. https://kb.example.com.",
@@ -4546,6 +4595,7 @@ def _doctor_report(vault_root, vault_check, *, profile, probe, replica_urls):
             *(_check_dependency(module, "media") for module in media_types.PDF_READERS),
             _check_dependency("markitdown", "media"),
             _check_tesseract(required=profile == "media"),
+            *filter(None, [_check_ocr_always_langs()]),
             _check_asr_backend(),
             _check_asr_prewarm(),
         ])

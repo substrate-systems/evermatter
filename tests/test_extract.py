@@ -1213,7 +1213,7 @@ def test_a_scanned_page_that_tesseract_refuses_is_named_and_the_other_pages_are_
     pdf = make_pdf(tmp_path / "scan.pdf", ["A page with a text layer.", "", "Another page with text."])
     monkeypatch.setattr(extract, "resolve_tesseract_cmd", lambda: "tesseract")
 
-    def refuse(_cmd: str, _image: Path):
+    def refuse(_cmd: str, _image: Path, **_options):
         raise ocr_models.OcrFailed("Tesseract exited 1")
 
     monkeypatch.setattr(ocr_models, "read_image", refuse)
@@ -1318,7 +1318,7 @@ def test_a_scanned_pdf_page_releases_its_raster_before_tesseract_starts(tmp_path
 
     alive_when_tesseract_starts: list[int] = []
 
-    def read_image(_cmd: str, image: Path) -> ocr_models.OcrReading:
+    def read_image(_cmd: str, image: Path, **_options) -> ocr_models.OcrReading:
         gc.collect()
         alive_when_tesseract_starts.append(sum(ref() is not None for ref in rendered))
         return ocr_models.OcrReading("harbour lantern was repaired", ())
@@ -1346,7 +1346,7 @@ def test_a_scanned_pdf_page_reaches_tesseract_as_dark_text_on_white_at_the_ocr_r
     pdf = make_pdf(tmp_path / "page.pdf", ["A study of harbour lanterns."])
     seen: dict[str, object] = {}
 
-    def read_image(_cmd: str, image: Path) -> ocr_models.OcrReading:
+    def read_image(_cmd: str, image: Path, **_options) -> ocr_models.OcrReading:
         with Image.open(image) as page:
             gray = page.convert("L")
             seen["size"] = gray.size
@@ -1378,7 +1378,7 @@ def test_dark_text_on_a_transparent_image_reaches_tesseract_dark_on_white(tmp_pa
     source.save(tmp_path / "label.png")
     seen: dict[str, tuple[int, int, int]] = {}
 
-    def read_image(_cmd: str, image: Path) -> ocr_models.OcrReading:
+    def read_image(_cmd: str, image: Path, **_options) -> ocr_models.OcrReading:
         with PIL.Image.open(image) as page:
             rgb = page.convert("RGB")
             seen["background"] = rgb.getpixel((150, 50))
@@ -1439,6 +1439,75 @@ def _traineddata(path: Path, script: str) -> None:
     offsets[17] = header
     offsets[21] = header + 4
     path.write_bytes(struct.pack("<i", 22) + struct.pack("<22q", *offsets) + b"lstm" + unicharset)
+
+
+_RECORDING_TESSERACT = r'''
+import pathlib, sys
+args = sys.argv[1:]
+if args == ["--list-langs"]:
+    print({listing!r})
+    sys.exit(0)
+with open({calls!r}, "a") as calls:
+    calls.write(" ".join(args[2:]) + chr(10))
+base = pathlib.Path(args[1])
+base.with_suffix(".txt").write_text("harbour" + chr(10))
+base.with_suffix(".tsv").write_text("level" + chr(9) + "conf" + chr(9) + "text" + chr(10) + "5" + chr(9) + "91" + chr(9) + "harbour" + chr(10))
+'''
+
+
+def _always_read_install(tmp_path: Path, monkeypatch) -> tuple[str, Path]:
+    """A distribution-style tessdata (script models under `script/`), and a Tesseract that records each read."""
+    tessdata = tmp_path / "tessdata"
+    (tessdata / "script").mkdir(parents=True)
+    names = (("eng", "Latin"), ("est", "Latin"), ("script/Latin", "Latin"), ("Arabic", "Arabic"), ("Japanese_vert", "Han"))
+    for name, script in names:
+        _traineddata(tessdata / f"{name}.traineddata", script)
+    calls = tmp_path / "calls"
+    listing = f'List of available languages in "{tessdata}/" (5):\n' + "\n".join(name for name, _ in names)
+    script = tmp_path / "tesseract"
+    script.write_text(f"#!{sys.executable}\n" + _RECORDING_TESSERACT.format(listing=listing, calls=str(calls)))
+    script.chmod(0o755)
+    monkeypatch.setenv("EXOMEM_OCR_INVENTORY", str(tmp_path / "inventory.json"))
+    monkeypatch.setenv("EXOMEM_OCR_ALWAYS_LANGS", "eng+Latin+Arabic+Japanese_vert+Thai")
+    return str(script), calls
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake Tesseract is a POSIX script")
+def test_an_always_read_list_reads_each_image_once_with_its_installed_horizontal_models(tmp_path, monkeypatch) -> None:
+    # Script detection misroutes photographed pages; a configured list replaces it with one
+    # combined pass. A vertical model in that pass would misread the page, a listed model that is
+    # not installed would make Tesseract fail every image, and a script model installed by a
+    # distribution package is named `script/<Name>`.
+    from exomem import ocr_models
+    from exomem.cloud_cell import CLOUD_MODE_ENV
+
+    tesseract, calls = _always_read_install(tmp_path, monkeypatch)
+    image = tmp_path / "page.png"
+    image.write_bytes(b"png")
+
+    assert ocr_models.read_image(tesseract, image).text == "harbour"
+    assert calls.read_text().splitlines() == ["-l eng+script/Latin+Arabic --psm 3 -c preserve_interword_spaces=1 txt tsv"]
+    # A Cloud cell never reads with the list, even when its environment carries one.
+    monkeypatch.setenv(CLOUD_MODE_ENV, "1")
+    assert ocr_models.always_read(ocr_models.installed_models(tesseract)).reading == ()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake Tesseract is a POSIX script")
+def test_doctor_names_always_read_models_that_are_not_installed(tmp_path, monkeypatch) -> None:
+    # OCR skips a listed model that is missing and keeps working, so doctor is where the
+    # owner learns that pictures are read with less than they configured.
+    from exomem import doctor, extract
+
+    tesseract, _ = _always_read_install(tmp_path, monkeypatch)
+    monkeypatch.setattr(extract, "resolve_tesseract_cmd", lambda: tesseract)
+
+    check = doctor._check_ocr_always_langs()
+
+    assert check.status == "warn"
+    assert "Thai" in check.message and "Thai.traineddata" in check.remediation
+    assert str(tmp_path / "tessdata") in check.remediation
+    # An installed pack the list leaves out stops reading; the owner sees that here too.
+    assert "est" in check.details["unlisted"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the fake Tesseract is a POSIX script")

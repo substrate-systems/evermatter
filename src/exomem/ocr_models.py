@@ -36,6 +36,11 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 DEFAULT_LANGS_ENV = "EXOMEM_OCR_DEFAULT_LANGS"
+# A personal install may name models (`eng+Latin+Arabic`) that read every image together, once,
+# in place of script detection: one combined pass reads mixed-script and photographed pages that
+# detection misroutes (`multilingual-recall`, "A personal install can read every image with one
+# configured model list"). Unset, routing by script is unchanged; Cloud never sets it.
+ALWAYS_LANGS_ENV = "EXOMEM_OCR_ALWAYS_LANGS"
 INVENTORY_ENV = "EXOMEM_OCR_INVENTORY"
 WORD_FLOOR_ENV = "EXOMEM_OCR_WORD_CONFIDENCE_FLOOR"
 # Tesseract reports a word's confidence on a 0-100 scale. A floor of 70 raised token precision
@@ -183,15 +188,27 @@ def _store_models(path: Path, key: str, models: tuple[Model, ...]) -> None:
         log.debug("OCR inventory cache not written to %s: %s", path, error)
 
 
-@functools.lru_cache(maxsize=4)
-def _inventory(cmd: str) -> tuple[Model, ...] | None:
-    """The installed models, or None when this Tesseract cannot name its tessdata."""
+def _listing(cmd: str) -> tuple[Path, list[str]] | None:
+    """Tesseract's tessdata directory and model names, or None when it does not name the directory."""
     listing = _run(cmd, ["--list-langs"]).stdout.splitlines()
     if not listing or '"' not in listing[0]:
         return None  # Tesseract 4.x lists languages without their directory
     # The first line is `List of available languages in "<dir>/" (<n>):`.
-    tessdata = Path(listing[0].split('"')[1])
-    names = [name for name in (line.strip() for line in listing[1:]) if name]
+    return Path(listing[0].split('"')[1]), [name for name in (line.strip() for line in listing[1:]) if name]
+
+
+def tessdata_dir(cmd: str) -> Path | None:
+    listed = _listing(cmd)
+    return listed[0] if listed else None
+
+
+@functools.lru_cache(maxsize=4)
+def _inventory(cmd: str) -> tuple[Model, ...] | None:
+    """The installed models, or None when this Tesseract cannot name its tessdata."""
+    listed = _listing(cmd)
+    if listed is None:
+        return None
+    tessdata, names = listed
     key = _inventory_key(tessdata, names)
     path = _inventory_path()
     cached = _cached_models(path, key)
@@ -387,17 +404,56 @@ def _read(cmd: str, image: Path, lang: str | None, psm: str, workdir: Path) -> O
     return OcrReading(text, tuple(words))
 
 
-def read_image(cmd: str, image: Path) -> OcrReading:
+@dataclass(frozen=True)
+class AlwaysRead:
+    """The configured always-read list, resolved against the installed models."""
+
+    #: Installed, horizontal models that read every image together, by their `-l` names.
+    reading: tuple[str, ...]
+    #: Listed names that match no installed model.
+    missing: tuple[str, ...]
+    #: Installed models the list leaves out: they read nothing while the list is set.
+    unlisted: tuple[str, ...]
+
+
+def always_read(models: tuple[Model, ...] | None) -> AlwaysRead:
+    """Resolve `ALWAYS_LANGS_ENV` against the installed models.
+
+    A listed name matches a model by its `-l` name or its base name, since distribution packages
+    install script models as `script/<Name>`. Vertical models are left out: one combined pass reads
+    in automatic layout, which misreads vertical columns. Without an inventory nothing can be
+    checked, and on a Cloud cell the list is ignored, so no model reads and routing by script stays.
+    """
+    from .cloud_cell import cloud_mode_enabled
+
+    named = [name.strip() for name in (os.environ.get(ALWAYS_LANGS_ENV) or "").split("+") if name.strip()]
+    if not named or models is None or cloud_mode_enabled():
+        return AlwaysRead((), (), ())
+    matched = {n: next((m for m in models if n in (m.name, m.base)), None) for n in named}
+    reading = tuple(m.name for m in matched.values() if m is not None and not m.vertical)
+    listed = {m.name for m in matched.values() if m is not None}
+    return AlwaysRead(
+        reading=tuple(dict.fromkeys(reading)),
+        missing=tuple(n for n, m in matched.items() if m is None),
+        unlisted=tuple(m.name for m in models if m.name not in listed),
+    )
+
+
+def read_image(cmd: str, image: Path, *, combined: bool = True) -> OcrReading:
     """OCR one image file: detect its script, then read with that script's models.
 
     A script with vertical models gets a horizontal and a vertical pass, and the
-    pass Tesseract is more confident in wins.
+    pass Tesseract is more confident in wins. For a picture (`combined`), a configured
+    always-read list replaces detection with one combined pass over its installed models.
     """
     models = installed_models(cmd)
-    if models is None:
+    always = always_read(models).reading if combined else ()
+    if always:
+        plans: list[tuple[str | None, str]] = [("+".join(always), _PSM_AUTO)]
+    elif models is None:
         # Without its tessdata directory the models' scripts cannot be read: one pass in
         # Tesseract's default language, as OCR read before script detection.
-        plans: list[tuple[str | None, str]] = [(None, _PSM_AUTO)]
+        plans = [(None, _PSM_AUTO)]
     else:
         plans = passes_for(models, _detect_script(cmd, image))
     with tempfile.TemporaryDirectory(prefix="exomem-ocr-") as tmp:
