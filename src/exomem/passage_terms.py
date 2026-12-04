@@ -15,8 +15,11 @@ from. Until a backfill empties that table, this release's deletes erase its rows
 
 from __future__ import annotations
 
+import heapq
 import json
+import math
 import sqlite3
+from collections import Counter
 from collections.abc import Set as AbstractSet
 
 from . import sidecar_store
@@ -37,6 +40,9 @@ _LEGACY_COVERAGE = "chunk_terms_through"
 _STEMS = "exomem_chunk_stems"
 #: Rows one backfill transaction indexes, so a writer never waits long behind it.
 BACKFILL_ROWS = 2000
+#: FTS5's `bm25()` parameters, which the admitted ranking keeps, so both rank one corpus alike.
+_K1 = 1.2
+_B = 0.75
 
 
 def _stems(text: str | None) -> str:
@@ -319,6 +325,123 @@ class Counts:
                 missing,
             ).fetchall())
         return {stem: self._documents[stem] for stem in stems if stem in self._documents}
+
+
+class Admitted:
+    """The chunk rows of the pages a filtering caller is admitted to, at one sidecar token (D8).
+
+    The admitted ranking reads its row count, its average row length and each stem's count of rows
+    from these rows alone, so a page withheld from the caller moves no figure that ranks a passage.
+    `lengths` holds each admitted row's length in stems, read once for the token and the admitted
+    set's digest. A stem's count of admitted rows is read by the first search that names it. Both
+    depend on the admitted set alone, never on the caller, so callers with one set share them.
+    """
+
+    def __init__(
+        self, conn: sqlite3.Connection, token: tuple[int, int, int], digest: str,
+        paths: AbstractSet[str],
+    ) -> None:
+        self.token = token
+        self.digest = digest
+        # Each admitted path's rows through the chunk key, and each row's length in tokens from
+        # the terms table's own record of it, which `bm25()` reads too: the text is not read.
+        self.lengths: dict[int, int] = {
+            rowid: _first_varint(size)
+            for rowid, size in conn.execute(
+                "SELECT c.rowid, d.sz FROM json_each(?) AS w "
+                "CROSS JOIN chunks AS c ON c.file_path = w.value "
+                f"CROSS JOIN {TABLE}_docsize AS d ON d.id = c.rowid",
+                (json.dumps(sorted(paths), ensure_ascii=False),),
+            )
+        }
+        self.rows = len(self.lengths)
+        self.average = sum(self.lengths.values()) / self.rows if self.rows else 0.0
+        self._documents: dict[str, int] = {}
+
+    def documents(self, conn: sqlite3.Connection, stems: list[str]) -> dict[str, int]:
+        """The admitted rows holding each of `stems` that an admitted row holds."""
+        for stem in stems:
+            if stem not in self._documents:
+                # The stem's list of rows, cut to the admitted ones: the vocabulary counts all.
+                phrase = f'"{stem}"'
+                rows = conn.execute(f"SELECT rowid FROM {TABLE} WHERE {TABLE} MATCH ?", (phrase,))
+                self._documents[stem] = sum(rowid in self.lengths for (rowid,) in rows)
+        return {stem: count for stem in stems if (count := self._documents[stem])}
+
+
+def _first_varint(blob: bytes) -> int:
+    """The first value of an FTS5 `docsize` record: SQLite's varint, 7 bits a byte, high bit set
+    on every byte but the last, and all 8 bits of a ninth byte (FTS5 file format, `docsize`)."""
+    value = 0
+    for position, byte in enumerate(blob[:9]):
+        if position == 8:
+            return (value << 8) | byte
+        value = (value << 7) | (byte & 0x7F)
+        if byte < 0x80:
+            break
+    return value
+
+
+def select_admitted(
+    conn: sqlite3.Connection, query: str, k: int, eligible: AbstractSet[str], admitted: Admitted,
+) -> list[tuple[str, int, float]]:
+    """`select` for a filtering caller: eligible admitted rows best first, ranked over those rows.
+
+    The admitted rows' counts choose the stems that reach the MATCH, and each admitted match is
+    scored here with `bm25()`'s formula over the admitted figures. `bm25()` itself, and the
+    vocabulary's counts, would weigh every row of the sidecar, withheld pages' rows included.
+    """
+    from . import bm25, lexstore
+
+    if k <= 0 or not eligible or not admitted.rows:
+        return []
+    units = bm25.token_units(query, query=True)
+    stems = sorted({
+        stem
+        for unit in units
+        for stem in (bm25.run_content_stems(unit.stems) if unit.run else unit.stems)
+    })
+    if not stems:
+        return []
+    documents = admitted.documents(conn, stems)
+    kept, _counted, _dropped = lexstore.select_query_units(
+        units, documents, admitted.rows, term_budget(), min_units=0
+    )
+    tokens = list(dict.fromkeys(stem for unit in kept for stem in unit.stems))
+    if not tokens:
+        return []
+    match = " OR ".join(f'"{token}"' for token in tokens)
+    rows = conn.execute(f"SELECT rowid FROM {TABLE} WHERE {TABLE} MATCH ?", (match,))
+    matched = [rowid for (rowid,) in rows if rowid in admitted.lengths]
+    names = {
+        rowid: (path, int(chunk))
+        for rowid, path, chunk in conn.execute(
+            f"SELECT chunk_rowid, file_path, chunk_idx FROM {NAMES} "
+            "WHERE chunk_rowid IN (SELECT value FROM json_each(?))",
+            (json.dumps(matched),),
+        )
+        if path in eligible
+    }
+    # A stem on half the rows or more weighs almost nothing, as `bm25()` floors it.
+    weights = {
+        token: idf if (idf := math.log((admitted.rows - held + 0.5) / (held + 0.5))) > 0 else 1e-6
+        for token in tokens if (held := documents.get(token, 0))
+    }
+    scored = []
+    for rowid, terms in conn.execute(
+        f"SELECT t.rowid, t.terms FROM json_each(?) AS w CROSS JOIN {TABLE} AS t "
+        "ON t.rowid = w.value",
+        (json.dumps(sorted(names)),),
+    ):
+        counts = Counter(stem for stem in terms.split(" ") if stem in weights)
+        norm = _K1 * (1 - _B + _B * admitted.lengths[rowid] / admitted.average)
+        score = sum(
+            weight * counts[token] * (_K1 + 1) / (counts[token] + norm)
+            for token, weight in weights.items() if counts[token]
+        )
+        scored.append((-score, rowid))
+    # Ties keep the row order, as the unfiltered ranking's `ORDER BY score DESC, rowid` does.
+    return [(*names[rowid], -negated) for negated, rowid in heapq.nsmallest(k, scored)]
 
 
 def select(
