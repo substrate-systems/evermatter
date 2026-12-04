@@ -2925,7 +2925,7 @@ def _check_ocr_always_langs() -> DoctorCheck | None:
     from . import env_compat, extract, ocr_models
 
     variable = env_compat.emitted_name(ocr_models.ALWAYS_LANGS_ENV)
-    if not (os.environ.get(ocr_models.ALWAYS_LANGS_ENV) or "").strip():
+    if ocr_models.always_read(()).ignored == "unset":  # the read path's own test of "unset"
         return None
     cmd = extract.resolve_tesseract_cmd()
     if cmd is None:

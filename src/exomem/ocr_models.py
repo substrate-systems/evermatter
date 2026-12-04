@@ -32,6 +32,7 @@ import subprocess
 import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Literal
 
 log = logging.getLogger(__name__)
 
@@ -412,8 +413,8 @@ class AlwaysRead:
     that OCR is not running.
     """
 
-    #: Why the list does not apply (`unset`, `cloud`, `no-inventory`, `none-readable`); None when it does.
-    ignored: str | None
+    #: Why the list does not apply; None when it does.
+    ignored: Literal["unset", "cloud", "no-inventory", "none-readable"] | None
     #: Installed, horizontal models that read every picture together, by their `-l` names.
     reading: tuple[str, ...] = ()
     #: Listed names that match no installed model.
