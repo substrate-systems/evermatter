@@ -906,7 +906,8 @@ def test_a_served_save_queues_its_filter_when_the_writer_cannot_lend_a_snapshot(
         monkeypatch.setattr(server, "read_write_terminal", after_leaf)
         reply = call(stored, "remember", **QUOKKA)
 
-    assert reply["path"] and "withheld" not in reply
+    # The fallback runs the advice with the filter, so the reply carries it with no mark.
+    assert reply["path"] and "withheld" not in reply and "sync" not in reply, reply
     assert calls == [server.thread]
     fallbacks = [span for span in spans if span["name"] == "store.terminal_fallback"]
     assert len(fallbacks) == 1 and fallbacks[0]["count"] == 1

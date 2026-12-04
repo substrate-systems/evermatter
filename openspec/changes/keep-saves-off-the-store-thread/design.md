@@ -152,7 +152,7 @@ So the worker runs the filter, the receipt and the advice inside one served snap
 - A withheld mark with a reason, in the reply and in the stored outcome. The mark takes the shape of the `sync: unavailable` mark below. The stored outcome lives in the `IdempotencyStore` under the state directory (`writer_lease.py`), not in the collection store, so the mark is recorded there in all three cut cases.
 - Never a page path.
 
-It never answers busy with `committed: false`, because an unkeyed retry would then duplicate the save. A save that did not commit, and whose refusal the store cannot release (a rollback disabled the store, the store is closed, or the queued read missed its deadline), answers the store's retryable `COLLECTION_STORE_BUSY` ("Retry shortly.") with the request id and the withheld mark, never the refusal's own text. A retry of it is safe. When the filter itself fails on such a refusal, the save answers what the store-thread path answers: the filter's own failure. A retry would fail the same way, so it is not marked retryable. A replay after a cut reply re-runs the filter on the stored result. It returns the filtered result when the filter now runs, and the cut reply with its mark again when it still cannot. Its advice is `sync: unavailable` with the withheld reason, unless advice was attached to the stored outcome since. Until task 2.10 moves it to the worker, the advice runs in the leaf and is stored with the outcome before the filter runs, so a replay returns that advice and adds no mark. Task 2.10 reads the withheld record to mark a replay whose stored outcome lacks the advice. It never returns the omission as the whole reply. These three cases are the only exception to "the reply's content does not change". A cut reply is a defect at the designed load, so task 1.6 gives its share a bar. Task 2.8 tests each case.
+It never answers busy with `committed: false`, because an unkeyed retry would then duplicate the save. A save that did not commit, and whose refusal the store cannot release (a rollback disabled the store, the store is closed, or the queued read missed its deadline), answers the store's retryable `COLLECTION_STORE_BUSY` ("Retry shortly.") with the request id and the withheld mark, never the refusal's own text. A retry of it is safe. When the filter itself fails on such a refusal, the save answers what the store-thread path answers: the filter's own failure. A retry would fail the same way, so it is not marked retryable. A replay after a cut reply re-runs the filter on the stored result. It returns the filtered result when the filter now runs, and the cut reply with its mark again when it still cannot. Its advice is `sync: unavailable` with the withheld reason, unless advice was attached to the stored outcome since. The worker reads the withheld record to mark a replay whose stored outcome lacks the advice (task 2.10). It never returns the omission as the whole reply. These three cases are the only exception to "the reply's content does not change". A cut reply is a defect at the designed load, so task 1.6 gives its share a bar. Task 2.8 tests each case.
 
 **Advice that still cannot run is marked, never dropped.** If the queued advice is refused too (the store closes, or the handoff outlasts the deadline), the reply carries `sync: unavailable` with a reason, in the shape of `vocabulary_delivery._sync`, which marks an unreadable projection the same way. The stored outcome carries the same mark. A replay then never presents the omission as the whole advice. Empty advice means "nothing to say", never "could not run".
 
@@ -165,7 +165,7 @@ If one of these steps cannot run, its state heals itself:
 
 The filter and the advice add CPU on the worker, which shares the GIL with the store thread (inferred). D6 budgets the CPU of both threads together and gives worker-side time its own bar.
 
-S1 changes no reply content, except in the three cut cases above and three cases of D8. A restricted caller does not see its own pending observation when the owner's best collection for it is hidden from that caller. A due block whose items missed their allowance is left out and marked. A due block served while a lost update waits for its rebuild carries the incomplete mark. Each advice block passes the same filter as the rest of the reply. A replay keeps its advice: the worker attaches the advice blocks to the stored outcome before it replies, and a replay returns what was stored, through the filter. A crash between the commit and the attach loses only advice, which cannot change a committed outcome. Where the outcome record is written, and whether the attach is one short store-thread unit, is open for evidence (task 2.10).
+S1 changes no reply content, except in the three cut cases above and three cases of D8. A restricted caller does not see its own pending observation when the owner's best collection for it is hidden from that caller. A due block whose items missed their allowance is left out and marked. A due block served while a lost update waits for its rebuild carries the incomplete mark. Each advice block passes the same filter as the rest of the reply. A replay keeps its advice: the worker attaches the advice blocks to the stored outcome before it replies, and a replay returns what was stored, through the filter. A crash between the commit and the attach loses only advice, which cannot change a committed outcome. The outcome record lives in the state directory, not in the store, so the attach needs no store-thread unit (task 2.10).
 
 **Must finish before the reply:**
 
@@ -174,7 +174,7 @@ S1 changes no reply content, except in the three cut cases above and three cases
 - On the S1 arm, the drainer's apply of this save's due-state items, within the allowance of D8. The reply's due-state counts read them.
 - Read-your-writes already holds without more work: a read waits up to 1 s for the derivation of saves acknowledged before it began (`_caught_up` in `vault_store/read.py`).
 
-**On the worker, after the leaf returns:** the wait for the save's due-state items, structure suggestion, records routing, due state, capture sweep, entity candidate, undeclared referents, relation context and the vocabulary advice. All of it is advisory, and the code states that it cannot change a committed outcome (`vocabulary_delivery.py`).
+**On the worker, after the leaf returns:** the wait for the save's due-state items, structure suggestion, records routing, due state, capture sweep, entity candidate, undeclared referents and the vocabulary advice. The relation disposition is no advice: it is part of the leaf's contract result, which the preflight computes. All of it is advisory, and the code states that it cannot change a committed outcome (`vocabulary_delivery.py`).
 
 **Steps that write.** `take_advisory` reserves a notice, and `promotions.record_page_write` records an entity creation. Both write review state, not the store. They run on the worker under their own review-state lock, as they do today. They are never skipped when the store is busy, because a skipped reservation or record is lost advice. This change adds no unit for them.
 
@@ -222,7 +222,7 @@ S2 gives a save a preflight on the request worker and one short commit unit on t
 
 `call_store_unit` carries the unit. It returns the value, the error and the commit observation across threads (`collection_store/source_dependencies.py`).
 
-**The stamp.** `StoreIdentity` (in `semantic_contract.py`) keys on `store_mode.revision` before this change. S1 keeps that revision in the stamp (`StoreIdentity.revision`) beside its configuration entries, which hold the audit point on the S1 arm. A stamp is current only when both still match, so the S1 stamp is at least as strict as before, and a derivation batch still makes it stale. S2 replaces the revision with a key that derivation does not move, and keeps the registry revisions and the configuration entries, which already include the access-policy fingerprint. The audit point alone cannot be that key: a relationship-only commit writes no row, and the contract verdict reads stored relationship facts. Task 3.6 chooses the key after the verdict half of task 2.1.
+**The stamp.** `StoreIdentity` (in `semantic_contract.py`) keys on `store_mode.revision` before this change. S1 keeps that revision in the stamp (`StoreIdentity.revision`) beside its configuration entries, which hold the audit point on the S1 arm. A stamp is current only when both still match, so the S1 stamp is at least as strict as before, and a derivation batch still makes it stale. S2 replaces the revision with a key that derivation does not move, and keeps the registry revisions and the configuration entries, which already include the access-policy fingerprint. The audit point alone cannot be that key: a relationship-only commit writes no row, and the contract verdict reads stored relationship facts. Task 3.6 chooses the key after the verdict half of the soundness check (task 3.0).
 
 **A stale stamp.** The unit never revalidates. It hands `BasisMoved` back to the worker. The worker revalidates (`_revalidate_existing_preflight`) and resubmits until W runs out. Then the save answers `COLLECTION_STORE_BASIS_MOVED` (retryable, `committed: false`) and keeps its input. `unify-durable-write-receipts` defines that code in an open pull request. This change depends on it and defines nothing.
 
@@ -498,14 +498,14 @@ The off arm's inline routing, `routing_targets`, `reconcile` and `_check_unrefle
 - **The warm preflight cannot get well under W at 20,000 pages.** The store thread is still freed, but W then needs incremental contract indexes.
 - **Retries exceed 1% in the contended cell after S2.** Add a bounded recheck on the store thread for small deltas, or a stamp per page set.
 - **GIL contention pushes the unit past the bar.** Cap concurrent preflights, or move them to a process pool.
-- **The soundness gate (task 2.1) fails for an input.** Cover that input with its own revision in the stamp, or read it only at a revision that derivation has reached.
+- **The soundness gate (tasks 2.1 and 3.0) fails for an input.** Cover that input with its own revision in the stamp, or read it only at a revision that derivation has reached.
 - **Saves without a stamp are a large share of the drill.** Give restricted callers a stamp in a later change.
 - **Due blocks marked `projection_behind` exceed 1% of saves in a cell.** Size the allowance from the drill's wait, or give the projection a store that updates one row at a time.
 - **The projection saver misses its CPU bar at the 10 s interval.** Lengthen the interval if readers in other processes can bear the lag, or give the projection a store that updates one row at a time.
 
 ## Evidence: the soundness check (task 2.1)
 
-**Scope: the corpus context only.** This check covers the inputs of the resident corpus context and shows the audit-log key sound for it. It does not cover the inputs of the contract verdict. The S1 stamp is safe without that half, because `StoreIdentity` still carries the store revision (D4, "The stamp"). The verdict half is owed before S2's stamp drops the revision (task 3.6).
+**Scope: the corpus context only.** This check covers the inputs of the resident corpus context and shows the audit-log key sound for it. It does not cover the inputs of the contract verdict. The S1 stamp is safe without that half, because `StoreIdentity` still carries the store revision (D4, "The stamp"). The verdict half is owed before S2's stamp drops the revision (tasks 3.0 and 3.6).
 
 **Verdict for the corpus context: the key is sound.** Each input below is in one of the three classes of D1.
 
@@ -568,7 +568,7 @@ On, every S1 behaviour runs: the reply built on the worker, the corpus key on th
 
 Not switched, each because it does not change what the off arm does:
 
-- The idempotency store creates the `terminal_withheld` table and its index when it opens (`CREATE ... IF NOT EXISTS`). The off arm never writes it, and no code on either arm reads it until task 2.10 lands. One schema for both arms lets a process on either arm open a state directory that the other arm wrote.
+- The idempotency store creates the `terminal_withheld` table and its index when it opens (`CREATE ... IF NOT EXISTS`). The off arm never writes or reads it, and the S1 arm reads it on a replay (task 2.10). One schema for both arms lets a process on either arm open a state directory that the other arm wrote.
 - The read-beside `COLLECTION_STORE_BUSY` refusal carries its admission cause in the error's `store_admission` attribute. The terminal read records that cause with the fallback.
 - `StoreIdentity` carries the store revision beside its entries. On the off arm the entries already hold the revision, so the added comparison decides nothing new.
 - `Routed.store_mode_write`, the `keep_store` parameter of `_attempt_store_write`, the `optional` parameter of `_schedule_resolver_warm`, `StoreServer.read_write_terminal` and the `terminal` execution mode: their defaults keep the off arm's path, and only S1 code passes another value or calls them.
@@ -603,7 +603,7 @@ The start check of D8 shares this gap for the due-state projection only when the
 
 **Open for evidence, not for the operator:**
 
-- Answered for the corpus context: the audit-log key is sound (task 2.1, "Evidence: the soundness check"). Open: the inputs of the contract verdict, which S2's stamp needs (tasks 2.1 and 3.6).
+- Answered for the corpus context: the audit-log key is sound (task 2.1, "Evidence: the soundness check"). Open: the inputs of the contract verdict, which S2's stamp needs (tasks 3.0 and 3.6).
 - Where the outcome record lives, and whether the advice attach is one short store-thread unit (task 2.10). The commit unit of S2 also needs it (task 3.5).
 - Which callers of a due-state delta read its result on the store thread, and where each reads it once the delta is queued (task 2.18).
 - Where the clean stop of the store runs, so that it can drain the queue, flush the saver and stamp the covered points (task 2.19).
