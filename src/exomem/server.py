@@ -1111,7 +1111,11 @@ SERVER_INSTRUCTIONS = (
 
 
 def build_server(
-    *, require_auth: bool, worker_socket: Path | None = None, http_host: str | None = None
+    *,
+    require_auth: bool,
+    worker_socket: Path | None = None,
+    http_host: str | None = None,
+    register_managed_worker: bool = False,
 ) -> FastMCP:
     """Construct and return the FastMCP app, ready to run.
 
@@ -1126,7 +1130,9 @@ def build_server(
     from . import runtime_resources, service_standby
 
     standby = service_standby.in_standby()
-    runtime = initialize_runtime(load_dotenv_func=load_dotenv)
+    runtime = initialize_runtime(
+        load_dotenv_func=load_dotenv, managed_socket=worker_socket if register_managed_worker else None,
+    )
     from .governance.authorization_request import validate_credential_registry
     from .governance.authorization_transport import AuthorizationSessionMiddleware
     from .writer_lease import start_server_lifecycle
@@ -1703,6 +1709,7 @@ def run(
             require_auth=require_auth,
             worker_socket=worker_socket,
             http_host=None if transport == "stdio" else resolved_host,
+            register_managed_worker=worker_socket is not None,
         )
         if log_handler is not None:
             mcp._close_http_log = log_handler.close

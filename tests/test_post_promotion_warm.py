@@ -181,6 +181,37 @@ def test_the_matrix_warm_publishes_how_it_ended(
     assert readiness.matrix_warm_state() == expected
 
 
+def test_a_passage_warm_that_a_stop_holds_publishes_deferred(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unattended install waits while the warm is pending. Fails when a warm that a stop held reports finished,
+    so the install goes on with a cold passage matrix."""
+    from exomem import embeddings, managed_stop, passage_evidence, semantic_contract
+
+    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setattr(semantic_contract, "borrow_published_corpus", lambda _root: object())
+    monkeypatch.setattr(passage_evidence, "declared_sources", lambda _root, _publication: ("source",))
+    monkeypatch.setattr(managed_stop, "claim_work", lambda: None)
+
+    class Index:
+        def prepare_passage_terms(self):
+            return None
+
+        def prepare_passage_matrix(self):
+            return None
+
+        def matrix_load_failed(self):
+            return False
+
+    monkeypatch.setattr(embeddings, "get_embedding_index", lambda _root: Index())
+    readiness.set_matrix_warm("running")
+
+    server_runtime._warm_embedding_matrix(tmp_path)
+
+    assert readiness.matrix_warm_state() == "deferred"
+
+
 @pytest.mark.parametrize("cause", ["warmup-disabled", "embeddings-disabled", "no-published-passages"])
 def test_a_matrix_warm_that_has_nothing_to_load_publishes_skipped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cause: str
