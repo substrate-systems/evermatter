@@ -178,6 +178,7 @@ class WriterFenceJournal:
         *,
         pod_uid: UUID,
         account_uid: UUID,
+        process_nonce: UUID,
         grant_id: UUID,
         receipt: str,
     ) -> str | None:
@@ -185,26 +186,26 @@ class WriterFenceJournal:
         async with self._transaction() as connection:
             return await connection.fetchval(
                 "UPDATE exomem_cloud_writer_fences "
-                "SET grant_id = $5, grant_receipt = $6 "
+                "SET grant_id = $5, grant_process_nonce = $6, grant_receipt = $7 "
                 "WHERE writer_id = $1 AND fence_generation = $2 AND closed_at IS NULL "
                 "AND worker_pod_uid = $3 AND worker_account_uid = $4 "
                 "AND permit_until > clock_timestamp() "
-                "AND (grant_id IS NULL OR (grant_id = $5 AND grant_receipt = $6)) "
+                "AND (grant_id IS NULL OR (grant_id = $5 AND grant_process_nonce = $6 AND grant_receipt = $7)) "
                 "RETURNING grant_receipt",
-                fence.writer_id, fence.fence_generation, pod_uid, account_uid, grant_id, receipt,
+                fence.writer_id, fence.fence_generation, pod_uid, account_uid, grant_id, process_nonce, receipt,
             )
 
     async def read_consumed_grant(
-        self, fence: WriterFence, *, pod_uid: UUID, account_uid: UUID,
+        self, fence: WriterFence, *, pod_uid: UUID, account_uid: UUID, process_nonce: UUID,
     ) -> str | None:
-        """Recover the committed receipt for this independently authenticated worker."""
+        """Recover the committed receipt for the same authenticated process."""
         async with bounded_connection(self._pool, _WRITE_TIMEOUT) as connection:
             return await connection.fetchval(
                 "SELECT grant_receipt FROM exomem_cloud_writer_fences "
                 "WHERE writer_id = $1 AND fence_generation = $2 AND closed_at IS NULL "
                 "AND worker_pod_uid = $3 AND worker_account_uid = $4 "
-                "AND permit_until > clock_timestamp() AND grant_consumed_at IS NOT NULL",
-                fence.writer_id, fence.fence_generation, pod_uid, account_uid,
+                "AND grant_process_nonce = $5 AND permit_until > clock_timestamp() AND grant_consumed_at IS NOT NULL",
+                fence.writer_id, fence.fence_generation, pod_uid, account_uid, process_nonce,
             )
 
     async def record_unmount(self, fence: WriterFence, *, evidence_id: UUID) -> bool:

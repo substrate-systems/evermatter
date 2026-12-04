@@ -20,7 +20,7 @@ pytestmark = pytest.mark.skipif(
 
 async def test_committed_permit_recovers_only_for_the_recorded_worker() -> None:
     cell, attempt, writer = b32encode(uuid4().bytes[:10]).decode().lower(), uuid4(), uuid4()
-    pod, account, grant = uuid4(), uuid4(), uuid4()
+    pod, account, grant, process = uuid4(), uuid4(), uuid4(), uuid4()
 
     async with asyncpg.create_pool(_DATABASE, min_size=1, max_size=2) as pool:
         journal = WriterFenceJournal(pool)
@@ -31,15 +31,29 @@ async def test_committed_permit_recovers_only_for_the_recorded_worker() -> None:
         assert active is not None
         bound = await journal.bind_worker(active, pod_uid=pod, account_uid=account)
         assert bound is not None
-        await journal.consume_grant(bound, pod_uid=pod, account_uid=account, grant_id=grant, receipt="receipt")
+        await journal.consume_grant(
+            bound, pod_uid=pod, account_uid=account, process_nonce=process, grant_id=grant, receipt="receipt",
+        )
 
     async with asyncpg.create_pool(_DATABASE, min_size=1, max_size=2) as pool:
         journal = WriterFenceJournal(pool)
         recovered = await journal.active(cell)
         assert recovered == bound
-        assert await journal.read_consumed_grant(recovered, pod_uid=pod, account_uid=account) == "receipt"
-        assert await journal.read_consumed_grant(recovered, pod_uid=uuid4(), account_uid=account) is None
-        assert await journal.read_consumed_grant(recovered, pod_uid=pod, account_uid=uuid4()) is None
+        assert await journal.read_consumed_grant(
+            recovered, pod_uid=pod, account_uid=account, process_nonce=process,
+        ) == "receipt"
+        assert await journal.read_consumed_grant(
+            recovered, pod_uid=uuid4(), account_uid=account, process_nonce=process,
+        ) is None
+        assert await journal.read_consumed_grant(
+            recovered, pod_uid=pod, account_uid=uuid4(), process_nonce=process,
+        ) is None
+        assert await journal.read_consumed_grant(
+            recovered, pod_uid=pod, account_uid=account, process_nonce=uuid4(),
+        ) is None
+        assert await journal.consume_grant(
+            recovered, pod_uid=pod, account_uid=account, process_nonce=uuid4(), grant_id=grant, receipt="receipt",
+        ) is None
         assert await journal.record_unmount(recovered, evidence_id=uuid4())
 
 
@@ -53,10 +67,12 @@ async def test_failed_rotation_keeps_the_fence_and_undo_gets_a_new_writer() -> N
             storage_binding_id=binding, permit_until=deadline,
         )
         assert active is not None
-        pod, account = uuid4(), uuid4()
+        pod, account, process = uuid4(), uuid4(), uuid4()
         bound = await journal.bind_worker(active, pod_uid=pod, account_uid=account)
         assert bound is not None
-        await journal.consume_grant(bound, pod_uid=pod, account_uid=account, grant_id=uuid4(), receipt="restore")
+        await journal.consume_grant(
+            bound, pod_uid=pod, account_uid=account, process_nonce=process, grant_id=uuid4(), receipt="restore",
+        )
 
         writer, unmount, undo_evidence = uuid4(), uuid4(), uuid4()
         refused = await journal.replace_writer(
@@ -73,12 +89,14 @@ async def test_failed_rotation_keeps_the_fence_and_undo_gets_a_new_writer() -> N
         assert undo is not None
         assert (undo.writer_id, undo.attempt_id, undo.worker_pod_uid) == (writer, attempt, None)
         assert undo.fence_generation > bound.fence_generation
-        assert await journal.read_consumed_grant(bound, pod_uid=pod, account_uid=account) is None
+        assert await journal.read_consumed_grant(
+            bound, pod_uid=pod, account_uid=account, process_nonce=process,
+        ) is None
 
         undo_pod = uuid4()
         undo = await journal.bind_worker(undo, pod_uid=undo_pod, account_uid=account)
         assert undo is not None
         assert await journal.consume_grant(
-            undo, pod_uid=undo_pod, account_uid=account, grant_id=uuid4(), receipt="undo"
+            undo, pod_uid=undo_pod, account_uid=account, process_nonce=uuid4(), grant_id=uuid4(), receipt="undo"
         ) == "undo"
         assert await journal.record_unmount(undo, evidence_id=uuid4())
