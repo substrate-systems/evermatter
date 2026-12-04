@@ -207,7 +207,8 @@ def test_c2_generation_bump_rejects_the_stale_catalogue_and_rebuild_catches_the_
     alias_identity = reserved_paths._lstat_identity(alias)
     assert stale.descriptor_for(alias_identity) is None
 
-    _bump_generation(vault_root)
+    # Another process's owner advances the token: this process sees only the token move.
+    writer_lease._bump_reserved_identity_generation(manager.config.state_dir, vault_root)
     current = _current_token(manager, vault_root)
     assert current != proved
 

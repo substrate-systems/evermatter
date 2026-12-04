@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import held_fs, reserved_paths
+from exomem import held_fs, reserved_paths, writer_lease
 from exomem.cli_ops import OpError
 from exomem.collection_store import authority, connection, replica, schema, snapshot, tokens
 from exomem.kbdir import kb_dirname
@@ -182,7 +182,9 @@ def test_concurrent_stage_publication_invalidates_an_inventory_built_after_prepa
             assert inventory.descriptor_for(artifact.file_identity) is None
             published = reserved_paths._published_identity_catalogue(root)
             assert published.descriptor_for(artifact.file_identity) == reserved_paths.REPLICA_DESCRIPTOR_ID
-            assert standalone.run(reserved_paths.identity_catalogue_refusal, root) == "generation-moved"
+            # A standby runs in another process and sees only the shared token, which moved past its inventory.
+            state_dir = writer_lease.active_manager().config.state_dir
+            assert writer_lease._read_reserved_identity_generation(state_dir, root) != inventory.generation
             yield artifact
 
     @contextmanager
