@@ -876,7 +876,10 @@ def receipt_lines(
     version: str,
     removal: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[str]:
-    """One line per key a write registered or changed, with its revert route."""
+    """One line per key a write registered or changed, with its revert route.
+
+    A write that registered a key also gets one line naming the call that ties it to a domain.
+    """
     lines: list[str] = []
     for key in touched:
         if removal and key in removal:
@@ -901,6 +904,13 @@ def receipt_lines(
             f"{spec.name}: {verb} {key} ({parent}); in effect now for every agent. "
             f"Revert: {_restore_route(spec, version)}"
         )
+    from .. import mutation_terminal, vocabulary_topics
+
+    added = [key for key in touched if key not in before.entries and key in after_entries]
+    offer = vocabulary_topics.tie_offer(spec, added, mutation_terminal._VOCABULARY_RECEIPT_CHARS)
+    # A receipt past the terminal's line count would drop whole, so the offer yields first.
+    if offer is not None and len(lines) < mutation_terminal._VOCABULARY_RECEIPT_LINES:
+        lines.append(offer)
     return lines
 
 
@@ -1082,13 +1092,6 @@ def save(
     )
     _mark_committed()
     after = registry._build(spec, rendered)
-    from .. import mutation_terminal, vocabulary_topics
-
-    receipt = receipt_lines(spec, snapshot, after.entries, tuple(touched), history["version"], removal)
-    offer = vocabulary_topics.tie_offer(spec, added, mutation_terminal._VOCABULARY_RECEIPT_CHARS)
-    # A receipt past the terminal's line count would drop whole, so the offer yields first.
-    if offer is not None and len(receipt) < mutation_terminal._VOCABULARY_RECEIPT_LINES:
-        receipt.append(offer)
     return {
         "subject": spec.name,
         "valid": True,
@@ -1098,7 +1101,9 @@ def save(
         "why": why.strip(),
         "changed_keys": list(touched),
         **({"removal": removal} if removal else {}),
-        "vocabulary_receipt": receipt,
+        "vocabulary_receipt": receipt_lines(
+            spec, snapshot, after.entries, tuple(touched), history["version"], removal
+        ),
         "saved": {
             "path": spec.overlay(root).relative_to(root).as_posix(),
             "content_hash": after.content_hash,
