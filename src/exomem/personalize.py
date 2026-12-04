@@ -319,14 +319,20 @@ def personalize_main(argv: list[str]) -> int:
         parser.error("set --vault or $EXOMEM_VAULT_PATH")
     cli_fence.require("personalize", Path(vault).expanduser())
 
-    if args.json:
-        import json
+    from .cli_ops import OpError
 
-        try:
-            report = personalize(vault, apply=not args.dry_run)
-        except PersonalizeError as e:
-            print(f"personalize: {e}", file=sys.stderr)
-            return 1
-        print(json.dumps(report.as_dict(), indent=2))
-        return 0
-    return run_personalize(vault=vault, yes=args.yes, dry_run=args.dry_run)
+    try:
+        if args.json:
+            import json
+
+            try:
+                report = personalize(vault, apply=not args.dry_run)
+            except PersonalizeError as e:
+                print(f"personalize: {e}", file=sys.stderr)
+                return 1
+            print(json.dumps(report.as_dict(), indent=2))
+            return 0
+        return run_personalize(vault=vault, yes=args.yes, dry_run=args.dry_run)
+    except OpError as error:
+        print(f"Error [{error.code}]: {error.message} {error.remediation}", file=sys.stderr)
+        return 1
