@@ -866,6 +866,7 @@ def test_a_file_edit_waits_for_the_managed_identity_catalogue(vault, managers, d
     edit = _command("edit_memory")
     reserved_paths.invalidate_identity_catalogue(vault)
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    warm = reserved_paths.schedule_identity_catalogue_warm
     monkeypatch.setattr(reserved_paths, "schedule_identity_catalogue_warm", lambda _vault: None)
 
     queued = _send(edit, vault, args)
@@ -875,7 +876,8 @@ def test_a_file_edit_waits_for_the_managed_identity_catalogue(vault, managers, d
     assert old in (vault / page).read_text(encoding="utf-8")
     assert _send(edit, vault, args)["queued_write"]["ref"] == ref
 
-    reserved_paths._baseline_identity_catalogue(vault, background=True)
+    # The service's own warm: it retries while the drainer holds the gate.
+    warm(vault)
     _wait_for_state(vault, ref, "applied")
     updated = (vault / page).read_text(encoding="utf-8")
     assert old not in updated and updated.count(new) == 1
@@ -891,6 +893,7 @@ def test_a_save_during_the_managed_identity_warm_is_queued_before_it_writes(
     arguments = _remember_kwargs(vault, 41)
     reserved_paths.invalidate_identity_catalogue(vault)
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    warm = reserved_paths.schedule_identity_catalogue_warm
     monkeypatch.setattr(reserved_paths, "schedule_identity_catalogue_warm", lambda *_args, **_kwargs: None)
     if promotion:
         monkeypatch.setitem(
@@ -903,7 +906,8 @@ def test_a_save_during_the_managed_identity_warm_is_queued_before_it_writes(
     assert receipt["queued_write"]["status"] == "accepted"
     assert not _pages_titled(vault, "Queued save 41")
 
-    reserved_paths._baseline_identity_catalogue(vault, background=True)
+    # The service's own warm: it retries while the drainer holds the gate.
+    warm(vault)
     _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
     assert len(_pages_titled(vault, "Queued save 41")) == 1
 
