@@ -2451,7 +2451,8 @@ class StoreServer:
             return self._read_beside(
                 work, initial=initial, collection=collection, progress=progress, queue=queue,
                 records_query=False, exits=exits, borrow=False, refreshing=refreshing,
-                refreshed=refreshed, accept_until=accept_until, lock_waits=lock_waits)
+                refreshed=refreshed, accept_until=accept_until, lock_waits=lock_waits,
+                unit_ran=unit_ran)
 
         # The snapshot route takes no checkout and no reader of the writer handle (design D2).
         borrow = borrow and not records_query
@@ -2488,9 +2489,13 @@ class StoreServer:
                     connector_stamp = connector_boundary.release_stamp(self.root)
             checkout = scope.enter_context(ExitStack())
             handle = None
-            # A service's runtime that is not yet reporting resolves its takeover in a checkout on the store thread.
+            # A runtime that is not yet reporting resolves its takeover in a checkout on the store
+            # thread, which the read's empty admission unit opens. Once that unit ran, a pending
+            # takeover has admitted the token for reads, and the snapshot route proves that
+            # admission under the lease's lock (D5).
             opening = runtime is None or (
-                runtime._bootstrap and not runtime.reporting_ready(manager._fencing_token)
+                not unit_ran and runtime._bootstrap
+                and not runtime.reporting_ready(manager._fencing_token)
             )
             token = None
 
@@ -2538,10 +2543,8 @@ class StoreServer:
                     # One rollback check after admission, as a borrow checks after its checkout.
                     capability.require_not_disabled(self.root)
                 handle = admitted_handle(token)
-            # A borrowed read queues where no writer is admitted. So does a read whose unit ran
-            # and left none: the takeover is still pending, and the store thread serves reads
-            # while it is (D5).
-            if handle is None and (borrow or unit_ran):
+            # A borrowed read queues where no writer is admitted.
+            if handle is None and borrow:
                 if self._idle_released():
                     admission = "store_idle_release"
                 elif opening:
@@ -2555,7 +2558,8 @@ class StoreServer:
             if handle is None:
                 # No admitted writer: the lease was released when the store went idle, or the takeover is still
                 # pending. One empty request opens the store thread's checkout, which takes the lease again or
-                # resolves the takeover, and the read goes on beside the thread.
+                # resolves the takeover, and the read goes on beside the thread. A unit that ran
+                # and left no writer sends the next one, until the acceptance deadline (D8).
                 return _WriterAdmission(records_query)
             entry = None if initial is None or collection is None else initial.selected(self.root, collection)
             if records_query and entry is None:

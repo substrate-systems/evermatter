@@ -2141,18 +2141,17 @@ def test_a_records_query_returns_during_an_active_derivation_slice(service, monk
     "    count: {type: integer}\n", "    target_path: {type: string}\n",
 ))], indirect=True)
 @pytest.mark.parametrize("cut", [
-    "before-append", "cpu-before-append", "after-receipt", "receipt-free-access-change", "no-detached-writer",
+    "before-append", "cpu-before-append", "after-receipt", "receipt-free-access-change",
 ])
 def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(service, monkeypatch, cut):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import access, request_budget
+    from exomem import access
     from exomem.governance import egress
     from exomem.query_engine.runtime import PROFILES, current_queued_checkpoint
 
     root, server = service.root, runtime._server(service.root)
     thread_time = time.thread_time
-    caller = threading.current_thread()
     worker_cpu = 0.0
 
     def worker_clock():
@@ -2195,21 +2194,7 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
         return False
 
     with monkeypatch.context() as guarded, ThreadPoolExecutor(max_workers=1) as worker:
-        if cut == "no-detached-writer":
-            guarded.setattr(server.runtime, "_bootstrap", True)
-            ready = server.runtime.reporting_ready
-
-            def reporting_ready(token):
-                if threading.current_thread() is server.thread:
-                    return True
-                if threading.current_thread() is caller and request_budget.store_read_checkpoint() is not None:
-                    release.set()
-                    return False
-                return ready(token)
-
-            guarded.setattr(server.runtime, "reporting_ready", reporting_ready)
-        else:
-            guarded.setattr(connection, "records_snapshot_eligible", ordinary_route)
+        guarded.setattr(connection, "records_snapshot_eligible", ordinary_route)
         guarded.setattr(egress, "emit_boundary_receipt", emit_at_deadline)
         guarded.setattr(time, "thread_time", worker_clock)
         occupied = worker.submit(server.call, occupy, wake_maintenance=False)
@@ -2226,7 +2211,6 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
                 assert busy.value.code == "QUERY_RELEASE_CHANGED"
                 assert not receipts
             else:
-                # A takeover still pending after the read's admission unit ran also queues the read.
                 result = call(root, "record_memory", **query)
                 assert result["rows"] == expected["rows"] and result["snapshot"] == expected["snapshot"]
                 assert receipts == [True]
@@ -3583,32 +3567,6 @@ def test_pending_create_cannot_publish_over_an_arriving_file_declaration(service
     assert call(root, "record_memory", action="append", collection=DAILY, item={"title": "Recovered C row"},
                 item_key=LATER, why="recovered publication")["outcome"] == "committed"
     assert titles(root, late_id) == ["File during interruption"]
-
-
-def test_a_read_that_names_no_collection_answers_while_the_takeover_stays_pending(
-        service, monkeypatch):
-    """Inventory and the Records contract, told to send the same read again for as long as the
-    takeover of the store's writer stays pending, although the store thread serves reads
-    meanwhile."""
-    from exomem import request_budget
-
-    root, server = service.root, runtime._server(service.root)
-    described = call(root, "record_memory", action="describe")
-    inventory = [(row["collection_id"], row["committed"])
-                 for row in call(root, "record_memory", action="inspect")["collections"]]
-    ready = server.runtime.reporting_ready
-
-    def reporting_ready(token):
-        if threading.current_thread() is server.thread:
-            return True
-        # A read beside the store thread finds the takeover still pending after its unit ran.
-        return False if request_budget.store_read_checkpoint() is not None else ready(token)
-
-    monkeypatch.setattr(server.runtime, "_bootstrap", True)
-    monkeypatch.setattr(server.runtime, "reporting_ready", reporting_ready)
-    assert call(root, "record_memory", action="describe") == described
-    assert [(row["collection_id"], row["committed"])
-            for row in call(root, "record_memory", action="inspect")["collections"]] == inventory
 
 
 @pytest.mark.parametrize("action", ["append", "bulk_upsert"])
@@ -5391,6 +5349,8 @@ def test_one_linked_row_among_many_is_served_from_the_snapshot_with_its_links(se
     names = {span["name"].split("@", 1)[0]: span for span in spans}
     assert names["store.read_beside"]["fields"]["served"] == 1
     assert "store.read_inside.projected_links" in names
+    # The stop copies these rows to the replica, which can outlast the default mutation timeout.
+    service.stop(deadline=time.monotonic() + 60)
 
 
 def test_a_link_filter_after_a_page_write_answers_once_the_warm_its_refusal_started_is_done(service, monkeypatch):
