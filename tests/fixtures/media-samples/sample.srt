@@ -1,4 +1,4 @@
 1
 00:00:01,000 --> 00:00:04,000
-The ferry timetable
-changes in spring
+The ferry timetable for spring
+is on the pier.
