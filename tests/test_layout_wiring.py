@@ -149,3 +149,24 @@ def test_serve_prints_the_refusal_code_and_the_remedy(
     shown = capsys.readouterr().err
     assert "LAYOUT_RECORD_MISSING" in shown
     assert RECORD in shown
+
+
+def test_a_command_that_takes_a_root_vault_by_flag_reads_it_as_root(tmp_path: Path, capsys) -> None:
+    """A flag-only command never reached `resolve_vault`, so it read a root vault's managed root as `Knowledge Base/`.
+
+    `personalize` refused a fresh root vault as "not initialised", and `doctor` reported its index, log and
+    project key registry as missing.
+    """
+    from exomem import init
+
+    vault = tmp_path / "flat"
+    init.init_vault(vault, initialize_state=False, vault_layout="root")
+    layout.bind(tmp_path)  # a process that has served something else: the flag must move it
+    for spelling in (["--vault", str(vault)], [f"--vault={vault}"]):
+        assert main(["personalize", *spelling, "--dry-run", "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["vault"] == str(vault)
+
+        main(["doctor", *spelling, "--json"])
+        checks = {check["id"]: check for check in json.loads(capsys.readouterr().out)["checks"]}
+        for check_id in ("vault.index", "vault.log", "vault.project_keys"):
+            assert checks[check_id]["status"] == "pass", checks[check_id]

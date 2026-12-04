@@ -211,7 +211,41 @@ def _unsupported_platform_refusal(raw: list[str]) -> str | None:
     )
 
 
+def _vault_flag_value(raw: list[str]) -> str | None:
+    """The value of the last `--vault` in `raw`, in either spelling (`--vault X`, `--vault=X`), or None."""
+    # `--vault` is a flag that this CLI defines, so reading it here is reading its own grammar, not guessing at free text.
+    found = None
+    for index, token in enumerate(raw):
+        if token == "--vault" and index + 1 < len(raw):
+            found = raw[index + 1]
+        elif token.startswith("--vault="):
+            found = token.partition("=")[2]
+    return found
+
+
+def _bind_vault_flag(raw: list[str]) -> None:
+    """Bind the managed root of the vault that `--vault` names, so each command reads that vault's layout.
+
+    A process serves a single vault (design L2), and a command that takes `--vault` and not the
+    environment variable never reaches `resolve_vault`, so it would read a `root` vault as `nested`.
+    The command reports a vault that cannot say its layout, so a refusal here is left to it.
+    """
+    value = _vault_flag_value(raw)
+    if not value:
+        return
+    path = Path(value).expanduser()
+    if not path.is_dir():
+        return
+    from . import layout
+
+    try:
+        layout.bind(path)
+    except layout.LayoutError:
+        return
+
+
 def _dispatch_main(raw: list[str]) -> int:
+    _bind_vault_flag(raw)
     if raw and raw[0] in _COMMANDS:
         return _run_command(raw[0], raw[1:])
     # Registry-driven product operations (reads + writes): `exomem ask_memory "..."`,
