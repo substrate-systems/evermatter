@@ -211,16 +211,25 @@ def test_scoped_overview_marker_reads_a_withheld_managed_tree_without_a_query_pe
     assert len(folder_reads) < len(folders), folder_reads
 
 
-def test_scoped_overview_marker_stops_at_the_first_admitted_loose_file(stored, writer, monkeypatch):  # noqa: F811
-    """Loose files are decided one at a time, so the marker must not decide every one of them."""
+@pytest.mark.parametrize(
+    "folder",
+    ["Knowledge Base/Extras", "Knowledge Base/Notes", "Knowledge Base/Notes/Extras"],
+    ids=["disk-only", "beside-a-withheld-page", "below-a-withheld-page"],
+)
+def test_scoped_overview_marker_stops_at_the_first_admitted_loose_file(stored, writer, monkeypatch, folder):  # noqa: F811
+    """Loose files are decided one at a time, so the marker must not decide every one of them.
+
+    A loose file beside or below a withheld page counts as one in a disk-only folder does, as the whole-vault walk
+    counts it: otherwise the marker would answer differently for a withheld page and a missing one.
+    """
     from exomem import published_admission
     from exomem.governance import egress
 
+    write.commit(writer, put("Knowledge Base/Notes/Withheld.md", b"# Withheld\n"))
     restrict_external(stored, 'paths: ["Knowledge Base/**"]')
     settle(stored, writer)
-    extras = stored / "Knowledge Base" / "Extras"
-    extras.mkdir()
-    loose = [f"Knowledge Base/Extras/File {index:02d}.txt" for index in range(20)]
+    (stored / folder).mkdir(parents=True, exist_ok=True)
+    loose = [f"{folder}/File {index:02d}.txt" for index in range(20)]
     for path in loose:
         (stored / path).write_text("A loose file", encoding="utf-8")
     (stored / "Loose").mkdir()
@@ -258,6 +267,8 @@ def test_restricted_overview_respects_a_skipped_managed_root(stored, writer, mon
 
     with request_scope(EXTERNAL):
         assert invoke_command(command, stored)["kb"] == {"present": False}
+        # A scope inside the skipped root answers as the whole-vault walk does.
+        assert invoke_command(command, stored, path="_attachments/Notes")["kb"] == {"present": False}
         assert invoke_command(command, stored, include_hidden=True)["kb"] == {
             "present": True, "path": "_attachments", "files": 1,
         }

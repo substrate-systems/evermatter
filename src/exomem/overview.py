@@ -324,8 +324,7 @@ def _managed_has_file(root: Path, kb_path: str, include_hidden: bool, release_ke
     held: dict[str, set[str]] = {}
 
     def inside_kept_folders(rel: str) -> bool:
-        parent, _, name = rel.rpartition("/")
-        held.setdefault(parent, set()).add(name)
+        parent = rel.rpartition("/")[0]
         if parent not in folders:
             folders[parent] = inside_kept_folders(parent) and _directory_kept(root, parent, include_hidden, None)
         return folders[parent]
@@ -342,6 +341,8 @@ def _managed_has_file(root: Path, kb_path: str, include_hidden: bool, release_ke
 
         batch: list[str] = []
         for meta in view.pages(f"{kb_path}/"):
+            parent, _, name = meta.path.rpartition("/")
+            held.setdefault(parent, set()).add(name)
             if inside_kept_folders(meta.path) and _file_kept_by_rules(root, meta.path, include_hidden):
                 batch.append(meta.path)
             if len(batch) >= store_read.KEYS_PER_QUERY:
@@ -351,26 +352,27 @@ def _managed_has_file(root: Path, kb_path: str, include_hidden: bool, release_ke
         if any_admitted(batch):
             return True
         # Loose files have no admission facts, so each is decided alone; stop at the first admitted one.
-        return any(keep(path) for path in _loose_managed_files(root, kb_path, include_hidden, held))
+        return any(keep(path) for path in _loose_managed_files(root, kb_path, include_hidden, held, set(folders)))
 
 
 def _walk_enters(root: Path, kb_path: str, rel: str, include_hidden: bool) -> bool:
     """Whether the managed root's walk reaches the folder `rel` below it, under the walk's folder rules."""
-    if not rel.startswith(f"{kb_path}/"):
-        return rel == kb_path
+    if rel != kb_path and not rel.startswith(f"{kb_path}/"):
+        return False
     parts = rel.split("/")
     depth = kb_path.count("/") + 1
     return all(
-        _directory_kept(root, "/".join(parts[:end]), include_hidden, None) for end in range(depth + 1, len(parts) + 1)
+        _directory_kept(root, "/".join(parts[:end]), include_hidden, None) for end in range(depth, len(parts) + 1)
     )
 
 
 def _loose_managed_files(
-    root: Path, kb_path: str, include_hidden: bool, held: dict[str, set[str]],
+    root: Path, kb_path: str, include_hidden: bool, held: dict[str, set[str]], stored_folders: set[str],
 ) -> Iterator[str]:
     """The files under the managed root that the store does not own, with the walk's rules applied.
 
-    `held` maps a folder to the names of its stored children, which shadow a disk child of that name.
+    `held` maps a folder to the names of its stored pages, which shadow a disk file of that name. A folder
+    in `stored_folders` holds pages, so the walk enters it as a stored folder and counts its disk files.
     """
     pending = [root / kb_path]
     while pending:
@@ -385,7 +387,8 @@ def _loose_managed_files(
         for child in children:
             child_rel = f"{rel}/{child.name}"
             if child.is_dir(follow_symlinks=False):
-                if _directory_kept(root, child_rel, include_hidden, Path(child.path)):
+                disk = None if child_rel in stored_folders else Path(child.path)
+                if _directory_kept(root, child_rel, include_hidden, disk):
                     pending.append(Path(child.path))
             elif (_file_kept_by_rules(root, child_rel, include_hidden)
                     and _file_measurement(Path(child.path), None) is not None):
